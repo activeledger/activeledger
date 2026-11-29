@@ -54,7 +54,7 @@
     "@activeledger/activeprotocol": "5.11.4",
     "@activeledger/activesync": "5.11.4",
     "@activeledger/activeutilities": "5.11.4",
-    "uWebSockets.js": "github:uNetworking/uWebSockets.js#v20.71.0"
+    "uWebSockets.js": "github:uNetworking/uWebSockets.js#v20.72.0"
   },
   "gitHead": "0e3737c01cf21565ceee635a5b912af3020a5fd6"
 }
