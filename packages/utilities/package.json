@@ -50,6 +50,6 @@
   "module": "./es/index.js",
   "dependencies": {
     "msgpackr": "^2.1.4",
-    "undici": "^7.30.2"
+    "undici": "^7.30.3"
   }
 }
