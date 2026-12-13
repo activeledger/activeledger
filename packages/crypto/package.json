@@ -48,7 +48,7 @@
   "module": "./es/index.js",
   "dependencies": {
     "@activeledger/activelogger": "5.11.4",
-    "@noble/post-quantum": "^0.7.1",
+    "@noble/post-quantum": "^0.8.0",
     "asn1.js": "5.4.1"
   }
 }
