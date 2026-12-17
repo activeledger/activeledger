@@ -1,7 +1,10 @@
 import { expect } from "chai";
 import "mocha";
 import { Packr } from "msgpackr";
+import { ActiveOptions } from "@activeledger/activeoptions";
 import { ActiveClone } from "../packages/utilities/src/clone";
+import "../packages/network/src/network/home";
+import { Neighbour, PLAIN_MAPS_BUILD } from "../packages/network/src/network/neighbour";
 
 /**
  * Every build so far writes msgpack records. A build that writes plain maps
@@ -35,5 +38,41 @@ describe("maps and records are both read as objects", () => {
     const written = await ActiveClone.serialize(sample());
     expect(await ActiveClone.deserialize(written)).to.deep.equal(sample());
     expect(records.unpack(written.subarray(1))).to.deep.equal(sample());
+  });
+
+  it("writes plain maps only when asked, and reads them back as objects", async () => {
+    const asked = await ActiveClone.serialize(sample(), { plainMaps: true });
+    expect(maps.unpack(asked.subarray(1))).to.deep.equal(sample());
+    expect(asked.length).to.be.greaterThan((await ActiveClone.serialize(sample())).length);
+    expect(await ActiveClone.deserialize(asked)).to.deep.equal(sample());
+  });
+});
+
+describe("peer frames are plain maps only from the build that allows it", () => {
+  const maps = new Packr({ useRecords: false, structuredClone: true });
+  const records = new Packr({ useRecords: true, structuredClone: true });
+  const value = { type: "knock", nodes: { a: { vote: true }, b: { vote: false } }, list: [{ x: 1 }, { x: 2 }] };
+  let before: number;
+  beforeEach(() => { before = ActiveOptions.get<number>("build", 0); });
+  afterEach(() => { ActiveOptions.set("build", before); });
+
+  const frame = async (build: number) => {
+    ActiveOptions.set("build", build);
+    return Neighbour.serialiseParams(value);
+  };
+
+  it("below the build, a frame is the records an earlier node reads", async () => {
+    const f = await frame(PLAIN_MAPS_BUILD - 1);
+    expect(f.equals(Buffer.concat([Buffer.from([0]), records.pack(value)]))).to.equal(true);
+  });
+
+  it("at the build, a frame is plain maps", async () => {
+    const f = await frame(PLAIN_MAPS_BUILD);
+    expect(f.equals(Buffer.concat([Buffer.from([0]), maps.pack(value)]))).to.equal(true);
+    expect(await ActiveClone.deserialize(f)).to.deep.equal(value);
+  });
+
+  it("is 51200, the level the docs name", () => {
+    expect(PLAIN_MAPS_BUILD).to.equal(51200);
   });
 });
