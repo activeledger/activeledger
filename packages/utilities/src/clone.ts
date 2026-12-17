@@ -25,8 +25,12 @@ import { serialize, deserialize } from "v8";
 import { Packr } from "msgpackr";
 import { ActiveGZip } from "./gzip";
 
+// Records on the way out, as every build so far. On the way in a plain msgpack map
+// is read as an object, as a record is, so a build that writes maps (cheaper to
+// write and read, see docs/design backlog) can later be read by this one.
 const packr = new Packr({
   useRecords: true,
+  mapsAsObjects: true,
   structuredClone: true,
 });
 
