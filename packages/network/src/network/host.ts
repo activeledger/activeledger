@@ -73,6 +73,8 @@ const GZIP_MIN_RESPONSE_BYTES = 16384;
 const gunzipAsync = promisify(gunzip);
 
 const TIMER_QUEUE_INTERVAL = 2 * 1000;
+// A response slower than this is logged at info, a faster one only at debug
+const RR_SLOW_MS = 1000;
 // How long a transaction with an $expire is held, just after a start, for the list of resent
 // transactions to be read before it is told to try again (normally a few milliseconds).
 const RESENT_LOAD_WAIT_MS = 5 * 1000;
@@ -3519,10 +3521,14 @@ export class Host extends Home {
         if (data.$umid) {
           ActiveTiming.mark(data.$umid, "http.out");
           const TT = Date.now() - started;
-          if (TT > 5) {
+          if (TT > 5 && (TT > RR_SLOW_MS || ActiveLogger.enableDebug)) {
             // Only output if umid reduce internal 0ms spam (brtoadcast has to respond now for SPI)
+            // A synchronous console write for most responses under load, so an
+            // ordinary one is a debug line; a slow one (over a second) is still
+            // info, which is the one worth seeing.
             logRR = () =>
-              ActiveLogger.info(
+              (TT > RR_SLOW_MS ? ActiveLogger.info : ActiveLogger.debug).call(
+                ActiveLogger,
                 `[RR] ${data.$umid ? data.$umid : "No Umid"
                 } : S=${started}, TT=${TT}ms ${TT > 30000 ? "TTLR" : " OK"
                 }`
