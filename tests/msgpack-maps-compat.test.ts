@@ -1,4 +1,6 @@
 import { expect } from "chai";
+import * as fs from "fs";
+import * as path from "path";
 import "mocha";
 import { Packr } from "msgpackr";
 import { ActiveOptions } from "@activeledger/activeoptions";
@@ -70,6 +72,11 @@ describe("peer frames are plain maps only from the build that allows it", () => 
     const f = await frame(PLAIN_MAPS_BUILD);
     expect(f.equals(Buffer.concat([Buffer.from([0]), maps.pack(value)]))).to.equal(true);
     expect(await ActiveClone.deserialize(f)).to.deep.equal(value);
+  });
+
+  it("is the level a new node starts at", () => {
+    const config = JSON.parse(fs.readFileSync(path.join(__dirname, "../packages/activeledger/src/default.config.json"), "utf8"));
+    expect(config.build).to.equal(PLAIN_MAPS_BUILD);
   });
 
   it("is 51200, the level the docs name", () => {
