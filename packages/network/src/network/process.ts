@@ -141,6 +141,7 @@ class Processor {
    * @private
    */
   private maxMemoryReached = false;
+  private memoryCheckedAt = -Infinity;
 
   /**
    * Holds the latest version number for a generic contract request
@@ -365,7 +366,15 @@ class Processor {
       // Check memory usage let host know if its high
       // VM needs improving to release its memory, This is temporary solution to let this process
       // finish and then be swapped out with the waiting one.
-      if (!this.maxMemoryReached && process.memoryUsage.rss() > MAX_MEMORY_MB) {
+      // rss() is a system call and a message arrives for every step of every
+      // transaction, so look at most every 100 ms: a worker over the limit is
+      // told apart a moment later, and swapped out a moment later.
+      const checkedAt = Date.now();
+      if (
+        !this.maxMemoryReached &&
+        checkedAt - this.memoryCheckedAt >= 100 &&
+        ((this.memoryCheckedAt = checkedAt), process.memoryUsage.rss() > MAX_MEMORY_MB)
+      ) {
         this.maxMemoryReached = true;
         this.send("memory", process.memoryUsage());
       }

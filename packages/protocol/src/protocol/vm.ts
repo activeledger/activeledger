@@ -282,42 +282,26 @@ export class VirtualMachine
       // The node's own (default namespace) contracts are trusted, as the
       // security scan treats them
       if (tx?.$namespace === "default") return fn();
-      const policy = ActiveOptions.get<any>("security", {})?.contractEgress || {};
-      // From build 50600, like the namespace binding it goes with, so a network
-      // that has not raised its build behaves as before.
-      // security.contractEgress.storage: "allow" switches the guard off; "deny" closes the port
-      // to everything the allow list does not name (by default custom databases are open).
-      if (!ReadLock.enabled() || policy.storage === "allow") return fn();
-      this.protectStorage();
-      // What this contract's namespace (or namespace/contract) may reach in spite of the guard
-      const lists = policy.allow || {};
-      const contract = String(tx?.$contract ?? "").split("@")[0];
-      const entries: string[] = [
-        ...(Array.isArray(lists[tx?.$namespace]) ? lists[tx.$namespace] : []),
-        ...(contract && Array.isArray(lists[`${tx?.$namespace}/${contract}`]) ? lists[`${tx?.$namespace}/${contract}`] : []),
-      ].filter((e) => typeof e === "string");
-      // This machine's other ports are closed to a contract unless its namespace has
-      // allowLocalhost in security.namespace.<namespace>.policy
-      const nsPolicy = ActiveOptions.get<any>("security", {})?.namespace?.[String(tx?.$namespace ?? "").toLowerCase()]?.policy;
+      // What the policy lets this transaction reach does not change while it runs,
+      // and a contract call goes through here for every property it touches, so it
+      // is worked out once per transaction. Each call still gets its own budget.
+      let guard = tx && typeof tx === "object" ? this.egressByTx.get(tx) : undefined;
+      if (guard === undefined) {
+        guard = this.egressGuard(tx);
+        if (tx && typeof tx === "object") this.egressByTx.set(tx, guard);
+      }
+      if (guard === false) return fn();
       return runSandboxed(
         {
           mode: "storage",
-          denyLocalhost: nsPolicy?.allowLocalhost !== true,
-          // Custom databases are shut like the rest of the port unless the node opts in with storage: "open" or this namespace has allowDatabases in its policy
-          customDatabases: policy.storage === "open" || nsPolicy?.allowDatabases === true || (Array.isArray(nsPolicy?.allowDatabases) && nsPolicy.allowDatabases.includes("*")),
-          // allowDatabases can instead be a list of database names
-          databases: Array.isArray(nsPolicy?.allowDatabases) ? nsPolicy.allowDatabases.filter((d: unknown) => typeof d === "string") : undefined,
-          // What one contract call may use: how long a request may take and how much it may read.
-          // security.contractEgress.timeoutSeconds (5) and .maxResponseBytes (2 MB)
-          limits: {
-            // A namespace can have its own (security.namespace.<ns>.policy.requestTimeoutSeconds / .maxResponseBytes)
-            timeoutSeconds: Number(nsPolicy?.requestTimeoutSeconds) > 0 ? Number(nsPolicy.requestTimeoutSeconds) : Number(policy.timeoutSeconds) > 0 ? Number(policy.timeoutSeconds) : 5,
-            maxResponseBytes: Number(nsPolicy?.maxResponseBytes) > 0 ? Number(nsPolicy.maxResponseBytes) : Number(policy.maxResponseBytes) > 0 ? Number(policy.maxResponseBytes) : 2 * 1024 * 1024,
-          },
+          denyLocalhost: guard.denyLocalhost,
+          customDatabases: guard.customDatabases,
+          databases: guard.databases,
+          limits: guard.limits,
           spent: { bytes: 0 },
           inflight: new Set<() => void>(),
           ended: { value: false },
-          allow: entries.length ? (destination) => ContractScope.listed(entries, destination) : undefined,
+          allow: guard.allow,
           onBlocked: (what) =>
             ActiveLogger.warn(`Contract refused access to ${what} (${umid})`),
         },
@@ -328,6 +312,53 @@ export class VirtualMachine
       { onBlocked: (what) => this.markHostDependent(umid, `blocked:${what}`) },
       fn
     );
+  }
+
+  /**
+   * What the egress guard allows a transaction (false: the guard is off for it).
+   * Worked out from the config, once for each transaction.
+   */
+  private egressByTx = new WeakMap<object, ReturnType<VirtualMachine["egressGuard"]>>();
+  private egressGuard(tx: any): false | {
+    denyLocalhost: boolean;
+    customDatabases: boolean;
+    databases: string[] | undefined;
+    limits: { timeoutSeconds: number; maxResponseBytes: number };
+    allow: ((destination: any) => boolean) | undefined;
+  } {
+    const security = ActiveOptions.get<any>("security", {});
+    const policy = security?.contractEgress || {};
+    // From build 50600, like the namespace binding it goes with, so a network
+    // that has not raised its build behaves as before.
+    // security.contractEgress.storage: "allow" switches the guard off; "deny" closes the port
+    // to everything the allow list does not name (by default custom databases are open).
+    if (!ReadLock.enabled() || policy.storage === "allow") return false;
+    this.protectStorage();
+    // What this contract's namespace (or namespace/contract) may reach in spite of the guard
+    const lists = policy.allow || {};
+    const contract = String(tx?.$contract ?? "").split("@")[0];
+    const entries: string[] = [
+      ...(Array.isArray(lists[tx?.$namespace]) ? lists[tx.$namespace] : []),
+      ...(contract && Array.isArray(lists[`${tx?.$namespace}/${contract}`]) ? lists[`${tx?.$namespace}/${contract}`] : []),
+    ].filter((e) => typeof e === "string");
+    // This machine's other ports are closed to a contract unless its namespace has
+    // allowLocalhost in security.namespace.<namespace>.policy
+    const nsPolicy = security?.namespace?.[String(tx?.$namespace ?? "").toLowerCase()]?.policy;
+    return {
+      denyLocalhost: nsPolicy?.allowLocalhost !== true,
+      // Custom databases are shut like the rest of the port unless the node opts in with storage: "open" or this namespace has allowDatabases in its policy
+      customDatabases: policy.storage === "open" || nsPolicy?.allowDatabases === true || (Array.isArray(nsPolicy?.allowDatabases) && nsPolicy.allowDatabases.includes("*")),
+      // allowDatabases can instead be a list of database names
+      databases: Array.isArray(nsPolicy?.allowDatabases) ? nsPolicy.allowDatabases.filter((d: unknown) => typeof d === "string") : undefined,
+      // What one contract call may use: how long a request may take and how much it may read.
+      // security.contractEgress.timeoutSeconds (5) and .maxResponseBytes (2 MB)
+      limits: {
+        // A namespace can have its own (security.namespace.<ns>.policy.requestTimeoutSeconds / .maxResponseBytes)
+        timeoutSeconds: Number(nsPolicy?.requestTimeoutSeconds) > 0 ? Number(nsPolicy.requestTimeoutSeconds) : Number(policy.timeoutSeconds) > 0 ? Number(policy.timeoutSeconds) : 5,
+        maxResponseBytes: Number(nsPolicy?.maxResponseBytes) > 0 ? Number(nsPolicy.maxResponseBytes) : Number(policy.maxResponseBytes) > 0 ? Number(policy.maxResponseBytes) : 2 * 1024 * 1024,
+      },
+      allow: entries.length ? (destination: any) => ContractScope.listed(entries, destination) : undefined,
+    };
   }
 
   /**

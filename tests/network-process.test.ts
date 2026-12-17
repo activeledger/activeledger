@@ -280,14 +280,43 @@ describe("Network worker Processor (process.ts)", () => {
       expect(sent).to.deep.equal([]);
     });
 
+    it("looks at its memory at most every 100 ms", () => {
+      const rss = process.memoryUsage.rss;
+      const now = Date.now;
+      let clock = now() + 100_000;
+      let looks = 0;
+      (process.memoryUsage as any).rss = () => (looks++, 1);
+      Date.now = () => clock;
+      try {
+        for (let i = 0; i < 50; i++) {
+          handler({ type: "contractData", data: { contract: "c", data: i } });
+          clock += 1;
+        }
+        clock += 200;
+        handler({ type: "contractData", data: { contract: "c", data: "later" } });
+      } finally {
+        (process.memoryUsage as any).rss = rss;
+        Date.now = now;
+      }
+      // 50 messages in 50 ms: one look; one more after the pause
+      expect(looks).to.equal(2);
+    });
+
     it("reports memory pressure to the host once only", () => {
       const rss = process.memoryUsage.rss;
+      const now = Date.now;
+      let clock = now() + 1_000_000;
       (process.memoryUsage as any).rss = () => Number.MAX_SAFE_INTEGER;
+      // The worker looks at its memory at most every 100 ms, and earlier tests
+      // have just messaged it, so move the clock on
+      Date.now = () => clock;
       try {
         handler({ type: "contractData", data: { contract: "c", data: 1 } });
+        clock += 1000;
         handler({ type: "contractData", data: { contract: "c", data: 2 } });
       } finally {
         (process.memoryUsage as any).rss = rss;
+        Date.now = now;
       }
       expect(sent.filter((m) => m.type === "memory")).to.have.length(1);
       expect(lastSent("memory")!.data).to.have.property("rss");
