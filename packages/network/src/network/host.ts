@@ -2668,6 +2668,8 @@ export class Host extends Home {
         }
       }
       for (const m of this.storedUnknown) if (m < current) this.storedUnknown.delete(m);
+      // A minute that has passed is never written again (only a minute still to come is asked for)
+      for (const m of this.storedMarkerWritten) if (m < current) this.storedMarkerWritten.delete(m);
     }
     let set = this.storedByMinute.get(minute);
     if (!set) this.storedByMinute.set(minute, (set = new Set()));

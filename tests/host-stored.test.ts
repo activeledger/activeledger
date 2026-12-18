@@ -136,4 +136,11 @@ describe("Host - committed umids held until their $expire (Activenetwork)", () =
     expect(host.storedMarkerLoaded).to.equal(false);
     expect(host.mayBeStored(A, ms(MIN))).to.equal(true);
   });
+
+  it("forgets the far-off minutes it wrote a marker for once they have passed", () => {
+    const future = Math.floor((Date.now() + 90 * MIN) / MIN);
+    const host = make({ storedMarkerWritten: new Set([1, 2, future]) });
+    host.noteStored(A, at(2 * MIN));
+    expect([...host.storedMarkerWritten]).to.deep.equal([future]);
+  });
 });
