@@ -561,6 +561,10 @@ export class PermissionsChecker {
       }
 
       const signature = signatureContainer[sigStream];
+      // Each signature in a list is a string
+      if (typeof signature !== "string") {
+        return false;
+      }
       return this.liveAuthorities(stream).some(
         (authority: ActiveDefinitions.ILedgerAuthority) =>
           authority.hash === sigStream && this.shared.signatureCheck(authority.public, signature, authority.type)

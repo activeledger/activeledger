@@ -295,6 +295,23 @@ describe("Process.start - resolving and refusing a contract (Activeprotocol)", (
       expect(processed).to.have.length(0);
     });
 
+    it("requires each signature to be a string", async () => {
+      for (const sig of [[1, 2, 3], { a: "sig" }, 5]) {
+        const f = selfSigned({ id: { publicKey: "pk" } }, { id: sig });
+        const checked: any[][] = [];
+        f.proc.shared.signatureCheck = (...args: any[]) => (checked.push(args), true);
+
+        await start(f);
+        // start() moved into the scratch folder; the next setup needs the repo
+        globalThis.process.chdir(cwd);
+
+        expect(checked).to.have.length(0);
+        expect(f.raised.map((r) => [r.code, r.message])).to.deep.equal([
+          [1250, "Self signed signature not matching"],
+        ]);
+      }
+    });
+
     it("assumes rsa when the input declares no type, and runs a valid one with no input streams", async () => {
       const f = selfSigned({ id: { publicKey: "pk" } }, { id: "sig" });
       const checked: any[][] = [];

@@ -117,6 +117,14 @@ for (const inputs of [true, false]) {
       expect(err.code).to.equal(1220);
     });
 
+    it("requires each signature in a list to be a string (1220)", async () => {
+      // The signature's bytes as a number array, rather than its base64 text
+      const err = await rejection(
+        run(inputs, (tx) => ({ [STREAM]: { owner: Array.from(Buffer.from(owner.kp.sign(tx), "base64")) } }))
+      );
+      expect(err.code).to.equal(1220);
+    });
+
     it("accepts a valid multi-signature object", async () => {
       expect(await run(inputs, (tx) => ({ [STREAM]: { owner: owner.kp.sign(tx) } }))).to.have.length(1);
     });

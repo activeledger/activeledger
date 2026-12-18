@@ -923,6 +923,14 @@ export class Process extends EventEmitter {
               );
             }
 
+            // A signature is a string
+            if (typeof signature !== "string") {
+              return this.shared.raiseLedgerError(
+                1250,
+                new Error("Self signed signature not matching")
+              );
+            }
+
             const validSignature = () =>
               this.shared.signatureCheck(
                 input.publicKey,
