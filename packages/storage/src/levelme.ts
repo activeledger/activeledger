@@ -1,6 +1,5 @@
 import { createHash } from "crypto";
 import * as fs from "fs";
-import { createReadStream } from "fs";
 import { ActiveLogger } from "@activeledger/activelogger";
 import { EventEmitter } from "events";
 import { newLineTransform } from "./newlinestream";
@@ -271,10 +270,10 @@ export class LevelMe {
     if (!filename) {
       filename = `${Date.now()}.alb`;
     }
-    // Never over an existing file: opening fails with EEXIST
+    // Never over an existing file or status file: opening fails with EEXIST
     const handle = await fs.promises.open(filename, "wx");
     try {
-      await fs.promises.writeFile(`${filename}.status`, filename);
+      await fs.promises.writeFile(`${filename}.status`, filename, { flag: "wx" });
     } catch (err) {
       await handle.close();
       await fs.promises.unlink(filename).catch(() => undefined);
@@ -322,13 +321,21 @@ export class LevelMe {
    * @param {string} filename
    */
   public async restore(filename: string) {
-    await fs.promises.writeFile(`${filename}.status`, "running");
+    // Open the source first, so a missing file leaves no status file behind
+    const source = await fs.promises.open(filename, "r");
+    try {
+      // Never over an existing status file (another restore of this file)
+      await fs.promises.writeFile(`${filename}.status`, "running", { flag: "wx" });
+    } catch (err) {
+      await source.close();
+      throw err;
+    }
 
     return new Promise((resolve, reject) => {
       // Writes run one after another so the restore has finished when this
       // resolves, not merely when the file has been read
       let queue: Promise<void> = Promise.resolve();
-      const reader = createReadStream(filename);
+      const reader = source.createReadStream();
       // pipe() does not forward a source's errors (a missing file)
       reader.on("error", reject);
       reader

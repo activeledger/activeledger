@@ -43,6 +43,8 @@ export const isValidDbName = (name: string): boolean =>
  * letters, digits, ".", "_" and "-" is allowed, not starting with "." (so
  * never .identity or "..") and not config.json or a copy of it, so a request
  * can never reach the node's key, its config or anything outside the folder.
+ * A name ending ".status" is refused too: that is the status file a running
+ * backup or restore keeps next to its file.
  *
  * @param {string} folder the backup folder
  * @param {unknown} filename
@@ -53,7 +55,8 @@ export const backupFilePath = (folder: string, filename: unknown): string | null
     typeof filename !== "string" ||
     !/^[A-Za-z0-9._-]{1,200}$/.test(filename) ||
     filename.startsWith(".") ||
-    /^config\.json/i.test(filename)
+    /^config\.json/i.test(filename) ||
+    /\.status$/i.test(filename)
   ) {
     return null;
   }

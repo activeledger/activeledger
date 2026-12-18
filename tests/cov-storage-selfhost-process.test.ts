@@ -381,6 +381,7 @@ describe("Storage process lifecycle (selfhost)", function () {
       ["a copy of the node's config", "config.json.bak"],
       ["a name starting with a dot", ".hidden.alb"],
       ["a name with a space", "a b.alb"],
+      ["a name ending .status", "one.alb.status"],
     ] as Array<[string, unknown]>) {
       it(`refuses to back up to ${label}`, async () => {
         const r = await s.req("POST", "/activeledger/_backup", { filename });
@@ -406,6 +407,8 @@ describe("Storage process lifecycle (selfhost)", function () {
     it("answers a missing restore file with a 404 JSON error and stays alive", async () => {
       const r = await s.req("POST", "/activeledgerrefused/_restore", { filename: "absent.alb" });
       expect(r.status).to.equal(404);
+      // and leaves no status file behind
+      expect(exists("absent.alb.status")).to.equal(false);
       expect(r.json).to.have.property("error");
       expect(s.exited()).to.equal(false);
       const h = await s.req("GET", "/activeledger/bk1");
@@ -427,12 +430,36 @@ describe("Storage process lifecycle (selfhost)", function () {
       expect(r.status).to.equal(404);
     });
 
-    it("answers a backup that cannot be written with a JSON error and stays alive", async () => {
-      // A directory in the way of the status file makes the write fail
-      fs.mkdirSync(path.join(s.dir, "_backups", "blocked.alb.status"));
-      const r = await s.req("POST", "/activeledger/_backup", { filename: "blocked.alb" });
-      expect(r.status).to.equal(500);
-      expect(r.json).to.have.property("error");
+    it("does not write over another job's status file, on backup or restore (409)", async () => {
+      const dir = path.join(s.dir, "_backups");
+      fs.writeFileSync(path.join(dir, "side.alb.status"), "mine");
+      const b = await s.req("POST", "/activeledger/_backup", { filename: "side.alb" });
+      expect(b.status).to.equal(409);
+      expect(b.json).to.have.property("error");
+      expect(fs.readFileSync(path.join(dir, "side.alb.status"), "utf8")).to.equal("mine");
+      // the backup file it opened is removed again
+      expect(exists("side.alb")).to.equal(false);
+
+      fs.writeFileSync(path.join(dir, "side.alb"), "");
+      const r = await s.req("POST", "/activeledgerside/_restore", { filename: "side.alb" });
+      expect(r.status).to.equal(409);
+      expect(fs.readFileSync(path.join(dir, "side.alb.status"), "utf8")).to.equal("mine");
+      expect(s.exited()).to.equal(false);
+      expect((await s.req("GET", "/activeledger/bk1")).status).to.equal(200);
+    });
+
+    it("answers a backup that cannot be written with a JSON error and stays alive", async function () {
+      // A folder it may not write to makes the write fail (root can write anyway)
+      if (process.getuid?.() === 0) this.skip();
+      const dir = path.join(s.dir, "_backups");
+      fs.chmodSync(dir, 0o500);
+      try {
+        const r = await s.req("POST", "/activeledger/_backup", { filename: "blocked.alb" });
+        expect(r.status).to.equal(500);
+        expect(r.json).to.have.property("error");
+      } finally {
+        fs.chmodSync(dir, 0o700);
+      }
       expect(s.exited()).to.equal(false);
       expect((await s.req("GET", "/activeledger/bk1")).status).to.equal(200);
     });

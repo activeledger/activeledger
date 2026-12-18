@@ -16,7 +16,7 @@ describe("selfhost-helpers backupFilePath", () => {
     expect(backupFilePath(DIR, "1797631390324.alb")).to.equal("/node/_backups/1797631390324.alb");
   });
 
-  for (const name of [".identity", "config.json", "CONFIG.JSON", "config.json.bak", "..", ".", "../x", "/etc/passwd", "a/b", "a\\b", "", "a b", "x".repeat(201)]) {
+  for (const name of [".identity", "config.json", "CONFIG.JSON", "config.json.bak", "..", ".", "../x", "/etc/passwd", "a/b", "a\\b", "", "a b", "x".repeat(201), "x.alb.status", "X.STATUS"]) {
     it(`refuses ${JSON.stringify(name.length > 20 ? name.slice(0, 10) + "..." : name)}`, () => {
       expect(backupFilePath(DIR, name)).to.equal(null);
     });
