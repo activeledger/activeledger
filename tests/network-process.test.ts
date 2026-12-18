@@ -282,11 +282,11 @@ describe("Network worker Processor (process.ts)", () => {
 
     it("looks at its memory at most every 100 ms", () => {
       const rss = process.memoryUsage.rss;
-      const now = Date.now;
-      let clock = now() + 100_000;
+      const now = performance.now;
+      let clock = now.call(performance) + 100_000;
       let looks = 0;
       (process.memoryUsage as any).rss = () => (looks++, 1);
-      Date.now = () => clock;
+      performance.now = () => clock;
       try {
         for (let i = 0; i < 50; i++) {
           handler({ type: "contractData", data: { contract: "c", data: i } });
@@ -296,27 +296,49 @@ describe("Network worker Processor (process.ts)", () => {
         handler({ type: "contractData", data: { contract: "c", data: "later" } });
       } finally {
         (process.memoryUsage as any).rss = rss;
-        Date.now = now;
+        performance.now = now;
       }
       // 50 messages in 50 ms: one look; one more after the pause
       expect(looks).to.equal(2);
     });
 
+    it("keeps looking at its memory when the wall clock steps back", () => {
+      const rss = process.memoryUsage.rss;
+      const perf = performance.now;
+      const wall = Date.now;
+      let clock = perf.call(performance) + 10_000_000;
+      let looks = 0;
+      (process.memoryUsage as any).rss = () => (looks++, 1);
+      performance.now = () => clock;
+      Date.now = () => 1; // the wall clock went back to the start of time
+      try {
+        handler({ type: "contractData", data: { contract: "c", data: 1 } });
+        clock += 200;
+        Date.now = () => 0;
+        handler({ type: "contractData", data: { contract: "c", data: 2 } });
+      } finally {
+        (process.memoryUsage as any).rss = rss;
+        performance.now = perf;
+        Date.now = wall;
+      }
+      expect(looks).to.equal(2);
+    });
+
     it("reports memory pressure to the host once only", () => {
       const rss = process.memoryUsage.rss;
-      const now = Date.now;
-      let clock = now() + 1_000_000;
+      const now = performance.now;
+      let clock = now.call(performance) + 100_000_000;
       (process.memoryUsage as any).rss = () => Number.MAX_SAFE_INTEGER;
       // The worker looks at its memory at most every 100 ms, and earlier tests
       // have just messaged it, so move the clock on
-      Date.now = () => clock;
+      performance.now = () => clock;
       try {
         handler({ type: "contractData", data: { contract: "c", data: 1 } });
         clock += 1000;
         handler({ type: "contractData", data: { contract: "c", data: 2 } });
       } finally {
         (process.memoryUsage as any).rss = rss;
-        Date.now = now;
+        performance.now = now;
       }
       expect(sent.filter((m) => m.type === "memory")).to.have.length(1);
       expect(lastSent("memory")!.data).to.have.property("rss");

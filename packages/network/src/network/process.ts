@@ -369,7 +369,9 @@ class Processor {
       // rss() is a system call and a message arrives for every step of every
       // transaction, so look at most every 100 ms: a worker over the limit is
       // told apart a moment later, and swapped out a moment later.
-      const checkedAt = Date.now();
+      // A monotonic clock: the wall clock can step back (NTP, a manual change),
+      // and the look would then be skipped for as long as it went back
+      const checkedAt = performance.now();
       if (
         !this.maxMemoryReached &&
         checkedAt - this.memoryCheckedAt >= 100 &&
