@@ -1,5 +1,37 @@
 # Activeledger Changelog
 
+## [5.12.0] - unreleased
+
+Performance and memory work, with no change to what a node computes or to any document on disk. On a four node loopback
+network the combined changes raised the rate a node sustains: writes from 1400 to 1600 a second, reads from 2200 to
+2500 and reads of a locked stream from 2000 to 2800. One part needs a new build level: see **Upgrading**.
+
+### Upgrading
+- **Raise `build` to `51200` on every node once all are upgraded** (see [Nodes](docs/guide/operate/nodes.md)). From that
+  level nodes write the messages they send each other as plain msgpack maps, which are faster to pack and unpack and a
+  little larger. A node on an earlier release reads them as `Map` objects and fails, so the level must not be raised
+  until every node runs 5.12.0 or later. Until it is raised nothing changes on the wire. New nodes start at `51200`.
+  A node of this release reads both forms from the first start.
+
+### Changed
+- **Faster messages between nodes.** The reader accepts plain maps (all builds), and the writer uses them at build
+  `51200` and above. Documents on disk and the storage socket keep their format.
+- **Less work in the worker for each transaction.** The memory check runs at most every 100 ms instead of on every
+  message, the contract egress policy is worked out once for a transaction instead of once for each request it makes,
+  and the checks for a contract file and for a locked transaction no longer wait on an asynchronous `stat`.
+- **A response that took a normal time is logged as debug, not info.** One that takes longer than a second is still
+  logged as info.
+- **The events and errors databases use an 8 MB LevelDB write buffer instead of 64 MB.** Each takes about a kilobyte a
+  transaction, and the storage process used about 28 MB (9%) less memory under load. `db.selfhost.writeBufferMb` and
+  `ACTIVE_LEVEL_WRITE_BUFFER_MB` still set it when given. Only how often LevelDB flushes changes.
+- **A storage reply is written to the socket with one copy instead of two.** The bytes are the same.
+
+### Fixed
+- **A slow memory leak on a node that sees far-future `$expire` traffic.** The set of minutes a marker was written for
+  was never emptied; it is now pruned with the other two sets once a minute has passed.
+- **The history repair memory is swept at most once a second.** With more than 1000 streams tracked it was copied and
+  walked on every commit.
+
 ## [5.11.4] - 2026-11-27
 
 Follows 5.11.3. A new node now starts with the one id for a signed transaction on, and a copy of a transaction with the
