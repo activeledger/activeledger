@@ -282,11 +282,16 @@ export class LevelMe {
     const writer = handle.createWriteStream();
 
     return new Promise((resolve, reject) => {
+      // A failed backup closes its file (the status file stays, to show it failed)
+      const fail = (err: unknown) => {
+        writer.destroy();
+        reject(err);
+      };
       // Values are stored serialised (binary), not as text, so each one is
       // written as the JSON of its document, one per line - what restore()
       // reads back. Kept in stream order.
       let queue: Promise<void> = Promise.resolve();
-      writer.on("error", reject);
+      writer.on("error", fail);
       this.driver
         .createValueStream()
         .on("data", (data: any) => {
@@ -297,19 +302,19 @@ export class LevelMe {
           // Reported by the end handler
           queue.catch(() => { });
         })
-        .on("error", reject)
+        .on("error", fail)
         .on("end", async () => {
           try {
             await queue;
             // Resolve only once the file is fully written
-            await new Promise<void>((done, fail) => {
-              writer.on("error", fail);
+            await new Promise<void>((done, failed) => {
+              writer.on("error", failed);
               writer.end(done);
             });
             await fs.promises.unlink(`${filename}.status`);
             resolve(undefined);
           } catch (err) {
-            reject(err);
+            fail(err);
           }
         });
     });
