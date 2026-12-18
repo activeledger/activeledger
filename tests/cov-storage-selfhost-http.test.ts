@@ -159,6 +159,31 @@ describe("Storage process HTTP API (selfhost)", function () {
       expect((await s.req("GET", "/activeledgerdoomed/d2")).json.v).to.equal(2);
     });
 
+    for (const [label, name] of [
+      ["the parent folder", ".."],
+      ["the data folder itself", "."],
+      ["an encoded path", "a%2Fb"],
+      ["an encoded parent folder", "%2E%2E"],
+      ["a name that is not a database", "notadatabase"],
+    ]) {
+      it(`refuses to delete ${label} as a database (400) and removes nothing`, async () => {
+        fs.writeFileSync(path.join(s.dir, "keep-node.txt"), "x");
+        fs.writeFileSync(path.join(s.dir, "data", "keep-data.txt"), "x");
+        const r = await s.req("DELETE", `/${name}`);
+        expect(r.status).to.equal(400);
+        expect(fs.existsSync(path.join(s.dir, "keep-node.txt"))).to.equal(true);
+        expect(fs.existsSync(path.join(s.dir, "data", "keep-data.txt"))).to.equal(true);
+        fs.unlinkSync(path.join(s.dir, "data", "keep-data.txt"));
+      });
+    }
+
+    it("still deletes a database with a valid name", async () => {
+      await s.req("POST", "/activeledgerok", { _id: "d1" });
+      const r = await s.req("DELETE", "/activeledgerok");
+      expect(r.status).to.equal(200);
+      expect(fs.existsSync(path.join(s.dir, "data", "activeledgerok"))).to.equal(false);
+    });
+
     it("deleting a database that was never opened removes it from disk", async () => {
       const dir = path.join(s.dir, "data", "activeledgerforeign");
       fs.mkdirSync(dir);

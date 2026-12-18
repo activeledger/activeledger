@@ -232,6 +232,10 @@ import { IActiveHttpResponse } from "@activeledger/httpd/lib/httpd";
 
   // Delete Database
   http.use("*", "DELETE", async (incoming: IActiveHttpIncoming) => {
+    // The name becomes a folder path: ".." would be the node folder itself
+    if (!isValidDbName(incoming.url[0])) {
+      throw { status: 400, error: "Invalid database name" };
+    }
     // Can just delete the folder, It shouldn't have nested so can delete all the files first
     let dir = DIR_PREFIX + incoming.url[0];
 
