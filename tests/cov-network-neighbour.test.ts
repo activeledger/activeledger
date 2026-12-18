@@ -294,6 +294,25 @@ describe("Neighbourhood.add with a list (cov)", () => {
     expect(nh.checkFirewall("10.2.0.3")).to.equal(true);
   });
 
+  it("compares IPv6 neighbour hosts in one form, with or without brackets", () => {
+    const a = new Neighbour("[2001:db8::1]", 5260);
+    const b = new Neighbour("2001:0DB8:0000::0002", 5260);
+    nh.add(a);
+    nh.add([b]);
+    expect(nh.checkFirewall("2001:db8::1")).to.equal(true);
+    expect(nh.checkFirewall("2001:0db8:0:0:0:0:0:1", a.reference)).to.equal(true);
+    expect(nh.checkFirewall("2001:db8::2", b.reference)).to.equal(true);
+    expect(nh.checkFirewall("2001:db8::2", a.reference)).to.equal(false);
+    expect(nh.checkFirewall("2001:db8::3")).to.equal(false);
+  });
+
+  it("matches an IPv4-mapped address to an IPv4 neighbour host", () => {
+    const a = new Neighbour("10.2.0.9", 5260);
+    nh.add(a);
+    expect(nh.checkFirewall("::ffff:10.2.0.9", a.reference)).to.equal(true);
+    expect(nh.checkFirewall("0000:0000:0000:0000:0000:ffff:0a02:0009", a.reference)).to.equal(true);
+  });
+
   it("does not add a known neighbour again but lets a leaving one back in", () => {
     const existing = Object.values(nh.neighbours)[0] as Neighbour;
     existing.graceStop = true;
