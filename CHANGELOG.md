@@ -12,6 +12,9 @@ network the combined changes raised the rate a node sustains: writes from 1400 t
   little larger. A node on an earlier release reads them as `Map` objects and fails, so the level must not be raised
   until every node runs 5.12.0 or later. Until it is raised nothing changes on the wire. New nodes start at `51200`.
   A node of this release reads both forms from the first start.
+  A node of this release starts with `build` `51200`, so a new 5.12.0 node that joins a network still on an earlier build
+  must have `build` lowered in its `config.json` to the network's level before it starts, as for any build level.
+  Likewise, a node rolled back to an earlier release after the level was raised cannot read its peers.
 
 ### Changed
 - **Faster messages between nodes.** The reader accepts plain maps (all builds), and the writer uses them at build
@@ -28,7 +31,9 @@ network the combined changes raised the rate a node sustains: writes from 1400 t
 
 ### Fixed
 - **A slow memory leak on a node that sees far-future `$expire` traffic.** The set of minutes a marker was written for
-  was never emptied; it is now pruned with the other two sets once a minute has passed.
+  was never emptied; it is now pruned with the other two sets once a minute has passed. The same sweep now also runs
+  when a node's commits are all far off, or its held count has reached the cap, where it was skipped before and the held
+  umids of passed minutes were never freed.
 - **The history repair memory is swept at most once a second.** With more than 1000 streams tracked it was copied and
   walked on every commit.
 
