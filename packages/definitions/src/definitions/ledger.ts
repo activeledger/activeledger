@@ -288,7 +288,8 @@ export class LedgerTypeChecks {
   public static isLedgerAuthSignatures(
     object: any
   ): object is LedgerAuthSignatures {
-    return typeof object === "object";
+    // null and arrays are typeof "object" but are not a signature list
+    return typeof object === "object" && object !== null && !Array.isArray(object);
   }
 }
 
