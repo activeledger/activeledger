@@ -984,6 +984,14 @@ export class Host extends Home {
   private p2pConnection(socket: net.Socket): void {
     // See P2PClient: without this every framed reply waits on Nagle.
     socket.setNoDelay(true);
+    // Only a neighbour may use this socket: the same address check as
+    // /a/init over HTTP, made before anything is read
+    const remote = clientAddress(socket.remoteAddress || "");
+    if (!remote || !this.neighbourhood.checkFirewall(remote)) {
+      ActiveLogger.warn(`P2P TCP connection refused from ${socket.remoteAddress}`);
+      socket.destroy();
+      return;
+    }
     ActiveLogger.info(`P2P TCP connection accepted from ${socket.remoteAddress}`);
     let chunks: Buffer[] = [];
     let bufferLength = 0;
@@ -1003,6 +1011,19 @@ export class Host extends Home {
         const header = peekBytes(chunks, 44);
         const length = header.readUInt32BE(40);
 
+        // A frame holds at least its encoding byte, and no more than an
+        // HTTP request body may. The stream cannot be resynchronised
+        // after a bad length, so the connection is closed.
+        if (length === 0 || length > Host.maxRequestBytes) {
+          ActiveLogger.warn(
+            `P2P frame length ${length} refused from ${socket.remoteAddress}, closing`
+          );
+          chunks = [];
+          bufferLength = 0;
+          socket.destroy();
+          return;
+        }
+
         if (bufferLength >= 44 + length) {
           // Frame complete - now it's safe/necessary to do the one
           // full concat needed to slice out the item.
@@ -1021,7 +1042,11 @@ export class Host extends Home {
           // becoming an unhandled rejection from this async handler.
           let tx: any;
           try {
-            tx = await ActiveClone.deserialize(item);
+            // msgpack, optionally gzip bounded by the request limit; never V8
+            tx = await ActiveClone.deserialize(item, {
+              trusted: false,
+              maxOutputLength: Host.maxRequestBytes,
+            });
           } catch (error) {
             ActiveLogger.warn(
               error,
@@ -1034,7 +1059,7 @@ export class Host extends Home {
               headers: { "X-Activeledger": senderRef },
               method: "POST",
               url: "/a/init",
-              connection: { remoteAddress: socket.remoteAddress || "127.0.0.1" },
+              connection: { remoteAddress: remote },
             },
             null as any,
             tx,

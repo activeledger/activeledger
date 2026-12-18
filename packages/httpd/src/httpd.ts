@@ -232,8 +232,13 @@ export class ActiveHttpd {
           (body[0] == 0x1f && body[1] == 0x8b)
         ) {
           try {
-            body = await ActiveGZip.ungzip(body);
-          } catch (e) {
+            body = await ActiveGZip.ungzip(body, { maxOutputLength: ActiveGZip.MAX_INFLATED_BYTES });
+          } catch (e: any) {
+            // A small body can inflate to gigabytes: refuse it past the limit
+            if (e?.code === "ERR_BUFFER_TOO_LARGE") {
+              httpd.writeResponse(res, 413, {}, { error: "Request body too large" } as any);
+              return;
+            }
             // Just incase the magic number still invalid gzip
             // capture the "incorrect header check" -3 Z_DATA_ERROR and continue
             // with the original non-gzip compliant data

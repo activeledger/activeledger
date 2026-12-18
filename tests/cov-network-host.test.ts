@@ -191,6 +191,7 @@ describe("Host with P2P and hybrid listeners (cov)", () => {
   describe("P2P stream server", () => {
     let seen: any[][];
     let realProcess: any;
+    let realFirewall: any;
     let sockets: net.Socket[];
 
     beforeEach(() => {
@@ -198,10 +199,14 @@ describe("Host with P2P and hybrid listeners (cov)", () => {
       sockets = [];
       realProcess = host.processEndpoints;
       host.processEndpoints = (...a: any[]) => seen.push(a);
+      // The P2P socket only takes connections from a neighbour's address
+      realFirewall = host.neighbourhood.checkFirewall;
+      host.neighbourhood.checkFirewall = (remote: string) => remote === "127.0.0.1";
       errors.length = 0;
     });
     afterEach(() => {
       host.processEndpoints = realProcess;
+      host.neighbourhood.checkFirewall = realFirewall;
       sockets.forEach((s) => s.destroy());
     });
 

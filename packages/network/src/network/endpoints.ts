@@ -3383,7 +3383,12 @@ export class Endpoints {
       //ActiveLogger.error(tmp, "Buffer Found");
       if (obj.data[0] == 0x1f && obj.data[1] == 0x8b) {
         return JSON.parse(
-          (await ActiveGZip.ungzip(Buffer.from(obj.data))).toString()
+          (
+            await ActiveGZip.ungzip(Buffer.from(obj.data), {
+              maxOutputLength:
+                ActiveOptions.get<any>("security", {})?.maxRequestBytes ?? 16 * 1024 * 1024,
+            })
+          ).toString()
         );
       }
       return JSON.parse(Buffer.from(obj.data).toString());

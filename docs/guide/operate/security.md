@@ -43,7 +43,7 @@ Anything else is answered 403 or 404. Set your firewall to match: the node port 
 
 Traffic between nodes is plain HTTP (and a plain TCP stream) unless you turn on `security.signedConsensus` and `security.encryptedConsensus` in `config.json`. Run the nodes on a private network or VPN, or turn those on. With either on, node traffic goes over HTTP only.
 
-A request body over `security.maxRequestBytes` (16 MB by default) is refused with 413.
+A request body over `security.maxRequestBytes` (16 MB by default), or a gzip body that inflates past it, is refused with 413. The TCP stream on `port + 1` closes a connection that does not come from a neighbour's listed address, and one that announces a frame longer than that limit; it reads only the message format nodes send each other, and drops a frame whose gzip inflates past the limit.
 
 ## TLS
 

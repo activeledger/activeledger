@@ -42,6 +42,17 @@ export const DEFAULT_SERIALIZATION_OPTIONS: SerializationOptions = {
   enableCompression: true,
 };
 
+export interface DeserializeOptions {
+  /**
+   * false for data from outside the node: V8 serialised input is refused
+   * (it can build any object V8 can), and gzip is inflated no further than
+   * maxOutputLength. Default true.
+   */
+  trusted?: boolean;
+  /** The most bytes gzip may inflate to. */
+  maxOutputLength?: number;
+}
+
 export enum SerializationType {
   Uncompressed = 0x00,
   Gzip = 0x01
@@ -112,11 +123,15 @@ export class ActiveClone {
    * @static
    * @template T
    * @param {Buffer} buffer
+   * @param {DeserializeOptions} [options]
    * @returns {Promise<T>}
    */
-  public static async deserialize<T>(buffer: Buffer): Promise<T> {
+  public static async deserialize<T>(buffer: Buffer, options: DeserializeOptions = {}): Promise<T> {
     // 1. Try V8 (Signature 0xff)
     if (buffer.length > 0 && buffer[0] === 255) {
+      if (options.trusted === false) {
+        throw new Error("V8 serialised data is not accepted here");
+      }
       try {
         return deserialize(buffer);
       } catch (err) {
@@ -130,7 +145,7 @@ export class ActiveClone {
         
         // Decompress if flag SerializationType.Gzip
         if (buffer[0] === SerializationType.Gzip) {
-            data = await ActiveGZip.ungzip(data);
+            data = await ActiveGZip.ungzip(data, { maxOutputLength: options.maxOutputLength });
         }
 
         try {

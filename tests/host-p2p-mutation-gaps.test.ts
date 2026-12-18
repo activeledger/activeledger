@@ -50,14 +50,19 @@ describe("Host P2P connections (Activenetwork)", () => {
       (ActiveLogger as any).info = realInfo;
     });
 
-    const connect = (remoteAddress: string | null = "10.0.0.5") => {
+    let destroyed: number;
+    beforeEach(() => (destroyed = 0));
+
+    const connect = (remoteAddress: string | null = "10.0.0.5", neighbours: string[] = ["10.0.0.5"]) => {
       const host: any = Object.assign(Object.create(Host.prototype), {
+        neighbourhood: { checkFirewall: (remote: string) => neighbours.includes(remote) },
         processEndpoints: (req: any, _res: any, tx: any, sender: string, internal: boolean) =>
           handled.push({ headers: req.headers, remote: req.connection.remoteAddress, tx, sender, internal }),
       });
       const socket: any = new EventEmitter();
       socket.remoteAddress = remoteAddress;
       socket.setNoDelay = (v: boolean) => noDelay.push(v);
+      socket.destroy = () => destroyed++;
       host.p2pConnection(socket);
       return { socket };
     };
@@ -87,11 +92,12 @@ describe("Host P2P connections (Activenetwork)", () => {
       expect(handled[0].remote).to.equal("10.0.0.5");
     });
 
-    it("treats an address it cannot read as this machine", async () => {
+    it("refuses a connection whose address it cannot read", async () => {
       const { socket } = connect(null);
+      expect(destroyed).to.equal(1);
       socket.emit("data", await frame("s", { $umid: "u" }));
       await settle();
-      expect(handled[0].remote).to.equal("127.0.0.1");
+      expect(handled).to.have.length(0);
     });
 
     it("waits for the rest of a frame that arrives in pieces, down to the last byte", async () => {
@@ -133,15 +139,16 @@ describe("Host P2P connections (Activenetwork)", () => {
       expect(warns[0]).to.contain("P2P dropped malformed frame").and.contain("badsender");
     });
 
-    it("treats a frame of just its 44 byte header as a frame with nothing in it, and drops it", async () => {
+    it("closes the connection on a frame of just its 44 byte header", async () => {
       const { socket } = connect();
       const empty = Buffer.alloc(44);
       empty.write("empty".padEnd(40), 0);
       socket.emit("data", empty);
       await settle();
       expect(handled).to.have.length(0);
+      expect(destroyed).to.equal(1);
       expect(warns).to.have.length(1);
-      expect(warns[0]).to.contain("P2P dropped malformed frame").and.contain("empty");
+      expect(warns[0]).to.contain("P2P frame length 0 refused");
     });
   });
 });
