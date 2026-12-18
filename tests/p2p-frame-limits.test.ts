@@ -114,10 +114,48 @@ describe("Host P2P socket limits", () => {
     socket.remoteAddress = remoteAddress;
     socket.setNoDelay = () => undefined;
     socket.destroy = () => destroyed++;
+    socket.setTimeout = (ms: number) => (socket.idleMs = ms);
     host.p2pConnection(socket);
     return socket;
   };
   const settle = () => new Promise((r) => setTimeout(r, 30));
+
+  it("closes a connection that sends nothing for p2pIdleTimeoutSeconds (300 by default)", () => {
+    const had = "p2pIdleTimeoutSeconds" in held;
+    const old = held.p2pIdleTimeoutSeconds;
+    try {
+      delete held.p2pIdleTimeoutSeconds;
+      expect(connect().idleMs).to.equal(300000);
+      held.p2pIdleTimeoutSeconds = 45;
+      const socket = connect();
+      expect(socket.idleMs).to.equal(45000);
+      expect(destroyed).to.equal(0);
+      socket.emit("timeout");
+      expect(destroyed).to.equal(1);
+      held.p2pIdleTimeoutSeconds = 0;
+      expect(connect().idleMs).to.equal(undefined);
+    } finally {
+      if (had) held.p2pIdleTimeoutSeconds = old;
+      else delete held.p2pIdleTimeoutSeconds;
+    }
+  });
+
+  it("holds at most p2pMaxConnections connections (1024 by default)", () => {
+    const H: any = Host;
+    const had = "p2pMaxConnections" in held;
+    const old = held.p2pMaxConnections;
+    try {
+      delete held.p2pMaxConnections;
+      expect(H.p2pMaxConnections()).to.equal(1024);
+      held.p2pMaxConnections = 64;
+      expect(H.p2pMaxConnections()).to.equal(64);
+      held.p2pMaxConnections = -1;
+      expect(H.p2pMaxConnections()).to.equal(1024);
+    } finally {
+      if (had) held.p2pMaxConnections = old;
+      else delete held.p2pMaxConnections;
+    }
+  });
 
   it("refuses a connection from an address that is not a neighbour", async () => {
     const socket = connect("10.0.0.99");

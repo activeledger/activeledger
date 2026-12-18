@@ -63,6 +63,7 @@ describe("Host P2P connections (Activenetwork)", () => {
       socket.remoteAddress = remoteAddress;
       socket.setNoDelay = (v: boolean) => noDelay.push(v);
       socket.destroy = () => destroyed++;
+      socket.setTimeout = () => undefined;
       host.p2pConnection(socket);
       return { socket };
     };

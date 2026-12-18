@@ -305,6 +305,10 @@ describe("Host with P2P and hybrid listeners (cov)", () => {
       expect(seen[1][2].$umid).to.equal("later");
     });
 
+    it("limits how many connections the server holds", () => {
+      expect(host.p2pServer.maxConnections).to.equal(1024);
+    });
+
     it("logs a socket error instead of crashing", async () => {
       const s = await connect();
       await new Promise((r) => setTimeout(r, 30));

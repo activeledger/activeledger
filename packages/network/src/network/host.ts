@@ -1022,6 +1022,32 @@ export class Host extends Home {
   }
 
   /**
+   * Most connections the P2P TCP server holds at once (`p2pMaxConnections`).
+   * Only neighbours are kept, so the default leaves plenty of room.
+   *
+   * @private
+   * @static
+   */
+  private static p2pMaxConnections(): number {
+    const value = ActiveOptions.get<number>("p2pMaxConnections", 1024);
+    return Number.isInteger(value) && value > 0 ? value : 1024;
+  }
+
+  /**
+   * How long a P2P connection may send nothing before it is closed
+   * (`p2pIdleTimeoutSeconds`, 0 for never). The P2P stream has no keepalive
+   * of its own, so this is long: a neighbour whose connection is closed
+   * reconnects within seconds and sends over HTTP until it has.
+   *
+   * @private
+   * @static
+   */
+  private static p2pIdleTimeoutMs(): number {
+    const value = ActiveOptions.get<number>("p2pIdleTimeoutSeconds", 300);
+    return typeof value === "number" && value >= 0 ? value * 1000 : 300000;
+  }
+
+  /**
    * One P2P connection: frames of [SenderRef (40)][Length (4)][Payload] are
    * read off the socket as they arrive and each is handed to the endpoints
    *
@@ -1040,6 +1066,14 @@ export class Host extends Home {
       return;
     }
     ActiveLogger.info(`P2P TCP connection accepted from ${socket.remoteAddress}`);
+    const idle = Host.p2pIdleTimeoutMs();
+    if (idle) {
+      socket.setTimeout(idle);
+      socket.on("timeout", () => {
+        ActiveLogger.info(`P2P TCP connection from ${socket.remoteAddress} idle, closing`);
+        socket.destroy();
+      });
+    }
     let chunks: Buffer[] = [];
     let bufferLength = 0;
 
@@ -1143,6 +1177,7 @@ export class Host extends Home {
       this.p2pServer = net.createServer((socket: net.Socket) =>
         this.p2pConnection(socket)
       );
+      this.p2pServer.maxConnections = Host.p2pMaxConnections();
 
       // P2P port is main port + 1
       const p2pPort = parseInt(ActiveInterfaces.getBindingDetails("port")) + 1;
