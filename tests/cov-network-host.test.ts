@@ -464,20 +464,6 @@ describe("Host private helpers (cov)", () => {
     });
   });
 
-  describe("parseIp6", () => {
-    const parse = (s: string) => H.parseIp6.call(host(), s);
-    it("expands the unspecified address and compressed runs of zero", () => {
-      expect(parse("::")).to.deep.equal([0, 0, 0, 0, 0, 0, 0, 0]);
-      expect(parse("::1")).to.deep.equal([0, 0, 0, 0, 0, 0, 0, 1]);
-      expect(parse("fe80::1")).to.deep.equal([0xfe80, 0, 0, 0, 0, 0, 0, 1]);
-      expect(parse("2001:db8::ff")).to.deep.equal([0x2001, 0xdb8, 0, 0, 0, 0, 0, 0xff]);
-    });
-    it("reads a full address group by group", () => {
-      expect(parse("1:2:3:4:5:6:7:8")).to.deep.equal([1, 2, 3, 4, 5, 6, 7, 8].map((n) => n));
-      expect(parse("0:0:0:0:0:ffff:7f00:1")).to.deep.equal([0, 0, 0, 0, 0, 0xffff, 0x7f00, 1]);
-    });
-  });
-
   describe("readBuffer", () => {
     const fakeRes = () => {
       const res: any = { writable: true, aborted: false, writes: [] as any[] };

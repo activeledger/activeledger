@@ -31,6 +31,7 @@ import {
   ActiveGZip,
   ActiveClone,
 } from "@activeledger/activeoptions";
+import { clientAddress } from "@activeledger/activeutilities";
 import { ActiveProtocol } from "@activeledger/activeprotocol";
 import { ActiveCrypto } from "@activeledger/activecrypto";
 import { ActiveLogger, ActiveTiming } from "@activeledger/activelogger";
@@ -1175,24 +1176,12 @@ export class Host extends Home {
       const method = req.getMethod().toUpperCase();
       const url = req.getUrl();
 
-      let ipFrom = Buffer.from(
-        res.getProxiedRemoteAddressAsText().byteLength
-          ? res.getProxiedRemoteAddressAsText()
-          : res.getRemoteAddressAsText()
-      ).toString();
-
-      if (ipFrom.indexOf(":") !== -1) {
-        // Convert it to ip4 (this should be save as just for firewall)
-        const ip6 = this.parseIp6(ipFrom);
-        ipFrom =
-          (ip6[6] >> 8) +
-          "." +
-          (ip6[6] & 0xff) +
-          "." +
-          (ip6[7] >> 8) +
-          "." +
-          (ip6[7] & 0xff);
-      }
+      // The socket's own address; a PROXY protocol address only from a trusted proxy
+      const ipFrom = clientAddress(
+        Buffer.from(res.getRemoteAddressAsText()).toString(),
+        Buffer.from(res.getProxiedRemoteAddressAsText()).toString(),
+        ActiveOptions.get<any>("security", {})?.trustedProxies
+      );
 
       if (method === "POST") {
         // Read from Buffer - bounded, so one request cannot exhaust memory.
@@ -1454,31 +1443,6 @@ export class Host extends Home {
       });
     });
   }
-  // https://stackoverflow.com/questions/2786632/how-can-i-convert-ipv6-address-to-ipv4-address/23147817#23147817
-  private parseIp6(str: string) {
-    //init
-    var ar = new Array();
-    for (var i = 0; i < 8; i++) ar[i] = 0;
-    //check for trivial IPs
-    if (str == "::") return ar;
-    //parse
-    var sar = str.split(":");
-    var slen = sar.length;
-    if (slen > 8) slen = 8;
-    var j = 0;
-    for (var i = 0; i < slen; i++) {
-      //this is a "::", switch to end-run mode
-      if (i && sar[i] == "") {
-        j = 9 - slen + i;
-        continue;
-      }
-      ar[j] = parseInt("0x0" + sar[i]);
-      j++;
-    }
-
-    return ar;
-  }
-
   private async makeSureNotBuffer(obj: unknown): Promise<unknown>;
   private async makeSureNotBuffer(obj: {
     type: string;
@@ -3636,9 +3600,9 @@ export class Host extends Home {
   private isLoopback(remoteAddr?: string): boolean {
     if (!remoteAddr) return false;
     const addr = remoteAddr.startsWith("::ffff:") ? remoteAddr.slice(7) : remoteAddr;
-    // The listener folds IPv6 into dotted form before this runs, and "::1"
-    // comes out of that as 0.0.0.1.
-    return addr === "::1" || addr === "0.0.0.1" || addr.startsWith("127.");
+    // The listener folds only IPv4-mapped addresses into dotted form, so
+    // IPv6 loopback arrives as "::1".
+    return addr === "::1" || addr.startsWith("127.");
   }
 
   private firewallCheck(requester: string, remoteAddr: string): boolean {

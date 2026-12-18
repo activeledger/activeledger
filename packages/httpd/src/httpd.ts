@@ -21,7 +21,7 @@
  * SOFTWARE.
  */
 //import { ActiveLogger } from "@activeledger/activelogger";
-import { ActiveGZip } from "@activeledger/activeutilities";
+import { ActiveGZip, clientAddress } from "@activeledger/activeutilities";
 import { App, HttpResponse, TemplatedApp, us_listen_socket, us_listen_socket_close } from "uWebSockets.js";
 
 export interface IActiveHttpResponse extends HttpResponse { }
@@ -102,6 +102,12 @@ export class ActiveHttpd {
    * Compiled route Handler
    */
   private compiled: any = {};
+
+  /**
+   * Peer addresses allowed to name the client address with a PROXY
+   * protocol header. Empty: the socket's own address is always used.
+   */
+  public trustedProxies: string[] = [];
 
   /**
    * Creates an instance of ActiveHttpd. CORS is always allowed - see
@@ -197,8 +203,12 @@ export class ActiveHttpd {
       const url2 = req.getUrl();
       const path = url2.split("?")[0];
 
-      const remoteAddress = res.getProxiedRemoteAddressAsText().byteLength ? res.getProxiedRemoteAddressAsText() : res.getRemoteAddressAsText();
-      let ipFrom = Buffer.from(remoteAddress).toString();
+      // The socket's own address; a PROXY protocol address only from a trusted proxy
+      const ipFrom = clientAddress(
+        Buffer.from(res.getRemoteAddressAsText()).toString(),
+        Buffer.from(res.getProxiedRemoteAddressAsText()).toString(),
+        this.trustedProxies
+      );
 
       const pathSegments = (path as string)
         .split("/")
