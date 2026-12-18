@@ -3258,6 +3258,13 @@ export class Endpoints {
   ): Promise<any> {
     return new Promise(async (resolve, reject) => {
       let data: Buffer;
+      // Bodies from outside the node: msgpack or JSON only, and gzip no
+      // larger than a request may be
+      const untrusted = {
+        trusted: false,
+        maxOutputLength:
+          ActiveOptions.get<any>("security", {})?.maxRequestBytes ?? 16 * 1024 * 1024,
+      };
 
       // A plain JSON body arrives here already decoded to a string. The general
       // route below would encode it to a Buffer only for deserialize to decode
@@ -3300,7 +3307,7 @@ export class Endpoints {
 
       try {
         if (!parsedDirect) {
-          bodyObject = await ActiveClone.deserialize(data);
+          bodyObject = await ActiveClone.deserialize(data, untrusted);
         }
 
         // Internal Transaction Messaging (Encrypted & Signing Security)
@@ -3314,7 +3321,8 @@ export class Endpoints {
               ActiveOptions.get<any>("security", {}).encryptedConsensus
             ) {
               bodyObj.$packet = await ActiveClone.deserialize(
-                Buffer.from(host.decrypt(bodyObj.$packet), "base64")
+                Buffer.from(host.decrypt(bodyObj.$packet), "base64"),
+                untrusted
               );
             }
           }
