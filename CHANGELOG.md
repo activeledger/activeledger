@@ -2,38 +2,60 @@
 
 ## [5.12.0] - unreleased
 
-Performance and memory work, with no change to what a node computes or to any document on disk. On a four node loopback
-network the combined changes raised the rate a node sustains: writes from 1400 to 1600 a second, reads from 2200 to
-2500 and reads of a locked stream from 2000 to 2800. One part needs a new build level: see **Upgrading**.
+A performance and memory release, with hardening of the node's inputs. Nothing a node computes changes and no document on
+disk changes. On a four node loopback network (300 users, open-loop test, same machine, master against this release) the
+rate a node sustains rose:
+
+| Load | 5.11.4 | 5.12.0 |
+|---|---|---|
+| Writes (sustained, p99 under 3 s) | 1400 a second | 1600 a second |
+| Reads | 2200 a second | 2500 a second |
+| Reads of a locked stream | 2000 a second | 2800 a second |
+| Writes, p50 latency at the top rate | 115 ms | 58 ms |
+| Storage process memory under load, per node | about 325 MB | about 297 MB |
+
+One part of the speed-up needs a new build level, so a network gets it only when `build` is raised: see **Upgrading**.
+The figures are from one machine and vary run to run by a step of the test's rate; treat them as the size of the effect.
 
 ### Upgrading
-- **Raise `build` to `51200` on every node once all are upgraded** (see [Nodes](docs/guide/operate/nodes.md)). From that
-  level nodes write the messages they send each other as plain msgpack maps, which are faster to pack and unpack and a
-  little larger. A node on an earlier release reads them as `Map` objects and fails, so the level must not be raised
-  until every node runs 5.12.0 or later. Until it is raised nothing changes on the wire. New nodes start at `51200`.
-  A node of this release reads both forms from the first start.
-  A node of this release starts with `build` `51200`, so a new 5.12.0 node that joins a network still on an earlier build
-  must have `build` lowered in its `config.json` to the network's level before it starts, as for any build level.
-  Likewise, a node rolled back to an earlier release after the level was raised cannot read its peers.
+1. **Upgrade every node to 5.12.0.** Nothing changes on the wire yet: the new reader accepts both forms of a message
+   from the first start, and the writer keeps the old form until `build` is raised.
+2. **Raise `build` to `51200` on every node once all are upgraded** (see [Nodes](docs/guide/operate/nodes.md)). From that
+   level a node writes the messages it sends other nodes as plain msgpack maps, which are faster to pack and unpack and
+   25 to 50% larger. A node on an earlier release reads a plain map as a `Map` and fails, so the level must not be
+   raised until every node runs 5.12.0 or later. Nodes read both forms, so raising it one node at a time is safe.
+3. **A new node starts at build `51200`.** One that joins a network still on an earlier build must have `build` lowered in
+   its `config.json` to the network's level before it starts, as for any build level. A node rolled back to an earlier
+   release after the level was raised cannot read its peers.
+4. **A new setting, `security.trustedProxies`** (a list of addresses, empty by default), is described under **Changed**.
+   A node behind a proxy that speaks the PROXY protocol must list the proxy there.
 
 ### Changed
-- **Faster messages between nodes.** The reader accepts plain maps (all builds), and the writer uses them at build
-  `51200` and above. Documents on disk and the storage socket keep their format.
-- **Less work in the worker for each transaction.** The memory check runs at most every 100 ms instead of on every
-  message, the contract egress policy is worked out once for a transaction instead of once for each request it makes,
-  and the checks for a contract file and for a locked transaction no longer wait on an asynchronous `stat`.
-- **A response that took a normal time is logged as debug, not info.** One that takes longer than a second is still
-  logged as info.
+- **Faster messages between nodes.** The msgpack reader (`ActiveClone.deserialize`) now reads plain maps as objects, on
+  every build. The writer uses plain maps for messages to other nodes at build `51200` and above. Documents on disk, the
+  storage socket and hybrid frames keep their format.
+- **Less work in the worker for each transaction** (about 14% less worker CPU for a transaction):
+  - The memory check (`process.memoryUsage.rss()`, a system call) runs at most every 100 ms instead of on every message,
+    and is timed with a monotonic clock so a wall clock that steps back cannot pause it. A worker over its limit is
+    still reported once and swapped out, a moment later.
+  - The contract egress policy is worked out once for a transaction, not once for each request the contract makes. The
+    budget, in-flight count and end state are still kept per call.
+  - The checks for a contract file and for a locked transaction use a synchronous `stat` and no longer queue on the
+    thread pool. Any failure still counts as the file being absent.
+- **A response that took a normal time is logged as debug, not info.** One slower than a second is still logged as info,
+  so a log search for slow responses is unchanged; a search for every `[RR]` line needs debug logging on.
 - **The events and errors databases use an 8 MB LevelDB write buffer instead of 64 MB.** Each takes about a kilobyte a
-  transaction, and the storage process used about 28 MB (9%) less memory under load. `db.selfhost.writeBufferMb` and
-  `ACTIVE_LEVEL_WRITE_BUFFER_MB` still set it when given. Only how often LevelDB flushes changes.
+  transaction, so the larger buffer was only held resident. `db.selfhost.writeBufferMb` and
+  `ACTIVE_LEVEL_WRITE_BUFFER_MB` still set it when given, and then apply to every database. Only how often LevelDB flushes
+  changes. A custom database with `event` or `error` in its name gets the smaller buffer too.
 - **A storage reply is written to the socket with one copy instead of two.** The bytes are the same.
 
 ### Fixed
-- **A slow memory leak on a node that sees far-future `$expire` traffic.** The set of minutes a marker was written for
-  was never emptied; it is now pruned with the other two sets once a minute has passed. The same sweep now also runs
-  when a node's commits are all far off, or its held count has reached the cap, where it was skipped before and the held
-  umids of passed minutes were never freed.
+- **A slow memory leak on a node that sees far-future `$expire` traffic.** The set of minutes a far-off marker was
+  written for was never emptied (one number for each distinct minute for the life of the process); it is now pruned with
+  the other two sets once a minute has passed. The same sweep now also runs when a node's commits are all far off, or its
+  held count has reached its cap, where it was skipped before and the umids of passed minutes were never freed, so every
+  later `$expire` transaction asked storage until a restart.
 - **The history repair memory is swept at most once a second.** With more than 1000 streams tracked it was copied and
   walked on every commit.
 
