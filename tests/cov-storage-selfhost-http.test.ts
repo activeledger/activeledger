@@ -177,6 +177,14 @@ describe("Storage process HTTP API (selfhost)", function () {
       });
     }
 
+    it("answers a document read or delete in an invalid database with an error, and stays up", async () => {
+      const get = await s.req("GET", "/notadatabase/doc1");
+      expect(get.status).to.equal(500);
+      const del = await s.req("DELETE", "/notadatabase/doc1");
+      expect(del.status).to.equal(500);
+      expect((await s.req("GET", "/")).status).to.equal(200);
+    });
+
     it("still deletes a database with a valid name", async () => {
       await s.req("POST", "/activeledgerok", { _id: "d1" });
       const r = await s.req("DELETE", "/activeledgerok");

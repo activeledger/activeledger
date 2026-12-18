@@ -318,18 +318,11 @@ import { IActiveHttpResponse } from "@activeledger/httpd/lib/httpd";
    * @param {string} path
    * @returns {Promise<any>}
    */
-  const genericGet = (dbLoc: string, path: string): Promise<any> => {
+  const genericGet = async (dbLoc: string, path: string): Promise<any> => {
     // Get Database
-    return new Promise(async (resolve, reject) => {
-      // Get Database
-      const db = getDB(dbLoc);
-      // Filter
-      db.get(filterPrefix(decodeURIComponent(path), dbLoc))
-        .then((doc: unknown) => resolve(doc))
-        .catch((e: unknown) => {
-          reject(e);
-        });
-    });
+    const db = getDB(dbLoc);
+    // Filter
+    return await db.get(filterPrefix(decodeURIComponent(path), dbLoc));
   };
 
   /**
@@ -340,17 +333,11 @@ import { IActiveHttpResponse } from "@activeledger/httpd/lib/httpd";
    * @param {string} path
    * @returns {Promise<any>}
    */
-  const genericDelete = (dbLoc: string, docName: string): Promise<any> => {
-    return new Promise(async (resolve, reject) => {
-      // Get Database
-      const db = getDB(dbLoc);
-      try {
-        await db.del(filterPrefix(docName, dbLoc));
-        return resolve({ success: "ok" });
-      } catch (e) {
-        return reject(e);
-      }
-    });
+  const genericDelete = async (dbLoc: string, docName: string): Promise<any> => {
+    // Get Database
+    const db = getDB(dbLoc);
+    await db.del(filterPrefix(docName, dbLoc));
+    return { success: "ok" };
   };
 
   // TODO : Verify request source
