@@ -5,7 +5,29 @@ import {
   checkDoc,
   prepareAllDocs,
   filterPrefix,
+  backupFilePath,
 } from "../packages/storage/src/selfhost-helpers";
+
+describe("selfhost-helpers backupFilePath", () => {
+  const DIR = "/node/_backups";
+
+  it("puts a plain name inside the backup folder", () => {
+    expect(backupFilePath(DIR, "ledger-2026.alb")).to.equal("/node/_backups/ledger-2026.alb");
+    expect(backupFilePath(DIR, "1797631390324.alb")).to.equal("/node/_backups/1797631390324.alb");
+  });
+
+  for (const name of [".identity", "config.json", "CONFIG.JSON", "config.json.bak", "..", ".", "../x", "/etc/passwd", "a/b", "a\\b", "", "a b", "x".repeat(201)]) {
+    it(`refuses ${JSON.stringify(name.length > 20 ? name.slice(0, 10) + "..." : name)}`, () => {
+      expect(backupFilePath(DIR, name)).to.equal(null);
+    });
+  }
+
+  it("refuses a value that is not a string", () => {
+    for (const value of [undefined, null, 5, {}, ["a"]]) {
+      expect(backupFilePath(DIR, value)).to.equal(null);
+    }
+  });
+});
 
 describe("selfhost-helpers isValidDbName", () => {
   it("accepts the base name and suffixed names", () => {

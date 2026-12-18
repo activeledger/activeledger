@@ -345,7 +345,10 @@ export class CLIHandler {
 
       try {
         ActiveLogger.info("Starting Backup Process");
-        let a = await compactDb.backup(filename);
+        // "--backup" alone parses as true and "--backup 2026" as a number
+        const name = typeof filename === "string" || typeof filename === "number" ? String(filename) : undefined;
+        const reply: any = await compactDb.backup(name);
+        if (reply?.data?.error) throw new Error(reply.data.error);
       } catch (e) {
         ActiveLogger.error(e, "Backup Failed");
       }
@@ -374,7 +377,8 @@ export class CLIHandler {
 
       try {
         ActiveLogger.info("Starting Restore Process");
-        let a = await compactDb.restore(filename);
+        const reply: any = await compactDb.restore(String(filename));
+        if (reply?.data?.error) throw new Error(reply.data.error);
       } catch (e) {
         ActiveLogger.error(e, "Restore Failed");
       }

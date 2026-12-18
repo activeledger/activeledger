@@ -323,14 +323,15 @@ describe("Storage process lifecycle (selfhost)", function () {
       s?.cleanup();
     });
 
-    const exists = (f: string) => fs.existsSync(path.join(s.dir, f));
+    const exists = (f: string) => fs.existsSync(path.join(s.dir, "_backups", f));
 
-    it("writes the database to the named file in the working directory", async () => {
+    it("writes the database to the named file in the _backups folder", async () => {
       const r = await s.req("POST", "/activeledger/_backup", { filename: "one.alb" });
       expect(r.status).to.equal(200);
       expect(r.json).to.deep.equal({ status: "started" });
       await waitFor("backup", () => exists("one.alb") && !exists("one.alb.status"));
-      const text = fs.readFileSync(path.join(s.dir, "one.alb"), "utf8");
+      expect(fs.statSync(path.join(s.dir, "_backups")).mode & 0o777).to.equal(0o700);
+      const text = fs.readFileSync(path.join(s.dir, "_backups", "one.alb"), "utf8");
       const docs = text
         .split("\n")
         .filter((l) => l.trim())
@@ -340,11 +341,12 @@ describe("Storage process lifecycle (selfhost)", function () {
     });
 
     it("names the file by timestamp when none is given", async () => {
-      const before = fs.readdirSync(s.dir).filter((f) => f.endsWith(".alb"));
+      const dir = path.join(s.dir, "_backups");
+      const before = fs.readdirSync(dir).filter((f) => f.endsWith(".alb"));
       const r = await s.req("POST", "/activeledger/_backup", {});
       expect(r.json).to.deep.equal({ status: "started" });
       await waitFor("default backup", () => {
-        const now = fs.readdirSync(s.dir);
+        const now = fs.readdirSync(dir);
         return (
           now.some((f) => /^\d+\.alb$/.test(f) && !before.includes(f)) &&
           !now.some((f) => f.endsWith(".status"))
@@ -374,6 +376,11 @@ describe("Storage process lifecycle (selfhost)", function () {
       ["a number", 5],
       ["null", null],
       ["an object", { a: 1 }],
+      ["the node's key file", ".identity"],
+      ["the node's config", "config.json"],
+      ["a copy of the node's config", "config.json.bak"],
+      ["a name starting with a dot", ".hidden.alb"],
+      ["a name with a space", "a b.alb"],
     ] as Array<[string, unknown]>) {
       it(`refuses to back up to ${label}`, async () => {
         const r = await s.req("POST", "/activeledger/_backup", { filename });
@@ -381,6 +388,8 @@ describe("Storage process lifecycle (selfhost)", function () {
         expect(fs.existsSync(path.join(s.dir, "..", "escape.alb"))).to.equal(false);
         expect(exists("sub")).to.equal(false);
         expect(fs.existsSync("/tmp/escape.alb")).to.equal(false);
+        expect(fs.existsSync(path.join(s.dir, ".identity"))).to.equal(false);
+        expect(fs.existsSync(path.join(s.dir, "config.json"))).to.equal(false);
       });
 
       it(`refuses to restore from ${label}`, async () => {
@@ -403,9 +412,24 @@ describe("Storage process lifecycle (selfhost)", function () {
       expect(h.status).to.equal(200);
     });
 
+    it("refuses to write over an existing file (409) and leaves it as it was", async () => {
+      fs.writeFileSync(path.join(s.dir, "_backups", "kept.alb"), "keep me");
+      const r = await s.req("POST", "/activeledger/_backup", { filename: "kept.alb" });
+      expect(r.status).to.equal(409);
+      expect(fs.readFileSync(path.join(s.dir, "_backups", "kept.alb"), "utf8")).to.equal("keep me");
+      expect(exists("kept.alb.status")).to.equal(false);
+    });
+
+    it("does not read a file outside the _backups folder", async () => {
+      // Same name as a backup, but in the node folder: only _backups is read
+      fs.copyFileSync(path.join(s.dir, "_backups", "one.alb"), path.join(s.dir, "outside.alb"));
+      const r = await s.req("POST", "/activeledgeroutside/_restore", { filename: "outside.alb" });
+      expect(r.status).to.equal(404);
+    });
+
     it("answers a backup that cannot be written with a JSON error and stays alive", async () => {
-      // A directory in the way of the file makes the write fail
-      fs.mkdirSync(path.join(s.dir, "blocked.alb"));
+      // A directory in the way of the status file makes the write fail
+      fs.mkdirSync(path.join(s.dir, "_backups", "blocked.alb.status"));
       const r = await s.req("POST", "/activeledger/_backup", { filename: "blocked.alb" });
       expect(r.status).to.equal(500);
       expect(r.json).to.have.property("error");

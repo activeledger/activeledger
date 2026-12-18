@@ -1,9 +1,6 @@
 import { createHash } from "crypto";
 import * as fs from "fs";
-import {
-  createWriteStream,
-  createReadStream,
-} from "fs";
+import { createReadStream } from "fs";
 import { ActiveLogger } from "@activeledger/activelogger";
 import { EventEmitter } from "events";
 import { newLineTransform } from "./newlinestream";
@@ -274,8 +271,16 @@ export class LevelMe {
     if (!filename) {
       filename = `${Date.now()}.alb`;
     }
-    await fs.promises.writeFile(`${filename}.status`, filename);
-    const writer = createWriteStream(filename);
+    // Never over an existing file: opening fails with EEXIST
+    const handle = await fs.promises.open(filename, "wx");
+    try {
+      await fs.promises.writeFile(`${filename}.status`, filename);
+    } catch (err) {
+      await handle.close();
+      await fs.promises.unlink(filename).catch(() => undefined);
+      throw err;
+    }
+    const writer = handle.createWriteStream();
 
     return new Promise((resolve, reject) => {
       // Values are stored serialised (binary), not as text, so each one is
