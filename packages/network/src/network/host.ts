@@ -31,7 +31,7 @@ import {
   ActiveGZip,
   ActiveClone,
 } from "@activeledger/activeoptions";
-import { clientAddress } from "@activeledger/activeutilities";
+import { clientAddress, normaliseAddress } from "@activeledger/activeutilities";
 import { ActiveProtocol } from "@activeledger/activeprotocol";
 import { ActiveCrypto } from "@activeledger/activecrypto";
 import { ActiveLogger, ActiveTiming } from "@activeledger/activelogger";
@@ -964,6 +964,53 @@ export class Host extends Home {
     });
   }
 
+  /** Peers already reported for a PROXY header that was not used */
+  private static proxyWarned = new Set<string>();
+
+  /**
+   * A request carried a PROXY protocol header. When its address was not
+   * used (the peer is not in security.trustedProxies), say so once per peer.
+   *
+   * @private
+   * @static
+   */
+  private static proxyHeaderSeen(peer: string, proxied: string, used: string): void {
+    const from = normaliseAddress(peer);
+    if (used !== from || normaliseAddress(proxied) === from) return;
+    if (Host.proxyWarned.has(from) || Host.proxyWarned.size >= 1024) return;
+    Host.proxyWarned.add(from);
+    ActiveLogger.warn(
+      `PROXY protocol header from ${from} ignored: it is not listed in security.trustedProxies`
+    );
+  }
+
+  /**
+   * Warns about security.trustedProxies entries that are not an IP address:
+   * entries are compared as exact addresses, so a range or a host name
+   * matches nothing.
+   *
+   * @private
+   * @static
+   * @returns {string[]} the entries that are not used
+   */
+  private static checkTrustedProxies(): string[] {
+    const list = ActiveOptions.get<any>("security", {})?.trustedProxies;
+    if (list === undefined) return [];
+    const entries = Array.isArray(list) ? list : [list];
+    const unused = entries.filter(
+      (entry: unknown) => typeof entry !== "string" || !net.isIP(normaliseAddress(entry))
+    );
+    for (const entry of unused) {
+      ActiveLogger.warn(
+        `security.trustedProxies entry ${JSON.stringify(entry)} is not an IP address and is not used (ranges and host names are not supported)`
+      );
+    }
+    if (!Array.isArray(list)) {
+      ActiveLogger.warn("security.trustedProxies must be a list of IP addresses; it is not used");
+    }
+    return unused;
+  }
+
   /**
    * Should this node run the P2P TCP server (`p2pStreamServer`)
    *
@@ -1089,6 +1136,8 @@ export class Host extends Home {
     // A neighbour just became home: send it the transactions still in flight
     Neighbour.onHome = (reference) => this.peerHome(reference);
 
+    Host.checkTrustedProxies();
+
     if (Host.p2pServerWanted()) {
       // Start P2P TCP Server
       this.p2pServer = net.createServer((socket: net.Socket) =>
@@ -1202,11 +1251,14 @@ export class Host extends Home {
       const url = req.getUrl();
 
       // The socket's own address; a PROXY protocol address only from a trusted proxy
+      const peer = Buffer.from(res.getRemoteAddressAsText()).toString();
+      const proxied = Buffer.from(res.getProxiedRemoteAddressAsText()).toString();
       const ipFrom = clientAddress(
-        Buffer.from(res.getRemoteAddressAsText()).toString(),
-        Buffer.from(res.getProxiedRemoteAddressAsText()).toString(),
+        peer,
+        proxied,
         ActiveOptions.get<any>("security", {})?.trustedProxies
       );
+      if (proxied) Host.proxyHeaderSeen(peer, proxied, ipFrom);
 
       if (method === "POST") {
         // Read from Buffer - bounded, so one request cannot exhaust memory.

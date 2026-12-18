@@ -106,6 +106,8 @@ export class ActiveHttpd {
   /**
    * Peer addresses allowed to name the client address with a PROXY
    * protocol header. Empty: the socket's own address is always used.
+   * The only user of this class is the storage process, which leaves it
+   * empty and does not read the client address.
    */
   public trustedProxies: string[] = [];
 
