@@ -221,7 +221,8 @@ describe("ActiveHttpd gzip body limit", () => {
     httpd = new ActiveHttpd();
     httpd.use("/echo", "POST", async (incoming: any) => ({ size: JSON.stringify(incoming.body).length }));
     httpd.listen(0);
-    await new Promise((r) => setTimeout(r, 200));
+    // Listening once the listen socket is set
+    while (!(httpd as any).listenSocket) await new Promise((r) => setImmediate(r));
     port = us_socket_local_port((httpd as any).listenSocket);
   });
   after(() => httpd.shutdown(false));

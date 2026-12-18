@@ -104,7 +104,8 @@ describe("ActiveHttpd remote address", () => {
       return { ip: seen };
     });
     httpd.listen(0);
-    await new Promise((r) => setTimeout(r, 200));
+    // Listening once the listen socket is set
+    while (!(httpd as any).listenSocket) await new Promise((r) => setImmediate(r));
     port = us_socket_local_port((httpd as any).listenSocket);
   });
 
