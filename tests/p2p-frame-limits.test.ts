@@ -31,7 +31,7 @@ function header(sender: string, length: number): Buffer {
 const frameOf = (sender: string, body: Buffer) => Buffer.concat([header(sender, body.length), body]);
 
 /** Flag byte 0x01 (gzip) and a body that inflates to `size` bytes */
-const gzipBomb = (size: number) => Buffer.concat([Buffer.from([0x01]), gzipSync(Buffer.alloc(size))]);
+const compressedZeros = (size: number) => Buffer.concat([Buffer.from([0x01]), gzipSync(Buffer.alloc(size))]);
 
 describe("ActiveClone.deserialize from an untrusted source", () => {
   it("refuses V8 serialised data when not trusted, and still reads it when trusted", async () => {
@@ -48,11 +48,11 @@ describe("ActiveClone.deserialize from an untrusted source", () => {
   });
 
   it("refuses gzip that inflates past maxOutputLength", async () => {
-    const bomb = gzipBomb(LIMIT * 10);
-    expect(bomb.length).to.be.lessThan(LIMIT);
+    const small = compressedZeros(LIMIT * 10);
+    expect(small.length).to.be.lessThan(LIMIT);
     let err: any;
     try {
-      await ActiveClone.deserialize(bomb, { trusted: false, maxOutputLength: LIMIT });
+      await ActiveClone.deserialize(small, { trusted: false, maxOutputLength: LIMIT });
     } catch (e) {
       err = e;
     }
@@ -192,13 +192,13 @@ describe("Host P2P socket limits", () => {
   it("drops a small gzip body that inflates past the request limit", async () => {
     const socket = connect();
     // Valid compressed msgpack, so only the inflate limit can refuse it
-    const bomb = await ActiveClone.serialize(
-      { $umid: "bomb", pad: "z".repeat(LIMIT * 10) },
+    const large = await ActiveClone.serialize(
+      { $umid: "large", pad: "z".repeat(LIMIT * 10) },
       { enableCompression: true }
     );
-    expect(bomb[0]).to.equal(0x01);
-    expect(bomb.length).to.be.lessThan(LIMIT);
-    socket.emit("data", frameOf("bomb", bomb));
+    expect(large[0]).to.equal(0x01);
+    expect(large.length).to.be.lessThan(LIMIT);
+    socket.emit("data", frameOf("large", large));
     await settle();
     expect(handled).to.have.length(0);
     expect(warns.some((w) => w.includes("P2P dropped malformed frame"))).to.equal(true);
@@ -241,9 +241,9 @@ describe("ActiveHttpd gzip body limit", () => {
     });
 
   it("answers 413 to a gzip body that inflates past the limit", async () => {
-    const bomb = gzipSync(Buffer.alloc(ActiveGZip.MAX_INFLATED_BYTES + 1, 0x20));
-    expect(bomb.length).to.be.lessThan(1024 * 1024);
-    expect(await post(bomb)).to.equal(413);
+    const large = gzipSync(Buffer.alloc(ActiveGZip.MAX_INFLATED_BYTES + 1, 0x20));
+    expect(large.length).to.be.lessThan(1024 * 1024);
+    expect(await post(large)).to.equal(413);
   });
 
   it("reads a gzip body inside the limit", async () => {

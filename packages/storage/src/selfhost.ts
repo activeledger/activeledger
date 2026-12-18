@@ -232,7 +232,7 @@ import { IActiveHttpResponse } from "@activeledger/httpd/lib/httpd";
 
   // Delete Database
   http.use("*", "DELETE", async (incoming: IActiveHttpIncoming) => {
-    // The name becomes a folder path: ".." would be the node folder itself
+    // Only valid database names map to folders
     if (!isValidDbName(incoming.url[0])) {
       throw { status: 400, error: "Invalid database name" };
     }

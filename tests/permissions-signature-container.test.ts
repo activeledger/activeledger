@@ -6,10 +6,9 @@ import { expect } from "chai";
 import "mocha";
 
 /**
- * The signature container for a stream in $sigs must be a signature string
- * or an object of authority hash to signature with at least one entry.
- * Anything else (an empty object, an array, null, a number) holds no
- * signature and must be refused with 1220, for inputs and for signed outputs.
+ * The signature container for a stream in $sigs is a signature string or
+ * an object of authority hash to signature with at least one entry. Any
+ * other value is refused with 1220, for inputs and for signed outputs.
  */
 
 const STREAM = "7a1f9d3a7b2e4c6d8f0a1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f501";
@@ -90,15 +89,15 @@ for (const inputs of [true, false]) {
 
   describe(`PermissionsChecker - ${side.toLowerCase()} signature container`, () => {
     const refused: [string, (tx: any) => any][] = [
-      ["an empty object", () => ({})],
-      ["an empty array", () => []],
+      ["an object with no entries", () => ({})],
+      ["an array", () => []],
       ["null", () => null],
       ["a number", () => 1],
-      ["an array holding a valid signature", (tx) => [owner.kp.sign(tx)]],
+      ["an array of signature strings", (tx) => [owner.kp.sign(tx)]],
     ];
 
     for (const [name, value] of refused) {
-      it(`refuses ${name} as the signature (1220)`, async () => {
+      it(`requires a signature string or a list with at least one signature, so refuses ${name} (1220)`, async () => {
         const err = await rejection(
           run(inputs, (tx) => ({ [STREAM]: value(tx) }))
         );
@@ -133,7 +132,7 @@ for (const inputs of [true, false]) {
       expect(await run(inputs, (tx) => ({ [STREAM]: owner.kp.sign(tx) }))).to.have.length(1);
     });
 
-    it("refuses an empty object on a stream with only a public key (1220)", async () => {
+    it("requires a signature string on a stream with only a public key (1220)", async () => {
       const err = await rejection(
         run(inputs, () => ({ [STREAM]: {} }), { authorities: undefined, public: owner.pub, type: "rsa" })
       );

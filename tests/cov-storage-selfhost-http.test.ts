@@ -160,13 +160,13 @@ describe("Storage process HTTP API (selfhost)", function () {
     });
 
     for (const [label, name] of [
-      ["the parent folder", ".."],
-      ["the data folder itself", "."],
-      ["an encoded path", "a%2Fb"],
-      ["an encoded parent folder", "%2E%2E"],
+      ["two dots", ".."],
+      ["one dot", "."],
+      ["an encoded slash", "a%2Fb"],
+      ["encoded dots", "%2E%2E"],
       ["a name that is not a database", "notadatabase"],
     ]) {
-      it(`refuses to delete ${label} as a database (400) and removes nothing`, async () => {
+      it(`answers 400 to deleting ${label} as a database and keeps every file`, async () => {
         fs.writeFileSync(path.join(s.dir, "keep-node.txt"), "x");
         fs.writeFileSync(path.join(s.dir, "data", "keep-data.txt"), "x");
         const r = await s.req("DELETE", `/${name}`);

@@ -40,9 +40,8 @@ export const isValidDbName = (name: string): boolean =>
 /**
  * The path of a backup file named by an HTTP request, inside the backup
  * folder, or null when the name is not allowed. Only a plain name of
- * letters, digits, ".", "_" and "-" is allowed, not starting with "." (so
- * never .identity or "..") and not config.json or a copy of it, so a request
- * can never reach the node's key, its config or anything outside the folder.
+ * letters, digits, ".", "_" and "-" is allowed, not starting with "." and
+ * not config.json or a copy of it.
  * A name ending ".status" is refused too: that is the status file a running
  * backup or restore keeps next to its file. So are a name ending in "." or
  * "-" and the Windows device names (CON, PRN, AUX, NUL, COM1-9, LPT1-9).

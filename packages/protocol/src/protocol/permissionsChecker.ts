@@ -526,7 +526,7 @@ export class PermissionsChecker {
     } else if (typeof signatureContainer === "string") {
       this.checkSingleSignature(streamId, filteredStreamId, stream, signatureContainer, nhpkCheck, nhpkCheckIO, reject);
     } else {
-      // Missing, null, an array or any other type is not a signature
+      // A container is a signature string or a list of them
       this.rejectSignatureIncorrect(reject);
     }
   }
@@ -540,7 +540,7 @@ export class PermissionsChecker {
 
   private checkMultiSignature(streamId: string, stream: ActiveDefinitions.LedgerStream, signatureContainer: ActiveDefinitions.LedgerAuthSignatures, nhpkCheck: boolean, reject: (value?: any) => void): void {
     const sigStreamKeys = Object.keys(signatureContainer);
-    // An empty list holds no signature, so nothing has signed
+    // A list must hold at least one signature
     if (!sigStreamKeys.length) {
       return this.rejectSignatureIncorrect(reject);
     }
