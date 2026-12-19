@@ -31,6 +31,8 @@ const MAX_MB = 4096;
  */
 export const LEVELDB_DEFAULT_WRITE_BUFFER_MB = 64;
 export const LEVELDB_DEFAULT_CACHE_MB = 256;
+/** The events and errors databases take about a kilobyte per transaction, so a small memtable is plenty */
+export const LEVELDB_LOG_WRITE_BUFFER_MB = 8;
 /**
  * The event and error databases are written and scanned, never read by key
  * (see selfhost.ts), so a big block cache would only sit empty. They keep the
@@ -164,7 +166,7 @@ export class LevelDBDriver implements IStorageDriver {
       try {
         this.db = new ClassicLevel(this.location, {
           valueEncoding: 'binary',
-          writeBufferSize: megabytes("ACTIVE_LEVEL_WRITE_BUFFER_MB", LEVELDB_DEFAULT_WRITE_BUFFER_MB),
+          writeBufferSize: megabytes("ACTIVE_LEVEL_WRITE_BUFFER_MB", this.logDatabase ? LEVELDB_LOG_WRITE_BUFFER_MB : LEVELDB_DEFAULT_WRITE_BUFFER_MB),
           cacheSize: megabytes("ACTIVE_LEVEL_CACHE_MB", this.logDatabase ? LEVELDB_LOG_CACHE_MB : LEVELDB_DEFAULT_CACHE_MB),
         });
         await this.db.open();

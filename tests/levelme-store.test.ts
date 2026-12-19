@@ -663,6 +663,10 @@ for (const cacheOn of [false, true]) describe(`LevelMe store behaviour (Activest
 });
 
 describe("LevelDB memory settings (Activestorage)", () => {
+  it("gives the log databases a smaller write buffer than the state database, unless the environment says", () => {
+    expect(LEVELDB_LOG_WRITE_BUFFER_MB).to.be.lessThan(LEVELDB_DEFAULT_WRITE_BUFFER_MB);
+  });
+
   it("opens and serves reads and writes with sizes set from the environment", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "activeledger-leveldb-mem-"));
     const before = [process.env.ACTIVE_LEVEL_WRITE_BUFFER_MB, process.env.ACTIVE_LEVEL_CACHE_MB];
@@ -695,7 +699,7 @@ describe("LevelDB memory settings (Activestorage)", () => {
   });
 });
 
-import { megabytes } from "../packages/storage/src/drivers/leveldb";
+import { megabytes, LEVELDB_LOG_WRITE_BUFFER_MB, LEVELDB_DEFAULT_WRITE_BUFFER_MB } from "../packages/storage/src/drivers/leveldb";
 describe("LevelDB memory sizes (Activestorage)", () => {
   const key = "ACTIVE_LEVEL_TEST_MB";
   afterEach(() => delete process.env[key]);

@@ -97,12 +97,12 @@ export function serveStorageSocket(http: ActiveHttpd, socketPath: string): net.S
       body.length ? body : undefined
     );
     if (socket.destroyed) return;
-    const payload = Buffer.from(reply.body);
-    const out = Buffer.allocUnsafe(4 + 4 + 2 + payload.length);
+    const length = Buffer.byteLength(reply.body);
+    const out = Buffer.allocUnsafe(4 + 4 + 2 + length);
     out.writeUInt32BE(out.length - 4, 0);
     out.writeUInt32BE(id, 4);
     out.writeUInt16BE(reply.status, 8);
-    payload.copy(out, 10);
+    out.write(reply.body, 10);
     socket.write(out);
   };
 
