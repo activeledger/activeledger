@@ -1643,11 +1643,19 @@ export class Endpoints {
    * in fits, and never fewer than a million
    */
   public static get TREE_MAX_NODES(): number {
+    return Math.max(1_000_000, Math.ceil(Endpoints.TREE_MAX_BYTES / 2));
+  }
+
+  /**
+   * Most string and binary bytes a transaction body is walked to, counted
+   * each place they appear (as JSON would write them out):
+   * `security.maxRequestBytes`, 16MB by default
+   */
+  public static get TREE_MAX_BYTES(): number {
     const bytes = Number(
       ActiveOptions.get<any>("security", {})?.maxRequestBytes ?? 16 * 1024 * 1024
     );
-    const limit = Number.isFinite(bytes) && bytes > 0 ? bytes : 16 * 1024 * 1024;
-    return Math.max(1_000_000, Math.ceil(limit / 2));
+    return Number.isFinite(bytes) && bytes > 0 ? bytes : 16 * 1024 * 1024;
   }
 
   /** What reservedKey and treeProblem answer for a body they do not take */
@@ -1663,7 +1671,7 @@ export class Endpoints {
   /**
    * Walks value as a tree. Answers TREE_CYCLIC when an object contains
    * itself, TREE_TOO_DEEP past TREE_MAX_DEPTH, TREE_TOO_LARGE past
-   * TREE_MAX_NODES; else the first own key stop() accepts, or undefined. An
+   * TREE_MAX_NODES or TREE_MAX_BYTES; else the first own key stop() accepts, or undefined. An
    * object found in several places is walked, and counted, in each of them,
    * as JSON would write it out.
    */
@@ -1679,8 +1687,15 @@ export class Endpoints {
     // Counted as they are found, before anything is listed or pushed
     let nodes = 1;
     const maxNodes = Endpoints.TREE_MAX_NODES;
+    let bytes = 0;
+    const maxBytes = Endpoints.TREE_MAX_BYTES;
     while (stack.length) {
       const [next, depth, leaving] = stack.pop()!;
+      if (typeof next === "string") {
+        bytes += next.length;
+        if (bytes > maxBytes) return Endpoints.TREE_TOO_LARGE;
+        continue;
+      }
       if (!next || typeof next !== "object") continue;
       if (leaving) {
         path.delete(next);
@@ -1693,7 +1708,8 @@ export class Endpoints {
       if (ArrayBuffer.isView(next)) {
         const view = next as any;
         nodes += typeof view.length === "number" ? view.length : view.byteLength;
-        if (nodes > maxNodes) return Endpoints.TREE_TOO_LARGE;
+        bytes += view.byteLength;
+        if (nodes > maxNodes || bytes > maxBytes) return Endpoints.TREE_TOO_LARGE;
         continue;
       }
       let count = 0;
@@ -1713,8 +1729,12 @@ export class Endpoints {
       if (nodes > maxNodes) return Endpoints.TREE_TOO_LARGE;
       path.add(next);
       stack.push([next, depth, true]);
+      const isArray = Array.isArray(next);
       for (const key of Object.keys(next)) {
         if (stop(key)) return key;
+        // JSON writes an object's keys, not an array's indices
+        if (!isArray) bytes += key.length;
+        if (bytes > maxBytes) return Endpoints.TREE_TOO_LARGE;
         stack.push([(next as any)[key], depth + 1, false]);
       }
     }
