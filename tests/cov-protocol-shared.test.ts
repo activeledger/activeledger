@@ -113,6 +113,14 @@ describe("Shared error handling and stream helpers (cov)", () => {
       expect(logged[0].args[1]).to.equal("TX Error Logged umid : umid1");
     });
 
+    it("logs the umid, code and reason of a stored error, not the transaction", async () => {
+      const { shared } = build();
+      await shared.storeError(1300, "bad thing");
+      const line = logged.find((l) => l.level === "error")!;
+      expect(line.args[0]).to.deep.equal({ umid: "umid1", code: 1300, reason: "bad thing" });
+      expect(JSON.stringify(line.args)).to.not.include("$tx");
+    });
+
     it("a second error is not stored and returns the first document", async () => {
       const { shared, posts } = build();
       const first = await shared.storeError(1, "one");

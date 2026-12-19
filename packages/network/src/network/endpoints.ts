@@ -2223,7 +2223,8 @@ export class Endpoints {
           }
         })
         .catch((error: any) => {
-          ActiveLogger.error(tx, "Transaction error");
+          ActiveLogger.error({ umid: tx.$umid }, "Transaction error");
+          ActiveLogger.debug(tx, "Transaction error");
           ActiveLogger.error(error, "Sent 500 Response (1600)");
           // DNR shouldn't be here
           // Only if the pending entry is ours, not an original we replayed
@@ -2334,7 +2335,8 @@ export class Endpoints {
         .pending(tx, Home.host)
         .then((ledger) => resolve(ledger))
         .catch((error) => {
-          ActiveLogger.fatal(tx, "last tx sent in");
+          ActiveLogger.fatal({ umid: tx.$umid }, "last tx sent in");
+          ActiveLogger.debug(tx, "last tx sent in");
           ActiveLogger.fatal(error, "error that is bubbling");
           // DNR shouldn't be here
           // Only if the pending entry is ours, not an original we replayed
