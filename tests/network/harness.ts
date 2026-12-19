@@ -275,11 +275,15 @@ export class NetworkHarness {
     // Apply any config overrides - after --merge (which rewrites each
     // config.json wholesale) and before the nodes read them at startup.
     // This window is the only place they can go.
-    if (this.opts.config) {
+    // AL_TEST_BUILD runs any suite at that build, over what the suite asks for
+    // (to check a release at the level of the network it joins)
+    const forcedBuild = Number(process.env.AL_TEST_BUILD) || undefined;
+    if (this.opts.config || forcedBuild) {
       for (const dataDir of dataDirs) {
         const configPath = path.join(dataDir, "config.json");
         const config = JSON.parse(fs.readFileSync(configPath, "utf8"));
-        deepMerge(config, this.opts.config);
+        if (this.opts.config) deepMerge(config, this.opts.config);
+        if (forcedBuild) config.build = forcedBuild;
         fs.writeFileSync(configPath, JSON.stringify(config, null, 2));
       }
     }
