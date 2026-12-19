@@ -301,8 +301,9 @@ export class StreamUpdater {
     // Who owns a stream (an identity's namespace; a contract stream's
     // namespace, owner, code and locks) is only changed by the default
     // namespace. Checked against the state the stream was loaded with, found
-    // the same way as the lock check: by the meta's id, then by the state's
-    // id without and with its prefix. This runs at every build level.
+    // by the id the state is written under (as written, then without its
+    // prefix), or by the meta's id when the state has none. The state and
+    // meta must name the same stream. This runs at every build level.
     if (this.entry.$tx?.$namespace !== "default") {
       const owners = this.virtualMachine.getLoadedOwners?.(this.entry.$umid);
       if (owners) {
@@ -310,14 +311,21 @@ export class StreamUpdater {
           const id = stream.state?._id;
           const metaId = String(stream.meta?._id ?? "").replace(/:stream$/, "");
           const stateId = id === undefined || id === null ? "" : String(id);
-          // Every snapshot either id names; a stream with no ids has none
-          const found = new Set(
-            [
-              metaId && owners(metaId),
-              stateId && owners(this.shared.filterPrefix(stateId)),
-              stateId && owners(stateId),
-            ].filter((before) => !!before) as { [field: string]: string | undefined }[]
-          );
+          if (
+            stateId &&
+            metaId &&
+            this.shared.filterPrefix(stateId) !== this.shared.filterPrefix(metaId)
+          ) {
+            return this.shared.raiseLedgerError(
+              1239,
+              new Error("A stream's state and meta must name the same stream")
+            );
+          }
+          const before = stateId
+            ? owners(stateId) ?? owners(this.shared.filterPrefix(stateId)) ?? (metaId ? owners(metaId) : undefined)
+            : metaId
+              ? owners(metaId)
+              : undefined;
           // A stream that existed before this transaction is compared with
           // its snapshot, and has to have one. Existing means a snapshot was
           // found, or the state or meta carries a revision: storage writes a
@@ -325,11 +333,11 @@ export class StreamUpdater {
           // stream a contract creates is exported with its meta, so a state
           // exported without one has to be a stream the transaction loaded.
           const existed =
-            found.size > 0 ||
+            !!before ||
             !!stream.meta?._rev ||
             !!(stream.state as any)?._rev ||
             (stream.state !== undefined && !stream.meta);
-          if (existed && !found.size) {
+          if (existed && !before) {
             return this.shared.raiseLedgerError(
               1239,
               new Error(`Stream ${metaId || stateId || "(no id)"} existed before this transaction and was not loaded by it`)
@@ -337,8 +345,8 @@ export class StreamUpdater {
           }
           // A stream that was not loaded (one created by this transaction)
           // may not carry an owner field
-          const changed = found.size
-            ? [...new Set([...found].flatMap((before) => ReadLock.ownerChanged(before, stream.state)))]
+          const changed = before
+            ? ReadLock.ownerChanged(before, stream.state)
             : ReadLock.NEW_OWNER_FIELDS.filter(
                 (field) => (stream.state as any)?.[field] !== undefined
               );

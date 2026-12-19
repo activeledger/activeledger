@@ -26,7 +26,7 @@ describe("Commit guard: stream owner fields (Activeprotocol)", () => {
     loaded: any,
     written: any,
     namespace = "other",
-    opts: { metaId?: string; build?: number; meta?: any } = {}
+    opts: { metaId?: string; build?: number; meta?: any; all?: boolean } = {}
   ) => {
     const raised: any[] = [];
     const updater: any = Object.create(StreamUpdater.prototype);
@@ -69,7 +69,7 @@ describe("Commit guard: stream owner fields (Activeprotocol)", () => {
     } finally {
       ActiveOptions.set("build", before);
     }
-    return raised.filter((r) => r.code === 1239);
+    return opts.all ? raised : raised.filter((r) => r.code === 1239);
   };
 
   it("refuses an identity whose namespace was changed by a contract outside the default namespace", async () => {
@@ -258,6 +258,18 @@ describe("Commit guard: stream owner fields (Activeprotocol)", () => {
       );
       expect(raised).to.have.length(1);
       expect(raised[0].message).to.contain("compiled");
+    });
+  }
+
+  for (const build of [ReadLock.BUILD, ReadLock.BUILD - 1]) {
+    it(`refuses a state written under another stream's id and revision (build ${build})`, async () => {
+      const raised = await run({ ...IDENTITY }, { ...IDENTITY, _id: "b", _rev: "5-b" }, "other", {
+        build,
+        meta: { _id: "s:stream", _rev: "1-a" },
+        all: true,
+      });
+      expect(raised).to.have.length(1);
+      expect(raised[0].message).to.contain("must name the same stream");
     });
   }
 
