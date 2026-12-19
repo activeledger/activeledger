@@ -139,6 +139,60 @@ export class ReadLock {
     return (stream: string) => locks.get(stream);
   }
 
+  /** State fields that say who owns a stream: the namespace an identity owns */
+  public static readonly OWNER_FIELDS = ["namespace"] as const;
+
+  /** The same for a contract stream: its namespace, owner, code and locks */
+  public static readonly CONTRACT_OWNER_FIELDS = [
+    "namespace",
+    "identity",
+    "contract",
+    "compiled",
+    "locks",
+  ] as const;
+
+  /**
+   * A private copy of the owner fields of the state of each stream a
+   * transaction has loaded (`$i` / `$o`), taken before the contract runs.
+   * A contract stream (one with namespace, contract and compiled) is copied
+   * with CONTRACT_OWNER_FIELDS, any other with OWNER_FIELDS.
+   *
+   * @param {ActiveDefinitions.LedgerStream[][]} loaded
+   */
+  public static owners(
+    ...loaded: Array<ActiveDefinitions.LedgerStream[] | undefined>
+  ): (stream: string) => { [field: string]: string | undefined } | undefined {
+    const owners = new Map<string, { [field: string]: string | undefined }>();
+    for (const list of loaded) {
+      for (const item of list || []) {
+        const state: any = item?.state;
+        const id = state?._id;
+        if (typeof id !== "string") continue;
+        const fields =
+          state.namespace && state.contract && state.compiled
+            ? ReadLock.CONTRACT_OWNER_FIELDS
+            : ReadLock.OWNER_FIELDS;
+        const copy: { [field: string]: string | undefined } = {};
+        for (const field of fields) copy[field] = JSON.stringify(state[field]);
+        owners.set(id, copy);
+      }
+    }
+    return (stream: string) => owners.get(stream);
+  }
+
+  /**
+   * Which owner fields differ between a stream's copy from owners() and the
+   * state about to be written.
+   */
+  public static ownerChanged(
+    loaded: { [field: string]: string | undefined },
+    written: any
+  ): string[] {
+    return Object.keys(loaded).filter(
+      (field) => loaded[field] !== JSON.stringify(written?.[field])
+    );
+  }
+
   /**
    * A read made by contract code. Refuses it when the stream's read lock does
    * not allow the namespace, and otherwise returns the document, as db.get

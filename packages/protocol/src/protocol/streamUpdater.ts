@@ -298,6 +298,28 @@ export class StreamUpdater {
       }
     }
 
+    // Who owns a stream (an identity's namespace; a contract stream's
+    // namespace, owner, code and locks) is only changed by the default
+    // namespace. Checked against the state the stream was loaded with.
+    if (this.entry.$tx?.$namespace !== "default") {
+      const owners = this.virtualMachine.getLoadedOwners?.(this.entry.$umid);
+      if (owners) {
+        for (const stream of this.streams) {
+          const id = stream.state?._id;
+          if (id === undefined || id === null) continue;
+          const before = owners(String(id));
+          if (!before) continue;
+          const changed = ReadLock.ownerChanged(before, stream.state);
+          if (changed.length) {
+            return this.shared.raiseLedgerError(
+              1239,
+              new Error(`Stream ${id} owner fields can only be changed by the default namespace (${changed.join(", ")})`)
+            );
+          }
+        }
+      }
+    }
+
     this.buildReferenceStreams();
 
     // Any inputs left (Means not modified, Unmodified outputs can be ignored)

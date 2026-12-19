@@ -388,7 +388,40 @@ async function runNamespaceOwnershipTests(report: Report, nodes: NetworkNode[]):
     report.fail(`Attacker deployed into "${victimNs}" - namespace ownership was forged`);
   }
 
-  // 3) Positive control: the attacker CAN still deploy into its own namespace,
+  // 3) The identity's namespace cannot be changed through the state object
+  //    the contract's Activity holds either: the commit is refused (1239) and
+  //    a contract update in the other namespace is refused.
+  const otherContract = await deployContract(
+    nodes[0].baseUrl, victim, victimNs, "owned",
+    path.join(__dirname, "contracts", "returner-contract.ts")
+  );
+  const stateId = await deployContract(
+    nodes[1].baseUrl, attacker, attackerNs, "nsstate",
+    path.join(__dirname, "contracts", "namespace-state-contract.ts")
+  );
+  const stateRun = await runContract(nodes[1].baseUrl, attacker, attackerNs, stateId, { namespace: victimNs });
+  const identityAfter: any = await storageGet(nodes[1].storageUrl, attacker.streamId);
+  const stateRefused =
+    !(stateRun.$summary?.commit >= 1) && identityAfter?.namespace === attackerNs;
+  report.record("identity-namespace-unchanged", stateRefused, 0);
+  if (stateRefused) {
+    report.ok(`Identity namespace stays "${attackerNs}"; the commit is refused`);
+  } else {
+    report.fail(`Identity after the namespace change: ${JSON.stringify(identityAfter)} answer ${JSON.stringify(stateRun)}`);
+  }
+  const otherUpdate = await updateContract(
+    nodes[1].baseUrl, attacker, victimNs, otherContract, "owned",
+    path.join(__dirname, "contracts", "inc-contract.ts"), "0.0.2"
+  ).catch((e: any) => ({ error: String(e) }));
+  const updateRefused = !((otherUpdate as any)?.$summary?.commit >= 1);
+  report.record("other-namespace-update-refused", updateRefused, 0);
+  if (updateRefused) {
+    report.ok(`A contract in "${victimNs}" is not updated by an identity that does not own it`);
+  } else {
+    report.fail(`Contract in "${victimNs}" updated: ${JSON.stringify(otherUpdate)}`);
+  }
+
+  // 4) Positive control: the attacker CAN still deploy into its own namespace,
   //    so the fix has not broken legitimate deployment.
   let ownDeployOk = false;
   try {

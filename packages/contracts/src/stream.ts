@@ -882,6 +882,8 @@ export class Activity {
     this.txUmid = txUmid || umid;
     this.privileged = privileged;
     this.namespace = namespace;
+    // The Activity keeps its own copy of the state it was loaded with
+    this.state = ActiveClone.clone(this.state);
 
     // Only if name is defined (Quick solution)
     if (umid && name) {
@@ -1377,8 +1379,9 @@ export class Activity {
       throw new Error("Cannot create set state in Safe Mode");
     } else {
       // Cast to full state to manage
-      let fState: ActiveDefinitions.IFullState =
-        state as ActiveDefinitions.IFullState;
+      let fState: ActiveDefinitions.IFullState = ActiveClone.clone(
+        state
+      ) as ActiveDefinitions.IFullState;
 
       // Remove _id & _rev
       delete fState._id;

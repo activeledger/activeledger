@@ -615,6 +615,18 @@ export class VirtualMachine
   }
 
   /**
+   * The owner fields of the state of the streams this execution was loaded
+   * with, as they were before the contract ran (see ReadLock.owners)
+   *
+   * @param {string} umid
+   */
+  public getLoadedOwners(
+    umid: string
+  ): ((stream: string) => { [field: string]: string | undefined } | undefined) | undefined {
+    return this.contractReferences?.[umid]?.ownerOf;
+  }
+
+  /**
    * The consensus time for event ids, from build 40300. The events travel in
    * the `:umid` document, which supernodes must write identically so a hybrid
    * can check it against a signed hash; a local clock in the ids made every
@@ -647,6 +659,7 @@ export class VirtualMachine
       inputs: payload.inputs,
       // Copied now, before the contract can touch the streams it is handed
       lockOf: ReadLock.snapshot(payload.inputs, payload.outputs),
+      ownerOf: ReadLock.owners(payload.inputs, payload.outputs),
       tx: payload.transaction,
       key: payload.key,
     };
