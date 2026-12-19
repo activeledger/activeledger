@@ -41,10 +41,55 @@ describe("Storage process HTTP API (selfhost)", function () {
       });
     });
 
-    it("sets permissive CORS headers and a json content type", async () => {
+    it("sets no cross-origin headers and a json content type", async () => {
       const r = await s.req("GET", "/_all_dbs");
-      expect(r.headers["access-control-allow-origin"]).to.equal("*");
+      expect(r.headers["access-control-allow-origin"]).to.equal(undefined);
       expect(r.headers["content-type"]).to.equal("application/json");
+    });
+  });
+
+  describe("who may call it", () => {
+    it("answers loopback host names on any port", async () => {
+      for (const host of [`127.0.0.1:${s.port}`, `localhost:${s.port}`, `[::1]:${s.port}`, "LOCALHOST:9999"]) {
+        const r = await s.req("GET", "/_all_dbs", undefined, { host });
+        expect(r.status, host).to.equal(200);
+      }
+    });
+
+    it("refuses any other Host", async () => {
+      const r = await s.req("GET", "/_all_dbs", undefined, { host: `rebound.example:${s.port}` });
+      expect(r.status).to.equal(403);
+      expect(r.json).to.deep.equal({ error: "Host not allowed" });
+    });
+
+    it("refuses an Origin other than its own", async () => {
+      for (const origin of ["http://page.example", "null", `http://localhost:${s.port}`, "file://"]) {
+        const r = await s.req("POST", "/activeledger", { _id: "o1" }, { origin });
+        expect(r.status, origin).to.equal(403);
+        expect(r.json).to.deep.equal({ error: "Origin not allowed" });
+      }
+    });
+
+    it("answers its own Origin, as the explorer it serves sends", async () => {
+      const r = await s.req("PUT", "/explorer-origin-db", { name: "x" }, {
+        origin: `http://127.0.0.1:${s.port}`,
+      });
+      expect(r.status).to.not.equal(403);
+      expect((await s.req("GET", "/_explorer", undefined, { origin: `http://127.0.0.1:${s.port}` })).status).to.equal(200);
+    });
+
+    it("requires application/json for a POST or PUT body", async () => {
+      const r = await s.req("POST", "/activeledger", { _id: "t1" }, { "content-type": "text/plain" });
+      expect(r.status).to.equal(403);
+      expect(r.json).to.deep.equal({ error: "Content-Type must be application/json" });
+      const ok = await s.req("POST", "/activeledger", { _id: "t1" }, { "content-type": "application/json; charset=utf-8" });
+      expect(ok.status).to.not.equal(403);
+    });
+
+    it("answers a POST with no body and no Content-Type", async () => {
+      const r = await s.req("POST", "/activeledger/_all_docs");
+      expect(r.status).to.equal(200);
+      expect(r.status).to.not.equal(403);
     });
 
     it("no longer answers the routes that only the CouchDB tools used", async () => {

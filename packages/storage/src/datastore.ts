@@ -137,6 +137,10 @@ export class ActiveDataStore {
           ...(dbInfo.selfhost.socket !== false
             ? { ACTIVE_STORAGE_SOCKET: StorageSocket.defaultPath(dbInfo.selfhost.port) }
             : {}),
+          // Extra host names the store answers (db.selfhost.allowHosts)
+          ...(Array.isArray(dbInfo.selfhost.allowHosts)
+            ? { ACTIVE_STORAGE_HOSTS: dbInfo.selfhost.allowHosts.join(",") }
+            : {}),
           ...(dbInfo.selfhost.cacheMb > 0
             ? { ACTIVE_LEVEL_CACHE_MB: `${dbInfo.selfhost.cacheMb}` }
             : {}),
