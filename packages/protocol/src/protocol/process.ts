@@ -90,7 +90,12 @@ export class Process extends EventEmitter {
     Process.members = new Set(references);
   }
 
-  /** Is this reference a node in the neighbourhood (or this node) */
+  /**
+   * Is this reference a node in the neighbourhood (or this node). With no
+   * list set every reference counts, as before the list existed: a worker
+   * gets the list at setup, and the host already removes entries from
+   * references outside the neighbourhood before they reach a worker.
+   */
   private isMember(reference: string): boolean {
     return !Process.members || reference === this.reference || Process.members.has(reference);
   }

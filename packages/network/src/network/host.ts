@@ -766,7 +766,7 @@ export class Host extends Home {
           // Any other $nodes from a neighbour keeps only the entries of nodes
           // in the neighbourhood
           for (const ref of Object.keys(entry.$nodes)) {
-            if (ref !== this.reference && !this.neighbourhood.exists(ref)) {
+            if (ref !== this.reference && !this.neighbourhood.isMember(ref)) {
               ActiveLogger.warn(`${entry.$umid}: dropped a vote from ${ref}, not a node in the neighbourhood`);
               delete entry.$nodes[ref];
             }

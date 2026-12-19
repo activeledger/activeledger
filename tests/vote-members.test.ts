@@ -70,6 +70,17 @@ describe("Votes count only from nodes in the neighbourhood", () => {
     });
   });
 
+  describe("after a reload removes a node", () => {
+    it("Neighbourhood.isMember is false for it", () => {
+      const { Neighbourhood } = require("../packages/network/src/network/neighbourhood");
+      const hood: any = Object.create(Neighbourhood.prototype);
+      hood.neighbours = { kept: { graceStop: false }, removed: { graceStop: true } };
+      expect(hood.isMember("kept")).to.equal(true);
+      expect(hood.isMember("removed")).to.equal(false);
+      expect(hood.isMember("never")).to.equal(false);
+    });
+  });
+
   describe("Host.pending (Activenetwork)", () => {
     const makeHost = (): any => {
       const host = Object.create(Host.prototype);
@@ -78,6 +89,7 @@ describe("Votes count only from nodes in the neighbourhood", () => {
         processPending: {},
         neighbourhood: {
           exists: (ref: string) => ref === "me" || ref === "n1" || ref === "n2",
+          isMember: (ref: string) => ref === "me" || ref === "n1" || ref === "n2",
           checkFirewall: () => true,
           get: () => ({}),
           keys: () => ["me", "n1", "n2"],

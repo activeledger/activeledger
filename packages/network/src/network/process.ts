@@ -777,7 +777,10 @@ class Processor {
     // Are we updating the neighbourhood?
     if (neighbours) {
       this.neighbourhood = neighbours;
-      ActiveProtocol.Process.setMembers(Object.keys(neighbours));
+      // Nodes removed by a reload stay in the list with graceStop set
+      ActiveProtocol.Process.setMembers(
+        Object.keys(neighbours).filter((ref) => !(neighbours[ref] as any)?.graceStop)
+      );
     }
   }
 }

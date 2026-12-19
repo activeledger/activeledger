@@ -255,6 +255,18 @@ export class Neighbourhood {
   }
 
   /**
+   * Is this reference a node of the current neighbourhood: known and not
+   * removed by a reload (graceStop)
+   *
+   * @param {string} reference
+   * @returns {boolean}
+   */
+  public isMember(reference: string): boolean {
+    const neighbour = this.neighbours[reference];
+    return !!neighbour && !neighbour.graceStop;
+  }
+
+  /**
    * Checks the neighbourhood to see if this reference exists
    *
    * @param {string} reference
