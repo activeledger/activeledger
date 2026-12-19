@@ -105,6 +105,14 @@ jobs:
         timeout-minutes: 15
         run: npm run test:network:realistic-contracts
 
+      # Nodes configured as in containers: storage on 0.0.0.0 reached by a
+      # host name, data folders made beforehand at 0775, and a namespace with
+      # allowDatabases writing its custom databases through the egress guard
+      # as an object, a JSON string and text/plain. Takes under a minute.
+      - name: Live check, container-style node config on a 4-node network
+        timeout-minutes: 10
+        run: npm run test:network:docker-style
+
       # The general live suite on 4 real nodes: transactions on every node,
       # contract events reaching every node's event feed, the negative paths,
       # SPI repair and node recovery. The event feed stopped for two releases

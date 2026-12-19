@@ -279,10 +279,11 @@ export class NetworkHarness {
     // (to check a release at the level of the network it joins)
     const forcedBuild = Number(process.env.AL_TEST_BUILD) || undefined;
     if (this.opts.config || forcedBuild) {
-      for (const dataDir of dataDirs) {
+      for (const [i, dataDir] of dataDirs.entries()) {
         const configPath = path.join(dataDir, "config.json");
         const config = JSON.parse(fs.readFileSync(configPath, "utf8"));
-        if (this.opts.config) deepMerge(config, this.opts.config);
+        const extra = typeof this.opts.config === "function" ? this.opts.config(i) : this.opts.config;
+        if (extra) deepMerge(config, extra);
         if (forcedBuild) config.build = forcedBuild;
         fs.writeFileSync(configPath, JSON.stringify(config, null, 2));
       }

@@ -37,6 +37,7 @@ const LIVE = [
   "test:network:hybrid",
   "test:network:state-json",
   "test:network:realistic-contracts",
+  "test:network:docker-style",
 ];
 
 rmSync("coverage", { recursive: true, force: true });
