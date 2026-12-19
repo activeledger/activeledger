@@ -65,6 +65,26 @@ describe("ActiveRequest.send", () => {
     expect(JSON.parse(lastRequest.body.toString())).to.deep.equal({ keys: ["a", "b"] });
   });
 
+  it("sends a string body that is JSON as application/json", async () => {
+    respond = json({ ok: true });
+    await ActiveRequest.send(`${base}/x`, "POST", undefined, JSON.stringify({ _id: "w1" }));
+    expect(lastRequest.headers["content-type"]).to.equal("application/json");
+    expect(JSON.parse(lastRequest.body.toString())).to.deep.equal({ _id: "w1" });
+  });
+
+  it("sends a string body that is not JSON without a content type", async () => {
+    respond = json({ ok: true });
+    await ActiveRequest.send(`${base}/x`, "POST", undefined, "plain words");
+    expect(lastRequest.headers["content-type"]).to.equal(undefined);
+    expect(lastRequest.body.toString()).to.equal("plain words");
+  });
+
+  it("keeps a caller supplied content type on a string body", async () => {
+    respond = json({ ok: true });
+    await ActiveRequest.send(`${base}/x`, "POST", ["content-type:text/csv"], "[1]");
+    expect(lastRequest.headers["content-type"]).to.equal("text/csv");
+  });
+
   it("forwards caller supplied headers", async () => {
     respond = json({ ok: true });
     await ActiveRequest.send(`${base}/x`, "POST", ["X-Activeledger:node-ref"], { a: 1 });

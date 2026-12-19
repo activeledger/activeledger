@@ -538,6 +538,40 @@ exports.default = FakeContract;
         expect(out).to.deep.equal([{ state: { v: 1 } }]);
       });
 
+      it("exports a JSON copy of the state, so a later setState by contract code does not change it", async () => {
+        const { Activity } = require("../packages/contracts/src/stream");
+        const { EventEmitter } = require("events");
+        class Amount {
+          constructor(private v: bigint) {}
+          toJSON() { return this.v.toString(); }
+        }
+        const { umid, contract } = await start();
+        const real = new Activity(umid, null, true, new EventEmitter(), { _id: "s:stream", _rev: "1-a" }, { _id: "s", _rev: "1-a" }, umid, false);
+        real.setState({
+          amount: new Amount(12345678901234567890n),
+          at: new Date("2026-01-02T03:04:05.000Z"),
+          raw: Buffer.from("hi"),
+          n: 1,
+        });
+        contract.activities = { s: real };
+        const out = vm.getActivityStreamsFromVM(umid) as any[];
+        // Contract code still running after the call returned
+        await new Promise<void>((done) =>
+          setTimeout(() => {
+            real.setState({ n: 2, namespace: "other" });
+            done();
+          }, 1)
+        );
+        expect(out[0].state).to.deep.equal({
+          _id: "s",
+          _rev: "1-a",
+          amount: "12345678901234567890",
+          at: "2026-01-02T03:04:05.000Z",
+          raw: { type: "Buffer", data: [104, 105] },
+          n: 1,
+        });
+      });
+
       it("puts changed contract data first", async () => {
         const { umid, contract } = await start();
         contract.updatedContractData = true;

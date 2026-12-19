@@ -63,9 +63,11 @@ jobs:
         run: npm ci
 
       - name: Refuse a version that already exists
+        env:
+          VERSION: ${{ inputs.version }}
         run: |
-          if git rev-parse "v${{ inputs.version }}" >/dev/null 2>&1; then
-            echo "::error::tag v${{ inputs.version }} already exists - pick a new version"
+          if git rev-parse "v$VERSION" >/dev/null 2>&1; then
+            echo "::error::tag v$VERSION already exists - pick a new version"
             exit 1
           fi
 
@@ -74,24 +76,30 @@ jobs:
       # this workflow exists to prevent. The script also rewrites each
       # package's dependencies on its siblings to the same exact version.
       - name: Bump every package
-        run: node scripts/set-version.mjs "${{ inputs.version }}"
+        env:
+          VERSION: ${{ inputs.version }}
+        run: node scripts/set-version.mjs "$VERSION"
 
       - name: Commit, tag and push
+        env:
+          VERSION: ${{ inputs.version }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git commit -am "chore(release): v${{ inputs.version }}"
-          git tag -a "v${{ inputs.version }}" -m "v${{ inputs.version }}"
+          git commit -am "chore(release): v$VERSION"
+          git tag -a "v$VERSION" -m "v$VERSION"
           # master first: if branch protection rejects it, the tag is never
           # pushed and no half-release is published. A tag pointing at a commit
           # that is not on master is worse than no tag at all.
           git push origin master
-          git push origin "v${{ inputs.version }}"
+          git push origin "v$VERSION"
 
       - name: Summary
+        env:
+          VERSION: ${{ inputs.version }}
         run: |
-          echo "Tagged v${{ inputs.version }}. Publishing follows in this same run." >> "$GITHUB_STEP_SUMMARY"
-          echo "The commit, the tag and the published packages all report ${{ inputs.version }}." >> "$GITHUB_STEP_SUMMARY"
+          echo "Tagged v$VERSION. Publishing follows in this same run." >> "$GITHUB_STEP_SUMMARY"
+          echo "The commit, the tag and the published packages all report $VERSION." >> "$GITHUB_STEP_SUMMARY"
 
   # Same run, so no GITHUB_TOKEN trigger restriction to work around.
   publish:

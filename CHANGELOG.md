@@ -1,5 +1,44 @@
 # Activeledger Changelog
 
+## [5.12.1] - 2026-12-19
+
+Follows 5.12.0. **A transaction whose contract keeps a value with a `toJSON` method (for example an amount class
+wrapping a `bigint`) in its state failed to save in 5.12.0.** This release fixes that and carries further checks on what
+a node is sent. Upgrade every node to 5.12.1 rather than 5.12.0.
+
+### Upgrading
+1. **Upgrade every node to 5.12.1, in one sitting, one node at a time.** Check that each node rejoins and commits a
+   transaction before moving to the next. Some of the new checks apply from the first start and are not tied to `build`,
+   so nodes on different releases may briefly disagree about a transaction the new checks refuse.
+2. **Raise `build` to `51201` on every node once all are upgraded** (see [Nodes](docs/guide/operate/nodes.md)). From
+   that level the signature checks below are applied in full, and a node writes plain msgpack maps to peers (from
+   `51200`). A node still on an earlier release cannot read the new maps, so do not raise it before every node runs 5.12.1.
+   New nodes start at `51201`; one joining a network on an earlier build must have `build` lowered to match.
+3. **Read [Upgrading to 5.12](docs/guide/operate/upgrading.md)** for what else changes: the storage API answers only local
+   host names (list any other name under `db.selfhost.allowHosts`), a hybrid API that listens beyond loopback needs a
+   token, hybrid upstreams are not followed through redirects, and `getState()` after `setState()` returns the stored form.
+
+### Fixed
+- **`setState` keeps the JSON form of the state it is given**, so values with a `toJSON` method (and `bigint`s inside
+  them) save as they did before 5.12.0. A state class with its own top-level `toJSON` is stored by its fields, as before.
+
+### Changed
+- **Contracts are given only the signatures the node checked.** A stream's signature entry is the one that was verified,
+  and from build `51201` a transaction that names one stream by two spellings is refused. Output signatures count only
+  with `security.signedOutputs`.
+- **Territorial mode** can be turned off with `security.territorial: false` (default on); the ring trusts every node on it.
+- **Leader mode:** an internal entry that names this node as its origin does not carry the leader mark.
+- **Stored state is the copy that was checked:** the state and meta a contract run exports are a JSON copy taken at export.
+- **Storage API:** answers local host names and same-origin pages only, takes bodies as `application/json` (or plain
+  text from callers that send no `Origin`), and mutating actions such as `_compact` need `POST`.
+- **`/a/stream`** serves stream ids to clients that are not neighbours; **`/a/locks`** shows whole queue entries only to
+  this machine and neighbours.
+- **Transaction bodies:** keys named `__proto__` are refused, binary bodies are read as JSON, and the size of a body is
+  limited by `security.maxRequestBytes`, including once it is expanded.
+- **Hybrid:** the API needs a token when it listens beyond loopback, `hybrid.json` and `init` files are written owner-only,
+  upstream redirects are not followed, and a document with odd object types matches no attested hash.
+- **uWebSockets.js** is pinned to a commit, and the workflows take inputs through the environment with minimal permissions.
+
 ## [5.12.0] - 2026-12-19
 
 A performance and memory release, with hardening of the node's inputs. Nothing a node computes changes and no document on

@@ -83,6 +83,7 @@ nav:
       - The database explorer: operate/explorer.md
       - Security: operate/security.md
       - Troubleshooting: operate/troubleshooting.md
+      - Upgrading to 5.12: operate/upgrading.md
   - Stress tests:
       - Stress tests and how they differ: stress/index.md
       - The five tools and their flags: stress/tools.md

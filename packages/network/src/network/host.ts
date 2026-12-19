@@ -720,6 +720,29 @@ export class Host extends Home {
       // An async executor turns a throw into an unhandled rejection, and an
       // unhandled rejection exits the host. Reject instead, callers catch it.
       try {
+        // An entry from another node without $broadcast travels the ring
+        // (territorial mode). With security.territorial: false this node
+        // does not take part in it.
+        if (
+          internal &&
+          !entry.$broadcast &&
+          ActiveOptions.get<any>("security", {})?.territorial === false
+        ) {
+          return reject("Territorial mode is turned off on this node");
+        }
+
+        // This node marks a transaction it may lead only on its own client
+        // path, so an entry from another node naming this node as its origin
+        // does not carry the mark
+        if (
+          entry.$leaderOk === true &&
+          internal &&
+          entry.$origin === this.reference
+        ) {
+          ActiveLogger.warn(`${entry.$umid} leader mark dropped: it came from another node naming this node as the origin`);
+          delete entry.$leaderOk;
+        }
+
         // The entry node marks a transaction it may lead ($leaderOk). Not taken
         // on trust: this node works out the owner from its own list of nodes,
         // and if it is not the entry node the mark is dropped and this node
@@ -3354,13 +3377,34 @@ export class Host extends Home {
       case "GET":
         // Different endpoints switched on calling path
         switch (req.url) {
-          case "/a/locks": // Network Status Request
+          case "/a/locks": {
+            // Network Status Request. This machine and neighbours see the
+            // queued entries whole; anyone else sees each one's umid only.
+            const full =
+              this.isLoopback(req.connection.remoteAddress) ||
+              this.firewallCheck(requester, req.connection.remoteAddress);
+            const brief = (q: BusyLockQueue[]) =>
+              q.map((v) => ({
+                umid: v.entry?.$umid,
+                running: v.running,
+                retry: v.retry,
+                queuedAt: v.queuedAt,
+              }));
             return this.writeResponse(
               res,
               200,
-              JSON.stringify({ L: Locker.getLocks(), Q: this.busyLocksQueue }),
+              JSON.stringify({
+                L: Locker.getLocks(),
+                Q: full
+                  ? this.busyLocksQueue
+                  : {
+                      internal: brief(this.busyLocksQueue.internal),
+                      external: brief(this.busyLocksQueue.external),
+                    },
+              }),
               gzipAccepted
             );
+          }
           case "/a/locks/check": // Network Status Request
             Locker.checkLocks();
             return this.writeResponse(
@@ -3584,7 +3628,16 @@ export class Host extends Home {
             break;
           }
           case "/a/stream": // Stream Data Management (Activerestore)
-            response = Endpoints.streams(this.dbConnection, body, this);
+            // This machine and neighbours read any document, as for /a/locks
+            response = Endpoints.streams(
+              this.dbConnection,
+              body,
+              this,
+              !(
+                this.isLoopback(req.connection.remoteAddress) ||
+                this.firewallCheck(requester, req.connection.remoteAddress)
+              )
+            );
             break;
           default:
             return this.writeResponse(res, 404, "Not Found", gzipAccepted);

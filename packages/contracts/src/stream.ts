@@ -356,7 +356,11 @@ export class Stream {
     // Running Total
     let total = 0;
     // Get Authority signatures as array
-    let authSigs = Object.keys(this.sigs[activity.getId()]);
+    // A stream with no signature entry (such as an output this node did
+    // not verify) has no stake
+    const entry = this.sigs[activity.getId()];
+    if (!entry) return false;
+    let authSigs = Object.keys(entry);
     activity.getAuthorities().map((authority) => {
       authSigs.some((authHash) => {
         // Signature already verified in procss.ts (Reject Code 1228)
@@ -1378,10 +1382,25 @@ export class Activity {
     if (this.safeMode) {
       throw new Error("Cannot create set state in Safe Mode");
     } else {
-      // Cast to full state to manage
-      let fState: ActiveDefinitions.IFullState = ActiveClone.clone(
-        state
+      // Cast to full state to manage. The copy is the JSON form, which is
+      // what is stored: a value's toJSON is kept (a structured clone drops
+      // it, and a class holding a bigint could then not be saved). A state
+      // whose class has a toJSON is taken by its own fields, as it was
+      // before the copy, so only the values in it use their toJSON.
+      const source =
+        state && typeof (state as any).toJSON === "function"
+          ? Object.assign({}, state)
+          : state;
+      let fState: ActiveDefinitions.IFullState = JSON.parse(
+        JSON.stringify(source)
       ) as ActiveDefinitions.IFullState;
+      if (!fState || typeof fState !== "object") {
+        throw new Error("state must be an object");
+      }
+      // A field JSON leaves out (undefined) still clears the stored one below
+      for (const key of Object.keys(state)) {
+        if (!(key in fState)) (fState as any)[key] = undefined;
+      }
 
       // Remove _id & _rev
       delete fState._id;

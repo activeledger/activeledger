@@ -234,8 +234,9 @@ describe("Process - consensus bookkeeping (Activeprotocol)", () => {
         expect(commits[0][1]).to.be.a("function");
       });
 
-      it("adopts the nodes the neighbour returns and then commits for real", async () => {
+      it("adds the nodes the neighbour returns and then commits for real", async () => {
         const { f, commits, vm } = direct();
+        const own = f.entry.$nodes.n0;
         const returned = { n0: { vote: true }, right: { vote: true } };
         f.proc.initRightKnock = () =>
           Promise.resolve({ data: { $nodes: returned, $territoriality: "right" } });
@@ -243,11 +244,27 @@ describe("Process - consensus bookkeeping (Activeprotocol)", () => {
         f.proc.postVote(vm);
         await commits[0][1]();
 
-        expect(f.proc.entry.$nodes).to.equal(returned);
+        expect(f.proc.entry.$nodes.right).to.equal(returned.right);
         expect(f.proc.entry.$territoriality).to.equal("right");
-        expect(f.proc.nodeResponse).to.equal(returned.n0);
+        expect(f.proc.nodeResponse).to.equal(own);
         expect(commits).to.have.length(2);
         expect(commits[1]).to.deep.equal([vm]);
+      });
+
+      it("keeps the votes it already holds, its own included, whatever the neighbour returns for them", async () => {
+        const { f, commits, vm } = direct();
+        f.entry.$nodes.n0.vote = false;
+        f.entry.$nodes.left = { vote: false };
+        f.proc.initRightKnock = () =>
+          Promise.resolve({ data: { $nodes: { n0: { vote: true }, left: { vote: true }, right: { vote: true } } } });
+
+        f.proc.postVote(vm);
+        await commits[0][1]();
+
+        expect(f.proc.entry.$nodes.n0.vote).to.equal(false);
+        expect(f.proc.nodeResponse.vote).to.equal(false);
+        expect(f.proc.entry.$nodes.left.vote).to.equal(false);
+        expect(f.proc.entry.$nodes.right.vote).to.equal(true);
       });
 
       it("keeps its own nodes and territoriality when the neighbour returns none", async () => {

@@ -30,6 +30,7 @@ import { EventFilter, FilterError, pinnedFilter } from "./events";
 import type { SubmitResult } from "./submit";
 import type { HybridStore, NodeState, Sources, StreamLookup } from "./types";
 import { docHash, verifyAttestation } from "./verify";
+import { isLoopbackBind, tokenRequiredText } from "./config";
 
 type IHybridConfig = ActiveDefinitions.IHybridConfig;
 
@@ -127,6 +128,12 @@ export class HybridServer {
 
   /** Listen on config bind:port (port 0 picks one). Resolves with the address. */
   public start(): Promise<AddressInfo> {
+    const { bind, token } = this.opts.config;
+    if (!token && !isLoopbackBind(bind)) {
+      return Promise.reject(
+        new Error(tokenRequiredText(bind))
+      );
+    }
     const server = http.createServer((req, res) => this.handle(req, res));
     // Time to receive a request, separate from the handler timeout below
     server.requestTimeout = 30000;

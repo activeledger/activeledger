@@ -260,7 +260,7 @@ export const pruneCommand = async (
   if (!flags.dryRun && !flags.noCompact) {
     for (const db of [...new Set(tallies.filter((t) => t.removed > 0).map((t) => t.db))]) {
       try {
-        await deps.request(`${base}/${db}/_compact`, "GET");
+        await deps.request(`${base}/${db}/_compact`, "POST");
         compacted.push(db);
         say(`  compacting ${db}`);
       } catch (error) {

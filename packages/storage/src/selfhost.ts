@@ -22,6 +22,7 @@
  */
 import * as http from "http";
 import * as path from "path";
+import * as os from "os";
 import { promises as fsPromises } from "fs";
 import { ActiveHttpd, IActiveHttpIncoming } from "@activeledger/httpd";
 import { serveStorageSocket } from "./storagesocket";
@@ -133,6 +134,27 @@ import { IActiveHttpResponse } from "@activeledger/httpd/lib/httpd";
 
   // Create Light Server
   let http = new ActiveHttpd();
+
+  // Host names this store answers: loopback, the address or name it binds
+  // to, this machine's host name, and the db.url host name and any listed in
+  // db.selfhost.allowHosts (passed as ACTIVE_STORAGE_HOSTS).
+  // Browsers may call it only from a page it served itself (the explorer).
+  const hostName = (h: string) => {
+    h = h.trim().toLowerCase();
+    return h.includes(":") && !h.startsWith("[") ? `[${h}]` : h;
+  };
+  // Bound to every interface on purpose: each of this host's own addresses.
+  const ownAddresses =
+    BIND_HOST === "0.0.0.0" || BIND_HOST === "::"
+      ? Object.values(os.networkInterfaces())
+          .flat()
+          .map((i) => (i ? i.address : ""))
+      : [];
+  http.allowedHosts = ["127.0.0.1", "localhost", "[::1]", BIND_HOST, os.hostname()]
+    .concat(ownAddresses)
+    .concat((process.env.ACTIVE_STORAGE_HOSTS || "").split(","))
+    .filter((h) => h.trim())
+    .map(hostName);
 
   // Attempt better shutdown
   process.on("SIGINT", () => {
@@ -348,8 +370,9 @@ import { IActiveHttpResponse } from "@activeledger/httpd/lib/httpd";
     );
   });
 
-  // Start compacting process
-  http.use("*/_compact", "GET", async (incoming: IActiveHttpIncoming) => {
+  // Start compacting process. POST: a GET (an image tag on any page) must
+  // not start work on the store
+  http.use("*/_compact", "POST", async (incoming: IActiveHttpIncoming) => {
     const db = getDB(incoming.url[0]);
     return await db.compact();
   });

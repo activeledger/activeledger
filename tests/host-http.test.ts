@@ -250,6 +250,42 @@ describe("Host HTTP listener (Activeledger)", () => {
       }
     });
 
+    it("shows a caller that is not local or a neighbour only the umid of each queued entry", async function () {
+      const ext = Object.values(os.networkInterfaces())
+        .flat()
+        .find((i) => i && i.family === "IPv4" && !i.internal)?.address;
+      if (!ext) this.skip();
+      const queued = {
+        running: false,
+        entry: { $umid: "queued-umid", $tx: { $i: {} }, $sigs: { a: "sig" }, $remoteAddr: "10.1.2.3" },
+        retry: 1,
+        queuedAt: 5,
+      };
+      const saved = host.busyLocksQueue;
+      host.busyLocksQueue = { internal: [], external: [queued] };
+      try {
+        const get = (from: string) =>
+          new Promise<any>((resolve, reject) => {
+            http
+              .get({ host: from, port, path: "/a/locks" }, (res) => {
+                let t = "";
+                res.on("data", (c) => (t += c));
+                res.on("end", () => resolve(JSON.parse(t)));
+              })
+              .on("error", reject);
+          });
+        const outside = await get(ext as string);
+        expect(outside.Q).to.deep.equal({
+          internal: [],
+          external: [{ umid: "queued-umid", running: false, retry: 1, queuedAt: 5 }],
+        });
+        const local = await get("127.0.0.1");
+        expect(local.Q.external[0].entry.$sigs).to.deep.equal({ a: "sig" });
+      } finally {
+        host.busyLocksQueue = saved;
+      }
+    });
+
     it("compresses a large response when the client accepts gzip", async () => {
       const streams = Array.from({ length: 300 }, (_, i) =>
         String(i).padStart(64, "g")
@@ -565,6 +601,54 @@ describe("Host HTTP listener (Activeledger)", () => {
       );
       expect(reply.status).to.equal(403);
       expect(JSON.parse(reply.text)).to.equal("Request not allowed");
+    });
+
+    const postFrom = (from: string, text: string) =>
+      new Promise<{ status: number; text: string }>((resolve, reject) => {
+        const req = http.request(
+          { host: from, port, path: "/a/stream", method: "POST", headers: { "content-type": "application/json" } },
+          (res) => {
+            let t = "";
+            res.on("data", (c) => (t += c));
+            res.on("end", () => resolve({ status: res.statusCode as number, text: t }));
+          }
+        );
+        req.on("error", reject);
+        req.end(text);
+      });
+    const outsideAddress = () =>
+      Object.values(os.networkInterfaces())
+        .flat()
+        .find((i) => i && i.family === "IPv4" && !i.internal)?.address;
+
+    it("serves /a/stream only stream ids to a caller that is not local or a neighbour", async function () {
+      const ext = outsideAddress();
+      if (!ext) this.skip();
+      for (const body of [
+        { $streams: ["abc:other"] },
+        { $streams: ["_design/x"] },
+        { $streams: ["abc", "_local/x"] },
+        { $stream: "_x:umid", $rev: "1-a" },
+      ]) {
+        const reply = await postFrom(ext as string, JSON.stringify(body));
+        expect(reply.status, JSON.stringify(body)).to.equal(403);
+        expect(JSON.parse(reply.text)).to.equal("Request not allowed");
+      }
+    });
+
+    it("serves /a/stream any document id to a caller on this machine", async () => {
+      const reply = await postFrom("127.0.0.1", JSON.stringify({ $streams: ["_design/x"] }));
+      expect(reply.status).to.not.equal(403);
+    });
+
+    it("answers /a/stream 400 for a body that is not an object, or ids that are not strings", async function () {
+      const ext = outsideAddress();
+      for (const from of ["127.0.0.1", ...(ext ? [ext] : [])]) {
+        for (const text of ["null", "[1]", "5", '{"$streams":"abc"}', '{"$streams":[1]}', '{"$stream":{"a":1}}']) {
+          const reply = await postFrom(from, text);
+          expect(reply.status, `${from} ${text}`).to.equal(400);
+        }
+      }
     });
   });
 

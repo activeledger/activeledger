@@ -25,6 +25,26 @@ describe("Hybrid config validation, section shapes (cov)", () => {
     });
   }
 
+  it("takes a bind that is not loopback without a token, with a warning naming both ways out", () => {
+    const { ActiveLogger } = require("@activeledger/activelogger");
+    const original = ActiveLogger.warn;
+    const warned: string[] = [];
+    ActiveLogger.warn = (m: string) => warned.push(m);
+    try {
+      for (const bind of ["0.0.0.0", "::", "10.0.0.5", "hybrid.example"]) {
+        expect(validateConfig({ bind }).bind, bind).to.equal(bind);
+        expect(validateConfig({ bind, token: "t" }).bind).to.equal(bind);
+      }
+    } finally {
+      ActiveLogger.warn = original;
+    }
+    expect(warned).to.have.length(4);
+    expect(warned[0]).to.match(/needs a token to listen on 0\.0\.0\.0.*set token .* or bind to 127\.0\.0\.1/);
+    for (const bind of ["127.0.0.1", "127.1.2.3", "localhost", "::1", "[::1]"]) {
+      expect(validateConfig({ bind }).bind, bind).to.equal(bind);
+    }
+  });
+
   it("accepts the same sections when they are objects", () => {
     expect(errorsOf({ window: { days: 3 }, events: {}, submit: {}, pin: { neighbourhoodSha256: "a".repeat(64) } })).to.deep.equal([]);
   });

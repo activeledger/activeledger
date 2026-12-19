@@ -63,6 +63,40 @@ describe("activehybrid commands", () => {
       expect(fs.readFileSync(path.join(dir, ".identity"), "utf8")).to.not.equal(before);
     });
 
+    it("writes the config at 0600 and sets both files to 0600 on --force", function () {
+      if (process.platform === "win32") this.skip();
+      const dir = temp();
+      const { ctx } = make(dir);
+      expect(init(ctx)).to.equal(0);
+      expect((fs.statSync(ctx.flags.config).mode & 0o777).toString(8)).to.equal("600");
+      fs.chmodSync(ctx.flags.config, 0o644);
+      fs.chmodSync(ctx.flags.identity, 0o644);
+      expect(init(make(dir, { force: true }).ctx)).to.equal(0);
+      expect((fs.statSync(ctx.flags.config).mode & 0o777).toString(8)).to.equal("600");
+      expect((fs.statSync(ctx.flags.identity).mode & 0o777).toString(8)).to.equal("600");
+    });
+
+    it("writes nothing on --force when an existing file cannot be set to 0600", function () {
+      // A file no user may chmod (EPERM), on Linux
+      const locked = "/proc/self/status";
+      if (!fs.existsSync(locked)) this.skip();
+      const dir = temp();
+      const first = make(dir);
+      expect(init(first.ctx)).to.equal(0);
+      const before = fs.readFileSync(first.ctx.flags.identity, "utf8");
+      const again = make(dir, { force: true });
+      again.ctx.flags.config = locked;
+      let result: unknown;
+      try {
+        result = init(again.ctx);
+      } catch (e) {
+        result = e;
+      }
+      expect(result).to.equal(1);
+      expect(again.errors.join()).to.match(/cannot set .* to 0600 \(EPERM\); nothing was written/);
+      expect(fs.readFileSync(first.ctx.flags.identity, "utf8")).to.equal(before);
+    });
+
     it("writes nothing when a flag is invalid", () => {
       const dir = temp();
       const { ctx, errors } = make(dir, { upstream: "nonsense" });

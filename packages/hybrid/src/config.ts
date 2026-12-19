@@ -23,6 +23,7 @@
 
 import * as fs from "fs";
 import { ActiveDefinitions } from "@activeledger/activedefinitions";
+import { ActiveLogger } from "@activeledger/activelogger";
 
 type IHybridConfig = ActiveDefinitions.IHybridConfig;
 type IHybridEndpoint = ActiveDefinitions.IHybridEndpoint;
@@ -148,6 +149,12 @@ const checkStrings = (
  * Validate a parsed config and fill the defaults. Every problem is collected,
  * so an operator sees them all at once. Throws `ConfigError`.
  */
+/** true for an address only this machine can reach: 127.x.x.x, ::1 or localhost */
+export function isLoopbackBind(bind: string): boolean {
+  const b = bind.trim().toLowerCase().replace(/^\[(.*)\]$/, "$1");
+  return b === "localhost" || b === "::1" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(b) || /^::ffff:127\./.test(b);
+}
+
 export function validateConfig(raw: unknown): IHybridConfig {
   const errors: string[] = [];
   if (!isObject(raw)) {
@@ -255,8 +262,19 @@ export function validateConfig(raw: unknown): IHybridConfig {
     }
   }
 
+  // Commands that do not start the API (status, init, ...) still run; the
+  // API itself refuses to start this way (see HybridApi.start)
+  if (!cfg.token && !isLoopbackBind(cfg.bind)) {
+    ActiveLogger.warn(tokenRequiredText(cfg.bind));
+  }
+
   if (errors.length) throw new ConfigError(errors);
   return cfg;
+}
+
+/** Why the API will not start on bind without a token, and the two ways out */
+export function tokenRequiredText(bind: string): string {
+  return `the hybrid API needs a token to listen on ${bind}, which is not a loopback address: set token (activehybrid token makes one) or bind to 127.0.0.1`;
 }
 
 /** Read and validate a `hybrid.json`. Throws `ConfigError`. */

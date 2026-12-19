@@ -469,10 +469,12 @@ export class VirtualMachine
     // Loop each stream and find the marked ones
     while (i--) {
       if (activities[streams[i]].updated) {
-        // Activities have it referenced now
+        // A JSON copy taken now (the form storage keeps), so what the owner
+        // checks read is what is written, and contract code still running
+        // (a timer, a promise) cannot change it afterwards
         const stream: any = {
           //@ts-ignore
-          state: activities[streams[i]].state
+          state: JSON.parse(JSON.stringify(activities[streams[i]].state))
         }
 
         if (activities[streams[i]].updatedMeta) {
@@ -504,6 +506,10 @@ export class VirtualMachine
               }
             }
           }
+        }
+
+        if (stream.meta) {
+          stream.meta = JSON.parse(JSON.stringify(stream.meta));
         }
 
         if (activities[streams[i]].volatileUpdated) {

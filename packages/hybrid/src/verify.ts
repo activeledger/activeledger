@@ -184,9 +184,53 @@ export function verifyAttestation(
   return ActiveCrypto.verifyDigest(key.public, key.type, digest, att.sig);
 }
 
-/** sha256 of the canonical JSON of a stored document, as attestations use */
+/**
+ * Is value what JSON gives: null, booleans, strings, finite numbers, arrays
+ * and objects with the plain prototype (or none). A binary upstream frame can
+ * carry other types (dates, maps, NaN) that canonical JSON would write the
+ * same as different data.
+ */
+export function isPlainJson(value: unknown): boolean {
+  const stack: unknown[] = [value];
+  while (stack.length) {
+    const v = stack.pop();
+    if (v === null || v === undefined) continue;
+    switch (typeof v) {
+      case "string":
+      case "boolean":
+        continue;
+      case "number":
+        if (!Number.isFinite(v)) return false;
+        continue;
+      case "object": {
+        if (Array.isArray(v)) {
+          for (const item of v) stack.push(item);
+          continue;
+        }
+        const proto = Object.getPrototypeOf(v);
+        if (proto !== Object.prototype && proto !== null) return false;
+        for (const key of Object.keys(v as object)) stack.push((v as any)[key]);
+        continue;
+      }
+      default:
+        return false;
+    }
+  }
+  return true;
+}
+
+/** What docHash answers for a document that is not plain JSON: matches no hash */
+const NOT_PLAIN = "not plain JSON";
+
+/**
+ * sha256 of the canonical JSON of a stored document, as attestations use.
+ * A document that is not plain JSON (see isPlainJson) gets NOT_PLAIN, which
+ * no attested sha256 equals.
+ */
 export const docHash = (doc: unknown): string =>
-  ActiveCrypto.Hash.getHash(ActiveCrypto.canonicalJson(doc));
+  isPlainJson(doc)
+    ? ActiveCrypto.Hash.getHash(ActiveCrypto.canonicalJson(doc))
+    : NOT_PLAIN;
 
 /** True when the item's `:umid` doc hashes to its attestation's `umidDocHash` */
 export function verifyUmidDoc(item: IFeedItem): boolean {

@@ -51,6 +51,57 @@ export interface IActiveHttpIp {
 }
 
 /**
+ * Why a request is refused under ActiveHttpd.allowedHosts, or "" to serve it.
+ *
+ * @param allowed host names, lower case, IPv6 in brackets
+ */
+export function refuseRequest(
+  allowed: string[],
+  method: string,
+  host: string,
+  origin: string,
+  contentType: string,
+  contentLength: string,
+  transferEncoding: string
+): string {
+  host = (host || "").toLowerCase();
+  // Name without the port: "[::1]:5259" -> "[::1]", "localhost:5259" -> "localhost"
+  const name = host.startsWith("[")
+    ? host.slice(0, host.indexOf("]") + 1)
+    : host.split(":")[0];
+  if (!name || allowed.indexOf(name) === -1) {
+    return "Host not allowed";
+  }
+  if (origin) {
+    let same = false;
+    try {
+      const o = new URL(origin);
+      same = (o.protocol === "http:" || o.protocol === "https:") && o.host === host;
+    } catch {
+      same = false;
+    }
+    if (!same) {
+      return "Origin not allowed";
+    }
+  }
+  const hasBody = (parseInt(contentLength, 10) || 0) > 0 || !!transferEncoding;
+  const type = (contentType || "").split(";")[0].trim().toLowerCase();
+  // A body is taken as application/json. A caller that sends no Origin (not
+  // a browser page) may also send it with no Content-Type or as text/plain,
+  // as fetch and ActiveRequest do for a string body; a page must send
+  // application/json.
+  if (
+    (method === "POST" || method === "PUT") &&
+    hasBody &&
+    type !== "application/json" &&
+    (origin || (type !== "" && type !== "text/plain"))
+  ) {
+    return "Content-Type must be application/json";
+  }
+  return "";
+}
+
+/**
  * Lighter Dynamic Routing HTTP Server
  *
  * @export
@@ -110,6 +161,17 @@ export class ActiveHttpd {
    * empty and does not read the client address.
    */
   public trustedProxies: string[] = [];
+
+  /**
+   * Host names (no port, lower case, IPv6 in brackets) this server answers.
+   * Empty: any Host and any Origin, and every response allows cross-origin
+   * reads. Set, as the storage process does:
+   * - the Host header must name one of these (any port),
+   * - a request with an Origin header must come from that same host and port,
+   * - a POST or PUT body must be sent as application/json,
+   * - no cross-origin headers are written.
+   */
+  public allowedHosts: string[] = [];
 
   /**
    * Creates an instance of ActiveHttpd. CORS is always allowed - see
@@ -196,6 +258,23 @@ export class ActiveHttpd {
         "Content-Length": req.getHeader("content-length"),
         "Last-Event-ID": req.getHeader("last-event-id"),
       };
+
+      // Read now: req is not usable once this handler has awaited
+      const refusal = this.allowedHosts.length
+        ? refuseRequest(
+            this.allowedHosts,
+            req.getMethod().toUpperCase(),
+            req.getHeader("host"),
+            req.getHeader("origin"),
+            req.getHeader("content-type"),
+            req.getHeader("content-length"),
+            req.getHeader("transfer-encoding")
+          )
+        : "";
+      if (refusal) {
+        httpd.writeResponse(res, 403, {}, { error: refusal } as any);
+        return;
+      }
 
       const method = req.getMethod().toUpperCase();
       const rawQuery = req.getQuery();
@@ -735,9 +814,11 @@ export class ActiveHttpd {
 
     res.cork(() => {
       res.writeStatus(`${statusCode}`);
-      res.writeHeader("Access-Control-Allow-Origin", "*");
-      res.writeHeader("Access-Control-Allow-Methods", "GET, POST");
-      res.writeHeader("Access-Control-Allow-Headers", "*");
+      if (!this.allowedHosts.length) {
+        res.writeHeader("Access-Control-Allow-Origin", "*");
+        res.writeHeader("Access-Control-Allow-Methods", "GET, POST");
+        res.writeHeader("Access-Control-Allow-Headers", "*");
+      }
       //res.writeHeader("X-Content-Type-Options", "nosniff");
       //res.writeHeader("X-Frame-Options", "DENY");
       //res.writeHeader("Strict-Transport-Security", "max-age=63072000; includeSubDomains; preload");

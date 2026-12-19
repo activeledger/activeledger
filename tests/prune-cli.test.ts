@@ -182,7 +182,7 @@ describe("activeledger prune (CLI)", () => {
 
     it("compacts a database it removed from, and only that one", async () => {
       const r = await run("30", {}, fake({ pages: removedSome }));
-      expect(r.calls.filter((c) => c.url.endsWith("/_compact")).map((c) => c.url)).to.deep.equal(["http://127.0.0.1:5259/activeledgererrors/_compact"]);
+      expect(r.calls.filter((c) => c.url.endsWith("/_compact")).map((c) => [c.url, c.method])).to.deep.equal([["http://127.0.0.1:5259/activeledgererrors/_compact", "POST"]]);
     });
 
     it("says so when a compact fails, and does not list the database as compacted", async () => {

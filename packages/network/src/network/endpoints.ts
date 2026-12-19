@@ -40,6 +40,7 @@ import { Home, leaderStreams } from "./home";
 import { Maintain } from "./maintain";
 import { Neighbour } from "./neighbour";
 import { isLoopback } from "./hybridAdmin";
+import { HybridApi } from "./hybridApi";
 import { IStreams } from "@activeledger/activedefinitions/lib/definitions";
 import { Locker } from "./locker";
 import { addressGroup } from "@activeledger/activep2p";
@@ -453,6 +454,19 @@ export class Endpoints {
               if (key.startsWith("$$")) delete (tx as any)[key];
             }
 
+            // Keys that name an object's prototype are not kept the same by
+            // every body format, so a transaction is taken without them
+            const reserved = Endpoints.reservedKey(tx);
+            if (reserved) {
+              return resolve(
+                this.successfulFailure(
+                  Endpoints.TREE_PROBLEMS.includes(reserved)
+                    ? reserved
+                    : `Invalid key ${reserved}`
+                )
+              );
+            }
+
             // The entry node stamps $datetime. Preset, it was overwritten
             // below - but only after the $expire branch hashed it into
             // $umid, making it a free nonce past the Transaction Exists
@@ -566,6 +580,16 @@ export class Endpoints {
               return resolve(this.successfulFailure(`$sigs not found`));
             }
 
+            // Territorial mode is on unless the operator turns it off with
+            // security.territorial: false, then the transaction is broadcast
+            if (
+              tx.$territoriality !== undefined &&
+              ActiveOptions.get<any>("security", {})?.territorial === false
+            ) {
+              delete tx.$territoriality;
+              tx.$broadcast = true;
+            }
+
             // Leader mode means the node that owns the stream commits and the
             // rest follow; territorial mode names the node that must commit
             // first. They ask for different nodes to lead, so they are not
@@ -642,9 +666,6 @@ export class Endpoints {
               }
             }
 
-            // Default all to broadcast
-            // $territoriality temporarily disabled until firewall check added
-            //tx.$broadcast = true;
 
             // Will merge with above for testing here (TODO: Make it work with broadcast)
             // fail to be broadcast if it is unanimous the performance trade off
@@ -1606,6 +1627,146 @@ export class Endpoints {
     return out;
   }
 
+  /**
+   * Own keys a transaction may not carry, at any depth. `constructor` and
+   * `prototype` are ordinary data keys here; where a key is used to build a
+   * map (such as the signatures given to a contract) it is checked there.
+   */
+  private static readonly RESERVED_KEYS = ["__proto__"];
+
+  /** Deepest nesting a transaction body is walked to */
+  public static readonly TREE_MAX_DEPTH = 1024;
+
+  /**
+   * Most values a transaction body is walked to: one for every two bytes of
+   * `security.maxRequestBytes` (16MB by default), so a body the node takes
+   * in fits, and never fewer than a million
+   */
+  public static get TREE_MAX_NODES(): number {
+    return Math.max(1_000_000, Math.ceil(Endpoints.TREE_MAX_BYTES / 2));
+  }
+
+  /**
+   * Most string and binary bytes a transaction body is walked to, counted
+   * each place they appear (as JSON would write them out):
+   * `security.maxRequestBytes`, 16MB by default
+   */
+  public static get TREE_MAX_BYTES(): number {
+    const bytes = Number(
+      ActiveOptions.get<any>("security", {})?.maxRequestBytes ?? 16 * 1024 * 1024
+    );
+    return Number.isFinite(bytes) && bytes > 0 ? bytes : 16 * 1024 * 1024;
+  }
+
+  /** What reservedKey and treeProblem answer for a body they do not take */
+  public static readonly TREE_TOO_LARGE = "Transaction has too many values";
+  public static readonly TREE_TOO_DEEP = "Transaction is nested too deep";
+  public static readonly TREE_CYCLIC = "Transaction contains an object inside itself";
+  private static readonly TREE_PROBLEMS = [
+    Endpoints.TREE_TOO_LARGE,
+    Endpoints.TREE_TOO_DEEP,
+    Endpoints.TREE_CYCLIC,
+  ];
+
+  /**
+   * Walks value as a tree. Answers TREE_CYCLIC when an object contains
+   * itself, TREE_TOO_DEEP past TREE_MAX_DEPTH, TREE_TOO_LARGE past
+   * TREE_MAX_NODES or TREE_MAX_BYTES; else the first own key stop() accepts, or undefined. An
+   * object found in several places is walked, and counted, in each of them,
+   * as JSON would write it out.
+   */
+  private static walkTree(
+    value: unknown,
+    stop: (key: string) => boolean
+  ): string | undefined {
+    // The objects from the root to the one being walked
+    const path = new Set<object>();
+    // [value, depth, leaving]: leaving takes value off the path once
+    // everything below it has been walked
+    const stack: [unknown, number, boolean][] = [[value, 0, false]];
+    // Counted as they are found, before anything is listed or pushed
+    let nodes = 1;
+    const maxNodes = Endpoints.TREE_MAX_NODES;
+    let bytes = 0;
+    const maxBytes = Endpoints.TREE_MAX_BYTES;
+    while (stack.length) {
+      const [next, depth, leaving] = stack.pop()!;
+      if (typeof next === "string") {
+        bytes += next.length;
+        if (bytes > maxBytes) return Endpoints.TREE_TOO_LARGE;
+        continue;
+      }
+      if (!next || typeof next !== "object") continue;
+      if (leaving) {
+        path.delete(next);
+        continue;
+      }
+      if (path.has(next)) return Endpoints.TREE_CYCLIC;
+      if (depth > Endpoints.TREE_MAX_DEPTH) return Endpoints.TREE_TOO_DEEP;
+      // A typed array or buffer holds numbers only: each element counts
+      // once, its indices are not listed
+      if (ArrayBuffer.isView(next)) {
+        const view = next as any;
+        const elements = typeof view.length === "number" ? view.length : view.byteLength;
+        nodes += elements;
+        // Charged at about what JSON writes for it: a Buffer as a list of
+        // numbers ("255,", 4 bytes each); any other view as an object keyed
+        // by index ("123":255,), the index digits and about 6 bytes each,
+        // 20 more for a float. The JSON length is checked again before $tx
+        // is parsed.
+        if (Buffer.isBuffer(view)) {
+          bytes += view.byteLength * 4;
+        } else {
+          const float = view instanceof Float32Array || view instanceof Float64Array;
+          bytes += elements * (6 + String(elements).length + (float ? 20 : 0));
+        }
+        if (nodes > maxNodes || bytes > maxBytes) return Endpoints.TREE_TOO_LARGE;
+        continue;
+      }
+      let count = 0;
+      if (Array.isArray(next)) {
+        count = next.length;
+      } else {
+        for (const key in next) {
+          if (
+            Object.prototype.hasOwnProperty.call(next, key) &&
+            nodes + ++count > maxNodes
+          ) {
+            return Endpoints.TREE_TOO_LARGE;
+          }
+        }
+      }
+      nodes += count;
+      if (nodes > maxNodes) return Endpoints.TREE_TOO_LARGE;
+      path.add(next);
+      stack.push([next, depth, true]);
+      const isArray = Array.isArray(next);
+      for (const key of Object.keys(next)) {
+        if (stop(key)) return key;
+        // JSON writes an object's keys, not an array's indices
+        if (!isArray) bytes += key.length;
+        if (bytes > maxBytes) return Endpoints.TREE_TOO_LARGE;
+        stack.push([(next as any)[key], depth + 1, false]);
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * The first reserved key (RESERVED_KEYS) found in value, at any depth, or
+   * one of the tree problems (see walkTree)
+   *
+   * @returns {string | undefined}
+   */
+  public static reservedKey(value: unknown): string | undefined {
+    return Endpoints.walkTree(value, (key) => Endpoints.RESERVED_KEYS.includes(key));
+  }
+
+  /** Why value is not a plain tree within the limits (see walkTree), else undefined */
+  public static treeProblem(value: unknown): string | undefined {
+    return Endpoints.walkTree(value, () => false);
+  }
+
   public static filterPrefix(streamId: string): string {
     // If id length more than 64 trim the start
     if (streamId.length > 64) {
@@ -2475,12 +2636,17 @@ export class Endpoints {
    * @static
    * @param {ActiveDSConnect} db
    * @param {*} body
+   * @param {Host} [host]
+   * @param {boolean} [clientOnly=false] the caller is not a neighbour: only
+   * stream ids (HybridApi.isStreamId), bare or with a ":stream", ":data" or
+   * ":umid" suffix; no database documents ("_" ids) or other suffixes
    * @returns {Promise<any>}
    */
   public static streams(
     db: ActiveDSConnect,
     body: any,
-    host?: Host
+    host?: Host,
+    clientOnly: boolean = false
   ): Promise<any> {
     return new Promise((resolve, reject) => {
       // Stream ids are strings. Anything else (an array, an object) would
@@ -2488,6 +2654,9 @@ export class Endpoints {
       // and still be turned into a document id by the storage connector.
       const bad = () =>
         reject({ statusCode: 400, content: "Request not allowed" });
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        return bad();
+      }
       if (body.$streams !== undefined && body.$streams !== null && body.$streams !== false) {
         if (!Array.isArray(body.$streams) || body.$streams.some((id: unknown) => typeof id !== "string")) {
           return bad();
@@ -2496,6 +2665,19 @@ export class Endpoints {
         return bad();
       } else if (body.$rev !== undefined && typeof body.$rev !== "string") {
         return bad();
+      }
+
+      if (clientOnly) {
+        const ids: string[] = body.$streams
+          ? body.$streams
+          : body.$stream !== undefined
+          ? [body.$stream]
+          : [];
+        const readable = (id: string) =>
+          HybridApi.isStreamId(id.replace(/:(stream|data|umid)$/, ""));
+        if (!ids.every(readable)) {
+          return reject({ statusCode: 403, content: "Request not allowed" });
+        }
       }
 
       if (body.$streams) {
@@ -3493,6 +3675,22 @@ export class Endpoints {
       try {
         if (!parsedDirect) {
           bodyObject = await ActiveClone.deserialize(data, untrusted);
+          // A binary body can carry values JSON cannot (NaN, Infinity, dates,
+          // sets, typed arrays). $tx is signed and stored as JSON, so it is
+          // taken as JSON would give it.
+          // The decoder can return one object in several places, which JSON
+          // writes out again each time (counted that way against the size
+          // limits), or inside itself, which is refused before conversion.
+          if (bodyObject && typeof bodyObject.$tx === "object" && bodyObject.$tx !== null) {
+            if (Endpoints.treeProblem(bodyObject)) {
+              return reject({ statusCode: 400, content: "Invalid Transaction" });
+            }
+            const json = JSON.stringify(bodyObject.$tx);
+            if (typeof json !== "string" || json.length > Endpoints.TREE_MAX_BYTES) {
+              return reject({ statusCode: 400, content: "Invalid Transaction" });
+            }
+            bodyObject.$tx = JSON.parse(json);
+          }
         }
 
         // Internal Transaction Messaging (Encrypted & Signing Security)

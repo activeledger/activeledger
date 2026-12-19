@@ -112,6 +112,53 @@ describe("Endpoints transaction submission (Activeledger)", () => {
       expect(pendingCalls).to.have.length(0);
     });
 
+    it("refuses a transaction with a __proto__ key at any depth", async () => {
+      const { host, pendingCalls } = makeHost({ replies: [] });
+      const body = JSON.parse('{"$tx":{"$namespace":"default","$contract":"contract-id","$i":{"signer":{"publicKey":"k","__proto__":{"x":1}}}},"$sigs":{"signer":"sig"}}');
+      const reply = await Endpoints.ExternalInitalise(host, body, "1.2.3.4", db());
+      expect(reply).to.deep.equal(failure("Invalid key __proto__"));
+      expect(pendingCalls).to.have.length(0);
+    });
+
+    it("takes constructor and prototype as ordinary keys", () => {
+      expect(Endpoints.reservedKey(tx({ $tx: { ...tx().$tx, $o: { a: [{ constructor: 1 }] } } }))).to.equal(undefined);
+      expect(Endpoints.reservedKey(tx({ $tx: { ...tx().$tx, $i: { ...tx().$tx.$i, prototype: { constructor: "x" } } } }))).to.equal(undefined);
+    });
+
+    it("takes an object found in several places, as JSON would write it", () => {
+      const shared = { v: 1 };
+      expect(Endpoints.reservedKey({ $tx: { $i: { a: shared }, $o: { b: shared } } })).to.equal(undefined);
+      expect(Endpoints.treeProblem({ $tx: { $i: { a: shared, b: [shared, shared] } } })).to.equal(undefined);
+    });
+
+    it("takes a transaction nested 1000 deep", () => {
+      let deep: any = {};
+      for (let i = 0; i < 1000; i++) deep = { d: deep };
+      expect(Endpoints.reservedKey(JSON.parse(JSON.stringify(tx({ $tx: { ...tx().$tx, $o: { deep } } }))))).to.equal(undefined);
+    });
+
+    it("refuses a transaction with a cyclic object, or nested past the limit", async () => {
+      const { host, pendingCalls } = makeHost({ replies: [] });
+      const cyclic: any = { publicKey: "k" };
+      cyclic.self = cyclic;
+      let deep: any = {};
+      for (let i = 0; i < Endpoints.TREE_MAX_DEPTH + 5; i++) deep = { d: deep };
+      const cases: [any, string][] = [
+        [{ signer: cyclic }, Endpoints.TREE_CYCLIC],
+        [{ deep }, Endpoints.TREE_TOO_DEEP],
+      ];
+      for (const [extra, reason] of cases) {
+        const reply = await Endpoints.ExternalInitalise(
+          host,
+          tx({ $tx: { ...tx().$tx, $i: { ...tx().$tx.$i, ...extra } } }),
+          "1.2.3.4",
+          db()
+        );
+        expect(reply).to.deep.equal(failure(reason));
+      }
+      expect(pendingCalls).to.have.length(0);
+    });
+
     it("reports an expired transaction as a failure inside a 200", async () => {
       const { host } = makeHost({ replies: [] });
       const reply = await Endpoints.ExternalInitalise(
@@ -606,6 +653,27 @@ describe("Endpoints transaction submission (Activeledger)", () => {
     });
 
     describe("territoriality", () => {
+      describe("with security.territorial: false", () => {
+        beforeEach(() => ActiveOptions.set("security", { territorial: false }));
+        afterEach(() => ActiveOptions.set("security", undefined));
+
+        it("is taken off and the transaction is broadcast", async () => {
+          const { host, pendingCalls } = makeHost(
+            { replies: [voted({ me: { vote: true, commit: true } })] },
+            { terriMap: () => { throw new Error("territory looked up"); } }
+          );
+          await Endpoints.ExternalInitalise(
+            host,
+            tx({ $territoriality: "t", $broadcast: false }),
+            "1.2.3.4",
+            db()
+          );
+          expect(pendingCalls).to.have.length(1);
+          expect(pendingCalls[0].entry.$broadcast).to.equal(true);
+          expect(pendingCalls[0].entry).to.not.have.property("$territoriality");
+        });
+      });
+
       it("is refused together with broadcast", async () => {
         const { host, pendingCalls } = makeHost({ replies: [] });
         const reply = await Endpoints.ExternalInitalise(
