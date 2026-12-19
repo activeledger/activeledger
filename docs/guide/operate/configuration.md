@@ -136,6 +136,7 @@ Read by `activerestore --full`. A generated file has no `restore` section, and e
 | `restore.throttle.batchPauseMs` | Extra pause after each batch. | `200` |
 | `restore.throttle.slowMs` | A fetch slower than this doubles the back-off. | `400` |
 | `restore.throttle.maxBackoffMs` | The most back-off added to each pause. | `5000` |
+| `restore.maxStreams` | The most stream ids read from one node's stream list. | `10000000` |
 | `restore.history` | `false` skips the history pass. Or an object with `minAgree`, `walkLimit` (default `1000000`), `hopDelayMs` (default `50`). | on |
 
 See [Restoring a node](restore.md) for what these mean in practice.

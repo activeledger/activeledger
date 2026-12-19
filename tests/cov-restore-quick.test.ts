@@ -44,6 +44,8 @@ describe("QuickRestore (cov)", () => {
   const has = (re: RegExp, level?: string) => logs.some((x) => re.test(x.m) && (!level || x.l === level));
 
   const doc = (id: string, rev: string, extra: any = {}) => ({ _id: id, _rev: rev, ...extra });
+  // The same document from two neighbours: as many as a vote needs here
+  const two = (d: any) => [d, { ...d }];
   const node = (reference: string, ids: [string, string][], pageSize = 2) => ({
     reference,
     knock: async (p: string) => {
@@ -190,7 +192,7 @@ describe("QuickRestore (cov)", () => {
     it("allows either of the two on its own", async () => {
       opts["skip-history"] = true;
       neighbours = { b: node("b", [["s1", "1-a"]]), c: node("c", [["s1", "1-a"]]) };
-      streamAnswers = (b) => [doc(b.$stream, b.$rev)];
+      streamAnswers = (b) => two(doc(b.$stream, b.$rev));
       expect(await make().runQuickFullRestore()).to.equal(true);
       expect(has(/--skip-history and/)).to.equal(false);
     });
@@ -236,7 +238,7 @@ describe("QuickRestore (cov)", () => {
           c: node("c", [["s1", "2-aa"], ["s2", "1-xx"], ["s3", "1-cc"]]),
           d: node("d", [["s1", "1-old"]]),
         };
-        streamAnswers = (body) => [doc(body.$stream, body.$rev, { v: "net" })];
+        streamAnswers = (body) => two(doc(body.$stream, body.$rev, { v: "net" }));
       });
 
       it("restores only the revisions a majority holds, never from this node, and succeeds", async () => {
@@ -282,7 +284,7 @@ describe("QuickRestore (cov)", () => {
 
       it("rebuilds the contract files after every document is written", async () => {
         opts["skip-history"] = true;
-        streamAnswers = (body) => [doc(body.$stream, body.$rev, { namespace: "ns", contract: { "1": "x" }, compiled: true })];
+        streamAnswers = (body) => two(doc(body.$stream, body.$rev, { namespace: "ns", contract: { "1": "x" }, compiled: true }));
         let written = 0;
         (Contract as any).rebuild = async (c: any) => {
           written = writes.length;
@@ -505,7 +507,7 @@ describe("QuickRestore (cov)", () => {
     });
     it("fetches when the held revision differs, overwriting it", async () => {
       store.set("s1", doc("s1", "1-old", { v: "old" }));
-      streamAnswers = (b) => [doc(b.$stream, b.$rev, { v: "new" })];
+      streamAnswers = (b) => two(doc(b.$stream, b.$rev, { v: "new" }));
       await fetch([{ stream: "s1", revision: "2-a" }]);
       expect(store.get("s1").v).to.equal("new");
       expect(writes[0].opts).to.deep.equal({ new_edits: true, force_rev: "2-a" });
@@ -524,28 +526,28 @@ describe("QuickRestore (cov)", () => {
       expect(rebuilt).to.deep.equal([c]);
     });
     it("rebuilds contracts the network supplied", async () => {
-      streamAnswers = (b) => [doc(b.$stream, b.$rev, { namespace: "n", contract: { 1: "x" }, compiled: true })];
+      streamAnswers = (b) => two(doc(b.$stream, b.$rev, { namespace: "n", contract: { 1: "x" }, compiled: true }));
       await fetch([{ stream: "c9", revision: "1-a" }]);
       expect(rebuilt.map((c) => c._id)).to.deep.equal(["c9"]);
     });
     it("does not rebuild plain streams", async () => {
-      streamAnswers = (b) => [doc(b.$stream, b.$rev)];
+      streamAnswers = (b) => two(doc(b.$stream, b.$rev));
       await fetch([{ stream: "p", revision: "1-a" }]);
       expect(rebuilt).to.deep.equal([]);
       expect(store.has("p")).to.equal(true);
     });
     it("asks the network for the stream at the agreed revision, over the neighbourhood", async () => {
-      streamAnswers = (b) => [doc(b.$stream, b.$rev)];
+      streamAnswers = (b) => two(doc(b.$stream, b.$rev));
       await fetch([{ stream: "p", revision: "5-z" }]);
       expect(knocks).to.deep.equal([{ path: "stream", body: { $stream: "p", $rev: "5-z" } }]);
     });
     it("asks every neighbour, not only the quick ones", async () => {
-      streamAnswers = (b) => [doc(b.$stream, b.$rev)];
+      streamAnswers = (b) => two(doc(b.$stream, b.$rev));
       await fetch([{ stream: "p", revision: "5-z" }]);
       expect(knockFlags).to.deep.equal([true]);
     });
     it("goes on to the next stream after one nobody could supply", async () => {
-      streamAnswers = (b) => (b.$stream === "gone" ? [] : [doc(b.$stream, b.$rev)]);
+      streamAnswers = (b) => (b.$stream === "gone" ? [] : two(doc(b.$stream, b.$rev)));
       fastRetries();
       // streams are taken from the end of the list
       await fetch([
@@ -557,7 +559,7 @@ describe("QuickRestore (cov)", () => {
       expect(store.has("gone")).to.equal(false);
     });
     it("throttles by default, when --fast is not given", async () => {
-      streamAnswers = (b) => [doc(b.$stream, b.$rev)];
+      streamAnswers = (b) => two(doc(b.$stream, b.$rev));
       delete opts.fast;
       opts.restore = { throttle: { pauseMs: 40, batch: 100, batchPauseMs: 0 } };
       const t0 = Date.now();
@@ -580,18 +582,46 @@ describe("QuickRestore (cov)", () => {
     });
     it("stops asking once an attempt succeeds", async () => {
       let n = 0;
-      streamAnswers = (b) => (++n < 2 ? [] : [doc(b.$stream, b.$rev)]);
+      streamAnswers = (b) => (++n < 2 ? [] : two(doc(b.$stream, b.$rev)));
       fastRetries();
       await fetch([{ stream: "late", revision: "1-a" }]);
       (global as any).setTimeout = realSetTimeout;
       expect(knocks.length).to.equal(2);
       expect(store.has("late")).to.equal(true);
     });
+    it("adopts the document most neighbours agree on, not a different one given first", async () => {
+      streamAnswers = (b) => [...two(doc(b.$stream, b.$rev, { v: "agreed" })), doc(b.$stream, b.$rev, { v: "other" })];
+      await fetch([{ stream: "s", revision: "1-a" }]);
+      expect(store.get("s").v).to.equal("agreed");
+    });
+    it("leaves a stream unrestored when no document has enough agreeing neighbours", async () => {
+      streamAnswers = (b) => [doc(b.$stream, b.$rev, { v: "one" }), doc(b.$stream, b.$rev, { v: "two" })];
+      fastRetries();
+      await fetch([{ stream: "s", revision: "1-a" }]);
+      (global as any).setTimeout = realSetTimeout;
+      expect(store.has("s")).to.equal(false);
+      expect(has(/\[Not restored\] s at 1-a: 1 neighbour\(s\) gave the same document, 2 needed/, "error")).to.equal(true);
+    });
+    it("does not count answers for another document id", async () => {
+      streamAnswers = (b) => two(doc("elsewhere", b.$rev));
+      fastRetries();
+      await fetch([{ stream: "s", revision: "1-a" }]);
+      (global as any).setTimeout = realSetTimeout;
+      expect(store.has("s")).to.equal(false);
+      expect(store.has("elsewhere")).to.equal(false);
+    });
+    it("does not count answers at another revision", async () => {
+      streamAnswers = (b) => two(doc(b.$stream, "9-z"));
+      fastRetries();
+      await fetch([{ stream: "s", revision: "1-a" }]);
+      (global as any).setTimeout = realSetTimeout;
+      expect(store.has("s")).to.equal(false);
+    });
     it("treats a failing knock as no answer", async () => {
       let n = 0;
       (Provider as any).network.neighbourhood.knockAll = async (_p: string, b: any) => {
         if (++n === 1) throw new Error("net");
-        return [doc(b.$stream, b.$rev)];
+        return two(doc(b.$stream, b.$rev));
       };
       fastRetries();
       await fetch([{ stream: "x", revision: "1-a" }]);
@@ -607,12 +637,12 @@ describe("QuickRestore (cov)", () => {
       expect(has(/Restore progress: 500\/500 \(0 fetched, 499 already held\)/)).to.equal(true);
     });
     it("goes through the streams from the last to the first", async () => {
-      streamAnswers = (b) => [doc(b.$stream, b.$rev)];
+      streamAnswers = (b) => two(doc(b.$stream, b.$rev));
       await fetch([{ stream: "first", revision: "1" }, { stream: "last", revision: "1" }]);
       expect(knocks.map((k) => k.body.$stream)).to.deep.equal(["last", "first"]);
     });
     it("rejects when an upload fails", async () => {
-      streamAnswers = (b) => [doc(b.$stream, b.$rev)];
+      streamAnswers = (b) => two(doc(b.$stream, b.$rev));
       (Provider as any).database.bulkDocs = async () => {
         throw new Error("write");
       };
@@ -625,7 +655,7 @@ describe("QuickRestore (cov)", () => {
       expect(err.message).to.equal("write");
     });
     it("throttles between fetches unless fast", async () => {
-      streamAnswers = (b) => [doc(b.$stream, b.$rev)];
+      streamAnswers = (b) => two(doc(b.$stream, b.$rev));
       opts.fast = false;
       opts.restore = { throttle: { pauseMs: 40, batch: 100, batchPauseMs: 0 } };
       const t0 = Date.now();
@@ -690,30 +720,33 @@ describe("QuickRestore (cov)", () => {
   });
 
   describe("handleNetworkData", () => {
-    const h = (a: any) => make().handleNetworkData(a);
-    it("takes the last usable answer only", async () => {
-      const r = await h([doc("a", "1"), doc("b", "1")]);
-      expect(r.documents.map((d: any) => d._id)).to.deep.equal(["b"]);
+    // The answers for one stream at one revision
+    const h = (a: any, stream: string, rev = "1") =>
+      make().handleNetworkData(a, { stream, revision: rev });
+    it("takes the document only when two neighbours gave the same one", async () => {
+      const r = await h(two(doc("a", "1")), "a");
+      expect(r.documents.map((d: any) => d._id)).to.deep.equal(["a"]);
+      expect((await h([doc("a", "1")], "a")).documents).to.deep.equal([]);
     });
     it("skips errors, arrays, nulls and id-less answers", async () => {
-      const r = await h([doc("good", "1"), { error: "x", _id: "e" }, [], null, { x: 1 }]);
+      const r = await h([...two(doc("good", "1")), { error: "x", _id: "good" }, [], null, { x: 1 }], "good");
       expect(r.documents.map((d: any) => d._id)).to.deep.equal(["good"]);
     });
     it("flags only complete contract state as a contract", async () => {
       const full = doc("c", "1", { namespace: "n", contract: {}, compiled: true });
-      expect((await h([full])).contracts).to.deep.equal([full]);
-      expect((await h([doc("c", "1", { namespace: "n", contract: {} })])).contracts).to.deep.equal([]);
-      expect((await h([{ ...full, _id: "c:stream" }])).contracts).to.deep.equal([]);
-      expect((await h([{ ...full, _id: "c:umid" }])).contracts).to.deep.equal([]);
-      expect((await h([{ ...full, _id: "_design/c" }])).contracts).to.deep.equal([]);
+      expect((await h(two(full), "c")).contracts).to.deep.equal([full]);
+      expect((await h(two(doc("c", "1", { namespace: "n", contract: {} })), "c")).contracts).to.deep.equal([]);
+      for (const id of ["c:stream", "c:umid", "_design/c"]) {
+        expect((await h(two({ ...full, _id: id }), id)).contracts).to.deep.equal([]);
+      }
     });
     it("logs unusable contract data when verbose", async () => {
       Helper.verbose = true;
-      await h([doc("c", "1")]);
+      await h(two(doc("c", "1")), "c");
       expect(has(/Data does not have required fields/)).to.equal(true);
     });
     it("is empty when nobody answered", async () => {
-      expect(await h([])).to.deep.equal({ documents: [], contracts: [] });
+      expect(await h([], "a")).to.deep.equal({ documents: [], contracts: [] });
     });
   });
 
@@ -722,6 +755,29 @@ describe("QuickRestore (cov)", () => {
       const r = await make().getRebuildData(node("n", [["a", "1"], ["b", "1"], ["c", "1"], ["d", "1"], ["e", "1"]], 2));
       expect(r.reference).to.equal("n");
       expect(r.streams.map((s: any) => s.id)).to.deep.equal(["a", "b", "c", "d", "e"]);
+    });
+    it("stops when a page does not move past the last id", async () => {
+      let calls = 0;
+      const stuck = {
+        reference: "n",
+        knock: async () => {
+          calls++;
+          return { data: [{ id: "a", rev: "1" }] };
+        },
+      };
+      const r = await make().getRebuildData(stuck);
+      expect(r.streams.map((s: any) => s.id)).to.deep.equal(["a"]);
+      expect(calls).to.equal(2);
+    });
+    it("stops at restore.maxStreams", async () => {
+      opts.restore = { maxStreams: 3 };
+      let n = 0;
+      const endless = {
+        reference: "n",
+        knock: async () => ({ data: [{ id: `s${++n}`, rev: "1" }, { id: `s${++n}`, rev: "1" }] }),
+      };
+      const r = await make().getRebuildData(endless);
+      expect(r.streams).to.have.length(3);
     });
     it("rejects with No Data for a node with nothing", async () => {
       let err: any;

@@ -195,13 +195,19 @@ export class Interagent {
         // We need to group the umids and pick the most correct one
         const umids: any = {};
 
+        // Only the document asked for counts
         for (let i = responses.length; i--; ) {
           const response = responses[i] as any;
-          if (response.umid?.$umid) {
-            const hash = ActiveCrypto.Hash.getHash(JSON.stringify(response));
+          if (
+            response?.umid?.$umid === changeDoc.umid &&
+            response._id === `${changeDoc.umid}:umid`
+          ) {
+            const hash = ActiveCrypto.Hash.getHash(
+              ActiveCrypto.canonicalJson(response)
+            );
             if (!umids[hash]) {
               umids[hash] = {
-                count: 0,
+                count: 1,
                 doc: response,
               };
             } else {
@@ -216,6 +222,13 @@ export class Interagent {
           const umidKeys = versions.sort(
             (a, b) => umids[b].count - umids[a].count
           );
+          const needed = Helper.votesNeeded();
+          if (umids[umidKeys[0]].count < needed) {
+            ActiveLogger.warn(
+              `UMID ${changeDoc.umid}: ${umids[umidKeys[0]].count} neighbour(s) gave the same document, ${needed} needed`
+            );
+            return await this.retryLater(changeDoc);
+          }
           const umidDoc = umids[umidKeys[0]].doc;
 
           if (umidDoc.umid?.$umid) {
