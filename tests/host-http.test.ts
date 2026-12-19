@@ -566,6 +566,19 @@ describe("Host HTTP listener (Activeledger)", () => {
       expect(reply.status).to.equal(403);
       expect(JSON.parse(reply.text)).to.equal("Request not allowed");
     });
+
+    it("serves /a/stream only stream ids to a caller that is not a neighbour", async () => {
+      for (const body of [
+        { $streams: ["abc:other"] },
+        { $streams: ["_design/x"] },
+        { $streams: ["abc", "_local/x"] },
+        { $stream: "_x:umid", $rev: "1-a" },
+      ]) {
+        const reply = await request("POST", "/a/stream", JSON.stringify(body));
+        expect(reply.status, JSON.stringify(body)).to.equal(403);
+        expect(JSON.parse(reply.text)).to.equal("Request not allowed");
+      }
+    });
   });
 
   describe("response writing", () => {

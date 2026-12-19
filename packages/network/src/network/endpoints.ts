@@ -40,6 +40,7 @@ import { Home, leaderStreams } from "./home";
 import { Maintain } from "./maintain";
 import { Neighbour } from "./neighbour";
 import { isLoopback } from "./hybridAdmin";
+import { HybridApi } from "./hybridApi";
 import { IStreams } from "@activeledger/activedefinitions/lib/definitions";
 import { Locker } from "./locker";
 import { addressGroup } from "@activeledger/activep2p";
@@ -2482,12 +2483,17 @@ export class Endpoints {
    * @static
    * @param {ActiveDSConnect} db
    * @param {*} body
+   * @param {Host} [host]
+   * @param {boolean} [clientOnly=false] the caller is not a neighbour: only
+   * stream ids (HybridApi.isStreamId), bare or with a ":stream", ":data" or
+   * ":umid" suffix; no database documents ("_" ids) or other suffixes
    * @returns {Promise<any>}
    */
   public static streams(
     db: ActiveDSConnect,
     body: any,
-    host?: Host
+    host?: Host,
+    clientOnly: boolean = false
   ): Promise<any> {
     return new Promise((resolve, reject) => {
       // Stream ids are strings. Anything else (an array, an object) would
@@ -2503,6 +2509,19 @@ export class Endpoints {
         return bad();
       } else if (body.$rev !== undefined && typeof body.$rev !== "string") {
         return bad();
+      }
+
+      if (clientOnly) {
+        const ids: string[] = body.$streams
+          ? body.$streams
+          : body.$stream !== undefined
+          ? [body.$stream]
+          : [];
+        const readable = (id: string) =>
+          HybridApi.isStreamId(id.replace(/:(stream|data|umid)$/, ""));
+        if (!ids.every(readable)) {
+          return reject({ statusCode: 403, content: "Request not allowed" });
+        }
       }
 
       if (body.$streams) {

@@ -440,6 +440,28 @@ describe("Endpoints.streams - single revision lookups (Activeledger)", () => {
     });
   });
 
+  it("serves a caller that is not a neighbour stream ids and their :stream, :data and :umid documents only", async () => {
+    const db = {
+      allDocs: async (o: any) => ({ rows: o.keys.map((id: string) => ({ id, doc: { _id: id, _rev: "1-a" } })) }),
+      get: async (id: string) => ({ _id: id, _rev: "1-a" }),
+    } as any;
+    const ok = (await Endpoints.streams(db, { $streams: ["s1", "s1:stream", "s1:data", "u1:umid"] }, undefined, true)) as any;
+    expect(ok.statusCode).to.equal(200);
+    for (const body of [
+      { $streams: ["_design/x"] },
+      { $streams: ["s1", "s1:other"] },
+      { $streams: ["_x:umid"] },
+      { $stream: "_local/x", $rev: "1-a" },
+    ]) {
+      let caught: any;
+      await Endpoints.streams(db, body, undefined, true).catch((e: any) => (caught = e));
+      expect(caught, JSON.stringify(body)).to.deep.equal({ statusCode: 403, content: "Request not allowed" });
+    }
+    // A neighbour still reads any document but volatile
+    const neighbour = (await Endpoints.streams(db, { $stream: "_local/x", $rev: "1-a" })) as any;
+    expect(neighbour.statusCode).to.equal(200);
+  });
+
   it("answers 500 for a request that names neither streams nor a revision", async () => {
     for (const body of [{}, { $stream: "s1" }, { $rev: "1-a" }]) {
       let caught: any;

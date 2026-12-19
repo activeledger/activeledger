@@ -3596,7 +3596,12 @@ export class Host extends Home {
             break;
           }
           case "/a/stream": // Stream Data Management (Activerestore)
-            response = Endpoints.streams(this.dbConnection, body, this);
+            response = Endpoints.streams(
+              this.dbConnection,
+              body,
+              this,
+              !this.firewallCheck(requester, req.connection.remoteAddress)
+            );
             break;
           default:
             return this.writeResponse(res, 404, "Not Found", gzipAccepted);
