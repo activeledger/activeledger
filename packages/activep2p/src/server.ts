@@ -66,9 +66,15 @@ export interface P2PServerOptions {
   handshakeTimeoutMs?: number;
   /** Handshakes one address may start at once before it has to wait. Default 5. */
   handshakeBurst?: number;
-  /** One more handshake is allowed per address each this many ms. Default 1000. */
+  /**
+   * One more handshake is allowed per address each this many ms. Default
+   * 1000. A handshake that completes for a known peer does not count.
+   */
   handshakeRefillMs?: number;
 }
+
+/** Most addresses the handshake limit keeps a bucket for */
+const MAX_HANDSHAKE_ADDRESSES = 4096;
 
 /**
  * Accepts authenticated P2P connections.
@@ -146,29 +152,46 @@ export class P2PServer extends EventEmitter {
 
   /**
    * Token bucket per address: handshakeBurst handshakes, then one more each
-   * handshakeRefillMs.
+   * handshakeRefillMs. A handshake that completes for a known peer gives its
+   * token back, so only failed or abandoned handshakes use up the limit.
+   * At most MAX_HANDSHAKE_ADDRESSES addresses are kept; the one used least
+   * recently is dropped first.
    *
    * @private
    * @param {string} address
    * @returns {boolean} false when the address has to wait
    */
   private takeHandshakeToken(address: string): boolean {
-    const burst = this.options.handshakeBurst ?? 5;
-    const refillMs = this.options.handshakeRefillMs ?? 1000;
-    const now = Date.now();
-    if (this.handshakeTokens.size >= 4096) {
-      // Forget addresses whose bucket has filled up again
-      for (const [a, b] of this.handshakeTokens) {
-        if (b.tokens + (now - b.at) / refillMs >= burst) this.handshakeTokens.delete(a);
-      }
-    }
-    const bucket = this.handshakeTokens.get(address) ?? { tokens: burst, at: now };
-    bucket.tokens = Math.min(burst, bucket.tokens + (now - bucket.at) / refillMs);
-    bucket.at = now;
-    this.handshakeTokens.set(address, bucket);
+    const bucket = this.handshakeBucket(address);
     if (bucket.tokens < 1) return false;
     bucket.tokens -= 1;
     return true;
+  }
+
+  /** Give back the token of a handshake that completed for a known peer */
+  private returnHandshakeToken(address: string): void {
+    const bucket = this.handshakeBucket(address);
+    bucket.tokens = Math.min(this.options.handshakeBurst ?? 5, bucket.tokens + 1);
+  }
+
+  /** The address's bucket, refilled to now and moved to the most recent */
+  private handshakeBucket(address: string): { tokens: number; at: number } {
+    const burst = this.options.handshakeBurst ?? 5;
+    const refillMs = this.options.handshakeRefillMs ?? 1000;
+    const now = Date.now();
+    let bucket = this.handshakeTokens.get(address);
+    if (bucket) {
+      this.handshakeTokens.delete(address);
+    } else {
+      bucket = { tokens: burst, at: now };
+      if (this.handshakeTokens.size >= MAX_HANDSHAKE_ADDRESSES) {
+        this.handshakeTokens.delete(this.handshakeTokens.keys().next().value as string);
+      }
+    }
+    bucket.tokens = Math.min(burst, bucket.tokens + (now - bucket.at) / refillMs);
+    bucket.at = now;
+    this.handshakeTokens.set(address, bucket);
+    return bucket;
   }
 
   private accept(socket: net.Socket): void {
@@ -213,6 +236,8 @@ export class P2PServer extends EventEmitter {
     }).then(
       (session) => {
         this.handshaking.delete(socket);
+        // isKnownPeer accepted this key
+        this.returnHandshakeToken(address);
         if (this.connections.size >= (this.options.maxConnections ?? 64)) {
           socket.destroy();
           this.emit("reject", "connection limit reached", address);

@@ -135,6 +135,11 @@ registered, see bans in [Operating hybrids](operate.md).
 Local to each supernode, not on the ledger: `"hybridMaxFeeds": 32` in its
 `config.json` (or `--hybrid-max-feeds <n>`) is the most hybrids it serves at
 once; `--hybrid-listen <port>` opens a P2P listener for hybrids beside HTTP.
+The listener lets one address start 5 handshakes at once and then one more
+each second. A handshake that completes for a registered hybrid does not
+count, so reconnecting is never limited; failed or abandoned handshakes do.
+Hybrids behind one address (one NAT, or one IPv6 /64) share that budget for
+failed handshakes.
 
 ## Hybrid side
 
