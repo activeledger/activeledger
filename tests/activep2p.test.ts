@@ -169,13 +169,30 @@ describe("Peer to peer transport (Activep2p)", function () {
     later.close();
   });
 
-  it("should keep at most 4096 addresses in the handshake limit, dropping the oldest", async () => {
-    await start();
+  const addr = (i: number) => `10.${i >> 8}.${i & 255}.1`;
+
+  it("should keep at most 4096 handshake buckets and charge new addresses to a shared limit while all are in use", async () => {
+    await start({ handshakeBurst: 5, handshakeRefillMs: 60000 });
+    const take = (a: string) => (server as any).takeHandshakeToken(a) as boolean;
+    for (let i = 0; i < 4096; i++) for (let t = 0; t < 5; t++) take(addr(i));
+    let admitted = 0;
+    for (let i = 4096; i < 4196; i++) if (take(addr(i))) admitted++;
+    expect(admitted).to.equal(20);
+    expect((server as any).handshakeTokens.size).to.equal(4096);
+    // Every address in the table still has to wait
+    expect(take(addr(0))).to.equal(false);
+  });
+
+  it("should replace buckets that have refilled when the table is full", async () => {
+    await start({ handshakeBurst: 5, handshakeRefillMs: 1 });
+    const take = (a: string) => (server as any).takeHandshakeToken(a) as boolean;
+    for (let i = 0; i < 4096; i++) take(addr(i));
+    await new Promise((r) => setTimeout(r, 20));
+    for (let i = 4096; i < 4196; i++) expect(take(addr(i)), addr(i)).to.equal(true);
     const tokens = (server as any).handshakeTokens as Map<string, unknown>;
-    for (let i = 0; i < 10000; i++) (server as any).takeHandshakeToken(`10.${i >> 8}.${i & 255}.1`);
     expect(tokens.size).to.equal(4096);
-    expect(tokens.has("10.0.0.1")).to.equal(false);
-    expect(tokens.has(`10.${9999 >> 8}.${9999 & 255}.1`)).to.equal(true);
+    expect(tokens.has(addr(4195))).to.equal(true);
+    expect(tokens.has(addr(0))).to.equal(false);
   });
 
   it("should refuse an address after abandoned handshakes use up its limit", async () => {

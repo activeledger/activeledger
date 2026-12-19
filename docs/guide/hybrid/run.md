@@ -139,7 +139,9 @@ The listener lets one address start 5 handshakes at once and then one more
 each second. A handshake that completes for a registered hybrid does not
 count, so reconnecting is never limited; failed or abandoned handshakes do.
 Hybrids behind one address (one NAT, or one IPv6 /64) share that budget for
-failed handshakes.
+failed handshakes. It tracks up to 4096 addresses; while all of them are
+still waiting, a new address shares one limit of 20 handshakes and one more
+every 250 ms with every other new address.
 
 ## Hybrid side
 
