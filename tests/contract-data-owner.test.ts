@@ -9,7 +9,7 @@ describe("Commit guard: contract data document (Activeprotocol)", () => {
   const CONTRACT = "c".repeat(64);
   const OTHER = "d".repeat(64);
 
-  const run = async (dataId: string, opts: { build: number; contractId?: string; namespace?: string }) => {
+  const run = async (dataId: any, opts: { build: number; contractId?: string; namespace?: string }) => {
     const raised: any[] = [];
     const updater: any = Object.create(StreamUpdater.prototype);
     updater.entry = {
@@ -79,8 +79,42 @@ describe("Commit guard: contract data document (Activeprotocol)", () => {
     });
   });
 
+  describe(`ids that are not strings, from build ${StreamUpdater.CONTRACT_DATA_BUILD}`, () => {
+    const build = StreamUpdater.CONTRACT_DATA_BUILD;
+
+    it("refuses an object whose text is another contract's data id", async () => {
+      const id = { toString: () => `${OTHER}:data`, indexOf: () => 64, split: () => [OTHER, "data"] };
+      const { raised, docs } = await run(id, { build });
+      expect(raised).to.have.length(1);
+      expect(docs).to.have.length(0);
+    });
+
+    it("refuses an array", async () => {
+      const { raised, docs } = await run([`${OTHER}:data`], { build });
+      expect(raised).to.have.length(1);
+      expect(docs).to.have.length(0);
+    });
+
+    it("refuses a number", async () => {
+      const { raised, docs } = await run(42, { build });
+      expect(raised).to.have.length(1);
+      expect(docs).to.have.length(0);
+    });
+
+    it("refuses an empty id", async () => {
+      const { raised } = await run("", { build });
+      expect(raised).to.have.length(1);
+    });
+  });
+
   describe("below the build level", () => {
     const build = StreamUpdater.CONTRACT_DATA_BUILD - 99;
+
+    it("writes a label's document under the contract id with its suffix, as 5.12 nodes do", async () => {
+      const { raised, docs } = await run("label:data", { build });
+      expect(raised).to.have.length(0);
+      expect(docs.map((d: any) => d._id)).to.deep.equal([`${CONTRACT}:data`]);
+    });
 
     it("writes the document under the id given, as 5.12 nodes do", async () => {
       const { raised, docs } = await run(`${OTHER}:data`, { build });

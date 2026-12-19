@@ -42,6 +42,7 @@ import {
 import { runSandboxed, runUnsandboxed, bindToContext, normalise, runAsNode } from "./sandbox";
 import { ReadLock } from "./readlock";
 import { Attestation } from "./attest";
+import { StreamUpdater } from "./streamUpdater";
 import { createInterface } from "readline";
 import { serialize as v8Serialize, deserialize as v8Deserialize } from "v8";
 
@@ -455,16 +456,23 @@ export class VirtualMachine
     // The exported streams with changes
     let exported: ActiveDefinitions.LedgerStream[] = [];
 
+    // Invariant across every stream in this call, so read it once
+    const build = ActiveOptions.get<number>("build", 0);
+
     if (contractData) {
-      exported.push(contractData as unknown as ActiveDefinitions.LedgerStream);
+      // From the contract data build, a JSON copy as the state below is
+      // (the form storage keeps), so what the commit checks is what is written
+      exported.push(
+        (build >= StreamUpdater.CONTRACT_DATA_BUILD
+          ? JSON.parse(JSON.stringify(contractData))
+          : contractData) as unknown as ActiveDefinitions.LedgerStream
+      );
     }
 
     // If we are performing a staged rollout, hide the new auditing features
     // until the 'build' flag is configured to 40000 or higher. This allows
     // legacy nodes to process transactions without data schema conflicts.
-    // Invariant across every stream in this call, so read it once rather
-    // than on every updatedMeta stream in the loop below.
-    const build = ActiveOptions.get<number>("build", 0);
+    // (build is read once, above, for the whole call)
 
     // Loop each stream and find the marked ones
     while (i--) {
