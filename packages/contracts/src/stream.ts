@@ -1384,6 +1384,9 @@ export class Activity {
       let fState: ActiveDefinitions.IFullState = JSON.parse(
         JSON.stringify(state)
       ) as ActiveDefinitions.IFullState;
+      if (!fState || typeof fState !== "object") {
+        throw new Error("state must be an object");
+      }
       // A field JSON leaves out (undefined) still clears the stored one below
       for (const key of Object.keys(state)) {
         if (!(key in fState)) (fState as any)[key] = undefined;

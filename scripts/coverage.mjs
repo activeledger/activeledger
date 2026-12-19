@@ -35,6 +35,7 @@ const LIVE = [
   "test:network:selfsign",
   "test:network:expiry",
   "test:network:hybrid",
+  "test:network:state-json",
 ];
 
 rmSync("coverage", { recursive: true, force: true });

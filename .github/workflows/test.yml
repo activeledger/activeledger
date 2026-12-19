@@ -86,6 +86,14 @@ jobs:
         timeout-minutes: 10
         run: npx tsx tests/network/catchup-live.ts
 
+      # A contract outside the default namespace writes state holding a value
+      # with toJSON (a bigint amount) and its own contract data stream; every
+      # node stores the JSON form. 5.12.0 failed every such save with 1510.
+      # Takes about a minute.
+      - name: Live check, state JSON on a 4-node network
+        timeout-minutes: 10
+        run: npm run test:network:state-json
+
       # The general live suite on 4 real nodes: transactions on every node,
       # contract events reaching every node's event feed, the negative paths,
       # SPI repair and node recovery. The event feed stopped for two releases

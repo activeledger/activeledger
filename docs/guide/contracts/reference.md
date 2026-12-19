@@ -65,7 +65,7 @@ Stream names beginning `activeledger.default.` are reserved; creating one outsid
 | --- | --- | --- |
 | `getId()` | `string` | The stream id (`getName()` is the same) |
 | `getState()` | `IState` | A copy of the stream's data, without `_id` and `_rev` |
-| `setState(state)` | `void` | Merges `state` into the stream's data. The write is saved at commit. A `namespace` field is dropped unless the contract is in the `default` namespace. |
+| `setState(state)` | `void` | Merges `state` into the stream's data. The write is saved at commit. A `namespace` field is dropped unless the contract is in the `default` namespace. `state` is kept in its JSON form (a value's `toJSON` is used), so state read back inside the same transaction has the form it is stored in. |
 | `hasSignature()` | `boolean` | True when this transaction carries a signature for this stream |
 | `getAuthorities()` | `ILedgerAuthority[]` | The keys allowed to sign for this stream |
 | `getAuthority(type?)` | `string \| undefined` | The first authority's public key, or its key type when `type` is `true`. Deprecated. |
