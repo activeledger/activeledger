@@ -41,6 +41,35 @@ const MAX_RESTART_RESET_HOURS = 24;
  * @class DataStore
  */
 export class ActiveDataStore {
+  /**
+   * The host names in db.selfhost.allowHosts: a list, or one name as a
+   * string. An entry with a port (`name:5259`, `[::1]:5259`) is taken as
+   * its host name, as the store compares names only. An entry that can
+   * never match a Host header is logged and left out.
+   */
+  public static allowHosts(value: unknown): string[] {
+    const list = typeof value === "string" ? [value] : Array.isArray(value) ? value : [];
+    if (!Array.isArray(value) && typeof value !== "string") {
+      ActiveLogger.warn(`db.selfhost.allowHosts: expected a list of host names, ignored`);
+    }
+    const out: string[] = [];
+    for (const entry of list) {
+      let host = typeof entry === "string" ? entry.trim() : "";
+      const bracketed = /^(\[[^\]]+\])(?::\d+)?$/.exec(host);
+      if (bracketed) {
+        host = bracketed[1];
+      } else if (/^[^:]+:\d+$/.test(host)) {
+        host = host.slice(0, host.indexOf(":"));
+      }
+      if (!host || /[\s,\/]/.test(host)) {
+        ActiveLogger.warn(`db.selfhost.allowHosts: ${JSON.stringify(entry)} cannot match a host name, ignored`);
+        continue;
+      }
+      out.push(host);
+    }
+    return out;
+  }
+
   // Flag to prevent restart loop
   public isShuttingDown = false;
 
@@ -138,8 +167,8 @@ export class ActiveDataStore {
             ? { ACTIVE_STORAGE_SOCKET: StorageSocket.defaultPath(dbInfo.selfhost.port) }
             : {}),
           // Extra host names the store answers (db.selfhost.allowHosts)
-          ...(Array.isArray(dbInfo.selfhost.allowHosts)
-            ? { ACTIVE_STORAGE_HOSTS: dbInfo.selfhost.allowHosts.join(",") }
+          ...(dbInfo.selfhost.allowHosts !== undefined
+            ? { ACTIVE_STORAGE_HOSTS: ActiveDataStore.allowHosts(dbInfo.selfhost.allowHosts).join(",") }
             : {}),
           ...(dbInfo.selfhost.cacheMb > 0
             ? { ACTIVE_LEVEL_CACHE_MB: `${dbInfo.selfhost.cacheMb}` }
