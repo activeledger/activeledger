@@ -22,7 +22,12 @@ describe("Commit guard: stream owner fields (Activeprotocol)", () => {
     locks: { all: false },
   };
 
-  const run = async (loaded: any, written: any, namespace = "other") => {
+  const run = async (
+    loaded: any,
+    written: any,
+    namespace = "other",
+    opts: { metaId?: string; build?: number } = {}
+  ) => {
     const raised: any[] = [];
     const updater: any = Object.create(StreamUpdater.prototype);
     updater.entry = {
@@ -30,15 +35,19 @@ describe("Commit guard: stream owner fields (Activeprotocol)", () => {
       $datetime: "2026-06-01T12:00:00.000Z",
       $tx: { $namespace: namespace },
     };
-    updater.streams = [{ state: written, meta: { _id: "s:stream", ...(loaded ? { _rev: "1-a" } : {}) }, volatile: { _id: "s:volatile" } }];
+    updater.streams = [{ state: written, meta: { _id: opts.metaId ?? `${loaded?._id ?? "s"}:stream`, ...(loaded ? { _rev: "1-a" } : {}) }, volatile: { _id: "s:volatile" } }];
     updater.docs = [];
     updater.refStreams = { new: [], updated: [] };
     updater.shared = {
       raiseLedgerError: (code: number, error: Error) => raised.push({ code, message: error.message }),
-      filterPrefix: (id: string) => id,
+      // As Shared.filterPrefix: no suffix, and an id longer than 64 loses its prefix
+      filterPrefix: (id: string) => {
+        const stream = id.split(":")[0];
+        return stream.length > 64 ? stream.slice(-64) : stream;
+      },
       assumedVirtualPrefix: "",
     };
-    const loadedList = (loaded ? [{ state: loaded, meta: { _id: "s:stream" } }] : []) as any;
+    const loadedList = (loaded ? [{ state: loaded, meta: { _id: `${loaded._id}:stream` } }] : []) as any;
     const locks = ReadLock.snapshot(loadedList);
     const owners = ReadLock.owners(loadedList);
     updater.virtualMachine = {
@@ -48,7 +57,7 @@ describe("Commit guard: stream owner fields (Activeprotocol)", () => {
     };
     updater.detectCollisions = async () => undefined;
     const before = ActiveOptions.get<number>("build", 0);
-    ActiveOptions.set("build", ReadLock.BUILD);
+    ActiveOptions.set("build", opts.build ?? ReadLock.BUILD);
     try {
       await updater.processStreams();
     } catch {
@@ -119,6 +128,66 @@ describe("Commit guard: stream owner fields (Activeprotocol)", () => {
 
   it("lets the default namespace create a stream with a namespace", async () => {
     expect(await run(null, { _id: "s", namespace: "new" }, "default")).to.deep.equal([]);
+  });
+
+  // A 64 character stream id, and the same id with a virtual prefix
+  const ID = "a".repeat(64);
+  const PREFIXED = `zz${ID}`;
+  const BELOW = ReadLock.BUILD - 1;
+
+  for (const build of [ReadLock.BUILD, BELOW]) {
+    describe(`a state id written in prefixed form (build ${build})`, () => {
+      it("refuses an identity that also loses its namespace", async () => {
+        const { namespace, ...rest } = IDENTITY;
+        const raised = await run({ ...IDENTITY, _id: ID }, { ...rest, _id: PREFIXED }, "other", { build });
+        expect(raised).to.have.length(1);
+        expect(raised[0].message).to.contain("namespace");
+      });
+
+      it("refuses a contract stream that loses namespace or compiled, or changes identity", async () => {
+        for (const change of [{ namespace: undefined }, { compiled: undefined }, { identity: "someone" }]) {
+          const raised = await run(
+            { ...CONTRACT, _id: ID },
+            { ...CONTRACT, ...change, _id: PREFIXED },
+            "other",
+            { build }
+          );
+          expect(raised, JSON.stringify(change)).to.have.length(1);
+        }
+      });
+
+      it("lets an ordinary change through", async () => {
+        expect(
+          await run({ ...IDENTITY, _id: ID }, { ...IDENTITY, _id: ID, balance: 2 }, "other", { build })
+        ).to.deep.equal([]);
+      });
+
+      it("lets the default namespace change it", async () => {
+        const { namespace, ...rest } = IDENTITY;
+        expect(
+          await run({ ...IDENTITY, _id: ID }, { ...rest, _id: PREFIXED }, "default", { build })
+        ).to.deep.equal([]);
+      });
+    });
+  }
+
+  // At the read lock build level the lock check refuses this first (1238)
+  it("refuses a prefixed state id when the meta id is prefixed too, below the read lock build", async () => {
+    const { namespace, ...rest } = IDENTITY;
+    const raised = await run({ ...IDENTITY, _id: ID }, { ...rest, _id: PREFIXED }, "other", {
+      build: BELOW,
+      metaId: `${PREFIXED}:stream`,
+    });
+    expect(raised).to.have.length(1);
+  });
+
+  it("refuses a stream that existed but whose ids match no loaded stream", async () => {
+    const raised = await run({ ...IDENTITY }, { _id: "elsewhere", balance: 1 }, "other", {
+      build: BELOW,
+      metaId: "elsewhere:stream",
+    });
+    expect(raised).to.have.length(1);
+    expect(raised[0].message).to.contain("was not loaded");
   });
 
   it("lets a stream that is not a contract stream change those fields", async () => {

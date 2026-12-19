@@ -300,19 +300,36 @@ export class StreamUpdater {
 
     // Who owns a stream (an identity's namespace; a contract stream's
     // namespace, owner, code and locks) is only changed by the default
-    // namespace. Checked against the state the stream was loaded with.
+    // namespace. Checked against the state the stream was loaded with, found
+    // the same way as the lock check: by the meta's id, then by the state's
+    // id without and with its prefix. This runs at every build level.
     if (this.entry.$tx?.$namespace !== "default") {
       const owners = this.virtualMachine.getLoadedOwners?.(this.entry.$umid);
       if (owners) {
         for (const stream of this.streams) {
           const id = stream.state?._id;
-          // A stream with no id yet has no snapshot either, and is checked as
-          // a new stream
-          const before = id === undefined || id === null ? undefined : owners(String(id));
+          const metaId = String(stream.meta?._id ?? "").replace(/:stream$/, "");
+          const stateId = id === undefined || id === null ? "" : String(id);
+          // Every snapshot either id names; a stream with no ids has none
+          const found = new Set(
+            [
+              metaId && owners(metaId),
+              stateId && owners(this.shared.filterPrefix(stateId)),
+              stateId && owners(stateId),
+            ].filter((before) => !!before) as { [field: string]: string | undefined }[]
+          );
+          // A stream that existed before this transaction is compared with
+          // its snapshot, and has to have one
+          if (!found.size && stream.meta?._rev) {
+            return this.shared.raiseLedgerError(
+              1239,
+              new Error(`Stream ${metaId || stateId} existed before this transaction and was not loaded by it`)
+            );
+          }
           // A stream that was not loaded (one created by this transaction)
           // may not carry an owner field
-          const changed = before
-            ? ReadLock.ownerChanged(before, stream.state)
+          const changed = found.size
+            ? [...new Set([...found].flatMap((before) => ReadLock.ownerChanged(before, stream.state)))]
             : ReadLock.NEW_OWNER_FIELDS.filter(
                 (field) => (stream.state as any)?.[field] !== undefined
               );
