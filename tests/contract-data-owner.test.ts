@@ -1,0 +1,91 @@
+import { expect } from "chai";
+import "mocha";
+import { ActiveOptions } from "@activeledger/activeoptions";
+import { StreamUpdater } from "../packages/protocol/src/protocol/streamUpdater";
+
+// From CONTRACT_DATA_BUILD a contract's data document is only written under
+// its own contract id.
+describe("Commit guard: contract data document (Activeprotocol)", () => {
+  const CONTRACT = "c".repeat(64);
+  const OTHER = "d".repeat(64);
+
+  const run = async (dataId: string, opts: { build: number; contractId?: string; namespace?: string }) => {
+    const raised: any[] = [];
+    const updater: any = Object.create(StreamUpdater.prototype);
+    updater.entry = {
+      $umid: "u".repeat(64),
+      $datetime: "2026-06-01T12:00:00.000Z",
+      $tx: { $namespace: opts.namespace ?? "mine" },
+    };
+    updater.contractId = opts.contractId ?? CONTRACT;
+    updater.streams = [{ _id: dataId, _rev: "1-a", data: { total: "10" } }];
+    updater.docs = [];
+    updater.refStreams = { new: [], updated: [] };
+    updater.shared = {
+      raiseLedgerError: (code: number, error: Error) => raised.push({ code, message: error.message }),
+      filterPrefix: (id: string) => id,
+      assumedVirtualPrefix: "",
+    };
+    updater.virtualMachine = { getEvents: () => [] };
+    updater.detectCollisions = async () => undefined;
+    const before = ActiveOptions.get<number>("build", 0);
+    ActiveOptions.set("build", opts.build);
+    try {
+      await updater.processStreams();
+    } catch {
+      // The fixture is thin; only the guard's verdict matters
+    } finally {
+      ActiveOptions.set("build", before);
+    }
+    return { raised: raised.filter((r) => r.code === 1240), docs: updater.docs.filter((d: any) => !String(d._id).endsWith(":umid")) };
+  };
+
+  describe(`from build ${StreamUpdater.CONTRACT_DATA_BUILD}`, () => {
+    const build = StreamUpdater.CONTRACT_DATA_BUILD;
+
+    it("writes the contract's own data document", async () => {
+      const { raised, docs } = await run(`${CONTRACT}:data`, { build });
+      expect(raised).to.have.length(0);
+      expect(docs.map((d: any) => d._id)).to.deep.equal([`${CONTRACT}:data`]);
+    });
+
+    it("writes the data of a contract named by label under its id", async () => {
+      const { raised, docs } = await run("CryptoTransfer:data", { build, contractId: "CryptoTransfer" });
+      expect(raised).to.have.length(0);
+      expect(docs.map((d: any) => d._id)).to.deep.equal(["CryptoTransfer:data"]);
+    });
+
+    it("writes a label's data document under the contract id", async () => {
+      const { raised, docs } = await run("label:data", { build });
+      expect(raised).to.have.length(0);
+      expect(docs.map((d: any) => d._id)).to.deep.equal([`${CONTRACT}:data`]);
+    });
+
+    it("refuses a data document under another contract's id", async () => {
+      const { raised, docs } = await run(`${OTHER}:data`, { build });
+      expect(raised).to.have.length(1);
+      expect(raised[0].message).to.contain("own data document");
+      expect(docs).to.have.length(0);
+    });
+
+    it("refuses a data document under another contract's prefixed id", async () => {
+      const { raised } = await run(`AL${OTHER}:data`, { build });
+      expect(raised).to.have.length(1);
+    });
+
+    it("refuses a data document with another suffix", async () => {
+      const { raised } = await run(`label:database`, { build });
+      expect(raised).to.have.length(1);
+    });
+  });
+
+  describe("below the build level", () => {
+    const build = StreamUpdater.CONTRACT_DATA_BUILD - 99;
+
+    it("writes the document under the id given, as 5.12 nodes do", async () => {
+      const { raised, docs } = await run(`${OTHER}:data`, { build });
+      expect(raised).to.have.length(0);
+      expect(docs.map((d: any) => d._id)).to.deep.equal([`${OTHER}:data`]);
+    });
+  });
+});

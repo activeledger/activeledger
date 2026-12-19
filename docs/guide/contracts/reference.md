@@ -105,6 +105,8 @@ The lock is set when the stream is created and cannot be changed later; a transa
 
 A transaction outside the `default` namespace may not change who owns a stream it writes, compared with the state the stream was loaded with. On a stream that has a `namespace` or `compiled` field (an identity that owns a namespace, or a contract stream) that is `namespace`, `identity`, `contract`, `compiled` and `locks`: none can be added, changed or removed. On any other stream it is `namespace` and `compiled`, which cannot be added; a plain `contract` or `identity` data field there can be written. A stream it creates may not have a `namespace` or `compiled` field. A stream it writes must be one it loaded or one it creates, and its state and meta must name the same stream. Such a transaction is refused with code `1239`.
 
+The data a contract keeps with `setContractData` is written under its own contract id (`<contract id>:data`). From build `51300` a commit that would write a data document under any other id is refused with code `1240`. Below that build nothing is enforced.
+
 !!! warning
     A read lock stops contract code that reads through the engine. It is not a sandbox. Contracts run in the node's worker process, as the node's user, next to its storage client, so a contract that deliberately goes around the engine (straight to the storage port or its local socket, or to the data folder) is not stopped by it. Treat it as a guard against mistakes and against contracts that follow the rules, and do not keep secrets such as key shares on a node that executes contracts you do not trust.
 

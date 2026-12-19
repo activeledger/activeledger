@@ -39,6 +39,14 @@ import { ActiveLogger, ActiveTiming } from "@activeledger/activelogger";
  */
 export class StreamUpdater {
   /**
+   * Build level from which a contract's data document can only be written
+   * under its own contract id (`<contract id>:data`). A node on this build
+   * refuses a commit an older node makes, so it waits until every node's
+   * `build` is raised. Named after the release that introduced it (5.13.0).
+   */
+  public static readonly CONTRACT_DATA_BUILD = 51300;
+
+  /**
    * Holds the docs
    *
    * @private
@@ -357,6 +365,23 @@ export class StreamUpdater {
               new Error(`Stream ${id ?? "(new)"} owner fields can only be changed by the default namespace (${changed.join(", ")})`)
             );
           }
+        }
+      }
+    }
+
+    // A contract's data document is its own: written under the id that
+    // buildReferenceStreams gives it, which must be this contract's
+    if (ActiveOptions.get<number>("build", 0) >= StreamUpdater.CONTRACT_DATA_BUILD) {
+      for (const stream of this.streams) {
+        const id = (stream as unknown as ActiveDefinitions.IContractData)._id;
+        if (typeof id !== "string" || id.indexOf(":data") === -1) continue;
+        const [contract, suffix] = id.split(":");
+        const written = contract.length < 64 ? `${this.contractId}:${suffix}` : id;
+        if (written !== `${this.contractId}:data`) {
+          return this.shared.raiseLedgerError(
+            1240,
+            new Error("A contract can only write its own data document")
+          );
         }
       }
     }
