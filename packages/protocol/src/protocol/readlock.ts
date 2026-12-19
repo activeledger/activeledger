@@ -139,8 +139,13 @@ export class ReadLock {
     return (stream: string) => locks.get(stream);
   }
 
-  /** State fields that say who owns a stream: the namespace an identity owns */
-  public static readonly OWNER_FIELDS = ["namespace"] as const;
+  /**
+   * State fields that say who owns a stream that is not a contract stream:
+   * the namespace an identity owns, and the code hash only a contract stream
+   * carries (restore and hybrids treat a stream with namespace, contract and
+   * compiled as a contract). A plain `contract` data field is not one.
+   */
+  public static readonly OWNER_FIELDS = ["namespace", "compiled"] as const;
 
   /**
    * Owner fields a stream created outside the default namespace may not

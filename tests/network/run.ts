@@ -419,6 +419,33 @@ async function runNamespaceOwnershipTests(report: Report, nodes: NetworkNode[]):
   } else {
     report.fail(`Stream created with a namespace: ${JSON.stringify(createRun)}`);
   }
+  // A loaded stream is not given the fields of a contract stream (contract
+  // and compiled) outside the default namespace; a plain contract field is fine
+  const fieldsId = await deployContract(
+    nodes[1].baseUrl, otherOwner, otherNs, "fields",
+    path.join(__dirname, "contracts", "contract-fields-contract.ts")
+  );
+  const fieldsRun = await runContract(nodes[1].baseUrl, otherOwner, otherNs, fieldsId, {});
+  const fieldsDoc: any = await storageGet(nodes[1].storageUrl, otherOwner.streamId);
+  const fieldsRefused =
+    !(fieldsRun.$summary?.commit >= 1) &&
+    JSON.stringify(fieldsRun.$summary?.errors ?? []).includes("owner fields") &&
+    fieldsDoc?.compiled === undefined;
+  report.record("loaded-stream-compiled-refused", fieldsRefused, 0);
+  if (fieldsRefused) {
+    report.ok(`A loaded stream is not given contract and compiled outside the default namespace`);
+  } else {
+    report.fail(`Loaded stream given contract fields: ${JSON.stringify(fieldsRun)} doc ${JSON.stringify(fieldsDoc)}`);
+  }
+  const plainRun = await runContract(nodes[1].baseUrl, otherOwner, otherNs, fieldsId, { plain: true });
+  const plainDoc: any = await storageGet(nodes[1].storageUrl, otherOwner.streamId);
+  const plainOk = plainRun.$summary?.commit >= 1 && plainDoc?.contract === "agreement-1";
+  report.record("loaded-stream-plain-contract-field", plainOk, 0);
+  if (plainOk) {
+    report.ok(`A plain contract data field on a loaded stream still commits`);
+  } else {
+    report.fail(`Plain contract field: ${JSON.stringify(plainRun)} doc ${JSON.stringify(plainDoc)}`);
+  }
   const otherUpdate = await updateContract(
     nodes[1].baseUrl, otherOwner, ownerNs, otherContract, "owned",
     path.join(__dirname, "contracts", "inc-contract.ts"), "0.0.2"

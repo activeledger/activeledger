@@ -248,6 +248,30 @@ describe("Commit guard: stream owner fields (Activeprotocol)", () => {
     });
   });
 
+  for (const build of [ReadLock.BUILD, ReadLock.BUILD - 1]) {
+    it(`refuses a loaded identity given contract and compiled (build ${build})`, async () => {
+      const raised = await run(
+        { ...IDENTITY },
+        { ...IDENTITY, contract: { "0.0.1": "abc" }, compiled: { "0.0.1": "abc" } },
+        "mine",
+        { build }
+      );
+      expect(raised).to.have.length(1);
+      expect(raised[0].message).to.contain("compiled");
+    });
+  }
+
+  it("lets a loaded stream keep a plain contract data field", async () => {
+    const plain = { _id: "s", _rev: "1-a", contract: "agreement-1" };
+    expect(await run({ ...plain }, { ...plain, contract: "agreement-2" })).to.deep.equal([]);
+  });
+
+  it("lets the default namespace give a loaded stream compiled", async () => {
+    expect(
+      await run({ ...IDENTITY }, { ...IDENTITY, contract: { a: 1 }, compiled: { a: 1 } }, "default")
+    ).to.deep.equal([]);
+  });
+
   it("lets a stream that is not a contract stream change those fields", async () => {
     const plain = { _id: "s", _rev: "1-a", identity: "x", contract: "y" };
     expect(await run({ ...plain }, { ...plain, identity: "z", contract: "w" })).to.deep.equal([]);
