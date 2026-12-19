@@ -239,6 +239,21 @@ describe("postConvertor binary bodies", () => {
     }
   });
 
+  it("refuses a large array or typed array without listing its entries", async () => {
+    const big = new Array(Endpoints.TREE_MAX_NODES * 5).fill(0);
+    const started = Date.now();
+    expect(Endpoints.reservedKey({ $tx: { $i: { big } } })).to.equal(Endpoints.TREE_LIMIT);
+    expect(Endpoints.treeProblem({ $tx: { $i: { big } } })).to.equal(Endpoints.TREE_LIMIT);
+    expect(Date.now() - started).to.be.below(100);
+
+    const { ActiveClone } = await import("@activeledger/activeutilities");
+    const typed = new Uint32Array(Endpoints.TREE_MAX_NODES / 2);
+    const body = await ActiveClone.serialize({ $tx: { $i: { typed } }, $sigs: { a: "s" } });
+    let caught: any;
+    await Endpoints.postConvertor({} as any, body, false, "10.1.1.1").catch((e: any) => (caught = e));
+    expect(caught).to.deep.equal({ statusCode: 400, content: "Invalid Transaction" });
+  });
+
   it("still takes a normal binary body", async () => {
     const { ActiveClone } = await import("@activeledger/activeutilities");
     const body = await ActiveClone.serialize({ $tx: { $i: { a: { n: 1 }, b: { n: 1 } } }, $sigs: { a: "s" } });

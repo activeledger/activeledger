@@ -1644,15 +1644,37 @@ export class Endpoints {
   ): string | undefined {
     const seen = new WeakSet<object>();
     const stack: [unknown, number][] = [[value, 0]];
-    let nodes = 0;
+    // Counted as they are found, before anything is listed or pushed
+    let nodes = 1;
     while (stack.length) {
       const [next, depth] = stack.pop()!;
-      if (++nodes > Endpoints.TREE_MAX_NODES) return Endpoints.TREE_LIMIT;
       if (!next || typeof next !== "object") continue;
       if (seen.has(next) || depth > Endpoints.TREE_MAX_DEPTH) {
         return Endpoints.TREE_LIMIT;
       }
       seen.add(next);
+      // A typed array or buffer holds numbers only: its length counts, its
+      // indices are not listed
+      if (ArrayBuffer.isView(next)) {
+        nodes += (next as ArrayBufferView).byteLength;
+        if (nodes > Endpoints.TREE_MAX_NODES) return Endpoints.TREE_LIMIT;
+        continue;
+      }
+      let count = 0;
+      if (Array.isArray(next)) {
+        count = next.length;
+      } else {
+        for (const key in next) {
+          if (
+            Object.prototype.hasOwnProperty.call(next, key) &&
+            nodes + ++count > Endpoints.TREE_MAX_NODES
+          ) {
+            return Endpoints.TREE_LIMIT;
+          }
+        }
+      }
+      nodes += count;
+      if (nodes > Endpoints.TREE_MAX_NODES) return Endpoints.TREE_LIMIT;
       for (const key of Object.keys(next)) {
         if (stop(key)) return key;
         stack.push([(next as any)[key], depth + 1]);
