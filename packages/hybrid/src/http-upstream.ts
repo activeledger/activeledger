@@ -300,6 +300,8 @@ export class HttpUpstream implements Upstream {
         headers,
         body: body === undefined ? undefined : JSON.stringify(body),
         signal,
+        // A redirect would carry the x-hybrid-* headers to another server
+        redirect: "error",
       });
       if (notFound && res.status === 404) {
         await res.body?.cancel().catch(() => undefined);
@@ -396,6 +398,7 @@ export class HttpUpstream implements Upstream {
         res = await fetch(`${this.base}/h/feed?from=${encodeURIComponent(cursor)}`, {
           headers,
           signal: ctl.signal,
+          redirect: "error",
         });
       } catch (e) {
         if (signal.aborted) return;
