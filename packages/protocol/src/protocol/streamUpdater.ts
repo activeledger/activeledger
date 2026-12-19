@@ -319,11 +319,20 @@ export class StreamUpdater {
             ].filter((before) => !!before) as { [field: string]: string | undefined }[]
           );
           // A stream that existed before this transaction is compared with
-          // its snapshot, and has to have one
-          if (!found.size && stream.meta?._rev) {
+          // its snapshot, and has to have one. Existing means a snapshot was
+          // found, or the state or meta carries a revision: storage writes a
+          // document without a revision only where none exists yet. Every
+          // stream a contract creates is exported with its meta, so a state
+          // exported without one has to be a stream the transaction loaded.
+          const existed =
+            found.size > 0 ||
+            !!stream.meta?._rev ||
+            !!(stream.state as any)?._rev ||
+            (stream.state !== undefined && !stream.meta);
+          if (existed && !found.size) {
             return this.shared.raiseLedgerError(
               1239,
-              new Error(`Stream ${metaId || stateId} existed before this transaction and was not loaded by it`)
+              new Error(`Stream ${metaId || stateId || "(no id)"} existed before this transaction and was not loaded by it`)
             );
           }
           // A stream that was not loaded (one created by this transaction)

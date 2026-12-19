@@ -26,7 +26,7 @@ describe("Commit guard: stream owner fields (Activeprotocol)", () => {
     loaded: any,
     written: any,
     namespace = "other",
-    opts: { metaId?: string; build?: number } = {}
+    opts: { metaId?: string; build?: number; meta?: any } = {}
   ) => {
     const raised: any[] = [];
     const updater: any = Object.create(StreamUpdater.prototype);
@@ -35,7 +35,11 @@ describe("Commit guard: stream owner fields (Activeprotocol)", () => {
       $datetime: "2026-06-01T12:00:00.000Z",
       $tx: { $namespace: namespace },
     };
-    updater.streams = [{ state: written, meta: { _id: opts.metaId ?? `${loaded?._id ?? "s"}:stream`, ...(loaded ? { _rev: "1-a" } : {}) }, volatile: { _id: "s:volatile" } }];
+    const meta =
+      "meta" in opts
+        ? opts.meta
+        : { _id: opts.metaId ?? `${loaded?._id ?? "s"}:stream`, ...(loaded ? { _rev: "1-a" } : {}) };
+    updater.streams = [{ state: written, ...(meta ? { meta } : {}), volatile: { _id: "s:volatile" } }];
     updater.docs = [];
     updater.refStreams = { new: [], updated: [] };
     updater.shared = {
@@ -188,6 +192,60 @@ describe("Commit guard: stream owner fields (Activeprotocol)", () => {
     });
     expect(raised).to.have.length(1);
     expect(raised[0].message).to.contain("was not loaded");
+  });
+
+  describe("a stream the transaction did not load", () => {
+    const { namespace, ...plain } = IDENTITY;
+
+    it("refuses a loaded identity whose meta revision was dropped and namespace removed", async () => {
+      const raised = await run({ ...IDENTITY }, { ...plain, _id: "elsewhere" }, "other", {
+        build: BELOW,
+        meta: { _id: "elsewhere:stream" },
+      });
+      // The state still carries the loaded revision
+      expect(raised).to.have.length(1);
+    });
+
+    it("refuses one whose state carries a revision, with no meta revision", async () => {
+      const raised = await run(null, { _id: "elsewhere", _rev: "3-c", balance: 1 }, "other", {
+        build: BELOW,
+        meta: { _id: "elsewhere:stream" },
+      });
+      expect(raised).to.have.length(1);
+    });
+
+    it("refuses one exported without its meta", async () => {
+      const raised = await run({ ...IDENTITY }, { _id: "elsewhere", balance: 1 }, "other", {
+        build: BELOW,
+        meta: undefined,
+      });
+      expect(raised).to.have.length(1);
+      expect(raised[0].message).to.contain("was not loaded");
+    });
+
+    it("lets a loaded stream exported without its meta through", async () => {
+      expect(
+        await run({ ...IDENTITY }, { ...IDENTITY, balance: 5 }, "other", { meta: undefined })
+      ).to.deep.equal([]);
+    });
+
+    it("lets a stream created by this transaction without owner fields through", async () => {
+      expect(
+        await run(null, { _id: "fresh", balance: 1 }, "other", { meta: { _id: "fresh:stream" } })
+      ).to.deep.equal([]);
+    });
+
+    it("refuses a stream created by this transaction with a namespace", async () => {
+      expect(
+        await run(null, { _id: "fresh", namespace: "x" }, "other", { meta: { _id: "fresh:stream" } })
+      ).to.have.length(1);
+    });
+
+    it("lets the default namespace write it", async () => {
+      expect(
+        await run({ ...IDENTITY }, { _id: "elsewhere", _rev: "3-c" }, "default", { meta: undefined })
+      ).to.deep.equal([]);
+    });
   });
 
   it("lets a stream that is not a contract stream change those fields", async () => {
