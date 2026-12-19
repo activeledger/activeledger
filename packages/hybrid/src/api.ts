@@ -30,7 +30,7 @@ import { EventFilter, FilterError, pinnedFilter } from "./events";
 import type { SubmitResult } from "./submit";
 import type { HybridStore, NodeState, Sources, StreamLookup } from "./types";
 import { docHash, verifyAttestation } from "./verify";
-import { isLoopbackBind } from "./config";
+import { isLoopbackBind, tokenRequiredText } from "./config";
 
 type IHybridConfig = ActiveDefinitions.IHybridConfig;
 
@@ -131,7 +131,7 @@ export class HybridServer {
     const { bind, token } = this.opts.config;
     if (!token && !isLoopbackBind(bind)) {
       return Promise.reject(
-        new Error(`the hybrid API needs a token to listen on ${bind}, which is not a loopback address`)
+        new Error(tokenRequiredText(bind))
       );
     }
     const server = http.createServer((req, res) => this.handle(req, res));

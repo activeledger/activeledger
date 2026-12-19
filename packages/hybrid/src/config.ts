@@ -23,6 +23,7 @@
 
 import * as fs from "fs";
 import { ActiveDefinitions } from "@activeledger/activedefinitions";
+import { ActiveLogger } from "@activeledger/activelogger";
 
 type IHybridConfig = ActiveDefinitions.IHybridConfig;
 type IHybridEndpoint = ActiveDefinitions.IHybridEndpoint;
@@ -261,14 +262,19 @@ export function validateConfig(raw: unknown): IHybridConfig {
     }
   }
 
+  // Commands that do not start the API (status, init, ...) still run; the
+  // API itself refuses to start this way (see HybridApi.start)
   if (!cfg.token && !isLoopbackBind(cfg.bind)) {
-    errors.push(
-      `token: required when bind is not a loopback address (bind is ${JSON.stringify(cfg.bind)}); set token (activehybrid token makes one) or bind to 127.0.0.1`
-    );
+    ActiveLogger.warn(tokenRequiredText(cfg.bind));
   }
 
   if (errors.length) throw new ConfigError(errors);
   return cfg;
+}
+
+/** Why the API will not start on bind without a token, and the two ways out */
+export function tokenRequiredText(bind: string): string {
+  return `the hybrid API needs a token to listen on ${bind}, which is not a loopback address: set token (activehybrid token makes one) or bind to 127.0.0.1`;
 }
 
 /** Read and validate a `hybrid.json`. Throws `ConfigError`. */

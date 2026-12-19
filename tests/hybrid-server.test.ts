@@ -137,7 +137,7 @@ describe("Hybrid API server", () => {
     it("refuses to start on an address that is not loopback without a token", async () => {
       let caught: any;
       await start({}, { bind: "0.0.0.0" }).catch((e) => (caught = e));
-      expect(String(caught?.message)).to.match(/needs a token to listen on 0\.0\.0\.0/);
+      expect(String(caught?.message)).to.match(/needs a token to listen on 0\.0\.0\.0.*set token .* or bind to 127\.0\.0\.1/);
       server = undefined as any;
     });
 
