@@ -22,6 +22,10 @@ on:
         required: false
         type: string
 
+# The npm publish job would be better run in a protected `environment`
+# (required reviewers, NPM_TOKEN held there rather than as a repo secret).
+# None is named here: an environment that does not exist in the repository
+# settings blocks the job, so add one there first.
 permissions:
   # contents: write, not read - creating a GitHub Release writes to the repo.
   # This was `read`, which is why adding a release step would have failed even
@@ -85,7 +89,9 @@ jobs:
       # the other two triggers, which is exactly the distinction that matters.
       - name: Set version from workflow input
         if: inputs.version != ''
-        run: node scripts/set-version.mjs "${{ inputs.version }}"
+        env:
+          VERSION: ${{ inputs.version }}
+        run: node scripts/set-version.mjs "$VERSION"
 
       - name: Build all packages
         run: npm run build
@@ -259,11 +265,13 @@ jobs:
 
       - name: Resolve release tag
         id: releasetag
+        env:
+          VERSION: ${{ inputs.version }}
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             echo "name=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
-          elif [ -n "${{ inputs.version }}" ]; then
-            echo "name=v${{ inputs.version }}" >> "$GITHUB_OUTPUT"
+          elif [ -n "$VERSION" ]; then
+            echo "name=v$VERSION" >> "$GITHUB_OUTPUT"
           else
             echo "name=" >> "$GITHUB_OUTPUT"
           fi
