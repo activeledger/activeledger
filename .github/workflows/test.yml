@@ -97,6 +97,14 @@ jobs:
         timeout-minutes: 10
         run: npm run test:network:state-json
 
+      # A wallet contract written like token contracts in production: a BN
+      # class, Date, Buffer, Map and class instances in state, many transfers,
+      # and two transfers at once writing the same contract data stream, with
+      # every node checked to hold the same documents. Takes about two minutes.
+      - name: Live check, a realistic contract on a 4-node network
+        timeout-minutes: 15
+        run: npm run test:network:realistic-contracts
+
       # The general live suite on 4 real nodes: transactions on every node,
       # contract events reaching every node's event feed, the negative paths,
       # SPI repair and node recovery. The event feed stopped for two releases

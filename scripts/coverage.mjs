@@ -36,6 +36,7 @@ const LIVE = [
   "test:network:expiry",
   "test:network:hybrid",
   "test:network:state-json",
+  "test:network:realistic-contracts",
 ];
 
 rmSync("coverage", { recursive: true, force: true });
