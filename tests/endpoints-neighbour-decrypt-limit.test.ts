@@ -8,7 +8,7 @@ import { Endpoints } from "../packages/network/src/network/endpoints";
 // neighbour limit (KeyPair.maxDecryptBytes) only when it comes from the
 // address of a current member of the neighbourhood under that member's
 // reference. Every other sender gets the client limit
-// (security.maxEncryptedBodyBytes, 256 KiB unless set).
+// (security.maxEncryptedBodyBytes, 128 KiB unless set).
 describe("postConvertor decrypt limit for neighbour packets", function () {
   this.timeout(60000);
   const keys = new KeyPair("rsa").generate();
@@ -56,8 +56,10 @@ describe("postConvertor decrypt limit for neighbour packets", function () {
       ),
     });
 
-  // 300 KiB of base64 plaintext: over the client limit, under the neighbour one
-  const over = body("peer", 225 * 1024);
+  // About 131 KiB of base64 plaintext: over the client limit, under the
+  // neighbour one, and within one address's block budget
+  const OVER = 98 * 1024;
+  const over = body("peer", OVER);
 
   const refused = async (h: any, b: string, remote?: string) => {
     let caught: any;
@@ -75,7 +77,7 @@ describe("postConvertor decrypt limit for neighbour packets", function () {
   });
 
   it("uses the client limit for a reference that is no longer a member", async () => {
-    await refused(host(), body("gone", 225 * 1024), "10.0.0.3");
+    await refused(host(), body("gone", OVER), "10.0.0.3");
   });
 
   it("uses the client limit for a reference that is not a string", async () => {
@@ -98,7 +100,7 @@ describe("postConvertor decrypt limit for neighbour packets", function () {
     const limits: number[] = [];
     const out = await Endpoints.postConvertor(host(limits), over, false, "10.0.0.2");
     expect(out.from).to.equal("peer");
-    expect(out.body.pad).to.have.length(225 * 1024);
+    expect(out.body.pad).to.have.length(OVER);
     expect(limits).to.deep.equal([KeyPair.maxDecryptBytes]);
   });
 

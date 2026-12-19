@@ -4,10 +4,12 @@ import { ActiveOptions } from "@activeledger/activeoptions";
 import { Endpoints } from "../packages/network/src/network/endpoints";
 
 // A request that needs an RSA decrypt from an address that is not a
-// neighbour takes a token: security.encryptedRequestBurst (default 4), then
-// security.encryptedRequestRate (default 2) more each second. Without a
-// token it is answered 429 before any decrypt.
-describe("postConvertor encrypted request limit", () => {
+// neighbour takes one token for each "|" separated block of its ciphertext:
+// security.encryptedBlockBurst blocks at once (default 1400), then
+// security.encryptedBlockRate more each second (default 500). A request
+// asking for more blocks than the address has left is answered 429 before
+// any decrypt.
+describe("postConvertor encrypted block limit", () => {
   const realNow = Date.now;
   let now = 1_000_000;
   let decrypts = 0;
@@ -27,6 +29,7 @@ describe("postConvertor encrypted request limit", () => {
   const plain = Buffer.from('{"a":1}').toString("base64");
   const host = (): any => ({
     reference: "me",
+    // Stands in for the RSA work: counted, never reached when refused
     decrypt: () => (decrypts++, plain),
     neighbourhood: {
       checkFirewall: (remote: string, ref?: string) =>
@@ -36,16 +39,18 @@ describe("postConvertor encrypted request limit", () => {
     },
   });
 
-  const send = (remote: string) =>
-    Endpoints.postConvertor(host(), "cipher", true, remote).then(
+  const cipher = (blocks: number) => new Array(blocks).fill("QUJD").join("|");
+
+  const send = (remote: string, blocks = 1) =>
+    Endpoints.postConvertor(host(), cipher(blocks), true, remote).then(
       () => "ok",
       (e: any) => e
     );
 
-  const packet = (remote: string) =>
+  const packet = (remote: string, blocks: number) =>
     Endpoints.postConvertor(
       host(),
-      JSON.stringify({ $neighbour: { reference: "peer" }, $enc: true, $packet: "cipher" }),
+      JSON.stringify({ $neighbour: { reference: "peer" }, $enc: true, $packet: cipher(blocks) }),
       false,
       remote
     ).then(
@@ -55,72 +60,88 @@ describe("postConvertor encrypted request limit", () => {
 
   const limited = { statusCode: 429, content: "Too Many Encrypted Requests" };
 
-  it("allows a burst of 4 then answers 429 without decrypting", async () => {
-    for (let i = 0; i < 4; i++) expect(await send("10.1.1.1")).to.equal("ok");
-    expect(decrypts).to.equal(4);
-    expect(await send("10.1.1.1")).to.deep.equal(limited);
-    expect(decrypts).to.equal(4);
+  it("counts the blocks of a ciphertext", () => {
+    expect(Endpoints.decryptBlocks("abc")).to.equal(1);
+    expect(Endpoints.decryptBlocks(cipher(1400))).to.equal(1400);
   });
 
-  it("keeps a bucket for each address", async () => {
-    for (let i = 0; i < 4; i++) await send("10.1.1.1");
-    expect(await send("10.1.1.1")).to.deep.equal(limited);
-    expect(await send("10.1.1.2")).to.equal("ok");
+  it("lets one large request use the whole budget, then refuses before decrypting", async () => {
+    expect(await send("10.1.1.1", 1400)).to.equal("ok");
+    expect(decrypts).to.equal(1);
+    expect(await send("10.1.1.1", 1)).to.deep.equal(limited);
+    expect(decrypts).to.equal(1);
   });
 
-  it("refills 2 a second", async () => {
-    for (let i = 0; i < 4; i++) await send("10.1.1.1");
-    now += 500;
-    expect(await send("10.1.1.1")).to.equal("ok");
+  it("lets many small requests through within the budget", async () => {
+    for (let i = 0; i < 1000; i++) expect(await send("10.1.1.1", 1)).to.equal("ok");
+    expect(await send("10.1.1.1", 401)).to.deep.equal(limited);
+    expect(await send("10.1.1.1", 400)).to.equal("ok");
+    expect(decrypts).to.equal(1001);
+  });
+
+  it("refuses a request larger than the budget without taking anything", async () => {
+    expect(await send("10.1.1.1", 1401)).to.deep.equal(limited);
+    expect(decrypts).to.equal(0);
+    expect(await send("10.1.1.1", 1400)).to.equal("ok");
+  });
+
+  it("keeps a budget for each address", async () => {
+    await send("10.1.1.1", 1400);
     expect(await send("10.1.1.1")).to.deep.equal(limited);
+    expect(await send("10.1.1.2", 1400)).to.equal("ok");
+  });
+
+  it("refills 500 blocks a second", async () => {
+    await send("10.1.1.1", 1400);
     now += 1000;
-    expect(await send("10.1.1.1")).to.equal("ok");
-    expect(await send("10.1.1.1")).to.equal("ok");
-    expect(await send("10.1.1.1")).to.deep.equal(limited);
+    expect(await send("10.1.1.1", 500)).to.equal("ok");
+    expect(await send("10.1.1.1", 1)).to.deep.equal(limited);
   });
 
-  it("follows security.encryptedRequestRate and encryptedRequestBurst", async () => {
-    ActiveOptions.set("security", { encryptedRequestRate: 10, encryptedRequestBurst: 1 });
-    expect(await send("10.1.1.1")).to.equal("ok");
-    expect(await send("10.1.1.1")).to.deep.equal(limited);
+  it("follows security.encryptedBlockRate and encryptedBlockBurst", async () => {
+    ActiveOptions.set("security", { encryptedBlockRate: 1000, encryptedBlockBurst: 2000 });
+    expect(await send("10.1.1.1", 2000)).to.equal("ok");
+    expect(await send("10.1.1.1", 1)).to.deep.equal(limited);
     now += 100;
-    expect(await send("10.1.1.1")).to.equal("ok");
+    expect(await send("10.1.1.1", 100)).to.equal("ok");
+  });
+
+  it("never allows fewer blocks than a request of the client limit needs", async () => {
+    ActiveOptions.set("security", { encryptedBlockBurst: 10 });
+    // 128 KiB of plaintext at 100 characters a block
+    expect(await send("10.1.1.1", 1311)).to.equal("ok");
   });
 
   it("does not limit a neighbour's address", async () => {
-    for (let i = 0; i < 10; i++) expect(await send("10.0.0.2")).to.equal("ok");
+    for (let i = 0; i < 5; i++) expect(await send("10.0.0.2", 1400)).to.equal("ok");
   });
 
-  it("limits a neighbour packet that is not from a member at its own address", async () => {
-    for (let i = 0; i < 4; i++) expect(await packet("10.1.1.1")).to.equal("ok");
-    expect(await packet("10.1.1.1")).to.deep.equal(limited);
-    expect(decrypts).to.equal(4);
-    for (let i = 0; i < 10; i++) expect(await packet("10.0.0.2")).to.equal("ok");
+  it("charges a neighbour packet that is not from a member at its own address", async () => {
+    expect(await packet("10.1.1.1", 1400)).to.equal("ok");
+    expect(await packet("10.1.1.1", 1)).to.deep.equal(limited);
+    expect(decrypts).to.equal(1);
+    for (let i = 0; i < 5; i++) expect(await packet("10.0.0.2", 1400)).to.equal("ok");
   });
 
   it("charges IPv6 addresses by /64", async () => {
-    for (let i = 0; i < 4; i++) await send(`2001:db8:1:2::${i + 1}`);
+    await send("2001:db8:1:2::1", 1400);
     expect(await send("2001:db8:1:2::99")).to.deep.equal(limited);
     expect(await send("2001:db8:1:3::1")).to.equal("ok");
   });
 
   it("drops only refilled buckets when the table is full, then shares one bucket", () => {
-    // Fill the table with buckets that each owe a token
+    // Fill the table with buckets that each owe blocks
     for (let i = 0; i < 4096; i++) {
-      expect(Endpoints.takeDecryptToken(`10.2.${i >> 8}.${i & 255}`)).to.equal(true);
+      expect(Endpoints.takeDecryptToken(`10.2.${i >> 8}.${i & 255}`, 1400)).to.equal(true);
     }
-    // No bucket can be dropped: new addresses share 4 x 4 tokens
-    for (let i = 0; i < 16; i++) {
-      expect(Endpoints.takeDecryptToken(`10.3.0.${i}`), String(i)).to.equal(true);
-    }
-    expect(Endpoints.takeDecryptToken("10.3.1.1")).to.equal(false);
-    // An address already in the table still has its own bucket
-    expect(Endpoints.takeDecryptToken("10.2.0.0")).to.equal(true);
-    // Once the oldest buckets have refilled they are dropped for new ones
-    now += 1000;
+    // No bucket can be dropped: new addresses share 4 x 1400 blocks
     for (let i = 0; i < 4; i++) {
-      expect(Endpoints.takeDecryptToken("10.4.0.1"), String(i)).to.equal(true);
+      expect(Endpoints.takeDecryptToken(`10.3.0.${i}`, 1400), String(i)).to.equal(true);
     }
-    expect(Endpoints.takeDecryptToken("10.4.0.1")).to.equal(false);
+    expect(Endpoints.takeDecryptToken("10.3.1.1", 1)).to.equal(false);
+    // Once the oldest buckets have refilled they are dropped for new ones
+    now += 3000;
+    expect(Endpoints.takeDecryptToken("10.4.0.1", 1400)).to.equal(true);
+    expect(Endpoints.takeDecryptToken("10.4.0.1", 1)).to.equal(false);
   });
 });

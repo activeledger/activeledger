@@ -67,11 +67,41 @@ interface DecryptBucket {
 }
 
 export class Endpoints {
-  /** Encrypted requests each non-neighbour address may still send */
+  /** RSA blocks each non-neighbour address may still have decrypted */
   private static decryptTokens = new Map<string, DecryptBucket>();
 
   /** Shared by new addresses while every bucket in the table is in use */
   private static decryptOverflow?: DecryptBucket;
+
+  /**
+   * The plaintext limit of an encrypted request from a client or any other
+   * sender that is not a checked neighbour: security.maxEncryptedBodyBytes,
+   * 128 KiB unless set
+   *
+   * @static
+   * @returns {number}
+   */
+  public static clientDecryptLimit(): number {
+    return ActiveCrypto.KeyPair.decryptLimit(
+      ActiveOptions.get<any>("security", {})?.maxEncryptedBodyBytes,
+      128 * 1024
+    );
+  }
+
+  /**
+   * How many RSA blocks a ciphertext asks for: its "|" separated parts,
+   * counted without decrypting anything
+   *
+   * @static
+   * @param {unknown} cipher
+   * @returns {number}
+   */
+  public static decryptBlocks(cipher: unknown): number {
+    const text = typeof cipher === "string" ? cipher : JSON.stringify(cipher) ?? "";
+    let blocks = 1;
+    for (let i = text.indexOf("|"); i !== -1; i = text.indexOf("|", i + 1)) blocks++;
+    return blocks;
+  }
 
   /**
    * Clear the encrypted request limit (tests)
@@ -84,10 +114,13 @@ export class Endpoints {
   }
 
   /**
-   * Take one token for a request that needs an RSA decrypt, from an address
-   * that is not a neighbour. Token bucket per address (IPv6 by /64):
-   * security.encryptedRequestBurst requests (default 4), then
-   * security.encryptedRequestRate more each second (default 2).
+   * Take the RSA blocks a request asks to have decrypted, for an address
+   * that is not a neighbour. Token bucket of blocks per address (IPv6 by
+   * /64): security.encryptedBlockBurst blocks at once (default 1400, and
+   * never less than a request of the client limit needs), then
+   * security.encryptedBlockRate more each second (default 500). A request
+   * that asks for more blocks than the address has is refused, and takes
+   * nothing.
    *
    * At most MAX_DECRYPT_ADDRESSES buckets are kept, in order of last use.
    * When the table is full, buckets at the front that have refilled are
@@ -97,14 +130,20 @@ export class Endpoints {
    *
    * @static
    * @param {string} remoteAddr
+   * @param {number} [blocks=1]
    * @returns {boolean} false when the address has to wait
    */
-  public static takeDecryptToken(remoteAddr: string): boolean {
+  public static takeDecryptToken(remoteAddr: string, blocks: number = 1): boolean {
     const security = ActiveOptions.get<any>("security", {}) || {};
     const positive = (value: unknown, fallback: number) =>
       typeof value === "number" && Number.isFinite(value) && value > 0 ? value : fallback;
-    const perSecond = positive(security.encryptedRequestRate, 2);
-    const burst = Math.max(1, positive(security.encryptedRequestBurst, 4));
+    const perSecond = positive(security.encryptedBlockRate, 500);
+    // encrypt() puts at most 100 characters in a block
+    const burst = Math.max(
+      positive(security.encryptedBlockBurst, 1400),
+      Math.ceil(Endpoints.clientDecryptLimit() / 100)
+    );
+    const cost = Math.max(1, blocks);
     const refill = (bucket: DecryptBucket, now: number): boolean => {
       bucket.tokens = Math.min(
         bucket.burst,
@@ -137,14 +176,14 @@ export class Endpoints {
         }
         bucket = Endpoints.decryptOverflow;
         refill(bucket, now);
-        if (bucket.tokens < 1) return false;
-        bucket.tokens -= 1;
+        if (bucket.tokens < cost) return false;
+        bucket.tokens -= cost;
         return true;
       }
       bucket = { tokens: burst, at: now, burst, perSecond };
     }
-    if (bucket.tokens < 1) return false;
-    bucket.tokens -= 1;
+    if (bucket.tokens < cost) return false;
+    bucket.tokens -= cost;
     // Only an admitted request moves the bucket to the most recent
     table.delete(address);
     table.set(address, bucket);
@@ -3410,7 +3449,7 @@ export class Endpoints {
         ActiveLogger.info("Encrypted Transaction Inbound");
         if (
           !(remoteAddr && host.neighbourhood.checkFirewall(remoteAddr)) &&
-          !Endpoints.takeDecryptToken(remoteAddr)
+          !Endpoints.takeDecryptToken(remoteAddr, Endpoints.decryptBlocks(body))
         ) {
           ActiveLogger.warn(`Encrypted request limit reached for ${remoteAddr}`);
           return reject({
@@ -3419,16 +3458,10 @@ export class Endpoints {
           });
         }
         try {
-          // A client's encrypted body: security.maxEncryptedBodyBytes, 256 KiB
+          // A client's encrypted body: security.maxEncryptedBodyBytes, 128 KiB
           // unless set
           data = Buffer.from(
-            host.decrypt(
-              body as string,
-              ActiveCrypto.KeyPair.decryptLimit(
-                ActiveOptions.get<any>("security", {})?.maxEncryptedBodyBytes,
-                256 * 1024
-              )
-            ),
+            host.decrypt(body as string, Endpoints.clientDecryptLimit()),
             "base64"
           );
         } catch {
@@ -3465,7 +3498,10 @@ export class Endpoints {
                 !!remoteAddr &&
                 host.neighbourhood.checkFirewall(remoteAddr, reference) &&
                 host.neighbourhood.isMember(reference);
-              if (!fromNeighbour && !Endpoints.takeDecryptToken(remoteAddr)) {
+              if (
+                !fromNeighbour &&
+                !Endpoints.takeDecryptToken(remoteAddr, Endpoints.decryptBlocks(bodyObj.$packet))
+              ) {
                 ActiveLogger.warn(`Encrypted request limit reached for ${remoteAddr}`);
                 return reject({
                   statusCode: 429,
@@ -3474,10 +3510,7 @@ export class Endpoints {
               }
               const limit = fromNeighbour
                 ? ActiveCrypto.KeyPair.maxDecryptBytes
-                : ActiveCrypto.KeyPair.decryptLimit(
-                    ActiveOptions.get<any>("security", {})?.maxEncryptedBodyBytes,
-                    256 * 1024
-                  );
+                : Endpoints.clientDecryptLimit();
               bodyObj.$packet = await ActiveClone.deserialize(
                 Buffer.from(host.decrypt(bodyObj.$packet, limit), "base64"),
                 untrusted

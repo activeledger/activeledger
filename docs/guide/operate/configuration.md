@@ -93,9 +93,9 @@ All of these are off unless you turn them on.
 | Key | What it does | Default |
 |---|---|---|
 | `security.signedConsensus` | Nodes sign every message they send each other. | `false` |
-| `security.maxEncryptedBodyBytes` | The largest plaintext of a request sent with `X-Activeledger-Encrypt`. At most 4 MiB. | `262144` |
-| `security.encryptedRequestRate` | Requests needing an RSA decrypt (`X-Activeledger-Encrypt`, or an encrypted consensus packet not from a neighbour) that one address that is not a neighbour may send per second, after the burst. IPv6 addresses are counted by /64. | `2` |
-| `security.encryptedRequestBurst` | How many such requests one address may send at once before `security.encryptedRequestRate` applies. | `4` |
+| `security.maxEncryptedBodyBytes` | The largest plaintext of a request sent with `X-Activeledger-Encrypt`, and of an encrypted consensus packet that is not from a checked neighbour. At most 4 MiB. | `131072` |
+| `security.encryptedBlockRate` | RSA blocks (100 characters of plaintext each) that one address that is not a neighbour may have decrypted per second, after the burst. IPv6 addresses are counted by /64. | `500` |
+| `security.encryptedBlockBurst` | How many such blocks one address may have decrypted at once. Never less than a request of `security.maxEncryptedBodyBytes` needs. | `1400` |
 | `security.maxDecryptBytes` | The largest plaintext of an encrypted consensus packet or reply from a neighbour. At most 4 MiB. | `2097152` |
 | `security.encryptedConsensus` | Nodes encrypt those messages. With either of these on, consensus goes over HTTP, not the TCP stream. | `false` |
 | `security.hardenedKeys` | Every transaction must give a new public key (`$nhpk`) for the identities it uses, so a key is used once. | `false` |
