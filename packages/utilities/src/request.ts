@@ -116,6 +116,17 @@ export const DISPATCHER_OPTIONS = {
 setGlobalDispatcher(new Agent(DISPATCHER_OPTIONS));
 
 /**
+ * For a contract whose node sets security.contractEgress.verifyTls: the same
+ * settings, but an https certificate must verify. Made when first needed.
+ */
+let verifyingDispatcher: Agent | undefined;
+const verifying = (): Agent =>
+  (verifyingDispatcher ||= new Agent({
+    ...DISPATCHER_OPTIONS,
+    connect: { rejectUnauthorized: true },
+  }));
+
+/**
  * Simple HTTP Request Object
  *
  * @export
@@ -339,7 +350,7 @@ async function perform(
         resolve(value);
       };
 
-      getGlobalDispatcher().dispatch(
+      (scope?.verifyTls ? verifying() : getGlobalDispatcher()).dispatch(
         {
           origin,
           path,

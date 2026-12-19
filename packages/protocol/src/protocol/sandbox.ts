@@ -67,6 +67,8 @@ export interface ISandboxContext {
   spent?: { bytes: number };
   inflight?: Set<() => void>;
   ended?: { value: boolean };
+  /** In "storage" mode: the HTTP toolkit verifies the certificates of https destinations */
+  verifyTls?: boolean;
 }
 
 /** Where an outgoing connection is headed: a host and port (and the path of an HTTP request), or a unix socket */
@@ -234,6 +236,23 @@ const lightCheck = (args: unknown[]): void => {
   args.forEach((a) => visit(a, 0));
 };
 
+/**
+ * A host given by name is checked by its text first. A name that resolves to
+ * this machine (an alias, a hosts file entry) is this machine as well: when
+ * its socket resolves it, a loopback address is refused as a loopback host
+ * would be (unless the namespace has allowLocalhost, or its allow list names
+ * the host or the address with no path). The node's storage port is decided by
+ * port whatever the host, so it is not looked at again here.
+ */
+const refuseResolvedLocalhost = (ctx: ISandboxContext, socket: any, host: string, port: number): void => {
+  socket.on("lookup", (error: unknown, address: unknown) => {
+    if (error || typeof address !== "string" || !ContractScope.isLoopbackHost(address)) return;
+    if (ctx.allow?.({ host, port }) || ctx.allow?.({ host: address, port })) return;
+    ctx.onBlocked("localhost");
+    socket.destroy(new StorageAccessError("A connection to this machine"));
+  });
+};
+
 const guard = (
   target: any,
   method: string,
@@ -267,6 +286,12 @@ const guard = (
           }
           // A port is refused only if it is the storage's and this namespace is not allowed it
           if (dest.port !== undefined) {
+            const resolves =
+              !!ctx.denyLocalhost &&
+              typeof dest.host === "string" &&
+              require("net").isIP(dest.host.replace(/^\[|\]$/g, "")) === 0 &&
+              !ContractScope.isLoopbackHost(dest.host) &&
+              !ContractScope.isProtected(dest.port);
             // A method that carries a body is only approved if the body can be read: a raw
             // request is written to afterwards, and a fetch body may be a stream
             const bodyless = !dest.method || /^(GET|HEAD|DELETE|OPTIONS)$/i.test(dest.method);
@@ -274,6 +299,12 @@ const guard = (
             const approve = ContractScope.enforce(ctx, { host: dest.host, port: Number(dest.port), path: dest.path, body: dest.body, method: dest.method, unseenBody: unseen }, peek);
             // An approved request carries that approval to the connection it opens
             if (approve) return approve(() => original.apply(this, safe));
+            // A socket to a name: the address it resolves to is checked as well
+            if (resolves && this instanceof require("net").Socket) {
+              const socket = original.apply(this, safe);
+              refuseResolvedLocalhost(ctx, this as any, dest.host as string, Number(dest.port));
+              return socket;
+            }
           }
         }
       } else {

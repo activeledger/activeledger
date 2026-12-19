@@ -303,6 +303,7 @@ export class VirtualMachine
           inflight: new Set<() => void>(),
           ended: { value: false },
           allow: guard.allow,
+          verifyTls: guard.verifyTls,
           onBlocked: (what) =>
             ActiveLogger.warn(`Contract refused access to ${what} (${umid})`),
         },
@@ -326,6 +327,7 @@ export class VirtualMachine
     databases: string[] | undefined;
     limits: { timeoutSeconds: number; maxResponseBytes: number };
     allow: ((destination: any) => boolean) | undefined;
+    verifyTls: boolean;
   } {
     const security = ActiveOptions.get<any>("security", {});
     const policy = security?.contractEgress || {};
@@ -359,6 +361,8 @@ export class VirtualMachine
         maxResponseBytes: Number(nsPolicy?.maxResponseBytes) > 0 ? Number(nsPolicy.maxResponseBytes) : Number(policy.maxResponseBytes) > 0 ? Number(policy.maxResponseBytes) : 2 * 1024 * 1024,
       },
       allow: entries.length ? (destination: any) => ContractScope.listed(entries, destination) : undefined,
+      // security.contractEgress.verifyTls: the HTTP toolkit checks https certificates (off by default)
+      verifyTls: policy.verifyTls === true,
     };
   }
 
