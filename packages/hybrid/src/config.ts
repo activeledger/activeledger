@@ -148,6 +148,12 @@ const checkStrings = (
  * Validate a parsed config and fill the defaults. Every problem is collected,
  * so an operator sees them all at once. Throws `ConfigError`.
  */
+/** true for an address only this machine can reach: 127.x.x.x, ::1 or localhost */
+export function isLoopbackBind(bind: string): boolean {
+  const b = bind.trim().toLowerCase().replace(/^\[(.*)\]$/, "$1");
+  return b === "localhost" || b === "::1" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(b) || /^::ffff:127\./.test(b);
+}
+
 export function validateConfig(raw: unknown): IHybridConfig {
   const errors: string[] = [];
   if (!isObject(raw)) {
@@ -253,6 +259,12 @@ export function validateConfig(raw: unknown): IHybridConfig {
         cfg.pin = { neighbourhoodSha256: h };
       }
     }
+  }
+
+  if (!cfg.token && !isLoopbackBind(cfg.bind)) {
+    errors.push(
+      `token: required when bind is not a loopback address (bind is ${JSON.stringify(cfg.bind)}); set token (activehybrid token makes one) or bind to 127.0.0.1`
+    );
   }
 
   if (errors.length) throw new ConfigError(errors);

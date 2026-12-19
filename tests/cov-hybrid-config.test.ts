@@ -25,6 +25,16 @@ describe("Hybrid config validation, section shapes (cov)", () => {
     });
   }
 
+  it("requires a token when bind is not a loopback address", () => {
+    for (const bind of ["0.0.0.0", "::", "10.0.0.5", "hybrid.example"]) {
+      expect(() => validateConfig({ bind }), bind).to.throw(ConfigError, /token: required when bind is not a loopback address/);
+      expect(validateConfig({ bind, token: "t" }).bind).to.equal(bind);
+    }
+    for (const bind of ["127.0.0.1", "127.1.2.3", "localhost", "::1", "[::1]"]) {
+      expect(validateConfig({ bind }).bind, bind).to.equal(bind);
+    }
+  });
+
   it("accepts the same sections when they are objects", () => {
     expect(errorsOf({ window: { days: 3 }, events: {}, submit: {}, pin: { neighbourhoodSha256: "a".repeat(64) } })).to.deep.equal([]);
   });

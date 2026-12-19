@@ -137,7 +137,7 @@ describe("activehybrid command line (cov)", function () {
       expect(seen[0].auth).to.equal("Bearer tok");
     });
     it("reaches a wildcard bind on loopback", async () => {
-      writeConfig({ bind: "0.0.0.0" });
+      writeConfig({ bind: "0.0.0.0", token: "tok" });
       reply(200, { ready: true, lagSeconds: 0, cursor: "c" });
       expect(await run(["status"])).to.equal(0);
     });

@@ -196,7 +196,7 @@ like this:
 | `upstreams` | The supernodes to follow. Each has `host`, `port`, `transport` (`"http"` or `"p2p"`) and optionally `"tls": true` to use HTTPS. |
 | `peers` | Other hybrids. Leave empty; see [Operating hybrids](operate.md). |
 | `bind`, `port` | Where the hybrid's own API listens. `127.0.0.1:5270` by default, so only this machine can reach it. |
-| `token` | A bearer token every API request must carry as `Authorization: Bearer <token>`. Make one with `activehybrid token` and set it before you change `bind`; see [Operating hybrids](operate.md) for TLS. |
+| `token` | A bearer token every API request must carry as `Authorization: Bearer <token>`. Make one with `activehybrid token` and set it before you change `bind`: a config whose `bind` is not a loopback address (`127.x.x.x`, `::1` or `localhost`) and has no `token` is refused, and the hybrid does not start; see [Operating hybrids](operate.md) for TLS. |
 | `window` | Days of history to keep. |
 | `maxLagSeconds` | When set, `/health` answers 503 beyond this many seconds behind the supernodes, so a load balancer can take the hybrid out. `null` means lag never changes the status code. |
 | `refuseOnboard` | Refuse `default/onboard` transactions. `true` by default. |
