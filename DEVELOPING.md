@@ -56,6 +56,21 @@ npm run test:network  # live 4-node network integration test - boots real nodes 
 
 `npm run test:network` (`tests/network/`) boots a real 4-node bare-host network, runs 100+ real transactions spread across every node as origin, deploys custom contracts and verifies `returnToRemote()`, verifies live event delivery over SSE, and verifies the network's Stream-Position-Incorrect self-healing by directly desyncing one node's local copy of a stream and confirming a transaction still succeeds whether that node is the transaction's origin or not. It prints live progress and a pass/fail summary, and takes well under a minute. Deliberately bare-host rather than Docker, so it doesn't add any requirements beyond what building the repo already needs.
 
+### Before every release: every live suite
+
+```bash
+npm run build
+npm run test:network:release                       # every live suite in turn, stops at the first failure
+npm run test:network:release -- --from docker-style # resume at a suite after fixing what stopped it
+```
+
+Run this before every release, on a quiet machine. CI runs only some of the live suites, and the unit tests cannot show what a real network does: 5.12.0 passed them and then failed on a live network, because a contract keeping a value with `toJSON` in its state could not save. The script runs each `test:network:*` suite one at a time (each starts its own nodes and needs the machine to itself), stops at the first that fails and prints how long each took. It takes an hour or more; `rolling-upgrade` builds the previous release with `npm ci` in a temporary git worktree, so it needs network access. Suites written for the setups networks run in production:
+
+- `realistic-contracts`: a wallet contract keeping a BN class (a bigint with `toJSON`), a Date, a Buffer, a Map and class instances in state, many transfers, and two at once writing the same contract data stream, with every node's documents compared.
+- `docker-style`: nodes configured as in containers (storage on `0.0.0.0` reached by a host name, data folders made beforehand at 0775, `allowDatabases` in a namespace policy) writing custom databases through the contract egress guard as an object, a JSON string and `text/plain`.
+- `admin-and-limits`: `security.adminToken` on the admin routes and `activeledger hybrid ban|unban`, the encrypted request limit, and storage reads of a database that does not exist.
+- `rolling-upgrade`: four nodes on the previous release moved to this checkout one at a time, then `build` raised on each, committing transfers and comparing documents throughout.
+
 ## Stress tests
 
 A third, different kind of test: tools that measure and report rather than pass or fail. They are noisy by nature, want a quiet machine, and never run in `npm test` or CI.

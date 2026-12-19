@@ -62,6 +62,7 @@
     "test:network:docker-style": "tsx tests/network/docker-style.ts",
     "test:network:admin-and-limits": "tsx tests/network/admin-and-limits.ts",
     "test:network:rolling-upgrade": "tsx tests/network/rolling-upgrade.ts",
+    "test:network:release": "node scripts/network-release.mjs",
     "test:network:prune": "tsx tests/network/prune.ts",
     "test:network:resend-replay": "tsx tests/network/resend-replay.ts",
     "test:network:resend-replay-canonical": "tsx tests/network/resend-replay.ts --canonical",
