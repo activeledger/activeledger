@@ -238,19 +238,45 @@ const lightCheck = (args: unknown[]): void => {
 
 /**
  * A host given by name is checked by its text first. A name that resolves to
- * this machine (an alias, a hosts file entry) is this machine as well: when
- * its socket resolves it, a loopback address is refused as a loopback host
- * would be (unless the namespace has allowLocalhost, or its allow list names
- * the host or the address with no path). The node's storage port is decided by
- * port whatever the host, so it is not looked at again here.
+ * this machine (an alias, a hosts file entry) is this machine as well. The
+ * node resolves it itself, with the lookup it puts in the connection options
+ * (a contract may not set one): every address the name resolves to is
+ * checked, and a loopback address is refused as a loopback host would be
+ * (unless the namespace has allowLocalhost, or its allow list names the host
+ * or the address with no path) before any connection is made. The socket
+ * connects to the addresses that were checked. The node's storage port is
+ * decided by port whatever the host, so it is not looked at again here.
  */
-const refuseResolvedLocalhost = (ctx: ISandboxContext, socket: any, host: string, port: number): void => {
-  socket.on("lookup", (error: unknown, address: unknown) => {
-    if (error || typeof address !== "string" || !ContractScope.isLoopbackHost(address)) return;
-    if (ctx.allow?.({ host, port }) || ctx.allow?.({ host: address, port })) return;
-    ctx.onBlocked("localhost");
-    socket.destroy(new StorageAccessError("A connection to this machine"));
-  });
+const checkedLookup = (ctx: ISandboxContext, host: string, port: number) =>
+  (name: string, options: any, callback: (...args: any[]) => void): void => {
+    if (typeof options === "function") (callback = options), (options = {});
+    const wantsAll = !!options?.all;
+    require("dns").lookup(name, { ...(options || {}), all: true }, (error: any, addresses: Array<{ address: string; family: number }>) => {
+      if (error) return callback(error);
+      const list = Array.isArray(addresses) ? addresses : [];
+      const local = list.find((a) => ContractScope.isLoopbackHost(a.address));
+      if (local && !(ctx.allow?.({ host, port }) || list.every((a) => !ContractScope.isLoopbackHost(a.address) || ctx.allow?.({ host: a.address, port })))) {
+        ctx.onBlocked("localhost");
+        return callback(new StorageAccessError("A connection to this machine"));
+      }
+      if (!list.length) return callback(Object.assign(new Error(`getaddrinfo ENOTFOUND ${name}`), { code: "ENOTFOUND" }));
+      if (wantsAll) return callback(null, list);
+      callback(null, list[0].address, list[0].family);
+    });
+  };
+
+/** Socket.prototype.connect's arguments with the node's lookup in the options */
+const withLookup = (args: unknown[], lookup: unknown): unknown[] => {
+  const first = args[0];
+  // net.connect's normalised [options, callback]: the same array (net marks it), a copy of the options
+  if (Array.isArray(first)) {
+    if (first[0] && typeof first[0] === "object") first[0] = { ...(first[0] as object), lookup };
+    return args;
+  }
+  if (first && typeof first === "object") return [{ ...(first as object), lookup }, ...args.slice(1)];
+  // (port, host, callback)
+  const callback = args.find((a) => typeof a === "function");
+  return [{ port: first, host: args[1], lookup }, ...(callback ? [callback] : [])];
 };
 
 const guard = (
@@ -299,11 +325,9 @@ const guard = (
             const approve = ContractScope.enforce(ctx, { host: dest.host, port: Number(dest.port), path: dest.path, body: dest.body, method: dest.method, unseenBody: unseen }, peek);
             // An approved request carries that approval to the connection it opens
             if (approve) return approve(() => original.apply(this, safe));
-            // A socket to a name: the address it resolves to is checked as well
+            // A socket to a name: the addresses it resolves to are checked before it connects
             if (resolves && this instanceof require("net").Socket) {
-              const socket = original.apply(this, safe);
-              refuseResolvedLocalhost(ctx, this as any, dest.host as string, Number(dest.port));
-              return socket;
+              return original.apply(this, withLookup(safe, checkedLookup(ctx, dest.host as string, Number(dest.port))));
             }
           }
         }

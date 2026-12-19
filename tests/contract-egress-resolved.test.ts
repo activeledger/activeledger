@@ -3,6 +3,7 @@ import "mocha";
 import * as http from "http";
 import * as https from "https";
 import * as net from "net";
+import * as tls from "tls";
 // The module object itself (net reads lookup from it), not an import namespace copy
 const dns = require("dns");
 import * as cp from "child_process";
@@ -18,6 +19,8 @@ import { runSandboxed } from "../packages/protocol/src/protocol/sandbox";
 // security.contractEgress.verifyTls the HTTP toolkit checks certificates.
 describe("Contract egress: resolved addresses and TLS (Activeprotocol)", () => {
   const ALIAS = "alias-of-this-machine.test";
+  // Resolves to an address elsewhere and to this machine
+  const MIXED = "mixed-addresses.test";
   let svc: http.Server;
   let svcPort = 0;
   let seen: string[] = [];
@@ -26,11 +29,13 @@ describe("Contract egress: resolved addresses and TLS (Activeprotocol)", () => {
   before(async () => {
     // The alias resolves to this machine, as a hosts file entry would make it
     (dns as any).lookup = function (host: string, options: any, callback: any) {
-      if (host !== ALIAS) return (original as any).apply(this, arguments);
+      if (host !== ALIAS && host !== MIXED) return (original as any).apply(this, arguments);
       if (typeof options === "function") callback = options, options = {};
-      process.nextTick(() =>
-        options?.all ? callback(null, [{ address: "127.0.0.1", family: 4 }]) : callback(null, "127.0.0.1", 4)
-      );
+      const list =
+        host === MIXED
+          ? [{ address: "192.0.2.10", family: 4 }, { address: "127.0.0.1", family: 4 }]
+          : [{ address: "127.0.0.1", family: 4 }];
+      process.nextTick(() => (options?.all ? callback(null, list) : callback(null, list[0].address, list[0].family)));
     };
     svc = http.createServer((q, r) => {
       seen.push(`${q.method} ${q.url}`);
@@ -62,6 +67,40 @@ describe("Contract egress: resolved addresses and TLS (Activeprotocol)", () => {
   it("refuses a raw socket to a name that resolves to this machine", async () => {
     const result = await socketTo(ALIAS);
     expect(result).to.be.instanceOf(StorageAccessError);
+  });
+
+  it("refuses a name that resolves to an address elsewhere and to this machine", async () => {
+    expect(await socketTo(MIXED)).to.be.instanceOf(StorageAccessError);
+  });
+
+  it("refuses it however the contract treats the socket's events", async () => {
+    const result = await new Promise<string | Error>((resolve) =>
+      run(() => {
+        const s = net.connect({ host: ALIAS, port: svcPort });
+        s.removeAllListeners("lookup");
+        s.on("lookup", () => undefined);
+        s.on("connect", () => (s.destroy(), resolve("connected")));
+        s.on("error", (e) => resolve(e));
+      })
+    );
+    expect(result).to.be.instanceOf(StorageAccessError);
+    expect(seen).to.deep.equal([]);
+  });
+
+  it("refuses tls.connect and https.get to that name before connecting", async () => {
+    const viaTls = await new Promise<unknown>((resolve) =>
+      run(() => {
+        const s = tls.connect({ host: ALIAS, port: svcPort, rejectUnauthorized: false });
+        s.on("secureConnect", () => (s.destroy(), resolve("connected")));
+        s.on("error", resolve);
+      })
+    );
+    expect(viaTls).to.be.instanceOf(StorageAccessError);
+    const viaHttps = await new Promise<unknown>((resolve) =>
+      run(() => https.get({ host: ALIAS, port: svcPort, path: "/t" }, () => resolve("answered")).on("error", resolve))
+    );
+    expect(viaHttps).to.be.instanceOf(StorageAccessError);
+    expect(seen).to.deep.equal([]);
   });
 
   it("refuses the HTTP toolkit, http.request and fetch to that name", async () => {
