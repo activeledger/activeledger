@@ -323,59 +323,59 @@ async function runNegativeTests(report: Report, nodes: NetworkNode[], returnerId
 }
 
 /**
- * Namespace ownership cannot be forged from a contract. The field
+ * Namespace ownership is set only by the default namespace. The field
  * default/contract reads to authorize a deploy - an identity's `namespace`
  * state - must be settable only by the node's own default-namespace contracts.
- * A contract running in the attacker's own namespace tries to write
+ * A contract running in another identity's own namespace writes
  * `namespace` onto its own identity to claim a namespace someone else owns;
- * the engine must strip that write, so the attacker's identity keeps its real
- * namespace and cannot deploy into the victim's. Exercises the fix end to end
+ * the engine strips that write, so that identity keeps its real
+ * namespace and cannot deploy into the owner's. Exercises the fix end to end
  * on a live network, not just the unit-level strip.
  */
 async function runNamespaceOwnershipTests(report: Report, nodes: NetworkNode[]): Promise<void> {
-  report.phase("Namespace ownership cannot be forged from a contract");
+  report.phase("Namespace ownership is set only by the default namespace");
 
-  // A victim owns a namespace.
-  const victim = await onboard(nodes[0].baseUrl);
-  const victimNs = "victim-owned-ns";
-  await registerNamespace(nodes[0].baseUrl, victim, victimNs);
+  // A owner owns a namespace.
+  const owner = await onboard(nodes[0].baseUrl);
+  const ownerNs = "owner-owned-ns";
+  await registerNamespace(nodes[0].baseUrl, owner, ownerNs);
 
-  // The attacker owns their own namespace and deploys the poison contract there.
-  const attacker = await onboard(nodes[1].baseUrl);
-  const attackerNs = "attacker-owned-ns";
-  await registerNamespace(nodes[1].baseUrl, attacker, attackerNs);
+  // Another identity owns its own namespace and deploys the fixture contract there.
+  const otherOwner = await onboard(nodes[1].baseUrl);
+  const otherNs = "other-owned-ns";
+  await registerNamespace(nodes[1].baseUrl, otherOwner, otherNs);
   const poisonId = await deployContract(
-    nodes[1].baseUrl, attacker, attackerNs, "poison",
+    nodes[1].baseUrl, otherOwner, otherNs, "poison",
     path.join(__dirname, "contracts", "namespace-poison-contract.ts")
   );
 
-  // The attack: run the poison contract, trying to write namespace=victimNs
-  // onto the attacker's own identity.
+  // Run the fixture contract, which writes namespace=ownerNs
+  // onto the otherOwner's own identity.
   const { result: poisonRun, ms: poisonMs } = await timed(() =>
-    runContract(nodes[1].baseUrl, attacker, attackerNs, poisonId, { namespace: victimNs })
+    runContract(nodes[1].baseUrl, otherOwner, otherNs, poisonId, { namespace: ownerNs })
   );
   const poisonCommitted =
     poisonRun.$summary?.commit >= 1 && !(poisonRun.$summary?.errors || []).length;
 
   // 1) The contract ran (poisoned marker written) but the namespace write was
-  //    stripped - the attacker's identity still holds its real namespace.
-  const identityDoc: any = await storageGet(nodes[1].storageUrl, attacker.streamId);
+  //    stripped - the otherOwner's identity still holds its real namespace.
+  const identityDoc: any = await storageGet(nodes[1].storageUrl, otherOwner.streamId);
   const strippedOk =
     poisonCommitted &&
     identityDoc?.poisoned === true &&
-    identityDoc?.namespace === attackerNs;
+    identityDoc?.namespace === otherNs;
   report.record("namespace-write-stripped", strippedOk, poisonMs);
   if (strippedOk) {
-    report.ok(`Contract's namespace write stripped; identity still owns "${attackerNs}" (${poisonMs}ms)`);
+    report.ok(`Contract's namespace write stripped; identity still owns "${otherNs}" (${poisonMs}ms)`);
   } else {
     report.fail(`Identity state after poison attempt: ${JSON.stringify(identityDoc)}`);
   }
 
-  // 2) The attacker therefore cannot deploy into the victim's namespace.
+  // 2) The otherOwner therefore cannot deploy into the owner's namespace.
   let crossDeployRejected = false;
   try {
     await deployContract(
-      nodes[1].baseUrl, attacker, victimNs, "evil",
+      nodes[1].baseUrl, otherOwner, ownerNs, "evil",
       path.join(__dirname, "contracts", "returner-contract.ts")
     );
   } catch {
@@ -383,33 +383,33 @@ async function runNamespaceOwnershipTests(report: Report, nodes: NetworkNode[]):
   }
   report.record("cross-namespace-deploy-rejected", crossDeployRejected, 0);
   if (crossDeployRejected) {
-    report.ok(`Attacker cannot deploy into the victim's namespace`);
+    report.ok(`Another identity cannot deploy into the owner's namespace`);
   } else {
-    report.fail(`Attacker deployed into "${victimNs}" - namespace ownership was forged`);
+    report.fail(`Another identity deployed into "${ownerNs}"`);
   }
 
   // 3) The identity's namespace cannot be changed through the state object
   //    the contract's Activity holds either: the commit is refused (1239) and
   //    a contract update in the other namespace is refused.
   const otherContract = await deployContract(
-    nodes[0].baseUrl, victim, victimNs, "owned",
+    nodes[0].baseUrl, owner, ownerNs, "owned",
     path.join(__dirname, "contracts", "returner-contract.ts")
   );
   const stateId = await deployContract(
-    nodes[1].baseUrl, attacker, attackerNs, "nsstate",
+    nodes[1].baseUrl, otherOwner, otherNs, "nsstate",
     path.join(__dirname, "contracts", "namespace-state-contract.ts")
   );
-  const stateRun = await runContract(nodes[1].baseUrl, attacker, attackerNs, stateId, { namespace: victimNs });
-  const identityAfter: any = await storageGet(nodes[1].storageUrl, attacker.streamId);
+  const stateRun = await runContract(nodes[1].baseUrl, otherOwner, otherNs, stateId, { namespace: ownerNs });
+  const identityAfter: any = await storageGet(nodes[1].storageUrl, otherOwner.streamId);
   const stateRefused =
-    !(stateRun.$summary?.commit >= 1) && identityAfter?.namespace === attackerNs;
+    !(stateRun.$summary?.commit >= 1) && identityAfter?.namespace === otherNs;
   report.record("identity-namespace-unchanged", stateRefused, 0);
   if (stateRefused) {
-    report.ok(`Identity namespace stays "${attackerNs}"; the commit is refused`);
+    report.ok(`Identity namespace stays "${otherNs}"; the commit is refused`);
   } else {
     report.fail(`Identity after the namespace change: ${JSON.stringify(identityAfter)} answer ${JSON.stringify(stateRun)}`);
   }
-  const createRun = await runContract(nodes[1].baseUrl, attacker, attackerNs, stateId, { namespace: victimNs, create: true });
+  const createRun = await runContract(nodes[1].baseUrl, otherOwner, otherNs, stateId, { namespace: ownerNs, create: true });
   const createRefused =
     !(createRun.$summary?.commit >= 1) &&
     JSON.stringify(createRun.$summary?.errors ?? []).includes("owner fields");
@@ -420,23 +420,23 @@ async function runNamespaceOwnershipTests(report: Report, nodes: NetworkNode[]):
     report.fail(`Stream created with a namespace: ${JSON.stringify(createRun)}`);
   }
   const otherUpdate = await updateContract(
-    nodes[1].baseUrl, attacker, victimNs, otherContract, "owned",
+    nodes[1].baseUrl, otherOwner, ownerNs, otherContract, "owned",
     path.join(__dirname, "contracts", "inc-contract.ts"), "0.0.2"
   ).catch((e: any) => ({ error: String(e) }));
   const updateRefused = !((otherUpdate as any)?.$summary?.commit >= 1);
   report.record("other-namespace-update-refused", updateRefused, 0);
   if (updateRefused) {
-    report.ok(`A contract in "${victimNs}" is not updated by an identity that does not own it`);
+    report.ok(`A contract in "${ownerNs}" is not updated by an identity that does not own it`);
   } else {
-    report.fail(`Contract in "${victimNs}" updated: ${JSON.stringify(otherUpdate)}`);
+    report.fail(`Contract in "${ownerNs}" updated: ${JSON.stringify(otherUpdate)}`);
   }
 
-  // 4) Positive control: the attacker CAN still deploy into its own namespace,
+  // 4) Positive control: an identity can still deploy into its own namespace,
   //    so the fix has not broken legitimate deployment.
   let ownDeployOk = false;
   try {
     await deployContract(
-      nodes[1].baseUrl, attacker, attackerNs, "legit",
+      nodes[1].baseUrl, otherOwner, otherNs, "legit",
       path.join(__dirname, "contracts", "returner-contract.ts")
     );
     ownDeployOk = true;
@@ -445,9 +445,9 @@ async function runNamespaceOwnershipTests(report: Report, nodes: NetworkNode[]):
   }
   report.record("own-namespace-deploy-allowed", ownDeployOk, 0);
   if (ownDeployOk) {
-    report.ok(`Legitimate deploy into the attacker's own namespace still works`);
+    report.ok(`Legitimate deploy into the otherOwner's own namespace still works`);
   } else {
-    report.fail(`Legitimate deploy into "${attackerNs}" was rejected`);
+    report.fail(`Legitimate deploy into "${otherNs}" was rejected`);
   }
 }
 
