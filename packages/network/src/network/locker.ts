@@ -34,6 +34,34 @@ const AUTO_RELEASE_TIME = 3 * 1000 * 60; // this does make settimeout in contrac
  */
 export class Locker {
   /**
+   * The lock that stands for a contract's data document (`<contract id>:data`).
+   *
+   * Every transaction through a contract may read and write that document, but
+   * it is never named in $i or $o, so no stream lock covered it: two
+   * transactions through one contract ran side by side on every node, both
+   * voted from the same revision and both reached consensus. Storage then
+   * decided the outcome node by node, after consensus: one write lost (both
+   * accepted from one revision), or the second refused on some nodes only
+   * ("Failed to save streams" there, committed on the others).
+   *
+   * Holding this lock as well makes a node run them one after the other, so
+   * the second reads the first's revision and votes "Output Stream Position
+   * Incorrect" where it was ordered second, exactly as for a shared output
+   * stream. Local to this node: nothing on the wire changes.
+   *
+   * Undefined for the default namespace (its contracts have no data
+   * document). A contract named by its label locks under namespace and label,
+   * padded past the length under which a key is not locked.
+   */
+  public static contractDataKey(tx: { $namespace?: unknown; $contract?: unknown } | undefined): string | undefined {
+    const contract = tx?.$contract;
+    const namespace = tx?.$namespace;
+    if (typeof contract !== "string" || !contract || namespace === "default") return undefined;
+    const id = contract.length >= 64 ? contract.substring(0, 64) : `${String(namespace)}/${contract}`;
+    return `${id}:data`.padStart(61, "~");
+  }
+
+  /**
    * Holds information about stream locks
    * In the future we can add a lock time and have a timeout to release locks
    * this shouldn't happen as V1 solves this problem however maybe useful.
