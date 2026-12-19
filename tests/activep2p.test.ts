@@ -124,6 +124,45 @@ describe("Peer to peer transport (Activep2p)", function () {
     expect(server.connections.size).to.equal(0);
   });
 
+  it("should not verify the signature of a key that is not a known peer", async () => {
+    const { ActiveCrypto: Lib } = require("@activeledger/activecrypto");
+    const real = Lib.KeyPair.prototype.verify;
+    let clientVerifies = 0;
+    Lib.KeyPair.prototype.verify = function (data: any, sig: any) {
+      if (String(data).includes(" client ")) clientVerifies++;
+      return real.call(this, data, sig);
+    };
+    try {
+      await start({ isKnownPeer: () => false });
+      const rejected = once<string>(server, "reject");
+      await expectReject(connect(), REFUSED);
+      expect((await rejected)[0]).to.equal("unknown peer");
+      expect(clientVerifies).to.equal(0);
+
+      // A known key is still verified and connects
+      await server.close();
+      await start();
+      const client = await connect();
+      expect(clientVerifies).to.equal(1);
+      client.close();
+    } finally {
+      Lib.KeyPair.prototype.verify = real;
+    }
+  });
+
+  it("should limit how many handshakes one address starts, and admit it again later", async () => {
+    await start({ handshakeBurst: 2, handshakeRefillMs: 300 });
+    const first = await connect();
+    const second = await connect();
+    const rejected = once<string>(server, "reject");
+    await expectReject(connect(), REFUSED);
+    expect((await rejected)[0]).to.equal("too many handshakes from this address");
+    await new Promise((r) => setTimeout(r, 350));
+    const later = await connect();
+    expect(server.connections.size).to.equal(3);
+    for (const c of [first, second, later]) c.close();
+  });
+
   it("should reject a server that is not the expected peer", async () => {
     await start();
     await expectReject(

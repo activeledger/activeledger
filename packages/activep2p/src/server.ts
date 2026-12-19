@@ -64,6 +64,10 @@ export interface P2PServerOptions {
   maxFrameBytes?: number;
   /** Default 3000ms. */
   handshakeTimeoutMs?: number;
+  /** Handshakes one address may start at once before it has to wait. Default 5. */
+  handshakeBurst?: number;
+  /** One more handshake is allowed per address each this many ms. Default 1000. */
+  handshakeRefillMs?: number;
 }
 
 /**
@@ -82,6 +86,8 @@ export class P2PServer extends EventEmitter {
   public readonly connections = new Set<P2PConnection>();
   private sockets = new Set<net.Socket>();
   private handshaking = new Map<net.Socket, string>();
+  /** Handshakes each address may still start, and when that was worked out */
+  private handshakeTokens = new Map<string, { tokens: number; at: number }>();
   private handlers = new Map<string, ChannelHandler>();
   private server: net.Server;
 
@@ -138,12 +144,44 @@ export class P2PServer extends EventEmitter {
     return new Promise((resolve) => this.server.close(() => resolve()));
   }
 
+  /**
+   * Token bucket per address: handshakeBurst handshakes, then one more each
+   * handshakeRefillMs.
+   *
+   * @private
+   * @param {string} address
+   * @returns {boolean} false when the address has to wait
+   */
+  private takeHandshakeToken(address: string): boolean {
+    const burst = this.options.handshakeBurst ?? 5;
+    const refillMs = this.options.handshakeRefillMs ?? 1000;
+    const now = Date.now();
+    if (this.handshakeTokens.size >= 4096) {
+      // Forget addresses whose bucket has filled up again
+      for (const [a, b] of this.handshakeTokens) {
+        if (b.tokens + (now - b.at) / refillMs >= burst) this.handshakeTokens.delete(a);
+      }
+    }
+    const bucket = this.handshakeTokens.get(address) ?? { tokens: burst, at: now };
+    bucket.tokens = Math.min(burst, bucket.tokens + (now - bucket.at) / refillMs);
+    bucket.at = now;
+    this.handshakeTokens.set(address, bucket);
+    if (bucket.tokens < 1) return false;
+    bucket.tokens -= 1;
+    return true;
+  }
+
   private accept(socket: net.Socket): void {
     const address = addressGroup(socket.remoteAddress);
     // Established connections are full: refuse before spending a handshake
     if (this.connections.size >= (this.options.maxConnections ?? 64)) {
       socket.destroy();
       this.emit("reject", "connection limit reached", address);
+      return;
+    }
+    if (!this.takeHandshakeToken(address)) {
+      socket.destroy();
+      this.emit("reject", "too many handshakes from this address", address);
       return;
     }
     let fromAddress = 0;

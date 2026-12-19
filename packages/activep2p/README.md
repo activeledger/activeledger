@@ -10,6 +10,9 @@ Authenticated, encrypted peer to peer transport for Activeledger.
 - Frames: 4 byte big-endian length prefix, ChaCha20-Poly1305 with a key per
   direction and an implicit, increasing nonce counter. A replayed, reordered,
   tampered or oversize frame drops the connection.
+- Server limits: each address may start `handshakeBurst` handshakes (default
+  5), then one more every `handshakeRefillMs` (default 1000 ms); a client key
+  must pass `isKnownPeer` before its signature is checked.
 - Messages: msgpack via `ActiveClone`, request/response with ids and timeouts,
   and push in both directions over named channels.
 
