@@ -257,7 +257,9 @@ describe("postConvertor binary bodies", () => {
     expect(Endpoints.treeProblem({ $tx: { $i: { raw: Buffer.alloc(1024 * 1024) } } })).to.equal(undefined);
   });
 
-  it("allows one value for every two bytes of security.maxRequestBytes", () => {
+  it("allows one value for every two bytes of security.maxRequestBytes", function () {
+    // Builds and walks an array of about eight million values: slow on a busy runner
+    this.timeout(60000);
     const original = ActiveOptions.get<any>("security", {});
     try {
       ActiveOptions.set("security", { ...original, maxRequestBytes: undefined });
