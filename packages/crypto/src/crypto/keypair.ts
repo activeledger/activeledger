@@ -141,6 +141,12 @@ export class KeyPair {
   private cachedSignKey?: { pem: string; key: crypto.KeyObject };
 
   /**
+   * The largest plaintext decrypt() takes. It sets how many RSA blocks one
+   * message may carry.
+   */
+  public static readonly MAX_DECRYPT_BYTES = 64 * 1024;
+
+  /**
    * Creates an instance of KeyPair.
    * @param {*} [type="rsa"]
    * @param {*} [pem]
@@ -616,15 +622,22 @@ export class KeyPair {
           `Cannot decrypt without ${this.type} Private Key`
         );
       } else {
-        // Get data as string
-        let chunked = data.split("|");
+        // encrypt() puts at most 100 characters (and at most the modulus
+        // size minus 42 bytes) in a block, so a plaintext of up to
+        // MAX_DECRYPT_BYTES takes at most this many blocks
+        const key = this.getSignKeyObject();
+        const modulusBytes =
+          (key.asymmetricKeyDetails?.modulusLength || 2048) / 8;
+        const maxChunks = Math.ceil(
+          KeyPair.MAX_DECRYPT_BYTES / Math.max(1, Math.min(100, modulusBytes - 42))
+        );
+        const chunked = data.split("|", maxChunks + 1);
+        if (chunked.length > maxChunks) {
+          throw new Error("Decryption Error");
+        }
         const decrypted = chunked
           .map((chunk) =>
-            crypto
-              .privateDecrypt(
-                this.handler.prv.pkcs8pem,
-                Buffer.from(chunk, encoding)
-              )
+            crypto.privateDecrypt(key, Buffer.from(chunk, encoding))
           )
           .join("");
         return decrypted;
