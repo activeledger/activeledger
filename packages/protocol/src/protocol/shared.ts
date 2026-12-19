@@ -61,6 +61,14 @@ export class Shared {
   } = {};
 
   /**
+   * Streams whose signature the permission check verified: bare stream id
+   * to the `$sigs` key that held the verified entry
+   */
+  public verifiedSigs: {
+    [index: string]: string
+  } = {};
+
+  /**
    * Prioritise the error sent to the requestee
    *
    * @private

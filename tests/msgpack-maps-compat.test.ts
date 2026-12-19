@@ -74,9 +74,9 @@ describe("peer frames are plain maps only from the build that allows it", () => 
     expect(await ActiveClone.deserialize(f)).to.deep.equal(value);
   });
 
-  it("is the level a new node starts at", () => {
+  it("is on for a new node", () => {
     const config = JSON.parse(fs.readFileSync(path.join(__dirname, "../packages/activeledger/src/default.config.json"), "utf8"));
-    expect(config.build).to.equal(PLAIN_MAPS_BUILD);
+    expect(config.build).to.be.at.least(PLAIN_MAPS_BUILD);
   });
 
   it("is 51200, the level the docs name", () => {

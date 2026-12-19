@@ -626,6 +626,90 @@ export class Process extends EventEmitter {
   public static readonly NAMESPACE_BINDING_BUILD = 50600;
 
   /**
+   * Build level from which each stream may be named only once in `$sigs`
+   * (a prefixed and a bare spelling count as the same stream), and the
+   * contract is only given a stream's signature when this node verified it.
+   * A node on this build refuses transactions an older node accepts, so it
+   * waits until every node's `build` is raised.
+   */
+  public static readonly SIGNATURE_KEYS_BUILD = 51201;
+
+  private signatureKeysChecked(): boolean {
+    return (
+      ActiveOptions.get<number>("build", 0) >= Process.SIGNATURE_KEYS_BUILD
+    );
+  }
+
+  /**
+   * The stream id a `$sigs` key or stream name refers to, the same way
+   * filterPrefix reads it but without recording anything in its map.
+   */
+  private static bareStreamId(key: string): string {
+    const [streamId, suffix] = key.split(":");
+    const bare = streamId.length > 64 ? streamId.slice(-64) : streamId;
+    return suffix ? bare + ":" + suffix : bare;
+  }
+
+  /**
+   * Do two `$sigs` keys refer to the same stream id?
+   */
+  private repeatedSignatureKey(): boolean {
+    const seen = new Set<string>();
+    for (const key of Object.keys(this.entry.$sigs || {})) {
+      const id = Process.bareStreamId(key);
+      if (seen.has(id)) return true;
+      seen.add(id);
+    }
+    return false;
+  }
+
+  /**
+   * The signatures handed to the contract, keyed by bare stream id.
+   *
+   * A stream the permission check verified always gets the entry that was
+   * verified. From SIGNATURE_KEYS_BUILD a key naming an input or output
+   * stream is only passed on when it is that verified entry (outputs are
+   * only verified with security.signedOutputs). Other keys, such as
+   * self-signed labels or the node signatures the setup contract checks
+   * itself, are passed on as before.
+   */
+  private contractSignatures(): ActiveDefinitions.LedgerSignatures {
+    const $sigs: ActiveDefinitions.LedgerSignatures = {
+      $sig: "",
+    };
+    const verified = this.shared.verifiedSigs;
+    const checked = this.signatureKeysChecked();
+    const streams = new Set<string>(
+      checked
+        ? [
+            // Self-signed inputs are labels, each verified against its $i key
+            ...(this.entry.$selfsign ? [] : this.inputs || []),
+            ...(this.outputs || []),
+          ].map((s) =>
+            Process.bareStreamId(s)
+          )
+        : []
+    );
+
+    if (this.entry.$sigs) {
+      const sigKeys = Object.keys(this.entry.$sigs);
+      for (let i = sigKeys.length; i--;) {
+        if (checked && streams.has(Process.bareStreamId(sigKeys[i]))) {
+          continue;
+        }
+        $sigs[this.shared.filterPrefix(sigKeys[i])] =
+          this.entry.$sigs[sigKeys[i]];
+        // Not going to add unfiltered (even though it would ovewrite)
+        // As from this point we shouldn't need any prefixes.
+      }
+      for (const id of Object.keys(verified)) {
+        $sigs[id] = this.entry.$sigs[verified[id]];
+      }
+    }
+    return $sigs;
+  }
+
+  /**
    * Is a resolved path below the root: relative to it, not empty, not
    * starting with "..", and not absolute (on any platform's separators).
    *
@@ -914,6 +998,14 @@ export class Process extends EventEmitter {
           $i: {},
           $o: {},
         };
+      }
+
+      // Each stream may be named once in $sigs, in whatever spelling
+      if (this.signatureKeysChecked() && this.repeatedSignatureKey()) {
+        return this.postVote(virtualMachine, {
+          code: 1220,
+          reason: "Signatures Name The Same Stream More Than Once",
+        });
       }
 
       // If Signatureless transaction (Such as a new account there cannot be a revision)
@@ -1435,20 +1527,7 @@ export class Process extends EventEmitter {
         this.contractLocation.lastIndexOf("/") + 1
       );
 
-      // Need to filter the signature key name
-      const $sigs: ActiveDefinitions.LedgerSignatures = {
-        $sig: "",
-      };
-
-      if (this.entry.$sigs) {
-        const sigKeys = Object.keys(this.entry.$sigs);
-        for (let i = sigKeys.length; i--;) {
-          $sigs[this.shared.filterPrefix(sigKeys[i])] =
-            this.entry.$sigs[sigKeys[i]];
-          // Not going to add unfiltered (even though it would ovewrite)
-          // As from this point we shouldn't need any prefixes.
-        }
-      }
+      const $sigs = this.contractSignatures();
 
       // Build the contract payload
       const payload: IVMDataPayload = {
