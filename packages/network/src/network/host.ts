@@ -3623,6 +3623,12 @@ export class Host extends Home {
               req.url === "/a/hybrid/ban"
                 ? Host.hybridBans.ban(hash)
                 : Host.hybridBans.unban(hash);
+            // A banned key's open feed ends now, not at its next heartbeat
+            if (changed && req.url === "/a/hybrid/ban") {
+              for (const feed of [...this.hybridFeeds]) {
+                if (feed.keyHash === hash) feed.close?.();
+              }
+            }
             response = Promise.resolve({
               statusCode: changed ? 200 : 400,
               content: changed ? { ok: true } : { error: "unknown or invalid key hash" },

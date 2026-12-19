@@ -45,6 +45,37 @@ describe("FeedSession", () => {
     expect(api.calls).to.deep.equal(["umid:0,u0", "umid:1,u1"]);
   });
 
+  it("sends no items while the client has not taken what was sent", async () => {
+    const api = fakeApi([[item(1)]]);
+    const out: string[] = [];
+    const s = new SseSession(api, (c) => (out.push(c), true), "", 1000, 10_000, Date.now, async () => true, () => {}, () => {}, () => false);
+    await s.tick();
+    expect(out.filter((c) => c.startsWith("id:"))).to.have.length(0);
+    expect(api.calls).to.deep.equal([]);
+  });
+
+  it("stops paging once the client falls behind, and carries on from there", async () => {
+    const full = Array.from({ length: 50 }, (_, i) => item(i + 1));
+    const api = fakeApi([full, [item(51)]]);
+    const out: string[] = [];
+    let ready = true;
+    const s = new SseSession(
+      api,
+      (c) => {
+        out.push(c);
+        if (c.startsWith("id: umid:50,")) ready = false;
+        return true;
+      },
+      "", 1000, 10_000, Date.now, async () => true, () => {}, () => {}, () => ready
+    );
+    await s.tick();
+    expect(out.filter((c) => c.startsWith("id:"))).to.have.length(50);
+    ready = true;
+    await s.tick();
+    expect(out.filter((c) => c.startsWith("id:"))).to.have.length(51);
+    expect(api.calls[1]).to.equal("umid:50,u50");
+  });
+
   it("drains full pages before waiting", async () => {
     const full = Array.from({ length: 50 }, (_, i) => item(i + 1));
     const api = fakeApi([full, [item(51)]]);

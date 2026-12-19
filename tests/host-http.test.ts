@@ -633,6 +633,23 @@ describe("Host HTTP listener (Activeledger)", () => {
         expect(Host.hybridBans.set().has(hash)).to.equal(false);
       });
 
+      it("ends the banned key's open feeds at once and leaves the others", async () => {
+        const closed: string[] = [];
+        const mine = { keyHash: hash, since: "", connectedAt: Date.now(), close: () => closed.push("mine") };
+        const other = { keyHash: "cd".repeat(32), since: "", connectedAt: Date.now(), close: () => closed.push("other") };
+        host.hybridFeeds.add(mine);
+        host.hybridFeeds.add(other);
+        try {
+          const ban = await request("POST", "/a/hybrid/ban", JSON.stringify({ keyHash: hash }));
+          expect(ban.status).to.equal(200);
+          expect(closed).to.deep.equal(["mine"]);
+        } finally {
+          host.hybridFeeds.delete(mine);
+          host.hybridFeeds.delete(other);
+          Host.hybridBans.unban(hash);
+        }
+      });
+
       it("answers 400 for something that is not a key hash", async () => {
         for (const url of ["/a/hybrid/ban", "/a/hybrid/unban"]) {
           const reply = await request("POST", url, JSON.stringify({ keyHash: "short" }));

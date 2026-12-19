@@ -25,7 +25,7 @@ import { ActiveCrypto } from "@activeledger/activecrypto";
 import { ActiveLogger } from "@activeledger/activelogger";
 import { P2PConnection, P2PIdentity, P2PServer } from "@activeledger/activep2p";
 import { HybridApi } from "./hybridApi";
-import { FeedClient, FeedSession, FEED_HEARTBEAT_MS, FEED_POLL_MS } from "./hybridRoutes";
+import { FeedClient, FeedSession, FEED_HEARTBEAT_MS, FEED_MAX_PENDING_BYTES, FEED_POLL_MS } from "./hybridRoutes";
 
 export interface HybridP2POptions {
   port: number;
@@ -116,10 +116,19 @@ export const startHybridP2P = async (
       feeds.add(me);
       client = me;
       replace.set(me, () => session?.stop());
+      // A banned key's feed ends at once, as a refused request would
+      me.close = () => conn.drop("no longer allowed");
       session = new FeedSession(
         api,
         (event) => {
           if (conn.closed) return false;
+          // A client that does not read its feed loses it, and resumes from
+          // its last event when it reconnects
+          if (conn.pendingBytes > FEED_MAX_PENDING_BYTES) {
+            ActiveLogger.warn(`Hybrid feed ${keyHash} closed: the client is not reading it`);
+            conn.drop("feed not read");
+            return false;
+          }
           conn.push("feed", event).catch(() => undefined);
           return true;
         },
@@ -134,7 +143,9 @@ export const startHybridP2P = async (
         },
         (cursor) => {
           me.cursor = cursor;
-        }
+        },
+        // Items wait while the socket still holds a page or more
+        () => conn.pendingBytes < 1024 * 1024
       );
       await session.start();
       return { ok: true };
