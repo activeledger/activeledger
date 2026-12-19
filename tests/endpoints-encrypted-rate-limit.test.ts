@@ -123,6 +123,49 @@ describe("postConvertor encrypted block limit", () => {
     for (let i = 0; i < 5; i++) expect(await packet("10.0.0.2", 1400)).to.equal("ok");
   });
 
+  it("refuses a $packet that is not a string before charging or decrypting", async () => {
+    for (const odd of [{ a: "x|y" }, ["x", "y"], 5, { type: "Buffer", data: [1, 2] }]) {
+      let caught: any;
+      await Endpoints.postConvertor(
+        host(),
+        JSON.stringify({ $neighbour: { reference: "peer" }, $enc: true, $packet: odd }),
+        false,
+        "10.1.1.1"
+      ).catch((e: any) => (caught = e));
+      expect(caught, JSON.stringify(odd)).to.deep.equal({ statusCode: 500, content: "Decryption Error" });
+    }
+    expect(decrypts).to.equal(0);
+    // Nothing was taken
+    expect(await send("10.1.1.1", 1400)).to.equal("ok");
+  });
+
+  it("charges a Buffer body by the same string it decrypts", async () => {
+    const seen: string[] = [];
+    const h = host();
+    h.decrypt = (text: string) => (seen.push(text), plain);
+    const body = Buffer.from(cipher(1400));
+    expect(await Endpoints.postConvertor(h, body, true, "10.1.1.1").then(() => "ok")).to.equal("ok");
+    expect(seen).to.deep.equal([body.toString()]);
+    expect(seen[0].split("|")).to.have.length(Endpoints.decryptBlocks(seen[0]));
+    expect(await send("10.1.1.1", 1)).to.deep.equal(limited);
+  });
+
+  it("charges a $packet by the same string it decrypts", async () => {
+    const seen: string[] = [];
+    const h = host();
+    h.decrypt = (text: string) => (seen.push(text), plain);
+    const $packet = cipher(700);
+    await Endpoints.postConvertor(
+      h,
+      JSON.stringify({ $neighbour: { reference: "peer" }, $enc: true, $packet }),
+      false,
+      "10.1.1.1"
+    );
+    expect(seen).to.deep.equal([$packet]);
+    expect(await send("10.1.1.1", 700)).to.equal("ok");
+    expect(await send("10.1.1.1", 1)).to.deep.equal(limited);
+  });
+
   it("charges IPv6 addresses by /64", async () => {
     await send("2001:db8:1:2::1", 1400);
     expect(await send("2001:db8:1:2::99")).to.deep.equal(limited);

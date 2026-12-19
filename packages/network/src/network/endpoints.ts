@@ -90,16 +90,16 @@ export class Endpoints {
 
   /**
    * How many RSA blocks a ciphertext asks for: its "|" separated parts,
-   * counted without decrypting anything
+   * counted without decrypting anything. The same string is then given to
+   * decrypt(), which splits it the same way.
    *
    * @static
-   * @param {unknown} cipher
+   * @param {string} cipher
    * @returns {number}
    */
-  public static decryptBlocks(cipher: unknown): number {
-    const text = typeof cipher === "string" ? cipher : JSON.stringify(cipher) ?? "";
+  public static decryptBlocks(cipher: string): number {
     let blocks = 1;
-    for (let i = text.indexOf("|"); i !== -1; i = text.indexOf("|", i + 1)) blocks++;
+    for (let i = cipher.indexOf("|"); i !== -1; i = cipher.indexOf("|", i + 1)) blocks++;
     return blocks;
   }
 
@@ -3447,9 +3447,11 @@ export class Endpoints {
         data = Buffer.alloc(0);
       } else if (encryptHeader) {
         ActiveLogger.info("Encrypted Transaction Inbound");
+        // One string is counted and decrypted
+        const cipher = typeof body === "string" ? body : body.toString();
         if (
           !(remoteAddr && host.neighbourhood.checkFirewall(remoteAddr)) &&
-          !Endpoints.takeDecryptToken(remoteAddr, Endpoints.decryptBlocks(body))
+          !Endpoints.takeDecryptToken(remoteAddr, Endpoints.decryptBlocks(cipher))
         ) {
           ActiveLogger.warn(`Encrypted request limit reached for ${remoteAddr}`);
           return reject({
@@ -3461,7 +3463,7 @@ export class Endpoints {
           // A client's encrypted body: security.maxEncryptedBodyBytes, 128 KiB
           // unless set
           data = Buffer.from(
-            host.decrypt(body as string, Endpoints.clientDecryptLimit()),
+            host.decrypt(cipher, Endpoints.clientDecryptLimit()),
             "base64"
           );
         } catch {
@@ -3490,6 +3492,14 @@ export class Endpoints {
               bodyObj.$enc ||
               ActiveOptions.get<any>("security", {}).encryptedConsensus
             ) {
+              // encrypt() makes a string; anything else is not decrypted
+              if (typeof bodyObj.$packet !== "string") {
+                ActiveLogger.error("Sent 500 Response (1700)");
+                return reject({
+                  statusCode: 500,
+                  content: "Decryption Error",
+                });
+              }
               // The neighbour limit only for a current member sending from
               // its own address; anything else gets the client limit
               const reference = bodyObj.$neighbour.reference;
