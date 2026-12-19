@@ -239,18 +239,40 @@ describe("postConvertor binary bodies", () => {
   });
 
   it("refuses a large array or typed array without listing its entries", async () => {
-    const big = new Array(Endpoints.TREE_MAX_NODES * 5).fill(0);
+    const big = new Array(Endpoints.TREE_MAX_NODES + 10).fill(0);
     const started = Date.now();
-    expect(Endpoints.reservedKey({ $tx: { $i: { big } } })).to.equal(Endpoints.TREE_LIMIT);
-    expect(Endpoints.treeProblem({ $tx: { $i: { big } } })).to.equal(Endpoints.TREE_LIMIT);
+    expect(Endpoints.reservedKey({ $tx: { $i: { big } } })).to.equal(Endpoints.TREE_TOO_LARGE);
+    expect(Endpoints.treeProblem({ $tx: { $i: { big } } })).to.equal(Endpoints.TREE_TOO_LARGE);
     expect(Date.now() - started).to.be.below(100);
 
     const { ActiveClone } = await import("@activeledger/activeutilities");
-    const typed = new Uint32Array(Endpoints.TREE_MAX_NODES / 2);
+    const typed = new Uint8Array(Endpoints.TREE_MAX_NODES + 10);
     const body = await ActiveClone.serialize({ $tx: { $i: { typed } }, $sigs: { a: "s" } });
     let caught: any;
     await Endpoints.postConvertor({} as any, body, false, "10.1.1.1").catch((e: any) => (caught = e));
     expect(caught).to.deep.equal({ statusCode: 400, content: "Invalid Transaction" });
+  });
+
+  it("counts a typed array by its elements, so a 1 MB buffer is taken", () => {
+    expect(Endpoints.treeProblem({ $tx: { $i: { raw: Buffer.alloc(1024 * 1024) } } })).to.equal(undefined);
+    expect(Endpoints.treeProblem({ $tx: { $i: { n: new Float64Array(Endpoints.TREE_MAX_NODES - 10) } } })).to.equal(undefined);
+  });
+
+  it("allows one value for every two bytes of security.maxRequestBytes", () => {
+    const original = ActiveOptions.get<any>("security", {});
+    try {
+      ActiveOptions.set("security", { ...original, maxRequestBytes: undefined });
+      expect(Endpoints.TREE_MAX_NODES).to.equal(8 * 1024 * 1024);
+      // A 16 MB JSON array of single digits
+      const values = new Array(8 * 1024 * 1024 - 100).fill(1);
+      expect(Endpoints.treeProblem({ $tx: { $i: { values } } })).to.equal(undefined);
+      ActiveOptions.set("security", { ...original, maxRequestBytes: 64 * 1024 * 1024 });
+      expect(Endpoints.TREE_MAX_NODES).to.equal(32 * 1024 * 1024);
+      ActiveOptions.set("security", { ...original, maxRequestBytes: 1024 });
+      expect(Endpoints.TREE_MAX_NODES).to.equal(1_000_000);
+    } finally {
+      ActiveOptions.set("security", original);
+    }
   });
 
   it("takes a binary body that uses one object in several places, as JSON would give it", async () => {

@@ -131,20 +131,30 @@ describe("Endpoints transaction submission (Activeledger)", () => {
       expect(Endpoints.treeProblem({ $tx: { $i: { a: shared, b: [shared, shared] } } })).to.equal(undefined);
     });
 
+    it("takes a transaction nested 1000 deep", () => {
+      let deep: any = {};
+      for (let i = 0; i < 1000; i++) deep = { d: deep };
+      expect(Endpoints.reservedKey(JSON.parse(JSON.stringify(tx({ $tx: { ...tx().$tx, $o: { deep } } }))))).to.equal(undefined);
+    });
+
     it("refuses a transaction with a cyclic object, or nested past the limit", async () => {
       const { host, pendingCalls } = makeHost({ replies: [] });
       const cyclic: any = { publicKey: "k" };
       cyclic.self = cyclic;
       let deep: any = {};
       for (let i = 0; i < Endpoints.TREE_MAX_DEPTH + 5; i++) deep = { d: deep };
-      for (const extra of [{ signer: cyclic }, { deep }]) {
+      const cases: [any, string][] = [
+        [{ signer: cyclic }, Endpoints.TREE_CYCLIC],
+        [{ deep }, Endpoints.TREE_TOO_DEEP],
+      ];
+      for (const [extra, reason] of cases) {
         const reply = await Endpoints.ExternalInitalise(
           host,
           tx({ $tx: { ...tx().$tx, $i: { ...tx().$tx.$i, ...extra } } }),
           "1.2.3.4",
           db()
         );
-        expect(reply).to.deep.equal(failure(`Invalid key ${Endpoints.TREE_LIMIT}`));
+        expect(reply).to.deep.equal(failure(reason));
       }
       expect(pendingCalls).to.have.length(0);
     });

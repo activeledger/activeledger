@@ -459,7 +459,11 @@ export class Endpoints {
             const reserved = Endpoints.reservedKey(tx);
             if (reserved) {
               return resolve(
-                this.successfulFailure(`Invalid key ${reserved}`)
+                this.successfulFailure(
+                  Endpoints.TREE_PROBLEMS.includes(reserved)
+                    ? reserved
+                    : `Invalid key ${reserved}`
+                )
               );
             }
 
@@ -1630,19 +1634,38 @@ export class Endpoints {
    */
   private static readonly RESERVED_KEYS = ["__proto__"];
 
-  /** Deepest nesting and most values a transaction body is walked to */
-  public static readonly TREE_MAX_DEPTH = 256;
-  public static readonly TREE_MAX_NODES = 1_000_000;
-
-  /** What reservedKey and treeProblem answer for a body past those limits */
-  public static readonly TREE_LIMIT = "(repeated object or past the size limit)";
+  /** Deepest nesting a transaction body is walked to */
+  public static readonly TREE_MAX_DEPTH = 1024;
 
   /**
-   * Walks value as a tree. Answers TREE_LIMIT when an object contains
-   * itself (cyclic), or the walk passes TREE_MAX_DEPTH or TREE_MAX_NODES;
-   * else the first own key stop() accepts, or undefined. An object found in
-   * several places is walked, and counted, in each of them, as JSON would
-   * write it out.
+   * Most values a transaction body is walked to: one for every two bytes of
+   * `security.maxRequestBytes` (16MB by default), so a body the node takes
+   * in fits, and never fewer than a million
+   */
+  public static get TREE_MAX_NODES(): number {
+    const bytes = Number(
+      ActiveOptions.get<any>("security", {})?.maxRequestBytes ?? 16 * 1024 * 1024
+    );
+    const limit = Number.isFinite(bytes) && bytes > 0 ? bytes : 16 * 1024 * 1024;
+    return Math.max(1_000_000, Math.ceil(limit / 2));
+  }
+
+  /** What reservedKey and treeProblem answer for a body they do not take */
+  public static readonly TREE_TOO_LARGE = "Transaction has too many values";
+  public static readonly TREE_TOO_DEEP = "Transaction is nested too deep";
+  public static readonly TREE_CYCLIC = "Transaction contains an object inside itself";
+  private static readonly TREE_PROBLEMS = [
+    Endpoints.TREE_TOO_LARGE,
+    Endpoints.TREE_TOO_DEEP,
+    Endpoints.TREE_CYCLIC,
+  ];
+
+  /**
+   * Walks value as a tree. Answers TREE_CYCLIC when an object contains
+   * itself, TREE_TOO_DEEP past TREE_MAX_DEPTH, TREE_TOO_LARGE past
+   * TREE_MAX_NODES; else the first own key stop() accepts, or undefined. An
+   * object found in several places is walked, and counted, in each of them,
+   * as JSON would write it out.
    */
   private static walkTree(
     value: unknown,
@@ -1655,6 +1678,7 @@ export class Endpoints {
     const stack: [unknown, number, boolean][] = [[value, 0, false]];
     // Counted as they are found, before anything is listed or pushed
     let nodes = 1;
+    const maxNodes = Endpoints.TREE_MAX_NODES;
     while (stack.length) {
       const [next, depth, leaving] = stack.pop()!;
       if (!next || typeof next !== "object") continue;
@@ -1662,14 +1686,14 @@ export class Endpoints {
         path.delete(next);
         continue;
       }
-      if (path.has(next) || depth > Endpoints.TREE_MAX_DEPTH) {
-        return Endpoints.TREE_LIMIT;
-      }
-      // A typed array or buffer holds numbers only: its length counts, its
-      // indices are not listed
+      if (path.has(next)) return Endpoints.TREE_CYCLIC;
+      if (depth > Endpoints.TREE_MAX_DEPTH) return Endpoints.TREE_TOO_DEEP;
+      // A typed array or buffer holds numbers only: each element counts
+      // once, its indices are not listed
       if (ArrayBuffer.isView(next)) {
-        nodes += (next as ArrayBufferView).byteLength;
-        if (nodes > Endpoints.TREE_MAX_NODES) return Endpoints.TREE_LIMIT;
+        const view = next as any;
+        nodes += typeof view.length === "number" ? view.length : view.byteLength;
+        if (nodes > maxNodes) return Endpoints.TREE_TOO_LARGE;
         continue;
       }
       let count = 0;
@@ -1679,14 +1703,14 @@ export class Endpoints {
         for (const key in next) {
           if (
             Object.prototype.hasOwnProperty.call(next, key) &&
-            nodes + ++count > Endpoints.TREE_MAX_NODES
+            nodes + ++count > maxNodes
           ) {
-            return Endpoints.TREE_LIMIT;
+            return Endpoints.TREE_TOO_LARGE;
           }
         }
       }
       nodes += count;
-      if (nodes > Endpoints.TREE_MAX_NODES) return Endpoints.TREE_LIMIT;
+      if (nodes > maxNodes) return Endpoints.TREE_TOO_LARGE;
       path.add(next);
       stack.push([next, depth, true]);
       for (const key of Object.keys(next)) {
@@ -1699,7 +1723,7 @@ export class Endpoints {
 
   /**
    * The first reserved key (RESERVED_KEYS) found in value, at any depth, or
-   * TREE_LIMIT (see walkTree)
+   * one of the tree problems (see walkTree)
    *
    * @returns {string | undefined}
    */
@@ -1707,7 +1731,7 @@ export class Endpoints {
     return Endpoints.walkTree(value, (key) => Endpoints.RESERVED_KEYS.includes(key));
   }
 
-  /** TREE_LIMIT when value is not a plain tree within the limits, else undefined */
+  /** Why value is not a plain tree within the limits (see walkTree), else undefined */
   public static treeProblem(value: unknown): string | undefined {
     return Endpoints.walkTree(value, () => false);
   }
