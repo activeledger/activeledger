@@ -4,8 +4,8 @@ import * as fs from "fs";
 import * as http from "http";
 import * as os from "os";
 import * as path from "path";
-import { HybridBans, feedsStatus, isLoopback, listHybrids } from "../packages/network/src/network/hybridAdmin";
-import { hybridCommand } from "../packages/activeledger/src/cli/hybrid";
+import { HybridBans, adminTokenOk, feedsStatus, isLocalAdmin, isLoopback, listHybrids } from "../packages/network/src/network/hybridAdmin";
+import { adminHeaders, hybridCommand } from "../packages/activeledger/src/cli/hybrid";
 import { reloadCommand } from "../packages/activeledger/src/cli/reload";
 import { ActiveOptions } from "@activeledger/activeoptions";
 
@@ -226,5 +226,35 @@ describe("activeledger hybrid command", () => {
     const r = await run("list");
     expect(r.code).to.equal(2);
     expect(r.errors[0]).to.match(/could not reach/);
+  });
+});
+
+describe("security.adminToken (hybrid admin)", () => {
+  let saved: any;
+  beforeEach(() => {
+    saved = ActiveOptions.get<any>("security", undefined);
+  });
+  afterEach(() => {
+    ActiveOptions.set("security", saved);
+  });
+
+  it("lets every loopback call through when no token is set", () => {
+    ActiveOptions.set("security", {});
+    expect(adminTokenOk({})).to.equal(true);
+    expect(isLocalAdmin("127.0.0.1", {})).to.equal(true);
+    expect(adminHeaders()).to.deep.equal([]);
+  });
+
+  it("requires the token header from loopback when a token is set", () => {
+    ActiveOptions.set("security", { adminToken: "t0ken" });
+    expect(isLocalAdmin("127.0.0.1", {})).to.equal(false);
+    expect(isLocalAdmin("127.0.0.1", { "x-activeledger-admin": "t0ke" })).to.equal(false);
+    expect(isLocalAdmin("127.0.0.1", { "x-activeledger-admin": "t0ken" })).to.equal(true);
+    expect(isLocalAdmin("10.0.0.2", { "x-activeledger-admin": "t0ken" })).to.equal(false);
+  });
+
+  it("has the CLI send the token from the configuration", () => {
+    ActiveOptions.set("security", { adminToken: "t0ken" });
+    expect(adminHeaders()).to.deep.equal(["X-Activeledger-Admin:t0ken"]);
   });
 });

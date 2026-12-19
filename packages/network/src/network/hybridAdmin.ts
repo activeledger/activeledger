@@ -22,6 +22,8 @@
  */
 
 import * as fs from "fs";
+import { createHash, timingSafeEqual } from "crypto";
+import { ActiveOptions } from "@activeledger/activeoptions";
 import { ActiveLogger } from "@activeledger/activelogger";
 import type { FeedClient } from "./hybridRoutes";
 import type { HybridRegistry } from "./hybridApi";
@@ -82,6 +84,32 @@ export const isLoopback = (remoteAddress: string | undefined): boolean =>
     remoteAddress === "::1" ||
     remoteAddress === "::ffff:127.0.0.1" ||
     remoteAddress.startsWith("127."));
+
+/**
+ * Whether a request carries the admin token, when `security.adminToken` is
+ * set: header `X-Activeledger-Admin` must equal it. With no token set (the
+ * default) every request passes, as before.
+ */
+export const adminTokenOk = (
+  headers: { [name: string]: string | string[] | undefined } | undefined
+): boolean => {
+  const token = ActiveOptions.get<any>("security", {})?.adminToken;
+  if (typeof token !== "string" || !token) return true;
+  const sent = headers?.["x-activeledger-admin"];
+  if (typeof sent !== "string") return false;
+  // Equal-length digests, compared in constant time
+  const digest = (v: string) => createHash("sha256").update(v).digest();
+  return timingSafeEqual(digest(sent.trim()), digest(token));
+};
+
+/**
+ * Admin calls come from the machine itself, with the admin token when one
+ * is set (a reverse proxy on the same machine also connects from loopback)
+ */
+export const isLocalAdmin = (
+  remoteAddress: string | undefined,
+  headers: { [name: string]: string | string[] | undefined } | undefined
+): boolean => isLoopback(remoteAddress) && adminTokenOk(headers);
 
 /** `hybrid list`: registered hybrids and whether each has a feed here */
 export const listHybrids = async (

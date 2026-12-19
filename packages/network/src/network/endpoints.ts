@@ -2459,7 +2459,8 @@ export class Endpoints {
     host: Host,
     requester: string,
     peerChain?: string,
-    peerAddress?: string
+    peerAddress?: string,
+    admin = true
   ): Promise<any> {
     Endpoints.statusKnocksReceived++;
     return new Promise((resolve, reject) => {
@@ -2508,8 +2509,9 @@ export class Endpoints {
       } else {
         // Prevent circular (Added since no longer creating new left / right using reference for easy identity)
         // Status shouldn't be called much in comparison
-        // The detail below is for a caller on this machine
-        const local = isLoopback(peerAddress);
+        // The detail below is for a caller on this machine (with the admin
+        // token, when security.adminToken is set)
+        const local = isLoopback(peerAddress) && admin;
         let neighbourhood = host.neighbourhood.get();
         let keys = host.neighbourhood.keys();
         let i = keys.length;

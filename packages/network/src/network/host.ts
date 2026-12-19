@@ -40,7 +40,7 @@ import { Home, leaderMarkHolds } from "./home";
 import { HybridApi, LedgerHybridRegistry, recordFailed } from "./hybridApi";
 import { FeedClient, registerHybridRoutes } from "./hybridRoutes";
 import { startHybridP2P } from "./hybridP2P";
-import { HybridBans, feedsStatus, hybridStatus, isLoopback, listHybrids } from "./hybridAdmin";
+import { HybridBans, adminTokenOk, feedsStatus, hybridStatus, isLocalAdmin, listHybrids } from "./hybridAdmin";
 import { Neighbour } from "./neighbour";
 import { ActiveInterfaces } from "./utils";
 import { Endpoints, Maintain } from "./index";
@@ -1312,6 +1312,7 @@ export class Host extends Home {
         "x-activeledger-chain": req.getHeader("x-activeledger-chain"),
         "x-activeledger-nonce": req.getHeader("x-activeledger-nonce"),
         "x-activeledger-encrypt": req.getHeader("x-activeledger-encrypt"),
+        "x-activeledger-admin": req.getHeader("x-activeledger-admin"),
         "content-encoding": req.getHeader("content-encoding"),
         "X-Bundle": req.getHeader("x-bundle"),
       };
@@ -3381,7 +3382,7 @@ export class Host extends Home {
             // Network Status Request. This machine and neighbours see the
             // queued entries whole; anyone else sees each one's umid only.
             const full =
-              this.isLoopback(req.connection.remoteAddress) ||
+              (this.isLoopback(req.connection.remoteAddress) && adminTokenOk(req.headers)) ||
               this.firewallCheck(requester, req.connection.remoteAddress);
             const brief = (q: BusyLockQueue[]) =>
               q.map((v) => ({
@@ -3418,7 +3419,8 @@ export class Host extends Home {
               this,
               requester,
               req.headers["x-activeledger-chain"] as string,
-              req.connection.remoteAddress
+              req.connection.remoteAddress,
+              adminTokenOk(req.headers)
             );
             break;
           case "/a/hello": // Signed neighbour hello
@@ -3437,7 +3439,7 @@ export class Host extends Home {
           case "/a/hybrid/status": // activeledger hybrid status
           case "/a/hybrid/list": // activeledger hybrid list
           case "/a/hybrid/feeds": // activeledger hybrid feeds
-            if (!isLoopback(req.connection.remoteAddress)) {
+            if (!isLocalAdmin(req.connection.remoteAddress, req.headers)) {
               return this.writeResponse(res, 403, "Forbidden", gzipAccepted);
             }
             if (req.url === "/a/hybrid/status") {
@@ -3485,7 +3487,7 @@ export class Host extends Home {
             // the network may trigger it.
             if (
               ActiveOptions.get<boolean>("remote", false) &&
-              !this.isLoopback(req.connection.remoteAddress) &&
+              !(this.isLoopback(req.connection.remoteAddress) && adminTokenOk(req.headers)) &&
               !this.firewallCheck(requester, req.connection.remoteAddress)
             ) {
               return this.writeResponse(res, 403, "Forbidden", gzipAccepted);
@@ -3613,7 +3615,7 @@ export class Host extends Home {
             break;
           case "/a/hybrid/ban": // activeledger hybrid ban|unban <keyhash>
           case "/a/hybrid/unban": {
-            if (!isLoopback(req.connection.remoteAddress)) {
+            if (!isLocalAdmin(req.connection.remoteAddress, req.headers)) {
               return this.writeResponse(res, 403, "Forbidden", gzipAccepted);
             }
             const hash = body?.keyHash;
