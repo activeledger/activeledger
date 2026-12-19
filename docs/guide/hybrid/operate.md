@@ -159,13 +159,16 @@ suggests; the hybrid's own `window.days` is what it uses.
 
 The `/h/*` endpoints a hybrid uses on a supernode are signed, not encrypted.
 Each request carries the hybrid's key hash, a timestamp and a signature over
-them, and a supernode accepts a signature for 60 seconds and only once. That
+them (from build `51300`, over the request itself as well), and a supernode accepts a signature for 60 seconds and only once. That
 proves who sent a request; it does not hide what was sent. Over any network
 you do not own, put TLS in front:
 
 1. Run a reverse proxy with a certificate in front of the supernode's port.
    The proxy must pass `GET /h/feed` through as a stream without buffering
-   it.
+   it. From build `51300` the signature also covers the request's method,
+   `Host` header, path, query and body, so the proxy must pass the `Host`
+   header the hybrid sent, and the path and query as they were sent (not
+   decoded or re-encoded); otherwise the supernode answers 401.
 2. Point the hybrid at the proxy with `"tls": true` on that upstream in
    `hybrid.json`:
 
