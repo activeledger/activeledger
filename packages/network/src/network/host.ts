@@ -2656,10 +2656,8 @@ export class Host extends Home {
     const now = Date.now();
     if (!Number.isFinite(until) || until <= now) return;
     const minute = Host.minuteOf(until);
-    if (until > now + STORED_WINDOW_MS || this.storedCount >= STORED_MAX) {
-      this.markUnknown(minute, until);
-      return;
-    }
+    // Swept before the early return below, or a node whose commits are all far-off (or whose count has
+    // reached the cap) would never clean up
     if (now - this.storedSwept > 1000) {
       this.storedSwept = now;
       const current = Host.minuteOf(now);
@@ -2670,6 +2668,12 @@ export class Host extends Home {
         }
       }
       for (const m of this.storedUnknown) if (m < current) this.storedUnknown.delete(m);
+      // A minute that has passed is never written again (only a minute still to come is asked for)
+      for (const m of this.storedMarkerWritten) if (m < current) this.storedMarkerWritten.delete(m);
+    }
+    if (until > now + STORED_WINDOW_MS || this.storedCount >= STORED_MAX) {
+      this.markUnknown(minute, until);
+      return;
     }
     let set = this.storedByMinute.get(minute);
     if (!set) this.storedByMinute.set(minute, (set = new Set()));
