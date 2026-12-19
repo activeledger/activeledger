@@ -454,6 +454,15 @@ export class Endpoints {
               if (key.startsWith("$$")) delete (tx as any)[key];
             }
 
+            // Keys that name an object's prototype are not kept the same by
+            // every body format, so a transaction is taken without them
+            const reserved = Endpoints.reservedKey(tx);
+            if (reserved) {
+              return resolve(
+                this.successfulFailure(`Invalid key ${reserved}`)
+              );
+            }
+
             // The entry node stamps $datetime. Preset, it was overwritten
             // below - but only after the $expire branch hashed it into
             // $umid, making it a free nonce past the Transaction Exists
@@ -1612,6 +1621,27 @@ export class Endpoints {
       //out.push(this.filterPrefix(txIO[keys[i]].$stream || keys[i]));
     }
     return out;
+  }
+
+  /** Own keys a transaction may not carry, at any depth */
+  private static readonly RESERVED_KEYS = ["__proto__", "constructor", "prototype"];
+
+  /**
+   * The first reserved key (RESERVED_KEYS) found in value, at any depth
+   *
+   * @returns {string | undefined}
+   */
+  public static reservedKey(value: unknown): string | undefined {
+    const stack: unknown[] = [value];
+    while (stack.length) {
+      const next = stack.pop();
+      if (!next || typeof next !== "object") continue;
+      for (const key of Object.keys(next)) {
+        if (Endpoints.RESERVED_KEYS.includes(key)) return key;
+        stack.push((next as any)[key]);
+      }
+    }
+    return undefined;
   }
 
   public static filterPrefix(streamId: string): string {
@@ -3519,6 +3549,12 @@ export class Endpoints {
       try {
         if (!parsedDirect) {
           bodyObject = await ActiveClone.deserialize(data, untrusted);
+          // A binary body can carry values JSON cannot (NaN, Infinity, dates,
+          // sets, typed arrays). $tx is signed and stored as JSON, so it is
+          // taken as JSON would give it.
+          if (bodyObject && typeof bodyObject.$tx === "object" && bodyObject.$tx !== null) {
+            bodyObject.$tx = JSON.parse(JSON.stringify(bodyObject.$tx));
+          }
         }
 
         // Internal Transaction Messaging (Encrypted & Signing Security)

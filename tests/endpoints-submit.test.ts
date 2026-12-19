@@ -112,6 +112,21 @@ describe("Endpoints transaction submission (Activeledger)", () => {
       expect(pendingCalls).to.have.length(0);
     });
 
+    it("refuses a transaction with a __proto__, constructor or prototype key at any depth", async () => {
+      const { host, pendingCalls } = makeHost({ replies: [] });
+      const bodies = [
+        JSON.parse('{"$tx":{"$namespace":"default","$contract":"contract-id","$i":{"signer":{"publicKey":"k","__proto__":{"x":1}}}},"$sigs":{"signer":"sig"}}'),
+        tx({ $tx: { ...tx().$tx, $o: { a: [{ constructor: 1 }] } } }),
+        tx({ $sigs: { signer: "sig", prototype: "x" } }),
+      ];
+      const keys = ["__proto__", "constructor", "prototype"];
+      for (let i = 0; i < bodies.length; i++) {
+        const reply = await Endpoints.ExternalInitalise(host, bodies[i], "1.2.3.4", db());
+        expect(reply).to.deep.equal(failure(`Invalid key ${keys[i]}`));
+      }
+      expect(pendingCalls).to.have.length(0);
+    });
+
     it("reports an expired transaction as a failure inside a 200", async () => {
       const { host } = makeHost({ replies: [] });
       const reply = await Endpoints.ExternalInitalise(

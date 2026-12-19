@@ -129,6 +129,7 @@ Each message in `$summary.errors` is the reason. A contract's own refusal is wra
 | `$sigs not found` | The transaction had no `$sigs` field. | Add signatures for every input. |
 | `Transaction Exists : <umid>` | The same transaction (one with `$expire` set) has already been accepted. | Nothing; it is already on the ledger. |
 | `Transaction Exists : <umid> (resent as <umid2>)` | The same transaction (one with `$expire` set) was resent by the node under a new umid while it repaired its own streams. | Nothing; look up `<umid2>`. It is the one on the ledger, or the one that failed. |
+| `Invalid key <key>` | The transaction has a key named `__proto__`, `constructor` or `prototype` somewhere in it. | Rename the field. |
 | `Transaction Expired : <date>` | `$tx.$expire` is in the past. | Build and sign a fresh transaction. |
 | `Input Signature Incorrect` | A signature did not match the key on the input stream. | Check you signed `$tx` exactly as sent, with the right key, and that `type` matches the key. |
 | `Input Signature Expired` | The key that signed has passed its expiry date. | Sign with a key that is still valid for that stream. |

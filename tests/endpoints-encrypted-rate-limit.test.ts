@@ -205,3 +205,20 @@ describe("postConvertor encrypted block limit", () => {
     expect(Endpoints.takeDecryptToken("10.4.0.1", 1)).to.equal(false);
   });
 });
+
+describe("postConvertor binary bodies", () => {
+  it("gives $tx from a binary body as JSON would", async () => {
+    const { ActiveClone } = await import("@activeledger/activeutilities");
+    const body = await ActiveClone.serialize({
+      $tx: {
+        $i: { a: { n: NaN, inf: Infinity, when: new Date(0), set: new Set([1]), bytes: new Uint8Array([7]) } },
+      },
+      $sigs: { a: "s" },
+    });
+    const out: any = await Endpoints.postConvertor({} as any, body, false, "10.1.1.1");
+    expect(out.body.$tx).to.deep.equal({
+      $i: { a: { n: null, inf: null, when: "1970-01-01T00:00:00.000Z", set: {}, bytes: { "0": 7 } } },
+    });
+  });
+});
+
