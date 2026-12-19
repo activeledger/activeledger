@@ -222,8 +222,12 @@ export class Interagent {
           const umidKeys = versions.sort(
             (a, b) => umids[b].count - umids[a].count
           );
-          const needed = Helper.votesNeeded();
-          if (umids[umidKeys[0]].count < needed) {
+          const answered = umidKeys.reduce((n, k) => n + umids[k].count, 0);
+          // With two or more answers, one alone is never enough, and a tie
+          // between documents takes neither
+          const needed = Math.max(Helper.votesNeeded(), answered >= 2 ? 2 : 1);
+          const tied = umidKeys.length > 1 && umids[umidKeys[1]].count >= umids[umidKeys[0]].count;
+          if (umids[umidKeys[0]].count < needed || tied) {
             ActiveLogger.warn(
               `UMID ${changeDoc.umid}: ${umids[umidKeys[0]].count} neighbour(s) gave the same document, ${needed} needed`
             );

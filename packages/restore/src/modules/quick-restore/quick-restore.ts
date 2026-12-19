@@ -543,13 +543,22 @@ export class QuickRestore {
       return { documents, contracts };
     }
 
-    const best = [...grouped.values()].sort((a, b) => b.count - a.count)[0];
-    const needed = Helper.votesNeeded();
+    const [best, second] = [...grouped.values()].sort((a, b) => b.count - a.count);
+    const answered = [...grouped.values()].reduce((n, g) => n + g.count, 0);
+    // With two or more answers, one alone is never enough
+    const needed = Math.max(Helper.votesNeeded(), answered >= 2 ? 2 : 1);
     if (best.count < needed) {
       return {
         documents,
         contracts,
         reason: `${best.count} neighbour(s) gave the same document, ${needed} needed`,
+      };
+    }
+    if (second && second.count >= best.count) {
+      return {
+        documents,
+        contracts,
+        reason: `as many neighbours gave another document (${best.count} each)`,
       };
     }
 

@@ -49,6 +49,36 @@ describe("QuickRestore.handleNetworkData - the answers for one stream (Activeres
     expect(r.reason).to.equal("1 neighbour(s) gave the same document, 2 needed");
   });
 
+  describe("with one vote needed (two nodes at 60%)", () => {
+    beforeEach(() => {
+      Provider.neighbourCount = 2;
+      Provider.consensusReachedAmount = 60;
+    });
+    const one = { _id: "s1", _rev: "1-a", v: 1 };
+    const two = { _id: "s1", _rev: "1-a", v: 2 };
+    it("takes a single answer", async () => {
+      expect((await handle([one], "s1")).documents).to.deep.equal([one]);
+    });
+    it("takes neither of two different answers", async () => {
+      expect((await handle([one, two], "s1")).documents).to.deep.equal([]);
+      expect((await handle([two, one], "s1")).documents).to.deep.equal([]);
+    });
+  });
+
+  it("takes neither of two documents given by as many neighbours each", async () => {
+    const one = { _id: "s1", _rev: "1-a", v: 1 };
+    const two = { _id: "s1", _rev: "1-a", v: 2 };
+    const r = await handle([one, { ...one }, two, { ...two }], "s1");
+    expect(r.documents).to.deep.equal([]);
+    expect(r.reason).to.contain("another document");
+  });
+
+  it("takes the document two neighbours gave over one another gave", async () => {
+    const one = { _id: "s1", _rev: "1-a", v: 1 };
+    const two = { _id: "s1", _rev: "1-a", v: 2 };
+    expect((await handle([one, { ...one }, two], "s1")).documents).to.deep.equal([one]);
+  });
+
   it("never asks for a volatile placeholder, the contract makes it again when it needs one", async () => {
     expect(await handle([{ _id: "s1", _rev: "1-a" }], "s1")).to.not.have.property("volatile");
   });

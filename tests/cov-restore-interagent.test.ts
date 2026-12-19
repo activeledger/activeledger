@@ -286,6 +286,25 @@ describe("Restore Interagent (cov)", () => {
       expect(bulk[0].docs[0].v).to.equal("agreed");
     });
 
+    it("takes neither umid document when as many neighbours gave each", async () => {
+      const a = umidDoc("u13", { v: "a" });
+      const b = umidDoc("u13", { v: "b" });
+      knockResult = [a, { ...a }, b, { ...b }];
+      await build().processDocument({ _id: "e13", code: ErrorCodes.StreamNotFound, umid: "u13" });
+      expect(bulk).to.deep.equal([]);
+    });
+
+    it("takes neither of two different umid documents with one vote needed", async () => {
+      (Provider as any).neighbourCount = 2;
+      (Provider as any).consensusReachedAmount = 60;
+      knockResult = [umidDoc("u14", { v: "a" }), umidDoc("u14", { v: "b" })];
+      await build().processDocument({ _id: "e14", code: ErrorCodes.StreamNotFound, umid: "u14" });
+      expect(bulk).to.deep.equal([]);
+      knockResult = [umidDoc("u15")];
+      await build().processDocument({ _id: "e15", code: ErrorCodes.StreamNotFound, umid: "u15" });
+      expect(bulk).to.have.length(1);
+    });
+
     it("discards neighbour answers that carry no umid", async () => {
       const ia = build();
       knockResult = [{ error: "nope" }, { umid: {} }];
