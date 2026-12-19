@@ -29,6 +29,12 @@ The figures are from one machine and vary run to run by a step of the test's rat
    release after the level was raised cannot read its peers.
 4. **A new setting, `security.trustedProxies`** (a list of addresses, empty by default), is described under **Changed**.
    A node behind a proxy that speaks the PROXY protocol must list the proxy there.
+5. **Upgrade every node promptly.** This release also tightens how a node checks what it is sent (see **Changed**). None
+   of it needs `build` raised, so it takes effect on each node as soon as that node runs 5.12.0. Until every node of a
+   network has upgraded, nodes on different releases may briefly disagree about a transaction that the new checks
+   refuse.
+6. **Encrypted client requests are limited to 128 KiB of base64 text** (about 96 KiB of body) by default.
+   limit. Set `security.maxEncryptedBodyBytes` to change it (see [Configuration](docs/guide/operate/configuration.md)).
 
 ### Changed
 - **Faster messages between nodes.** The msgpack reader (`ActiveClone.deserialize`) now reads plain maps as objects, on
@@ -49,6 +55,30 @@ The figures are from one machine and vary run to run by a step of the test's rat
   `ACTIVE_LEVEL_WRITE_BUFFER_MB` still set it when given, and then apply to every database. Only how often LevelDB flushes
   changes. A custom database with `event` or `error` in its name gets the smaller buffer too.
 - **A storage reply is written to the socket with one copy instead of two.** The bytes are the same.
+
+- **Stricter checks on what a node is sent.** Each is documented in [Configuration](docs/guide/operate/configuration.md) and
+  [Security](docs/guide/operate/security.md):
+  - A transaction's signatures must be a list or an object of signature strings, with at least one entry, and
+    each signature must be a string.
+  - The client address comes from the connection. The PROXY protocol is honoured only from the addresses in
+    `security.trustedProxies`. IPv6 addresses are kept whole, and an IPv4 address written as IPv6 is read as IPv4.
+  - The TCP stream port checks the neighbour address when a connection is accepted, limits the size of a frame and of
+    what a frame unpacks to, closes an idle connection (`p2pIdleTimeoutSeconds`, 300 s) and holds at most
+    `p2pMaxConnections` (1024) connections.
+  - Request bodies and neighbour packets are read as msgpack or JSON, and what a gzip body unpacks to is limited.
+  - Fields a client sends that start with `$$` are dropped, and the lock list of a stream is always worked out by the
+    node. `$namespace` and `$contract` must be text, and the contract file must lie inside `contracts/`.
+  - A namespace owner's `namespace` and `compiled` fields can be changed only by the default namespace, and a stream
+    that is not a contract cannot be made one by another namespace.
+  - Decrypting is limited by size: 128 KiB for a client request (`security.maxEncryptedBodyBytes`), 2 MiB for a packet
+    from a neighbour (`security.maxDecryptBytes`), with a per-address rate limit on requests from addresses that are not
+    neighbours (`security.encryptedBlockRate`, `security.encryptedBlockBurst`; over the limit is answered `429`).
+  - Only the votes of nodes in the neighbourhood are counted, and a node removed by a reload stops counting.
+  - Between neighbours, a TCP stream handshake is limited per address.
+  - A restore takes a document only when enough neighbours send the same one, and a restore that reaches
+    `restore.maxStreams` stops and exits with 1. A rebuilt contract is checked against its hash.
+  - A backup is written only to the `_backups` folder of the storage data folder and never over an existing file; a
+    database name must be valid on every route.
 
 ### Fixed
 - **A slow memory leak on a node that sees far-future `$expire` traffic.** The set of minutes a far-off marker was
