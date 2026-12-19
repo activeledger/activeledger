@@ -134,9 +134,19 @@ export class ActiveDataStore {
     // Set Folder Location
     this.dsLocation = ActiveOptions.get<any>("db", {}).selfhost.dir || "./.ds";
 
-    // Check folder exists
+    // Check folder exists. A new one is the node's user's only (0700); an
+    // existing one is left as it is (it may be mounted from elsewhere, owned
+    // by another user) and only warned about when others can write to it.
     if (!fs.existsSync(this.dsLocation)) {
-      fs.mkdirSync(this.dsLocation);
+      fs.mkdirSync(this.dsLocation, { mode: 0o700 });
+    } else if (process.platform !== "win32") {
+      const mode = fs.statSync(this.dsLocation).mode;
+      if (mode & 0o022) {
+        ActiveLogger.warn(
+          `Data folder ${this.dsLocation} can be written by group or other users ` +
+            `(mode ${(mode & 0o777).toString(8)}); 700 is recommended`
+        );
+      }
     }
 
     // Start Server, Can't block as server wont return

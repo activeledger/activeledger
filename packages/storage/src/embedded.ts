@@ -320,7 +320,8 @@ export async function openEmbeddedStorage(
   options: IEmbeddedStorageOptions = {}
 ): Promise<IEmbeddedStorage> {
   const location = path.resolve(dir) + path.sep;
-  fs.mkdirSync(location, { recursive: true });
+  // A new data folder is the node's user's only
+  fs.mkdirSync(location, { recursive: true, mode: 0o700 });
   const engine = options.engine || "level";
   // Only the ledger database is ever cached (see IEmbeddedStorageOptions.cache)
   const data = new EmbeddedDSConnect(

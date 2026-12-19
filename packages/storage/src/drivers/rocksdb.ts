@@ -8,7 +8,8 @@ export class RocksDBDriver implements IStorageDriver {
   private opening: boolean = false;
 
   constructor(private location: string, provider: string) {
-    mkdirSync(location, { recursive: true });
+    // A new database folder is the node's user's only
+    mkdirSync(location, { recursive: true, mode: 0o700 });
   }
 
   public async get(key: string): Promise<Buffer> {
