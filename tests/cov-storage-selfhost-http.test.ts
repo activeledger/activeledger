@@ -146,6 +146,7 @@ describe("Storage process HTTP API (selfhost)", function () {
     it("accepts a suffix of up to 64 name characters and refuses 65", async () => {
       const ok = "activeledger" + "a".repeat(64);
       const bad = "activeledger" + "a".repeat(65);
+      expect((await s.req("PUT", "/x", { name: ok })).status).to.equal(200);
       expect((await s.req("GET", `/${ok}`)).status).to.equal(200);
       expect((await s.req("GET", `/${bad}`)).status).to.equal(500);
       expect(fs.existsSync(path.join(s.dir, "data", bad))).to.equal(false);
@@ -154,7 +155,43 @@ describe("Storage process HTTP API (selfhost)", function () {
     it("refuses suffix characters outside letters, digits, _ and -", async () => {
       expect((await s.req("GET", "/activeledger.x")).status).to.equal(500);
       expect((await s.req("GET", "/activeledger%20x")).status).to.equal(500);
+      expect((await s.req("PUT", "/x", { name: "activeledger_x-9" })).status).to.equal(200);
       expect((await s.req("GET", "/activeledger_x-9")).status).to.equal(200);
+    });
+
+    it("reading the info of a database that does not exist is a 404 and creates nothing", async () => {
+      const r = await s.req("GET", "/activeledgerabsent");
+      expect(r.status).to.equal(404);
+      expect(r.json.error).to.equal("not_found");
+      expect(fs.existsSync(path.join(s.dir, "data", "activeledgerabsent"))).to.equal(false);
+      expect((await s.req("GET", "/_all_dbs")).json).to.not.include("activeledgerabsent");
+    });
+
+    it("creates the default database names when their info is read, with no names passed", async () => {
+      for (const name of ["activeledger", "activeledgererrors", "activeledgerevents"]) {
+        expect((await s.req("GET", `/${name}`)).status, name).to.equal(200);
+      }
+    });
+
+    it("still creates the node's own databases when their info is read", async () => {
+      const before = process.env.ACTIVE_STORAGE_DATABASES;
+      process.env.ACTIVE_STORAGE_DATABASES = "activeledgernode,activeledgernodeerror";
+      let own: Storage | undefined;
+      try {
+        own = await startStorage(["level"]);
+      } finally {
+        if (before === undefined) delete process.env.ACTIVE_STORAGE_DATABASES;
+        else process.env.ACTIVE_STORAGE_DATABASES = before;
+      }
+      try {
+        expect((await own.req("GET", "/activeledgernode")).status).to.equal(200);
+        expect((await own.req("GET", "/activeledgernodeerror")).status).to.equal(200);
+        expect(fs.existsSync(path.join(own.dir, "data", "activeledgernode"))).to.equal(true);
+        expect((await own.req("GET", "/activeledgerother")).status).to.equal(404);
+        expect((await own.req("GET", "/activeledgererrors")).status).to.equal(200);
+      } finally {
+        await own.stop();
+      }
     });
 
     it("creating a database by PUT makes its folder and reports ok", async () => {
@@ -164,6 +201,13 @@ describe("Storage process HTTP API (selfhost)", function () {
       expect(
         fs.statSync(path.join(s.dir, "data", "activeledgercreated")).isDirectory()
       ).to.equal(true);
+    });
+
+    it("creating a database by PUT with no body takes the name from the path", async () => {
+      const r = await s.req("PUT", "/activeledgerbypath");
+      expect(r.status).to.equal(200);
+      expect(r.json).to.deep.equal({ ok: true });
+      expect(fs.statSync(path.join(s.dir, "data", "activeledgerbypath")).isDirectory()).to.equal(true);
     });
 
     it("refuses to create a database with an invalid name", async () => {

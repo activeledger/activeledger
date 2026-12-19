@@ -134,9 +134,25 @@ export class ActiveDataStore {
     // Set Folder Location
     this.dsLocation = ActiveOptions.get<any>("db", {}).selfhost.dir || "./.ds";
 
-    // Check folder exists
+    // Check folder exists. A new one is the node's user's only (0700); an
+    // existing one is left as it is (it may be mounted from elsewhere, owned
+    // by another user) and only warned about when others can write to it.
     if (!fs.existsSync(this.dsLocation)) {
-      fs.mkdirSync(this.dsLocation);
+      fs.mkdirSync(this.dsLocation, { mode: 0o700 });
+    } else if (process.platform !== "win32") {
+      // For information only: nothing is changed. A folder any user can
+      // write to is a warning; one only its group can write to (common for
+      // a folder mounted into a container) is logged at debug level.
+      const mode = fs.statSync(this.dsLocation).mode;
+      const text =
+        `Data folder ${this.dsLocation} can be written by ` +
+        `${mode & 0o002 ? "any user" : "its group"} ` +
+        `(mode ${(mode & 0o777).toString(8)}); for information, 700 is recommended`;
+      if (mode & 0o002) {
+        ActiveLogger.warn(text);
+      } else if (mode & 0o020) {
+        ActiveLogger.debug(text);
+      }
     }
 
     // Start Server, Can't block as server wont return
@@ -188,6 +204,10 @@ export class ActiveDataStore {
             : {}),
           // Extra host names the store answers (db.url, db.selfhost.allowHosts)
           ACTIVE_STORAGE_HOSTS: ActiveDataStore.storageHosts(dbInfo).join(","),
+          // The node's own databases, which a read of their info still creates
+          ACTIVE_STORAGE_DATABASES: [dbInfo.database, dbInfo.error, dbInfo.event]
+            .filter((n) => typeof n === "string" && n)
+            .join(","),
           ...(dbInfo.selfhost.cacheMb > 0
             ? { ACTIVE_LEVEL_CACHE_MB: `${dbInfo.selfhost.cacheMb}` }
             : {}),

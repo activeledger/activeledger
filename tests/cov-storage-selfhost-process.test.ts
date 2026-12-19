@@ -239,6 +239,7 @@ describe("Storage process lifecycle (selfhost)", function () {
         fs.writeFileSync(blocker, "a file where the folder should go");
         expect((await s.req("GET", "/activeledgerblocked")).status).to.equal(500);
         fs.rmSync(blocker);
+        expect((await s.req("PUT", "/x", { name: "activeledgerblocked" })).status).to.equal(200);
         expect((await s.req("GET", "/activeledgerblocked")).status).to.equal(200);
       } finally {
         await s.stop();

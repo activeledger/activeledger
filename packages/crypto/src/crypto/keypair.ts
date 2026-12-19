@@ -617,7 +617,7 @@ export class KeyPair {
           .join("|");
       }
     }
-    throw ActiveLogger.fatal(data, `Cannot encrypt with ${this.type}`);
+    throw ActiveLogger.fatal({ type: this.type }, `Cannot encrypt with ${this.type}`);
   }
 
   /**
@@ -680,7 +680,7 @@ export class KeyPair {
         return decrypted;
       }
     }
-    throw ActiveLogger.fatal(data, `Cannot decrypt with ${this.type}`);
+    throw ActiveLogger.fatal({ type: this.type }, `Cannot decrypt with ${this.type}`);
   }
 
   /**
@@ -777,7 +777,7 @@ export class KeyPair {
           "hex"
         ).toString(encoding);
       default:
-        throw ActiveLogger.fatal(data, `Cannot sign with ${this.type}`);
+        throw ActiveLogger.fatal({ type: this.type }, `Cannot sign with ${this.type}`);
     }
   }
 
@@ -945,7 +945,7 @@ export class KeyPair {
             Buffer.from(signature, encoding)
           );
         default:
-          throw ActiveLogger.fatal(data, `Cannot verify with ${this.type}`);
+          throw ActiveLogger.fatal({ type: this.type }, `Cannot verify with ${this.type}`);
       }
     }
   }

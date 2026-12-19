@@ -28,6 +28,12 @@ import { HybridApi } from "./hybridApi";
 /** How often a feed polls for new items, and how often it sends a heartbeat */
 export const FEED_POLL_MS = 500;
 export const FEED_HEARTBEAT_MS = 10_000;
+/**
+ * The most a feed may have waiting in the socket for a client that is not
+ * reading. While anything waits, a feed sends no more items; past this it
+ * is closed and the client resumes from its last event when it reconnects.
+ */
+export const FEED_MAX_PENDING_BYTES = 16 * 1024 * 1024;
 
 /** What a feed sends, before a transport formats it */
 export type FeedEvent =
@@ -49,6 +55,8 @@ export interface FeedClient {
   /** The last cursor sent, kept current by the session */
   cursor?: string;
   connectedAt: number;
+  /** Ends this feed at once (set by the feed route), as for a ban */
+  close?: () => void;
 }
 
 /**
@@ -74,7 +82,9 @@ export class FeedSession {
     /** Called once when the session ends, whatever the reason */
     private onStop: () => void = () => {},
     /** Called with each cursor sent, for `hybrid feeds` */
-    private onCursor: (cursor: string) => void = () => {}
+    private onCursor: (cursor: string) => void = () => {},
+    /** Whether the client has taken what was sent; items wait until it has */
+    private ready: () => boolean = () => true
   ) {
     this.cursor = from;
   }
@@ -102,7 +112,7 @@ export class FeedSession {
     if (this.busy) return;
     this.busy = true;
     try {
-      for (;;) {
+      while (this.ready()) {
         const items = await this.api.feedSince(this.cursor, 50);
         for (const { cursor, item } of items) {
           // stop() may have come while this page was being read
@@ -301,13 +311,31 @@ export const registerHybridRoutes = (
         res.cork(() => res.end());
       }
     };
+    // Bytes the socket holds for a client that has not read them yet
+    let pending = 0;
+    res.onWritable(() => {
+      pending = 0;
+      return true;
+    });
+    const write = (event: FeedEvent): boolean => {
+      if (!(res as any).writable) return false;
+      const text = toSse(event);
+      let sent = true;
+      res.cork(() => {
+        sent = res.write(text);
+      });
+      if (!sent) {
+        pending += Buffer.byteLength(text);
+        if (pending > FEED_MAX_PENDING_BYTES) {
+          ActiveLogger.warn(`Hybrid feed ${c.keyHash} closed: the client is not reading it`);
+          return false;
+        }
+      }
+      return true;
+    };
     const session: FeedSession = new FeedSession(
       api,
-      (event) => {
-        if (!(res as any).writable) return false;
-        res.cork(() => res.write(toSse(event)));
-        return true;
-      },
+      write,
       from,
       FEED_POLL_MS,
       FEED_HEARTBEAT_MS,
@@ -316,9 +344,14 @@ export const registerHybridRoutes = (
       finish,
       (cursor) => {
         client.cursor = cursor;
-      }
+      },
+      () => pending === 0
     );
     closers.set(client, () => session.stop());
+    client.close = () => {
+      write({ type: "error", error: "not authorised" });
+      session.stop();
+    };
     res.onAborted(() => {
       (res as any).writable = false;
       session.stop();

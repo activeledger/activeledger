@@ -42,6 +42,8 @@ describe("Storage /events resumes from Last-Event-ID (selfhost)", function () {
     // selfhost.ts prefixes "./" to its directory argument
     proc = child.spawn("node", [selfhost, ".", `${port}`, "level"], {
       cwd: dir,
+      // As the node starts it: its own databases are created when read
+      env: { ...process.env, ACTIVE_STORAGE_DATABASES: "activeledgerevents" },
       stdio: "ignore",
     });
     const events = new ActiveDSConnect(`http://127.0.0.1:${port}/activeledgerevents`);

@@ -25,6 +25,8 @@ If a node's private key is lost or exposed, make a new identity and change the n
 | the data folder | `db.selfhost.dir`, `./.ds` by default | the whole ledger, including this node's volatile data |
 | `contracts/` | node folder | compiled contracts and the `_LOCK.` files that stop a version running |
 
+The node makes a new data folder, its database folders and the `_backups` folder readable by its own user only (`700`). It does not change a folder that already exists, which may be mounted from the host and owned by another user; if any user can write to the data folder, it logs a warning at start-up (if only its group can, a debug line), for information only. Fix that with `chmod 700` on the folder as its owner.
+
 The embedded store has no login of its own. It binds to `127.0.0.1` (`db.selfhost.host`); leave it there. Anything that can reach it can read or rewrite the ledger.
 
 ## Which addresses may talk to a node
@@ -40,6 +42,8 @@ Nodes identify each other by address. Each entry in `neighbourhood` has a `host`
 | Registered hybrids, by signed request | `/h/*` |
 
 Anything else is answered 403 or 404. Set your firewall to match: the node port open to neighbours, clients and hybrids; `port + 1` open to neighbours only; the store port closed.
+
+A reverse proxy on the same machine connects to the node from loopback, so whoever can reach the proxy also passes the loopback check, unless the proxy sends the PROXY protocol and is listed in `security.trustedProxies`. To close the loopback routes to everyone but you, set `security.adminToken` in `config.json` to a long random string of letters and digits (`openssl rand -hex 32`). The node then answers the loopback routes (`/a/hybrid/*`, and `GET /a/admin-reload` from loopback) only when the request carries header `X-Activeledger-Admin` with that value, and gives the loopback-only detail of `GET /a/status` and `GET /a/locks` only with it; without it they answer as for any other caller. The `activeledger hybrid` and `activeledger reload` commands send it from the same `config.json`. Unset (the default) keeps the loopback check alone. A neighbour's access does not change. `POST /a/stream` is not covered: from loopback it still reads any document by id, as Activerestore needs.
 
 Traffic between nodes is plain HTTP (and a plain TCP stream) unless you turn on `security.signedConsensus` and `security.encryptedConsensus` in `config.json`. Run the nodes on a private network or VPN, or turn those on. With either on, node traffic goes over HTTP only. A request sent with the `X-Activeledger-Encrypt` header may carry at most `security.maxEncryptedBodyBytes` of plaintext (default 128 KiB). The plaintext is the base64 text of the body, so the largest body before encoding is about 96 KiB; an encrypted consensus packet or reply from a neighbour at most `security.maxDecryptBytes` (default 2 MiB). A consensus packet gets the neighbour limit only when it comes from the configured address of a current neighbour under that neighbour's reference; any other packet gets the `security.maxEncryptedBodyBytes` limit. Neither can be set above 4 MiB, and a longer message is answered with `Decryption Error`. A client that sends a larger transaction has to send a smaller one, or send it unencrypted over TLS.
 

@@ -46,6 +46,24 @@ export const base = (): string => {
   return `http://${flagHost ? `${flagHost}:${host.split(":").pop()}` : host}`;
 };
 
+/**
+ * The admin token header for the node's loopback admin routes, from
+ * security.adminToken in the config file, or none when it is not set
+ */
+export const adminHeaders = (): string[] => {
+  let token = ActiveOptions.get<any>("security", {})?.adminToken;
+  if (!token) {
+    try {
+      const file = ActiveOptions.get<string>("config", "./config.json");
+      token = JSON.parse(fs.readFileSync(file, "utf8"))?.security?.adminToken;
+    } catch {
+      // No readable config: no token
+    }
+  }
+  token = typeof token === "string" ? token.trim() : "";
+  return token ? [`X-Activeledger-Admin:${token}`] : [];
+};
+
 const sendChange = async (
   request: any,
   show: (data: unknown, text: string) => void,
@@ -71,7 +89,7 @@ export const hybridCommand = async (
   try {
     switch (sub) {
       case "status": {
-        const { data } = await ActiveRequest.send(`${base()}/a/hybrid/status`, "GET");
+        const { data } = await ActiveRequest.send(`${base()}/a/hybrid/status`, "GET", adminHeaders());
         const st = data as any;
         const lines: string[] = [];
         lines.push(`hybrid nodes   ${st.enabled ? "enabled on this network" : "not enabled"}`);
@@ -103,7 +121,7 @@ export const hybridCommand = async (
           out.error("hybrid enable takes open or allowlist (default allowlist: no hybrid can register until you allow its key)");
           return Cli.ExitCode.FAIL;
         }
-        const { data } = await ActiveRequest.send(`${base()}/a/hybrid/status`, "GET");
+        const { data } = await ActiveRequest.send(`${base()}/a/hybrid/status`, "GET", adminHeaders());
         const st = data as any;
         if (st.enabled) {
           show(st, `hybrid nodes are already enabled on this network (admission ${st.admission}); see 'activeledger hybrid status'`);
@@ -127,7 +145,7 @@ export const hybridCommand = async (
         );
       }
       case "list": {
-        const { data } = await ActiveRequest.send(`${base()}/a/hybrid/list`, "GET");
+        const { data } = await ActiveRequest.send(`${base()}/a/hybrid/list`, "GET", adminHeaders());
         const rows = data as any[];
         show(
           rows,
@@ -144,7 +162,7 @@ export const hybridCommand = async (
         return Cli.ExitCode.OK;
       }
       case "feeds": {
-        const { data } = await ActiveRequest.send(`${base()}/a/hybrid/feeds`, "GET");
+        const { data } = await ActiveRequest.send(`${base()}/a/hybrid/feeds`, "GET", adminHeaders());
         const s = data as any;
         show(
           s,
@@ -159,7 +177,7 @@ export const hybridCommand = async (
           out.error(`hybrid ${sub} needs a key hash`);
           return Cli.ExitCode.FAIL;
         }
-        const r = await ActiveRequest.send(`${base()}/a/hybrid/${sub}`, "POST", [], { keyHash: arg });
+        const r = await ActiveRequest.send(`${base()}/a/hybrid/${sub}`, "POST", adminHeaders(), { keyHash: arg });
         // The node answers a refusal with a 400 and { error }; the request
         // helper hands back only the body, so the error is what to look for
         if (!r.data || (r.data as any).error) {

@@ -181,6 +181,11 @@ export class P2PConnection extends EventEmitter {
     this.socket.destroy();
   }
 
+  /** Bytes written to this connection that the socket has not sent yet */
+  public get pendingBytes(): number {
+    return this.socket.writableLength;
+  }
+
   private send(plaintext: Buffer): void {
     if (this.closed) throw new Error("connection is closed");
     const size = plaintext.length + TAG_BYTES;

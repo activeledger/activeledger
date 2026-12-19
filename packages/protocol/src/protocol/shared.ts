@@ -357,7 +357,14 @@ export class Shared {
 
       // Now if we store another error it won't be processed
       this._storeSingleError = true;
-      ActiveLogger.error(doc, "TX Error Logged umid : " + this.entry.$umid);
+      // The log line names the transaction, the code and the reason; the
+      // whole document (with the transaction) goes to the errors database,
+      // and to the log only at debug level
+      ActiveLogger.error(
+        { umid: doc.umid, code, reason: doc.reason },
+        "TX Error Logged umid : " + this.entry.$umid
+      );
+      ActiveLogger.debug(doc, "TX Error Logged document");
       return this.dbe.post(doc);
     } else {
       return Promise.resolve(this._storedSingleErrorDoc);

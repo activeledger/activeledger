@@ -374,6 +374,57 @@ describe("Host HTTP listener (Activeledger)", () => {
     });
   });
 
+  describe("security.adminToken", () => {
+    const TOKEN = "admin-token-for-tests";
+    let savedSecurity: any;
+    beforeEach(() => {
+      savedSecurity = ActiveOptions.get<any>("security", undefined);
+      ActiveOptions.set("security", { ...(savedSecurity || {}), adminToken: TOKEN });
+    });
+    afterEach(() => {
+      ActiveOptions.set("security", savedSecurity);
+    });
+
+    it("refuses the hybrid admin routes from loopback without the token", async () => {
+      for (const url of ["/a/hybrid/feeds", "/a/hybrid/list", "/a/hybrid/status"]) {
+        expect((await request("GET", url)).status, url).to.equal(403);
+        expect(
+          (await request("GET", url, undefined, { "X-Activeledger-Admin": "wrong" })).status,
+          url
+        ).to.equal(403);
+      }
+      const ban = await request("POST", "/a/hybrid/ban", JSON.stringify({ keyHash: "x" }), {
+        "Content-Type": "application/json",
+      });
+      expect(ban.status).to.equal(403);
+    });
+
+    it("answers the hybrid admin routes from loopback with the token", async () => {
+      const reply = await request("GET", "/a/hybrid/feeds", undefined, {
+        "X-Activeledger-Admin": TOKEN,
+      });
+      expect(reply.status).to.equal(200);
+    });
+
+    it("refuses a loopback reload without the token", async () => {
+      ActiveOptions.set("remote", true);
+      try {
+        expect((await request("GET", "/a/admin-reload")).status).to.equal(403);
+      } finally {
+        ActiveOptions.set("remote", false);
+      }
+    });
+
+    it("gives the status detail only with the token", async () => {
+      const without = JSON.parse((await request("GET", "/a/status")).text);
+      expect(without).to.not.have.property("node");
+      const withToken = JSON.parse(
+        (await request("GET", "/a/status", undefined, { "X-Activeledger-Admin": TOKEN })).text
+      );
+      expect(withToken).to.have.property("node");
+    });
+  });
+
   describe("method handling", () => {
     it("404s methods other than GET, POST and OPTIONS", async () => {
       for (const method of ["PUT", "DELETE", "PATCH"]) {
@@ -580,6 +631,23 @@ describe("Host HTTP listener (Activeledger)", () => {
         const unban = await request("POST", "/a/hybrid/unban", JSON.stringify({ keyHash: hash }));
         expect(unban.status).to.equal(200);
         expect(Host.hybridBans.set().has(hash)).to.equal(false);
+      });
+
+      it("ends the banned key's open feeds at once and leaves the others", async () => {
+        const closed: string[] = [];
+        const mine = { keyHash: hash, since: "", connectedAt: Date.now(), close: () => closed.push("mine") };
+        const other = { keyHash: "cd".repeat(32), since: "", connectedAt: Date.now(), close: () => closed.push("other") };
+        host.hybridFeeds.add(mine);
+        host.hybridFeeds.add(other);
+        try {
+          const ban = await request("POST", "/a/hybrid/ban", JSON.stringify({ keyHash: hash }));
+          expect(ban.status).to.equal(200);
+          expect(closed).to.deep.equal(["mine"]);
+        } finally {
+          host.hybridFeeds.delete(mine);
+          host.hybridFeeds.delete(other);
+          Host.hybridBans.unban(hash);
+        }
       });
 
       it("answers 400 for something that is not a key hash", async () => {

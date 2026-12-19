@@ -5,6 +5,7 @@ import * as os from "os";
 import * as path from "path";
 import { EventEmitter } from "events";
 import { ActiveOptions } from "@activeledger/activeoptions";
+import { ActiveLogger } from "@activeledger/activelogger";
 import { LevelDBDriver } from "../packages/storage/src/drivers/leveldb";
 import { ActiveDataStore } from "../packages/storage/src/datastore";
 
@@ -250,6 +251,82 @@ describe("ActiveDataStore (Activestorage)", () => {
     setDb({ dir: "my-ds", port: 5984 });
     new ActiveDataStore();
     expect(fs.statSync("my-ds").isDirectory()).to.equal(true);
+  });
+
+  describe("data folder permissions", function () {
+    before(function () {
+      if (process.platform === "win32") this.skip();
+    });
+
+    it("creates a new data folder for the node's user only", () => {
+      setDb({ dir: "private-ds", port: 5984 });
+      new ActiveDataStore();
+      expect(fs.statSync("private-ds").mode & 0o777).to.equal(0o700);
+    });
+
+    it("creates a new database folder for the node's user only", () => {
+      new LevelDBDriver(path.join(process.cwd(), "private-ds", "activeledgerx"), "level");
+      expect(fs.statSync(path.join("private-ds", "activeledgerx")).mode & 0o777).to.equal(0o700);
+    });
+
+    it("gives missing parent folders the default mode and only the database folder 700", () => {
+      const umask = process.umask();
+      new LevelDBDriver(path.join(process.cwd(), "parent-a", "parent-b", "activeledgery"), "level");
+      expect(fs.statSync(path.join("parent-a", "parent-b", "activeledgery")).mode & 0o777).to.equal(0o700);
+      expect(fs.statSync(path.join("parent-a", "parent-b")).mode & 0o777).to.equal(0o777 & ~umask);
+      expect(fs.statSync("parent-a").mode & 0o777).to.equal(0o777 & ~umask);
+    });
+
+    it("warns once about an existing folder others can write to and leaves its mode", () => {
+      fs.mkdirSync("open-ds");
+      fs.chmodSync("open-ds", 0o777);
+      const warned: string[] = [];
+      const warn = ActiveLogger.warn;
+      (ActiveLogger as any).warn = (m: string) => warned.push(m);
+      try {
+        setDb({ dir: "open-ds", port: 5984 });
+        new ActiveDataStore();
+      } finally {
+        (ActiveLogger as any).warn = warn;
+      }
+      expect(warned.filter((m) => /open-ds.*any user/.test(m))).to.have.length(1);
+      expect(fs.statSync("open-ds").mode & 0o777).to.equal(0o777);
+    });
+
+    it("does not warn about an existing folder only its owner can write to", () => {
+      fs.mkdirSync("shut-ds", { mode: 0o755 });
+      fs.chmodSync("shut-ds", 0o755);
+      const warned: string[] = [];
+      const warn = ActiveLogger.warn;
+      (ActiveLogger as any).warn = (m: string) => warned.push(m);
+      try {
+        setDb({ dir: "shut-ds", port: 5984 });
+        new ActiveDataStore();
+      } finally {
+        (ActiveLogger as any).warn = warn;
+      }
+      expect(warned.filter((m) => /can be written/.test(m))).to.have.length(0);
+    });
+
+    it("logs a folder only its group can write to at debug level, not as a warning", () => {
+      fs.mkdirSync("group-ds");
+      fs.chmodSync("group-ds", 0o775);
+      const warned: string[] = [];
+      const debugged: string[] = [];
+      const warn = ActiveLogger.warn;
+      const debug = ActiveLogger.debug;
+      (ActiveLogger as any).warn = (m: string) => warned.push(m);
+      (ActiveLogger as any).debug = (m: string) => debugged.push(m);
+      try {
+        setDb({ dir: "group-ds", port: 5984 });
+        new ActiveDataStore();
+      } finally {
+        (ActiveLogger as any).warn = warn;
+        (ActiveLogger as any).debug = debug;
+      }
+      expect(warned.filter((m) => /can be written/.test(m))).to.have.length(0);
+      expect(debugged.filter((m) => /group-ds.*its group/.test(m))).to.have.length(1);
+    });
   });
 
   it("defaults the data folder to .ds", () => {

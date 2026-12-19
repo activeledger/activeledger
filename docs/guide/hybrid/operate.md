@@ -89,9 +89,12 @@ supernode and work only on its own machine.
   `hybrid-bans.json` next to the supernode's config, and `hybrid list` shows
   the key as `banned`. The key is refused on new requests at once: every
   `/h/*` request it makes is answered 403, so it cannot reconnect. A feed it
-  already has open is not cut off instantly; the supernode closes it at its
-  next heartbeat, about 10 seconds later, and until then it still counts in
-  `hybrid feeds`. `unban` lifts it.
+  already has open on the supernode that banned it is closed at once (before
+  this release, at its next heartbeat). `unban` lifts it.
+- A feed whose client does not read what it is sent waits: the supernode
+  sends no more items until the socket has room. If 16 MiB stays unread, the
+  feed is closed, and the hybrid resumes from its last event when it
+  reconnects.
 - Retiring is permanent for a key. `activehybrid retire --yes` removes the
   registration; that key can never register again, and the hybrid needs a new
   identity (`activehybrid init --force`) to come back.

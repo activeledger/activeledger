@@ -1,5 +1,5 @@
 import { ActiveRequest, Cli } from "@activeledger/activeoptions";
-import { base } from "./hybrid";
+import { adminHeaders, base } from "./hybrid";
 
 /**
  * `activeledger reload`: make the running node re-read its `config.json`
@@ -13,7 +13,7 @@ export const reloadCommand = async (
   out: { log(t: string): void; error(t: string): void } = console
 ): Promise<number> => {
   try {
-    const { data } = await ActiveRequest.send(`${base()}/a/admin-reload`, "GET");
+    const { data } = await ActiveRequest.send(`${base()}/a/admin-reload`, "GET", adminHeaders());
     if (!data) {
       out.error("could not reach the node");
       return Cli.ExitCode.STATE;

@@ -221,10 +221,28 @@ import { IActiveHttpResponse } from "@activeledger/httpd/lib/httpd";
     return dbs;
   });
 
+  // The node's own databases (db.database, db.error, db.event), which a read
+  // of their info creates as before; the node reads them at start-up. The
+  // default names are always included, for a store started on its own.
+  const NODE_DBS = ["activeledger", "activeledgererrors", "activeledgerevents"].concat(
+    (process.env.ACTIVE_STORAGE_DATABASES || "").split(",").filter((n) => n)
+  );
+
   // Get Database Info
+  // A read does not create a database: one that does not exist is a 404, as
+  // in CouchDB. Create it with PUT (or by writing a document to it).
   http.use("*", "GET", async (incoming: IActiveHttpIncoming) => {
+    const name = incoming.url[0];
+    if (
+      isValidDbName(name) &&
+      !dbCache[name] &&
+      !NODE_DBS.includes(name) &&
+      !(await fsPromises.stat(DIR_PREFIX + name).catch(() => null))
+    ) {
+      throw { status: 404, error: "not_found", reason: "Database does not exist." };
+    }
     // Get Database
-    let db = getDB(incoming.url[0]);
+    let db = getDB(name);
     let info = await db.info();
 
     // Now add data_size: the bytes the data is kept in (see dataSize)
@@ -234,8 +252,8 @@ import { IActiveHttpResponse } from "@activeledger/httpd/lib/httpd";
 
   // Create Database
   http.use("*", "PUT", async (incoming: IActiveHttpIncoming) => {
-    // Get Database
-    let db = getDB(incoming.body.name);
+    // Get Database: named in the body, or in the path as CouchDB does
+    let db = getDB(incoming.body?.name || incoming.url[0]);
 
     // Create Database
     await db.info();

@@ -275,6 +275,8 @@ describe("EmbeddedDSConnect (Activestorage)", () => {
       // selfhost.ts prefixes "./" to its directory argument
       proc = child.spawn("node", [selfhost, ".", `${port}`, "level"], {
         cwd: httpDir,
+        // As the node starts it: its own databases are created when read
+        env: { ...process.env, ACTIVE_STORAGE_DATABASES: "activeledger" },
         stdio: "ignore",
       });
       const root = `http://127.0.0.1:${port}`;

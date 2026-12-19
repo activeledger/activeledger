@@ -1,5 +1,28 @@
 # Activeledger Changelog
 
+## [5.12.2] - 2026-12-19
+
+Follows 5.12.1. No change to `build`; nodes on 5.12.1 and 5.12.2 work together.
+
+### Added
+- **`security.adminToken`** (unset by default). When set, the routes a node answers for its own machine (`/a/hybrid/*`,
+  `/a/admin-reload` and the like) also need the header `X-Activeledger-Admin` carrying the token, which suits a node
+  behind a reverse proxy on the same host. The `activeledger` commands send it from config. Use letters and digits.
+  See [Security](docs/guide/operate/security.md).
+
+### Changed
+- **Storage:** `GET /<name>` on a database that does not exist answers 404 and does not create it (the node's own
+  databases are still created at start-up); `PUT /<name>` with no body creates the database named in the path.
+- **Data folders:** new data and database folders are created for the node's user only. Existing folders are not
+  changed; the node warns once at start-up if any user can write to its data folder.
+- **Logs:** lines that carried whole transactions now carry the umid, code and reason; the full object is logged at
+  debug level. The error document written to the errors database is unchanged.
+- **Hybrid:** a banned key's feeds end at once, and a feed whose reader falls behind is paused and, past 16 MiB unread,
+  closed so the hybrid resumes from its last event.
+- Compiled files that were tracked under `packages/storage/src` are removed.
+
+See [Upgrading to 5.12](docs/guide/operate/upgrading.md).
+
 ## [5.12.1] - 2026-12-19
 
 Follows 5.12.0. **A transaction whose contract keeps a value with a `toJSON` method (for example an amount class
