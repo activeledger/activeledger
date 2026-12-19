@@ -58,6 +58,9 @@ const HISTORY_HOP_DELAY_MS = 50;
  * @class QuickRestore
  */
 export class QuickRestore {
+  /** A neighbour's stream list was longer than restore.maxStreams */
+  private listCut = false;
+
   /**
    * Creates an instance of QuickRestore.
    */
@@ -149,6 +152,12 @@ export class QuickRestore {
           : `Rebuild Complete; Duration: ${duration}ms`
       );
       await this.restoreHistory(consensusData);
+      if (this.listCut) {
+        ActiveLogger.error(
+          "Restore incomplete: a neighbour's stream list was longer than restore.maxStreams. Raise it and run the restore again"
+        );
+        return false;
+      }
       return Number.isFinite(needed);
     } catch (error) {
       ActiveLogger.error(
@@ -646,8 +655,9 @@ export class QuickRestore {
             "[" + node.reference + "]Running Total: " + streams.length
           );
           if (streams.length >= maxStreams) {
-            ActiveLogger.warn(
-              `[${node.reference}] stream list stopped at restore.maxStreams (${maxStreams})`
+            this.listCut = true;
+            ActiveLogger.error(
+              `[${node.reference}] stream list stopped at restore.maxStreams (${maxStreams}): streams past it are not restored`
             );
             break;
           }

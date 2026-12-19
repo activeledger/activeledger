@@ -776,8 +776,11 @@ describe("QuickRestore (cov)", () => {
         reference: "n",
         knock: async () => ({ data: [{ id: `s${++n}`, rev: "1" }, { id: `s${++n}`, rev: "1" }] }),
       };
-      const r = await make().getRebuildData(endless);
+      const restore = make();
+      const r = await restore.getRebuildData(endless);
       expect(r.streams).to.have.length(3);
+      expect(restore.listCut).to.equal(true);
+      expect(has(/stopped at restore.maxStreams \(3\): streams past it are not restored/, "error")).to.equal(true);
     });
     it("rejects with No Data for a node with nothing", async () => {
       let err: any;
