@@ -107,6 +107,18 @@ describe("$namespace and $contract must be plain names", () => {
     });
   });
 
+  describe("Process.isInside", () => {
+    it("is true only below the root", () => {
+      const root = path.resolve("/srv/node/contracts");
+      expect(Process.isInside(root, path.join(root, "ns"))).to.equal(true);
+      expect(Process.isInside(root, path.join(root, "ns", "c.js"))).to.equal(true);
+      expect(Process.isInside(root, root)).to.equal(false);
+      expect(Process.isInside(root, path.resolve(root, "..", "contracts-other", "c.js"))).to.equal(false);
+      expect(Process.isInside(root, path.resolve(root, "..", "c.js"))).to.equal(false);
+      expect(Process.isInside(root, path.join(root, "..ns"))).to.equal(true);
+    });
+  });
+
   describe("ExternalInitalise", () => {
     let captured: any;
     let originalDirect: any;

@@ -23,6 +23,7 @@
 
 import { Attestation } from "./attest";
 import { promises as fs } from "fs";
+import * as path from "path";
 import { EventEmitter } from "events";
 import { VirtualMachine } from "./vm";
 import { ActiveOptions, ActiveDSConnect } from "@activeledger/activeoptions";
@@ -604,6 +605,22 @@ export class Process extends EventEmitter {
   public static readonly NAMESPACE_BINDING_BUILD = 50600;
 
   /**
+   * Is a resolved path below the root: relative to it, not empty, not
+   * starting with "..", and not absolute (on any platform's separators).
+   *
+   * @param {string} root
+   * @param {string} resolved
+   */
+  public static isInside(root: string, resolved: string): boolean {
+    const relative = path.relative(root, resolved);
+    return (
+      relative !== "" &&
+      relative.split(/[\\/]/)[0] !== ".." &&
+      !path.isAbsolute(relative)
+    );
+  }
+
+  /**
    * The contract path cache key for a transaction.
    *
    * @param {string} namespace
@@ -783,10 +800,10 @@ export class Process extends EventEmitter {
             `${namespacePath}/${contract}.js`
           );
           // The namespace and the contract file both resolve inside contracts/
-          if (!namespacePath.startsWith(`${contractsRoot}/`)) {
+          if (!Process.isInside(contractsRoot, namespacePath)) {
             throw new Error("Invalid $namespace");
           }
-          if (!resolvedPath.startsWith(`${contractsRoot}/`)) {
+          if (!Process.isInside(contractsRoot, resolvedPath)) {
             throw new Error("Invalid $contract");
           }
           Process.contractPathCache[cacheKey] = resolvedPath;
