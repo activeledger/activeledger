@@ -103,6 +103,16 @@ describe("Commit guard: stream owner fields (Activeprotocol)", () => {
     });
   }
 
+  for (const field of ["namespace", "compiled"]) {
+    it(`refuses a stream created in the same transaction with no id yet and ${field} set`, async () => {
+      expect(await run(null, { [field]: "x" })).to.have.length(1);
+    });
+  }
+
+  it("lets a stream with no id yet through without owner fields", async () => {
+    expect(await run(null, { other: 1 })).to.deep.equal([]);
+  });
+
   it("lets a stream created in the same transaction through without owner fields", async () => {
     expect(await run(null, { _id: "s", contract: "x", identity: "y" })).to.deep.equal([]);
   });

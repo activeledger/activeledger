@@ -306,8 +306,9 @@ export class StreamUpdater {
       if (owners) {
         for (const stream of this.streams) {
           const id = stream.state?._id;
-          if (id === undefined || id === null) continue;
-          const before = owners(String(id));
+          // A stream with no id yet has no snapshot either, and is checked as
+          // a new stream
+          const before = id === undefined || id === null ? undefined : owners(String(id));
           // A stream that was not loaded (one created by this transaction)
           // may not carry an owner field
           const changed = before
@@ -318,7 +319,7 @@ export class StreamUpdater {
           if (changed.length) {
             return this.shared.raiseLedgerError(
               1239,
-              new Error(`Stream ${id} owner fields can only be changed by the default namespace (${changed.join(", ")})`)
+              new Error(`Stream ${id ?? "(new)"} owner fields can only be changed by the default namespace (${changed.join(", ")})`)
             );
           }
         }
