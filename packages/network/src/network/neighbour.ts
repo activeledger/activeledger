@@ -580,9 +580,14 @@ export class Neighbour implements ActiveDefinitions.INeighbourBase {
                   return;
                 }
                 if (response.data?.$enc && response.data.$packet) {
+                  // A reply to our own request: the neighbour limit
                   response.data = JSON.parse(
                     Buffer.from(
-                      Home.identity.decrypt(response.data.$packet),
+                      Home.identity.decrypt(
+                        response.data.$packet,
+                        "base64",
+                        ActiveCrypto.KeyPair.maxDecryptBytes
+                      ),
                       "base64"
                     ).toString()
                   );

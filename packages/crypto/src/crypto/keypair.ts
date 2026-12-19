@@ -141,10 +141,16 @@ export class KeyPair {
   private cachedSignKey?: { pem: string; key: crypto.KeyObject };
 
   /**
-   * The largest plaintext decrypt() takes when the caller gives no limit,
-   * 2 MiB unless set. It sets how many RSA blocks one message may carry.
+   * The largest plaintext of a message from a known neighbour, 2 MiB unless
+   * set. Only callers that have checked the sender pass it to decrypt().
    */
   public static maxDecryptBytes = 2 * 1024 * 1024;
+
+  /**
+   * The largest plaintext decrypt() takes when the caller gives no limit,
+   * 256 KiB. It sets how many RSA blocks one message may carry.
+   */
+  public static readonly DEFAULT_DECRYPT_BYTES = 256 * 1024;
 
   /** No decrypt() limit is set above this */
   public static readonly DECRYPT_HARD_MAX = 4 * 1024 * 1024;
@@ -627,7 +633,7 @@ export class KeyPair {
   public decrypt(
     rawData: string | Object | Buffer,
     encoding: any = "base64",
-    maxBytes: number = KeyPair.maxDecryptBytes
+    maxBytes: number = KeyPair.DEFAULT_DECRYPT_BYTES
   ): string {
     // Data Object to string
     const data = this.getString(rawData);
@@ -648,7 +654,7 @@ export class KeyPair {
         const modulusBytes =
           (key.asymmetricKeyDetails?.modulusLength || 2048) / 8;
         const maxChunks = Math.ceil(
-          KeyPair.decryptLimit(maxBytes, KeyPair.maxDecryptBytes) / Math.max(1, Math.min(100, modulusBytes - 42))
+          KeyPair.decryptLimit(maxBytes, KeyPair.DEFAULT_DECRYPT_BYTES) / Math.max(1, Math.min(100, modulusBytes - 42))
         );
         const chunked = data.split("|", maxChunks + 1);
         if (chunked.length > maxChunks) {

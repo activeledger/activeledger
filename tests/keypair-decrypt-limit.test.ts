@@ -3,8 +3,9 @@ import "mocha";
 import * as nodeCrypto from "crypto";
 import { KeyPair } from "../packages/crypto/src/crypto/keypair";
 
-// decrypt() takes at most as many RSA blocks as a plaintext of
-// KeyPair.maxDecryptBytes (2 MiB unless set) needs, and parses the private key once.
+// decrypt() takes at most as many RSA blocks as a plaintext of the limit
+// needs (256 KiB unless the caller gives one; KeyPair.maxDecryptBytes, 2 MiB
+// unless set, for a known neighbour), and parses the private key once.
 describe("KeyPair.decrypt block limit", function () {
   this.timeout(20000);
   const pair = new KeyPair("rsa");
@@ -46,7 +47,9 @@ describe("KeyPair.decrypt block limit", function () {
       .toString("base64");
     const body = new Array(maxChunks() + 1).fill(block).join("|");
     const start = Date.now();
-    expect(() => prv.decrypt(body)).to.throw("Decryption Error");
+    expect(() => prv.decrypt(body, "base64", KeyPair.maxDecryptBytes)).to.throw(
+      "Decryption Error"
+    );
     expect(decryptCalls).to.equal(0);
     expect(Date.now() - start).to.be.below(1000);
   });
@@ -72,7 +75,9 @@ describe("KeyPair.decrypt block limit", function () {
     KeyPair.maxDecryptBytes = 1000;
     const cipher = pub.encrypt("w".repeat(5000));
     decryptCalls = 0;
-    expect(() => prv.decrypt(cipher)).to.throw("Decryption Error");
+    expect(() => prv.decrypt(cipher, "base64", KeyPair.maxDecryptBytes)).to.throw(
+      "Decryption Error"
+    );
     expect(decryptCalls).to.equal(0);
   });
   it("refuses a message over the limit the caller gives, before decrypting any block", () => {
@@ -80,8 +85,18 @@ describe("KeyPair.decrypt block limit", function () {
     decryptCalls = 0;
     expect(() => prv.decrypt(cipher, "base64", 256 * 1024)).to.throw("Decryption Error");
     expect(decryptCalls).to.equal(0);
-    // The same message within the default limit
-    expect(prv.decrypt(cipher)).to.have.length(300 * 1024);
+    // The same message within the neighbour limit
+    expect(prv.decrypt(cipher, "base64", KeyPair.maxDecryptBytes)).to.have.length(300 * 1024);
+  });
+
+  it("uses 256 KiB when the caller gives no limit, whatever maxDecryptBytes is", () => {
+    expect(KeyPair.DEFAULT_DECRYPT_BYTES).to.equal(256 * 1024);
+    const cipher = pub.encrypt("d".repeat(256 * 1024 + 200));
+    decryptCalls = 0;
+    expect(() => prv.decrypt(cipher)).to.throw("Decryption Error");
+    expect(decryptCalls).to.equal(0);
+    const within = "e".repeat(256 * 1024 - 200);
+    expect(prv.decrypt(pub.encrypt(within))).to.equal(within);
   });
 
   it("clamps a configured limit to DECRYPT_HARD_MAX and falls back for an unusable value", () => {

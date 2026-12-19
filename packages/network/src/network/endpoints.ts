@@ -3265,12 +3265,14 @@ export class Endpoints {
    * @param {Host} host
    * @param {*} body
    * @param {boolean} encryptHeader
+   * @param {string} [remoteAddr] The sender's address
    * @returns {Promise<any>}
    */
   public static postConvertor(
     host: Host,
     body: string | Buffer,
-    encryptHeader: boolean
+    encryptHeader: boolean,
+    remoteAddr: string = ""
   ): Promise<any> {
     return new Promise(async (resolve, reject) => {
       let data: Buffer;
@@ -3347,8 +3349,22 @@ export class Endpoints {
               bodyObj.$enc ||
               ActiveOptions.get<any>("security", {}).encryptedConsensus
             ) {
+              // The neighbour limit only for a current member sending from
+              // its own address; anything else gets the client limit
+              const reference = bodyObj.$neighbour.reference;
+              const fromNeighbour =
+                typeof reference === "string" &&
+                !!remoteAddr &&
+                host.neighbourhood.checkFirewall(remoteAddr, reference) &&
+                host.neighbourhood.isMember(reference);
+              const limit = fromNeighbour
+                ? ActiveCrypto.KeyPair.maxDecryptBytes
+                : ActiveCrypto.KeyPair.decryptLimit(
+                    ActiveOptions.get<any>("security", {})?.maxEncryptedBodyBytes,
+                    256 * 1024
+                  );
               bodyObj.$packet = await ActiveClone.deserialize(
-                Buffer.from(host.decrypt(bodyObj.$packet), "base64"),
+                Buffer.from(host.decrypt(bodyObj.$packet, limit), "base64"),
                 untrusted
               );
             }
