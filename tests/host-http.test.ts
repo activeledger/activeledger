@@ -250,6 +250,42 @@ describe("Host HTTP listener (Activeledger)", () => {
       }
     });
 
+    it("shows a caller that is not local or a neighbour only the umid of each queued entry", async function () {
+      const ext = Object.values(os.networkInterfaces())
+        .flat()
+        .find((i) => i && i.family === "IPv4" && !i.internal)?.address;
+      if (!ext) this.skip();
+      const queued = {
+        running: false,
+        entry: { $umid: "queued-umid", $tx: { $i: {} }, $sigs: { a: "sig" }, $remoteAddr: "10.1.2.3" },
+        retry: 1,
+        queuedAt: 5,
+      };
+      const saved = host.busyLocksQueue;
+      host.busyLocksQueue = { internal: [], external: [queued] };
+      try {
+        const get = (from: string) =>
+          new Promise<any>((resolve, reject) => {
+            http
+              .get({ host: from, port, path: "/a/locks" }, (res) => {
+                let t = "";
+                res.on("data", (c) => (t += c));
+                res.on("end", () => resolve(JSON.parse(t)));
+              })
+              .on("error", reject);
+          });
+        const outside = await get(ext as string);
+        expect(outside.Q).to.deep.equal({
+          internal: [],
+          external: [{ umid: "queued-umid", running: false, retry: 1, queuedAt: 5 }],
+        });
+        const local = await get("127.0.0.1");
+        expect(local.Q.external[0].entry.$sigs).to.deep.equal({ a: "sig" });
+      } finally {
+        host.busyLocksQueue = saved;
+      }
+    });
+
     it("compresses a large response when the client accepts gzip", async () => {
       const streams = Array.from({ length: 300 }, (_, i) =>
         String(i).padStart(64, "g")

@@ -3366,13 +3366,34 @@ export class Host extends Home {
       case "GET":
         // Different endpoints switched on calling path
         switch (req.url) {
-          case "/a/locks": // Network Status Request
+          case "/a/locks": {
+            // Network Status Request. This machine and neighbours see the
+            // queued entries whole; anyone else sees each one's umid only.
+            const full =
+              this.isLoopback(req.connection.remoteAddress) ||
+              this.firewallCheck(requester, req.connection.remoteAddress);
+            const brief = (q: BusyLockQueue[]) =>
+              q.map((v) => ({
+                umid: v.entry?.$umid,
+                running: v.running,
+                retry: v.retry,
+                queuedAt: v.queuedAt,
+              }));
             return this.writeResponse(
               res,
               200,
-              JSON.stringify({ L: Locker.getLocks(), Q: this.busyLocksQueue }),
+              JSON.stringify({
+                L: Locker.getLocks(),
+                Q: full
+                  ? this.busyLocksQueue
+                  : {
+                      internal: brief(this.busyLocksQueue.internal),
+                      external: brief(this.busyLocksQueue.external),
+                    },
+              }),
               gzipAccepted
             );
+          }
           case "/a/locks/check": // Network Status Request
             Locker.checkLocks();
             return this.writeResponse(
