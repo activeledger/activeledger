@@ -87,12 +87,18 @@ export function init(ctx: CommandContext): number {
 
   // 0600: the identity file holds the private key and the config may hold
   // the bearer token. The mode option applies only to a new file, so an
-  // existing one (--force) is set to 0600 after writing too.
+  // existing one (--force) is set to 0600 first; if that is not allowed
+  // (owned by another user) nothing is written.
+  for (const file of existing) {
+    try {
+      fs.chmodSync(file, 0o600);
+    } catch (e: any) {
+      return fail(ctx, `cannot set ${file} to 0600 (${e?.code ?? e?.message ?? e}); nothing was written. Remove it, or run init as its owner`);
+    }
+  }
   const identity = new ActiveCrypto.KeyPair("rsa").generate();
   fs.writeFileSync(idFile, JSON.stringify(identity), { mode: 0o600 });
-  fs.chmodSync(idFile, 0o600);
   fs.writeFileSync(cfgFile, JSON.stringify(config, null, 2) + "\n", { mode: 0o600 });
-  fs.chmodSync(cfgFile, 0o600);
   const keyHash = ActiveCrypto.keyHash(identity.pub.pkcs8pem);
   emit(ctx, { config: cfgFile, identity: idFile, keyHash }, `Wrote ${cfgFile} and ${idFile}\nkey ${keyHash}`);
   return Cli.ExitCode.OK;
