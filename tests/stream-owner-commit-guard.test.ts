@@ -30,7 +30,7 @@ describe("Commit guard: stream owner fields (Activeprotocol)", () => {
       $datetime: "2026-06-01T12:00:00.000Z",
       $tx: { $namespace: namespace },
     };
-    updater.streams = [{ state: written, meta: { _id: "s:stream", _rev: "1-a" }, volatile: { _id: "s:volatile" } }];
+    updater.streams = [{ state: written, meta: { _id: "s:stream", ...(loaded ? { _rev: "1-a" } : {}) }, volatile: { _id: "s:volatile" } }];
     updater.docs = [];
     updater.refStreams = { new: [], updated: [] };
     updater.shared = {
@@ -38,7 +38,7 @@ describe("Commit guard: stream owner fields (Activeprotocol)", () => {
       filterPrefix: (id: string) => id,
       assumedVirtualPrefix: "",
     };
-    const loadedList = [{ state: loaded, meta: { _id: "s:stream" } }] as any;
+    const loadedList = (loaded ? [{ state: loaded, meta: { _id: "s:stream" } }] : []) as any;
     const locks = ReadLock.snapshot(loadedList);
     const owners = ReadLock.owners(loadedList);
     updater.virtualMachine = {
@@ -93,6 +93,22 @@ describe("Commit guard: stream owner fields (Activeprotocol)", () => {
       const raised = await run({ ...CONTRACT }, { ...CONTRACT, ...change });
       expect(raised, JSON.stringify(change)).to.have.length(1);
     }
+  });
+
+  for (const field of ["namespace", "compiled"]) {
+    it(`refuses a stream created in the same transaction with ${field} set`, async () => {
+      const raised = await run(null, { _id: "s", [field]: "x", other: 1 });
+      expect(raised).to.have.length(1);
+      expect(raised[0].message).to.contain(field);
+    });
+  }
+
+  it("lets a stream created in the same transaction through without owner fields", async () => {
+    expect(await run(null, { _id: "s", contract: "x", identity: "y" })).to.deep.equal([]);
+  });
+
+  it("lets the default namespace create a stream with a namespace", async () => {
+    expect(await run(null, { _id: "s", namespace: "new" }, "default")).to.deep.equal([]);
   });
 
   it("lets a stream that is not a contract stream change those fields", async () => {

@@ -308,8 +308,13 @@ export class StreamUpdater {
           const id = stream.state?._id;
           if (id === undefined || id === null) continue;
           const before = owners(String(id));
-          if (!before) continue;
-          const changed = ReadLock.ownerChanged(before, stream.state);
+          // A stream that was not loaded (one created by this transaction)
+          // may not carry an owner field
+          const changed = before
+            ? ReadLock.ownerChanged(before, stream.state)
+            : ReadLock.NEW_OWNER_FIELDS.filter(
+                (field) => (stream.state as any)?.[field] !== undefined
+              );
           if (changed.length) {
             return this.shared.raiseLedgerError(
               1239,

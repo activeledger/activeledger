@@ -409,6 +409,16 @@ async function runNamespaceOwnershipTests(report: Report, nodes: NetworkNode[]):
   } else {
     report.fail(`Identity after the namespace change: ${JSON.stringify(identityAfter)} answer ${JSON.stringify(stateRun)}`);
   }
+  const createRun = await runContract(nodes[1].baseUrl, attacker, attackerNs, stateId, { namespace: victimNs, create: true });
+  const createRefused =
+    !(createRun.$summary?.commit >= 1) &&
+    JSON.stringify(createRun.$summary?.errors ?? []).includes("owner fields");
+  report.record("new-stream-namespace-refused", createRefused, 0);
+  if (createRefused) {
+    report.ok(`A stream created with a namespace outside the default namespace is refused`);
+  } else {
+    report.fail(`Stream created with a namespace: ${JSON.stringify(createRun)}`);
+  }
   const otherUpdate = await updateContract(
     nodes[1].baseUrl, attacker, victimNs, otherContract, "owned",
     path.join(__dirname, "contracts", "inc-contract.ts"), "0.0.2"
