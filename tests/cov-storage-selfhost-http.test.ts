@@ -669,10 +669,11 @@ describe("Storage process HTTP API (selfhost)", function () {
       // resolves undefined), so the request is abandoned after being sent.
       const http = require("http");
       await new Promise<void>((resolve) => {
-        const req = http.get(
-          { host: "127.0.0.1", port: legacy.port, path: "/activeledger/_compact", agent: false },
+        const req = http.request(
+          { host: "127.0.0.1", port: legacy.port, path: "/activeledger/_compact", method: "POST", agent: false },
           () => resolve()
         );
+        req.end();
         req.on("error", () => resolve());
         setTimeout(() => {
           req.destroy();
@@ -682,5 +683,6 @@ describe("Storage process HTTP API (selfhost)", function () {
       const r = await legacy.req("GET", "/activeledger/legacy1");
       expect(r.json.v).to.equal("two");
     });
+
   });
 });

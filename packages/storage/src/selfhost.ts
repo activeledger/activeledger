@@ -369,8 +369,9 @@ import { IActiveHttpResponse } from "@activeledger/httpd/lib/httpd";
     );
   });
 
-  // Start compacting process
-  http.use("*/_compact", "GET", async (incoming: IActiveHttpIncoming) => {
+  // Start compacting process. POST: a GET (an image tag on any page) must
+  // not start work on the store
+  http.use("*/_compact", "POST", async (incoming: IActiveHttpIncoming) => {
     const db = getDB(incoming.url[0]);
     return await db.compact();
   });
