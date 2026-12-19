@@ -85,10 +85,16 @@ export function refuseRequest(
     }
   }
   const hasBody = (parseInt(contentLength, 10) || 0) > 0 || !!transferEncoding;
+  const type = (contentType || "").split(";")[0].trim().toLowerCase();
+  // A body is taken as application/json. A caller that sends no Origin (not
+  // a browser page) may also send it with no Content-Type or as text/plain,
+  // as fetch and ActiveRequest do for a string body; a page must send
+  // application/json.
   if (
     (method === "POST" || method === "PUT") &&
     hasBody &&
-    (contentType || "").split(";")[0].trim().toLowerCase() !== "application/json"
+    type !== "application/json" &&
+    (origin || (type !== "" && type !== "text/plain"))
   ) {
     return "Content-Type must be application/json";
   }

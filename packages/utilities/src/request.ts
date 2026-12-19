@@ -246,6 +246,17 @@ async function perform(
       if (typeof data === "object") {
         data = Buffer.from(JSON.stringify(data), "utf8");
         headers["content-type"] = "application/json";
+      } else if (
+        typeof data === "string" &&
+        !Object.keys(headers).some((h) => h.toLowerCase() === "content-type")
+      ) {
+        // A string that is JSON is sent as JSON; anything else as before
+        try {
+          JSON.parse(data);
+          headers["content-type"] = "application/json";
+        } catch {
+          // Not JSON: no content-type, as before
+        }
       }
 
       // Compressable? Below GZIP_MIN_BYTES the compression CPU cost outweighs

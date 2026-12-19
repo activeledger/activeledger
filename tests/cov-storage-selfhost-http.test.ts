@@ -84,12 +84,36 @@ describe("Storage process HTTP API (selfhost)", function () {
       expect((await s.req("GET", "/_explorer", undefined, { origin: `http://127.0.0.1:${s.port}` })).status).to.equal(200);
     });
 
-    it("requires application/json for a POST or PUT body", async () => {
-      const r = await s.req("POST", "/activeledger", { _id: "t1" }, { "content-type": "text/plain" });
-      expect(r.status).to.equal(403);
-      expect(r.json).to.deep.equal({ error: "Content-Type must be application/json" });
-      const ok = await s.req("POST", "/activeledger", { _id: "t1" }, { "content-type": "application/json; charset=utf-8" });
+    it("requires application/json for a POST or PUT body sent with an Origin", async () => {
+      const origin = `http://127.0.0.1:${s.port}`;
+      for (const type of ["text/plain", "application/x-www-form-urlencoded", "multipart/form-data; boundary=x"]) {
+        const r = await s.req("POST", "/activeledger", { _id: "t1" }, { "content-type": type, origin });
+        expect(r.status, type).to.equal(403);
+        expect(r.json).to.deep.equal({ error: "Content-Type must be application/json" });
+      }
+      const ok = await s.req("POST", "/activeledger", { _id: "t1" }, { "content-type": "application/json; charset=utf-8", origin });
       expect(ok.status).to.not.equal(403);
+    });
+
+    it("refuses a text/plain body sent with another page's Origin", async () => {
+      const r = await s.req("POST", "/activeledger", { _id: "t1" }, { "content-type": "text/plain", origin: "http://page.example" });
+      expect(r.status).to.equal(403);
+    });
+
+    it("takes a contract-style POST with text/plain or no Content-Type and no Origin", async () => {
+      await s.req("PUT", "/activeledger_wallets");
+      for (const type of ["text/plain;charset=UTF-8", ""]) {
+        const r = await s.req("POST", "/activeledger_wallets", { _id: `w-${type || "none"}`, v: 1 }, { "content-type": type });
+        expect(r.status, type).to.equal(200);
+        expect(r.json.ok).to.equal(true);
+      }
+    });
+
+    it("still refuses form types with no Origin", async () => {
+      for (const type of ["application/x-www-form-urlencoded", "multipart/form-data; boundary=x", "application/octet-stream"]) {
+        const r = await s.req("POST", "/activeledger", { _id: "t1" }, { "content-type": type });
+        expect(r.status, type).to.equal(403);
+      }
     });
 
     it("answers a POST with no body and no Content-Type", async () => {
