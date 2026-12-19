@@ -113,6 +113,14 @@ jobs:
         timeout-minutes: 10
         run: npm run test:network:docker-style
 
+      # security.adminToken on the loopback admin routes and the hybrid
+      # ban/unban CLI, set and removed with a restart; an oversize encrypted
+      # request refused with the node still serving; a storage read of a
+      # missing database creating nothing. Takes under a minute.
+      - name: Live check, admin token and request limits on a 4-node network
+        timeout-minutes: 10
+        run: npm run test:network:admin-and-limits
+
       # The general live suite on 4 real nodes: transactions on every node,
       # contract events reaching every node's event feed, the negative paths,
       # SPI repair and node recovery. The event feed stopped for two releases
