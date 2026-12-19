@@ -1,7 +1,3 @@
-import { ActiveLogger } from "../packages/logger/src";
-import { ActiveCrypto } from "../packages/crypto/src";
-if (!(global as any).crypto) Object.defineProperty(global, "crypto", { value: ActiveCrypto });
-if (!(global as any).logger) Object.defineProperty(global, "logger", { value: ActiveLogger });
 
 import { Stream } from "../packages/contracts/src";
 import { expect } from "chai";
