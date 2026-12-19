@@ -16,6 +16,8 @@ describe("Host.pending - edges the tests did not pin (Activenetwork)", () => {
       processPending: {},
       processQueue: () => undefined,
       dbConnection: { exists: async () => false },
+      // Every reference the tests use is a node in the neighbourhood
+      neighbourhood: { exists: () => true },
       ...extra,
     });
   const tx = (over: any = {}): any => ({ $umid: "u1", $tx: { $contract: "c" }, ...over });

@@ -712,7 +712,7 @@ class Processor {
     this.makeHome(setup);
 
     // Create default house keeping
-    this.housekeeping(setup.right, setup.neighbours);
+    this.housekeeping(setup.right, setup.neighbours ?? (setup as any).neighbourhood);
     ActiveLogger.info("Processor Setup Complete");
 
     // Let main thread know we are ready
@@ -777,6 +777,7 @@ class Processor {
     // Are we updating the neighbourhood?
     if (neighbours) {
       this.neighbourhood = neighbours;
+      ActiveProtocol.Process.setMembers(Object.keys(neighbours));
     }
   }
 }

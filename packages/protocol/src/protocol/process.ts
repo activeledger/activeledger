@@ -71,6 +71,39 @@ export class Process extends EventEmitter {
   private static networkNodeLength = 0;
 
   /**
+   * References of the nodes in the neighbourhood. When set, only their
+   * entries in $nodes are merged and counted.
+   *
+   * @private
+   * @static
+   */
+  private static members?: Set<string>;
+
+  /**
+   * Set the references of the nodes in the neighbourhood.
+   *
+   * @static
+   * @param {string[]} references
+   */
+  public static setMembers(references: string[]): void {
+    Process.members = new Set(references);
+  }
+
+  /** Is this reference a node in the neighbourhood (or this node) */
+  private isMember(reference: string): boolean {
+    return !Process.members || reference === this.reference || Process.members.has(reference);
+  }
+
+  /** Only the entries of nodes in the neighbourhood */
+  private memberNodes(nodes: any): any {
+    if (!nodes || typeof nodes !== "object") return nodes;
+    for (const ref of Object.keys(nodes)) {
+      if (!this.isMember(ref)) delete nodes[ref];
+    }
+    return nodes;
+  }
+
+  /**
    * Holds the instance that controls general contracts
    *
    * @private
@@ -1050,7 +1083,7 @@ export class Process extends EventEmitter {
     //if (Object.keys(node).length) {
     // TODO could probably work out this here instead of will emit
     // Update networks response into local object
-    this.entry.$nodes = Object.assign(this.entry.$nodes, node);
+    this.entry.$nodes = Object.assign(this.entry.$nodes, this.memberNodes(node));
     if (this.willEmit) {
       // need to make sure streams exists
       const nodes = Object.keys(this.entry.$nodes);
@@ -1538,7 +1571,7 @@ export class Process extends EventEmitter {
                 data.$territoriality ?? this.entry.$territoriality;
 
               // Append new $nodes
-              this.entry.$nodes = data.$nodes ?? this.entry.$nodes;
+              this.entry.$nodes = this.memberNodes(data.$nodes) ?? this.entry.$nodes;
 
               // Reset Reference node response
               this.nodeResponse = this.entry.$nodes[this.reference];
@@ -1666,7 +1699,7 @@ export class Process extends EventEmitter {
     const nodes = Object.keys(this.entry.$nodes);
     let votedNodes = 0;
     for (let i = nodes.length; i--;) {
-      if (!this.entry.$nodes[nodes[i]].early) {
+      if (!this.entry.$nodes[nodes[i]].early && this.isMember(nodes[i])) {
         votedNodes++;
       }
     }
@@ -1755,7 +1788,8 @@ export class Process extends EventEmitter {
         // Must filter on early as well
         if (
           !this.entry.$nodes[networkNodes[i]].early &&
-          this.entry.$nodes[networkNodes[i]].vote
+          this.entry.$nodes[networkNodes[i]].vote &&
+          this.isMember(networkNodes[i])
         )
           this.currentTrueVotes++;
       }
