@@ -306,11 +306,22 @@ describe("postConvertor binary bodies", () => {
       let caught: any;
       await Endpoints.postConvertor({} as any, body, false, "10.1.1.1").catch((e: any) => (caught = e));
       expect(caught).to.deep.equal({ statusCode: 400, content: "Invalid Transaction" });
-      expect(Endpoints.treeProblem({ $tx: { raw: new Uint8Array(1024 * 1024) } })).to.equal(Endpoints.TREE_TOO_LARGE);
+      expect(Endpoints.treeProblem({ $tx: { raw: new Uint8Array(2 * 1024 * 1024) } })).to.equal(Endpoints.TREE_TOO_LARGE);
       expect(Date.now() - started).to.be.below(1000);
     } finally {
       ActiveOptions.set("security", original);
     }
+  });
+
+  it("charges a typed array 4 bytes for each byte it holds, at the default maxRequestBytes", async () => {
+    const { ActiveClone } = await import("@activeledger/activeutilities");
+    expect(Endpoints.treeProblem({ $tx: { raw: new Uint8Array(1024 * 1024) } })).to.equal(undefined);
+    expect(Endpoints.treeProblem({ $tx: { raw: Buffer.alloc(3 * 1024 * 1024) } })).to.equal(undefined);
+    expect(Endpoints.treeProblem({ $tx: { raw: new Float64Array(256 * 1024) } })).to.equal(undefined);
+    expect(Endpoints.treeProblem({ $tx: { raw: new Uint8Array(20 * 1024 * 1024) } })).to.equal(Endpoints.TREE_TOO_LARGE);
+    const body = await ActiveClone.serialize({ $tx: { $i: { a: { raw: new Uint8Array(1024 * 1024) } } }, $sigs: { a: "s" } });
+    const out: any = await Endpoints.postConvertor({} as any, body, false, "10.1.1.1");
+    expect(Object.keys(out.body.$tx.$i.a.raw).length).to.equal(1024 * 1024);
   });
 
   it("still takes a normal binary body", async () => {

@@ -1709,9 +1709,10 @@ export class Endpoints {
         const view = next as any;
         const elements = typeof view.length === "number" ? view.length : view.byteLength;
         nodes += elements;
-        // Charged at about what JSON writes for it: an entry per element
-        // ("12":255,), more for wide elements
-        bytes += elements * ((view.BYTES_PER_ELEMENT ?? 1) > 2 ? 28 : 12);
+        // Charged at about what JSON writes for a Buffer: 4 bytes for each
+        // byte ("255,"), so wider elements in proportion. The JSON length is
+        // checked again before $tx is parsed.
+        bytes += view.byteLength * 4;
         if (nodes > maxNodes || bytes > maxBytes) return Endpoints.TREE_TOO_LARGE;
         continue;
       }
