@@ -720,6 +720,18 @@ export class Host extends Home {
       // An async executor turns a throw into an unhandled rejection, and an
       // unhandled rejection exits the host. Reject instead, callers catch it.
       try {
+        // This node marks a transaction it may lead only on its own client
+        // path, so an entry from another node naming this node as its origin
+        // does not carry the mark
+        if (
+          entry.$leaderOk === true &&
+          internal &&
+          entry.$origin === this.reference
+        ) {
+          ActiveLogger.warn(`${entry.$umid} leader mark dropped: it came from another node naming this node as the origin`);
+          delete entry.$leaderOk;
+        }
+
         // The entry node marks a transaction it may lead ($leaderOk). Not taken
         // on trust: this node works out the owner from its own list of nodes,
         // and if it is not the entry node the mark is dropped and this node
