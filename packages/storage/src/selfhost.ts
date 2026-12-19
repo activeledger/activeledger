@@ -222,10 +222,11 @@ import { IActiveHttpResponse } from "@activeledger/httpd/lib/httpd";
   });
 
   // The node's own databases (db.database, db.error, db.event), which a read
-  // of their info creates as before; the node reads them at start-up.
-  const NODE_DBS = (process.env.ACTIVE_STORAGE_DATABASES || "")
-    .split(",")
-    .filter((n) => n);
+  // of their info creates as before; the node reads them at start-up. The
+  // default names are always included, for a store started on its own.
+  const NODE_DBS = ["activeledger", "activeledgererrors", "activeledgerevents"].concat(
+    (process.env.ACTIVE_STORAGE_DATABASES || "").split(",").filter((n) => n)
+  );
 
   // Get Database Info
   // A read does not create a database: one that does not exist is a 404, as

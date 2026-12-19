@@ -167,6 +167,12 @@ describe("Storage process HTTP API (selfhost)", function () {
       expect((await s.req("GET", "/_all_dbs")).json).to.not.include("activeledgerabsent");
     });
 
+    it("creates the default database names when their info is read, with no names passed", async () => {
+      for (const name of ["activeledger", "activeledgererrors", "activeledgerevents"]) {
+        expect((await s.req("GET", `/${name}`)).status, name).to.equal(200);
+      }
+    });
+
     it("still creates the node's own databases when their info is read", async () => {
       const before = process.env.ACTIVE_STORAGE_DATABASES;
       process.env.ACTIVE_STORAGE_DATABASES = "activeledgernode,activeledgernodeerror";
@@ -182,6 +188,7 @@ describe("Storage process HTTP API (selfhost)", function () {
         expect((await own.req("GET", "/activeledgernodeerror")).status).to.equal(200);
         expect(fs.existsSync(path.join(own.dir, "data", "activeledgernode"))).to.equal(true);
         expect((await own.req("GET", "/activeledgerother")).status).to.equal(404);
+        expect((await own.req("GET", "/activeledgererrors")).status).to.equal(200);
       } finally {
         await own.stop();
       }
