@@ -66,8 +66,8 @@ describe("Transaction id (Activecrypto)", () => {
     }
   });
 
-  it("is the build level a new node starts at", () => {
+  it("is on at the build level a new node starts at", () => {
     const config = JSON.parse(fs.readFileSync(path.join(__dirname, "../packages/activeledger/src/default.config.json"), "utf8"));
-    expect(config.build).to.equal(TransactionId.BUILD);
+    expect(config.build).to.be.at.least(TransactionId.BUILD);
   });
 });

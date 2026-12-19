@@ -14,7 +14,7 @@ The node reads `./config.json` from the folder it is started in (or the file giv
 | `neighbourhood` | The list of every node in the network, including this one. See [Neighbourhood](#neighbourhood). | this node only |
 | `consensus.reached` | The percentage of nodes that must vote yes before a transaction is committed. See [Nodes](nodes.md). | `60` |
 | `security` | Switches that change how transactions are checked. See [Security](#security). | all off |
-| `build` | The protocol level the node runs at. Raise it only after every node is upgraded. See [Nodes](nodes.md). | `51103` for a new node |
+| `build` | The protocol level the node runs at. Raise it only after every node is upgraded. See [Nodes](nodes.md). | `51200` for a new node |
 | `hybrid` | Rules for hybrid nodes that follow this network. Its presence on the ledger is what turns hybrids on: `activeledger hybrid enable`. See [Hybrid](#hybrid). | absent: hybrids off |
 | `restore` | How gently a full restore treats the network. See [Restore](#restore). | not written; throttled, with history |
 | `autostart.restore` | Start the restore engine (`activerestore`) beside the node. It repairs streams the node missed. Leave it `true`. | `true` |
@@ -60,7 +60,7 @@ Every node states which chain it belongs to:
 | `db.selfhost.engine` | Storage driver. | `"level"` |
 | `db.selfhost.dir` | Folder the data lives in. Written only when the node was set up with `--data-dir`. | not written; `./.ds` |
 | `db.selfhost.cache` | `true` keeps a 30 second in-memory read cache of the ledger database. Off by default: on a busy node under 1% of reads hit it and it held hundreds of MB. Turn it on only for a read-heavy workload that re-reads the same streams. The events and error databases are never cached. See [Memory use](memory.md). | `false` |
-| `db.selfhost.writeBufferMb` | Megabytes of LevelDB write buffer, per database. A bigger buffer flushes and compacts less often under sustained writes. Takes effect when the storage process starts. | `64` |
+| `db.selfhost.writeBufferMb` | Megabytes of LevelDB write buffer, per database. A bigger buffer flushes and compacts less often under sustained writes. Takes effect when the storage process starts. | `64` (`8` for the events and errors databases unless set) |
 | `db.selfhost.cacheMb` | Megabytes of LevelDB block cache, per database, so the hot working set stays in memory. Takes effect when the storage process starts. | `256` |
 | `db.selfhost.socket` | On by default: the node's own processes talk to the storage process over a local unix socket (a file in the system temp folder named for the storage port, readable only by the node's user) instead of HTTP. The same routes answer, only without the HTTP overhead. If the socket is not there a request goes over HTTP instead, so it cannot stop a node working. Set `false` to use HTTP only. The event feeds and requests with custom headers always use HTTP. A request that was sent and then lost with the connection fails and is not repeated, as with a dropped HTTP connection. Takes effect when the storage process starts. | `true` |
 | `releaseHoldSeconds` | How long the host keeps the whole entry of a finished transaction, so a peer's late vote still finds it. Peers can vote up to 60 seconds late, so a value under 60 risks a late vote being treated as a new transaction. | `60` |

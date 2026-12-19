@@ -2959,6 +2959,7 @@ export class Endpoints {
    * the next commit past the window finds it.
    */
   private static readonly HISTORY_REPAIR_COOLDOWN_MS = 30_000;
+  private static historyRepairSweptAt = 0;
 
   /**
    * After a commit, check whether this node is missing the history behind
@@ -3222,10 +3223,17 @@ export class Endpoints {
     if (Endpoints.historyRepairLastRun.size < 1000) {
       return;
     }
-    const cutoff = Date.now() - Endpoints.HISTORY_REPAIR_COOLDOWN_MS;
-    for (const [key, at] of Array.from(
-      Endpoints.historyRepairLastRun.entries()
-    )) {
+    // At most one sweep a second: past 1000 entries this runs on every commit,
+    // and an entry that is a second late going costs nothing
+    const now = Date.now();
+    const since = now - Endpoints.historyRepairSweptAt;
+    if (since >= 0 && since < 1000) {
+      return;
+    }
+    Endpoints.historyRepairSweptAt = now;
+    const cutoff = now - Endpoints.HISTORY_REPAIR_COOLDOWN_MS;
+    // Deleting the entry being visited is safe while iterating a Map
+    for (const [key, at] of Endpoints.historyRepairLastRun) {
       if (at < cutoff) {
         Endpoints.historyRepairLastRun.delete(key);
       }

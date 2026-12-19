@@ -71,8 +71,9 @@ A stream is one record on the ledger, with a position that moves on each time it
 | `50300` | Nothing new is gated. New installs started here from 5.3.0 to 5.5.0 so the level matched the release; every level up to `40300` is on. From now on a level is named after the release that adds it. |
 | `50600` | A contract is run only for the namespace it lives in: the loaded-contract cache is keyed by namespace and contract, so a contract that has run under its own namespace cannot be reached by naming another. |
 | `51103` | A transaction with an `$expire` gets the same `$umid` however it is wrapped when it is sent: the id is the hash of `$tx`, the part the signatures cover, so `Transaction Exists` recognises it whatever else came with it, through any node. |
+| `51200` | Frames between supernodes are written as plain msgpack maps instead of records: cheaper to write and read, about 8% more transactions a second on four nodes in our test. A node before 5.12 reads a map as a different kind of value, so this must wait until every node is upgraded and raised. |
 
-A new node's generated `config.json` has `51103`, so a new network has the stream fixes, the hybrid protocol, the namespace check and the one id for a signed transaction on. Hybrids themselves cost nothing until you turn them on. A network that was started earlier keeps its level until you raise it. A node joining an existing network must have its `build` set to that network's level before it starts. Running hybrids needs `40300` and `activeledger hybrid enable` (see [Hybrid nodes](../hybrid/run.md)).
+A new node's generated `config.json` has `51200`, so a new network has the stream fixes, the hybrid protocol, the namespace check, the one id for a signed transaction and the cheaper frames on. Hybrids themselves cost nothing until you turn them on. A network that was started earlier keeps its level until you raise it. A node joining an existing network must have its `build` set to that network's level before it starts. Running hybrids needs `40300` and `activeledger hybrid enable` (see [Hybrid nodes](../hybrid/run.md)).
 
 ### Faster signing once hybrids are on
 

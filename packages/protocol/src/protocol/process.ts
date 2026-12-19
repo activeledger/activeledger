@@ -22,8 +22,24 @@
  */
 
 import { Attestation } from "./attest";
-import { promises as fs } from "fs";
+import { promises as fs, statSync } from "fs";
 import * as path from "path";
+
+/**
+ * Whether a path exists. A synchronous stat, because these checks (a lock file,
+ * the contract file) run for every transaction against a directory the
+ * system already has in memory, where the call takes microseconds: the
+ * asynchronous one costs a thread pool round trip and a promise for the same
+ * answer. Any failure to look counts as "not there", as the asynchronous
+ * checks did.
+ */
+const present = (file: string): boolean => {
+  try {
+    return statSync(file, { throwIfNoEntry: false }) !== undefined;
+  } catch {
+    return false;
+  }
+};
 import { EventEmitter } from "events";
 import { VirtualMachine } from "./vm";
 import { ActiveOptions, ActiveDSConnect } from "@activeledger/activeoptions";
@@ -692,7 +708,7 @@ export class Process extends EventEmitter {
       // prevents issues with cached contracts) in the same round: the lock
       // still wins if both would fail.
       const [locked, resolved] = await Promise.all([
-        fs.stat(`${process.cwd()}/default_contracts/_LOCK.${this.entry.$tx.$contract}`).then(() => true, () => false),
+        present(`${process.cwd()}/default_contracts/_LOCK.${this.entry.$tx.$contract}`),
         fs.realpath(`${process.cwd()}/default_contracts/${this.entry.$tx.$contract}.js`).then(
           (location) => ({ location }),
           (error) => ({ error })
@@ -825,10 +841,8 @@ export class Process extends EventEmitter {
         const ids = [...new Set([this.contractId, file.split("@")[0]])];
         // One round of stats, not three in a row; the error order is unchanged
         // (a global lock beats a version lock).
-        const [globals, versionLocked] = await Promise.all([
-          Promise.all(ids.map((id) => fs.stat(`${dir}/_LOCK.${id}`).then(() => true, () => false))),
-          fs.stat(`${dir}/_LOCK.${file}`).then(() => true, () => false),
-        ]);
+        const globals = ids.map((id) => present(`${dir}/_LOCK.${id}`));
+        const versionLocked = present(`${dir}/_LOCK.${file}`);
         if (globals.some(Boolean)) {
           throw new Error("Contract Global Lock");
         }
@@ -867,7 +881,7 @@ export class Process extends EventEmitter {
     const virtualMachine: IVirtualMachine = Process.generalContractVM;
 
     // Get contract file (Or From Database)
-    if (await fs.stat(this.contractLocation).catch(() => false)) {
+    if (present(this.contractLocation)) {
       ActiveTiming.mark(this.entry.$umid, "proto.contractStat");
       // Now we know we can execute the contract now or more costly cpu checks
       // Build Inputs Key Maps (Reference is Stream)

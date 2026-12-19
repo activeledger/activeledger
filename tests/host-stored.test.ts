@@ -98,7 +98,7 @@ describe("Host - committed umids held until their $expire (Activenetwork)", () =
   });
 
   it("says maybe to everything when too many minutes are noted, until the latest passes", () => {
-    const host = make({ storedUnknown: new Set(Array.from({ length: 10000 }, (_, i) => i)) });
+    const host = make({ storedUnknown: new Set(Array.from({ length: 10000 }, (_, i) => Math.floor(Date.now() / MIN) + 1000 + i)) });
     host.noteStored(A, at(60 * MIN));
     expect(host.storedUnknownAllUntil).to.be.greaterThan(Date.now());
     // and a restart reads it from disk: the minute still got its row
@@ -135,5 +135,30 @@ describe("Host - committed umids held until their $expire (Activenetwork)", () =
     await host.loadStoredMarker();
     expect(host.storedMarkerLoaded).to.equal(false);
     expect(host.mayBeStored(A, ms(MIN))).to.equal(true);
+  });
+
+  it("forgets the far-off minutes it wrote a marker for once they have passed", () => {
+    const future = Math.floor((Date.now() + 90 * MIN) / MIN);
+    const host = make({ storedMarkerWritten: new Set([1, 2, future]) });
+    host.noteStored(A, at(2 * MIN));
+    expect([...host.storedMarkerWritten]).to.deep.equal([future]);
+  });
+
+  it("cleans up when every commit is far off, which never reaches the held-umid code", () => {
+    const host = make({ storedMarkerWritten: new Set([1, 2]), storedUnknown: new Set([1, 2]) });
+    host.noteStored(A, at(60 * MIN));
+    expect(host.storedMarkerWritten.has(1)).to.equal(false);
+    expect(host.storedMarkerWritten.has(2)).to.equal(false);
+    expect(host.storedUnknown.has(1)).to.equal(false);
+  });
+
+  it("frees the umids of minutes that have passed even once the held count is at its cap", () => {
+    const stale = new Set(["a", "b", "c"]);
+    const host = make({ storedByMinute: new Map([[1, stale]]), storedCount: 200000 });
+    host.noteStored(A, at(2 * MIN));
+    expect(host.storedByMinute.has(1)).to.equal(false);
+    // room again, so this one is held instead of falling back to a storage lookup
+    expect(host.storedCount).to.equal(199998);
+    expect(host.mayBeStored(A, new Date(at(2 * MIN)).getTime())).to.equal(true);
   });
 });
