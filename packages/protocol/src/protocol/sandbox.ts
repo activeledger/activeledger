@@ -247,13 +247,46 @@ const lightCheck = (args: unknown[]): void => {
  * connects to the addresses that were checked. The node's storage port is
  * decided by port whatever the host, so it is not looked at again here.
  */
+// The resolver as it is when the node loads, before any contract runs
+const REAL_LOOKUP = require("dns").lookup;
+
+/**
+ * The resolver's answer copied to fresh plain data, read once, or undefined
+ * when it is not plain data (an accessor, a Proxy, an object of another kind)
+ */
+const plainAddresses = (value: unknown): Array<{ address: string; family: number }> | undefined => {
+  const types = require("util").types;
+  if (!Array.isArray(value) || types.isProxy(value)) return undefined;
+  const length = Object.getOwnPropertyDescriptor(value, "length")?.value;
+  if (typeof length !== "number") return undefined;
+  const out: Array<{ address: string; family: number }> = [];
+  for (let i = 0; i < length; i++) {
+    const entry = Object.getOwnPropertyDescriptor(value, i);
+    if (!entry || entry.get || entry.set) return undefined;
+    const item = entry.value;
+    if (!item || typeof item !== "object" || types.isProxy(item) || Object.getPrototypeOf(item) !== Object.prototype) return undefined;
+    const address = Object.getOwnPropertyDescriptor(item, "address");
+    const family = Object.getOwnPropertyDescriptor(item, "family");
+    if (!address || !family || address.get || address.set || family.get || family.set) return undefined;
+    if (typeof address.value !== "string" || typeof family.value !== "number") return undefined;
+    out.push({ address: address.value, family: family.value });
+  }
+  return out;
+};
+
 const checkedLookup = (ctx: ISandboxContext, host: string, port: number) =>
   (name: string, options: any, callback: (...args: any[]) => void): void => {
     if (typeof options === "function") (callback = options), (options = {});
     const wantsAll = !!options?.all;
-    require("dns").lookup(name, { ...(options || {}), all: true }, (error: any, addresses: Array<{ address: string; family: number }>) => {
+    const family = Number(options?.family) || 0;
+    REAL_LOOKUP(String(name), { family, hints: Number(options?.hints) || 0, all: true }, (error: any, addresses: unknown) => {
       if (error) return callback(error);
-      const list = Array.isArray(addresses) ? addresses : [];
+      // Only this copy is checked, and only this copy is handed back to connect to
+      const list = plainAddresses(addresses);
+      if (!list) {
+        ctx.onBlocked("localhost");
+        return callback(new StorageAccessError("An address that is not plain data"));
+      }
       const local = list.find((a) => ContractScope.isLoopbackHost(a.address));
       if (local && !(ctx.allow?.({ host, port }) || list.every((a) => !ContractScope.isLoopbackHost(a.address) || ctx.allow?.({ host: a.address, port })))) {
         ctx.onBlocked("localhost");

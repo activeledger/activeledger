@@ -1,16 +1,12 @@
 import { expect } from "chai";
 import "mocha";
-import * as http from "http";
 import * as https from "https";
 import * as net from "net";
-import * as tls from "tls";
-// The module object itself (net reads lookup from it), not an import namespace copy
-const dns = require("dns");
 import * as cp from "child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { ActiveRequest, StorageAccessError } from "@activeledger/activeutilities";
+import { ActiveRequest } from "@activeledger/activeutilities";
 import { runSandboxed } from "../packages/protocol/src/protocol/sandbox";
 
 // A contract's connection to a name is checked by the address the name
@@ -18,126 +14,62 @@ import { runSandboxed } from "../packages/protocol/src/protocol/sandbox";
 // is, under the same allowLocalhost and allow list rules. And with
 // security.contractEgress.verifyTls the HTTP toolkit checks certificates.
 describe("Contract egress: resolved addresses and TLS (Activeprotocol)", () => {
-  const ALIAS = "alias-of-this-machine.test";
-  // Resolves to an address elsewhere and to this machine
-  const MIXED = "mixed-addresses.test";
-  let svc: http.Server;
-  let svcPort = 0;
-  let seen: string[] = [];
-  const original = dns.lookup;
-
-  before(async () => {
-    // The alias resolves to this machine, as a hosts file entry would make it
-    (dns as any).lookup = function (host: string, options: any, callback: any) {
-      if (host !== ALIAS && host !== MIXED) return (original as any).apply(this, arguments);
-      if (typeof options === "function") callback = options, options = {};
-      const list =
-        host === MIXED
-          ? [{ address: "192.0.2.10", family: 4 }, { address: "127.0.0.1", family: 4 }]
-          : [{ address: "127.0.0.1", family: 4 }];
-      process.nextTick(() => (options?.all ? callback(null, list) : callback(null, list[0].address, list[0].family)));
-    };
-    svc = http.createServer((q, r) => {
-      seen.push(`${q.method} ${q.url}`);
-      r.setHeader("content-type", "application/json");
-      r.end('{"svc":true}');
+  // The sandbox keeps the resolver it finds when it loads, so the names are
+  // made to resolve to this machine in a process of its own, before it loads
+  let r: Record<string, any> = {};
+  before(function () {
+    this.timeout(60000);
+    const out = cp.execFileSync(process.execPath, ["--import", "tsx", path.join(__dirname, "helpers/egress-resolve-child.ts")], {
+      cwd: path.join(__dirname, ".."),
+      encoding: "utf8",
+      timeout: 55000,
     });
-    await new Promise<void>((r) => svc.listen(0, "127.0.0.1", r));
-    svcPort = (svc.address() as net.AddressInfo).port;
-  });
-  after(() => {
-    (dns as any).lookup = original;
-    svc.close();
-  });
-  beforeEach(() => (seen = []));
-
-  const run = <T>(fn: () => T, opts: { denyLocalhost?: boolean; allow?: (d: any) => boolean } = {}) =>
-    runSandboxed({ mode: "storage", denyLocalhost: opts.denyLocalhost ?? true, allow: opts.allow, customDatabases: true, onBlocked: () => undefined }, fn);
-
-  /** How a raw socket to the alias ends: "connected" or the error it was closed with */
-  const socketTo = (host: string, opts: Parameters<typeof run>[1] = {}) =>
-    new Promise<string | Error>((resolve) =>
-      run(() => {
-        const s = net.connect({ host, port: svcPort });
-        s.on("connect", () => (s.destroy(), resolve("connected")));
-        s.on("error", (e) => resolve(e));
-      }, opts)
-    );
-
-  it("refuses a raw socket to a name that resolves to this machine", async () => {
-    const result = await socketTo(ALIAS);
-    expect(result).to.be.instanceOf(StorageAccessError);
+    r = JSON.parse(out);
   });
 
-  it("refuses a name that resolves to an address elsewhere and to this machine", async () => {
-    expect(await socketTo(MIXED)).to.be.instanceOf(StorageAccessError);
+  it("refuses a raw socket to a name that resolves to this machine", () => {
+    expect(r.alias).to.equal("refused");
   });
 
-  it("refuses it however the contract treats the socket's events", async () => {
-    const result = await new Promise<string | Error>((resolve) =>
-      run(() => {
-        const s = net.connect({ host: ALIAS, port: svcPort });
-        s.removeAllListeners("lookup");
-        s.on("lookup", () => undefined);
-        s.on("connect", () => (s.destroy(), resolve("connected")));
-        s.on("error", (e) => resolve(e));
-      })
-    );
-    expect(result).to.be.instanceOf(StorageAccessError);
-    expect(seen).to.deep.equal([]);
+  it("refuses a name that resolves to an address elsewhere and to this machine", () => {
+    expect(r.mixed).to.equal("refused");
   });
 
-  it("refuses tls.connect and https.get to that name before connecting", async () => {
-    const viaTls = await new Promise<unknown>((resolve) =>
-      run(() => {
-        const s = tls.connect({ host: ALIAS, port: svcPort, rejectUnauthorized: false });
-        s.on("secureConnect", () => (s.destroy(), resolve("connected")));
-        s.on("error", resolve);
-      })
-    );
-    expect(viaTls).to.be.instanceOf(StorageAccessError);
-    const viaHttps = await new Promise<unknown>((resolve) =>
-      run(() => https.get({ host: ALIAS, port: svcPort, path: "/t" }, () => resolve("answered")).on("error", resolve))
-    );
-    expect(viaHttps).to.be.instanceOf(StorageAccessError);
-    expect(seen).to.deep.equal([]);
+  it("refuses a resolver answer that is not plain data", () => {
+    expect(r.accessor).to.equal("refused");
   });
 
-  it("refuses the HTTP toolkit, http.request and fetch to that name", async () => {
-    const r: any = await run(() => ActiveRequest.send(`http://${ALIAS}:${svcPort}/x`, "GET"));
-    expect(r.data).to.equal(null);
-    const viaHttp = await new Promise<unknown>((resolve) =>
-      run(() => http.get({ host: ALIAS, port: svcPort, path: "/y" }, () => resolve("answered")).on("error", resolve))
-    );
-    expect(viaHttp).to.be.instanceOf(StorageAccessError);
-    let fetched: unknown;
-    try {
-      fetched = await run(() => fetch(`http://${ALIAS}:${svcPort}/z`));
-    } catch (e) {
-      fetched = e;
-    }
-    expect(fetched).to.be.instanceOf(Error);
-    expect(seen).to.deep.equal([]);
+  it("refuses it however the contract treats the socket's events", () => {
+    expect(r.listeners).to.equal("refused");
   });
 
-  it("lets it through when the namespace has allowLocalhost", async () => {
-    expect(await socketTo(ALIAS, { denyLocalhost: false })).to.equal("connected");
-    const r: any = await run(() => ActiveRequest.send(`http://${ALIAS}:${svcPort}/x`, "GET"), { denyLocalhost: false });
-    expect(r.data).to.deep.equal({ svc: true });
+  it("refuses it when the contract replaces the resolver", () => {
+    expect(r.replacedResolver).to.equal("refused");
   });
 
-  it("lets it through when the allow list names the host or the address with no path", async () => {
-    const byName = (d: any) => d.host === ALIAS && Number(d.port) === svcPort && d.path === undefined;
-    const byAddress = (d: any) => d.host === "127.0.0.1" && Number(d.port) === svcPort && d.path === undefined;
-    expect(await socketTo(ALIAS, { allow: byName })).to.equal("connected");
-    expect(await socketTo(ALIAS, { allow: byAddress })).to.equal("connected");
-    const r: any = await run(() => ActiveRequest.send(`http://${ALIAS}:${svcPort}/x`, "GET"), { allow: byName });
-    expect(r.data).to.deep.equal({ svc: true });
+  it("refuses tls.connect, https.get, http.get, the HTTP toolkit and fetch to that name, before connecting", () => {
+    expect(r.tls).to.equal("refused");
+    expect(r.https).to.equal("refused");
+    expect(r.http).to.equal("refused");
+    expect(r.toolkit).to.equal(null);
+    expect(r.fetch).to.equal("failed");
+    expect(r.refusedSeen).to.deep.equal([]);
   });
 
-  it("leaves a request outside a contract alone", async () => {
-    const r: any = await ActiveRequest.send(`http://${ALIAS}:${svcPort}/x`, "GET");
-    expect(r.data).to.deep.equal({ svc: true });
+  it("lets it through when the namespace has allowLocalhost", () => {
+    expect(r.allowLocalhost).to.equal("connected");
+    expect(r.allowLocalhostToolkit).to.deep.equal({ svc: true });
+  });
+
+  it("lets it through when the allow list names the host or the address with no path", () => {
+    expect(r.allowByName).to.equal("connected");
+    expect(r.allowByAddress).to.equal("connected");
+    expect(r.allowByNameToolkit).to.deep.equal({ svc: true });
+  });
+
+  it("leaves an address given as such, and a request outside a contract, alone", () => {
+    expect(r.literal).to.deep.equal({ svc: true });
+    expect(r.outside).to.deep.equal({ svc: true });
   });
 
   describe("security.contractEgress.verifyTls", () => {
