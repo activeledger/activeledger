@@ -188,6 +188,10 @@ export class ActiveDataStore {
             : {}),
           // Extra host names the store answers (db.url, db.selfhost.allowHosts)
           ACTIVE_STORAGE_HOSTS: ActiveDataStore.storageHosts(dbInfo).join(","),
+          // The node's own databases, which a read of their info still creates
+          ACTIVE_STORAGE_DATABASES: [dbInfo.database, dbInfo.error, dbInfo.event]
+            .filter((n) => typeof n === "string" && n)
+            .join(","),
           ...(dbInfo.selfhost.cacheMb > 0
             ? { ACTIVE_LEVEL_CACHE_MB: `${dbInfo.selfhost.cacheMb}` }
             : {}),
