@@ -269,6 +269,14 @@ describe("ActiveDataStore (Activestorage)", () => {
       expect(fs.statSync(path.join("private-ds", "activeledgerx")).mode & 0o777).to.equal(0o700);
     });
 
+    it("gives missing parent folders the default mode and only the database folder 700", () => {
+      const umask = process.umask();
+      new LevelDBDriver(path.join(process.cwd(), "parent-a", "parent-b", "activeledgery"), "level");
+      expect(fs.statSync(path.join("parent-a", "parent-b", "activeledgery")).mode & 0o777).to.equal(0o700);
+      expect(fs.statSync(path.join("parent-a", "parent-b")).mode & 0o777).to.equal(0o777 & ~umask);
+      expect(fs.statSync("parent-a").mode & 0o777).to.equal(0o777 & ~umask);
+    });
+
     it("warns once about an existing folder others can write to and leaves its mode", () => {
       fs.mkdirSync("open-ds");
       fs.chmodSync("open-ds", 0o777);

@@ -1,6 +1,7 @@
 import { IStorageDriver } from "../driver";
 import { LevelUpChain } from "levelup";
 import { mkdirSync } from "fs";
+import { dirname } from "path";
 const { RocksLevel } = require("@nxtedition/rocksdb");
 
 export class RocksDBDriver implements IStorageDriver {
@@ -8,7 +9,9 @@ export class RocksDBDriver implements IStorageDriver {
   private opening: boolean = false;
 
   constructor(private location: string, provider: string) {
-    // A new database folder is the node's user's only
+    // A new database folder is the node's user's only; any missing parent
+    // folders get the default mode
+    mkdirSync(dirname(location), { recursive: true });
     mkdirSync(location, { recursive: true, mode: 0o700 });
   }
 
