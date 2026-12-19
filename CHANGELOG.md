@@ -1,5 +1,94 @@
 # Activeledger Changelog
 
+## [5.12.0] - unreleased
+
+A performance and memory release, with hardening of the node's inputs. Nothing a node computes changes and no document on
+disk changes. On a four node loopback network (300 users, open-loop test, same machine, master against this release) the
+rate a node sustains rose:
+
+| Load | 5.11.4 | 5.12.0 |
+|---|---|---|
+| Writes (sustained, p99 under 3 s) | 1400 a second | 1600 a second |
+| Reads | 2200 a second | 2500 a second |
+| Reads of a locked stream | 2000 a second | 2800 a second |
+| Writes, p50 latency at the top rate | 115 ms | 58 ms |
+| Storage process memory under load, per node | about 325 MB | about 297 MB |
+
+One part of the speed-up needs a new build level, so a network gets it only when `build` is raised: see **Upgrading**.
+The figures are from one machine and vary run to run by a step of the test's rate; treat them as the size of the effect.
+
+### Upgrading
+1. **Upgrade every node to 5.12.0.** Nothing changes on the wire yet: the new reader accepts both forms of a message
+   from the first start, and the writer keeps the old form until `build` is raised.
+2. **Raise `build` to `51200` on every node once all are upgraded** (see [Nodes](docs/guide/operate/nodes.md)). From that
+   level a node writes the messages it sends other nodes as plain msgpack maps, which are faster to pack and unpack and
+   25 to 50% larger. A node on an earlier release reads a plain map as a `Map` and fails, so the level must not be
+   raised until every node runs 5.12.0 or later. Nodes read both forms, so raising it one node at a time is safe.
+3. **A new node starts at build `51200`.** One that joins a network still on an earlier build must have `build` lowered in
+   its `config.json` to the network's level before it starts, as for any build level. A node rolled back to an earlier
+   release after the level was raised cannot read its peers.
+4. **A new setting, `security.trustedProxies`** (a list of addresses, empty by default), is described under **Changed**.
+   A node behind a proxy that speaks the PROXY protocol must list the proxy there.
+5. **Upgrade every node promptly.** This release also tightens how a node checks what it is sent (see **Changed**). None
+   of it needs `build` raised, so it takes effect on each node as soon as that node runs 5.12.0. Until every node of a
+   network has upgraded, nodes on different releases may briefly disagree about a transaction that the new checks
+   refuse.
+6. **Encrypted client requests are limited to 128 KiB of base64 text** (about 96 KiB of body) by default.
+   Set `security.maxEncryptedBodyBytes` to change it (see [Configuration](docs/guide/operate/configuration.md)).
+
+### Changed
+- **Faster messages between nodes.** The msgpack reader (`ActiveClone.deserialize`) now reads plain maps as objects, on
+  every build. The writer uses plain maps for messages to other nodes at build `51200` and above. Documents on disk, the
+  storage socket and hybrid frames keep their format.
+- **Less work in the worker for each transaction** (about 14% less worker CPU for a transaction):
+  - The memory check (`process.memoryUsage.rss()`, a system call) runs at most every 100 ms instead of on every message,
+    and is timed with a monotonic clock so a wall clock that steps back cannot pause it. A worker over its limit is
+    still reported once and swapped out, a moment later.
+  - The contract egress policy is worked out once for a transaction, not once for each request the contract makes. The
+    budget, in-flight count and end state are still kept per call.
+  - The checks for a contract file and for a locked transaction use a synchronous `stat` and no longer queue on the
+    thread pool. Any failure still counts as the file being absent.
+- **A response that took a normal time is logged as debug, not info.** One slower than a second is still logged as info,
+  so a log search for slow responses is unchanged; a search for every `[RR]` line needs debug logging on.
+- **The events and errors databases use an 8 MB LevelDB write buffer instead of 64 MB.** Each takes about a kilobyte a
+  transaction, so the larger buffer was only held resident. `db.selfhost.writeBufferMb` and
+  `ACTIVE_LEVEL_WRITE_BUFFER_MB` still set it when given, and then apply to every database. Only how often LevelDB flushes
+  changes. A custom database with `event` or `error` in its name gets the smaller buffer too.
+- **A storage reply is written to the socket with one copy instead of two.** The bytes are the same.
+
+- **Stricter checks on what a node is sent.** Each is documented in [Configuration](docs/guide/operate/configuration.md) and
+  [Security](docs/guide/operate/security.md):
+  - A transaction's signatures must be a list or an object of signature strings, with at least one entry, and
+    each signature must be a string.
+  - The client address comes from the connection. The PROXY protocol is honoured only from the addresses in
+    `security.trustedProxies`. IPv6 addresses are kept whole, and an IPv4 address written as IPv6 is read as IPv4.
+  - The TCP stream port checks the neighbour address when a connection is accepted, limits the size of a frame and of
+    what a frame unpacks to, closes an idle connection (`p2pIdleTimeoutSeconds`, 300 s) and holds at most
+    `p2pMaxConnections` (1024) connections.
+  - Request bodies and neighbour packets are read as msgpack or JSON, and what a gzip body unpacks to is limited.
+  - Fields a client sends that start with `$$` are dropped, and the lock list of a stream is always worked out by the
+    node. `$namespace` and `$contract` must be text, and the contract file must lie inside `contracts/`.
+  - A namespace owner's `namespace` and `compiled` fields can be changed only by the default namespace, and a stream
+    that is not a contract cannot be made one by another namespace.
+  - Decrypting is limited by size: 128 KiB for a client request (`security.maxEncryptedBodyBytes`), 2 MiB for a packet
+    from a neighbour (`security.maxDecryptBytes`), with a per-address rate limit on requests from addresses that are not
+    neighbours (`security.encryptedBlockRate`, `security.encryptedBlockBurst`; over the limit is answered `429`).
+  - Only the votes of nodes in the neighbourhood are counted, and a node removed by a reload stops counting.
+  - Between neighbours, a TCP stream handshake is limited per address.
+  - A restore takes a document only when enough neighbours send the same one, and a restore that reaches
+    `restore.maxStreams` stops and exits with 1. A rebuilt contract is checked against its hash.
+  - A backup is written only to the `_backups` folder of the storage data folder and never over an existing file; a
+    database name must be valid on every route.
+
+### Fixed
+- **A slow memory leak on a node that sees far-future `$expire` traffic.** The set of minutes a far-off marker was
+  written for was never emptied (one number for each distinct minute for the life of the process); it is now pruned with
+  the other two sets once a minute has passed. The same sweep now also runs when a node's commits are all far off, or its
+  held count has reached its cap, where it was skipped before and the umids of passed minutes were never freed, so every
+  later `$expire` transaction asked storage until a restart.
+- **The history repair memory is swept at most once a second.** With more than 1000 streams tracked it was copied and
+  walked on every commit.
+
 ## [5.11.4] - 2026-11-27
 
 Follows 5.11.3. A new node now starts with the one id for a signed transaction on, and a copy of a transaction with the
