@@ -280,8 +280,8 @@ export class P2PServer extends EventEmitter {
     }).then(
       (session) => {
         this.handshaking.delete(socket);
-        // isKnownPeer accepted this key
-        this.returnHandshakeToken(address);
+        // Given back only when isKnownPeer accepted this key
+        if (typeof this.options.isKnownPeer === "function") this.returnHandshakeToken(address);
         if (this.connections.size >= (this.options.maxConnections ?? 64)) {
           socket.destroy();
           this.emit("reject", "connection limit reached", address);

@@ -219,6 +219,14 @@ describe("Peer to peer transport (Activep2p)", function () {
     expect((await rejected)[0]).to.equal("too many handshakes from this address");
   });
 
+  it("should count completed handshakes when there is no known-peer check", async () => {
+    await start({ handshakeBurst: 2, handshakeRefillMs: 60000, isKnownPeer: undefined as any });
+    for (let i = 0; i < 2; i++) (await connect()).close();
+    const rejected = once<string>(server, "reject");
+    await expectReject(connect(), REFUSED);
+    expect((await rejected)[0]).to.equal("too many handshakes from this address");
+  });
+
   it("should not limit a known peer whose handshakes complete", async () => {
     await start({ handshakeBurst: 2, handshakeRefillMs: 60000 });
     for (let i = 0; i < 5; i++) {

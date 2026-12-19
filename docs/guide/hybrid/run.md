@@ -137,12 +137,12 @@ Local to each supernode, not on the ledger: `"hybridMaxFeeds": 32` in its
 once; `--hybrid-listen <port>` opens a P2P listener for hybrids beside HTTP.
 The listener lets one address start 5 handshakes at once and then one more
 each second. A handshake that completes for a registered hybrid does not
-count, so reconnecting is never limited; failed or abandoned handshakes do.
+count, so reconnecting is rarely limited; failed or abandoned handshakes do.
 Hybrids behind one address (one NAT, or one IPv6 /64) share that budget for
 failed handshakes. It tracks up to 4096 addresses; while all of them are
 still waiting, a new address shares one limit of 20 handshakes and one more
-every 250 ms with every other new address: under a flood from very many
-address groups, handshakes from addresses not seen recently are limited by
+every 250 ms with every other new address: when more than 4096 addresses
+are tracked at once, handshakes from addresses not seen recently are limited by
 one shared budget, while addresses already tracked keep their own.
 
 ## Hybrid side
