@@ -12,6 +12,8 @@ A running node repairs small gaps on its own: the restore engine started beside 
 
 A full restore asks the other nodes, so they must be running, and this node must already be in their neighbourhood.
 
+A restore trusts what the other nodes agree on. With only one neighbour there is nothing to compare against: the restore rests on that neighbour's single answer, so restore from a network of at least three nodes where you can.
+
 ## Running a full restore
 
 Run it in the node's folder, where `config.json` and `.identity` are. The node's database must be running: leave the node running, or start only its database with `activeledger --db-only`.

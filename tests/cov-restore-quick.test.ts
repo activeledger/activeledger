@@ -196,6 +196,15 @@ describe("QuickRestore (cov)", () => {
       expect(await make().runQuickFullRestore()).to.equal(true);
       expect(has(/--skip-history and/)).to.equal(false);
     });
+    it("fails when a neighbour's stream list is longer than restore.maxStreams", async () => {
+      opts["skip-history"] = true;
+      opts.restore = { maxStreams: 1 };
+      const list: [string, string][] = [["s1", "1-a"], ["s2", "1-a"]];
+      neighbours = { b: node("b", list), c: node("c", list) };
+      streamAnswers = (b) => two(doc(b.$stream, b.$rev));
+      expect(await make().runQuickFullRestore()).to.equal(false);
+      expect(has(/Restore incomplete: .*restore.maxStreams/, "error")).to.equal(true);
+    });
     it("fails when the database gives no answer", async () => {
       allDocsImpl = async () => undefined;
       expect(await make().runQuickFullRestore()).to.equal(false);
