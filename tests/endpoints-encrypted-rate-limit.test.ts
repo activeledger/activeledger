@@ -313,12 +313,17 @@ describe("postConvertor binary bodies", () => {
     }
   });
 
-  it("charges a typed array 4 bytes for each byte it holds, at the default maxRequestBytes", async () => {
+  it("charges a Buffer and other typed arrays at about their JSON size, at the default maxRequestBytes", async () => {
     const { ActiveClone } = await import("@activeledger/activeutilities");
-    expect(Endpoints.treeProblem({ $tx: { raw: new Uint8Array(1024 * 1024) } })).to.equal(undefined);
-    expect(Endpoints.treeProblem({ $tx: { raw: Buffer.alloc(3 * 1024 * 1024) } })).to.equal(undefined);
-    expect(Endpoints.treeProblem({ $tx: { raw: new Float64Array(256 * 1024) } })).to.equal(undefined);
-    expect(Endpoints.treeProblem({ $tx: { raw: new Uint8Array(20 * 1024 * 1024) } })).to.equal(Endpoints.TREE_TOO_LARGE);
+    const M = 1024 * 1024;
+    // Buffer: about 4 bytes for each byte
+    expect(Endpoints.treeProblem({ $tx: { raw: Buffer.alloc(M) } })).to.equal(undefined);
+    expect(Endpoints.treeProblem({ $tx: { raw: Buffer.alloc(3 * M) } })).to.equal(undefined);
+    // Other views: an object keyed by index, about 13 MB for a million elements
+    expect(Endpoints.treeProblem({ $tx: { raw: new Uint8Array(M) } })).to.equal(undefined);
+    expect(Endpoints.treeProblem({ $tx: { raw: new Uint8Array(3 * M) } })).to.equal(Endpoints.TREE_TOO_LARGE);
+    expect(Endpoints.treeProblem({ $tx: { raw: new Float64Array(M) } })).to.equal(Endpoints.TREE_TOO_LARGE);
+    expect(Endpoints.treeProblem({ $tx: { raw: new Uint8Array(20 * M) } })).to.equal(Endpoints.TREE_TOO_LARGE);
     const body = await ActiveClone.serialize({ $tx: { $i: { a: { raw: new Uint8Array(1024 * 1024) } } }, $sigs: { a: "s" } });
     const out: any = await Endpoints.postConvertor({} as any, body, false, "10.1.1.1");
     expect(Object.keys(out.body.$tx.$i.a.raw).length).to.equal(1024 * 1024);

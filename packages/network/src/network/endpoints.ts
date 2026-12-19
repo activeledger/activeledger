@@ -1709,10 +1709,17 @@ export class Endpoints {
         const view = next as any;
         const elements = typeof view.length === "number" ? view.length : view.byteLength;
         nodes += elements;
-        // Charged at about what JSON writes for a Buffer: 4 bytes for each
-        // byte ("255,"), so wider elements in proportion. The JSON length is
-        // checked again before $tx is parsed.
-        bytes += view.byteLength * 4;
+        // Charged at about what JSON writes for it: a Buffer as a list of
+        // numbers ("255,", 4 bytes each); any other view as an object keyed
+        // by index ("123":255,), the index digits and about 6 bytes each,
+        // 20 more for a float. The JSON length is checked again before $tx
+        // is parsed.
+        if (Buffer.isBuffer(view)) {
+          bytes += view.byteLength * 4;
+        } else {
+          const float = view instanceof Float32Array || view instanceof Float64Array;
+          bytes += elements * (6 + String(elements).length + (float ? 20 : 0));
+        }
         if (nodes > maxNodes || bytes > maxBytes) return Endpoints.TREE_TOO_LARGE;
         continue;
       }
