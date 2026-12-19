@@ -141,7 +141,9 @@ count, so reconnecting is never limited; failed or abandoned handshakes do.
 Hybrids behind one address (one NAT, or one IPv6 /64) share that budget for
 failed handshakes. It tracks up to 4096 addresses; while all of them are
 still waiting, a new address shares one limit of 20 handshakes and one more
-every 250 ms with every other new address.
+every 250 ms with every other new address: under a flood from very many
+address groups, handshakes from addresses not seen recently are limited by
+one shared budget, while addresses already tracked keep their own.
 
 ## Hybrid side
 

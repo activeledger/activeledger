@@ -172,6 +172,8 @@ export class P2PServer extends EventEmitter {
    * dropped; a bucket that has not refilled is kept. When none can be
    * dropped, a new address is charged to one shared bucket instead, which
    * allows OVERFLOW_FACTOR times the per-address rate across all of them.
+   * A cookie/retry round trip before the handshake is the longer-term way to
+   * tell new addresses apart under such a flood.
    *
    * @private
    * @param {string} address
@@ -181,6 +183,11 @@ export class P2PServer extends EventEmitter {
     const bucket = this.handshakeBucket(address);
     if (bucket.tokens < 1) return false;
     bucket.tokens -= 1;
+    // Only an admitted attempt moves the bucket to the most recent
+    if (this.handshakeTokens.get(address) === bucket) {
+      this.handshakeTokens.delete(address);
+      this.handshakeTokens.set(address, bucket);
+    }
     return true;
   }
 
@@ -204,8 +211,8 @@ export class P2PServer extends EventEmitter {
     const now = Date.now();
     let bucket = this.handshakeTokens.get(address);
     if (bucket) {
-      // Most recently used last
-      this.handshakeTokens.delete(address);
+      this.refill(bucket, now);
+      return bucket;
     } else {
       while (this.handshakeTokens.size >= MAX_HANDSHAKE_ADDRESSES) {
         const [oldest, front] = this.handshakeTokens.entries().next().value as [string, HandshakeBucket];

@@ -183,6 +183,15 @@ describe("Peer to peer transport (Activep2p)", function () {
     expect(take(addr(0))).to.equal(false);
   });
 
+  it("should move a bucket to the most recent only when its attempt is admitted", async () => {
+    await start({ handshakeBurst: 1, handshakeRefillMs: 60000 });
+    const take = (a: string) => (server as any).takeHandshakeToken(a) as boolean;
+    expect(take("a")).to.equal(true);
+    expect(take("b")).to.equal(true);
+    expect(take("a")).to.equal(false);
+    expect([...(server as any).handshakeTokens.keys()]).to.deep.equal(["a", "b"]);
+  });
+
   it("should replace buckets that have refilled when the table is full", async () => {
     await start({ handshakeBurst: 5, handshakeRefillMs: 1 });
     const take = (a: string) => (server as any).takeHandshakeToken(a) as boolean;
