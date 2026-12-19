@@ -356,7 +356,11 @@ export class Stream {
     // Running Total
     let total = 0;
     // Get Authority signatures as array
-    let authSigs = Object.keys(this.sigs[activity.getId()]);
+    // A stream with no signature entry (such as an output this node did
+    // not verify) has no stake
+    const entry = this.sigs[activity.getId()];
+    if (!entry) return false;
+    let authSigs = Object.keys(entry);
     activity.getAuthorities().map((authority) => {
       authSigs.some((authHash) => {
         // Signature already verified in procss.ts (Reject Code 1228)
