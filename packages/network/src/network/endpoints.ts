@@ -1623,8 +1623,12 @@ export class Endpoints {
     return out;
   }
 
-  /** Own keys a transaction may not carry, at any depth */
-  private static readonly RESERVED_KEYS = ["__proto__", "constructor", "prototype"];
+  /**
+   * Own keys a transaction may not carry, at any depth. `constructor` and
+   * `prototype` are ordinary data keys here; where a key is used to build a
+   * map (such as the signatures given to a contract) it is checked there.
+   */
+  private static readonly RESERVED_KEYS = ["__proto__"];
 
   /** Deepest nesting and most values a transaction body is walked to */
   public static readonly TREE_MAX_DEPTH = 256;

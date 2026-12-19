@@ -112,19 +112,17 @@ describe("Endpoints transaction submission (Activeledger)", () => {
       expect(pendingCalls).to.have.length(0);
     });
 
-    it("refuses a transaction with a __proto__, constructor or prototype key at any depth", async () => {
+    it("refuses a transaction with a __proto__ key at any depth", async () => {
       const { host, pendingCalls } = makeHost({ replies: [] });
-      const bodies = [
-        JSON.parse('{"$tx":{"$namespace":"default","$contract":"contract-id","$i":{"signer":{"publicKey":"k","__proto__":{"x":1}}}},"$sigs":{"signer":"sig"}}'),
-        tx({ $tx: { ...tx().$tx, $o: { a: [{ constructor: 1 }] } } }),
-        tx({ $sigs: { signer: "sig", prototype: "x" } }),
-      ];
-      const keys = ["__proto__", "constructor", "prototype"];
-      for (let i = 0; i < bodies.length; i++) {
-        const reply = await Endpoints.ExternalInitalise(host, bodies[i], "1.2.3.4", db());
-        expect(reply).to.deep.equal(failure(`Invalid key ${keys[i]}`));
-      }
+      const body = JSON.parse('{"$tx":{"$namespace":"default","$contract":"contract-id","$i":{"signer":{"publicKey":"k","__proto__":{"x":1}}}},"$sigs":{"signer":"sig"}}');
+      const reply = await Endpoints.ExternalInitalise(host, body, "1.2.3.4", db());
+      expect(reply).to.deep.equal(failure("Invalid key __proto__"));
       expect(pendingCalls).to.have.length(0);
+    });
+
+    it("takes constructor and prototype as ordinary keys", () => {
+      expect(Endpoints.reservedKey(tx({ $tx: { ...tx().$tx, $o: { a: [{ constructor: 1 }] } } }))).to.equal(undefined);
+      expect(Endpoints.reservedKey(tx({ $tx: { ...tx().$tx, $i: { ...tx().$tx.$i, prototype: { constructor: "x" } } } }))).to.equal(undefined);
     });
 
     it("refuses a transaction with a repeated or cyclic object, or nested past the limit", async () => {
