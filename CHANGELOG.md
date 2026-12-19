@@ -34,7 +34,7 @@ The figures are from one machine and vary run to run by a step of the test's rat
    network has upgraded, nodes on different releases may briefly disagree about a transaction that the new checks
    refuse.
 6. **Encrypted client requests are limited to 128 KiB of base64 text** (about 96 KiB of body) by default.
-   limit. Set `security.maxEncryptedBodyBytes` to change it (see [Configuration](docs/guide/operate/configuration.md)).
+   Set `security.maxEncryptedBodyBytes` to change it (see [Configuration](docs/guide/operate/configuration.md)).
 
 ### Changed
 - **Faster messages between nodes.** The msgpack reader (`ActiveClone.deserialize`) now reads plain maps as objects, on
