@@ -3628,11 +3628,15 @@ export class Host extends Home {
             break;
           }
           case "/a/stream": // Stream Data Management (Activerestore)
+            // This machine and neighbours read any document, as for /a/locks
             response = Endpoints.streams(
               this.dbConnection,
               body,
               this,
-              !this.firewallCheck(requester, req.connection.remoteAddress)
+              !(
+                this.isLoopback(req.connection.remoteAddress) ||
+                this.firewallCheck(requester, req.connection.remoteAddress)
+              )
             );
             break;
           default:

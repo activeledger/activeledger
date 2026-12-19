@@ -2647,6 +2647,9 @@ export class Endpoints {
       // and still be turned into a document id by the storage connector.
       const bad = () =>
         reject({ statusCode: 400, content: "Request not allowed" });
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        return bad();
+      }
       if (body.$streams !== undefined && body.$streams !== null && body.$streams !== false) {
         if (!Array.isArray(body.$streams) || body.$streams.some((id: unknown) => typeof id !== "string")) {
           return bad();
