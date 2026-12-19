@@ -314,7 +314,8 @@ export class StreamUpdater {
           if (
             stateId &&
             metaId &&
-            this.shared.filterPrefix(stateId) !== this.shared.filterPrefix(metaId)
+            // Computed afresh: the cache maps an id to its prefixed form too
+            this.shared.filterPrefix(stateId, true) !== this.shared.filterPrefix(metaId, true)
           ) {
             return this.shared.raiseLedgerError(
               1239,
@@ -322,7 +323,7 @@ export class StreamUpdater {
             );
           }
           const before = stateId
-            ? owners(stateId) ?? owners(this.shared.filterPrefix(stateId)) ?? (metaId ? owners(metaId) : undefined)
+            ? owners(stateId) ?? owners(this.shared.filterPrefix(stateId, true)) ?? (metaId ? owners(metaId) : undefined)
             : metaId
               ? owners(metaId)
               : undefined;

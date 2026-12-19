@@ -164,7 +164,8 @@ export class Shared {
    * @private
    * @type {{ [name: string]: string }}
    */
-  private filterMap: { [name: string]: string } = {};
+  // No prototype, so an id such as "constructor" is never found in it
+  private filterMap: { [name: string]: string } = Object.create(null);
 
   /**
    * While the filter does everything, First one encountered we will assume as the standard

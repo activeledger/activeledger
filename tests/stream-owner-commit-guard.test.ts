@@ -4,6 +4,7 @@ import { EventEmitter } from "events";
 import { ActiveOptions } from "@activeledger/activeoptions";
 import { StreamUpdater } from "../packages/protocol/src/protocol/streamUpdater";
 import { ReadLock } from "../packages/protocol/src/protocol/readlock";
+import { Shared } from "../packages/protocol/src/protocol/shared";
 import { Activity } from "../packages/contracts/src/stream";
 
 // Who owns a stream (an identity's namespace; a contract stream's namespace,
@@ -26,7 +27,7 @@ describe("Commit guard: stream owner fields (Activeprotocol)", () => {
     loaded: any,
     written: any,
     namespace = "other",
-    opts: { metaId?: string; build?: number; meta?: any; all?: boolean } = {}
+    opts: { metaId?: string; build?: number; meta?: any; all?: boolean; shared?: Shared } = {}
   ) => {
     const raised: any[] = [];
     const updater: any = Object.create(StreamUpdater.prototype);
@@ -45,10 +46,12 @@ describe("Commit guard: stream owner fields (Activeprotocol)", () => {
     updater.shared = {
       raiseLedgerError: (code: number, error: Error) => raised.push({ code, message: error.message }),
       // As Shared.filterPrefix: no suffix, and an id longer than 64 loses its prefix
-      filterPrefix: (id: string) => {
-        const stream = id.split(":")[0];
-        return stream.length > 64 ? stream.slice(-64) : stream;
-      },
+      filterPrefix: opts.shared
+        ? opts.shared.filterPrefix.bind(opts.shared)
+        : (id: string) => {
+            const stream = id.split(":")[0];
+            return stream.length > 64 ? stream.slice(-64) : stream;
+          },
       assumedVirtualPrefix: "",
     };
     const loadedList = (loaded ? [{ state: loaded, meta: { _id: `${loaded._id}:stream` } }] : []) as any;
@@ -174,6 +177,17 @@ describe("Commit guard: stream owner fields (Activeprotocol)", () => {
       });
     });
   }
+
+  it("lets a stream through whose meta id is prefixed after the prefix map has both forms", async () => {
+    const shared = new Shared(false, {} as any, {} as any, null as any);
+    shared.filterPrefix(PREFIXED);
+    const raised = await run({ ...IDENTITY, _id: ID }, { ...IDENTITY, _id: ID, balance: 2 }, "other", {
+      build: BELOW,
+      metaId: `${PREFIXED}:stream`,
+      shared,
+    });
+    expect(raised).to.deep.equal([]);
+  });
 
   // At the read lock build level the lock check refuses this first (1238)
   it("refuses a prefixed state id when the meta id is prefixed too, below the read lock build", async () => {
