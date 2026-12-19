@@ -60,7 +60,8 @@ export const adminHeaders = (): string[] => {
       // No readable config: no token
     }
   }
-  return typeof token === "string" && token ? [`X-Activeledger-Admin:${token}`] : [];
+  token = typeof token === "string" ? token.trim() : "";
+  return token ? [`X-Activeledger-Admin:${token}`] : [];
 };
 
 const sendChange = async (

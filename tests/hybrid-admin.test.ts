@@ -253,6 +253,12 @@ describe("security.adminToken (hybrid admin)", () => {
     expect(isLocalAdmin("10.0.0.2", { "x-activeledger-admin": "t0ken" })).to.equal(false);
   });
 
+  it("ignores spaces around the configured and the sent token", () => {
+    ActiveOptions.set("security", { adminToken: " t0ken\n" });
+    expect(isLocalAdmin("127.0.0.1", { "x-activeledger-admin": " t0ken " })).to.equal(true);
+    expect(adminHeaders()).to.deep.equal(["X-Activeledger-Admin:t0ken"]);
+  });
+
   it("has the CLI send the token from the configuration", () => {
     ActiveOptions.set("security", { adminToken: "t0ken" });
     expect(adminHeaders()).to.deep.equal(["X-Activeledger-Admin:t0ken"]);

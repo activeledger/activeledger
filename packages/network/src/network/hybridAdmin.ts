@@ -93,8 +93,9 @@ export const isLoopback = (remoteAddress: string | undefined): boolean =>
 export const adminTokenOk = (
   headers: { [name: string]: string | string[] | undefined } | undefined
 ): boolean => {
-  const token = ActiveOptions.get<any>("security", {})?.adminToken;
-  if (typeof token !== "string" || !token) return true;
+  const configured = ActiveOptions.get<any>("security", {})?.adminToken;
+  const token = typeof configured === "string" ? configured.trim() : "";
+  if (!token) return true;
   const sent = headers?.["x-activeledger-admin"];
   if (typeof sent !== "string") return false;
   // Equal-length digests, compared in constant time
