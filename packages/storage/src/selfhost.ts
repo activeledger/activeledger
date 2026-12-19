@@ -252,8 +252,8 @@ import { IActiveHttpResponse } from "@activeledger/httpd/lib/httpd";
 
   // Create Database
   http.use("*", "PUT", async (incoming: IActiveHttpIncoming) => {
-    // Get Database
-    let db = getDB(incoming.body.name);
+    // Get Database: named in the body, or in the path as CouchDB does
+    let db = getDB(incoming.body?.name || incoming.url[0]);
 
     // Create Database
     await db.info();

@@ -203,6 +203,13 @@ describe("Storage process HTTP API (selfhost)", function () {
       ).to.equal(true);
     });
 
+    it("creating a database by PUT with no body takes the name from the path", async () => {
+      const r = await s.req("PUT", "/activeledgerbypath");
+      expect(r.status).to.equal(200);
+      expect(r.json).to.deep.equal({ ok: true });
+      expect(fs.statSync(path.join(s.dir, "data", "activeledgerbypath")).isDirectory()).to.equal(true);
+    });
+
     it("refuses to create a database with an invalid name", async () => {
       for (const name of ["../evil", "other", "activeledger/../x"]) {
         const r = await s.req("PUT", "/anything", { name });
