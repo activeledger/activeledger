@@ -1,7 +1,9 @@
 import { expect } from "chai";
 import "mocha";
 import { ActiveOptions } from "@activeledger/activeoptions";
+import { ActiveCrypto } from "@activeledger/activecrypto";
 import { Endpoints } from "../packages/network/src/network/endpoints";
+import { Home } from "../packages/network/src/network/home";
 
 // A request that needs an RSA decrypt from an address that is not a
 // neighbour takes one token for each "|" separated block of its ciphertext:
@@ -110,6 +112,21 @@ describe("postConvertor encrypted block limit", () => {
     ActiveOptions.set("security", { encryptedBlockBurst: 10 });
     // 128 KiB of plaintext at 100 characters a block
     expect(await send("10.1.1.1", 1311)).to.equal("ok");
+  });
+
+  it("sizes the budget for a full request with this node's key", async () => {
+    const saved = Home.identity;
+    const keys = new ActiveCrypto.KeyPair("rsa").generate(1024);
+    Home.identity = new ActiveCrypto.KeyPair("rsa", keys.prv.pkcs8pem);
+    try {
+      // 128 KiB at 1024 / 8 - 42 = 86 characters a block
+      const full = Math.ceil((128 * 1024) / 86);
+      expect(Home.identity.decryptBlocksFor(128 * 1024)).to.equal(full);
+      expect(await send("10.1.1.1", full)).to.equal("ok");
+      expect(await send("10.1.1.1", 1)).to.deep.equal(limited);
+    } finally {
+      Home.identity = saved;
+    }
   });
 
   it("does not limit a neighbour's address", async () => {

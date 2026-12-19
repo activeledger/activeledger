@@ -621,6 +621,20 @@ export class KeyPair {
   }
 
   /**
+   * How many RSA blocks decrypt() takes for a plaintext of this many bytes
+   * with this private key: encrypt() puts at most 100 characters, and at
+   * most the modulus size minus 42 bytes, in a block.
+   *
+   * @param {number} plaintextBytes
+   * @returns {number}
+   */
+  public decryptBlocksFor(plaintextBytes: number): number {
+    const key = this.getSignKeyObject();
+    const modulusBytes = (key.asymmetricKeyDetails?.modulusLength || 2048) / 8;
+    return Math.ceil(plaintextBytes / Math.max(1, Math.min(100, modulusBytes - 42)));
+  }
+
+  /**
    * Decrypt
    *
    * @param {*} rawData
@@ -651,10 +665,8 @@ export class KeyPair {
         // maxBytes takes at most this many blocks. Longer term: RSA-wrapped
         // AES-GCM, or RSA decrypt off the event loop
         const key = this.getSignKeyObject();
-        const modulusBytes =
-          (key.asymmetricKeyDetails?.modulusLength || 2048) / 8;
-        const maxChunks = Math.ceil(
-          KeyPair.decryptLimit(maxBytes, KeyPair.DEFAULT_DECRYPT_BYTES) / Math.max(1, Math.min(100, modulusBytes - 42))
+        const maxChunks = this.decryptBlocksFor(
+          KeyPair.decryptLimit(maxBytes, KeyPair.DEFAULT_DECRYPT_BYTES)
         );
         const chunked = data.split("|", maxChunks + 1);
         if (chunked.length > maxChunks) {

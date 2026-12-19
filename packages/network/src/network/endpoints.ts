@@ -117,7 +117,8 @@ export class Endpoints {
    * Take the RSA blocks a request asks to have decrypted, for an address
    * that is not a neighbour. Token bucket of blocks per address (IPv6 by
    * /64): security.encryptedBlockBurst blocks at once (default 1400, and
-   * never less than a request of the client limit needs), then
+   * never less than a request of the client limit needs with this node's
+   * key), then
    * security.encryptedBlockRate more each second (default 500). A request
    * that asks for more blocks than the address has is refused, and takes
    * nothing.
@@ -138,11 +139,15 @@ export class Endpoints {
     const positive = (value: unknown, fallback: number) =>
       typeof value === "number" && Number.isFinite(value) && value > 0 ? value : fallback;
     const perSecond = positive(security.encryptedBlockRate, 500);
-    // encrypt() puts at most 100 characters in a block
-    const burst = Math.max(
-      positive(security.encryptedBlockBurst, 1400),
-      Math.ceil(Endpoints.clientDecryptLimit() / 100)
-    );
+    // Never less than one request of the client limit takes with this
+    // node's key
+    let fullRequest = Math.ceil(Endpoints.clientDecryptLimit() / 100);
+    try {
+      if (Home.identity) fullRequest = Home.identity.decryptBlocksFor(Endpoints.clientDecryptLimit());
+    } catch {
+      // No private key to size it by: 100 characters a block
+    }
+    const burst = Math.max(positive(security.encryptedBlockBurst, 1400), fullRequest);
     const cost = Math.max(1, blocks);
     const refill = (bucket: DecryptBucket, now: number): boolean => {
       bucket.tokens = Math.min(
