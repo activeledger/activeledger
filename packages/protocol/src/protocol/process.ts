@@ -669,6 +669,24 @@ export class Process extends EventEmitter {
   }
 
   /**
+   * Keys that are never taken from `$sigs`.
+   */
+  private static readonly PROTOTYPE_KEYS = new Set([
+    "__proto__",
+    "constructor",
+    "prototype",
+  ]);
+
+  /**
+   * Does `$sigs` hold a key that is never taken (see PROTOTYPE_KEYS)?
+   */
+  private prototypeSignatureKey(): boolean {
+    return Object.keys(this.entry.$sigs || {}).some((key) =>
+      Process.PROTOTYPE_KEYS.has(key)
+    );
+  }
+
+  /**
    * Do two `$sigs` keys refer to the same stream id?
    */
   private repeatedSignatureKey(): boolean {
@@ -692,9 +710,10 @@ export class Process extends EventEmitter {
    * itself, are passed on as before.
    */
   private contractSignatures(): ActiveDefinitions.LedgerSignatures {
-    const $sigs: ActiveDefinitions.LedgerSignatures = {
-      $sig: "",
-    };
+    // No prototype, so no key read from the transaction can change what
+    // the map inherits
+    const $sigs: ActiveDefinitions.LedgerSignatures = Object.create(null);
+    $sigs.$sig = "";
     const verified = this.shared.verifiedSigs;
     const checked = this.signatureKeysChecked();
     const streams = new Set<string>(
@@ -712,6 +731,9 @@ export class Process extends EventEmitter {
     if (this.entry.$sigs) {
       const sigKeys = Object.keys(this.entry.$sigs);
       for (let i = sigKeys.length; i--;) {
+        if (Process.PROTOTYPE_KEYS.has(sigKeys[i])) {
+          continue;
+        }
         if (checked && streams.has(Process.bareStreamId(sigKeys[i]))) {
           continue;
         }
@@ -1023,6 +1045,14 @@ export class Process extends EventEmitter {
         return this.postVote(virtualMachine, {
           code: 1220,
           reason: "Signatures Name The Same Stream More Than Once",
+        });
+      }
+
+      // $sigs keys must not be __proto__, constructor or prototype
+      if (this.signatureKeysChecked() && this.prototypeSignatureKey()) {
+        return this.postVote(virtualMachine, {
+          code: 1220,
+          reason: "Signatures Use A Reserved Key",
         });
       }
 

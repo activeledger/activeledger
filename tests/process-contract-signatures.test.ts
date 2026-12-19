@@ -49,6 +49,19 @@ describe("Process - signatures given to the contract (Activeprotocol)", () => {
       expect(f.proc.contractSignatures()).to.deep.equal({ $sig: "", [ID]: { owner: "checked" } });
     });
 
+    it("keeps a __proto__ key in the client's $sigs from giving the contract any signature", () => {
+      const sigs = JSON.parse(
+        `{"${ID}":{"owner":"checked"},"__proto__":{"${OUT}":{"owner":"unchecked"}},"constructor":"x"}`
+      );
+      const f = make(sigs);
+      f.proc.shared.verifiedSigs = { [ID]: ID };
+      const given = f.proc.contractSignatures();
+      expect(given[OUT]).to.equal(undefined);
+      expect(OUT in given).to.equal(false);
+      expect(Object.getPrototypeOf(given)).to.equal(null);
+      expect(Object.keys(given).sort()).to.deep.equal(["$sig", ID].sort());
+    });
+
     it("leaves an honest transaction's signatures as they were", () => {
       const f = make({ [ID]: { owner: "checked" }, [OUT]: "out", "host:5260": "node" });
       f.proc.shared.verifiedSigs = { [ID]: ID };
@@ -94,6 +107,35 @@ describe("Process - signatures given to the contract (Activeprotocol)", () => {
       }
       expect(votes).to.deep.equal([{ code: 1220, reason: "Signatures Name The Same Stream More Than Once" }]);
       expect(checked).to.equal(false);
+    });
+
+    it("refuses a transaction with a __proto__, constructor or prototype key in $sigs with 1220", async () => {
+      for (const key of ["__proto__", "constructor", "prototype"]) {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), "contract-signatures-"));
+        fs.mkdirSync(`${dir}/default_contracts`);
+        fs.writeFileSync(`${dir}/default_contracts/onboard.js`, "");
+        const cwd = globalThis.process.cwd();
+        const sigs = JSON.parse(`{"${ID}":"a","${key}":{"${OUT}":"b"}}`);
+        const f = make(sigs, { $tx: { $namespace: "default", $contract: "onboard", $i: { [ID]: {} }, $o: {} } });
+        const votes: any[] = [];
+        let checked = false;
+        f.proc.postVote = (_vm: any, error: any) => votes.push(error);
+        f.proc.process = () => undefined;
+        f.proc.permissionChecker = {
+          prefetch: () => { checked = true; return Promise.resolve(); },
+          process: (ids: string[]) => Promise.resolve(ids.map((id) => ({ _id: id }))),
+        };
+        try {
+          globalThis.process.chdir(dir);
+          await f.proc.start();
+        } finally {
+          globalThis.process.chdir(cwd);
+          fs.rmSync(dir, { recursive: true, force: true });
+          Process.clearContractPathCache();
+        }
+        expect(votes, key).to.deep.equal([{ code: 1220, reason: "Signatures Use A Reserved Key" }]);
+        expect(checked).to.equal(false);
+      }
     });
 
     it("gives an output signature only when the node verified it", () => {
