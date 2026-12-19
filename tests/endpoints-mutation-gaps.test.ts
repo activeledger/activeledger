@@ -197,7 +197,29 @@ describe("Endpoints - edges the tests did not pin (Activeprotocol)", () => {
   });
 
   describe("the memory of when streams were last checked", () => {
+    beforeEach(() => (E.historyRepairSweptAt = 0));
     afterEach(() => E.historyRepairLastRun.clear());
+
+    it("is swept at most once a second, however often it is asked", () => {
+      const realNow = Date.now;
+      let T = 1_000_000_000_000;
+      Date.now = () => T;
+      try {
+        E.historyRepairLastRun.clear();
+        for (let i = 0; i < 1000; i++) E.historyRepairLastRun.set(`old-${i}`, 1);
+        E.pruneHistoryRepairMemory();
+        expect(E.historyRepairLastRun.size).to.equal(0);
+        for (let i = 0; i < 1000; i++) E.historyRepairLastRun.set(`old-${i}`, 1);
+        T += 999;
+        E.pruneHistoryRepairMemory();
+        expect(E.historyRepairLastRun.size).to.equal(1000);
+        T += 1;
+        E.pruneHistoryRepairMemory();
+        expect(E.historyRepairLastRun.size).to.equal(0);
+      } finally {
+        Date.now = realNow;
+      }
+    });
 
     it("is swept as soon as it reaches 1000 entries", () => {
       E.historyRepairLastRun.clear();

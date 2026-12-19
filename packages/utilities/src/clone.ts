@@ -25,8 +25,20 @@ import { serialize, deserialize } from "v8";
 import { Packr } from "msgpackr";
 import { ActiveGZip } from "./gzip";
 
+// Records on the way out, as every build so far. On the way in a plain msgpack map
+// is read as an object, as a record is, so a build that writes maps (cheaper to
+// write and read, see docs/design backlog) can later be read by this one.
 const packr = new Packr({
   useRecords: true,
+  mapsAsObjects: true,
+  structuredClone: true,
+});
+
+// The same data as plain maps: cheaper to write and to read, and bigger. Only for
+// bodies whose readers all read maps as objects (see PLAIN_MAPS_BUILD in the network).
+const mapsPackr = new Packr({
+  useRecords: false,
+  mapsAsObjects: true,
   structuredClone: true,
 });
 
@@ -36,6 +48,8 @@ export interface SerializationOptions {
   enableCompression?: boolean;
   /** Gzip only bodies larger than this many bytes (default COMPRESSION_THRESHOLD). The receiver reads the flag byte, so any value is wire compatible. */
   compressionThreshold?: number;
+  /** Write plain msgpack maps, not records. Every reader must read maps as objects (builds before 5.12 read them as a Map), so only when the whole network is past that build. */
+  plainMaps?: boolean;
 }
 
 export const DEFAULT_SERIALIZATION_OPTIONS: SerializationOptions = {
@@ -79,7 +93,7 @@ export class ActiveClone {
     obj: T,
     options: SerializationOptions = DEFAULT_SERIALIZATION_OPTIONS
   ): Promise<Buffer> {
-    const binary = packr.pack(obj);
+    const binary = (options.plainMaps ? mapsPackr : packr).pack(obj);
 
     if (options.enableCompression && binary.length > (options.compressionThreshold ?? COMPRESSION_THRESHOLD)) {
       const compressed = await ActiveGZip.gzip(binary);

@@ -67,6 +67,13 @@ describe("Storage socket", () => {
       all.forEach((r: any, i) => expect(r.data).to.deep.equal({ got: { n: i }, q: { i: String(i) } }));
     });
 
+    it("sends a reply with multi-byte characters intact", async () => {
+      StorageSocket.register("http://127.0.0.1:59871", sock);
+      const text = "héllo ✓ 日本語 😀".repeat(200);
+      const r: any = await ActiveRequest.send("http://127.0.0.1:59871/echo", "POST", undefined, { text });
+      expect(r.data.got.text).to.equal(text);
+    });
+
     it("reports a missing route as no data, like a failed HTTP request", async () => {
       StorageSocket.register("http://127.0.0.1:59871", sock);
       expect((await ActiveRequest.send("http://127.0.0.1:59871/missing/x/y/z", "GET")).data).to.equal(null);
