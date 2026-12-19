@@ -1378,10 +1378,16 @@ export class Activity {
     if (this.safeMode) {
       throw new Error("Cannot create set state in Safe Mode");
     } else {
-      // Cast to full state to manage
-      let fState: ActiveDefinitions.IFullState = ActiveClone.clone(
-        state
+      // Cast to full state to manage. The copy is the JSON form, which is
+      // what is stored: a value's toJSON is kept (a structured clone drops
+      // it, and a class holding a bigint could then not be saved)
+      let fState: ActiveDefinitions.IFullState = JSON.parse(
+        JSON.stringify(state)
       ) as ActiveDefinitions.IFullState;
+      // A field JSON leaves out (undefined) still clears the stored one below
+      for (const key of Object.keys(state)) {
+        if (!(key in fState)) (fState as any)[key] = undefined;
+      }
 
       // Remove _id & _rev
       delete fState._id;
