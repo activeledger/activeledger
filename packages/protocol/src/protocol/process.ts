@@ -129,9 +129,10 @@ export class Process extends EventEmitter {
    * The $nodes after the right neighbour's reply on the ring. The votes this
    * node already holds, its own included, stay as they are; the reply only
    * adds the nodes this node has not heard from, further along the ring.
-   * Those are taken as the neighbour reports them: checking each one's vote
-   * signature (Attestation.signVote) is the longer-term check, and votes
-   * are only signed while hybrids are on.
+   * Those are taken as the neighbour reports them. Votes are only signed
+   * (Attestation.signVote) while hybrids are on, so they cannot be checked
+   * here: territorial mode trusts every node on the ring, and
+   * security.territorial: false turns it off.
    */
   private ringNodes(nodes: any): any {
     const reply = this.memberNodes(nodes);
