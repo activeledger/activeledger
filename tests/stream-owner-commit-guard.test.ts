@@ -273,6 +273,19 @@ describe("Commit guard: stream owner fields (Activeprotocol)", () => {
     });
   }
 
+  it("refuses contract added to a loaded stream with namespace and compiled", async () => {
+    const partial = { _id: "s", _rev: "1-a", namespace: "mine", compiled: { "0.0.1": "abc" } };
+    const raised = await run({ ...partial }, { ...partial, contract: { "0.0.1": "abc" } });
+    expect(raised).to.have.length(1);
+    expect(raised[0].message).to.contain("contract");
+  });
+
+  it("refuses identity or locks added to a loaded identity", async () => {
+    for (const change of [{ identity: "someone" }, { locks: { all: true } }]) {
+      expect(await run({ ...IDENTITY }, { ...IDENTITY, ...change }), JSON.stringify(change)).to.have.length(1);
+    }
+  });
+
   it("lets a loaded stream keep a plain contract data field", async () => {
     const plain = { _id: "s", _rev: "1-a", contract: "agreement-1" };
     expect(await run({ ...plain }, { ...plain, contract: "agreement-2" })).to.deep.equal([]);

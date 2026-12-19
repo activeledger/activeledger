@@ -165,8 +165,8 @@ export class ReadLock {
   /**
    * A private copy of the owner fields of the state of each stream a
    * transaction has loaded (`$i` / `$o`), taken before the contract runs.
-   * A contract stream (one with namespace, contract and compiled) is copied
-   * with CONTRACT_OWNER_FIELDS, any other with OWNER_FIELDS.
+   * A stream with a namespace or compiled is copied with
+   * CONTRACT_OWNER_FIELDS, any other with OWNER_FIELDS.
    *
    * @param {ActiveDefinitions.LedgerStream[][]} loaded
    */
@@ -179,8 +179,10 @@ export class ReadLock {
         const state: any = item?.state;
         const id = state?._id;
         if (typeof id !== "string") continue;
+        // Once a stream has a namespace or a code hash, none of the contract
+        // stream's owner fields may be added, changed or removed
         const fields =
-          state.namespace && state.contract && state.compiled
+          state.namespace || state.compiled
             ? ReadLock.CONTRACT_OWNER_FIELDS
             : ReadLock.OWNER_FIELDS;
         const copy: { [field: string]: string | undefined } = {};
