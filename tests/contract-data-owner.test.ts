@@ -9,15 +9,15 @@ describe("Commit guard: contract data document (Activeprotocol)", () => {
   const CONTRACT = "c".repeat(64);
   const OTHER = "d".repeat(64);
 
-  const run = async (dataId: any, opts: { build: number; contractId?: string; namespace?: string }) => {
+  const run = async (dataId: any, opts: { build: number; contractId?: string | null; namespace?: string; $contract?: string }) => {
     const raised: any[] = [];
     const updater: any = Object.create(StreamUpdater.prototype);
     updater.entry = {
       $umid: "u".repeat(64),
       $datetime: "2026-06-01T12:00:00.000Z",
-      $tx: { $namespace: opts.namespace ?? "mine" },
+      $tx: { $namespace: opts.namespace ?? "mine", $contract: opts.$contract ?? opts.contractId ?? CONTRACT },
     };
-    updater.contractId = opts.contractId ?? CONTRACT;
+    updater.contractId = opts.contractId === null ? undefined : opts.contractId ?? CONTRACT;
     updater.streams = [{ _id: dataId, _rev: "1-a", data: { total: "10" } }];
     updater.docs = [];
     updater.refStreams = { new: [], updated: [] };
@@ -75,6 +75,34 @@ describe("Commit guard: contract data document (Activeprotocol)", () => {
 
     it("refuses a data document with another suffix", async () => {
       const { raised } = await run(`label:database`, { build });
+      expect(raised).to.have.length(1);
+    });
+  });
+
+  describe(`how setContractData names it, from build ${StreamUpdater.CONTRACT_DATA_BUILD}`, () => {
+    const build = StreamUpdater.CONTRACT_DATA_BUILD;
+
+    it("accepts a label longer than 64 characters, named by its first 64, and writes it under the label", async () => {
+      const label = "L".repeat(70);
+      const { raised, docs } = await run(`${label.substring(0, 64)}:data`, { build, contractId: label });
+      expect(raised).to.have.length(0);
+      expect(docs.map((d: any) => d._id)).to.deep.equal([`${label}:data`]);
+    });
+
+    it("accepts a contract id given with its version", async () => {
+      const { raised, docs } = await run(`${CONTRACT}:data`, { build, contractId: CONTRACT, $contract: `${CONTRACT}@1.0.2` });
+      expect(raised).to.have.length(0);
+      expect(docs.map((d: any) => d._id)).to.deep.equal([`${CONTRACT}:data`]);
+    });
+
+    it("accepts a default namespace contract, named by its label", async () => {
+      const { raised } = await run("setup:data", { build, contractId: null, $contract: "setup", namespace: "default" });
+      expect(raised).to.have.length(0);
+    });
+
+    it("still refuses another contract's id from a long label", async () => {
+      const label = "L".repeat(70);
+      const { raised } = await run(`${OTHER}:data`, { build, contractId: label });
       expect(raised).to.have.length(1);
     });
   });

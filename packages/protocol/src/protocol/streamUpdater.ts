@@ -387,7 +387,8 @@ export class StreamUpdater {
 
     // A contract's data document is its own: from the build it must name
     // this contract (an id that is not a string is refused too), and
-    // buildReferenceStreams writes it under `<contract id>:data`
+    // buildReferenceStreams writes it under `<contract id>:data` whichever
+    // way it was named
     if (this.contractDataChecked()) {
       for (const stream of this.streams) {
         if (!this.isContractData(stream)) continue;
@@ -397,7 +398,11 @@ export class StreamUpdater {
           const [contract, suffix] = id.split(":");
           written = contract.length < 64 ? `${this.contractId}:${suffix}` : id;
         }
-        if (written !== `${this.contractId}:data`) {
+        // setContractData names it by the first 64 characters of $contract,
+        // which for a longer label is the label cut short: still this contract's
+        const $contract = this.entry.$tx?.$contract;
+        const named = typeof $contract === "string" ? `${$contract.substring(0, 64)}:data` : undefined;
+        if (written !== `${this.contractId}:data` && id !== named) {
           return this.shared.raiseLedgerError(
             1240,
             new Error("A contract can only write its own data document")
