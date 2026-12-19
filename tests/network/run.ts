@@ -437,8 +437,10 @@ async function runNamespaceOwnershipTests(report: Report, nodes: NetworkNode[]):
   } else {
     report.fail(`Loaded stream given contract fields: ${JSON.stringify(fieldsRun)} doc ${JSON.stringify(fieldsDoc)}`);
   }
-  const plainRun = await runContract(nodes[1].baseUrl, otherOwner, otherNs, fieldsId, { plain: true });
-  const plainDoc: any = await storageGet(nodes[1].storageUrl, otherOwner.streamId);
+  // An identity that owns no namespace takes a plain contract field
+  const plainIdentity = await onboard(nodes[1].baseUrl);
+  const plainRun = await runContract(nodes[1].baseUrl, plainIdentity, otherNs, fieldsId, { plain: true });
+  const plainDoc: any = await storageGet(nodes[1].storageUrl, plainIdentity.streamId);
   const plainOk = plainRun.$summary?.commit >= 1 && plainDoc?.contract === "agreement-1";
   report.record("loaded-stream-plain-contract-field", plainOk, 0);
   if (plainOk) {
