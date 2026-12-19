@@ -81,6 +81,17 @@ describe("Neighbourhood", () => {
       expect(nh.count()).to.equal(4);
       expect(nh.keys()).to.have.length(4);
     });
+
+    it("makes a node removed by one reload a member again when the next adds it back", () => {
+      const ref = refOf("10.1.0.3");
+      nh.reset([entry("10.1.0.1"), entry("10.1.0.2")]);
+      expect(nh.isMember(ref)).to.equal(false);
+      nh.reset([entry("10.1.0.1"), entry("10.1.0.2"), entry("10.1.0.3")]);
+      expect(nh.get(ref).graceStop).to.equal(false);
+      expect(nh.isMember(ref)).to.equal(true);
+      expect(nh.checkFirewall("10.1.0.3", ref)).to.equal(true);
+      expect(nh.count()).to.equal(3);
+    });
   });
 
   describe("knockAll()", () => {
