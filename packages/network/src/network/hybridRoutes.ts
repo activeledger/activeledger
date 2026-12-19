@@ -23,6 +23,7 @@
 
 import { HttpRequest, HttpResponse, TemplatedApp } from "uWebSockets.js";
 import { ActiveLogger } from "@activeledger/activelogger";
+import { ActiveCrypto } from "@activeledger/activecrypto";
 import { HybridApi } from "./hybridApi";
 
 /** How often a feed polls for new items, and how often it sends a heartbeat */
@@ -157,6 +158,27 @@ export interface HybridRouteOptions {
   onFeeds?: (feeds: Set<FeedClient>) => void;
 }
 
+/** The signature headers of a `/h/*` request (read while `req` is valid) */
+const signedHeaders = (req: HttpRequest) => ({
+  key: req.getHeader("x-hybrid-key"),
+  timestamp: req.getHeader("x-hybrid-timestamp"),
+  signature: req.getHeader("x-hybrid-signature"),
+  requestSignature: req.getHeader("x-hybrid-request-signature"),
+});
+
+/**
+ * The request as it arrived, for a signature over it: its method, the Host
+ * header, and its path with the query (read while `req` is valid)
+ */
+const boundRequest = (req: HttpRequest): ActiveCrypto.RequestBinding => {
+  const query = req.getQuery();
+  return {
+    method: req.getMethod(),
+    host: req.getHeader("host"),
+    path: req.getUrl() + (query ? `?${query}` : ""),
+  };
+};
+
 /**
  * Register `/h/*` on the supernode's uWebSockets app. Every route
  * authenticates first. These are more specific than the catch-all, so
@@ -190,16 +212,13 @@ export const registerHybridRoutes = (
       res.onAborted(() => {
         (res as any).writable = false;
       });
-      const headers = {
-        key: req.getHeader("x-hybrid-key"),
-        timestamp: req.getHeader("x-hybrid-timestamp"),
-        signature: req.getHeader("x-hybrid-signature"),
-      };
+      const headers = signedHeaders(req);
       const params = Array.from({ length: paramCount }, (_, i) => req.getParameter(i) ?? "");
       const query = req.getQuery() ?? "";
       const lastEventId = req.getHeader("last-event-id");
+      const request = boundRequest(req);
       api
-        .authenticate(headers)
+        .authenticate(headers, request)
         .then(async (auth) => {
           if (!auth.ok) return send(res, auth.status, { error: auth.reason });
           // The client went while we authenticated: nothing to answer, and a
@@ -230,11 +249,8 @@ export const registerHybridRoutes = (
 
   app.post("/h/streams", (res, req) => {
     (res as any).writable = true;
-    const headers = {
-      key: req.getHeader("x-hybrid-key"),
-      timestamp: req.getHeader("x-hybrid-timestamp"),
-      signature: req.getHeader("x-hybrid-signature"),
-    };
+    const headers = signedHeaders(req);
+    const request = boundRequest(req);
     const chunks: Buffer[] = [];
     let size = 0;
     const max = options.maxBodyBytes ?? 1024 * 1024;
@@ -251,13 +267,14 @@ export const registerHybridRoutes = (
       }
       chunks.push(Buffer.from(new Uint8Array(ab)));
       if (!last) return;
+      const body = Buffer.concat(chunks);
       api
-        .authenticate(headers)
+        .authenticate(headers, { ...request, body })
         .then(async (auth) => {
           if (!auth.ok) return send(res, auth.status, { error: auth.reason });
           let requests: any;
           try {
-            requests = JSON.parse(Buffer.concat(chunks).toString());
+            requests = JSON.parse(body.toString());
           } catch {
             return send(res, 400, { error: "invalid JSON" });
           }
