@@ -36,6 +36,24 @@ describe("Activity setState keeps what JSON would store (Activecontracts)", () =
     });
   });
 
+  it("takes a state object whose class has a toJSON by its own fields, and still runs the toJSON of values in it", () => {
+    class Wallet {
+      balance = new Amount(BigInt(5)) as any;
+      owner = "o";
+      toJSON(): object {
+        return { replaced: true };
+      }
+    }
+    const activity = make({ _id: "s", _rev: "1-a" });
+    activity.setState(new Wallet() as any);
+    expect(JSON.parse(JSON.stringify((activity as any).state))).to.deep.equal({
+      _id: "s",
+      _rev: "1-a",
+      balance: "5",
+      owner: "o",
+    });
+  });
+
   it("still clears a field set to undefined", () => {
     const activity = make({ _id: "s", _rev: "1-a", balance: "1", kept: true });
     activity.setState({ balance: undefined } as any);

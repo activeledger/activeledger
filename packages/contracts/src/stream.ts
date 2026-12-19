@@ -1384,9 +1384,15 @@ export class Activity {
     } else {
       // Cast to full state to manage. The copy is the JSON form, which is
       // what is stored: a value's toJSON is kept (a structured clone drops
-      // it, and a class holding a bigint could then not be saved)
+      // it, and a class holding a bigint could then not be saved). A state
+      // whose class has a toJSON is taken by its own fields, as it was
+      // before the copy, so only the values in it use their toJSON.
+      const source =
+        state && typeof (state as any).toJSON === "function"
+          ? Object.assign({}, state)
+          : state;
       let fState: ActiveDefinitions.IFullState = JSON.parse(
-        JSON.stringify(state)
+        JSON.stringify(source)
       ) as ActiveDefinitions.IFullState;
       if (!fState || typeof fState !== "object") {
         throw new Error("state must be an object");
