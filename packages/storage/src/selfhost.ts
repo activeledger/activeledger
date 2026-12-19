@@ -229,11 +229,9 @@ import { IActiveHttpResponse } from "@activeledger/httpd/lib/httpd";
     (process.env.ACTIVE_STORAGE_DATABASES || "").split(",").filter((n) => n)
   );
 
-  // Get Database Info
   // A read does not create a database: one that does not exist is a 404, as
   // in CouchDB. Create it with PUT (or by writing a document to it).
-  http.use("*", "GET", async (incoming: IActiveHttpIncoming) => {
-    const name = incoming.url[0];
+  const mustExist = async (name: string): Promise<void> => {
     if (
       isValidDbName(name) &&
       !dbCache[name] &&
@@ -242,6 +240,12 @@ import { IActiveHttpResponse } from "@activeledger/httpd/lib/httpd";
     ) {
       throw { status: 404, error: "not_found", reason: "Database does not exist." };
     }
+  };
+
+  // Get Database Info
+  http.use("*", "GET", async (incoming: IActiveHttpIncoming) => {
+    const name = incoming.url[0];
+    await mustExist(name);
     // Get Database
     let db = getDB(name);
     let info = await db.info();
@@ -299,6 +303,7 @@ import { IActiveHttpResponse } from "@activeledger/httpd/lib/httpd";
 
   // Get all docs from a database
   http.use("*/_all_docs", "GET", async (incoming: IActiveHttpIncoming) => {
+    await mustExist(incoming.url[0]);
     // Get Database
     let db = getDB(incoming.url[0]);
     return await db.allDocs(prepareAllDocs(incoming.query));
@@ -306,6 +311,7 @@ import { IActiveHttpResponse } from "@activeledger/httpd/lib/httpd";
 
   // Get all docs filtered from a database
   http.use("*/_all_docs", "POST", async (incoming: IActiveHttpIncoming) => {
+    await mustExist(incoming.url[0]);
     // Get Database
     let db = getDB(incoming.url[0]);
     return await db.allDocs(
@@ -326,6 +332,7 @@ import { IActiveHttpResponse } from "@activeledger/httpd/lib/httpd";
 
   // Filters the call to  focus on umid transaction (assuming right database!)
   const getTransactionUmids = async (incoming: IActiveHttpIncoming) => {
+    await mustExist(incoming.url[0]);
     // Get Database
     let db = getDB(incoming.url[0]);
     // Lets make sure it starts with umid:
@@ -360,6 +367,7 @@ import { IActiveHttpResponse } from "@activeledger/httpd/lib/httpd";
    * @returns {Promise<any>}
    */
   const genericGet = async (dbLoc: string, path: string): Promise<any> => {
+    await mustExist(dbLoc);
     // Get Database
     const db = getDB(dbLoc);
     // Filter
@@ -473,6 +481,7 @@ import { IActiveHttpResponse } from "@activeledger/httpd/lib/httpd";
   http.use("*/_raw/*", "GET", async (incoming: IActiveHttpIncoming) => {
     // Getting revision?
     const [root, revision] = incoming.url[2].split("@");
+    await mustExist(incoming.url[0]);
 
     // Get Database
     const db = getDB(incoming.url[0]);

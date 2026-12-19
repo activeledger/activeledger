@@ -167,6 +167,26 @@ describe("Storage process HTTP API (selfhost)", function () {
       expect((await s.req("GET", "/_all_dbs")).json).to.not.include("activeledgerabsent");
     });
 
+    it("reading documents of a database that does not exist is a 404 and creates nothing", async () => {
+      const name = "activeledgernothere";
+      for (const [method, route, body] of [
+        ["GET", `/${name}/some-id`, undefined],
+        ["GET", `/${name}/_all_docs`, undefined],
+        ["POST", `/${name}/_all_docs`, { keys: ["some-id"] }],
+        ["GET", `/${name}/_raw/some-id`, undefined],
+        ["GET", `/${name}/umids?from=0`, undefined],
+      ] as Array<[string, string, any]>) {
+        const r = await s.req(method, route, body);
+        expect(r.status, `${method} ${route}`).to.equal(404);
+        expect(r.json.error, `${method} ${route}`).to.equal("not_found");
+      }
+      expect(fs.existsSync(path.join(s.dir, "data", name))).to.equal(false);
+      // The first write creates it, and it reads as usual from then on
+      expect((await s.req("POST", `/${name}`, { _id: "some-id", value: 1 })).status).to.be.below(300);
+      expect((await s.req("GET", `/${name}/some-id`)).json.value).to.equal(1);
+      expect((await s.req("GET", `/${name}/_all_docs`)).status).to.equal(200);
+    });
+
     it("creates the default database names when their info is read, with no names passed", async () => {
       for (const name of ["activeledger", "activeledgererrors", "activeledgerevents"]) {
         expect((await s.req("GET", `/${name}`)).status, name).to.equal(200);
