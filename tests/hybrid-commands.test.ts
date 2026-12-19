@@ -63,6 +63,19 @@ describe("activehybrid commands", () => {
       expect(fs.readFileSync(path.join(dir, ".identity"), "utf8")).to.not.equal(before);
     });
 
+    it("writes the config at 0600 and sets both files to 0600 on --force", function () {
+      if (process.platform === "win32") this.skip();
+      const dir = temp();
+      const { ctx } = make(dir);
+      expect(init(ctx)).to.equal(0);
+      expect((fs.statSync(ctx.flags.config).mode & 0o777).toString(8)).to.equal("600");
+      fs.chmodSync(ctx.flags.config, 0o644);
+      fs.chmodSync(ctx.flags.identity, 0o644);
+      expect(init(make(dir, { force: true }).ctx)).to.equal(0);
+      expect((fs.statSync(ctx.flags.config).mode & 0o777).toString(8)).to.equal("600");
+      expect((fs.statSync(ctx.flags.identity).mode & 0o777).toString(8)).to.equal("600");
+    });
+
     it("writes nothing when a flag is invalid", () => {
       const dir = temp();
       const { ctx, errors } = make(dir, { upstream: "nonsense" });
