@@ -1,6 +1,6 @@
-# Upgrading to 5.12
+# Upgrading to 5.12 and 5.13
 
-What changes for a running network when its nodes move to 5.12.x. Builds and the order to upgrade nodes in are in [How many nodes, consensus, builds and upgrades](nodes.md).
+What changes for a running network when its nodes move to 5.12.x and 5.13.x. Builds and the order to upgrade nodes in are in [How many nodes, consensus, builds and upgrades](nodes.md).
 
 ## Storage
 
@@ -17,3 +17,24 @@ What changes for a running network when its nodes move to 5.12.x. Builds and the
 - The signatures map a contract is given (`this.sigs`) has no prototype. Code that calls `this.sigs.hasOwnProperty(key)` fails; use `Object.prototype.hasOwnProperty.call(this.sigs, key)` or `key in this.sigs`.
 - `setState()` stores the JSON form of the state, and `getState()` after it returns that form: values with a `toJSON` (such as a class wrapping a bigint) come back as what their `toJSON` answers, dates as strings, and `undefined` fields are gone. A state object whose class has its own `toJSON` is taken by its own fields, as in 5.11.
 - From build `51201` a transaction that names one stream twice in `$sigs`, or has a `__proto__`, `constructor` or `prototype` key there, is refused. Below that build the signatures map is built as in earlier releases.
+
+## Moving to build 51300
+
+5.13.0 adds build `51300`. A 5.13.0 node left at an earlier build behaves as 5.12.2 at that build, so nodes on 5.12.2 and 5.13.0 work together while every `build` stays below `51300`.
+
+1. Upgrade every node to 5.13.0, one at a time, keeping `build` as it is.
+2. Upgrade every hybrid to 5.13.0 (they send the request signature a supernode at `51300` requires).
+3. When every node runs 5.13.0, raise `build` to `51300` on every node.
+
+Raising `build` on some nodes before every node runs 5.13.0 splits the network: a node at `51300` refuses transactions and commits a node below it accepts. From `51300`:
+
+- A signature in `$sigs` is accepted only as standard base64 with its padding (what a key's `sign()` and every Activeledger SDK produce). The same bytes written another way (no padding, line breaks, spaces, the URL-safe alphabet) fail the signature check (`1220`). A client that builds its own signature text must use standard padded base64.
+- A contract's data document (`setContractData`) is written only under its own contract id (`<contract id>:data`), and is stored in its JSON form, as stream state is. A commit that would write a data document under any other id, or under an id that is not a string, is refused with `1240`.
+- A supernode serves `/h/*` only to requests that carry `x-hybrid-request-signature`, a signature over the key, timestamp, method, `Host` header, path with query, and a hash of the body. A proxy in front of a supernode must pass the `Host` header through unchanged.
+
+These apply whatever the build:
+
+- A contract's connection to a host name that resolves to a loopback address is treated as a connection to this machine: refused unless the namespace has `allowLocalhost`, or its `security.contractEgress.allow` list names that host or address without a path. A contract that calls a local service through such a name needs one of those. Private network addresses are not affected.
+- `security.contractEgress.verifyTls` (off by default) makes the `HTTP` toolkit verify certificates for a contract's `https` requests.
+
+The one id for a signed transaction (the same `$tx` gets one `$umid` however it is sent, and is answered `Transaction Exists` inside its `$expire`) is build `51103` and is unchanged.

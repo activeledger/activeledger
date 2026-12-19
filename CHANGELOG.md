@@ -1,5 +1,28 @@
 # Activeledger Changelog
 
+## [5.13.0] - 2026-12-19
+
+Follows 5.12.2. Adds build level `51300`; new nodes start at it. Below `51300` a 5.13.0 node behaves as 5.12.2, so
+upgrade every node and every hybrid first, then raise `build` on every node. See
+[Moving to build 51300](docs/guide/operate/upgrading.md#moving-to-build-51300).
+
+### Changed (from build 51300)
+- **Signatures:** a `$sigs` signature is accepted only as standard base64 with its padding; other spellings of the
+  same bytes fail the signature check (`1220`).
+- **Contract data:** a contract's data document is written only under its own contract id, in its JSON form; any
+  other id is refused with `1240`.
+- **Hybrid:** a supernode serves `/h/*` only to requests carrying `x-hybrid-request-signature`, which covers the
+  method, `Host` header, path, query and body as well as the key and timestamp. Hybrids from 5.13.0 send it with the
+  older signature, so they work with supernodes on either side of the build.
+
+### Changed (any build)
+- **Contract egress:** a connection to a host name that resolves to a loopback address follows the same rules as a
+  connection to `localhost` (`allowLocalhost`, or an allow list entry for that host or address with no path).
+
+### Added
+- **`security.contractEgress.verifyTls`** (default `false`): the `HTTP` toolkit verifies certificates for a contract's
+  `https` requests.
+
 ## [5.12.2] - 2026-12-19
 
 Follows 5.12.1. No change to `build`; nodes on 5.12.1 and 5.12.2 work together.
