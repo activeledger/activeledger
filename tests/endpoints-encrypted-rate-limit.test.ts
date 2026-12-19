@@ -255,7 +255,6 @@ describe("postConvertor binary bodies", () => {
 
   it("counts a typed array by its elements, so a 1 MB buffer is taken", () => {
     expect(Endpoints.treeProblem({ $tx: { $i: { raw: Buffer.alloc(1024 * 1024) } } })).to.equal(undefined);
-    expect(Endpoints.treeProblem({ $tx: { $i: { n: new Uint8Array(Endpoints.TREE_MAX_NODES - 10) } } })).to.equal(undefined);
   });
 
   it("allows one value for every two bytes of security.maxRequestBytes", () => {
@@ -295,6 +294,23 @@ describe("postConvertor binary bodies", () => {
     expect(caught).to.deep.equal({ statusCode: 400, content: "Invalid Transaction" });
     expect(Endpoints.treeProblem({ $tx: { $i: { list: new Array(10_000).fill(long) } } })).to.equal(Endpoints.TREE_TOO_LARGE);
     expect(Date.now() - started).to.be.below(1000);
+  });
+
+  it("charges a typed array at about its JSON size, so a small body cannot expand past maxRequestBytes", async () => {
+    const { ActiveClone } = await import("@activeledger/activeutilities");
+    const original = ActiveOptions.get<any>("security", {});
+    try {
+      ActiveOptions.set("security", { ...original, maxRequestBytes: 4 * 1024 * 1024 });
+      const body = await ActiveClone.serialize({ $tx: { $i: { a: { raw: new Uint8Array(1024 * 1024) } } }, $sigs: { a: "s" } });
+      const started = Date.now();
+      let caught: any;
+      await Endpoints.postConvertor({} as any, body, false, "10.1.1.1").catch((e: any) => (caught = e));
+      expect(caught).to.deep.equal({ statusCode: 400, content: "Invalid Transaction" });
+      expect(Endpoints.treeProblem({ $tx: { raw: new Uint8Array(1024 * 1024) } })).to.equal(Endpoints.TREE_TOO_LARGE);
+      expect(Date.now() - started).to.be.below(1000);
+    } finally {
+      ActiveOptions.set("security", original);
+    }
   });
 
   it("still takes a normal binary body", async () => {

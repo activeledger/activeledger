@@ -1707,8 +1707,11 @@ export class Endpoints {
       // once, its indices are not listed
       if (ArrayBuffer.isView(next)) {
         const view = next as any;
-        nodes += typeof view.length === "number" ? view.length : view.byteLength;
-        bytes += view.byteLength;
+        const elements = typeof view.length === "number" ? view.length : view.byteLength;
+        nodes += elements;
+        // Charged at about what JSON writes for it: an entry per element
+        // ("12":255,), more for wide elements
+        bytes += elements * ((view.BYTES_PER_ELEMENT ?? 1) > 2 ? 28 : 12);
         if (nodes > maxNodes || bytes > maxBytes) return Endpoints.TREE_TOO_LARGE;
         continue;
       }
@@ -3671,7 +3674,11 @@ export class Endpoints {
             if (Endpoints.treeProblem(bodyObject)) {
               return reject({ statusCode: 400, content: "Invalid Transaction" });
             }
-            bodyObject.$tx = JSON.parse(JSON.stringify(bodyObject.$tx));
+            const json = JSON.stringify(bodyObject.$tx);
+            if (typeof json !== "string" || json.length > Endpoints.TREE_MAX_BYTES) {
+              return reject({ statusCode: 400, content: "Invalid Transaction" });
+            }
+            bodyObject.$tx = JSON.parse(json);
           }
         }
 
