@@ -135,8 +135,9 @@ import { IActiveHttpResponse } from "@activeledger/httpd/lib/httpd";
   // Create Light Server
   let http = new ActiveHttpd();
 
-  // Host names this store answers: loopback, the address it binds to, and
-  // any listed in db.selfhost.allowHosts (passed as ACTIVE_STORAGE_HOSTS).
+  // Host names this store answers: loopback, the address or name it binds
+  // to, this machine's host name, and the db.url host name and any listed in
+  // db.selfhost.allowHosts (passed as ACTIVE_STORAGE_HOSTS).
   // Browsers may call it only from a page it served itself (the explorer).
   const hostName = (h: string) => {
     h = h.trim().toLowerCase();
@@ -149,7 +150,7 @@ import { IActiveHttpResponse } from "@activeledger/httpd/lib/httpd";
           .flat()
           .map((i) => (i ? i.address : ""))
       : [];
-  http.allowedHosts = ["127.0.0.1", "localhost", "[::1]", BIND_HOST]
+  http.allowedHosts = ["127.0.0.1", "localhost", "[::1]", BIND_HOST, os.hostname()]
     .concat(ownAddresses)
     .concat((process.env.ACTIVE_STORAGE_HOSTS || "").split(","))
     .filter((h) => h.trim())

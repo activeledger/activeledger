@@ -33,4 +33,18 @@ describe("ActiveDataStore.allowHosts (Activestorage)", () => {
     expect(ActiveDataStore.allowHosts(["ok", "", "http://x/", 5, "a b"])).to.deep.equal(["ok"]);
     expect(warned).to.have.length(4);
   });
+
+  it("adds the db.url host name, without credentials or port", () => {
+    expect(
+      ActiveDataStore.storageHosts({ url: "http://user:pass@storage-svc:5259", selfhost: {} })
+    ).to.deep.equal(["storage-svc"]);
+    expect(
+      ActiveDataStore.storageHosts({ url: "http://10.0.0.7:5259", selfhost: { allowHosts: ["proxy.lan"] } })
+    ).to.deep.equal(["10.0.0.7", "proxy.lan"]);
+  });
+
+  it("adds nothing for a missing or unreadable db.url", () => {
+    expect(ActiveDataStore.storageHosts({ selfhost: {} })).to.deep.equal([]);
+    expect(ActiveDataStore.storageHosts({ url: "not a url", selfhost: {} })).to.deep.equal([]);
+  });
 });

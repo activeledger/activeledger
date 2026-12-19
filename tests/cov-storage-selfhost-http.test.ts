@@ -1,6 +1,7 @@
 import { expect } from "chai";
 import "mocha";
 import * as fs from "fs";
+import * as os from "os";
 import * as path from "path";
 import { isDataFile } from "../packages/storage/src/selfhost-helpers";
 import {
@@ -60,6 +61,11 @@ describe("Storage process HTTP API (selfhost)", function () {
       const r = await s.req("GET", "/_all_dbs", undefined, { host: `rebound.example:${s.port}` });
       expect(r.status).to.equal(403);
       expect(r.json).to.deep.equal({ error: "Host not allowed" });
+    });
+
+    it("answers this machine's host name", async () => {
+      const r = await s.req("GET", "/_all_dbs", undefined, { host: `${os.hostname()}:${s.port}` });
+      expect(r.status).to.equal(200);
     });
 
     it("refuses an Origin other than its own", async () => {

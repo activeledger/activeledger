@@ -70,6 +70,26 @@ export class ActiveDataStore {
     return out;
   }
 
+  /**
+   * The host names, besides loopback and the bind address, that the store
+   * answers: the host name of db.url (how this node reaches its store, for
+   * example a container or service name) and db.selfhost.allowHosts.
+   */
+  public static storageHosts(dbInfo: any): string[] {
+    const hosts: string[] = [];
+    try {
+      const name = new URL(dbInfo.url).hostname;
+      if (name) {
+        hosts.push(name);
+      }
+    } catch {
+      // No db.url, or not a URL: nothing to add
+    }
+    return dbInfo.selfhost.allowHosts !== undefined
+      ? hosts.concat(ActiveDataStore.allowHosts(dbInfo.selfhost.allowHosts))
+      : hosts;
+  }
+
   // Flag to prevent restart loop
   public isShuttingDown = false;
 
@@ -166,10 +186,8 @@ export class ActiveDataStore {
           ...(dbInfo.selfhost.socket !== false
             ? { ACTIVE_STORAGE_SOCKET: StorageSocket.defaultPath(dbInfo.selfhost.port) }
             : {}),
-          // Extra host names the store answers (db.selfhost.allowHosts)
-          ...(dbInfo.selfhost.allowHosts !== undefined
-            ? { ACTIVE_STORAGE_HOSTS: ActiveDataStore.allowHosts(dbInfo.selfhost.allowHosts).join(",") }
-            : {}),
+          // Extra host names the store answers (db.url, db.selfhost.allowHosts)
+          ACTIVE_STORAGE_HOSTS: ActiveDataStore.storageHosts(dbInfo).join(","),
           ...(dbInfo.selfhost.cacheMb > 0
             ? { ACTIVE_LEVEL_CACHE_MB: `${dbInfo.selfhost.cacheMb}` }
             : {}),
