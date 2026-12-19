@@ -126,6 +126,24 @@ export class Process extends EventEmitter {
   }
 
   /**
+   * The $nodes after the right neighbour's reply on the ring. The votes this
+   * node already holds, its own included, stay as they are; the reply only
+   * adds the nodes this node has not heard from, further along the ring.
+   * Those are taken as the neighbour reports them: checking each one's vote
+   * signature (Attestation.signVote) is the longer-term check, and votes
+   * are only signed while hybrids are on.
+   */
+  private ringNodes(nodes: any): any {
+    const reply = this.memberNodes(nodes);
+    if (!reply || typeof reply !== "object") return this.entry.$nodes;
+    for (const ref of Object.keys(reply)) {
+      const held = this.entry.$nodes[ref];
+      if (!held) this.entry.$nodes[ref] = reply[ref];
+    }
+    return this.entry.$nodes;
+  }
+
+  /**
    * Holds the instance that controls general contracts
    *
    * @private
@@ -1686,7 +1704,7 @@ export class Process extends EventEmitter {
                 data.$territoriality ?? this.entry.$territoriality;
 
               // Append new $nodes
-              this.entry.$nodes = this.memberNodes(data.$nodes) ?? this.entry.$nodes;
+              this.entry.$nodes = this.ringNodes(data.$nodes);
 
               // Reset Reference node response
               this.nodeResponse = this.entry.$nodes[this.reference];

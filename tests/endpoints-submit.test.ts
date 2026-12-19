@@ -606,6 +606,27 @@ describe("Endpoints transaction submission (Activeledger)", () => {
     });
 
     describe("territoriality", () => {
+      describe("with security.territorial: false", () => {
+        beforeEach(() => ActiveOptions.set("security", { territorial: false }));
+        afterEach(() => ActiveOptions.set("security", undefined));
+
+        it("is taken off and the transaction is broadcast", async () => {
+          const { host, pendingCalls } = makeHost(
+            { replies: [voted({ me: { vote: true, commit: true } })] },
+            { terriMap: () => { throw new Error("territory looked up"); } }
+          );
+          await Endpoints.ExternalInitalise(
+            host,
+            tx({ $territoriality: "t", $broadcast: false }),
+            "1.2.3.4",
+            db()
+          );
+          expect(pendingCalls).to.have.length(1);
+          expect(pendingCalls[0].entry.$broadcast).to.equal(true);
+          expect(pendingCalls[0].entry).to.not.have.property("$territoriality");
+        });
+      });
+
       it("is refused together with broadcast", async () => {
         const { host, pendingCalls } = makeHost({ replies: [] });
         const reply = await Endpoints.ExternalInitalise(

@@ -566,6 +566,16 @@ export class Endpoints {
               return resolve(this.successfulFailure(`$sigs not found`));
             }
 
+            // Territorial mode is on unless the operator turns it off with
+            // security.territorial: false, then the transaction is broadcast
+            if (
+              tx.$territoriality !== undefined &&
+              ActiveOptions.get<any>("security", {})?.territorial === false
+            ) {
+              delete tx.$territoriality;
+              tx.$broadcast = true;
+            }
+
             // Leader mode means the node that owns the stream commits and the
             // rest follow; territorial mode names the node that must commit
             // first. They ask for different nodes to lead, so they are not
@@ -642,9 +652,6 @@ export class Endpoints {
               }
             }
 
-            // Default all to broadcast
-            // $territoriality temporarily disabled until firewall check added
-            //tx.$broadcast = true;
 
             // Will merge with above for testing here (TODO: Make it work with broadcast)
             // fail to be broadcast if it is unanimous the performance trade off
