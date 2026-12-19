@@ -61,6 +61,8 @@ export class TransactionId {
     "$leaderOk",
     "$leaderFwd",
     "$relay",
+    "$$labelOrKey",
+    "$$noreply",
   ] as const;
 
   /**

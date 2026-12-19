@@ -2467,7 +2467,12 @@ export class Host extends Home {
     // Ask for locks
     // Use set to filter unique then back to array (or in loop)
 
-    if (!v.$$labelOrKey) {
+    // Reuse the list only when it is a list of stream names; otherwise work
+    // it out from the transaction
+    if (
+      !Array.isArray(v.$$labelOrKey) ||
+      !v.$$labelOrKey.every((s: unknown) => typeof s === "string")
+    ) {
       const outputs = this.labelOrKey(v.$tx.$o);
       if (!v.$selfsign) {
         v.$$labelOrKey = [

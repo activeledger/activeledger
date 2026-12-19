@@ -304,6 +304,12 @@ export class Endpoints {
             for (const field of ActiveCrypto.TransactionId.NODE_FIELDS) {
               if (field !== "$relay") delete (tx as any)[field];
             }
+            // Keys starting with $$ are working fields between nodes (the
+            // stream lock list, whether a reply is wanted); a node works
+            // them out itself for a client's transaction.
+            for (const key of Object.keys(tx)) {
+              if (key.startsWith("$$")) delete (tx as any)[key];
+            }
 
             // The entry node stamps $datetime. Preset, it was overwritten
             // below - but only after the $expire branch hashed it into
