@@ -15,3 +15,9 @@ config.*.json
 instance*/*
 .*/
 log.txt
+# Compiler output must not land next to the storage sources (build writes to lib and es)
+/storage/src/**/*.js
+/storage/src/**/*.js.map
+/storage/src/**/*.d.ts
+/storage/src/**/*.d.ts.map
+!/storage/src/types/*.d.ts
