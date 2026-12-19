@@ -279,6 +279,27 @@ export class LedgerTypeChecks {
   }
 
   /**
+   * Is this a usable `$namespace` or `$contract`: a string, not "", not
+   * starting with ".", with no "..", path separator or NUL. Both become part
+   * of a contract's file path.
+   *
+   * @static
+   * @param {unknown} value
+   * @returns {value is string}
+   */
+  public static isContractSegment(value: unknown): value is string {
+    return (
+      typeof value === "string" &&
+      value !== "" &&
+      !value.startsWith(".") &&
+      !value.includes("/") &&
+      !value.includes("\\") &&
+      !value.includes("..") &&
+      !value.includes("\0")
+    );
+  }
+
+  /**
    * Is object of type LedgerAuthSignatures
    *
    * @static

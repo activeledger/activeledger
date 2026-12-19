@@ -322,6 +322,16 @@ export class Endpoints {
               );
             }
 
+            // $namespace and $contract, when given, name a contract file
+            for (const field of ["$namespace", "$contract"] as const) {
+              if (
+                tx.$tx[field] !== undefined &&
+                !ActiveDefinitions.LedgerTypeChecks.isContractSegment(tx.$tx[field])
+              ) {
+                return resolve(this.successfulFailure(`Invalid ${field}`));
+              }
+            }
+
             // Check transaction hasn't expired
             if (tx.$tx.$expire) {
               if (new Date(tx.$tx.$expire) <= now) {

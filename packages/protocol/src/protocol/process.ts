@@ -616,14 +616,11 @@ export class Process extends EventEmitter {
     // attempt to escape the contract directories (e.g. running an uploaded
     // contract through the privileged default path). A single "." is allowed
     // because version strings contain them; ".." never legitimately appears.
+    //
+    // Each is a string when given, and never "", "." or starting with ".".
     const rejectTraversal = (value: unknown, field: string): void => {
-      if (typeof value !== "string") return;
-      if (
-        value.includes("/") ||
-        value.includes("\\") ||
-        value.includes("..") ||
-        value.includes("\0")
-      ) {
+      if (value === undefined) return;
+      if (!ActiveDefinitions.LedgerTypeChecks.isContractSegment(value)) {
         throw new Error(`Invalid ${field}`);
       }
     };
@@ -673,11 +670,15 @@ export class Process extends EventEmitter {
           (contractVersion && !Process.contractPathCache[cacheKey].endsWith(`${contractVersion}.js`))
         ) {
           let namespacePath = "";
+          let contractsRoot = "";
 
           try { // Using sync for startup path check is acceptable
-            namespacePath = await fs.realpath(
-              `${process.cwd()}/contracts/${this.entry.$tx.$namespace}/`
-            );
+            [contractsRoot, namespacePath] = await Promise.all([
+              fs.realpath(`${process.cwd()}/contracts`),
+              fs.realpath(
+                `${process.cwd()}/contracts/${this.entry.$tx.$namespace}/`
+              ),
+            ]);
           } catch (error) {
             // Say why. realpath fails for reasons that are not "the namespace
             // does not exist" - EIO and EMFILE among them - and discarding the
@@ -745,9 +746,17 @@ export class Process extends EventEmitter {
           // used in the transaction
           // This needs to be here rather than where trueConrtractPath is as
           // we need the contract ID at that point to look up the latest version
-          Process.contractPathCache[cacheKey] = await fs.realpath(
+          const resolvedPath = await fs.realpath(
             `${namespacePath}/${contract}.js`
           );
+          // The namespace and the contract file both resolve inside contracts/
+          if (!namespacePath.startsWith(`${contractsRoot}/`)) {
+            throw new Error("Invalid $namespace");
+          }
+          if (!resolvedPath.startsWith(`${contractsRoot}/`)) {
+            throw new Error("Invalid $contract");
+          }
+          Process.contractPathCache[cacheKey] = resolvedPath;
         }
         this.contractLocation = Process.contractPathCache[cacheKey];
 
