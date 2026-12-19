@@ -6,7 +6,20 @@ import {
   prepareAllDocs,
   filterPrefix,
   backupFilePath,
+  dataDirPrefix,
 } from "../packages/storage/src/selfhost-helpers";
+
+describe("selfhost-helpers dataDirPrefix", () => {
+  it("keeps a relative folder relative to the working folder", () => {
+    expect(dataDirPrefix(".ds")).to.equal("./.ds/");
+    expect(dataDirPrefix("data/store")).to.equal("./data/store/");
+  });
+
+  it("uses an absolute folder as given", () => {
+    expect(dataDirPrefix("/var/lib/activeledger")).to.equal("/var/lib/activeledger/");
+    expect(dataDirPrefix("/var/lib/activeledger/")).to.equal("/var/lib/activeledger/");
+  });
+});
 
 describe("selfhost-helpers backupFilePath", () => {
   const DIR = "/node/_backups";

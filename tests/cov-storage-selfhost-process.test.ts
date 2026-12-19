@@ -54,6 +54,23 @@ describe("Storage process lifecycle (selfhost)", function () {
   this.timeout(60000);
   after(() => killAll());
 
+  describe("data folder", () => {
+    it("keeps its databases in an absolute data folder as given", async () => {
+      const mount = fs.mkdtempSync(path.join(os.tmpdir(), "cov-storage-mount-"));
+      const s = await startStorage(["level"], mount);
+      try {
+        expect((await s.req("POST", "/activeledger_mounted", { _id: "doc", v: 1 })).status).to.be.below(300);
+        expect(fs.existsSync(path.join(mount, "activeledger_mounted"))).to.equal(true);
+        // Not under the working folder
+        expect(fs.existsSync(path.join(s.dir, mount.replace(/^\//, ""), "activeledger_mounted"))).to.equal(false);
+      } finally {
+        await s.stop();
+        s.cleanup();
+        fs.rmSync(mount, { recursive: true, force: true });
+      }
+    });
+  });
+
   describe("shutdown signals", () => {
     for (const signal of ["SIGTERM", "SIGINT", "SIGQUIT"] as const) {
       it(`exits cleanly with status 0 on ${signal} and stops listening`, async () => {

@@ -37,6 +37,7 @@ import {
   dataSize,
   filterPrefix,
   isValidDbName,
+  dataDirPrefix,
   prepareAllDocs,
 } from "./selfhost-helpers";
 import { ActiveLogger } from "@activeledger/activelogger";
@@ -48,7 +49,7 @@ import { IActiveHttpResponse } from "@activeledger/httpd/lib/httpd";
   const EXPLORER_PATH = __dirname + "/explorer";
 
   // Directory Prefix
-  const DIR_PREFIX = "./" + process.argv[2] + "/";
+  const DIR_PREFIX = dataDirPrefix(process.argv[2]);
 
   // Listening Port
   const PORT = process.argv[3];

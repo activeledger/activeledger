@@ -22,12 +22,21 @@
  */
 import { randomUUID } from "crypto";
 import { promises as fsPromises } from "fs";
+import * as path from "path";
 
 /*
  * Request preparation shared by the storage process's HTTP handlers
  * (selfhost.ts) and the in-process adapter (embedded.ts). Kept in one place
  * so the two paths cannot drift apart.
  */
+
+/**
+ * The folder prefix the store keeps its databases under, from db.selfhost.dir.
+ * An absolute folder (a mounted volume, say) is used as given; a relative one
+ * is relative to the node's working folder, as it always was.
+ */
+export const dataDirPrefix = (dir: string): string =>
+  path.isAbsolute(dir) ? dir.replace(/[\\/]+$/, "") + "/" : "./" + dir + "/";
 
 /**
  * Database names the store will open. Every distinct name opens (and
