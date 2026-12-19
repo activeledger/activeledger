@@ -720,6 +720,17 @@ export class Host extends Home {
       // An async executor turns a throw into an unhandled rejection, and an
       // unhandled rejection exits the host. Reject instead, callers catch it.
       try {
+        // An entry from another node without $broadcast travels the ring
+        // (territorial mode). With security.territorial: false this node
+        // does not take part in it.
+        if (
+          internal &&
+          !entry.$broadcast &&
+          ActiveOptions.get<any>("security", {})?.territorial === false
+        ) {
+          return reject("Territorial mode is turned off on this node");
+        }
+
         // This node marks a transaction it may lead only on its own client
         // path, so an entry from another node naming this node as its origin
         // does not carry the mark
