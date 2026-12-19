@@ -25,7 +25,7 @@ If a node's private key is lost or exposed, make a new identity and change the n
 | the data folder | `db.selfhost.dir`, `./.ds` by default | the whole ledger, including this node's volatile data |
 | `contracts/` | node folder | compiled contracts and the `_LOCK.` files that stop a version running |
 
-The node makes a new data folder, its database folders and the `_backups` folder readable by its own user only (`700`). It does not change a folder that already exists, which may be mounted from the host and owned by another user; if group or other users can write to the data folder, it logs a warning at start-up. Fix that with `chmod 700` on the folder as its owner.
+The node makes a new data folder, its database folders and the `_backups` folder readable by its own user only (`700`). It does not change a folder that already exists, which may be mounted from the host and owned by another user; if any user can write to the data folder, it logs a warning at start-up (if only its group can, a debug line), for information only. Fix that with `chmod 700` on the folder as its owner.
 
 The embedded store has no login of its own. It binds to `127.0.0.1` (`db.selfhost.host`); leave it there. Anything that can reach it can read or rewrite the ledger.
 

@@ -140,12 +140,18 @@ export class ActiveDataStore {
     if (!fs.existsSync(this.dsLocation)) {
       fs.mkdirSync(this.dsLocation, { mode: 0o700 });
     } else if (process.platform !== "win32") {
+      // For information only: nothing is changed. A folder any user can
+      // write to is a warning; one only its group can write to (common for
+      // a folder mounted into a container) is logged at debug level.
       const mode = fs.statSync(this.dsLocation).mode;
-      if (mode & 0o022) {
-        ActiveLogger.warn(
-          `Data folder ${this.dsLocation} can be written by group or other users ` +
-            `(mode ${(mode & 0o777).toString(8)}); 700 is recommended`
-        );
+      const text =
+        `Data folder ${this.dsLocation} can be written by ` +
+        `${mode & 0o002 ? "any user" : "its group"} ` +
+        `(mode ${(mode & 0o777).toString(8)}); for information, 700 is recommended`;
+      if (mode & 0o002) {
+        ActiveLogger.warn(text);
+      } else if (mode & 0o020) {
+        ActiveLogger.debug(text);
       }
     }
 

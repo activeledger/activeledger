@@ -289,7 +289,7 @@ describe("ActiveDataStore (Activestorage)", () => {
       } finally {
         (ActiveLogger as any).warn = warn;
       }
-      expect(warned.filter((m) => /open-ds.*group or other/.test(m))).to.have.length(1);
+      expect(warned.filter((m) => /open-ds.*any user/.test(m))).to.have.length(1);
       expect(fs.statSync("open-ds").mode & 0o777).to.equal(0o777);
     });
 
@@ -305,7 +305,27 @@ describe("ActiveDataStore (Activestorage)", () => {
       } finally {
         (ActiveLogger as any).warn = warn;
       }
-      expect(warned.filter((m) => /group or other/.test(m))).to.have.length(0);
+      expect(warned.filter((m) => /can be written/.test(m))).to.have.length(0);
+    });
+
+    it("logs a folder only its group can write to at debug level, not as a warning", () => {
+      fs.mkdirSync("group-ds");
+      fs.chmodSync("group-ds", 0o775);
+      const warned: string[] = [];
+      const debugged: string[] = [];
+      const warn = ActiveLogger.warn;
+      const debug = ActiveLogger.debug;
+      (ActiveLogger as any).warn = (m: string) => warned.push(m);
+      (ActiveLogger as any).debug = (m: string) => debugged.push(m);
+      try {
+        setDb({ dir: "group-ds", port: 5984 });
+        new ActiveDataStore();
+      } finally {
+        (ActiveLogger as any).warn = warn;
+        (ActiveLogger as any).debug = debug;
+      }
+      expect(warned.filter((m) => /can be written/.test(m))).to.have.length(0);
+      expect(debugged.filter((m) => /group-ds.*its group/.test(m))).to.have.length(1);
     });
   });
 
