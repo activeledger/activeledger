@@ -91,14 +91,15 @@ describe("Chain stamping", () => {
 
   describe("the streams written", () => {
     const run = (entry: any, meta: any) => {
-      const self: any = {
+      // A StreamUpdater without its constructor: buildReferenceStreams uses its other methods
+      const self: any = Object.assign(Object.create(StreamUpdater.prototype), {
         entry: { $umid: "u1", ...entry },
         streams: [{ state: { _id: "s", _rev: "1-a" }, meta, volatile: { _id: "s:volatile", _rev: "1-a" } }],
         docs: [],
         collisions: [],
         refStreams: { updated: [], new: [] },
         shared: { filterPrefix: (id: string) => id, assumedVirtualPrefix: "" },
-      };
+      });
       (StreamUpdater.prototype as any).buildReferenceStreams.call(self);
       return self.docs.find((d: any) => d._id === "s:stream");
     };
