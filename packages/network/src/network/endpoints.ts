@@ -3309,7 +3309,18 @@ export class Endpoints {
       } else if (encryptHeader) {
         ActiveLogger.info("Encrypted Transaction Inbound");
         try {
-          data = Buffer.from(host.decrypt(body as string), "base64");
+          // A client's encrypted body: security.maxEncryptedBodyBytes, 256 KiB
+          // unless set
+          data = Buffer.from(
+            host.decrypt(
+              body as string,
+              ActiveCrypto.KeyPair.decryptLimit(
+                ActiveOptions.get<any>("security", {})?.maxEncryptedBodyBytes,
+                256 * 1024
+              )
+            ),
+            "base64"
+          );
         } catch {
           ActiveLogger.error("Sent 500 Response (1700)");
           return reject({

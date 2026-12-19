@@ -141,10 +141,27 @@ export class KeyPair {
   private cachedSignKey?: { pem: string; key: crypto.KeyObject };
 
   /**
-   * The largest plaintext decrypt() takes, 2 MiB unless set. It sets how
-   * many RSA blocks one message may carry.
+   * The largest plaintext decrypt() takes when the caller gives no limit,
+   * 2 MiB unless set. It sets how many RSA blocks one message may carry.
    */
   public static maxDecryptBytes = 2 * 1024 * 1024;
+
+  /** No decrypt() limit is set above this */
+  public static readonly DECRYPT_HARD_MAX = 4 * 1024 * 1024;
+
+  /**
+   * A configured plaintext limit: a positive number, at most
+   * DECRYPT_HARD_MAX; otherwise the fallback.
+   *
+   * @param {unknown} configured
+   * @param {number} fallback
+   * @returns {number}
+   */
+  public static decryptLimit(configured: unknown, fallback: number): number {
+    return typeof configured === "number" && Number.isFinite(configured) && configured > 0
+      ? Math.min(configured, KeyPair.DECRYPT_HARD_MAX)
+      : Math.min(fallback, KeyPair.DECRYPT_HARD_MAX);
+  }
 
   /**
    * Creates an instance of KeyPair.
@@ -604,12 +621,13 @@ export class KeyPair {
    * @param {*} [encoding="base64"]
    * @returns {string}
    */
-  public decrypt(rawData: string): string;
-  public decrypt(rawData: Object): string;
-  public decrypt(rawData: Buffer): string;
+  public decrypt(rawData: string, encoding?: any, maxBytes?: number): string;
+  public decrypt(rawData: Object, encoding?: any, maxBytes?: number): string;
+  public decrypt(rawData: Buffer, encoding?: any, maxBytes?: number): string;
   public decrypt(
     rawData: string | Object | Buffer,
-    encoding: any = "base64"
+    encoding: any = "base64",
+    maxBytes: number = KeyPair.maxDecryptBytes
   ): string {
     // Data Object to string
     const data = this.getString(rawData);
@@ -624,12 +642,13 @@ export class KeyPair {
       } else {
         // encrypt() puts at most 100 characters (and at most the modulus
         // size minus 42 bytes) in a block, so a plaintext of up to
-        // maxDecryptBytes takes at most this many blocks
+        // maxBytes takes at most this many blocks. Longer term: RSA-wrapped
+        // AES-GCM, or RSA decrypt off the event loop
         const key = this.getSignKeyObject();
         const modulusBytes =
           (key.asymmetricKeyDetails?.modulusLength || 2048) / 8;
         const maxChunks = Math.ceil(
-          KeyPair.maxDecryptBytes / Math.max(1, Math.min(100, modulusBytes - 42))
+          KeyPair.decryptLimit(maxBytes, KeyPair.maxDecryptBytes) / Math.max(1, Math.min(100, modulusBytes - 42))
         );
         const chunked = data.split("|", maxChunks + 1);
         if (chunked.length > maxChunks) {

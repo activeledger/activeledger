@@ -93,7 +93,8 @@ All of these are off unless you turn them on.
 | Key | What it does | Default |
 |---|---|---|
 | `security.signedConsensus` | Nodes sign every message they send each other. | `false` |
-| `security.maxDecryptBytes` | The largest plaintext an encrypted request or consensus packet may carry. | `2097152` |
+| `security.maxEncryptedBodyBytes` | The largest plaintext of a request sent with `X-Activeledger-Encrypt`. At most 4 MiB. | `262144` |
+| `security.maxDecryptBytes` | The largest plaintext of an encrypted consensus packet or reply from a neighbour. At most 4 MiB. | `2097152` |
 | `security.encryptedConsensus` | Nodes encrypt those messages. With either of these on, consensus goes over HTTP, not the TCP stream. | `false` |
 | `security.hardenedKeys` | Every transaction must give a new public key (`$nhpk`) for the identities it uses, so a key is used once. | `false` |
 | `security.signedOutputs` | Output streams must be signed too, not only inputs. | `false` |

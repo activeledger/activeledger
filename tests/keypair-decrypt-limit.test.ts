@@ -75,4 +75,20 @@ describe("KeyPair.decrypt block limit", function () {
     expect(() => prv.decrypt(cipher)).to.throw("Decryption Error");
     expect(decryptCalls).to.equal(0);
   });
+  it("refuses a message over the limit the caller gives, before decrypting any block", () => {
+    const cipher = pub.encrypt("q".repeat(300 * 1024));
+    decryptCalls = 0;
+    expect(() => prv.decrypt(cipher, "base64", 256 * 1024)).to.throw("Decryption Error");
+    expect(decryptCalls).to.equal(0);
+    // The same message within the default limit
+    expect(prv.decrypt(cipher)).to.have.length(300 * 1024);
+  });
+
+  it("clamps a configured limit to DECRYPT_HARD_MAX and falls back for an unusable value", () => {
+    expect(KeyPair.decryptLimit(64 * 1024 * 1024, 1)).to.equal(KeyPair.DECRYPT_HARD_MAX);
+    expect(KeyPair.decryptLimit(1000, 5)).to.equal(1000);
+    for (const bad of [0, -1, NaN, "1000", undefined, null]) {
+      expect(KeyPair.decryptLimit(bad, 256 * 1024), String(bad)).to.equal(256 * 1024);
+    }
+  });
 });
