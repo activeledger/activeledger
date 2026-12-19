@@ -121,6 +121,17 @@ jobs:
         timeout-minutes: 10
         run: npm run test:network:admin-and-limits
 
+      # Four nodes on the previous release, moved to this commit one at a
+      # time and then raised to its default build, committing transfers and
+      # comparing every node's documents throughout. Builds the previous
+      # release in a temporary worktree, so it needs the tags and history the
+      # shallow checkout leaves out. Takes about five minutes.
+      - name: Live check, rolling upgrade from the previous release
+        timeout-minutes: 30
+        run: |
+          git fetch --force --tags --unshallow origin || git fetch --force --tags origin
+          npm run test:network:rolling-upgrade
+
       # The general live suite on 4 real nodes: transactions on every node,
       # contract events reaching every node's event feed, the negative paths,
       # SPI repair and node recovery. The event feed stopped for two releases
