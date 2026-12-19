@@ -19,6 +19,7 @@ describe("postConvertor decrypt limit for neighbour packets", function () {
   let decryptCalls = 0;
 
   beforeEach(() => {
+    Endpoints.resetDecryptLimit();
     decryptCalls = 0;
     crypto.privateDecrypt = (...args: any[]) => {
       decryptCalls++;

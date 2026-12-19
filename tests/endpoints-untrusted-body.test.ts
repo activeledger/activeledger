@@ -34,6 +34,7 @@ describe("Endpoints.postConvertor decoding of encrypted bodies", () => {
   let saved: any;
   const realError = ActiveLogger.error;
   beforeEach(() => {
+    Endpoints.resetDecryptLimit();
     saved = held.security;
     held.security = { ...(saved || {}), maxRequestBytes: LIMIT };
     (ActiveLogger as any).error = () => undefined;

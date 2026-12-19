@@ -42,6 +42,7 @@ import { Neighbour } from "./neighbour";
 import { isLoopback } from "./hybridAdmin";
 import { IStreams } from "@activeledger/activedefinitions/lib/definitions";
 import { Locker } from "./locker";
+import { addressGroup } from "@activeledger/activep2p";
 
 const MAX_COUNTERS = 10;
 
@@ -52,7 +53,104 @@ const MAX_COUNTERS = 10;
  * @export
  * @class Endpoints
  */
+/** Most addresses the encrypted request limit keeps a bucket for */
+const MAX_DECRYPT_ADDRESSES = 4096;
+
+/** How many times the per-address rate the shared bucket allows */
+const DECRYPT_OVERFLOW_FACTOR = 4;
+
+interface DecryptBucket {
+  tokens: number;
+  at: number;
+  burst: number;
+  perSecond: number;
+}
+
 export class Endpoints {
+  /** Encrypted requests each non-neighbour address may still send */
+  private static decryptTokens = new Map<string, DecryptBucket>();
+
+  /** Shared by new addresses while every bucket in the table is in use */
+  private static decryptOverflow?: DecryptBucket;
+
+  /**
+   * Clear the encrypted request limit (tests)
+   *
+   * @static
+   */
+  public static resetDecryptLimit(): void {
+    Endpoints.decryptTokens.clear();
+    Endpoints.decryptOverflow = undefined;
+  }
+
+  /**
+   * Take one token for a request that needs an RSA decrypt, from an address
+   * that is not a neighbour. Token bucket per address (IPv6 by /64):
+   * security.encryptedRequestBurst requests (default 4), then
+   * security.encryptedRequestRate more each second (default 2).
+   *
+   * At most MAX_DECRYPT_ADDRESSES buckets are kept, in order of last use.
+   * When the table is full, buckets at the front that have refilled are
+   * dropped; a bucket that has not refilled is kept. When none can be
+   * dropped, a new address is charged to one shared bucket instead, which
+   * allows DECRYPT_OVERFLOW_FACTOR times the per-address rate.
+   *
+   * @static
+   * @param {string} remoteAddr
+   * @returns {boolean} false when the address has to wait
+   */
+  public static takeDecryptToken(remoteAddr: string): boolean {
+    const security = ActiveOptions.get<any>("security", {}) || {};
+    const positive = (value: unknown, fallback: number) =>
+      typeof value === "number" && Number.isFinite(value) && value > 0 ? value : fallback;
+    const perSecond = positive(security.encryptedRequestRate, 2);
+    const burst = Math.max(1, positive(security.encryptedRequestBurst, 4));
+    const refill = (bucket: DecryptBucket, now: number): boolean => {
+      bucket.tokens = Math.min(
+        bucket.burst,
+        bucket.tokens + ((now - bucket.at) / 1000) * bucket.perSecond
+      );
+      bucket.at = now;
+      return bucket.tokens >= bucket.burst;
+    };
+
+    const address = addressGroup(remoteAddr);
+    const now = Date.now();
+    const table = Endpoints.decryptTokens;
+    let bucket = table.get(address);
+    if (bucket) {
+      refill(bucket, now);
+    } else {
+      while (table.size >= MAX_DECRYPT_ADDRESSES) {
+        const [oldest, front] = table.entries().next().value as [string, DecryptBucket];
+        if (!refill(front, now)) break;
+        table.delete(oldest);
+      }
+      if (table.size >= MAX_DECRYPT_ADDRESSES) {
+        if (!Endpoints.decryptOverflow) {
+          Endpoints.decryptOverflow = {
+            tokens: burst * DECRYPT_OVERFLOW_FACTOR,
+            at: now,
+            burst: burst * DECRYPT_OVERFLOW_FACTOR,
+            perSecond: perSecond * DECRYPT_OVERFLOW_FACTOR,
+          };
+        }
+        bucket = Endpoints.decryptOverflow;
+        refill(bucket, now);
+        if (bucket.tokens < 1) return false;
+        bucket.tokens -= 1;
+        return true;
+      }
+      bucket = { tokens: burst, at: now, burst, perSecond };
+    }
+    if (bucket.tokens < 1) return false;
+    bucket.tokens -= 1;
+    // Only an admitted request moves the bucket to the most recent
+    table.delete(address);
+    table.set(address, bucket);
+    return true;
+  }
+
   /**
    * Control how oftern to rebase
    *
@@ -3310,6 +3408,16 @@ export class Endpoints {
         data = Buffer.alloc(0);
       } else if (encryptHeader) {
         ActiveLogger.info("Encrypted Transaction Inbound");
+        if (
+          !(remoteAddr && host.neighbourhood.checkFirewall(remoteAddr)) &&
+          !Endpoints.takeDecryptToken(remoteAddr)
+        ) {
+          ActiveLogger.warn(`Encrypted request limit reached for ${remoteAddr}`);
+          return reject({
+            statusCode: 429,
+            content: "Too Many Encrypted Requests",
+          });
+        }
         try {
           // A client's encrypted body: security.maxEncryptedBodyBytes, 256 KiB
           // unless set
@@ -3357,6 +3465,13 @@ export class Endpoints {
                 !!remoteAddr &&
                 host.neighbourhood.checkFirewall(remoteAddr, reference) &&
                 host.neighbourhood.isMember(reference);
+              if (!fromNeighbour && !Endpoints.takeDecryptToken(remoteAddr)) {
+                ActiveLogger.warn(`Encrypted request limit reached for ${remoteAddr}`);
+                return reject({
+                  statusCode: 429,
+                  content: "Too Many Encrypted Requests",
+                });
+              }
               const limit = fromNeighbour
                 ? ActiveCrypto.KeyPair.maxDecryptBytes
                 : ActiveCrypto.KeyPair.decryptLimit(
