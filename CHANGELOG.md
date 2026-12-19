@@ -1,6 +1,6 @@
 # Activeledger Changelog
 
-## [5.12.0] - unreleased
+## [5.12.0] - 2026-12-19
 
 A performance and memory release, with hardening of the node's inputs. Nothing a node computes changes and no document on
 disk changes. On a four node loopback network (300 users, open-loop test, same machine, master against this release) the
