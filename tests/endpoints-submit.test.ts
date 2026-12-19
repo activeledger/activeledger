@@ -127,6 +127,25 @@ describe("Endpoints transaction submission (Activeledger)", () => {
       expect(pendingCalls).to.have.length(0);
     });
 
+    it("refuses a transaction with a repeated or cyclic object, or nested past the limit", async () => {
+      const { host, pendingCalls } = makeHost({ replies: [] });
+      const cyclic: any = { publicKey: "k" };
+      cyclic.self = cyclic;
+      const shared = { v: 1 };
+      let deep: any = {};
+      for (let i = 0; i < Endpoints.TREE_MAX_DEPTH + 5; i++) deep = { d: deep };
+      for (const extra of [{ signer: cyclic }, { a: shared, b: shared }, { deep }]) {
+        const reply = await Endpoints.ExternalInitalise(
+          host,
+          tx({ $tx: { ...tx().$tx, $i: { ...tx().$tx.$i, ...extra } } }),
+          "1.2.3.4",
+          db()
+        );
+        expect(reply).to.deep.equal(failure(`Invalid key ${Endpoints.TREE_LIMIT}`));
+      }
+      expect(pendingCalls).to.have.length(0);
+    });
+
     it("reports an expired transaction as a failure inside a 200", async () => {
       const { host } = makeHost({ replies: [] });
       const reply = await Endpoints.ExternalInitalise(

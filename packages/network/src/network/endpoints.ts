@@ -1626,22 +1626,54 @@ export class Endpoints {
   /** Own keys a transaction may not carry, at any depth */
   private static readonly RESERVED_KEYS = ["__proto__", "constructor", "prototype"];
 
+  /** Deepest nesting and most values a transaction body is walked to */
+  public static readonly TREE_MAX_DEPTH = 256;
+  public static readonly TREE_MAX_NODES = 1_000_000;
+
+  /** What reservedKey and treeProblem answer for a body past those limits */
+  public static readonly TREE_LIMIT = "(repeated object or past the size limit)";
+
   /**
-   * The first reserved key (RESERVED_KEYS) found in value, at any depth
+   * Walks value as a tree. Answers TREE_LIMIT when an object appears more
+   * than once (shared or cyclic), or the walk passes TREE_MAX_DEPTH or
+   * TREE_MAX_NODES; else the first own key stop() accepts, or undefined.
+   */
+  private static walkTree(
+    value: unknown,
+    stop: (key: string) => boolean
+  ): string | undefined {
+    const seen = new WeakSet<object>();
+    const stack: [unknown, number][] = [[value, 0]];
+    let nodes = 0;
+    while (stack.length) {
+      const [next, depth] = stack.pop()!;
+      if (++nodes > Endpoints.TREE_MAX_NODES) return Endpoints.TREE_LIMIT;
+      if (!next || typeof next !== "object") continue;
+      if (seen.has(next) || depth > Endpoints.TREE_MAX_DEPTH) {
+        return Endpoints.TREE_LIMIT;
+      }
+      seen.add(next);
+      for (const key of Object.keys(next)) {
+        if (stop(key)) return key;
+        stack.push([(next as any)[key], depth + 1]);
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * The first reserved key (RESERVED_KEYS) found in value, at any depth, or
+   * TREE_LIMIT (see walkTree)
    *
    * @returns {string | undefined}
    */
   public static reservedKey(value: unknown): string | undefined {
-    const stack: unknown[] = [value];
-    while (stack.length) {
-      const next = stack.pop();
-      if (!next || typeof next !== "object") continue;
-      for (const key of Object.keys(next)) {
-        if (Endpoints.RESERVED_KEYS.includes(key)) return key;
-        stack.push((next as any)[key]);
-      }
-    }
-    return undefined;
+    return Endpoints.walkTree(value, (key) => Endpoints.RESERVED_KEYS.includes(key));
+  }
+
+  /** TREE_LIMIT when value is not a plain tree within the limits, else undefined */
+  public static treeProblem(value: unknown): string | undefined {
+    return Endpoints.walkTree(value, () => false);
   }
 
   public static filterPrefix(streamId: string): string {
@@ -3552,7 +3584,13 @@ export class Endpoints {
           // A binary body can carry values JSON cannot (NaN, Infinity, dates,
           // sets, typed arrays). $tx is signed and stored as JSON, so it is
           // taken as JSON would give it.
+          // The decoder can return one object in several places (or inside
+          // itself), which JSON would write out again each time: such a body
+          // is refused before it is converted.
           if (bodyObject && typeof bodyObject.$tx === "object" && bodyObject.$tx !== null) {
+            if (Endpoints.treeProblem(bodyObject)) {
+              return reject({ statusCode: 400, content: "Invalid Transaction" });
+            }
             bodyObject.$tx = JSON.parse(JSON.stringify(bodyObject.$tx));
           }
         }
