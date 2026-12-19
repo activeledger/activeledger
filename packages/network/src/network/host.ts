@@ -31,6 +31,7 @@ import {
   ActiveGZip,
   ActiveClone,
 } from "@activeledger/activeoptions";
+import { clientAddress, normaliseAddress } from "@activeledger/activeutilities";
 import { ActiveProtocol } from "@activeledger/activeprotocol";
 import { ActiveCrypto } from "@activeledger/activecrypto";
 import { ActiveLogger, ActiveTiming } from "@activeledger/activelogger";
@@ -763,6 +764,15 @@ export class Host extends Home {
               }
             }
           }
+        } else if (entry.$nodes && typeof entry.$nodes === "object") {
+          // Any other $nodes from a neighbour keeps only the entries of nodes
+          // in the neighbourhood
+          for (const ref of Object.keys(entry.$nodes)) {
+            if (ref !== this.reference && !this.neighbourhood.isMember(ref)) {
+              ActiveLogger.warn(`${entry.$umid}: dropped a vote from ${ref}, not a node in the neighbourhood`);
+              delete entry.$nodes[ref];
+            }
+          }
         }
 
         if (forceRestart && this.processPending[entry.$umid]) {
@@ -965,6 +975,53 @@ export class Host extends Home {
     });
   }
 
+  /** Peers already reported for a PROXY header that was not used */
+  private static proxyWarned = new Set<string>();
+
+  /**
+   * A request carried a PROXY protocol header. When its address was not
+   * used (the peer is not in security.trustedProxies), say so once per peer.
+   *
+   * @private
+   * @static
+   */
+  private static proxyHeaderSeen(peer: string, proxied: string, used: string): void {
+    const from = normaliseAddress(peer);
+    if (used !== from || normaliseAddress(proxied) === from) return;
+    if (Host.proxyWarned.has(from) || Host.proxyWarned.size >= 1024) return;
+    Host.proxyWarned.add(from);
+    ActiveLogger.warn(
+      `PROXY protocol header from ${from} ignored: it is not listed in security.trustedProxies`
+    );
+  }
+
+  /**
+   * Warns about security.trustedProxies entries that are not an IP address:
+   * entries are compared as exact addresses, so a range or a host name
+   * matches nothing.
+   *
+   * @private
+   * @static
+   * @returns {string[]} the entries that are not used
+   */
+  private static checkTrustedProxies(): string[] {
+    const list = ActiveOptions.get<any>("security", {})?.trustedProxies;
+    if (list === undefined) return [];
+    const entries = Array.isArray(list) ? list : [list];
+    const unused = entries.filter(
+      (entry: unknown) => typeof entry !== "string" || !net.isIP(normaliseAddress(entry))
+    );
+    for (const entry of unused) {
+      ActiveLogger.warn(
+        `security.trustedProxies entry ${JSON.stringify(entry)} is not an IP address and is not used (ranges and host names are not supported)`
+      );
+    }
+    if (!Array.isArray(list)) {
+      ActiveLogger.warn("security.trustedProxies must be a list of IP addresses; it is not used");
+    }
+    return unused;
+  }
+
   /**
    * Should this node run the P2P TCP server (`p2pStreamServer`)
    *
@@ -973,6 +1030,32 @@ export class Host extends Home {
    */
   private static p2pServerWanted(): boolean {
     return ActiveOptions.get<boolean>("p2pStreamServer", false);
+  }
+
+  /**
+   * Most connections the P2P TCP server holds at once (`p2pMaxConnections`).
+   * Only neighbours are kept, so the default leaves plenty of room.
+   *
+   * @private
+   * @static
+   */
+  private static p2pMaxConnections(): number {
+    const value = ActiveOptions.get<number>("p2pMaxConnections", 1024);
+    return Number.isInteger(value) && value > 0 ? value : 1024;
+  }
+
+  /**
+   * How long a P2P connection may send nothing before it is closed
+   * (`p2pIdleTimeoutSeconds`, 0 for never). The P2P stream has no keepalive
+   * of its own, so this is long: a neighbour whose connection is closed
+   * reconnects within seconds and sends over HTTP until it has.
+   *
+   * @private
+   * @static
+   */
+  private static p2pIdleTimeoutMs(): number {
+    const value = ActiveOptions.get<number>("p2pIdleTimeoutSeconds", 300);
+    return typeof value === "number" && value >= 0 ? value * 1000 : 300000;
   }
 
   /**
@@ -985,7 +1068,23 @@ export class Host extends Home {
   private p2pConnection(socket: net.Socket): void {
     // See P2PClient: without this every framed reply waits on Nagle.
     socket.setNoDelay(true);
+    // Only a neighbour may use this socket: the same address check as
+    // /a/init over HTTP, made before anything is read
+    const remote = clientAddress(socket.remoteAddress || "");
+    if (!remote || !this.neighbourhood.checkFirewall(remote)) {
+      ActiveLogger.warn(`P2P TCP connection refused from ${socket.remoteAddress}`);
+      socket.destroy();
+      return;
+    }
     ActiveLogger.info(`P2P TCP connection accepted from ${socket.remoteAddress}`);
+    const idle = Host.p2pIdleTimeoutMs();
+    if (idle) {
+      socket.setTimeout(idle);
+      socket.on("timeout", () => {
+        ActiveLogger.info(`P2P TCP connection from ${socket.remoteAddress} idle, closing`);
+        socket.destroy();
+      });
+    }
     let chunks: Buffer[] = [];
     let bufferLength = 0;
 
@@ -1003,6 +1102,19 @@ export class Host extends Home {
         // the frame to arrive - O(n^2) for an n-segment message.
         const header = peekBytes(chunks, 44);
         const length = header.readUInt32BE(40);
+
+        // A frame holds at least its encoding byte, and no more than an
+        // HTTP request body may. The stream cannot be resynchronised
+        // after a bad length, so the connection is closed.
+        if (length === 0 || length > Host.maxRequestBytes) {
+          ActiveLogger.warn(
+            `P2P frame length ${length} refused from ${socket.remoteAddress}, closing`
+          );
+          chunks = [];
+          bufferLength = 0;
+          socket.destroy();
+          return;
+        }
 
         if (bufferLength >= 44 + length) {
           // Frame complete - now it's safe/necessary to do the one
@@ -1022,7 +1134,11 @@ export class Host extends Home {
           // becoming an unhandled rejection from this async handler.
           let tx: any;
           try {
-            tx = await ActiveClone.deserialize(item);
+            // msgpack, optionally gzip bounded by the request limit; never V8
+            tx = await ActiveClone.deserialize(item, {
+              trusted: false,
+              maxOutputLength: Host.maxRequestBytes,
+            });
           } catch (error) {
             ActiveLogger.warn(
               error,
@@ -1035,7 +1151,7 @@ export class Host extends Home {
               headers: { "X-Activeledger": senderRef },
               method: "POST",
               url: "/a/init",
-              connection: { remoteAddress: socket.remoteAddress || "127.0.0.1" },
+              connection: { remoteAddress: remote },
             },
             null as any,
             tx,
@@ -1065,11 +1181,14 @@ export class Host extends Home {
     // A neighbour just became home: send it the transactions still in flight
     Neighbour.onHome = (reference) => this.peerHome(reference);
 
+    Host.checkTrustedProxies();
+
     if (Host.p2pServerWanted()) {
       // Start P2P TCP Server
       this.p2pServer = net.createServer((socket: net.Socket) =>
         this.p2pConnection(socket)
       );
+      this.p2pServer.maxConnections = Host.p2pMaxConnections();
 
       // P2P port is main port + 1
       const p2pPort = parseInt(ActiveInterfaces.getBindingDetails("port")) + 1;
@@ -1177,24 +1296,15 @@ export class Host extends Home {
       const method = req.getMethod().toUpperCase();
       const url = req.getUrl();
 
-      let ipFrom = Buffer.from(
-        res.getProxiedRemoteAddressAsText().byteLength
-          ? res.getProxiedRemoteAddressAsText()
-          : res.getRemoteAddressAsText()
-      ).toString();
-
-      if (ipFrom.indexOf(":") !== -1) {
-        // Convert it to ip4 (this should be save as just for firewall)
-        const ip6 = this.parseIp6(ipFrom);
-        ipFrom =
-          (ip6[6] >> 8) +
-          "." +
-          (ip6[6] & 0xff) +
-          "." +
-          (ip6[7] >> 8) +
-          "." +
-          (ip6[7] & 0xff);
-      }
+      // The socket's own address; a PROXY protocol address only from a trusted proxy
+      const peer = Buffer.from(res.getRemoteAddressAsText()).toString();
+      const proxied = Buffer.from(res.getProxiedRemoteAddressAsText()).toString();
+      const ipFrom = clientAddress(
+        peer,
+        proxied,
+        ActiveOptions.get<any>("security", {})?.trustedProxies
+      );
+      if (proxied) Host.proxyHeaderSeen(peer, proxied, ipFrom);
 
       if (method === "POST") {
         // Read from Buffer - bounded, so one request cannot exhaust memory.
@@ -1280,7 +1390,8 @@ export class Host extends Home {
             Endpoints.postConvertor(
               this,
               bundles[i],
-              (headers["x-activeledger-encrypt"] as unknown as boolean) || false
+              (headers["x-activeledger-encrypt"] as unknown as boolean) || false,
+              ipFrom
             )
               .then((body) => {
                 // Post Converted, Continue processing
@@ -1456,31 +1567,6 @@ export class Host extends Home {
       });
     });
   }
-  // https://stackoverflow.com/questions/2786632/how-can-i-convert-ipv6-address-to-ipv4-address/23147817#23147817
-  private parseIp6(str: string) {
-    //init
-    var ar = new Array();
-    for (var i = 0; i < 8; i++) ar[i] = 0;
-    //check for trivial IPs
-    if (str == "::") return ar;
-    //parse
-    var sar = str.split(":");
-    var slen = sar.length;
-    if (slen > 8) slen = 8;
-    var j = 0;
-    for (var i = 0; i < slen; i++) {
-      //this is a "::", switch to end-run mode
-      if (i && sar[i] == "") {
-        j = 9 - slen + i;
-        continue;
-      }
-      ar[j] = parseInt("0x0" + sar[i]);
-      j++;
-    }
-
-    return ar;
-  }
-
   private async makeSureNotBuffer(obj: unknown): Promise<unknown>;
   private async makeSureNotBuffer(obj: {
     type: string;
@@ -2393,7 +2479,12 @@ export class Host extends Home {
     // Ask for locks
     // Use set to filter unique then back to array (or in loop)
 
-    if (!v.$$labelOrKey) {
+    // Reuse the list only when it is a list of stream names; otherwise work
+    // it out from the transaction
+    if (
+      !Array.isArray(v.$$labelOrKey) ||
+      !v.$$labelOrKey.every((s: unknown) => typeof s === "string")
+    ) {
       const outputs = this.labelOrKey(v.$tx.$o);
       if (!v.$selfsign) {
         v.$$labelOrKey = [
@@ -3646,9 +3737,9 @@ export class Host extends Home {
   private isLoopback(remoteAddr?: string): boolean {
     if (!remoteAddr) return false;
     const addr = remoteAddr.startsWith("::ffff:") ? remoteAddr.slice(7) : remoteAddr;
-    // The listener folds IPv6 into dotted form before this runs, and "::1"
-    // comes out of that as 0.0.0.1.
-    return addr === "::1" || addr === "0.0.0.1" || addr.startsWith("127.");
+    // The listener folds only IPv4-mapped addresses into dotted form, so
+    // IPv6 loopback arrives as "::1".
+    return addr === "::1" || addr.startsWith("127.");
   }
 
   private firewallCheck(requester: string, remoteAddr: string): boolean {

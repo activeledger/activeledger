@@ -22,6 +22,8 @@ The node reads `./config.json` from the folder it is started in (or the file giv
 | `remote` | Allow `GET /a/admin-reload` to reload this file without a restart. Only this host or a neighbour may call it. | `false` |
 | `p2pStream` | Send consensus traffic to neighbours over a TCP connection instead of HTTP. | `true` |
 | `p2pStreamServer` | Accept that TCP traffic. It listens on `port + 1` (5261 by default). | `true` |
+| `p2pIdleTimeoutSeconds` | Close a TCP stream connection that has sent nothing for this long; the neighbour reconnects a few seconds later. `0` never closes one. | `300` |
+| `p2pMaxConnections` | Most TCP stream connections held at once. | `1024` |
 | `p2pQuietReplies` | Do not answer a neighbour's message with this node's vote when that vote was already handed to it, which removes about a third of the messages between nodes on a busy network. A neighbour that never gets the vote is sent it again after `p2pResendMs`, doubling the wait each try, so a dropped message costs a delay and not a vote. Inter-node comms (INC) keep answering as before. Safe in a mixed network. On by default; set `false` to turn it off. | `true` |
 | `p2pResendMs` | First wait, in milliseconds, before this node sends its vote again to a neighbour that has not sent anything back (`p2pQuietReplies`). Doubles each try, up to 5 tries. Minimum 10. | `250` |
 | `p2pSlimReplies` | Answer a neighbour's message over `p2pStream` with just the vote, not the whole transaction again. About half the bytes between nodes, and a higher sustained rate on a busy network. Safe in a mixed network: a node that is not on this release already reads such a message correctly. Has no effect on the signed or encrypted HTTP path. On by default; set `false` to turn it off. | `true` |
@@ -91,6 +93,10 @@ All of these are off unless you turn them on.
 | Key | What it does | Default |
 |---|---|---|
 | `security.signedConsensus` | Nodes sign every message they send each other. | `false` |
+| `security.maxEncryptedBodyBytes` | The largest plaintext of a request sent with `X-Activeledger-Encrypt`, and of an encrypted consensus packet that is not from a checked neighbour. The plaintext is the base64 text of the body, so the default allows a body of about 96 KiB. At most 4 MiB. | `131072` |
+| `security.encryptedBlockRate` | RSA blocks (100 characters of plaintext each) that one address that is not a neighbour may have decrypted per second, after the burst. IPv6 addresses are counted by /64. | `500` |
+| `security.encryptedBlockBurst` | How many such blocks one address may have decrypted at once. Never less than one request of `security.maxEncryptedBodyBytes` needs with the node's key, so a large `maxEncryptedBodyBytes` raises it (4 MiB: about 42,000 blocks). Addresses of configured neighbours are not limited. | `1400` |
+| `security.maxDecryptBytes` | The largest plaintext of an encrypted consensus packet or reply from a neighbour. At most 4 MiB. | `2097152` |
 | `security.encryptedConsensus` | Nodes encrypt those messages. With either of these on, consensus goes over HTTP, not the TCP stream. | `false` |
 | `security.hardenedKeys` | Every transaction must give a new public key (`$nhpk`) for the identities it uses, so a key is used once. | `false` |
 | `security.signedOutputs` | Output streams must be signed too, not only inputs. | `false` |
@@ -103,6 +109,7 @@ All of these are off unless you turn them on.
 | `security.namespace.<namespace>.policy.allowDatabases` | `true` lets contracts of that namespace use every custom database on the node's storage; a list of database names (`["activeledger_wallets"]`) lets them use exactly those and no others (`["*"]` is the same as `true`). Custom databases are those (a name that starts `activeledger` with more after it, such as `activeledger_wallets`), GET and POST on the document routes only. Prefer the list. Like the other namespace policy flags it is also what the deploy scan checks: a contract whose source names a custom database path is refused at deploy unless the flag is set, and the node's own databases are refused whatever the flag. It never opens the node's own databases or anything that mentions `volatile`. Only `true` or a list counts. Custom databases are shared by every namespace that is allowed them. | not set |
 | `security.namespace.<namespace>.policy.allowLocalhost` | `true` lets contracts of that namespace connect to this machine (localhost, `127.x`, `::1`) on ports other than the storage's, and write such a URL in their source. From build 50600 a contract is otherwise refused those connections and the deploy scan refuses the URL. It never opens the storage port: the always-refused list under `security.contractEgress.storage` still applies. Only the value `true` counts. | not set |
 | `security.maxRequestBytes` | The largest request body the node accepts. | `16777216` (16 MB) |
+| `security.trustedProxies` | Addresses of proxies allowed to name the client address with a PROXY protocol header, for example `["10.0.0.2"]`. From any other address the header is ignored and the connection's own address is used for the neighbour and loopback checks. See [Security](security.md). | `[]` |
 | `security.deploy.allowlist` | List of identity stream ids. When set, only those identities may claim a namespace or deploy a contract. | not set |
 | `security.deploy.enforceContractOwnership` | Only the identity that deployed a contract may update it. | `false` |
 
@@ -133,6 +140,7 @@ Read by `activerestore --full`. A generated file has no `restore` section, and e
 | `restore.throttle.batchPauseMs` | Extra pause after each batch. | `200` |
 | `restore.throttle.slowMs` | A fetch slower than this doubles the back-off. | `400` |
 | `restore.throttle.maxBackoffMs` | The most back-off added to each pause. | `5000` |
+| `restore.maxStreams` | The most stream ids read from one node's stream list. A longer list is cut there, logged, and the restore exits 1 after restoring what it read. | `10000000` |
 | `restore.history` | `false` skips the history pass. Or an object with `minAgree`, `walkLimit` (default `1000000`), `hopDelayMs` (default `50`). | on |
 
 See [Restoring a node](restore.md) for what these mean in practice.

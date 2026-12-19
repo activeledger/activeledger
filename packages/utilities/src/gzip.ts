@@ -24,6 +24,8 @@
 import * as zlib from "zlib";
 import { promisify } from "util";
 
+const gunzipAsync = promisify(zlib.gunzip) as (data: Buffer, options: zlib.ZlibOptions) => Promise<Buffer>;
+
 /**
  * Promis wrappers to native gzip
  *
@@ -37,7 +39,19 @@ export class ActiveGZip {
 	public static gzip: (data: string | Buffer) => Promise<Buffer> = promisify(zlib.gzip);
 
 	/**
-	 * Uncompress data
+	 * Inflate limit where no other limit applies to the data: a response to
+	 * ActiveRequest and a request body to ActiveHttpd. Neither has a size
+	 * limit of its own, so this is kept well above the node's 16 MB request
+	 * limit (security.maxRequestBytes) to leave room for a reply that carries
+	 * a large transaction back.
 	 */
-	public static ungzip: (data: Buffer) => Promise<Buffer> = promisify(zlib.gunzip);
+	public static readonly MAX_INFLATED_BYTES = 64 * 1024 * 1024;
+
+	/**
+	 * Uncompress data. Give maxOutputLength for data from outside the node:
+	 * a few KB of gzip can inflate to gigabytes. Past the limit it rejects
+	 * with code ERR_BUFFER_TOO_LARGE.
+	 */
+	public static ungzip: (data: Buffer, options?: { maxOutputLength?: number }) => Promise<Buffer> =
+		(data, options) => gunzipAsync(data, options || {});
 }

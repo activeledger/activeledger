@@ -103,6 +103,8 @@ interface IVMContractReferenceData {
   inputs: ActiveDefinitions.LedgerStream[];
   /** Lock fields of the loaded streams, copied before the contract runs */
   lockOf?: (stream: string) => ActiveDefinitions.IMeta | undefined;
+  /** Owner fields of the loaded streams before the contract ran (ReadLock.owners) */
+  ownerOf?: (stream: string) => { [field: string]: string | undefined } | undefined;
   tx: ActiveDefinitions.LedgerTransaction;
   key: number;
 }
@@ -143,6 +145,10 @@ export interface IVirtualMachine {
   getLoadedLocks?(
     umid: string
   ): ((stream: string) => ActiveDefinitions.IMeta | undefined) | undefined;
+
+  getLoadedOwners?(
+    umid: string
+  ): ((stream: string) => { [field: string]: string | undefined } | undefined) | undefined;
 
   initialise(
     payload: IVMDataPayload,

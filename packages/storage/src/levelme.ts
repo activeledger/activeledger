@@ -1,9 +1,5 @@
 import { createHash } from "crypto";
 import * as fs from "fs";
-import {
-  createWriteStream,
-  createReadStream,
-} from "fs";
 import { ActiveLogger } from "@activeledger/activelogger";
 import { EventEmitter } from "events";
 import { newLineTransform } from "./newlinestream";
@@ -274,15 +270,28 @@ export class LevelMe {
     if (!filename) {
       filename = `${Date.now()}.alb`;
     }
-    await fs.promises.writeFile(`${filename}.status`, filename);
-    const writer = createWriteStream(filename);
+    // Never over an existing file or status file: opening fails with EEXIST
+    const handle = await fs.promises.open(filename, "wx");
+    try {
+      await fs.promises.writeFile(`${filename}.status`, filename, { flag: "wx" });
+    } catch (err) {
+      await handle.close();
+      await fs.promises.unlink(filename).catch(() => undefined);
+      throw err;
+    }
+    const writer = handle.createWriteStream();
 
     return new Promise((resolve, reject) => {
+      // A failed backup closes its file (the status file stays, to show it failed)
+      const fail = (err: unknown) => {
+        writer.destroy();
+        reject(err);
+      };
       // Values are stored serialised (binary), not as text, so each one is
       // written as the JSON of its document, one per line - what restore()
       // reads back. Kept in stream order.
       let queue: Promise<void> = Promise.resolve();
-      writer.on("error", reject);
+      writer.on("error", fail);
       this.driver
         .createValueStream()
         .on("data", (data: any) => {
@@ -293,19 +302,19 @@ export class LevelMe {
           // Reported by the end handler
           queue.catch(() => { });
         })
-        .on("error", reject)
+        .on("error", fail)
         .on("end", async () => {
           try {
             await queue;
             // Resolve only once the file is fully written
-            await new Promise<void>((done, fail) => {
-              writer.on("error", fail);
+            await new Promise<void>((done, failed) => {
+              writer.on("error", failed);
               writer.end(done);
             });
             await fs.promises.unlink(`${filename}.status`);
             resolve(undefined);
           } catch (err) {
-            reject(err);
+            fail(err);
           }
         });
     });
@@ -317,13 +326,21 @@ export class LevelMe {
    * @param {string} filename
    */
   public async restore(filename: string) {
-    await fs.promises.writeFile(`${filename}.status`, "running");
+    // Open the source first, so a missing file leaves no status file behind
+    const source = await fs.promises.open(filename, "r");
+    try {
+      // Never over an existing status file (another restore of this file)
+      await fs.promises.writeFile(`${filename}.status`, "running", { flag: "wx" });
+    } catch (err) {
+      await source.close();
+      throw err;
+    }
 
     return new Promise((resolve, reject) => {
       // Writes run one after another so the restore has finished when this
       // resolves, not merely when the file has been read
       let queue: Promise<void> = Promise.resolve();
-      const reader = createReadStream(filename);
+      const reader = source.createReadStream();
       // pipe() does not forward a source's errors (a missing file)
       reader.on("error", reject);
       reader

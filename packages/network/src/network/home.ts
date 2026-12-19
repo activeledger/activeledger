@@ -214,6 +214,11 @@ export class Home extends Neighbour {
     );
 
     // Assign static identity
+    // The largest plaintext an encrypted packet from a neighbour may carry
+    ActiveCrypto.KeyPair.maxDecryptBytes = ActiveCrypto.KeyPair.decryptLimit(
+      ActiveOptions.get<any>("security", {})?.maxDecryptBytes,
+      2 * 1024 * 1024
+    );
     Home.identity = new ActiveCrypto.KeyPair(
       "rsa",
       identityConfig.prv.pkcs8pem
@@ -284,8 +289,8 @@ export class Home extends Neighbour {
    * @param {*} data
    * @returns {*}
    */
-  public decrypt(data: any): any {
-    return Home.identity.decrypt(data);
+  public decrypt(data: any, maxBytes?: number): any {
+    return Home.identity.decrypt(data, "base64", maxBytes);
   }
 
   /**

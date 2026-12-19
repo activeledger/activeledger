@@ -38,6 +38,35 @@ export const isValidDbName = (name: string): boolean =>
   /^activeledger[A-Za-z0-9_-]{0,64}$/.test(name);
 
 /**
+ * The path of a backup file named by an HTTP request, inside the backup
+ * folder, or null when the name is not allowed. Only a plain name of
+ * letters, digits, ".", "_" and "-" is allowed, not starting with "." and
+ * not config.json or a copy of it.
+ * A name ending ".status" is refused too: that is the status file a running
+ * backup or restore keeps next to its file. So are a name ending in "." or
+ * "-" and the Windows device names (CON, PRN, AUX, NUL, COM1-9, LPT1-9).
+ *
+ * @param {string} folder the backup folder
+ * @param {unknown} filename
+ * @returns {(string | null)}
+ */
+export const backupFilePath = (folder: string, filename: unknown): string | null => {
+  if (
+    typeof filename !== "string" ||
+    !/^[A-Za-z0-9._-]{1,200}$/.test(filename) ||
+    filename.startsWith(".") ||
+    /^config\.json/i.test(filename) ||
+    /\.status$/i.test(filename) ||
+    /[.-]$/.test(filename) ||
+    // Device names on Windows, with or without an extension
+    /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(filename)
+  ) {
+    return null;
+  }
+  return folder + "/" + filename;
+};
+
+/**
  * Checks for the existant of _id if not ads it and returns
  *
  * @param {*} doc

@@ -25,6 +25,11 @@ import { ActiveLogger } from "@activeledger/activelogger";
 import { ActiveCrypto } from "@activeledger/activecrypto";
 import { ActiveOptions } from "@activeledger/activeoptions";
 import { Neighbour } from "./neighbour";
+import { normaliseAddress } from "@activeledger/activeutilities";
+
+/** A host as the firewall compares it: brackets removed, IPv6 in short form */
+const firewallAddress = (host: string): string =>
+  normaliseAddress(String(host ?? "").replace(/^\[(.*)\]$/, "$1"));
 
 export { NeighbourStatus } from "./neighbourstatus";
 import { NeighbourStatus } from "./neighbourstatus";
@@ -127,9 +132,9 @@ export class Neighbourhood {
           this.neighbours[neighbour[i].reference] = neighbour[i];
           this.houses++;
           // Add IP to firewall
-          this.firewall[neighbour[i].getAddress().host] = neighbour[i].reference;
+          this.firewall[firewallAddress(neighbour[i].getAddress().host)] = neighbour[i].reference;
           // Invert it for multi node hosting
-          this.firewall[neighbour[i].reference] = neighbour[i].getAddress().host;
+          this.firewall[neighbour[i].reference] = firewallAddress(neighbour[i].getAddress().host);
         } else {
           // Remove graceful (Being allow back in, Internal Refresh)
           this.neighbours[neighbour[i].reference].graceStop = false;
@@ -141,9 +146,9 @@ export class Neighbourhood {
         this.neighbours[neighbour.reference] = neighbour;
         this.houses++;
         // Add IP to firewall
-        this.firewall[neighbour.getAddress().host] = neighbour.reference;
+        this.firewall[firewallAddress(neighbour.getAddress().host)] = neighbour.reference;
         // Invert it for multi node hosting
-        this.firewall[neighbour.reference] = neighbour.getAddress().host;
+        this.firewall[neighbour.reference] = firewallAddress(neighbour.getAddress().host);
       } else {
         // Remove graceful (Being allow back in, Internal Refresh)
         this.neighbours[neighbour.reference].graceStop = false;
@@ -240,13 +245,25 @@ export class Neighbourhood {
    * @returns {boolean}
    */
   public checkFirewall(remote: string, nodeRef?: string): boolean {
-    // IPv4 & IPv6 notation support
-    if (remote.substr(0, 7) == "::ffff:") remote = remote.substr(7);
+    // Same form as the configured hosts (IPv4-mapped folded to IPv4)
+    remote = firewallAddress(remote);
     if (nodeRef) {
       return this.firewall[remote] === nodeRef ? true : this.firewall[nodeRef] === remote
     } else {
       return this.firewall[remote] ? true : false
     }
+  }
+
+  /**
+   * Is this reference a node of the current neighbourhood: known and not
+   * removed by a reload (graceStop)
+   *
+   * @param {string} reference
+   * @returns {boolean}
+   */
+  public isMember(reference: string): boolean {
+    const neighbour = this.neighbours[reference];
+    return !!neighbour && !neighbour.graceStop;
   }
 
   /**

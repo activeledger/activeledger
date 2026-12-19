@@ -191,6 +191,7 @@ describe("Host with P2P and hybrid listeners (cov)", () => {
   describe("P2P stream server", () => {
     let seen: any[][];
     let realProcess: any;
+    let realFirewall: any;
     let sockets: net.Socket[];
 
     beforeEach(() => {
@@ -198,10 +199,14 @@ describe("Host with P2P and hybrid listeners (cov)", () => {
       sockets = [];
       realProcess = host.processEndpoints;
       host.processEndpoints = (...a: any[]) => seen.push(a);
+      // The P2P socket only takes connections from a neighbour's address
+      realFirewall = host.neighbourhood.checkFirewall;
+      host.neighbourhood.checkFirewall = (remote: string) => remote === "127.0.0.1";
       errors.length = 0;
     });
     afterEach(() => {
       host.processEndpoints = realProcess;
+      host.neighbourhood.checkFirewall = realFirewall;
       sockets.forEach((s) => s.destroy());
     });
 
@@ -298,6 +303,10 @@ describe("Host with P2P and hybrid listeners (cov)", () => {
       s.write(await frame("h".repeat(40), { $umid: "later" }));
       await until(() => seen.length === 2);
       expect(seen[1][2].$umid).to.equal("later");
+    });
+
+    it("limits how many connections the server holds", () => {
+      expect(host.p2pServer.maxConnections).to.equal(1024);
     });
 
     it("logs a socket error instead of crashing", async () => {
@@ -461,20 +470,6 @@ describe("Host private helpers (cov)", () => {
         }
         expect(err?.code).to.equal("ERR_BUFFER_TOO_LARGE");
       }
-    });
-  });
-
-  describe("parseIp6", () => {
-    const parse = (s: string) => H.parseIp6.call(host(), s);
-    it("expands the unspecified address and compressed runs of zero", () => {
-      expect(parse("::")).to.deep.equal([0, 0, 0, 0, 0, 0, 0, 0]);
-      expect(parse("::1")).to.deep.equal([0, 0, 0, 0, 0, 0, 0, 1]);
-      expect(parse("fe80::1")).to.deep.equal([0xfe80, 0, 0, 0, 0, 0, 0, 1]);
-      expect(parse("2001:db8::ff")).to.deep.equal([0x2001, 0xdb8, 0, 0, 0, 0, 0, 0xff]);
-    });
-    it("reads a full address group by group", () => {
-      expect(parse("1:2:3:4:5:6:7:8")).to.deep.equal([1, 2, 3, 4, 5, 6, 7, 8].map((n) => n));
-      expect(parse("0:0:0:0:0:ffff:7f00:1")).to.deep.equal([0, 0, 0, 0, 0, 0xffff, 0x7f00, 1]);
     });
   });
 

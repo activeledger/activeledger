@@ -374,7 +374,7 @@ async function perform(
             const raw = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
             // Back Compat gzip support
             if (encoding?.includes("gzip")) {
-              ActiveGZip.ungzip(raw)
+              ActiveGZip.ungzip(raw, { maxOutputLength: ActiveGZip.MAX_INFLATED_BYTES })
                 .then((plain: Buffer) => {
                   try {
                     done({ data: JSON.parse(plain.toString()) });

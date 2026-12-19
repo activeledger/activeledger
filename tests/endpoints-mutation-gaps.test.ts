@@ -251,6 +251,7 @@ describe("Endpoints - edges the tests did not pin (Activeprotocol)", () => {
     });
 
     it("is decrypted even when it looks like plain JSON", async () => {
+      Endpoints.resetDecryptLimit();
       let decrypted = 0;
       const host: any = {
         resentAs: async () => undefined, mayBeStored: () => true, rememberResent: () => undefined,

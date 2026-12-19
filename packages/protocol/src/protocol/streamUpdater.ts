@@ -298,6 +298,69 @@ export class StreamUpdater {
       }
     }
 
+    // Who owns a stream (an identity's namespace; a contract stream's
+    // namespace, owner, code and locks) is only changed by the default
+    // namespace. Checked against the state the stream was loaded with, found
+    // by the id the state is written under (as written, then without its
+    // prefix), or by the meta's id when the state has none. The state and
+    // meta must name the same stream. This runs at every build level.
+    if (this.entry.$tx?.$namespace !== "default") {
+      const owners = this.virtualMachine.getLoadedOwners?.(this.entry.$umid);
+      if (owners) {
+        for (const stream of this.streams) {
+          const id = stream.state?._id;
+          const metaId = String(stream.meta?._id ?? "").replace(/:stream$/, "");
+          const stateId = id === undefined || id === null ? "" : String(id);
+          if (
+            stateId &&
+            metaId &&
+            // Computed afresh: the cache maps an id to its prefixed form too
+            this.shared.filterPrefix(stateId, true) !== this.shared.filterPrefix(metaId, true)
+          ) {
+            return this.shared.raiseLedgerError(
+              1239,
+              new Error("A stream's state and meta must name the same stream")
+            );
+          }
+          const before = stateId
+            ? owners(stateId) ?? owners(this.shared.filterPrefix(stateId, true)) ?? (metaId ? owners(metaId) : undefined)
+            : metaId
+              ? owners(metaId)
+              : undefined;
+          // A stream that existed before this transaction is compared with
+          // its snapshot, and has to have one. Existing means a snapshot was
+          // found, or the state or meta carries a revision: storage writes a
+          // document without a revision only where none exists yet. Every
+          // stream a contract creates is exported with its meta, so a state
+          // exported without one has to be a stream the transaction loaded.
+          const existed =
+            !!before ||
+            !!stream.meta?._rev ||
+            !!(stream.state as any)?._rev ||
+            (stream.state !== undefined && !stream.meta);
+          if (existed && !before) {
+            return this.shared.raiseLedgerError(
+              1239,
+              new Error(`Stream ${metaId || stateId || "(no id)"} existed before this transaction and was not loaded by it`)
+            );
+          }
+          // A stream that was not loaded (one created by this transaction)
+          // may not carry an owner field
+          const changed = before
+            ? ReadLock.ownerChanged(before, stream.state)
+            : ReadLock.NEW_OWNER_FIELDS.filter(
+                (field) => (stream.state as any)?.[field] !== undefined
+              );
+          if (changed.length) {
+            return this.shared.raiseLedgerError(
+              1239,
+              new Error(`Stream ${id ?? "(new)"} owner fields can only be changed by the default namespace (${changed.join(", ")})`)
+            );
+          }
+        }
+      }
+    }
+
     this.buildReferenceStreams();
 
     // Any inputs left (Means not modified, Unmodified outputs can be ignored)

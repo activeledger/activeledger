@@ -12,6 +12,8 @@ A running node repairs small gaps on its own: the restore engine started beside 
 
 A full restore asks the other nodes, so they must be running, and this node must already be in their neighbourhood.
 
+A restore trusts what the other nodes agree on. With only one neighbour there is nothing to compare against: the restore rests on that neighbour's single answer, so restore from a network of at least three nodes where you can.
+
 ## Running a full restore
 
 Run it in the node's folder, where `config.json` and `.identity` are. The node's database must be running: leave the node running, or start only its database with `activeledger --db-only`.
@@ -22,8 +24,8 @@ activerestore --full
 
 It has no help output; it starts straight away. It is a job: it ends when it has finished (exit 0), or with exit 1 if it could not do its work. If it cannot reach the database it says `The node's database cannot be reached. Start the node (or its database with activeledger --db-only) and run the restore again` and exits 1. It logs `Starting Quick Full Restore`, then `Restore progress: 500/12000 (480 fetched, 20 already held)` every 500 documents, and runs three passes:
 
-1. **State.** It asks every other node for the list of streams it holds and the revision of each. For each stream it keeps the revision that enough nodes agree on (the same bar as SPI: the `consensus.reached` percentage of all nodes, less one for this node, rounded up) and fetches that copy. A stream this node already holds at that revision is skipped. A stream where no revision reaches that bar is left as it is.
-2. **Contract files and locks.** For every contract stream it rebuilds the compiled contract under `contracts/<namespace>/` from the source the ledger holds, and writes back the lock files the stream records. A version whose source it cannot find is logged with `Cannot rebuild` and skipped.
+1. **State.** It asks every other node for the list of streams it holds and the revision of each. For each stream it keeps the revision that enough nodes agree on (the same bar as SPI: the `consensus.reached` percentage of all nodes, less one for this node, rounded up) and fetches that copy: the document is written only when that many nodes send the identical document for that id at that revision, otherwise the stream is logged as `[Not restored]` with the reason. A stream this node already holds at that revision is skipped. A stream where no revision reaches that bar is left as it is.
+2. **Contract files and locks.** For every contract stream it rebuilds the compiled contract under `contracts/<namespace>/` from the source the ledger holds, and writes back the lock files the stream records. A version whose source it cannot find, or whose source does not have the hash the stream records for it, is logged with `Cannot rebuild` and skipped.
 3. **History.** The lowest priority pass: it walks each stream's chain of transactions back to the start and fetches any transaction document a majority of nodes still holds but this node does not. The node is already usable before this runs.
 
 It logs `Rebuild Complete`, `Restored N stream(s); M already held at the network's revision`, then `History Complete; ... K umid(s) recovered`, and exits. `N`, `M` and the `Running Total` and `Restore progress` figures count documents, although the log says streams: a stream's state, its `:stream` record and each of its `:umid` transaction records count one each, so 5 streams restore as about 27.

@@ -64,6 +64,26 @@ export interface P2PServerOptions {
   maxFrameBytes?: number;
   /** Default 3000ms. */
   handshakeTimeoutMs?: number;
+  /** Handshakes one address may start at once before it has to wait. Default 5. */
+  handshakeBurst?: number;
+  /**
+   * One more handshake is allowed per address each this many ms. Default
+   * 1000. A handshake that completes for a known peer does not count.
+   */
+  handshakeRefillMs?: number;
+}
+
+/** Most addresses the handshake limit keeps a bucket for */
+const MAX_HANDSHAKE_ADDRESSES = 4096;
+
+/** How many times the per-address rate the shared bucket allows */
+const OVERFLOW_FACTOR = 4;
+
+interface HandshakeBucket {
+  tokens: number;
+  at: number;
+  burst: number;
+  refillMs: number;
 }
 
 /**
@@ -82,6 +102,10 @@ export class P2PServer extends EventEmitter {
   public readonly connections = new Set<P2PConnection>();
   private sockets = new Set<net.Socket>();
   private handshaking = new Map<net.Socket, string>();
+  /** Handshakes each address may still start, and when that was worked out */
+  private handshakeTokens = new Map<string, HandshakeBucket>();
+  /** Shared by new addresses while every bucket in the table is in use */
+  private overflowTokens?: HandshakeBucket;
   private handlers = new Map<string, ChannelHandler>();
   private server: net.Server;
 
@@ -138,12 +162,93 @@ export class P2PServer extends EventEmitter {
     return new Promise((resolve) => this.server.close(() => resolve()));
   }
 
+  /**
+   * Token bucket per address: handshakeBurst handshakes, then one more each
+   * handshakeRefillMs. A handshake that completes for a known peer gives its
+   * token back, so only failed or abandoned handshakes use up the limit.
+   *
+   * At most MAX_HANDSHAKE_ADDRESSES buckets are kept, in order of last use.
+   * When the table is full, buckets at the front that have refilled are
+   * dropped; a bucket that has not refilled is kept. When none can be
+   * dropped, a new address is charged to one shared bucket instead, which
+   * allows OVERFLOW_FACTOR times the per-address rate across all of them.
+   * A cookie/retry round trip before the handshake is the longer-term way to
+   * tell new addresses apart under such a flood.
+   *
+   * @private
+   * @param {string} address
+   * @returns {boolean} false when the address has to wait
+   */
+  private takeHandshakeToken(address: string): boolean {
+    const bucket = this.handshakeBucket(address);
+    if (bucket.tokens < 1) return false;
+    bucket.tokens -= 1;
+    // Only an admitted attempt moves the bucket to the most recent
+    if (this.handshakeTokens.get(address) === bucket) {
+      this.handshakeTokens.delete(address);
+      this.handshakeTokens.set(address, bucket);
+    }
+    return true;
+  }
+
+  /** Give back the token of a handshake that completed for a known peer */
+  private returnHandshakeToken(address: string): void {
+    const bucket = this.handshakeBucket(address);
+    bucket.tokens = Math.min(bucket.burst, bucket.tokens + 1);
+  }
+
+  /** Add the tokens earned since the bucket was last used */
+  private refill(bucket: HandshakeBucket, now: number): boolean {
+    bucket.tokens = Math.min(bucket.burst, bucket.tokens + (now - bucket.at) / bucket.refillMs);
+    bucket.at = now;
+    return bucket.tokens >= bucket.burst;
+  }
+
+  /** The address's bucket (or the shared one), refilled to now */
+  private handshakeBucket(address: string): HandshakeBucket {
+    const burst = this.options.handshakeBurst ?? 5;
+    const refillMs = this.options.handshakeRefillMs ?? 1000;
+    const now = Date.now();
+    let bucket = this.handshakeTokens.get(address);
+    if (bucket) {
+      this.refill(bucket, now);
+      return bucket;
+    } else {
+      while (this.handshakeTokens.size >= MAX_HANDSHAKE_ADDRESSES) {
+        const [oldest, front] = this.handshakeTokens.entries().next().value as [string, HandshakeBucket];
+        if (!this.refill(front, now)) break;
+        this.handshakeTokens.delete(oldest);
+      }
+      if (this.handshakeTokens.size >= MAX_HANDSHAKE_ADDRESSES) {
+        if (!this.overflowTokens) {
+          this.overflowTokens = {
+            tokens: burst * OVERFLOW_FACTOR,
+            at: now,
+            burst: burst * OVERFLOW_FACTOR,
+            refillMs: refillMs / OVERFLOW_FACTOR,
+          };
+        }
+        this.refill(this.overflowTokens, now);
+        return this.overflowTokens;
+      }
+      bucket = { tokens: burst, at: now, burst, refillMs };
+    }
+    this.refill(bucket, now);
+    this.handshakeTokens.set(address, bucket);
+    return bucket;
+  }
+
   private accept(socket: net.Socket): void {
     const address = addressGroup(socket.remoteAddress);
     // Established connections are full: refuse before spending a handshake
     if (this.connections.size >= (this.options.maxConnections ?? 64)) {
       socket.destroy();
       this.emit("reject", "connection limit reached", address);
+      return;
+    }
+    if (!this.takeHandshakeToken(address)) {
+      socket.destroy();
+      this.emit("reject", "too many handshakes from this address", address);
       return;
     }
     let fromAddress = 0;
@@ -175,6 +280,8 @@ export class P2PServer extends EventEmitter {
     }).then(
       (session) => {
         this.handshaking.delete(socket);
+        // Given back only when isKnownPeer accepted this key
+        if (typeof this.options.isKnownPeer === "function") this.returnHandshakeToken(address);
         if (this.connections.size >= (this.options.maxConnections ?? 64)) {
           socket.destroy();
           this.emit("reject", "connection limit reached", address);

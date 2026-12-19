@@ -51,6 +51,39 @@ describe("Restore Contract.rebuild (cov)", () => {
     expect(warns).to.deep.equal([]);
   });
 
+  it("writes an inline version whose source has the hash recorded for it", async () => {
+    const src = ts("agreed");
+    await Contract.rebuild({
+      _id: "c5",
+      namespace: "ns",
+      contract: { "1.0.0": src },
+      compiled: { "1.0.0": ContractSource.hash(src) },
+    });
+    expect(read("ns/c5@1.0.0.js")).to.contain("agreed");
+  });
+
+  it("does not write an inline version whose source has another hash than the recorded one", async () => {
+    await Contract.rebuild({
+      _id: "c6",
+      namespace: "ns",
+      contract: { "1.0.0": ts("changed") },
+      compiled: { "1.0.0": ContractSource.hash(ts("deployed")) },
+    });
+    expect(has("ns/c6@1.0.0.js")).to.equal(false);
+    expect(has("ns/c6.js")).to.equal(false);
+    expect(warns.join("\n")).to.contain("does not match the recorded hash");
+  });
+
+  it("still writes an inline version recorded under the stream name rather than a hash", async () => {
+    await Contract.rebuild({
+      _id: "c7",
+      namespace: "ns",
+      contract: { "1.0.0": ts("named") },
+      compiled: { "1.0.0": "my-contract" },
+    });
+    expect(read("ns/c7@1.0.0.js")).to.contain("named");
+  });
+
   it("recovers a referenced version from the deploying umid, via the store", async () => {
     const src = ts("fromumid");
     umids["U1:umid"] = { umid: { $tx: { $i: { owner: { contract: src } } } } };

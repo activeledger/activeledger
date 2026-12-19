@@ -128,8 +128,19 @@ function sessionKeys(shared: Buffer, th2: Buffer): { c2s: Buffer; s2c: Buffer } 
   return { c2s: derive("c2s"), s2c: derive("s2c") };
 }
 
+/** The parsed KeyPair for each identity, so its key is read once */
+const signers = new WeakMap<P2PIdentity, { privateKey: string; pair: ActiveCrypto.KeyPair }>();
+
 function sign(identity: P2PIdentity, role: string, hash: Buffer): string {
-  return new ActiveCrypto.KeyPair(identity.type, identity.privateKey).sign(
+  let signer = signers.get(identity);
+  if (!signer || signer.privateKey !== identity.privateKey) {
+    signer = {
+      privateKey: identity.privateKey,
+      pair: new ActiveCrypto.KeyPair(identity.type, identity.privateKey),
+    };
+    signers.set(identity, signer);
+  }
+  return signer.pair.sign(
     `${PROTOCOL} ${role} ${hash.toString("hex")}`
   );
 }
@@ -303,11 +314,12 @@ async function server(
   const auth = await decode(await next());
   strings(auth, "type", "key", "sig");
   const th2 = transcript(th, auth.type, auth.key);
-  if (!verify(auth.type, auth.key, "client", th2, auth.sig)) {
-    throw new Error("invalid peer signature");
-  }
+  // The known-peer check first: it is cheap, and only a known key is verified
   if (options.isKnownPeer && !(await options.isKnownPeer(auth.key, auth.type))) {
     throw new Error("unknown peer");
+  }
+  if (!verify(auth.type, auth.key, "client", th2, auth.sig)) {
+    throw new Error("invalid peer signature");
   }
 
   const keys = sessionKeys(sharedSecret(eph.privateKey, clientEph), th2);

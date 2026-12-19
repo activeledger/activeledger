@@ -141,6 +141,35 @@ export class KeyPair {
   private cachedSignKey?: { pem: string; key: crypto.KeyObject };
 
   /**
+   * The largest plaintext of a message from a known neighbour, 2 MiB unless
+   * set. Only callers that have checked the sender pass it to decrypt().
+   */
+  public static maxDecryptBytes = 2 * 1024 * 1024;
+
+  /**
+   * The largest plaintext decrypt() takes when the caller gives no limit,
+   * 256 KiB. It sets how many RSA blocks one message may carry.
+   */
+  public static readonly DEFAULT_DECRYPT_BYTES = 256 * 1024;
+
+  /** No decrypt() limit is set above this */
+  public static readonly DECRYPT_HARD_MAX = 4 * 1024 * 1024;
+
+  /**
+   * A configured plaintext limit: a positive number, at most
+   * DECRYPT_HARD_MAX; otherwise the fallback.
+   *
+   * @param {unknown} configured
+   * @param {number} fallback
+   * @returns {number}
+   */
+  public static decryptLimit(configured: unknown, fallback: number): number {
+    return typeof configured === "number" && Number.isFinite(configured) && configured > 0
+      ? Math.min(configured, KeyPair.DECRYPT_HARD_MAX)
+      : Math.min(fallback, KeyPair.DECRYPT_HARD_MAX);
+  }
+
+  /**
    * Creates an instance of KeyPair.
    * @param {*} [type="rsa"]
    * @param {*} [pem]
@@ -592,18 +621,33 @@ export class KeyPair {
   }
 
   /**
+   * How many RSA blocks decrypt() takes for a plaintext of this many bytes
+   * with this private key: encrypt() puts at most 100 characters, and at
+   * most the modulus size minus 42 bytes, in a block.
+   *
+   * @param {number} plaintextBytes
+   * @returns {number}
+   */
+  public decryptBlocksFor(plaintextBytes: number): number {
+    const key = this.getSignKeyObject();
+    const modulusBytes = (key.asymmetricKeyDetails?.modulusLength || 2048) / 8;
+    return Math.ceil(plaintextBytes / Math.max(1, Math.min(100, modulusBytes - 42)));
+  }
+
+  /**
    * Decrypt
    *
    * @param {*} rawData
    * @param {*} [encoding="base64"]
    * @returns {string}
    */
-  public decrypt(rawData: string): string;
-  public decrypt(rawData: Object): string;
-  public decrypt(rawData: Buffer): string;
+  public decrypt(rawData: string, encoding?: any, maxBytes?: number): string;
+  public decrypt(rawData: Object, encoding?: any, maxBytes?: number): string;
+  public decrypt(rawData: Buffer, encoding?: any, maxBytes?: number): string;
   public decrypt(
     rawData: string | Object | Buffer,
-    encoding: any = "base64"
+    encoding: any = "base64",
+    maxBytes: number = KeyPair.DEFAULT_DECRYPT_BYTES
   ): string {
     // Data Object to string
     const data = this.getString(rawData);
@@ -616,15 +660,21 @@ export class KeyPair {
           `Cannot decrypt without ${this.type} Private Key`
         );
       } else {
-        // Get data as string
-        let chunked = data.split("|");
+        // encrypt() puts at most 100 characters (and at most the modulus
+        // size minus 42 bytes) in a block, so a plaintext of up to
+        // maxBytes takes at most this many blocks. Longer term: RSA-wrapped
+        // AES-GCM, or RSA decrypt off the event loop
+        const key = this.getSignKeyObject();
+        const maxChunks = this.decryptBlocksFor(
+          KeyPair.decryptLimit(maxBytes, KeyPair.DEFAULT_DECRYPT_BYTES)
+        );
+        const chunked = data.split("|", maxChunks + 1);
+        if (chunked.length > maxChunks) {
+          throw new Error("Decryption Error");
+        }
         const decrypted = chunked
           .map((chunk) =>
-            crypto
-              .privateDecrypt(
-                this.handler.prv.pkcs8pem,
-                Buffer.from(chunk, encoding)
-              )
+            crypto.privateDecrypt(key, Buffer.from(chunk, encoding))
           )
           .join("");
         return decrypted;

@@ -56,6 +56,16 @@ export class Contract {
           version,
           fetchUmid
         );
+        // Where the stream records the source hash for the version, the
+        // source written has to have that hash
+        const agreed = contract.compiled?.[version];
+        if (
+          typeof agreed === "string" &&
+          /^[0-9a-f]{64}$/.test(agreed) &&
+          ContractSource.hash(source.base64) !== agreed
+        ) {
+          throw new Error(`source does not match the recorded hash for version ${version}`);
+        }
         files.write(
           contract.namespace,
           contract._id,

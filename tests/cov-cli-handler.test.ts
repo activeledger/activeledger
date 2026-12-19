@@ -620,6 +620,23 @@ describe("CLIHandler (in-process)", () => {
       expect(messages("info")).to.include("Starting Restore Process");
     });
 
+    it("backs up to a name chosen by the store when --backup is given no file", async () => {
+      await CLIHandler.startBackup(true as any);
+      await CLIHandler.startBackup(2026 as any);
+      expect(calls).to.deep.equal([
+        ["backup", "http://127.0.0.1:5259/activeledger", undefined],
+        ["backup", "http://127.0.0.1:5259/activeledger", "2026"],
+      ]);
+    });
+
+    it("logs a backup and a restore the store refused", async () => {
+      patch(ActiveDSConnect.prototype, "backup", async () => ({ data: { error: "Backup failed: EEXIST" }, status: 409 }));
+      patch(ActiveDSConnect.prototype, "restore", async () => ({ data: { error: "Restore failed: ENOENT" }, status: 404 }));
+      await CLIHandler.startBackup("f");
+      await CLIHandler.startRestore("f");
+      expect(messages("error")).to.deep.equal(["Backup Failed", "Restore Failed"]);
+    });
+
     it("logs a failed backup and a failed restore", async () => {
       patch(ActiveDSConnect.prototype, "backup", async () => {
         throw new Error("boom");

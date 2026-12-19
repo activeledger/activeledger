@@ -474,11 +474,14 @@ export class PermissionsChecker {
           } else {
             // Backwards compatible check
             const type = stream[i].meta.type ? stream[i].meta.type : "rsa";
-            const sigCheck = this.shared.signatureCheck(
-              stream[i].meta.public as string,
-              this.entry.$sigs[filteredStreamId] as string,
-              type
-            );
+            const signature = this.entry.$sigs[filteredStreamId];
+            const sigCheck =
+              typeof signature === "string" &&
+              this.shared.signatureCheck(
+                stream[i].meta.public as string,
+                signature,
+                type
+              );
 
             if (!sigCheck) {
               // Break loop and reject
@@ -520,13 +523,27 @@ export class PermissionsChecker {
 
     if (ActiveDefinitions.LedgerTypeChecks.isLedgerAuthSignatures(signatureContainer)) {
       this.checkMultiSignature(streamId, stream, signatureContainer, nhpkCheck, reject);
-    } else {
+    } else if (typeof signatureContainer === "string") {
       this.checkSingleSignature(streamId, filteredStreamId, stream, signatureContainer, nhpkCheck, nhpkCheckIO, reject);
+    } else {
+      // A container is a signature string or a list of them
+      this.rejectSignatureIncorrect(reject);
     }
+  }
+
+  private rejectSignatureIncorrect(reject: (value?: any) => void): void {
+    reject({
+      code: 1220,
+      reason: `${this.inputs ? "Input" : "Output"} Signature Incorrect`,
+    });
   }
 
   private checkMultiSignature(streamId: string, stream: ActiveDefinitions.LedgerStream, signatureContainer: ActiveDefinitions.LedgerAuthSignatures, nhpkCheck: boolean, reject: (value?: any) => void): void {
     const sigStreamKeys = Object.keys(signatureContainer);
+    // A list must hold at least one signature
+    if (!sigStreamKeys.length) {
+      return this.rejectSignatureIncorrect(reject);
+    }
     // Counts LIVE authorities - an expired key cannot back a signature,
     // so including it here would make this more permissive than intended.
     if (sigStreamKeys.length > this.liveAuthorities(stream).length) {
@@ -544,6 +561,10 @@ export class PermissionsChecker {
       }
 
       const signature = signatureContainer[sigStream];
+      // Each signature in a list is a string
+      if (typeof signature !== "string") {
+        return false;
+      }
       return this.liveAuthorities(stream).some(
         (authority: ActiveDefinitions.ILedgerAuthority) =>
           authority.hash === sigStream && this.shared.signatureCheck(authority.public, signature, authority.type)

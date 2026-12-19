@@ -38,12 +38,15 @@ import { Contract } from "../contract/contract";
 import { Throttle } from "../helper/throttle";
 import { SyncContext, walkUmidHistory, bulkWriteFailed } from "@activeledger/activesync";
 import { ActiveOptions } from "@activeledger/activeoptions";
+import { ActiveCrypto } from "@activeledger/activecrypto";
 
 /** How many times a stream is asked for before it is reported as not restored */
 const FETCH_ATTEMPTS = 3;
 const FETCH_RETRY_MS = 500;
 /** How often, in streams, progress is logged */
 const PROGRESS_EVERY = 500;
+/** Most stream ids read from one neighbour (restore.maxStreams) */
+const MAX_LISTED_STREAMS = 10000000;
 /** The history pass goes the whole way back, and a pause between network hops keeps it gentle */
 const HISTORY_WALK_LIMIT = 1000000;
 const HISTORY_HOP_DELAY_MS = 50;
@@ -55,6 +58,9 @@ const HISTORY_HOP_DELAY_MS = 50;
  * @class QuickRestore
  */
 export class QuickRestore {
+  /** A neighbour's stream list was longer than restore.maxStreams */
+  private listCut = false;
+
   /**
    * Creates an instance of QuickRestore.
    */
@@ -146,6 +152,12 @@ export class QuickRestore {
           : `Rebuild Complete; Duration: ${duration}ms`
       );
       await this.restoreHistory(consensusData);
+      if (this.listCut) {
+        ActiveLogger.error(
+          "Restore incomplete: a neighbour's stream list was longer than restore.maxStreams. Raise it and run the restore again"
+        );
+        return false;
+      }
       return Number.isFinite(needed);
     } catch (error) {
       ActiveLogger.error(
@@ -320,7 +332,7 @@ export class QuickRestore {
           let networkData: INetworkData = { documents: [] };
           for (let attempt = 1; attempt <= FETCH_ATTEMPTS; attempt++) {
             const answers = await streamData(activity).catch(() => []);
-            networkData = await this.handleNetworkData(answers);
+            networkData = await this.handleNetworkData(answers, activity);
             if (networkData.documents.length) break;
             if (attempt < FETCH_ATTEMPTS) {
               await new Promise((r) => setTimeout(r, FETCH_RETRY_MS * attempt));
@@ -329,7 +341,9 @@ export class QuickRestore {
           if (!networkData.documents.length) {
             unrestored.push(activity.stream);
             ActiveLogger.error(
-              `[Not restored] ${activity.stream} at ${activity.revision}: no neighbour supplied it after ${FETCH_ATTEMPTS} attempts`
+              `[Not restored] ${activity.stream} at ${activity.revision}: ${
+                networkData.reason ?? "no neighbour supplied it"
+              } after ${FETCH_ATTEMPTS} attempts`
             );
             continue;
           }
@@ -496,11 +510,19 @@ export class QuickRestore {
    * @param {Promise<unknown>[]} promises
    * @returns {Promise<INetworkData>}
    */
-  private async handleNetworkData(activityData: any): Promise<INetworkData> {
+  private async handleNetworkData(
+    activityData: any,
+    wanted: IConsensusData
+  ): Promise<INetworkData> {
     // A node that does not hold the stream answers with an empty array (or
-    // nothing), which has no document in it to adopt
+    // nothing), which has no document in it to adopt. An answer counts only
+    // when it is the document asked for at the agreed revision.
     const hasNotErrored = (data: IBaseData) =>
-      !!data && typeof data._id === "string" && !data.error;
+      !!data &&
+      typeof data._id === "string" &&
+      !data.error &&
+      data._id === wanted.stream &&
+      data._rev === wanted.revision;
 
     const isNotStreamOrUmid = (data: IBaseData) =>
       data._id.indexOf(":stream") === -1 &&
@@ -513,20 +535,48 @@ export class QuickRestore {
     const documents: unknown[] = [];
     const contracts: unknown[] = [];
 
-    for (let r = activityData.length; r--; ) {
-      const data: IBaseData = activityData[r] as IBaseData;
-
+    // Identical answers are grouped, and the document is taken only when as
+    // many neighbours as a vote needs gave the same one
+    const grouped = new Map<string, { count: number; doc: IBaseData }>();
+    const answers = Array.isArray(activityData) ? activityData : [];
+    for (let r = answers.length; r--; ) {
+      const data: IBaseData = answers[r] as IBaseData;
       if (hasNotErrored(data)) {
-        documents.push(data);
-
-        if (isNotStreamOrUmid(data)) {
-          hasRequiredData(data)
-            ? contracts.push(data)
-            : Helper.output("Data does not have required fields", data);
-        }
-        // Only need to find one non-erroring stream
-        break;
+        const hash = ActiveCrypto.Hash.getHash(ActiveCrypto.canonicalJson(data));
+        const group = grouped.get(hash);
+        group ? group.count++ : grouped.set(hash, { count: 1, doc: data });
       }
+    }
+
+    if (!grouped.size) {
+      return { documents, contracts };
+    }
+
+    const [best, second] = [...grouped.values()].sort((a, b) => b.count - a.count);
+    const answered = [...grouped.values()].reduce((n, g) => n + g.count, 0);
+    // With two or more answers, one alone is never enough
+    const needed = Math.max(Helper.votesNeeded(), answered >= 2 ? 2 : 1);
+    if (best.count < needed) {
+      return {
+        documents,
+        contracts,
+        reason: `${best.count} neighbour(s) gave the same document, ${needed} needed`,
+      };
+    }
+    if (second && second.count >= best.count) {
+      return {
+        documents,
+        contracts,
+        reason: `as many neighbours gave another document (${best.count} each)`,
+      };
+    }
+
+    const data = best.doc;
+    documents.push(data);
+    if (isNotStreamOrUmid(data)) {
+      hasRequiredData(data)
+        ? contracts.push(data)
+        : Helper.output("Data does not have required fields", data);
     }
 
     return { documents, contracts };
@@ -577,20 +627,42 @@ export class QuickRestore {
       let streams: IRestoreStream[] = [];
       let knockResults: IKnockData = {} as IKnockData;
 
-      // We need to loop here to get additional streams (limit of 500 - N)
+      // We need to loop here to get additional streams (limit of 500 - N).
+      // Each page has to start after the last id of the one before, and no
+      // more than restore.maxStreams ids are read from one neighbour.
+      const configured = ActiveOptions.get<any>("restore", {})?.maxStreams;
+      const maxStreams =
+        Number.isFinite(configured) && configured > 0 ? configured : MAX_LISTED_STREAMS;
       try {
+        let start = "";
         do {
-          const start = streams.length ? streams[streams.length - 1].id : "";
           knockResults = await node.knock("all/" + start);
+          const page = Array.isArray(knockResults?.data) ? knockResults.data : [];
+          if (!page.length) break;
+          const last = page[page.length - 1]?.id;
+          if (typeof last !== "string" || last === start) {
+            ActiveLogger.warn(
+              `[${node.reference}] stream list did not move past ${JSON.stringify(start)}, stopped there`
+            );
+            break;
+          }
           // push (not [...streams, ...knockResults.data]) - the spread
           // re-copied every already-fetched stream on every page of this
           // loop, an O(n^2) cost across the whole ledger on a full
           // bootstrap restore.
-          streams.push(...knockResults.data);
+          streams.push(...page.slice(0, maxStreams - streams.length));
           ActiveLogger.info(
             "[" + node.reference + "]Running Total: " + streams.length
           );
-        } while (knockResults.data.length);
+          if (streams.length >= maxStreams) {
+            this.listCut = true;
+            ActiveLogger.error(
+              `[${node.reference}] stream list stopped at restore.maxStreams (${maxStreams}): streams past it are not restored`
+            );
+            break;
+          }
+          start = last;
+        } while (true);
       } catch (error) {
         ActiveLogger.error(
           "An error occured in getRebuildData: node.knock('all')"

@@ -31,6 +31,7 @@ import { SSE } from "./sse";
 import { EVENT_PREFIX, eventsSince } from "./events";
 import { checkPruneRequest } from "./prune";
 import {
+  backupFilePath,
   checkDoc,
   dataSize,
   filterPrefix,
@@ -231,6 +232,10 @@ import { IActiveHttpResponse } from "@activeledger/httpd/lib/httpd";
 
   // Delete Database
   http.use("*", "DELETE", async (incoming: IActiveHttpIncoming) => {
+    // Only valid database names map to folders
+    if (!isValidDbName(incoming.url[0])) {
+      throw { status: 400, error: "Invalid database name" };
+    }
     // Can just delete the folder, It shouldn't have nested so can delete all the files first
     let dir = DIR_PREFIX + incoming.url[0];
 
@@ -313,18 +318,11 @@ import { IActiveHttpResponse } from "@activeledger/httpd/lib/httpd";
    * @param {string} path
    * @returns {Promise<any>}
    */
-  const genericGet = (dbLoc: string, path: string): Promise<any> => {
+  const genericGet = async (dbLoc: string, path: string): Promise<any> => {
     // Get Database
-    return new Promise(async (resolve, reject) => {
-      // Get Database
-      const db = getDB(dbLoc);
-      // Filter
-      db.get(filterPrefix(decodeURIComponent(path), dbLoc))
-        .then((doc: unknown) => resolve(doc))
-        .catch((e: unknown) => {
-          reject(e);
-        });
-    });
+    const db = getDB(dbLoc);
+    // Filter
+    return await db.get(filterPrefix(decodeURIComponent(path), dbLoc));
   };
 
   /**
@@ -335,17 +333,11 @@ import { IActiveHttpResponse } from "@activeledger/httpd/lib/httpd";
    * @param {string} path
    * @returns {Promise<any>}
    */
-  const genericDelete = (dbLoc: string, docName: string): Promise<any> => {
-    return new Promise(async (resolve, reject) => {
-      // Get Database
-      const db = getDB(dbLoc);
-      try {
-        await db.del(filterPrefix(docName, dbLoc));
-        return resolve({ success: "ok" });
-      } catch (e) {
-        return reject(e);
-      }
-    });
+  const genericDelete = async (dbLoc: string, docName: string): Promise<any> => {
+    // Get Database
+    const db = getDB(dbLoc);
+    await db.del(filterPrefix(docName, dbLoc));
+    return { success: "ok" };
   };
 
   // TODO : Verify request source
@@ -385,20 +377,19 @@ import { IActiveHttpResponse } from "@activeledger/httpd/lib/httpd";
     return await getDB(name).prune(checked.request);
   });
 
-  // filename comes straight from the request body here - without this
-  // check it's an arbitrary file write/read primitive (LevelMe.backup()/
-  // restore() pass it directly to createWriteStream()/createReadStream()
-  // with no validation of their own, since they're also called from the
-  // CLI's --backup/--restore flags where an operator-chosen path outside
-  // the current directory is legitimate - the restriction belongs here,
-  // at the boundary where the value is actually untrusted remote input,
-  // not inside LevelMe itself). Restricting to a bare filename (no path
-  // separators, no ".." components) blocks traversal and absolute paths
-  // while still allowing any normal filename.
-  const isSafeFilename = (filename: unknown): filename is string =>
-    typeof filename === "string" &&
-    filename.length > 0 &&
-    path.basename(filename) === filename;
+  // Backups are written to and restored from this folder of the node only.
+  // The filename comes from the request body; LevelMe.backup()/restore() use
+  // the path they are given as it is, so the name is checked here, at the
+  // boundary where it is untrusted input (see backupFilePath).
+  const BACKUP_DIR = path.resolve("_backups");
+  const backupFile = async (filename: unknown, label: string): Promise<string> => {
+    const file = backupFilePath(BACKUP_DIR, filename);
+    if (!file) {
+      throw new Error(`Invalid ${label} filename`);
+    }
+    await fsPromises.mkdir(BACKUP_DIR, { recursive: true, mode: 0o700 });
+    return file;
+  };
 
   // Runs a backup/restore and turns a failure into an HTTP error answer. It
   // used to be fired without await or catch, so a missing restore file was an
@@ -410,7 +401,7 @@ import { IActiveHttpResponse } from "@activeledger/httpd/lib/httpd";
     } catch (e: any) {
       ActiveLogger.error(e, `${label} failed`);
       throw {
-        status: e?.code === "ENOENT" ? 404 : 500,
+        status: e?.code === "ENOENT" ? 404 : e?.code === "EEXIST" ? 409 : 500,
         error: `${label} failed: ${e?.message ?? String(e)}`,
       };
     }
@@ -418,19 +409,14 @@ import { IActiveHttpResponse } from "@activeledger/httpd/lib/httpd";
 
   http.use("*/_backup", "POST", async (incoming: IActiveHttpIncoming) => {
     const filename = incoming.body?.filename;
-    if (filename !== undefined && !isSafeFilename(filename)) {
-      throw new Error("Invalid backup filename");
-    }
-    await runFileJob("Backup", () => getDB(incoming.url[0]).backup(filename));
+    const file = await backupFile(filename === undefined ? `${Date.now()}.alb` : filename, "backup");
+    await runFileJob("Backup", () => getDB(incoming.url[0]).backup(file));
     return { status: "started" };
   });
 
   http.use("*/_restore", "POST", async (incoming: IActiveHttpIncoming) => {
-    const filename = incoming.body?.filename;
-    if (!isSafeFilename(filename)) {
-      throw new Error("Invalid restore filename");
-    }
-    await runFileJob("Restore", () => getDB(incoming.url[0]).restore(filename));
+    const file = await backupFile(incoming.body?.filename, "restore");
+    await runFileJob("Restore", () => getDB(incoming.url[0]).restore(file));
     return { status: "started" };
   });
 

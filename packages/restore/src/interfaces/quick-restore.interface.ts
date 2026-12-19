@@ -37,6 +37,8 @@ export interface INetworkData {
   documents: any;
   /** Contract streams whose files are rebuilt once every document is written */
   contracts?: any[];
+  /** Why no document was taken, when the answers did not agree */
+  reason?: string;
 }
 
 interface IReductionRevisionData {

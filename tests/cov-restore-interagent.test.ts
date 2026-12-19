@@ -54,7 +54,7 @@ describe("Restore Interagent (cov)", () => {
     knockResult = [];
     rows = [];
     allDocsOptions = undefined;
-    for (const k of ["database", "errorDatabase", "errorArchive", "eventDatabase", "network"]) {
+    for (const k of ["database", "errorDatabase", "errorArchive", "eventDatabase", "network", "neighbourCount", "consensusReachedAmount"]) {
       saved[k] = (Provider as any)[k];
     }
     for (const l of ["info", "warn", "error"]) {
@@ -63,6 +63,9 @@ describe("Restore Interagent (cov)", () => {
         logs.push({ level: l, msg: other ?? msg });
       };
     }
+    // Four nodes at 75%: two neighbours have to give the same document
+    (Provider as any).neighbourCount = 4;
+    (Provider as any).consensusReachedAmount = 75;
     (Provider as any).database = {
       exists: async (id: string) => id in live,
       get: async (id: string) => {
@@ -232,7 +235,7 @@ describe("Restore Interagent (cov)", () => {
 
     it("fetches a missing umid from the neighbours, inserts it and archives the error", async () => {
       const good = umidDoc("u4", { events: [{ _id: "ev1" }] });
-      knockResult = [good];
+      knockResult = [good, JSON.parse(JSON.stringify(good))];
       const ia = build();
       const doc = { _id: "e4", code: ErrorCodes.StreamNotFound, umid: "u4" };
       await ia.processDocument(doc);
@@ -251,6 +254,55 @@ describe("Restore Interagent (cov)", () => {
       const ia = build();
       await ia.processDocument({ _id: "e5", code: ErrorCodes.StreamNotFound, umid: "u5" });
       expect(bulk[0].docs[0].v).to.equal("b");
+    });
+
+    it("takes a umid document only when as many neighbours as a vote needs gave the same one", async () => {
+      knockResult = [umidDoc("u9")];
+      const ia = build();
+      await ia.processDocument({ _id: "e9", code: ErrorCodes.StreamNotFound, umid: "u9" });
+      expect(bulk).to.deep.equal([]);
+      expect(kept).to.have.length(1);
+    });
+
+    it("counts only answers that are the requested umid document", async () => {
+      // Right $umid with another _id, and another umid's document
+      knockResult = [
+        umidDoc("u10", { _id: "other:umid" }),
+        umidDoc("u10", { _id: "other:umid" }),
+        umidDoc("u11"),
+        umidDoc("u11"),
+      ];
+      const ia = build();
+      await ia.processDocument({ _id: "e10", code: ErrorCodes.StreamNotFound, umid: "u10" });
+      expect(bulk).to.deep.equal([]);
+      expect(putArchive).to.deep.equal([]);
+    });
+
+    it("takes the agreed document when one neighbour gives another", async () => {
+      const honest = umidDoc("u12", { v: "agreed" });
+      knockResult = [umidDoc("u12", { v: "other" }), honest, JSON.parse(JSON.stringify(honest))];
+      const ia = build();
+      await ia.processDocument({ _id: "e12", code: ErrorCodes.StreamNotFound, umid: "u12" });
+      expect(bulk[0].docs[0].v).to.equal("agreed");
+    });
+
+    it("takes neither umid document when as many neighbours gave each", async () => {
+      const a = umidDoc("u13", { v: "a" });
+      const b = umidDoc("u13", { v: "b" });
+      knockResult = [a, { ...a }, b, { ...b }];
+      await build().processDocument({ _id: "e13", code: ErrorCodes.StreamNotFound, umid: "u13" });
+      expect(bulk).to.deep.equal([]);
+    });
+
+    it("takes neither of two different umid documents with one vote needed", async () => {
+      (Provider as any).neighbourCount = 2;
+      (Provider as any).consensusReachedAmount = 60;
+      knockResult = [umidDoc("u14", { v: "a" }), umidDoc("u14", { v: "b" })];
+      await build().processDocument({ _id: "e14", code: ErrorCodes.StreamNotFound, umid: "u14" });
+      expect(bulk).to.deep.equal([]);
+      knockResult = [umidDoc("u15")];
+      await build().processDocument({ _id: "e15", code: ErrorCodes.StreamNotFound, umid: "u15" });
+      expect(bulk).to.have.length(1);
     });
 
     it("discards neighbour answers that carry no umid", async () => {
@@ -278,7 +330,7 @@ describe("Restore Interagent (cov)", () => {
     });
 
     it("propagates an insert failure and keeps the error document", async () => {
-      knockResult = [umidDoc("u8")];
+      knockResult = [umidDoc("u8"), umidDoc("u8")];
       (Provider as any).database.bulkDocs = async () => {
         throw new Error("disk");
       };
@@ -359,7 +411,7 @@ describe("Restore Interagent (cov)", () => {
     });
 
     it("still removes the document once the umid arrives", async () => {
-      knockResult = [umidDoc("late")];
+      knockResult = [umidDoc("late"), umidDoc("late")];
       await build().processDocument(missing({ attempts: 3 }));
       expect(kept).to.deep.equal([]);
       expect(putArchive).to.have.length(1);

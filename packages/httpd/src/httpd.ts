@@ -21,7 +21,7 @@
  * SOFTWARE.
  */
 //import { ActiveLogger } from "@activeledger/activelogger";
-import { ActiveGZip } from "@activeledger/activeutilities";
+import { ActiveGZip, clientAddress } from "@activeledger/activeutilities";
 import { App, HttpResponse, TemplatedApp, us_listen_socket, us_listen_socket_close } from "uWebSockets.js";
 
 export interface IActiveHttpResponse extends HttpResponse { }
@@ -102,6 +102,14 @@ export class ActiveHttpd {
    * Compiled route Handler
    */
   private compiled: any = {};
+
+  /**
+   * Peer addresses allowed to name the client address with a PROXY
+   * protocol header. Empty: the socket's own address is always used.
+   * The only user of this class is the storage process, which leaves it
+   * empty and does not read the client address.
+   */
+  public trustedProxies: string[] = [];
 
   /**
    * Creates an instance of ActiveHttpd. CORS is always allowed - see
@@ -197,8 +205,12 @@ export class ActiveHttpd {
       const url2 = req.getUrl();
       const path = url2.split("?")[0];
 
-      const remoteAddress = res.getProxiedRemoteAddressAsText().byteLength ? res.getProxiedRemoteAddressAsText() : res.getRemoteAddressAsText();
-      let ipFrom = Buffer.from(remoteAddress).toString();
+      // The socket's own address; a PROXY protocol address only from a trusted proxy
+      const ipFrom = clientAddress(
+        Buffer.from(res.getRemoteAddressAsText()).toString(),
+        Buffer.from(res.getProxiedRemoteAddressAsText()).toString(),
+        this.trustedProxies
+      );
 
       const pathSegments = (path as string)
         .split("/")
@@ -222,8 +234,13 @@ export class ActiveHttpd {
           (body[0] == 0x1f && body[1] == 0x8b)
         ) {
           try {
-            body = await ActiveGZip.ungzip(body);
-          } catch (e) {
+            body = await ActiveGZip.ungzip(body, { maxOutputLength: ActiveGZip.MAX_INFLATED_BYTES });
+          } catch (e: any) {
+            // A small body can inflate to gigabytes: refuse it past the limit
+            if (e?.code === "ERR_BUFFER_TOO_LARGE") {
+              httpd.writeResponse(res, 413, {}, { error: "Request body too large" } as any);
+              return;
+            }
             // Just incase the magic number still invalid gzip
             // capture the "incorrect header check" -3 Z_DATA_ERROR and continue
             // with the original non-gzip compliant data

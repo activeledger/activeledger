@@ -56,8 +56,8 @@ Other flags.
 
 | Flag | What it does | Default |
 |---|---|---|
-| `--backup [file]` | Back up the ledger (embedded database only) | |
-| `--restore <file>` | Restore the ledger from a backup (embedded database only) | |
+| `--backup [file]` | Back up the ledger to `_backups/<file>` (embedded database only) | |
+| `--restore <file>` | Restore the ledger from `_backups/<file>` (embedded database only) | |
 | `--hybrid-listen <port>` | Port for the hybrid P2P listener | |
 | `--hybrid-max-feeds <n>` | Most hybrid feeds served at once | 32 |
 | `--out <file>` | `hybrid allow`, `deny`, `admission`, `min-version`: write the signed change to a file instead of sending it | |
@@ -251,4 +251,4 @@ activeledger --backup
 activeledger --restore backup-file
 ```
 
-Both need the embedded (self-hosted) database and refuse otherwise. To rebuild a node from the other nodes rather than from a file, use [activerestore](activerestore.md).
+Both need the embedded (self-hosted) database and refuse otherwise. A backup is written to the `_backups` folder in the folder the node runs from (created with access for the owner only), named by the time it was taken unless you give a name, and never over an existing file. A restore reads only from `_backups`, so give the file name, not a path: copy a backup from elsewhere into `_backups` first. A name is letters, digits, `.`, `_` and `-`, does not start with `.`, does not end in `.`, `-` or `.status`, and is not `config.json` or a Windows device name (`CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`, with or without an extension). While a backup or restore runs, a `<file>.status` file sits next to the file; one left by a job that stopped part way must be removed before that file can be backed up or restored again. To rebuild a node from the other nodes rather than from a file, use [activerestore](activerestore.md).

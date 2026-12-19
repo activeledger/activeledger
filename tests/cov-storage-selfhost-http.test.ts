@@ -159,6 +159,39 @@ describe("Storage process HTTP API (selfhost)", function () {
       expect((await s.req("GET", "/activeledgerdoomed/d2")).json.v).to.equal(2);
     });
 
+    for (const [label, name] of [
+      ["two dots", ".."],
+      ["one dot", "."],
+      ["an encoded slash", "a%2Fb"],
+      ["encoded dots", "%2E%2E"],
+      ["a name that is not a database", "notadatabase"],
+    ]) {
+      it(`answers 400 to deleting ${label} as a database and keeps every file`, async () => {
+        fs.writeFileSync(path.join(s.dir, "keep-node.txt"), "x");
+        fs.writeFileSync(path.join(s.dir, "data", "keep-data.txt"), "x");
+        const r = await s.req("DELETE", `/${name}`);
+        expect(r.status).to.equal(400);
+        expect(fs.existsSync(path.join(s.dir, "keep-node.txt"))).to.equal(true);
+        expect(fs.existsSync(path.join(s.dir, "data", "keep-data.txt"))).to.equal(true);
+        fs.unlinkSync(path.join(s.dir, "data", "keep-data.txt"));
+      });
+    }
+
+    it("answers a document read or delete in an invalid database with an error, and stays up", async () => {
+      const get = await s.req("GET", "/notadatabase/doc1");
+      expect(get.status).to.equal(500);
+      const del = await s.req("DELETE", "/notadatabase/doc1");
+      expect(del.status).to.equal(500);
+      expect((await s.req("GET", "/")).status).to.equal(200);
+    });
+
+    it("still deletes a database with a valid name", async () => {
+      await s.req("POST", "/activeledgerok", { _id: "d1" });
+      const r = await s.req("DELETE", "/activeledgerok");
+      expect(r.status).to.equal(200);
+      expect(fs.existsSync(path.join(s.dir, "data", "activeledgerok"))).to.equal(false);
+    });
+
     it("deleting a database that was never opened removes it from disk", async () => {
       const dir = path.join(s.dir, "data", "activeledgerforeign");
       fs.mkdirSync(dir);

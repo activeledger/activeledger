@@ -1335,6 +1335,7 @@ describe("Endpoints transaction submission (Activeledger)", () => {
   });
 
   describe("postConvertor", () => {
+    beforeEach(() => Endpoints.resetDecryptLimit());
     const host = (over: any = {}): any => ({
       reference: "me",
       decrypt: (s: string) => s,

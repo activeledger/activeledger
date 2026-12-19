@@ -23,6 +23,7 @@
 
 import { Attestation } from "./attest";
 import { promises as fs, statSync } from "fs";
+import * as path from "path";
 
 /**
  * Whether a path exists. A synchronous stat, because these checks (a lock file,
@@ -32,9 +33,9 @@ import { promises as fs, statSync } from "fs";
  * answer. Any failure to look counts as "not there", as the asynchronous
  * checks did.
  */
-const present = (path: string): boolean => {
+const present = (file: string): boolean => {
   try {
-    return statSync(path, { throwIfNoEntry: false }) !== undefined;
+    return statSync(file, { throwIfNoEntry: false }) !== undefined;
   } catch {
     return false;
   }
@@ -85,6 +86,44 @@ export class Process extends EventEmitter {
    * @static
    */
   private static networkNodeLength = 0;
+
+  /**
+   * References of the nodes in the neighbourhood. When set, only their
+   * entries in $nodes are merged and counted.
+   *
+   * @private
+   * @static
+   */
+  private static members?: Set<string>;
+
+  /**
+   * Set the references of the nodes in the neighbourhood.
+   *
+   * @static
+   * @param {string[]} references
+   */
+  public static setMembers(references: string[]): void {
+    Process.members = new Set(references);
+  }
+
+  /**
+   * Is this reference a node in the neighbourhood (or this node). With no
+   * list set every reference counts, as before the list existed: a worker
+   * gets the list at setup, and the host already removes entries from
+   * references outside the neighbourhood before they reach a worker.
+   */
+  private isMember(reference: string): boolean {
+    return !Process.members || reference === this.reference || Process.members.has(reference);
+  }
+
+  /** Only the entries of nodes in the neighbourhood */
+  private memberNodes(nodes: any): any {
+    if (!nodes || typeof nodes !== "object") return nodes;
+    for (const ref of Object.keys(nodes)) {
+      if (!this.isMember(ref)) delete nodes[ref];
+    }
+    return nodes;
+  }
 
   /**
    * Holds the instance that controls general contracts
@@ -587,6 +626,22 @@ export class Process extends EventEmitter {
   public static readonly NAMESPACE_BINDING_BUILD = 50600;
 
   /**
+   * Is a resolved path below the root: relative to it, not empty, not
+   * starting with "..", and not absolute (on any platform's separators).
+   *
+   * @param {string} root
+   * @param {string} resolved
+   */
+  public static isInside(root: string, resolved: string): boolean {
+    const relative = path.relative(root, resolved);
+    return (
+      relative !== "" &&
+      relative.split(/[\\/]/)[0] !== ".." &&
+      !path.isAbsolute(relative)
+    );
+  }
+
+  /**
    * The contract path cache key for a transaction.
    *
    * @param {string} namespace
@@ -632,14 +687,11 @@ export class Process extends EventEmitter {
     // attempt to escape the contract directories (e.g. running an uploaded
     // contract through the privileged default path). A single "." is allowed
     // because version strings contain them; ".." never legitimately appears.
+    //
+    // Each is a string when given, and never "", "." or starting with ".".
     const rejectTraversal = (value: unknown, field: string): void => {
-      if (typeof value !== "string") return;
-      if (
-        value.includes("/") ||
-        value.includes("\\") ||
-        value.includes("..") ||
-        value.includes("\0")
-      ) {
+      if (value === undefined) return;
+      if (!ActiveDefinitions.LedgerTypeChecks.isContractSegment(value)) {
         throw new Error(`Invalid ${field}`);
       }
     };
@@ -689,11 +741,15 @@ export class Process extends EventEmitter {
           (contractVersion && !Process.contractPathCache[cacheKey].endsWith(`${contractVersion}.js`))
         ) {
           let namespacePath = "";
+          let contractsRoot = "";
 
           try { // Using sync for startup path check is acceptable
-            namespacePath = await fs.realpath(
-              `${process.cwd()}/contracts/${this.entry.$tx.$namespace}/`
-            );
+            [contractsRoot, namespacePath] = await Promise.all([
+              fs.realpath(`${process.cwd()}/contracts`),
+              fs.realpath(
+                `${process.cwd()}/contracts/${this.entry.$tx.$namespace}/`
+              ),
+            ]);
           } catch (error) {
             // Say why. realpath fails for reasons that are not "the namespace
             // does not exist" - EIO and EMFILE among them - and discarding the
@@ -761,9 +817,17 @@ export class Process extends EventEmitter {
           // used in the transaction
           // This needs to be here rather than where trueConrtractPath is as
           // we need the contract ID at that point to look up the latest version
-          Process.contractPathCache[cacheKey] = await fs.realpath(
+          const resolvedPath = await fs.realpath(
             `${namespacePath}/${contract}.js`
           );
+          // The namespace and the contract file both resolve inside contracts/
+          if (!Process.isInside(contractsRoot, namespacePath)) {
+            throw new Error("Invalid $namespace");
+          }
+          if (!Process.isInside(contractsRoot, resolvedPath)) {
+            throw new Error("Invalid $contract");
+          }
+          Process.contractPathCache[cacheKey] = resolvedPath;
         }
         this.contractLocation = Process.contractPathCache[cacheKey];
 
@@ -937,6 +1001,14 @@ export class Process extends EventEmitter {
               );
             }
 
+            // A signature is a string
+            if (typeof signature !== "string") {
+              return this.shared.raiseLedgerError(
+                1250,
+                new Error("Self signed signature not matching")
+              );
+            }
+
             const validSignature = () =>
               this.shared.signatureCheck(
                 input.publicKey,
@@ -1047,7 +1119,7 @@ export class Process extends EventEmitter {
     //if (Object.keys(node).length) {
     // TODO could probably work out this here instead of will emit
     // Update networks response into local object
-    this.entry.$nodes = Object.assign(this.entry.$nodes, node);
+    this.entry.$nodes = Object.assign(this.entry.$nodes, this.memberNodes(node));
     if (this.willEmit) {
       // need to make sure streams exists
       const nodes = Object.keys(this.entry.$nodes);
@@ -1535,7 +1607,7 @@ export class Process extends EventEmitter {
                 data.$territoriality ?? this.entry.$territoriality;
 
               // Append new $nodes
-              this.entry.$nodes = data.$nodes ?? this.entry.$nodes;
+              this.entry.$nodes = this.memberNodes(data.$nodes) ?? this.entry.$nodes;
 
               // Reset Reference node response
               this.nodeResponse = this.entry.$nodes[this.reference];
@@ -1663,7 +1735,7 @@ export class Process extends EventEmitter {
     const nodes = Object.keys(this.entry.$nodes);
     let votedNodes = 0;
     for (let i = nodes.length; i--;) {
-      if (!this.entry.$nodes[nodes[i]].early) {
+      if (!this.entry.$nodes[nodes[i]].early && this.isMember(nodes[i])) {
         votedNodes++;
       }
     }
@@ -1752,7 +1824,8 @@ export class Process extends EventEmitter {
         // Must filter on early as well
         if (
           !this.entry.$nodes[networkNodes[i]].early &&
-          this.entry.$nodes[networkNodes[i]].vote
+          this.entry.$nodes[networkNodes[i]].vote &&
+          this.isMember(networkNodes[i])
         )
           this.currentTrueVotes++;
       }

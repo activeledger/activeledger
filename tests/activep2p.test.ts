@@ -124,6 +124,119 @@ describe("Peer to peer transport (Activep2p)", function () {
     expect(server.connections.size).to.equal(0);
   });
 
+  it("should not verify the signature of a key that is not a known peer", async () => {
+    const { ActiveCrypto: Lib } = require("@activeledger/activecrypto");
+    const real = Lib.KeyPair.prototype.verify;
+    let clientVerifies = 0;
+    Lib.KeyPair.prototype.verify = function (data: any, sig: any) {
+      if (String(data).includes(" client ")) clientVerifies++;
+      return real.call(this, data, sig);
+    };
+    try {
+      await start({ isKnownPeer: () => false });
+      const rejected = once<string>(server, "reject");
+      await expectReject(connect(), REFUSED);
+      expect((await rejected)[0]).to.equal("unknown peer");
+      expect(clientVerifies).to.equal(0);
+
+      // A known key is still verified and connects
+      await server.close();
+      await start();
+      const client = await connect();
+      expect(clientVerifies).to.equal(1);
+      client.close();
+    } finally {
+      Lib.KeyPair.prototype.verify = real;
+    }
+  });
+
+  it("should limit how many handshakes one address starts, and admit it again later", async () => {
+    await start({ handshakeBurst: 2, handshakeRefillMs: 300 });
+    const net = await import("net");
+    for (let i = 0; i < 2; i++) {
+      const socket = net.connect({ host: "127.0.0.1", port: server.port });
+      await once(socket, "connect");
+      const abandoned = once<string>(server, "reject");
+      socket.destroy();
+      await abandoned;
+    }
+    const rejected = once<string>(server, "reject");
+    await expectReject(connect(), REFUSED);
+    expect((await rejected)[0]).to.equal("too many handshakes from this address");
+    await new Promise((r) => setTimeout(r, 350));
+    const later = await connect();
+    expect(server.connections.size).to.equal(1);
+    later.close();
+  });
+
+  const addr = (i: number) => `10.${i >> 8}.${i & 255}.1`;
+
+  it("should keep at most 4096 handshake buckets and charge new addresses to a shared limit while all are in use", async () => {
+    await start({ handshakeBurst: 5, handshakeRefillMs: 60000 });
+    const take = (a: string) => (server as any).takeHandshakeToken(a) as boolean;
+    for (let i = 0; i < 4096; i++) for (let t = 0; t < 5; t++) take(addr(i));
+    let admitted = 0;
+    for (let i = 4096; i < 4196; i++) if (take(addr(i))) admitted++;
+    expect(admitted).to.equal(20);
+    expect((server as any).handshakeTokens.size).to.equal(4096);
+    // Every address in the table still has to wait
+    expect(take(addr(0))).to.equal(false);
+  });
+
+  it("should move a bucket to the most recent only when its attempt is admitted", async () => {
+    await start({ handshakeBurst: 1, handshakeRefillMs: 60000 });
+    const take = (a: string) => (server as any).takeHandshakeToken(a) as boolean;
+    expect(take("a")).to.equal(true);
+    expect(take("b")).to.equal(true);
+    expect(take("a")).to.equal(false);
+    expect([...(server as any).handshakeTokens.keys()]).to.deep.equal(["a", "b"]);
+  });
+
+  it("should replace buckets that have refilled when the table is full", async () => {
+    await start({ handshakeBurst: 5, handshakeRefillMs: 1 });
+    const take = (a: string) => (server as any).takeHandshakeToken(a) as boolean;
+    for (let i = 0; i < 4096; i++) take(addr(i));
+    await new Promise((r) => setTimeout(r, 20));
+    for (let i = 4096; i < 4196; i++) expect(take(addr(i)), addr(i)).to.equal(true);
+    const tokens = (server as any).handshakeTokens as Map<string, unknown>;
+    expect(tokens.size).to.equal(4096);
+    expect(tokens.has(addr(4195))).to.equal(true);
+    expect(tokens.has(addr(0))).to.equal(false);
+  });
+
+  it("should refuse an address after abandoned handshakes use up its limit", async () => {
+    await start({ handshakeBurst: 2, handshakeRefillMs: 60000 });
+    const net = await import("net");
+    for (let i = 0; i < 2; i++) {
+      const socket = net.connect({ host: "127.0.0.1", port: server.port });
+      await once(socket, "connect");
+      const abandoned = once<string>(server, "reject");
+      socket.destroy();
+      await abandoned;
+    }
+    const rejected = once<string>(server, "reject");
+    await expectReject(connect(), REFUSED);
+    expect((await rejected)[0]).to.equal("too many handshakes from this address");
+  });
+
+  it("should count completed handshakes when there is no known-peer check", async () => {
+    await start({ handshakeBurst: 2, handshakeRefillMs: 60000, isKnownPeer: undefined as any });
+    for (let i = 0; i < 2; i++) (await connect()).close();
+    const rejected = once<string>(server, "reject");
+    await expectReject(connect(), REFUSED);
+    expect((await rejected)[0]).to.equal("too many handshakes from this address");
+  });
+
+  it("should not limit a known peer whose handshakes complete", async () => {
+    await start({ handshakeBurst: 2, handshakeRefillMs: 60000 });
+    for (let i = 0; i < 5; i++) {
+      const accepted = once<P2PConnection>(server, "connection");
+      const client = await connect();
+      await accepted;
+      client.close();
+    }
+  });
+
   it("should reject a server that is not the expected peer", async () => {
     await start();
     await expectReject(
