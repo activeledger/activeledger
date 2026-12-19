@@ -223,13 +223,12 @@ describe("postConvertor binary bodies", () => {
 
   it("refuses binary bodies with shared or cyclic objects, quickly", async () => {
     const { ActiveClone } = await import("@activeledger/activeutilities");
-    const shared = { a: 1 };
     const cyclic: any = { a: 1 };
     cyclic.self = cyclic;
     // Each level repeats the one below 64 times: written out it would be huge
     let wide: any = { leaf: "x".repeat(100) };
     for (let i = 0; i < 6; i++) wide = Array(64).fill(wide);
-    for (const $tx of [{ $i: { x: shared, y: shared } }, { $i: cyclic }, { $i: wide }]) {
+    for (const $tx of [{ $i: cyclic }, { $i: wide }]) {
       const body = await ActiveClone.serialize({ $tx, $sigs: { a: "s" } });
       const started = Date.now();
       let caught: any;
@@ -252,6 +251,15 @@ describe("postConvertor binary bodies", () => {
     let caught: any;
     await Endpoints.postConvertor({} as any, body, false, "10.1.1.1").catch((e: any) => (caught = e));
     expect(caught).to.deep.equal({ statusCode: 400, content: "Invalid Transaction" });
+  });
+
+  it("takes a binary body that uses one object in several places, as JSON would give it", async () => {
+    const { ActiveClone } = await import("@activeledger/activeutilities");
+    const k = { publicKey: "k", type: "secp256k1" };
+    const body = await ActiveClone.serialize({ $tx: { $i: { a: k }, $o: { b: k } }, $sigs: { a: "s" } });
+    const out: any = await Endpoints.postConvertor({} as any, body, false, "10.1.1.1");
+    expect(out.body.$tx).to.deep.equal({ $i: { a: k }, $o: { b: k } });
+    expect(out.body.$tx.$i.a).to.not.equal(out.body.$tx.$o.b);
   });
 
   it("still takes a normal binary body", async () => {

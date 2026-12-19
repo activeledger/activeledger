@@ -1638,25 +1638,33 @@ export class Endpoints {
   public static readonly TREE_LIMIT = "(repeated object or past the size limit)";
 
   /**
-   * Walks value as a tree. Answers TREE_LIMIT when an object appears more
-   * than once (shared or cyclic), or the walk passes TREE_MAX_DEPTH or
-   * TREE_MAX_NODES; else the first own key stop() accepts, or undefined.
+   * Walks value as a tree. Answers TREE_LIMIT when an object contains
+   * itself (cyclic), or the walk passes TREE_MAX_DEPTH or TREE_MAX_NODES;
+   * else the first own key stop() accepts, or undefined. An object found in
+   * several places is walked, and counted, in each of them, as JSON would
+   * write it out.
    */
   private static walkTree(
     value: unknown,
     stop: (key: string) => boolean
   ): string | undefined {
-    const seen = new WeakSet<object>();
-    const stack: [unknown, number][] = [[value, 0]];
+    // The objects from the root to the one being walked
+    const path = new Set<object>();
+    // [value, depth, leaving]: leaving takes value off the path once
+    // everything below it has been walked
+    const stack: [unknown, number, boolean][] = [[value, 0, false]];
     // Counted as they are found, before anything is listed or pushed
     let nodes = 1;
     while (stack.length) {
-      const [next, depth] = stack.pop()!;
+      const [next, depth, leaving] = stack.pop()!;
       if (!next || typeof next !== "object") continue;
-      if (seen.has(next) || depth > Endpoints.TREE_MAX_DEPTH) {
+      if (leaving) {
+        path.delete(next);
+        continue;
+      }
+      if (path.has(next) || depth > Endpoints.TREE_MAX_DEPTH) {
         return Endpoints.TREE_LIMIT;
       }
-      seen.add(next);
       // A typed array or buffer holds numbers only: its length counts, its
       // indices are not listed
       if (ArrayBuffer.isView(next)) {
@@ -1679,9 +1687,11 @@ export class Endpoints {
       }
       nodes += count;
       if (nodes > Endpoints.TREE_MAX_NODES) return Endpoints.TREE_LIMIT;
+      path.add(next);
+      stack.push([next, depth, true]);
       for (const key of Object.keys(next)) {
         if (stop(key)) return key;
-        stack.push([(next as any)[key], depth + 1]);
+        stack.push([(next as any)[key], depth + 1, false]);
       }
     }
     return undefined;
@@ -3610,9 +3620,9 @@ export class Endpoints {
           // A binary body can carry values JSON cannot (NaN, Infinity, dates,
           // sets, typed arrays). $tx is signed and stored as JSON, so it is
           // taken as JSON would give it.
-          // The decoder can return one object in several places (or inside
-          // itself), which JSON would write out again each time: such a body
-          // is refused before it is converted.
+          // The decoder can return one object in several places, which JSON
+          // writes out again each time (counted that way against the size
+          // limits), or inside itself, which is refused before conversion.
           if (bodyObject && typeof bodyObject.$tx === "object" && bodyObject.$tx !== null) {
             if (Endpoints.treeProblem(bodyObject)) {
               return reject({ statusCode: 400, content: "Invalid Transaction" });

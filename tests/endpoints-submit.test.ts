@@ -125,14 +125,19 @@ describe("Endpoints transaction submission (Activeledger)", () => {
       expect(Endpoints.reservedKey(tx({ $tx: { ...tx().$tx, $i: { ...tx().$tx.$i, prototype: { constructor: "x" } } } }))).to.equal(undefined);
     });
 
-    it("refuses a transaction with a repeated or cyclic object, or nested past the limit", async () => {
+    it("takes an object found in several places, as JSON would write it", () => {
+      const shared = { v: 1 };
+      expect(Endpoints.reservedKey({ $tx: { $i: { a: shared }, $o: { b: shared } } })).to.equal(undefined);
+      expect(Endpoints.treeProblem({ $tx: { $i: { a: shared, b: [shared, shared] } } })).to.equal(undefined);
+    });
+
+    it("refuses a transaction with a cyclic object, or nested past the limit", async () => {
       const { host, pendingCalls } = makeHost({ replies: [] });
       const cyclic: any = { publicKey: "k" };
       cyclic.self = cyclic;
-      const shared = { v: 1 };
       let deep: any = {};
       for (let i = 0; i < Endpoints.TREE_MAX_DEPTH + 5; i++) deep = { d: deep };
-      for (const extra of [{ signer: cyclic }, { a: shared, b: shared }, { deep }]) {
+      for (const extra of [{ signer: cyclic }, { deep }]) {
         const reply = await Endpoints.ExternalInitalise(
           host,
           tx({ $tx: { ...tx().$tx, $i: { ...tx().$tx.$i, ...extra } } }),
