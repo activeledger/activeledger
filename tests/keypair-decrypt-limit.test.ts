@@ -4,7 +4,7 @@ import * as nodeCrypto from "crypto";
 import { KeyPair } from "../packages/crypto/src/crypto/keypair";
 
 // decrypt() takes at most as many RSA blocks as a plaintext of
-// KeyPair.MAX_DECRYPT_BYTES needs, and parses the private key once.
+// KeyPair.maxDecryptBytes (2 MiB unless set) needs, and parses the private key once.
 describe("KeyPair.decrypt block limit", function () {
   this.timeout(20000);
   const pair = new KeyPair("rsa");
@@ -34,13 +34,17 @@ describe("KeyPair.decrypt block limit", function () {
     crypto.createPrivateKey = realCreate;
   });
 
-  const maxChunks = Math.ceil(KeyPair.MAX_DECRYPT_BYTES / 100);
+  const maxChunks = () => Math.ceil(KeyPair.maxDecryptBytes / 100);
+  const savedMax = KeyPair.maxDecryptBytes;
+  afterEach(() => {
+    KeyPair.maxDecryptBytes = savedMax;
+  });
 
   it("refuses more blocks than the limit before decrypting any", () => {
     const block = nodeCrypto
       .publicEncrypt(keys.pub.pkcs8pem, Buffer.from("x"))
       .toString("base64");
-    const body = new Array(maxChunks + 1).fill(block).join("|");
+    const body = new Array(maxChunks() + 1).fill(block).join("|");
     const start = Date.now();
     expect(() => prv.decrypt(body)).to.throw("Decryption Error");
     expect(decryptCalls).to.equal(0);
@@ -58,8 +62,17 @@ describe("KeyPair.decrypt block limit", function () {
     expect(createCalls).to.equal(1);
   });
 
-  it("decrypts a plaintext of the full limit", () => {
-    const text = "y".repeat(KeyPair.MAX_DECRYPT_BYTES);
+  it("decrypts a 100 KB message by default", () => {
+    expect(KeyPair.maxDecryptBytes).to.equal(2 * 1024 * 1024);
+    const text = "z".repeat(100 * 1024);
     expect(prv.decrypt(pub.encrypt(text))).to.equal(text);
+  });
+
+  it("refuses a message over a lower limit before decrypting any block", () => {
+    KeyPair.maxDecryptBytes = 1000;
+    const cipher = pub.encrypt("w".repeat(5000));
+    decryptCalls = 0;
+    expect(() => prv.decrypt(cipher)).to.throw("Decryption Error");
+    expect(decryptCalls).to.equal(0);
   });
 });

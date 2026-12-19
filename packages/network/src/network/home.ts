@@ -214,6 +214,11 @@ export class Home extends Neighbour {
     );
 
     // Assign static identity
+    // The largest plaintext an encrypted body or packet may carry
+    const maxDecryptBytes = ActiveOptions.get<any>("security", {})?.maxDecryptBytes;
+    if (Number.isFinite(maxDecryptBytes) && maxDecryptBytes > 0) {
+      ActiveCrypto.KeyPair.maxDecryptBytes = maxDecryptBytes;
+    }
     Home.identity = new ActiveCrypto.KeyPair(
       "rsa",
       identityConfig.prv.pkcs8pem
