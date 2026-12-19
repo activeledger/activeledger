@@ -703,8 +703,8 @@ export class Process extends EventEmitter {
   /**
    * The signatures handed to the contract, keyed by bare stream id.
    *
-   * A stream the permission check verified always gets the entry that was
-   * verified. From SIGNATURE_KEYS_BUILD a key naming an input or output
+   * From SIGNATURE_KEYS_BUILD a stream the permission check verified always
+   * gets the entry that was verified, and a key naming an input or output
    * stream is only passed on when it is that verified entry (outputs are
    * only verified with security.signedOutputs). Other keys, such as
    * self-signed labels or the node signatures the setup contract checks
@@ -743,8 +743,12 @@ export class Process extends EventEmitter {
         // Not going to add unfiltered (even though it would ovewrite)
         // As from this point we shouldn't need any prefixes.
       }
-      for (const id of Object.keys(verified)) {
-        $sigs[id] = this.entry.$sigs[verified[id]];
+      // Below SIGNATURE_KEYS_BUILD the map is built as older nodes build
+      // it, so every node gives a contract the same $sigs
+      if (checked) {
+        for (const id of Object.keys(verified)) {
+          $sigs[id] = this.entry.$sigs[verified[id]];
+        }
       }
     }
     return $sigs;

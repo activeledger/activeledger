@@ -37,10 +37,10 @@ describe("Process - signatures given to the contract (Activeprotocol)", () => {
   describe("at any build", () => {
     beforeEach(() => ActiveOptions.set("build", 0));
 
-    it("gives the entry the permission check verified, whatever other key names the same stream", () => {
-      const f = make({ [ID]: { owner: "checked" }, ["AL" + ID]: { owner: "unchecked" } });
+    it("builds the map as build 51200 nodes do for a stream named twice: the prefixed key's entry", () => {
+      const f = make({ [ID]: { owner: "checked" }, ["AL" + ID]: { owner: "prefixed" } });
       f.proc.shared.verifiedSigs = { [ID]: ID };
-      expect(f.proc.contractSignatures()[ID]).to.deep.equal({ owner: "checked" });
+      expect(f.proc.contractSignatures()[ID]).to.deep.equal({ owner: "prefixed" });
     });
 
     it("gives the verified entry of a prefixed input under its bare id", () => {
@@ -136,6 +136,12 @@ describe("Process - signatures given to the contract (Activeprotocol)", () => {
         expect(votes, key).to.deep.equal([{ code: 1220, reason: "Signatures Use A Reserved Key" }]);
         expect(checked).to.equal(false);
       }
+    });
+
+    it("gives the entry the permission check verified, whatever other key names the same stream", () => {
+      const f = make({ [ID]: { owner: "checked" }, ["AL" + ID]: { owner: "prefixed" } });
+      f.proc.shared.verifiedSigs = { [ID]: ID };
+      expect(f.proc.contractSignatures()[ID]).to.deep.equal({ owner: "checked" });
     });
 
     it("gives an output signature only when the node verified it", () => {
