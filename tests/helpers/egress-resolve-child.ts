@@ -9,10 +9,16 @@ const dns = require("dns");
 const ALIAS = "alias-of-this-machine.test";
 const MIXED = "mixed-addresses.test";
 const ACCESSOR = "accessor-addresses.test";
+// Resolves to this machine's address on its network, which is not a loopback address
+const ELSEWHERE = "network-address.test";
+const os = require("os");
+const NETWORK_ADDRESS: string | undefined = (Object.values(os.networkInterfaces()).flat() as any[]).find(
+  (a) => a && !a.internal && a.family === "IPv4"
+)?.address;
 
 const original = dns.lookup;
 dns.lookup = function (host: string, options: any, callback: any) {
-  if (![ALIAS, MIXED, ACCESSOR].includes(host)) return original.apply(this, arguments);
+  if (![ALIAS, MIXED, ACCESSOR, ELSEWHERE].includes(host)) return original.apply(this, arguments);
   if (typeof options === "function") (callback = options), (options = {});
   let list: any[];
   if (host === MIXED) {
@@ -23,6 +29,8 @@ dns.lookup = function (host: string, options: any, callback: any) {
     const entry: any = { family: 4 };
     Object.defineProperty(entry, "address", { enumerable: true, get: () => (reads++ === 0 ? "192.0.2.10" : "127.0.0.1") });
     list = [entry];
+  } else if (host === ELSEWHERE) {
+    list = [{ address: NETWORK_ADDRESS ?? "192.0.2.10", family: 4 }];
   } else {
     list = [{ address: "127.0.0.1", family: 4 }];
   }
@@ -35,7 +43,9 @@ dns.lookup = function (host: string, options: any, callback: any) {
   const net = require("net");
   const tls = require("tls");
   const { ActiveRequest, StorageAccessError } = require("@activeledger/activeutilities");
-  const { runSandboxed } = require("../../packages/protocol/src/protocol/sandbox");
+  const { runSandboxed, RESOLVED_HOSTS_BUILD } = require("../../packages/protocol/src/protocol/sandbox");
+  const { ActiveOptions } = require("@activeledger/activeoptions");
+  ActiveOptions.set("build", RESOLVED_HOSTS_BUILD);
 
   const seen: string[] = [];
   const svc = http.createServer((q: any, r: any) => {
@@ -45,6 +55,16 @@ dns.lookup = function (host: string, options: any, callback: any) {
   });
   await new Promise<void>((r) => svc.listen(0, "127.0.0.1", r));
   const port = svc.address().port;
+  // The same service on the machine's network address
+  const outer = http.createServer((q: any, r: any) => {
+    r.setHeader("content-type", "application/json");
+    r.end('{"outer":true}');
+  });
+  let outerPort = 0;
+  if (NETWORK_ADDRESS) {
+    await new Promise<void>((r) => outer.listen(0, NETWORK_ADDRESS, r));
+    outerPort = outer.address().port;
+  }
 
   const run = (fn: () => any, opts: any = {}) =>
     runSandboxed({ mode: "storage", denyLocalhost: opts.denyLocalhost ?? true, allow: opts.allow, customDatabases: true, onBlocked: () => undefined }, fn);
@@ -118,6 +138,24 @@ dns.lookup = function (host: string, options: any, callback: any) {
   results.allowByNameToolkit = ((await run(() => ActiveRequest.send(`http://${ALIAS}:${port}/x`, "GET"), { allow: byName })) as any).data;
   results.literal = ((await run(() => ActiveRequest.send(`http://127.0.0.1:${port}/x`, "GET"), { denyLocalhost: false })) as any).data;
   results.outside = ((await ActiveRequest.send(`http://${ALIAS}:${port}/x`, "GET")) as any).data;
+
+  // A name for an address that is not this machine's loopback connects as before
+  results.networkAddress = NETWORK_ADDRESS ?? null;
+  if (NETWORK_ADDRESS) {
+    results.elsewhereToolkit = ((await run(() => ActiveRequest.send(`http://${ELSEWHERE}:${outerPort}/x`, "GET"))) as any).data;
+    try {
+      const res: any = await run(() => fetch(`http://${ELSEWHERE}:${outerPort}/x`));
+      results.elsewhereFetch = await res.json();
+    } catch (e) {
+      results.elsewhereFetch = String((e as any)?.cause?.message ?? e);
+    }
+    outer.close();
+  }
+
+  // Below the build a name is judged by its text alone, as 5.12 nodes judge it
+  ActiveOptions.set("build", RESOLVED_HOSTS_BUILD - 99);
+  results.belowAlias = await socketTo(ALIAS);
+  results.belowToolkit = ((await run(() => ActiveRequest.send(`http://${ALIAS}:${port}/x`, "GET"))) as any).data;
 
   process.stdout.write(JSON.stringify(results));
   svc.close();

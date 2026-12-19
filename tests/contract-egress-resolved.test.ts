@@ -9,8 +9,8 @@ import * as path from "path";
 import { ActiveRequest } from "@activeledger/activeutilities";
 import { runSandboxed } from "../packages/protocol/src/protocol/sandbox";
 
-// A contract's connection to a name is checked by the address the name
-// resolves to as well: a name for this machine is refused like localhost
+// From build 51300 a contract's connection to a name is checked by the
+// address the name resolves to as well: a name for this machine is refused like localhost
 // is, under the same allowLocalhost and allow list rules. And with
 // security.contractEgress.verifyTls the HTTP toolkit checks certificates.
 describe("Contract egress: resolved addresses and TLS (Activeprotocol)", () => {
@@ -65,6 +65,17 @@ describe("Contract egress: resolved addresses and TLS (Activeprotocol)", () => {
     expect(r.allowByName).to.equal("connected");
     expect(r.allowByAddress).to.equal("connected");
     expect(r.allowByNameToolkit).to.deep.equal({ svc: true });
+  });
+
+  it("connects a name for an address that is not loopback, through the HTTP toolkit and fetch", function () {
+    if (!r.networkAddress) this.skip();
+    expect(r.elsewhereToolkit).to.deep.equal({ outer: true });
+    expect(r.elsewhereFetch).to.deep.equal({ outer: true });
+  });
+
+  it("below build 51300 judges a name by its text alone, as 5.12 nodes do", () => {
+    expect(r.belowAlias).to.equal("connected");
+    expect(r.belowToolkit).to.deep.equal({ svc: true });
   });
 
   it("leaves an address given as such, and a request outside a contract, alone", () => {

@@ -31,10 +31,10 @@ Raising `build` on some nodes before every node runs 5.13.0 splits the network: 
 - A signature in `$sigs` is accepted only as standard base64 with its padding (what a key's `sign()` and every Activeledger SDK produce). The same bytes written another way (no padding, line breaks, spaces, the URL-safe alphabet) fail the signature check (`1220`). A client that builds its own signature text must use standard padded base64.
 - A contract's data document (`setContractData`) is written only under its own contract id (`<contract id>:data`), and is stored in its JSON form, as stream state is. A commit that would write a data document under any other id, or under an id that is not a string, is refused with `1240`.
 - A supernode serves `/h/*` only to requests that carry `x-hybrid-request-signature`, a signature over the key, timestamp, method, `Host` header, path with query, and a hash of the body. A proxy in front of a supernode must pass the `Host` header through unchanged.
+- A contract's connection to a host name is checked by every address the name resolves to. A loopback address is treated as a connection to this machine: refused unless the namespace has `allowLocalhost`, or its `security.contractEgress.allow` list names that host or address without a path. A contract that calls a local service through such a name (a hosts file entry, a Docker `extra_hosts` alias) needs one of those. Private network addresses are not affected.
 
-These apply whatever the build:
+One new option applies at any build, and changes nothing until it is set:
 
-- A contract's connection to a host name that resolves to a loopback address is treated as a connection to this machine: refused unless the namespace has `allowLocalhost`, or its `security.contractEgress.allow` list names that host or address without a path. A contract that calls a local service through such a name needs one of those. Private network addresses are not affected.
 - `security.contractEgress.verifyTls` (off by default) makes the `HTTP` toolkit verify certificates for a contract's `https` requests.
 
 The one id for a signed transaction (the same `$tx` gets one `$umid` however it is sent, and is answered `Transaction Exists` inside its `$expire`) is build `51103` and is unchanged.

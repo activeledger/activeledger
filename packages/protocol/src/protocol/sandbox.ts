@@ -23,6 +23,7 @@
 
 import { AsyncLocalStorage } from "async_hooks";
 import { ContractScope, StorageAccessError, IContractDestination } from "@activeledger/activeutilities";
+import { ActiveOptions } from "@activeledger/activeoptions";
 
 /**
  * Egress block for contracts running on a hybrid.
@@ -247,6 +248,15 @@ const lightCheck = (args: unknown[]): void => {
  * connects to the addresses that were checked. The node's storage port is
  * decided by port whatever the host, so it is not looked at again here.
  */
+/**
+ * Build level from which a contract's connection to a host name is checked by
+ * the addresses the name resolves to (see checkedLookup). Below it a name is
+ * judged by its text alone, as 5.12 nodes judge it, so nodes on either release
+ * give a contract the same answer. Named after the release that introduced it
+ * (5.13.0).
+ */
+export const RESOLVED_HOSTS_BUILD = 51300;
+
 // The resolver as it is when the node loads, before any contract runs
 const REAL_LOOKUP = require("dns").lookup;
 
@@ -347,6 +357,7 @@ const guard = (
           if (dest.port !== undefined) {
             const resolves =
               !!ctx.denyLocalhost &&
+              ActiveOptions.get<number>("build", 0) >= RESOLVED_HOSTS_BUILD &&
               typeof dest.host === "string" &&
               require("net").isIP(dest.host.replace(/^\[|\]$/g, "")) === 0 &&
               !ContractScope.isLoopbackHost(dest.host) &&
