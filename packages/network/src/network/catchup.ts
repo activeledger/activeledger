@@ -23,6 +23,7 @@
 
 import { ActiveLogger } from "@activeledger/activelogger";
 import * as Sync from "@activeledger/activesync";
+import { ActiveDefinitions } from "@activeledger/activedefinitions";
 
 /** One row of a neighbour's umid index */
 export interface UmidRow {
@@ -286,6 +287,15 @@ export class Catchup {
       result.undecided++;
     }
   }
+}
+
+/**
+ * The lock keys for streams the catch-up holds: a contract data document
+ * (`<contract>:data`) under the key a live declared writer of it takes
+ * (ActiveDefinitions.contractDataLockForm), every other id as it is.
+ */
+export function catchupLockKeys(streams: string[]): string[] {
+  return streams.map((id) => (id.endsWith(":data") ? ActiveDefinitions.contractDataLockForm(id) : id));
 }
 
 /** When a node that gave up a transaction looks again (ms after it gave up, each from the one before) */

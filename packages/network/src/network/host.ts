@@ -45,7 +45,7 @@ import { Neighbour } from "./neighbour";
 import { ActiveInterfaces } from "./utils";
 import { Endpoints, Maintain } from "./index";
 import { Locker } from "./locker";
-import { Catchup, CatchupDeps, CatchupDriver, CatchupDriverDeps, CatchupMarker, repairGivenUp } from "./catchup";
+import { Catchup, CatchupDeps, CatchupDriver, CatchupDriverDeps, CatchupMarker, catchupLockKeys, repairGivenUp } from "./catchup";
 import { withJsonFallback } from "./ipc";
 import { PhysicalCores } from "./cpus";
 import { DEFAULT_WORKER_COUNT, workerCount } from "./workercount";
@@ -548,8 +548,8 @@ export class Host extends Home {
           return false;
         }
       },
-      lock: (streams, owner) => Locker.hold(streams, owner),
-      unlock: (streams, owner) => void Locker.release(streams, owner),
+      lock: (streams, owner) => Locker.hold(catchupLockKeys(streams), owner),
+      unlock: (streams, owner) => void Locker.release(catchupLockKeys(streams), owner),
       repairHistory: (streamId) => Endpoints.repairHistoryNow(this, streamId, "catch-up"),
       sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     };

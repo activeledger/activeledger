@@ -1,6 +1,7 @@
 import { expect } from "chai";
 import "mocha";
-import { Catchup, CatchupDeps, CatchupOptions, repairGivenUp } from "../packages/network/src/network/catchup";
+import { Catchup, CatchupDeps, CatchupOptions, catchupLockKeys, repairGivenUp } from "../packages/network/src/network/catchup";
+import { ActiveDefinitions } from "@activeledger/activedefinitions";
 
 /**
  * The catch-up with fake neighbours: a node that missed commits adopts the tip
@@ -334,6 +335,23 @@ describe("Catchup (a node finds the commits it missed)", () => {
       const result = (await repairGivenUp(deps(), "u1", ["c:data"], delays))!;
       expect(result.current).to.equal(1);
       expect(rewrites).to.have.length(0);
+    });
+  });
+  describe("catchupLockKeys (the catch-up and a live writer exclude each other)", () => {
+    const contract = "1b8ceeb716a05f5de7e4883e61ef7ebd21a09511f5fc463057d8b998cd911334";
+    it("holds a contract data document under the key a declared writer takes", () => {
+      const tx = { $namespace: "wallets", $contract: `${contract}@1.0.0`, $data: true, $i: { a: {} }, $o: { b: {} } };
+      const writer = ActiveDefinitions.transactionLockKeys(tx);
+      const [key] = catchupLockKeys([ActiveDefinitions.contractDataId(tx.$contract)!]);
+      expect(writer).to.include(key);
+      expect(key).to.not.equal(`${contract}:data`);
+    });
+    it("a short contract name too", () => {
+      const tx = { $namespace: "wallets", $contract: "wallet", $data: true, $i: { a: {} }, $o: { b: {} } };
+      expect(ActiveDefinitions.transactionLockKeys(tx)).to.include(catchupLockKeys(["wallet:data"])[0]);
+    });
+    it("leaves stream ids as they are", () => {
+      expect(catchupLockKeys(["s1", `${contract}`])).to.deep.equal(["s1", contract]);
     });
   });
 });
