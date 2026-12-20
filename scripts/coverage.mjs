@@ -37,6 +37,7 @@ const LIVE = [
   "test:network:hybrid",
   "test:network:state-json",
   "test:network:realistic-contracts",
+  "test:network:divergence",
   "test:network:docker-style",
   "test:network:admin-and-limits",
   "test:network:rolling-upgrade",
