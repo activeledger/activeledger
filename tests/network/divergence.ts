@@ -147,7 +147,13 @@ async function main(): Promise<number> {
       nodes.map((n, i) => {
         const text = fs.readFileSync(n.logPath, "utf8").slice(logSizes[i]).replace(/\x1b\[[0-9;]*m/g, "");
         const given = [...text.matchAll(/Given up ([0-9a-f]{64}) waiting for its locks/g)].map((m) => m[1]);
-        const adopted = [...text.matchAll(/Given up ([0-9a-f]{64}): the network committed it/g)].map((m) => m[1]);
+        // Adopted by the repair, or by SPI before the repair looked (it then
+        // finds the streams current and writes nothing); the documents check
+        // after each round decides whether the streams caught up
+        const adopted = [
+          ...text.matchAll(/Given up ([0-9a-f]{64}): the network committed it/g),
+          ...text.matchAll(/SPI UMID ADDED ([0-9a-f]{64})/g),
+        ].map((m) => m[1]);
         return { given, adopted };
       });
     const gaveUp = () => repairs().some((r) => r.given.length);
