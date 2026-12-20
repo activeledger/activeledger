@@ -16,7 +16,7 @@ describe("Commit guard: contract data document (Activeprotocol)", () => {
       $umid: "u".repeat(64),
       $datetime: "2026-06-01T12:00:00.000Z",
       // Declared unless a test says otherwise (see the $data tests below)
-      $tx: { $namespace: opts.namespace ?? "mine", $data: true, ...(opts.tx ?? {}) },
+      $tx: { $namespace: opts.namespace ?? "mine", $contract: opts.contractId ?? CONTRACT, $data: true, ...(opts.tx ?? {}) },
     };
     updater.contractId = opts.contractId ?? CONTRACT;
     updater.streams = [{ _id: dataId, _rev: "1-a", data: { total: "10" } }];
@@ -130,6 +130,18 @@ describe("Commit guard: contract data document (Activeprotocol)", () => {
       const { raised, docs } = await run(id, { build, tx: { $data: undefined, $o: { [id]: {} } }, code: 1241 });
       expect(raised).to.have.length(0);
       expect(docs.map((d: any) => d._id)).to.deep.equal([id]);
+    });
+
+    it("is not excused by a $sigOnly entry for the data document, which takes no lock", async () => {
+      const { raised } = await run(id, { build, tx: { $data: undefined, $o: { [id]: { $sigOnly: true } } }, code: 1241 });
+      expect(raised).to.have.length(1);
+    });
+
+    it("is written when the data document is named in $o by a $stream alias or a prefixed id", async () => {
+      for (const $o of [{ wallet: { $stream: id } }, { [`AL${id}`]: {} }]) {
+        const { raised } = await run(id, { build, tx: { $data: undefined, $o }, code: 1241 });
+        expect(raised, JSON.stringify($o)).to.have.length(0);
+      }
     });
 
     it("is not excused by naming another contract's data document in $o", async () => {

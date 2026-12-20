@@ -163,34 +163,3 @@ describe("Locker (Activenetwork) - next-perf regression", () => {
     expect(Locker.hold(["label"], "umid-b")).to.equal(true);
   });
 });
-
-describe("Locker.contractDataKey (Activenetwork)", () => {
-  const id = "c".repeat(64);
-  const tx = (contract: unknown, over: any = {}) => ({ $namespace: "wallets", $contract: contract, $data: true, $i: {}, $o: {}, ...over });
-
-  it("is the key $o gives the data document, for a transaction that declares the write", () => {
-    // What the host locks for $o: { "<id>:data": {} } (its last 64 characters)
-    expect(Locker.contractDataKey(tx(id))).to.equal(`${id}:data`.slice(-64));
-    // A version suffix is the same contract
-    expect(Locker.contractDataKey(tx(`${id}@1.0.1`))).to.equal(`${id}:data`.slice(-64));
-  });
-
-  it("is undefined for a transaction that does not declare it: reading takes no lock", () => {
-    expect(Locker.contractDataKey(tx(id, { $data: undefined }))).to.equal(undefined);
-    expect(Locker.contractDataKey(tx(id, { $data: "true" }))).to.equal(undefined);
-    expect(Locker.contractDataKey(tx(id, { $data: false }))).to.equal(undefined);
-  });
-
-  it("locks a contract named by its label under its namespace, long enough to be locked", () => {
-    const key = Locker.contractDataKey(tx("wallet"))!;
-    expect(key.endsWith("wallets/wallet:data")).to.equal(true);
-    expect(key.length).to.be.greaterThan(60);
-    expect(Locker.contractDataKey(tx("wallet", { $namespace: "other" }))).to.not.equal(key);
-  });
-
-  it("is undefined for the default namespace and a transaction with no contract", () => {
-    expect(Locker.contractDataKey(tx("onboard", { $namespace: "default" }))).to.equal(undefined);
-    expect(Locker.contractDataKey(tx(undefined))).to.equal(undefined);
-    expect(Locker.contractDataKey(undefined)).to.equal(undefined);
-  });
-});

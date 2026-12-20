@@ -51,20 +51,6 @@ export class StreamUpdater {
   }
 
   /**
-   * Did the transaction declare it writes the contract's data document?
-   * `$tx.$data: true`, or `<contract id>:data` named in $o: either makes the
-   * host lock it (Locker.contractDataKey).
-   */
-  private declaresContractData(): boolean {
-    const tx = this.entry.$tx;
-    if (tx?.$data === true) return true;
-    const outputs = tx?.$o && typeof tx.$o === "object" ? Object.keys(tx.$o) : [];
-    return outputs.some(
-      (key) => this.shared.filterPrefix(String(tx.$o[key]?.$stream || key)) === `${this.contractId}:data`
-    );
-  }
-
-  /**
    * Is this exported stream the contract's data document? Ordinary streams
    * are exported as { state, meta, volatile } and have no `_id` of their own.
    * Below CONTRACT_DATA_BUILD it is read as older nodes read it.
@@ -419,7 +405,7 @@ export class StreamUpdater {
         }
         // Only a transaction that declared the write took the data
         // document's lock; an undeclared write would race another writer
-        if (!this.declaresContractData()) {
+        if (!ActiveDefinitions.declaresContractData(this.entry.$tx)) {
           return this.shared.raiseLedgerError(
             1241,
             new Error("Contract data written by a transaction that did not declare it ($tx.$data)")

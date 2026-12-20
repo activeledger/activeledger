@@ -218,6 +218,9 @@ describe("Host lock queue, release and broadcast (Activeledger)", () => {
       addPending(host, named);
       claimed.push("hold-do");
       expect(host.hold(named)).to.equal(false);
+      // And one naming the contract with a version: the same document
+      const versioned = through("hold-dv", { tx: { $data: true, $contract: `${contract}@1.0.1` } });
+      expect(host.hold(versioned)).to.equal(false);
       // A list a peer worked out without it gains it as well
       const peer = through("hold-dp", { entry: { $$labelOrKey: [S("in-hold-dp")] }, tx: { $data: true } });
       expect(host.hold(peer)).to.equal(false);

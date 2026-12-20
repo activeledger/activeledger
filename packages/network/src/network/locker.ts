@@ -34,33 +34,6 @@ const AUTO_RELEASE_TIME = 3 * 1000 * 60; // this does make settimeout in contrac
  */
 export class Locker {
   /**
-   * The lock for a contract's data document (`<contract id>:data`), for a
-   * transaction that declares it writes it ($tx.$data). That document is never
-   * named in $i or $o, so without this two writers through one contract ran
-   * side by side, both voted from one revision, and storage decided between
-   * them node by node after consensus. A transaction that only reads it takes
-   * no lock.
-   *
-   * The key is the one $o gives `<contract id>:data` (its last 64
-   * characters), so naming the document as an output shares this lock. A
-   * contract named by its label locks under namespace and label, padded past
-   * the length under which a key is not locked. Never for the default
-   * namespace, whose contracts have no data document.
-   */
-  public static contractDataKey(
-    tx: { $namespace?: unknown; $contract?: unknown; $data?: unknown } | undefined
-  ): string | undefined {
-    const contract = tx?.$contract;
-    const namespace = tx?.$namespace;
-    if (tx?.$data !== true || typeof contract !== "string" || !contract || namespace === "default") {
-      return undefined;
-    }
-    return contract.length >= 64
-      ? `${contract.substring(0, 64)}:data`.slice(-64)
-      : `${String(namespace)}/${contract}:data`.padStart(61, "~");
-  }
-
-  /**
    * Holds information about stream locks
    * In the future we can add a lock time and have a timeout to release locks
    * this shouldn't happen as V1 solves this problem however maybe useful.
