@@ -240,18 +240,27 @@ import { IActiveHttpResponse } from "@activeledger/httpd/lib/httpd";
     (process.env.ACTIVE_STORAGE_DATABASES || "").split(",").filter((n) => n)
   );
 
-  // A read does not create a database: one that does not exist is a 404, as
-  // in CouchDB. Create it with PUT (or by writing a document to it).
+  // A read does not create a database. Create it with PUT (or by writing a
+  // document to it).
+  const isMissing = async (name: string): Promise<boolean> =>
+    isValidDbName(name) &&
+    !dbCache[name] &&
+    !NODE_DBS.includes(name) &&
+    !(await fsPromises.stat(DIR_PREFIX + name).catch(() => null));
+
+  // Its info is a 404, as in CouchDB
   const mustExist = async (name: string): Promise<void> => {
-    if (
-      isValidDbName(name) &&
-      !dbCache[name] &&
-      !NODE_DBS.includes(name) &&
-      !(await fsPromises.stat(DIR_PREFIX + name).catch(() => null))
-    ) {
+    if (await isMissing(name)) {
       throw { status: 404, error: "not_found", reason: "Database does not exist." };
     }
   };
+
+  // Listing one gives what listing an empty database gives, and reading a
+  // document from one gives what reading a missing document gives: what
+  // 5.12 answered (it created the database on the read), so a contract
+  // reading a database nothing has written yet sees no change
+  const EMPTY_LIST = () => ({ total_rows: 0, offset: 0, rows: [] });
+  const NO_DOCUMENT = { notFound: true, code: "LEVEL_NOT_FOUND" };
 
   // Get Database Info
   http.use("*", "GET", async (incoming: IActiveHttpIncoming) => {
@@ -314,7 +323,7 @@ import { IActiveHttpResponse } from "@activeledger/httpd/lib/httpd";
 
   // Get all docs from a database
   http.use("*/_all_docs", "GET", async (incoming: IActiveHttpIncoming) => {
-    await mustExist(incoming.url[0]);
+    if (await isMissing(incoming.url[0])) return EMPTY_LIST();
     // Get Database
     let db = getDB(incoming.url[0]);
     return await db.allDocs(prepareAllDocs(incoming.query));
@@ -322,7 +331,7 @@ import { IActiveHttpResponse } from "@activeledger/httpd/lib/httpd";
 
   // Get all docs filtered from a database
   http.use("*/_all_docs", "POST", async (incoming: IActiveHttpIncoming) => {
-    await mustExist(incoming.url[0]);
+    if (await isMissing(incoming.url[0])) return EMPTY_LIST();
     // Get Database
     let db = getDB(incoming.url[0]);
     return await db.allDocs(
@@ -343,7 +352,7 @@ import { IActiveHttpResponse } from "@activeledger/httpd/lib/httpd";
 
   // Filters the call to  focus on umid transaction (assuming right database!)
   const getTransactionUmids = async (incoming: IActiveHttpIncoming) => {
-    await mustExist(incoming.url[0]);
+    if (await isMissing(incoming.url[0])) return EMPTY_LIST();
     // Get Database
     let db = getDB(incoming.url[0]);
     // Lets make sure it starts with umid:
@@ -378,7 +387,7 @@ import { IActiveHttpResponse } from "@activeledger/httpd/lib/httpd";
    * @returns {Promise<any>}
    */
   const genericGet = async (dbLoc: string, path: string): Promise<any> => {
-    await mustExist(dbLoc);
+    if (await isMissing(dbLoc)) throw NO_DOCUMENT;
     // Get Database
     const db = getDB(dbLoc);
     // Filter
@@ -492,7 +501,7 @@ import { IActiveHttpResponse } from "@activeledger/httpd/lib/httpd";
   http.use("*/_raw/*", "GET", async (incoming: IActiveHttpIncoming) => {
     // Getting revision?
     const [root, revision] = incoming.url[2].split("@");
-    await mustExist(incoming.url[0]);
+    if (await isMissing(incoming.url[0])) throw NO_DOCUMENT;
 
     // Get Database
     const db = getDB(incoming.url[0]);

@@ -43,7 +43,9 @@ See [Moving to build 51300](docs/guide/operate/upgrading.md#moving-to-build-5130
 - **Storage folder:** an absolute `db.selfhost.dir` is used as given (up to 5.12 it was opened under the working
   folder). A node whose absolute folder holds no databases while that earlier place does keeps using the earlier
   place and logs a warning naming both; nothing is moved or copied.
-- **Storage reads:** reading documents of a database that does not exist answers 404 and creates nothing.
+- **Storage reads:** reading from a database that does not exist no longer creates it. Listing it (`_all_docs`,
+  `umids`, `transactions`) answers an empty list and reading a document answers not found, as in 5.12, so a contract
+  reading a database nothing has written yet sees no change; its info (`GET /<name>`) is still a 404.
 
 ### Added
 - **`security.contractEgress.verifyTls`** (default `false`, any build): the `HTTP` toolkit verifies certificates for a

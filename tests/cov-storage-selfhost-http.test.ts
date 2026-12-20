@@ -167,24 +167,38 @@ describe("Storage process HTTP API (selfhost)", function () {
       expect((await s.req("GET", "/_all_dbs")).json).to.not.include("activeledgerabsent");
     });
 
-    it("reading documents of a database that does not exist is a 404 and creates nothing", async () => {
+    it("reading a database that does not exist answers as an empty one did in 5.12 and creates nothing", async () => {
       const name = "activeledgernothere";
+      const empty = "activeledgerempty";
+      expect((await s.req("PUT", `/${empty}`)).status).to.be.below(300);
       for (const [method, route, body] of [
-        ["GET", `/${name}/some-id`, undefined],
-        ["GET", `/${name}/_all_docs`, undefined],
-        ["POST", `/${name}/_all_docs`, { keys: ["some-id"] }],
-        ["GET", `/${name}/_raw/some-id`, undefined],
-        ["GET", `/${name}/umids?from=0`, undefined],
+        ["GET", `/some-id`, undefined],
+        ["GET", `/_all_docs`, undefined],
+        ["POST", `/_all_docs`, { keys: ["some-id"] }],
+        ["POST", `/_all_docs`, {}],
+        ["GET", `/_raw/some-id`, undefined],
+        ["GET", `/_raw/some-id@1-abc`, undefined],
+        ["GET", `/umids?from=0`, undefined],
+        ["GET", `/transactions?from=0`, undefined],
       ] as Array<[string, string, any]>) {
-        const r = await s.req(method, route, body);
-        expect(r.status, `${method} ${route}`).to.equal(404);
-        expect(r.json.error, `${method} ${route}`).to.equal("not_found");
+        const r = await s.req(method, `/${name}${route}`, body);
+        const e = await s.req(method, `/${empty}${route}`, body);
+        expect(r.status, `${method} ${route}`).to.equal(e.status);
+        expect(r.json, `${method} ${route}`).to.deep.equal(e.json);
       }
+      // The answers themselves, as 5.12 gave them
+      expect((await s.req("GET", `/${name}/_all_docs`)).json).to.deep.equal({ total_rows: 0, offset: 0, rows: [] });
+      expect((await s.req("GET", `/${name}/umids?from=0`)).json).to.deep.equal({ total_rows: 0, offset: 0, rows: [] });
+      const doc = await s.req("GET", `/${name}/some-id`);
+      expect([doc.status, doc.json]).to.deep.equal([500, { notFound: true, code: "LEVEL_NOT_FOUND" }]);
+      // Its info alone is a 404
+      const info = await s.req("GET", `/${name}`);
+      expect([info.status, info.json.error]).to.deep.equal([404, "not_found"]);
       expect(fs.existsSync(path.join(s.dir, "data", name))).to.equal(false);
       // The first write creates it, and it reads as usual from then on
       expect((await s.req("POST", `/${name}`, { _id: "some-id", value: 1 })).status).to.be.below(300);
       expect((await s.req("GET", `/${name}/some-id`)).json.value).to.equal(1);
-      expect((await s.req("GET", `/${name}/_all_docs`)).status).to.equal(200);
+      expect((await s.req("GET", `/${name}/_all_docs`)).json.rows).to.have.length(1);
     });
 
     it("creates the default database names when their info is read, with no names passed", async () => {
