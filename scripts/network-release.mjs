@@ -14,7 +14,11 @@
 import { spawnSync } from "child_process";
 
 // Quick, broad suites first so a plainly broken build fails early; the long
-// restore and upgrade runs last.
+// restore and upgrade runs last. Every pass/fail suite in tests/network is
+// here ("contracts" is contract-entries.ts, "selfsign" is
+// selfsign-impersonation.ts). Left out on purpose, as they measure or hunt
+// rather than pass or fail: replay-live, soak-staggered, lost-tx-trace,
+// behaviour-snapshot/compare, measure-pairing, perf-degraded, profile*.
 const SUITES = [
   ["network", "npm run test:network"],
   ["chain", "npx tsx tests/network/chain-live.ts"],
@@ -26,6 +30,8 @@ const SUITES = [
   ["lifecycle", "npm run test:network:lifecycle"],
   ["restore:resume", "npm run test:network:restore:resume"],
   ["selfsign", "npm run test:network:selfsign"],
+  ["storage-guard", "npm run test:network:storage-guard"],
+  ["volatile-upsert", "npm run test:network:volatile-upsert"],
   ["expiry", "npm run test:network:expiry"],
   ["hybrid", "npm run test:network:hybrid"],
   ["hybrid-enable", "npm run test:network:hybrid-enable"],
