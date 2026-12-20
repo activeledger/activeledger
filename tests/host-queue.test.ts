@@ -190,6 +190,40 @@ describe("Host lock queue, release and broadcast (Activeledger)", () => {
       expect(Locker.has(S("in-hold-ss"))).to.equal(false);
     });
 
+    it("holds the contract's data document for a transaction that declares the write, and only then", () => {
+      const host = makeHost();
+      const contract = "d".repeat(64);
+      const key = `${contract}:data`.slice(-64);
+      const through = (umid: string, over: any = {}) => {
+        const e = entry(umid, over.entry);
+        e.$tx = { ...e.$tx, $namespace: "wallets", $contract: contract, ...over.tx };
+        addPending(host, e);
+        claimed.push(umid);
+        return e;
+      };
+      // A reader takes no lock on it
+      const reader = through("hold-dr");
+      expect(host.hold(reader)).to.equal(true);
+      expect(reader.$$labelOrKey).to.not.include(key);
+      const writer = through("hold-dw", { tx: { $data: true } });
+      expect(host.hold(writer)).to.equal(true);
+      expect(Locker.is(key, "hold-dw")).to.equal(true);
+      // A second writer through the contract waits, though its own streams are free
+      const second = through("hold-dw2", { tx: { $data: true } });
+      expect(host.hold(second)).to.equal(false);
+      expect(host.busyLocksQueue.external.map((q: any) => q.entry)).to.include(second);
+      // So does one naming the document as an output: the same key
+      const named = entry("hold-do");
+      named.$tx = { $namespace: "wallets", $contract: contract, $i: { [S("in-hold-do")]: {} }, $o: { [`${contract}:data`]: {} } };
+      addPending(host, named);
+      claimed.push("hold-do");
+      expect(host.hold(named)).to.equal(false);
+      // A list a peer worked out without it gains it as well
+      const peer = through("hold-dp", { entry: { $$labelOrKey: [S("in-hold-dp")] }, tx: { $data: true } });
+      expect(host.hold(peer)).to.equal(false);
+      expect(peer.$$labelOrKey).to.deep.equal([S("in-hold-dp"), key]);
+    });
+
     it("queues an external transaction whose streams are busy", () => {
       const host = makeHost();
       Locker.hold([S("in-q-ext")], "owner");

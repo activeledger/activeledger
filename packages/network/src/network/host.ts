@@ -2518,6 +2518,12 @@ export class Host extends Home {
         v.$$labelOrKey = outputs;
       }
     }
+    // A transaction that declares it writes its contract's data document
+    // locks that too (see Locker.contractDataKey). Added to a list a peer sent.
+    const dataKey = Locker.contractDataKey(v.$tx);
+    if (dataKey && !v.$$labelOrKey!.includes(dataKey)) {
+      v.$$labelOrKey = [...v.$$labelOrKey!, dataKey];
+    }
 
     // A transaction that has only just arrived waits behind the ones already queued for the same streams. Without
     // that it could take a lock in the instant between one holder letting go and the queue's next scan, and run

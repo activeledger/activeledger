@@ -137,6 +137,14 @@ export interface LedgerTransaction {
   $r?: LedgerIORputs;
   /** Ask for leader mode: the entry node decides, the others are told once it has voted yes. The contract must also accept it (vote() returns { leader: true }), otherwise it is a normal transaction */
   $leader?: boolean;
+  /**
+   * This transaction writes its contract's data document (`setContractData`).
+   * The node then locks `<contract id>:data` while it runs, as for an output
+   * stream, so two writers through one contract run in turn. From build 51300
+   * a write by a transaction that did not declare it is refused (1241).
+   * Naming `<contract id>:data` in $o declares it too.
+   */
+  $data?: boolean;
 }
 
 /**
