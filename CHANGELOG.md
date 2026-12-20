@@ -10,7 +10,8 @@ upgrade every node and every hybrid first, then raise `build` on every node. See
 - **Signatures:** a `$sigs` signature is accepted only as standard base64 with its padding; other spellings of the
   same bytes fail the signature check (`1220`).
 - **Contract data:** a contract's data document is written only under its own contract id, in its JSON form; any
-  other id is refused with `1240`.
+  other id is refused with `1240`. A transaction that writes it must declare so (`$tx.$data: true`, or
+  `<contract id>:data` in `$o`); an undeclared write is refused with `1241`.
 - **Hybrid:** a supernode serves `/h/*` only to requests carrying `x-hybrid-request-signature`, which covers the
   method, `Host` header, path, query and body as well as the key and timestamp. Hybrids from 5.13.0 send it with the
   older signature, so they work with supernodes on either side of the build.
@@ -18,6 +19,13 @@ upgrade every node and every hybrid first, then raise `build` on every node. See
 ### Changed (any build)
 - **Contract egress:** a connection to a host name that resolves to a loopback address follows the same rules as a
   connection to `localhost` (`allowLocalhost`, or an allow list entry for that host or address with no path).
+
+### Fixed
+- **Contract data under concurrent writers:** two transactions through one contract that both wrote its data document
+  ran side by side and were decided by storage after consensus, so one update could be lost, or a transaction
+  answered `Failed to save streams` was still committed on some nodes. A transaction that declares the write
+  (`$tx.$data: true`) now locks the data document on every node; one that only reads it takes no lock. Storage
+  also refuses the second of two writes made from one revision of a document instead of accepting both.
 
 ### Added
 - **`security.contractEgress.verifyTls`** (default `false`): the `HTTP` toolkit verifies certificates for a contract's
