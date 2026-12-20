@@ -190,9 +190,11 @@ async function main(): Promise<number> {
     console.log("== 5. a node frozen during a burst, then thawed");
     {
       harness.freezeNode(2);
-      const burst: Promise<any>[] = [];
-      for (let k = 0; k < 6; k++) burst.push(send([0, 1, 3][k % 3], k % 6, (k + 1) % 6, { op: "transfer", amount: 1, burst: k }, k % 2 === 0));
-      await Promise.all(burst);
+      // Separate wallets in each wave: a chain of overlapping ones is the lock
+      // cycle measured as a known limit at the end, not what this step is about
+      for (const wave of [0, 1]) {
+        await Promise.all([[0, 1], [2, 3], [4, 5]].map(([f, t], k) => send([0, 1, 3][k], wave ? t : f, wave ? f : t, { op: "transfer", amount: 1, burst: wave * 3 + k }, k === wave)));
+      }
       await sleep(3000);
       harness.thawNode(2);
       // Catching up from a freeze takes the node's own time: allow more
@@ -204,8 +206,8 @@ async function main(): Promise<number> {
     if (runs(6)) {
     console.log("== 6. a node killed during a burst and started again");
     {
-      const burst: Promise<any>[] = [];
-      for (let k = 0; k < 6; k++) burst.push(send([0, 2, 3][k % 3], (k + 2) % 6, (k + 3) % 6, { op: "transfer", amount: 1, crash: k }, k % 2 === 1));
+      // Separate wallets, as in step 5
+      const burst = [[1, 0], [3, 2], [5, 4]].map(([f, t], k) => send([0, 2, 3][k], f, t, { op: "transfer", amount: 1, crash: k }, k === 1));
       await sleep(150);
       await harness.crashNode(1);
       await Promise.all(burst);
