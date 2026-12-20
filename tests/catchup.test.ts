@@ -1,6 +1,6 @@
 import { expect } from "chai";
 import "mocha";
-import { Catchup, CatchupDeps, CatchupOptions, catchupLockKeys, repairGivenUp } from "../packages/network/src/network/catchup";
+import { Catchup, CatchupDeps, CatchupOptions, catchupLockKeys, repairGivenUp, umidDocStreams } from "../packages/network/src/network/catchup";
 import { ActiveDefinitions } from "@activeledger/activedefinitions";
 
 /**
@@ -364,6 +364,28 @@ describe("Catchup (a node finds the commits it missed)", () => {
     });
     it("leaves stream ids as they are", () => {
       expect(catchupLockKeys(["s1", `${contract}`])).to.deep.equal(["s1", contract]);
+    });
+  });
+  describe("umidDocStreams (what the catch-up adopts for a missed umid)", () => {
+    const doc = (tx: any) => ({
+      _id: "u1:umid",
+      umid: { $umid: "u1", $tx: tx },
+      streams: { new: [{ id: "n1" }], updated: [{ id: "s1", prev: "u0" }, { id: "s1" }] },
+    });
+    it("adds the contract data document a declared writer wrote", () => {
+      const ids = umidDocStreams(doc({ $namespace: "wallets", $contract: "wallet@1.0.0", $data: true }));
+      expect(ids).to.deep.equal(["n1", "s1", "wallet:data"]);
+    });
+    it("not for a contract that did not declare it, nor in the default namespace", () => {
+      expect(umidDocStreams(doc({ $namespace: "wallets", $contract: "wallet" }))).to.deep.equal(["n1", "s1"]);
+      expect(umidDocStreams(doc({ $namespace: "default", $contract: "wallet", $data: true }))).to.deep.equal([
+        "n1",
+        "s1",
+      ]);
+    });
+    it("copes with a document without streams or a transaction", () => {
+      expect(umidDocStreams(undefined)).to.deep.equal([]);
+      expect(umidDocStreams({ streams: { updated: [{ id: "" }, {}] } })).to.deep.equal([]);
     });
   });
   describe("rewriting under the lock", () => {

@@ -305,6 +305,21 @@ export function catchupLockKeys(streams: string[]): string[] {
   return streams.map((id) => (id.endsWith(":data") ? ActiveDefinitions.contractDataLockForm(id) : id));
 }
 
+/**
+ * The streams a held `:umid` document says its transaction touched, for the
+ * catch-up to adopt: the ids it lists as new or updated, plus the contract
+ * data document a declared writer (`$tx.$data: true`) wrote, which the umid
+ * document never lists.
+ */
+export function umidDocStreams(doc: any): string[] {
+  const ids: string[] = [...(doc?.streams?.new || []), ...(doc?.streams?.updated || [])]
+    .map((entry: any) => entry?.id)
+    .filter((id: unknown): id is string => typeof id === "string" && !!id);
+  const tx = doc?.umid?.$tx;
+  if (ActiveDefinitions.declaresContractData(tx)) ids.push(ActiveDefinitions.contractDataId(tx.$contract)!);
+  return [...new Set(ids)];
+}
+
 /** When a node that gave up a transaction looks again (ms after it gave up, each from the one before) */
 export const GIVEN_UP_DELAYS = [1000, 2000, 4000, 8000, 15000];
 

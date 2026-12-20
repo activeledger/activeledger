@@ -45,7 +45,7 @@ import { Neighbour } from "./neighbour";
 import { ActiveInterfaces } from "./utils";
 import { Endpoints, Maintain } from "./index";
 import { Locker } from "./locker";
-import { Catchup, CatchupDeps, CatchupDriver, CatchupDriverDeps, CatchupMarker, catchupLockKeys, repairGivenUp } from "./catchup";
+import { Catchup, CatchupDeps, CatchupDriver, CatchupDriverDeps, CatchupMarker, catchupLockKeys, repairGivenUp, umidDocStreams } from "./catchup";
 import { withJsonFallback } from "./ipc";
 import { PhysicalCores } from "./cpus";
 import { DEFAULT_WORKER_COUNT, workerCount } from "./workercount";
@@ -540,10 +540,7 @@ export class Host extends Home {
       adopt: async (umid) => {
         if (!(await Endpoints.backfillUmid(this, umid))) return null;
         const doc: any = await this.dbConnection.get(`${umid}:umid`).catch(() => undefined);
-        const ids = [...(doc?.streams?.new || []), ...(doc?.streams?.updated || [])]
-          .map((entry: any) => entry?.id)
-          .filter((id: unknown): id is string => typeof id === "string" && !!id);
-        return [...new Set(ids)];
+        return umidDocStreams(doc);
       },
       networkStreams: (streams, umid) =>
         this.neighbourhood.knockAll("stream", { $streams: streams, $umid: umid }),
