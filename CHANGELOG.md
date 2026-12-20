@@ -25,7 +25,8 @@ See [Moving to build 51300](docs/guide/operate/upgrading.md#moving-to-build-5130
   with `$tx.$data: true`; an undeclared write is refused with `1241` and nothing of it
   is written. Below `51300` an undeclared write is accepted as before. The lock is taken under `$contract` as
   spelled, and a label and an id take different locks, so writers of one contract's data must all name it the same
-  way (always the id, or always the label).
+  way (always the id, or always the label). Declared writers of one contract run one at a time on each node (readers
+  take no lock): suited to occasional writes such as fee changes, not to a counter every transfer updates.
 - **Hybrid request signature:** a supernode serves `/h/*` only to requests carrying `x-hybrid-request-signature`,
   which covers the method, `Host` header, path, query and body as well as the key and timestamp. Hybrids from 5.13.0
   send it with the older signature, so they work with supernodes on either side of the build. A proxy in front of a
