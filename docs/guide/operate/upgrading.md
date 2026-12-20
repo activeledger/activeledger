@@ -22,14 +22,16 @@ What changes for a running network when its nodes move to 5.12.x and 5.13.x. Bui
 
 5.13.0 adds build `51300`. A 5.13.0 node left at an earlier build behaves as 5.12.2 at that build, so nodes on 5.12.2 and 5.13.0 work together while every `build` stays below `51300`.
 
-1. Upgrade every node to 5.13.0, one at a time, keeping `build` as it is.
-2. Upgrade every hybrid to 5.13.0 (they send the request signature a supernode at `51300` requires).
-3. When every node runs 5.13.0, raise `build` to `51300` on every node.
+1. Upgrade every node to 5.13.0, one at a time, keeping `build` as it is. After each node, send a transfer and see it committed before moving to the next.
+2. Upgrade every hybrid to 5.13.0 (they send the request signature a supernode at `51300` requires). A 5.12.x hybrid cannot reach a supernode at `51300`.
+3. Add `$data: true` to the `$tx` of every transaction that writes a contract's data document, such as an admin transaction that changes a fee structure. Transactions that only read it need nothing.
+4. When every node and every hybrid runs 5.13.0, raise `build` to `51300` on every node.
 
 Raising `build` on some nodes before every node runs 5.13.0 splits the network: a node at `51300` refuses transactions and commits a node below it accepts. From `51300`:
 
 - A signature in `$sigs` is accepted only as standard base64 with its padding (what a key's `sign()` and every Activeledger SDK produce). The same bytes written another way (no padding, line breaks, spaces, the URL-safe alphabet) fail the signature check (`1220`). A client that builds its own signature text must use standard padded base64.
 - A contract's data document (`setContractData`) is written only under its own contract id (`<contract id>:data`), and is stored in its JSON form, as stream state is. A commit that would write a data document under any other id, or under an id that is not a string, is refused with `1240`.
+- A transaction that writes its contract's data document must declare it, with `$tx.$data: true` (or by naming `<contract id>:data` in `$o`). A commit that writes it without the declaration is refused with `1241` and nothing of it is written. Every node locks the data document for a declared transaction, so two writers through one contract run in turn and the second is answered `Output Stream Position Incorrect` where it came second; it can be sent again. A transaction that only reads the data document needs nothing. Below `51300` a declared transaction is locked the same way and an undeclared write is accepted as before.
 - A supernode serves `/h/*` only to requests that carry `x-hybrid-request-signature`, a signature over the key, timestamp, method, `Host` header, path with query, and a hash of the body. A proxy in front of a supernode must pass the `Host` header, the path and the query through unchanged (not decoded or re-encoded), or the supernode answers 401.
 - A contract's connection to a host name is checked by every address the name resolves to. A loopback address is treated as a connection to this machine: refused unless the namespace has `allowLocalhost`, or its `security.contractEgress.allow` list names that host or address without a path. A contract that calls a local service through such a name (a hosts file entry, a Docker `extra_hosts` alias) needs one of those. Private network addresses are not affected.
 

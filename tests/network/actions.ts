@@ -188,7 +188,9 @@ export async function runContract(
   outputPayload: Record<string, unknown>,
   version?: string,
   /** An $expire for the transaction (ISO 8601). Most real transactions have one; it also makes the node check for a repeat. */
-  expire?: string
+  expire?: string,
+  /** Other $tx fields, such as `$data: true` for a contract that writes its data document */
+  extra?: Record<string, unknown>
 ): Promise<any> {
   const txBody = {
     $namespace: namespace,
@@ -197,6 +199,7 @@ export async function runContract(
     $i: { [identity.streamId]: {} },
     $o: { [identity.streamId]: outputPayload },
     ...(expire ? { $expire: expire } : {}),
+    ...(extra ?? {}),
   };
   const tx = {
     $tx: txBody,

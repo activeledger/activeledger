@@ -9,13 +9,14 @@ describe("Commit guard: contract data document (Activeprotocol)", () => {
   const CONTRACT = "c".repeat(64);
   const OTHER = "d".repeat(64);
 
-  const run = async (dataId: any, opts: { build: number; contractId?: string | null; namespace?: string; $contract?: string }) => {
+  const run = async (dataId: any, opts: { build: number; contractId?: string | null; namespace?: string; $contract?: string; tx?: any; code?: number }) => {
     const raised: any[] = [];
     const updater: any = Object.create(StreamUpdater.prototype);
     updater.entry = {
       $umid: "u".repeat(64),
       $datetime: "2026-06-01T12:00:00.000Z",
-      $tx: { $namespace: opts.namespace ?? "mine", $contract: opts.$contract ?? opts.contractId ?? CONTRACT },
+      // Declared unless a test says otherwise (see the $data tests below)
+      $tx: { $namespace: opts.namespace ?? "mine", $contract: opts.$contract ?? opts.contractId ?? CONTRACT, $data: true, ...(opts.tx ?? {}) },
     };
     updater.contractId = opts.contractId === null ? undefined : opts.contractId ?? CONTRACT;
     updater.streams = [{ _id: dataId, _rev: "1-a", data: { total: "10" } }];
@@ -37,7 +38,7 @@ describe("Commit guard: contract data document (Activeprotocol)", () => {
     } finally {
       ActiveOptions.set("build", before);
     }
-    return { raised: raised.filter((r) => r.code === 1240), docs: updater.docs.filter((d: any) => !String(d._id).endsWith(":umid")) };
+    return { raised: raised.filter((r) => r.code === (opts.code ?? 1240)), docs: updater.docs.filter((d: any) => !String(d._id).endsWith(":umid")) };
   };
 
   describe(`from build ${StreamUpdater.CONTRACT_DATA_BUILD}`, () => {
@@ -132,6 +133,54 @@ describe("Commit guard: contract data document (Activeprotocol)", () => {
     it("refuses an empty id", async () => {
       const { raised } = await run("", { build });
       expect(raised).to.have.length(1);
+    });
+  });
+
+  describe(`a write the transaction did not declare, from build ${StreamUpdater.CONTRACT_DATA_BUILD}`, () => {
+    const build = StreamUpdater.CONTRACT_DATA_BUILD;
+    const id = `${CONTRACT}:data`;
+
+    it("is refused with 1241 and nothing is written", async () => {
+      const { raised, docs } = await run(id, { build, tx: { $data: undefined }, code: 1241 });
+      expect(raised).to.have.length(1);
+      expect(raised[0].message).to.contain("$tx.$data");
+      expect(docs).to.have.length(0);
+    });
+
+    it("is refused when $data is anything but true", async () => {
+      for (const $data of [false, "true", 1, {}]) {
+        const { raised } = await run(id, { build, tx: { $data }, code: 1241 });
+        expect(raised, String($data)).to.have.length(1);
+      }
+    });
+
+    it("is written when the transaction names the data document in $o instead", async () => {
+      const { raised, docs } = await run(id, { build, tx: { $data: undefined, $o: { [id]: {} } }, code: 1241 });
+      expect(raised).to.have.length(0);
+      expect(docs.map((d: any) => d._id)).to.deep.equal([id]);
+    });
+
+    it("is not excused by a $sigOnly entry for the data document, which takes no lock", async () => {
+      const { raised } = await run(id, { build, tx: { $data: undefined, $o: { [id]: { $sigOnly: true } } }, code: 1241 });
+      expect(raised).to.have.length(1);
+    });
+
+    it("is written when the data document is named in $o by a $stream alias or a prefixed id", async () => {
+      for (const $o of [{ wallet: { $stream: id } }, { [`AL${id}`]: {} }]) {
+        const { raised } = await run(id, { build, tx: { $data: undefined, $o }, code: 1241 });
+        expect(raised, JSON.stringify($o)).to.have.length(0);
+      }
+    });
+
+    it("is not excused by naming another contract's data document in $o", async () => {
+      const { raised } = await run(id, { build, tx: { $data: undefined, $o: { [`${OTHER}:data`]: {} } }, code: 1241 });
+      expect(raised).to.have.length(1);
+    });
+
+    it("is written below the build level, as 5.12 nodes do", async () => {
+      const { raised, docs } = await run(id, { build: build - 99, tx: { $data: undefined }, code: 1241 });
+      expect(raised).to.have.length(0);
+      expect(docs.map((d: any) => d._id)).to.deep.equal([id]);
     });
   });
 

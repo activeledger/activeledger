@@ -408,6 +408,14 @@ export class StreamUpdater {
             new Error("A contract can only write its own data document")
           );
         }
+        // Only a transaction that declared the write took the data
+        // document's lock; an undeclared write would race another writer
+        if (!ActiveDefinitions.declaresContractData(this.entry.$tx)) {
+          return this.shared.raiseLedgerError(
+            1241,
+            new Error("Contract data written by a transaction that did not declare it ($tx.$data)")
+          );
+        }
       }
     }
 

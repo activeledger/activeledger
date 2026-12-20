@@ -2456,18 +2456,10 @@ export class Host extends Home {
    * @returns {string[]}
    */
   private labelOrKey(txIO: any): string[] {
-    // Get reference for input or output
-    const keys = Object.keys(txIO || {});
-    const out: string[] = [];
-
-    for (let i = keys.length; i--;) {
-      // So we can have multisig without having to hold lock on same stream
-      if (!txIO[keys[i]].$sigOnly) {
-        // Stream label or self
-        out.push(this.filterPrefix(txIO[keys[i]].$stream || keys[i]));
-      }
-    }
-    return out;
+    // Shared with the commit's checks (ActiveDefinitions.ioLockKeys), so what
+    // is locked here is what they look at: no $sigOnly entry (multisig need
+    // not lock the same stream), $stream or the key, the last 64 characters
+    return ActiveDefinitions.ioLockKeys(txIO);
   }
 
   /**
@@ -2509,14 +2501,16 @@ export class Host extends Home {
       !Array.isArray(v.$$labelOrKey) ||
       !v.$$labelOrKey.every((s: unknown) => typeof s === "string")
     ) {
-      const outputs = this.labelOrKey(v.$tx.$o);
-      if (!v.$selfsign) {
-        v.$$labelOrKey = [
-          ...new Set([...this.labelOrKey(v.$tx.$i), ...outputs]),
-        ];
-      } else {
-        v.$$labelOrKey = outputs;
-      }
+      v.$$labelOrKey = ActiveDefinitions.transactionLockKeys(v.$tx, !!v.$selfsign);
+    }
+    // That includes a contract data document the transaction declares it
+    // writes ($tx.$data, or the document in $o): never named in $i/$o by its
+    // id, two writers through one contract would otherwise run side by side
+    // and be decided by storage after consensus. A reader takes no lock.
+    // Added to a list a peer sent too.
+    const dataKey = ActiveDefinitions.contractDataLockKey(v.$tx);
+    if (dataKey && !v.$$labelOrKey!.includes(dataKey)) {
+      v.$$labelOrKey = [...v.$$labelOrKey!, dataKey];
     }
 
     // A transaction that has only just arrived waits behind the ones already queued for the same streams. Without

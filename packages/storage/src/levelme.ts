@@ -824,7 +824,50 @@ export class LevelMe {
    * (the one a read of it returns), so a caller that needs them does not have
    * to read every document back.
    */
-  public async bulkDocsRevs(
+  public bulkDocsRevs(
+    docs: document[],
+    options: { new_edits: boolean; force_rev?: string }
+  ): Promise<{ ok: boolean; revs: { [id: string]: string } }> {
+    return this.oneWriterPerDoc(
+      docs.map((doc) => doc?._id),
+      () => this.bulkDocsRevsNow(docs, options)
+    );
+  }
+
+  /** The last write each document id is waiting on (see oneWriterPerDoc) */
+  private writing = new Map<unknown, Promise<void>>();
+
+  /**
+   * Runs a write after every earlier write that shares a document id with it.
+   * The revision check reads the stored document and the batch is written
+   * later: two writes from one revision that overlapped there were both
+   * accepted, and the second silently replaced the first. In turn, the second
+   * reads the first's revision and is refused. Writes of other documents
+   * still run side by side. Ids are queued in one synchronous pass, so two
+   * writes can never wait on each other.
+   */
+  private async oneWriterPerDoc<T>(ids: unknown[], write: () => Promise<T>): Promise<T> {
+    let done!: () => void;
+    const mine = new Promise<void>((resolve) => (done = resolve));
+    const unique = [...new Set(ids)];
+    const before: Promise<void>[] = [];
+    for (const id of unique) {
+      const previous = this.writing.get(id);
+      if (previous) before.push(previous);
+      this.writing.set(id, mine);
+    }
+    try {
+      if (before.length) await Promise.all(before);
+      return await write();
+    } finally {
+      done();
+      for (const id of unique) {
+        if (this.writing.get(id) === mine) this.writing.delete(id);
+      }
+    }
+  }
+
+  private async bulkDocsRevsNow(
     docs: document[],
     options: { new_edits: boolean; force_rev?: string }
   ): Promise<{ ok: boolean; revs: { [id: string]: string } }> {

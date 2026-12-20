@@ -1,26 +1,56 @@
 # Activeledger Changelog
 
-## [5.13.0] - 2026-12-19
+## [5.13.0] - 2026-12-20
 
 Follows 5.12.2. Adds build level `51300`; new nodes start at it. Below `51300` a 5.13.0 node behaves as 5.12.2, so
-upgrade every node and every hybrid first, then raise `build` on every node. See
-[Moving to build 51300](docs/guide/operate/upgrading.md#moving-to-build-51300).
+nodes on 5.12.2 and 5.13.0 work together while every `build` stays below it.
+
+### Upgrading
+1. **Upgrade every node to 5.13.0, one at a time**, keeping `build` as it is. Send a transfer and see it committed
+   after each node before moving to the next.
+2. **Upgrade every hybrid to 5.13.0.** A 5.12.x hybrid cannot reach a supernode at `51300`.
+3. **Add `$data: true` to the `$tx` of transactions that write a contract's data document**, such as an admin
+   transaction that changes a fee structure. Transactions that only read it need nothing.
+4. **Raise `build` to `51300` on every node only when every node runs 5.13.0.**
+
+See [Moving to build 51300](docs/guide/operate/upgrading.md#moving-to-build-51300).
 
 ### Changed (from build 51300)
 - **Signatures:** a `$sigs` signature is accepted only as standard base64 with its padding; other spellings of the
   same bytes fail the signature check (`1220`).
-- **Contract data:** a contract's data document is written only under its own contract id, in its JSON form; any
-  other id is refused with `1240`.
-- **Hybrid:** a supernode serves `/h/*` only to requests carrying `x-hybrid-request-signature`, which covers the
-  method, `Host` header, path, query and body as well as the key and timestamp. Hybrids from 5.13.0 send it with the
-  older signature, so they work with supernodes on either side of the build.
-- **Contract egress:** a connection to a host name is checked by every address the name resolves to; a loopback
-  address follows the same rules as a connection to `localhost` (`allowLocalhost`, or an allow list entry for that
-  host or address with no path).
+- **Contract data owner:** a contract's data document is written only under its own contract id, in its JSON form;
+  any other id is refused with `1240`. A contract label longer than 64 characters writes it under the label's first
+  64 characters, as `setContractData` names it.
+- **Contract data declaration:** a transaction that writes its contract's data document must declare so
+  (`$tx.$data: true`, or `<contract id>:data` in `$o`); an undeclared write is refused with `1241` and nothing of it
+  is written. Below `51300` an undeclared write is accepted as before.
+- **Hybrid request signature:** a supernode serves `/h/*` only to requests carrying `x-hybrid-request-signature`,
+  which covers the method, `Host` header, path, query and body as well as the key and timestamp. Hybrids from 5.13.0
+  send it with the older signature, so they work with supernodes on either side of the build. A proxy in front of a
+  supernode must pass the `Host` header, path and query through unchanged.
+- **Contract egress host names:** a connection to a host name is checked by every address the name resolves to; a
+  loopback address follows the same rules as a connection to `localhost` (`allowLocalhost`, or an allow list entry
+  for that host or address with no path).
+
+### Fixed
+- **Contract data under concurrent writers:** two transactions through one contract that both wrote its data document
+  ran side by side and were decided by storage after consensus, so one update could be lost, or a transaction
+  answered `Failed to save streams` was still committed on some nodes. A transaction that declares the write
+  (`$tx.$data: true`) now locks the data document on every node, at any build; one that only reads it takes no lock.
+- **Storage revision check:** two writes made from one revision of a document were both accepted. The check is now
+  atomic: writes to one document id run one at a time, and the second is refused. Writes to other ids still run side
+  by side.
+- **Storage folder:** an absolute `db.selfhost.dir` is used as given.
+- **Storage reads:** reading documents of a database that does not exist answers 404 and creates nothing.
 
 ### Added
 - **`security.contractEgress.verifyTls`** (default `false`, any build): the `HTTP` toolkit verifies certificates for a
   contract's `https` requests. Left unset, nothing changes.
+- **Live test suites:** a wallet contract with `BN`, `Date`, `Buffer` and `Map` state and concurrent transfers
+  (`realistic-contracts`), contract data writes below the build (`contract-data-below-gate`), a container-style node
+  config writing custom databases through the egress guard (`docker-style`), the admin token, the encrypted request
+  limit and storage reads of a missing database (`admin-and-limits`), and a rolling upgrade from the previous release
+  (`rolling-upgrade`). `npm run test:network:release` runs every live suite in turn and stops at the first failure.
 
 ## [5.12.2] - 2026-12-19
 

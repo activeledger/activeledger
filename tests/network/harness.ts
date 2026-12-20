@@ -22,6 +22,10 @@ const LEDGER_ENTRY = path.resolve(
   "../../packages/activeledger/lib/index.js"
 );
 
+/** The node entry point of a built checkout of this repository */
+const ledgerEntry = (codeDir?: string) =>
+  codeDir ? path.join(codeDir, "packages/activeledger/lib/index.js") : LEDGER_ENTRY;
+
 export interface NetworkNode {
   index: number;
   port: number;
@@ -31,6 +35,8 @@ export interface NetworkNode {
   storageUrl: string;
   child: ChildProcess;
   logPath: string;
+  /** The built checkout this node runs (codeDir), or undefined for this one */
+  codeDir?: string;
 }
 
 export interface NetworkHarnessOptions {
@@ -57,11 +63,18 @@ export interface NetworkHarnessOptions {
    * real start is staggered.
    */
   startOffsetsMs?: number[];
+  /**
+   * Root of another built checkout of this repository to set up and run the
+   * nodes with (an earlier release, for an upgrade test). restartNode() can
+   * then move a node to other code. Unset: this checkout.
+   */
+  codeDir?: string;
 }
 
 const DEFAULTS: Required<NetworkHarnessOptions> = {
   config: undefined as any,
   startOffsetsMs: undefined as any,
+  codeDir: undefined as any,
   nodeCount: 4,
   // Not the literal default (5260) - see cli.md's --port gotcha, a
   // non-default port keeps every instance's autostart behaviour identical
@@ -73,9 +86,9 @@ const DEFAULTS: Required<NetworkHarnessOptions> = {
   discoveryTimeoutMs: 10000,
 };
 
-function runOnce(args: string[], cwd: string): Promise<void> {
+function runOnce(args: string[], cwd: string, codeDir?: string): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [LEDGER_ENTRY, ...args], {
+    const child = spawn(process.execPath, [ledgerEntry(codeDir), ...args], {
       cwd,
       stdio: "ignore",
     });
@@ -98,9 +111,9 @@ function runOnce(args: string[], cwd: string): Promise<void> {
  * artifact of how this harness spawns it). Don't wait for its own exit;
  * give it a short window to do its work, then kill it regardless.
  */
-function runStop(cwd: string): Promise<void> {
+function runStop(cwd: string, codeDir?: string): Promise<void> {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [LEDGER_ENTRY, "--stop"], {
+    const child = spawn(process.execPath, [ledgerEntry(codeDir), "--stop"], {
       cwd,
       stdio: "ignore",
     });
@@ -256,7 +269,8 @@ export class NetworkHarness {
       dataDirs.map((dataDir, i) =>
         runOnce(
           ["--setup-only", "--port", String(basePort + i * portSpacing), "--data-dir", ".ds"],
-          dataDir
+          dataDir,
+          this.opts.codeDir
         )
       )
     );
@@ -268,7 +282,8 @@ export class NetworkHarness {
     if (dataDirs.length > 1) {
       await runOnce(
         dataDirs.flatMap((dataDir) => ["--merge", path.join(dataDir, "config.json")]),
-        this.rootDir
+        this.rootDir,
+        this.opts.codeDir
       );
     }
 
@@ -284,10 +299,11 @@ export class NetworkHarness {
         ? undefined
         : Number(process.env.AL_TEST_BUILD) || undefined;
     if (this.opts.config || forcedBuild) {
-      for (const dataDir of dataDirs) {
+      for (const [i, dataDir] of dataDirs.entries()) {
         const configPath = path.join(dataDir, "config.json");
         const config = JSON.parse(fs.readFileSync(configPath, "utf8"));
-        if (this.opts.config) deepMerge(config, this.opts.config);
+        const extra = typeof this.opts.config === "function" ? this.opts.config(i) : this.opts.config;
+        if (extra) deepMerge(config, extra);
         if (forcedBuild) config.build = forcedBuild;
         fs.writeFileSync(configPath, JSON.stringify(config, null, 2));
       }
@@ -303,11 +319,12 @@ export class NetworkHarness {
         const port = basePort + i * portSpacing;
         const logPath = path.join(dataDir, "node.log");
         const logFd = fs.openSync(logPath, "a");
-        const child = spawn(process.execPath, [LEDGER_ENTRY, "--port", String(port)], {
+        const child = spawn(process.execPath, [ledgerEntry(this.opts.codeDir), "--port", String(port)], {
           cwd: dataDir,
           stdio: ["ignore", logFd, logFd],
         });
         const node: NetworkNode = {
+          codeDir: this.opts.codeDir,
           index: i,
           port,
           storagePort: port - 1,
@@ -420,7 +437,7 @@ export class NetworkHarness {
     await Promise.all(
       this.nodes.map(async (node) => {
         if (node.child.exitCode === null && !node.child.killed) {
-          await runStop(node.dataDir);
+          await runStop(node.dataDir, node.codeDir);
         }
 
         await new Promise<void>((resolve) => {
@@ -499,7 +516,7 @@ export class NetworkHarness {
     const workerPids = node.child.pid ? collectDescendantPids(node.child.pid) : [];
 
     if (node.child.exitCode === null && !node.child.killed) {
-      await runStop(node.dataDir);
+      await runStop(node.dataDir, node.codeDir);
     }
 
     await new Promise<void>((resolve) => {
@@ -611,20 +628,25 @@ export class NetworkHarness {
    * child handle in place so a later stop()/killNode() call tracks the new
    * process, not the one killNode() already reaped.
    *
+   * `codeDir` moves the node to another built checkout (null: this one);
+   * left out, it runs the code it ran before.
+   *
    * @param {number} index
+   * @param {string | null} [codeDir]
    */
-  public async restartNode(index: number): Promise<void> {
+  public async restartNode(index: number, codeDir?: string | null): Promise<void> {
     const node = this.nodes[index];
     if (!node) {
       throw new Error(`No node at index ${index}`);
     }
 
+    const code = codeDir === undefined ? node.codeDir : codeDir ?? undefined;
     const logFd = fs.openSync(node.logPath, "a");
-    const child = spawn(process.execPath, [LEDGER_ENTRY, "--port", String(node.port)], {
+    const child = spawn(process.execPath, [ledgerEntry(code), "--port", String(node.port)], {
       cwd: node.dataDir,
       stdio: ["ignore", logFd, logFd],
     });
-    this.nodes[index] = { ...node, child };
+    this.nodes[index] = { ...node, child, codeDir: code };
 
     const deadline = Date.now() + this.opts.readyTimeoutMs;
     while (true) {
