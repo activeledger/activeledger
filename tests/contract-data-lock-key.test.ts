@@ -35,7 +35,6 @@ describe("Contract data lock key (Activedefinitions)", () => {
     expect(key.length).to.be.greaterThan(60);
     expect(key.endsWith("wallet:data")).to.equal(true);
     expect(contractDataLockKey(tx("wallet@1.0.0"))).to.equal(key);
-    expect(contractDataLockKey(tx("wallet", { $data: undefined, $o: { "wallet:data": {} } }))).to.equal(key);
   });
 
   it("keys a label over 64 characters by its last 64, as $o does", () => {
@@ -44,39 +43,23 @@ describe("Contract data lock key (Activedefinitions)", () => {
     expect(contractDataLockKey(tx(`${label}@1.0.0`))).to.equal(asOutput(`${label}:data`));
   });
 
-  it("is declared by $data: true or by the document in $o (key, prefixed key or $stream), and nothing else", () => {
+  it("is declared by $data: true and nothing else, not by naming the document in $o", () => {
     expect(declaresContractData(tx(id))).to.equal(true);
-    expect(declaresContractData(tx(id, { $data: undefined, $o: { [`${id}:data`]: {} } }))).to.equal(true);
-    expect(declaresContractData(tx(id, { $data: undefined, $o: { [`AL${id}:data`]: {} } }))).to.equal(true);
-    expect(declaresContractData(tx(`${id}@1.0.0`, { $data: undefined, $o: { out: { $stream: `${id}:data` } } }))).to.equal(true);
     for (const $data of [undefined, false, "true", 1]) {
       expect(declaresContractData(tx(id, { $data })), String($data)).to.equal(false);
       expect(contractDataLockKey(tx(id, { $data })), String($data)).to.equal(undefined);
     }
-    expect(declaresContractData(tx(id, { $data: undefined, $o: { [`${"d".repeat(64)}:data`]: {} } }))).to.equal(false);
+    for (const $o of [{ [`${id}:data`]: {} }, { [`AL${id}:data`]: {} }, { out: { $stream: `${id}:data` } }, { "wallet:data": {} }]) {
+      expect(declaresContractData(tx(id, { $data: undefined, $o })), JSON.stringify($o)).to.equal(false);
+      expect(contractDataLockKey(tx(id, { $data: undefined, $o })), JSON.stringify($o)).to.equal(undefined);
+    }
   });
 
-  it("does not count a $sigOnly entry for the document, which no node locks", () => {
-    const signedOnly = tx(id, { $data: undefined, $o: { [`${id}:data`]: { $sigOnly: true } } });
-    expect(ActiveDefinitions.ioLockKeys(signedOnly.$o)).to.deep.equal([]);
-    expect(declaresContractData(signedOnly)).to.equal(false);
-    expect(contractDataLockKey(signedOnly)).to.equal(undefined);
-  });
-
-  it("agrees with the transaction's lock keys: declared exactly when its key is among them", () => {
-    const cases = [
-      tx(id),
-      tx(id, { $data: undefined }),
-      tx(id, { $data: undefined, $o: { [`${id}:data`]: {} } }),
-      tx(id, { $data: undefined, $o: { [`AL${id}:data`]: {} } }),
-      tx(id, { $data: undefined, $o: { alias: { $stream: `${id}:data` } } }),
-      tx(id, { $data: undefined, $o: { [`${id}:data`]: { $sigOnly: true } } }),
-      tx("L".repeat(70), { $data: undefined, $o: { [`${"L".repeat(70)}:data`]: {} } }),
-      tx("wallet", { $data: undefined, $o: { "wallet:data": {} } }),
-    ];
-    for (const t of cases) {
+  it("adds the data lock to the transaction's lock keys exactly when declared", () => {
+    for (const t of [tx(id), tx(`${id}@1.0.0`), tx("wallet"), tx("L".repeat(70))]) {
       const key = lockKeyFor(t.$contract);
-      expect(ActiveDefinitions.transactionLockKeys(t).includes(key), JSON.stringify(t.$o)).to.equal(declaresContractData(t));
+      expect(ActiveDefinitions.transactionLockKeys(t)).to.include(key);
+      expect(ActiveDefinitions.transactionLockKeys({ ...t, $data: undefined })).to.not.include(key);
     }
   });
 

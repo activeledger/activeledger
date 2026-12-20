@@ -154,27 +154,12 @@ describe("Commit guard: contract data document (Activeprotocol)", () => {
       }
     });
 
-    it("is written when the transaction names the data document in $o instead", async () => {
-      const { raised, docs } = await run(id, { build, tx: { $data: undefined, $o: { [id]: {} } }, code: 1241 });
-      expect(raised).to.have.length(0);
-      expect(docs.map((d: any) => d._id)).to.deep.equal([id]);
-    });
-
-    it("is not excused by a $sigOnly entry for the data document, which takes no lock", async () => {
-      const { raised } = await run(id, { build, tx: { $data: undefined, $o: { [id]: { $sigOnly: true } } }, code: 1241 });
-      expect(raised).to.have.length(1);
-    });
-
-    it("is written when the data document is named in $o by a $stream alias or a prefixed id", async () => {
-      for (const $o of [{ wallet: { $stream: id } }, { [`AL${id}`]: {} }]) {
-        const { raised } = await run(id, { build, tx: { $data: undefined, $o }, code: 1241 });
-        expect(raised, JSON.stringify($o)).to.have.length(0);
+    it("is not excused by naming the data document in $o: only $tx.$data declares", async () => {
+      for (const $o of [{ [id]: {} }, { [id]: { $sigOnly: true } }, { wallet: { $stream: id } }, { [`AL${id}`]: {} }, { [`${OTHER}:data`]: {} }]) {
+        const { raised, docs } = await run(id, { build, tx: { $data: undefined, $o }, code: 1241 });
+        expect(raised, JSON.stringify($o)).to.have.length(1);
+        expect(docs, JSON.stringify($o)).to.have.length(0);
       }
-    });
-
-    it("is not excused by naming another contract's data document in $o", async () => {
-      const { raised } = await run(id, { build, tx: { $data: undefined, $o: { [`${OTHER}:data`]: {} } }, code: 1241 });
-      expect(raised).to.have.length(1);
     });
 
     it("is written below the build level, as 5.12 nodes do", async () => {

@@ -142,7 +142,6 @@ export interface LedgerTransaction {
    * The node then locks `<contract id>:data` while it runs, as for an output
    * stream, so two writers through one contract run in turn. From build 51300
    * a write by a transaction that did not declare it is refused (1241).
-   * Naming `<contract id>:data` in $o declares it too.
    */
   $data?: boolean;
 }
@@ -409,16 +408,12 @@ function lockForm(id: string): string {
 
 /**
  * Does this transaction declare it writes its contract's data document?
- * `$tx.$data: true`, or the document among the $o streams a node locks
- * (ioLockKeys: not a `$sigOnly` entry). Never in the default namespace, whose
+ * Only `$tx.$data: true` does. Never in the default namespace, whose
  * contracts have no data document.
  */
 export function declaresContractData(tx: any): boolean {
-  const dataId = contractDataId(tx?.$contract);
-  if (!dataId || tx?.$namespace === "default") return false;
-  if (tx.$data === true) return true;
-  const wanted = lockForm(dataId);
-  return ioLockKeys(tx.$o).some((key) => lockForm(key) === wanted);
+  if (!contractDataId(tx?.$contract) || tx?.$namespace === "default") return false;
+  return tx.$data === true;
 }
 
 /**

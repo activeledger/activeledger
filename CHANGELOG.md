@@ -22,7 +22,7 @@ See [Moving to build 51300](docs/guide/operate/upgrading.md#moving-to-build-5130
   any other id is refused with `1240`. A contract label longer than 64 characters writes it under the label's first
   64 characters, as `setContractData` names it.
 - **Contract data declaration:** a transaction that writes its contract's data document must declare so
-  (`$tx.$data: true`, or `<contract id>:data` in `$o`); an undeclared write is refused with `1241` and nothing of it
+  with `$tx.$data: true`; an undeclared write is refused with `1241` and nothing of it
   is written. Below `51300` an undeclared write is accepted as before.
 - **Hybrid request signature:** a supernode serves `/h/*` only to requests carrying `x-hybrid-request-signature`,
   which covers the method, `Host` header, path, query and body as well as the key and timestamp. Hybrids from 5.13.0
