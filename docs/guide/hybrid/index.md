@@ -109,6 +109,12 @@ supernodes' signatures before it is served.
   blocked, and the hybrid adopts the supernodes' signed result for that
   transaction instead of computing its own. Contract authors can plan for
   this: see [Writing contracts that also run on hybrids](../contracts/hybrid.md).
+- It does not check that a transaction declares its contract data write.
+  A hybrid does not know the supernodes' `build`, so its local vote accepts
+  a transaction whose contract calls `setContractData` without `$tx.$data:
+  true`, and a supernode at build `51300` or later then refuses it with
+  `1241`. Send `$tx.$data: true` with every transaction that writes its
+  contract's data.
 - It does not retry a forwarded transaction. If no answer comes back in time
   it tells the client, with the transaction's id, so the client can look it
   up before sending again.
