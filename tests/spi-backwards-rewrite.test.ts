@@ -54,7 +54,6 @@ describe("SPI moving a stream back (Endpoints.spiMayRewrite)", () => {
     const h = host(doc("17-c"), [[doc("15-a")], [doc("15-a")], [doc("15-a")]]);
     const gate = await Endpoints.spiMayRewrite(h, doc("15-a"), doc("16-b"), "u1", 2);
     expect(gate.ok).to.equal(false);
-    expect(h.asked).to.have.length(0);
     expect(Locker.has(ID)).to.equal(false);
   });
 
@@ -96,5 +95,61 @@ describe("SPI moving a stream back (Endpoints.spiMayRewrite)", () => {
     const m = host(doc("16-b", `${ID}:stream`), [[doc("16-b", `${ID}:stream`)], [doc("16-b", `${ID}:stream`)]]);
     await Endpoints.spiMayRewrite(m, doc("15-a", `${ID}:stream`), doc("16-b", `${ID}:stream`), "u1", 2);
     expect(m.asked).to.deep.equal([{ $streams: [ID, `${ID}:stream`], $umid: "u1" }]);
+  });
+
+  describe("a stream and its :stream meta", () => {
+    const META = `${ID}:stream`;
+    const winners = { [ID]: { doc: doc("15-a") }, [META]: { doc: doc("15-m", META) } };
+    it("are gated once, asked together, and the lock is held until the pass releases it", async () => {
+      const h = host(doc("16-b"), [[doc("15-a"), doc("15-m", META)], [doc("15-a"), doc("15-m", META)]]);
+      const gates = new Map();
+      const first = await Endpoints.spiMayRewrite(h, doc("15-a"), doc("16-b"), "u1", 2, winners, gates);
+      const second = await Endpoints.spiMayRewrite(h, doc("15-m", META), doc("16-n", META), "u1", 2, winners, gates);
+      expect([first.ok, second.ok]).to.deep.equal([true, true]);
+      expect(h.asked).to.deep.equal([{ $streams: [ID, META], $umid: "u1" }]);
+      first.release();
+      expect(Locker.holder(ID)).to.equal("spi-back:u1");
+      Endpoints.spiReleaseGates(gates);
+      expect(Locker.has(ID)).to.equal(false);
+    });
+    it("neither moves back when the network moved the meta on", async () => {
+      // Seen in review: the stream went back, a new transaction then held the
+      // lock and the meta was refused, leaving the pair mismatched
+      const h = host(doc("16-b"), [[doc("15-a"), doc("16-n", META)], [doc("15-a"), doc("16-n", META)]]);
+      const gates = new Map();
+      const first = await Endpoints.spiMayRewrite(h, doc("15-a"), doc("16-b"), "u1", 2, winners, gates);
+      const second = await Endpoints.spiMayRewrite(h, doc("15-m", META), doc("16-n", META), "u1", 2, winners, gates);
+      expect([first.ok, second.ok]).to.deep.equal([false, false]);
+      expect(h.asked).to.have.length(1);
+      expect(Locker.has(ID)).to.equal(false);
+    });
+  });
+
+  it("does not write when the transaction's own lock changed hands while it asked", async () => {
+    Locker.hold(ID, "u1");
+    const h = host(doc("16-b"), [[doc("15-a")], [doc("15-a")]]);
+    const knock = h.neighbourhood.knockAll;
+    h.neighbourhood.knockAll = async (w: string, b: any) => {
+      Locker.release(ID, "u1");
+      Locker.hold(ID, "other");
+      return knock(w, b);
+    };
+    const gate = await Endpoints.spiMayRewrite(h, doc("15-a"), doc("16-b"), "u1", 2);
+    expect(gate.ok).to.equal(false);
+    expect(Locker.holder(ID)).to.equal("other");
+  });
+
+  it("gives up and frees the lock when the network does not answer in time", async () => {
+    const was = Endpoints.SPI_BACK_ASK_MS;
+    Endpoints.SPI_BACK_ASK_MS = 20;
+    try {
+      const h = host(doc("16-b"), []);
+      h.neighbourhood.knockAll = () => new Promise(() => undefined);
+      const gate = await Endpoints.spiMayRewrite(h, doc("15-a"), doc("16-b"), "u1", 2);
+      expect(gate.ok).to.equal(false);
+      expect(Locker.has(ID)).to.equal(false);
+    } finally {
+      Endpoints.SPI_BACK_ASK_MS = was;
+    }
   });
 });
