@@ -23,7 +23,9 @@ See [Moving to build 51300](docs/guide/operate/upgrading.md#moving-to-build-5130
   64 characters, as `setContractData` names it.
 - **Contract data declaration:** a transaction that writes its contract's data document must declare so
   with `$tx.$data: true`; an undeclared write is refused with `1241` and nothing of it
-  is written. Below `51300` an undeclared write is accepted as before.
+  is written. Below `51300` an undeclared write is accepted as before. The lock is taken under `$contract` as
+  spelled, and a label and an id take different locks, so writers of one contract's data must all name it the same
+  way (always the id, or always the label).
 - **Hybrid request signature:** a supernode serves `/h/*` only to requests carrying `x-hybrid-request-signature`,
   which covers the method, `Host` header, path, query and body as well as the key and timestamp. Hybrids from 5.13.0
   send it with the older signature, so they work with supernodes on either side of the build. A proxy in front of a
