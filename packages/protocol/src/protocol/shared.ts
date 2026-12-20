@@ -25,6 +25,7 @@ import { IVirtualMachine } from "./interfaces/vm.interface";
 import { ActiveDefinitions } from "@activeledger/activedefinitions";
 import {
   ActiveDSConnect,
+  ActiveOptions,
   ActiveCache,
   ActiveCacheManager,
 } from "@activeledger/activeoptions";
@@ -39,6 +40,24 @@ import { Process } from "./process";
  * @class Shared
  */
 export class Shared {
+  /**
+   * Build level from which a signature is only accepted written as standard
+   * base64 with its padding and nothing else (the form a key's sign() gives),
+   * so one signature has one text form. A node on this build refuses
+   * signatures an older node accepts, so it waits until every node's `build`
+   * is raised. Named after the release that introduced it (5.13.0).
+   */
+  public static readonly CANONICAL_SIGNATURES_BUILD = 51300;
+
+  /**
+   * Is the text standard padded base64, the only way to write its bytes?
+   *
+   * @param {string} value
+   */
+  public static canonicalBase64(value: string): boolean {
+    return Buffer.from(value, "base64").toString("base64") === value;
+  }
+
   /**
    * Maps streamId to their labels
    *
@@ -397,6 +416,12 @@ export class Shared {
     signature: string,
     type: string = "rsa"
   ): boolean {
+    if (
+      ActiveOptions.get<number>("build", 0) >= Shared.CANONICAL_SIGNATURES_BUILD &&
+      !(typeof signature === "string" && Shared.canonicalBase64(signature))
+    ) {
+      return false;
+    }
     try {
       // Reuse a cached KeyPair for this exact key material if we've seen
       // it recently, instead of constructing (and re-parsing) a fresh one

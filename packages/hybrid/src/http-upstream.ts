@@ -236,17 +236,35 @@ export class HttpUpstream implements Upstream {
     return Buffer.concat(chunks).toString("utf8");
   }
 
-  /** Fresh signed headers; every request carries them */
-  private auth(extra: Record<string, string> = {}): Record<string, string> {
+  /**
+   * Fresh signed headers; every request carries them. Both signatures are
+   * sent: the one over the key and timestamp, and the one over the request
+   * too (method, host, path and body), which a supernode at build 51300
+   * requires.
+   */
+  private auth(
+    method: string,
+    path: string,
+    body: string | undefined,
+    extra: Record<string, string> = {}
+  ): Record<string, string> {
     const { keyHash, pair } = this.opts.identity;
     // The supernode accepts one request per key per timestamp, so every
     // request gets a millisecond of its own
     this.lastStamp = Math.max(Date.now(), this.lastStamp + 1);
     const r = ActiveCrypto.signRequest(pair, keyHash, this.lastStamp);
+    // As fetch sends it: the Host header and the path with its query
+    const url = new URL(this.base + path);
     return {
       "x-hybrid-key": r.key,
       "x-hybrid-timestamp": String(r.timestamp),
       "x-hybrid-signature": r.signature,
+      "x-hybrid-request-signature": ActiveCrypto.signBoundRequest(pair, keyHash, r.timestamp, {
+        method,
+        host: url.host,
+        path: url.pathname + url.search,
+        body,
+      }),
       ...extra,
     };
   }
@@ -293,12 +311,13 @@ export class HttpUpstream implements Upstream {
     const signal = AbortSignal.timeout(this.timeoutMs);
     const what = `${method} ${path}`;
     try {
-      const headers = this.auth({ accept: "application/json" });
+      const payload = body === undefined ? undefined : JSON.stringify(body);
+      const headers = this.auth(method, path, payload, { accept: "application/json" });
       if (body !== undefined) headers["content-type"] = "application/json";
       const res = await fetch(this.base + path, {
         method,
         headers,
-        body: body === undefined ? undefined : JSON.stringify(body),
+        body: payload,
         signal,
         // A redirect would carry the x-hybrid-* headers to another server
         redirect: "error",
@@ -391,11 +410,12 @@ export class HttpUpstream implements Upstream {
 
     try {
       idle();
-      const headers = this.auth({ accept: "text/event-stream" });
+      const feedPath = `/h/feed?from=${encodeURIComponent(cursor)}`;
+      const headers = this.auth("GET", feedPath, undefined, { accept: "text/event-stream" });
       if (cursor) headers["last-event-id"] = cursor;
       let res: Response;
       try {
-        res = await fetch(`${this.base}/h/feed?from=${encodeURIComponent(cursor)}`, {
+        res = await fetch(this.base + feedPath, {
           headers,
           signal: ctl.signal,
           redirect: "error",

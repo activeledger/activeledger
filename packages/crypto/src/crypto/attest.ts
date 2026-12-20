@@ -21,6 +21,7 @@
  * SOFTWARE.
  */
 
+import { createHash } from "crypto";
 import { KeyPair } from "./keypair";
 import { Hash } from "./hash";
 
@@ -103,6 +104,66 @@ export const verifyRequest = (
   try {
     return new KeyPair(type, publicPem).verify(
       `${request.key}:${request.timestamp}`,
+      request.signature
+    );
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * The request a signature is made for: its method, the host it is sent to
+ * (as in the Host header: host, and port unless it is the scheme's default),
+ * its path with any query, and its body (none for a GET).
+ */
+export interface RequestBinding {
+  method: string;
+  host: string;
+  path: string;
+  body?: string | Buffer;
+}
+
+/** What a bound request signature covers */
+const boundRequestText = (key: string, timestamp: number, binding: RequestBinding): string =>
+  [
+    key,
+    timestamp,
+    String(binding.method).toUpperCase(),
+    String(binding.host).toLowerCase(),
+    binding.path,
+    createHash("sha256").update(binding.body ?? "").digest("hex"),
+  ].join(":");
+
+/**
+ * A signature over `${key}:${timestamp}` and the request it is sent with
+ * (see RequestBinding), so it holds for that one request only.
+ */
+export const signBoundRequest = (
+  pair: KeyPair,
+  key: string,
+  timestamp: number,
+  binding: RequestBinding
+): string => pair.sign(boundRequestText(key, timestamp, binding));
+
+/**
+ * True when the signature verifies for this request and the timestamp is
+ * within the window. Never throws.
+ */
+export const verifyBoundRequest = (
+  publicPem: string,
+  type: string,
+  request: SignedRequest,
+  binding: RequestBinding,
+  windowSeconds: number,
+  now: number = Date.now()
+): boolean => {
+  const ts = Number(request.timestamp);
+  if (!Number.isFinite(ts) || Math.abs(now - ts) > windowSeconds * 1000) {
+    return false;
+  }
+  try {
+    return new KeyPair(type, publicPem).verify(
+      boundRequestText(request.key, ts, binding),
       request.signature
     );
   } catch {

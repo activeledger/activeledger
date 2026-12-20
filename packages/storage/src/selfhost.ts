@@ -37,6 +37,7 @@ import {
   dataSize,
   filterPrefix,
   isValidDbName,
+  chooseDataDirPrefix,
   prepareAllDocs,
 } from "./selfhost-helpers";
 import { ActiveLogger } from "@activeledger/activelogger";
@@ -47,8 +48,19 @@ import { IActiveHttpResponse } from "@activeledger/httpd/lib/httpd";
   const pageCache: { [key: string]: { mime: string; data: Buffer } } = {};
   const EXPLORER_PATH = __dirname + "/explorer";
 
-  // Directory Prefix
-  const DIR_PREFIX = "./" + process.argv[2] + "/";
+  // Directory Prefix. An absolute folder is used as given, unless it holds
+  // no databases and the place 5.12 and earlier kept them (under the working
+  // folder) does: then that place is kept, with a warning.
+  const DATA_DIR = chooseDataDirPrefix(process.argv[2]);
+  const DIR_PREFIX = DATA_DIR.prefix;
+  if (DATA_DIR.legacy) {
+    ActiveLogger.warn(
+      `db.selfhost.dir is absolute (${DATA_DIR.legacy.given}) but holds no databases, while ` +
+        `${DATA_DIR.legacy.used} (where 5.12 and earlier kept them, under the working folder) does: ` +
+        `using ${DATA_DIR.legacy.used}. Nothing was moved. To use the absolute folder, move the ` +
+        `databases there while the node is stopped, or set db.selfhost.dir to the folder in use.`
+    );
+  }
 
   // Listening Port
   const PORT = process.argv[3];
@@ -228,19 +240,32 @@ import { IActiveHttpResponse } from "@activeledger/httpd/lib/httpd";
     (process.env.ACTIVE_STORAGE_DATABASES || "").split(",").filter((n) => n)
   );
 
-  // Get Database Info
-  // A read does not create a database: one that does not exist is a 404, as
-  // in CouchDB. Create it with PUT (or by writing a document to it).
-  http.use("*", "GET", async (incoming: IActiveHttpIncoming) => {
-    const name = incoming.url[0];
-    if (
-      isValidDbName(name) &&
-      !dbCache[name] &&
-      !NODE_DBS.includes(name) &&
-      !(await fsPromises.stat(DIR_PREFIX + name).catch(() => null))
-    ) {
+  // A read does not create a database. Create it with PUT (or by writing a
+  // document to it).
+  const isMissing = async (name: string): Promise<boolean> =>
+    isValidDbName(name) &&
+    !dbCache[name] &&
+    !NODE_DBS.includes(name) &&
+    !(await fsPromises.stat(DIR_PREFIX + name).catch(() => null));
+
+  // Its info is a 404, as in CouchDB
+  const mustExist = async (name: string): Promise<void> => {
+    if (await isMissing(name)) {
       throw { status: 404, error: "not_found", reason: "Database does not exist." };
     }
+  };
+
+  // Listing one gives what listing an empty database gives, and reading a
+  // document from one gives what reading a missing document gives: what
+  // 5.12 answered (it created the database on the read), so a contract
+  // reading a database nothing has written yet sees no change
+  const EMPTY_LIST = () => ({ total_rows: 0, offset: 0, rows: [] });
+  const NO_DOCUMENT = { notFound: true, code: "LEVEL_NOT_FOUND" };
+
+  // Get Database Info
+  http.use("*", "GET", async (incoming: IActiveHttpIncoming) => {
+    const name = incoming.url[0];
+    await mustExist(name);
     // Get Database
     let db = getDB(name);
     let info = await db.info();
@@ -298,6 +323,7 @@ import { IActiveHttpResponse } from "@activeledger/httpd/lib/httpd";
 
   // Get all docs from a database
   http.use("*/_all_docs", "GET", async (incoming: IActiveHttpIncoming) => {
+    if (await isMissing(incoming.url[0])) return EMPTY_LIST();
     // Get Database
     let db = getDB(incoming.url[0]);
     return await db.allDocs(prepareAllDocs(incoming.query));
@@ -305,6 +331,7 @@ import { IActiveHttpResponse } from "@activeledger/httpd/lib/httpd";
 
   // Get all docs filtered from a database
   http.use("*/_all_docs", "POST", async (incoming: IActiveHttpIncoming) => {
+    if (await isMissing(incoming.url[0])) return EMPTY_LIST();
     // Get Database
     let db = getDB(incoming.url[0]);
     return await db.allDocs(
@@ -325,6 +352,7 @@ import { IActiveHttpResponse } from "@activeledger/httpd/lib/httpd";
 
   // Filters the call to  focus on umid transaction (assuming right database!)
   const getTransactionUmids = async (incoming: IActiveHttpIncoming) => {
+    if (await isMissing(incoming.url[0])) return EMPTY_LIST();
     // Get Database
     let db = getDB(incoming.url[0]);
     // Lets make sure it starts with umid:
@@ -359,6 +387,7 @@ import { IActiveHttpResponse } from "@activeledger/httpd/lib/httpd";
    * @returns {Promise<any>}
    */
   const genericGet = async (dbLoc: string, path: string): Promise<any> => {
+    if (await isMissing(dbLoc)) throw NO_DOCUMENT;
     // Get Database
     const db = getDB(dbLoc);
     // Filter
@@ -472,6 +501,7 @@ import { IActiveHttpResponse } from "@activeledger/httpd/lib/httpd";
   http.use("*/_raw/*", "GET", async (incoming: IActiveHttpIncoming) => {
     // Getting revision?
     const [root, revision] = incoming.url[2].split("@");
+    if (await isMissing(incoming.url[0])) throw NO_DOCUMENT;
 
     // Get Database
     const db = getDB(incoming.url[0]);

@@ -6,7 +6,71 @@ import {
   prepareAllDocs,
   filterPrefix,
   backupFilePath,
+  dataDirPrefix,
+  chooseDataDirPrefix,
+  holdsDatabases,
 } from "../packages/storage/src/selfhost-helpers";
+
+describe("selfhost-helpers dataDirPrefix", () => {
+  it("keeps a relative folder relative to the working folder", () => {
+    expect(dataDirPrefix(".ds")).to.equal("./.ds/");
+    expect(dataDirPrefix("data/store")).to.equal("./data/store/");
+  });
+
+  it("uses an absolute folder as given", () => {
+    expect(dataDirPrefix("/var/lib/activeledger")).to.equal("/var/lib/activeledger/");
+    expect(dataDirPrefix("/var/lib/activeledger/")).to.equal("/var/lib/activeledger/");
+  });
+});
+
+describe("selfhost-helpers chooseDataDirPrefix", () => {
+  const fs = require("fs");
+  const os = require("os");
+  const path = require("path");
+  let cwd: string;
+  let mount: string;
+  let earlier: string;
+  beforeEach(() => {
+    cwd = fs.mkdtempSync(path.join(os.tmpdir(), "choose-cwd-"));
+    mount = fs.mkdtempSync(path.join(os.tmpdir(), "choose-mount-"));
+    earlier = path.join(cwd, mount);
+    fs.mkdirSync(earlier, { recursive: true });
+  });
+  afterEach(() => {
+    fs.rmSync(cwd, { recursive: true, force: true });
+    fs.rmSync(mount, { recursive: true, force: true });
+  });
+
+  it("keeps a relative folder relative, with no check", () => {
+    expect(chooseDataDirPrefix(".ds", cwd)).to.deep.equal({ prefix: "./.ds/" });
+  });
+
+  it("uses an absolute folder as given when neither place holds databases", () => {
+    expect(chooseDataDirPrefix(mount, cwd)).to.deep.equal({ prefix: mount + "/" });
+  });
+
+  it("uses an absolute folder as given when it holds databases, even if the earlier place does too", () => {
+    fs.mkdirSync(path.join(mount, "activeledger"));
+    fs.mkdirSync(path.join(earlier, "activeledger"));
+    expect(chooseDataDirPrefix(mount, cwd)).to.deep.equal({ prefix: mount + "/" });
+  });
+
+  it("keeps the earlier place under the working folder when only it holds databases", () => {
+    fs.mkdirSync(path.join(earlier, "activeledgerevents"));
+    expect(chooseDataDirPrefix(mount, cwd)).to.deep.equal({
+      prefix: "./" + mount + "/",
+      legacy: { given: mount + "/", used: earlier + path.sep },
+    });
+  });
+
+  it("counts only folders named as databases", () => {
+    fs.writeFileSync(path.join(earlier, "activeledger"), "a file");
+    fs.mkdirSync(path.join(earlier, "_backups"));
+    expect(holdsDatabases(earlier)).to.equal(false);
+    expect(holdsDatabases(path.join(cwd, "missing"))).to.equal(false);
+    expect(chooseDataDirPrefix(mount, cwd)).to.deep.equal({ prefix: mount + "/" });
+  });
+});
 
 describe("selfhost-helpers backupFilePath", () => {
   const DIR = "/node/_backups";

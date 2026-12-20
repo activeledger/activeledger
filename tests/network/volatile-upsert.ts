@@ -1,7 +1,10 @@
 /**
  * Does setVolatile() write a volatile document that is not there? Tried with
  * and without a getVolatile() first, on a stream whose volatile document has
- * been removed from every node's storage.
+ * been removed from every node's storage. Each mode must commit and leave the
+ * value written on every node, at one revision.
+ *
+ *   npm run test:network:volatile-upsert
  */
 import * as path from "path";
 import { NetworkHarness } from "./harness";
@@ -9,6 +12,7 @@ import { requestJson, storageDelete } from "./http";
 import { onboard, registerNamespace, deployContract, runContract } from "./actions";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+let failures = 0;
 
 async function main() {
   const harness = new NetworkHarness({ nodeCount: 4, basePort: 5850, readyTimeoutMs: 60000, config: { build: 50600 } });
@@ -31,10 +35,20 @@ async function main() {
       const after = await Promise.all([0, 1, 2, 3].map(read));
       console.log(`mode ${mode}: volatile missing before=${missing}; reply=${JSON.stringify(r.$summary)}`);
       after.forEach((d: any, n) => console.log(`  node ${n + 1}: ${d && !d.notFound ? JSON.stringify({ written: d.written, now: d.now ? "kept" : "gone", _rev: d._rev }) : "no volatile document"}`));
+      const committed = r?.$summary?.commit > 0 && !r?.$summary?.errors?.length;
+      const written = after.every((d: any) => d && d.written === "v-" + mode);
+      const sameRev = after.every((d: any) => d?._rev && d._rev === (after[0] as any)._rev);
+      if (!committed || !written || !sameRev) {
+        failures++;
+        console.log(`FAIL mode ${mode}: committed=${committed}, written on every node=${written}, one revision=${sameRev}`);
+      }
     }
   } finally {
     await harness.stop();
     harness.cleanup();
   }
 }
-main().then(() => process.exit(0), (e) => { console.error(e); process.exit(1); });
+main().then(() => {
+  console.log(failures ? `${failures} CHECKS FAILED` : "ALL CHECKS PASSED");
+  process.exit(failures ? 1 : 0);
+}, (e) => { console.error(e); process.exit(1); });

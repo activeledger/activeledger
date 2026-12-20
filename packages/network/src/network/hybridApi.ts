@@ -24,6 +24,7 @@
 import { ActiveCrypto } from "@activeledger/activecrypto";
 import { ActiveDefinitions } from "@activeledger/activedefinitions";
 import { ActiveLogger } from "@activeledger/activelogger";
+import { ActiveOptions } from "@activeledger/activeoptions";
 
 /** What the registry stream of one hybrid holds, as the API needs it */
 export interface RegisteredHybrid {
@@ -124,16 +125,34 @@ export class HybridApi {
   constructor(private deps: HybridApiDeps) {}
 
   /**
+   * Build level from which this supernode only accepts a request signed for
+   * that request: its method, host, path and body as well as the key and
+   * timestamp (`x-hybrid-request-signature`, ActiveCrypto.signBoundRequest).
+   * Hybrids from 5.13.0 send it along with the older signature. Named after
+   * the release that introduced it (5.13.0).
+   */
+  public static readonly BOUND_REQUEST_BUILD = 51300;
+
+  /**
    * Signed-request auth: headers carry the key hash, a timestamp and a
    * signature over `${keyHash}:${timestamp}` made with the registered key.
+   * From BOUND_REQUEST_BUILD the signature that counts is the one over the
+   * request as well (`requestSignature`, checked against `request`).
    */
-  public async authenticate(headers: {
-    key?: string;
-    timestamp?: string;
-    signature?: string;
-  }): Promise<AuthOk | AuthFail> {
-    const { key, timestamp, signature } = headers;
-    if (!key || !timestamp || !signature) {
+  public async authenticate(
+    headers: {
+      key?: string;
+      timestamp?: string;
+      signature?: string;
+      requestSignature?: string;
+    },
+    request?: ActiveCrypto.RequestBinding
+  ): Promise<AuthOk | AuthFail> {
+    const { key, timestamp } = headers;
+    const bound =
+      ActiveOptions.get<number>("build", 0) >= HybridApi.BOUND_REQUEST_BUILD;
+    const signature = bound ? headers.requestSignature : headers.signature;
+    if (!key || !timestamp || !signature || (bound && !request)) {
       return { ok: false, status: 401, reason: "missing auth headers" };
     }
     if (this.deps.banned().has(key)) {
@@ -146,12 +165,20 @@ export class HybridApi {
     if (hybrid.retired) {
       return { ok: false, status: 403, reason: "key is retired" };
     }
-    const verified = ActiveCrypto.verifyRequest(
-      hybrid.key,
-      hybrid.type,
-      { key, timestamp: Number(timestamp), signature },
-      this.deps.authWindowSeconds ?? 60
-    );
+    const verified = bound
+      ? ActiveCrypto.verifyBoundRequest(
+          hybrid.key,
+          hybrid.type,
+          { key, timestamp: Number(timestamp), signature },
+          request as ActiveCrypto.RequestBinding,
+          this.deps.authWindowSeconds ?? 60
+        )
+      : ActiveCrypto.verifyRequest(
+          hybrid.key,
+          hybrid.type,
+          { key, timestamp: Number(timestamp), signature },
+          this.deps.authWindowSeconds ?? 60
+        );
     if (!verified) {
       return { ok: false, status: 401, reason: "bad signature or timestamp" };
     }

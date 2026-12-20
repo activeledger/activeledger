@@ -39,6 +39,30 @@ import { ActiveLogger, ActiveTiming } from "@activeledger/activelogger";
  */
 export class StreamUpdater {
   /**
+   * Build level from which a contract's data document can only be written
+   * under its own contract id (`<contract id>:data`). A node on this build
+   * refuses a commit an older node makes, so it waits until every node's
+   * `build` is raised. Named after the release that introduced it (5.13.0).
+   */
+  public static readonly CONTRACT_DATA_BUILD = 51300;
+
+  private contractDataChecked(): boolean {
+    return ActiveOptions.get<number>("build", 0) >= StreamUpdater.CONTRACT_DATA_BUILD;
+  }
+
+  /**
+   * Is this exported stream the contract's data document? Ordinary streams
+   * are exported as { state, meta, volatile } and have no `_id` of their own.
+   * Below CONTRACT_DATA_BUILD it is read as older nodes read it.
+   */
+  private isContractData(stream: ActiveDefinitions.LedgerStream): boolean {
+    const id = (stream as unknown as ActiveDefinitions.IContractData)._id as any;
+    return this.contractDataChecked()
+      ? id !== undefined
+      : id?.indexOf(":data") > -1;
+  }
+
+  /**
    * Holds the docs
    *
    * @private
@@ -361,6 +385,40 @@ export class StreamUpdater {
       }
     }
 
+    // A contract's data document is its own: from the build it must name
+    // this contract (an id that is not a string is refused too), and
+    // buildReferenceStreams writes it under `<contract id>:data` whichever
+    // way it was named
+    if (this.contractDataChecked()) {
+      for (const stream of this.streams) {
+        if (!this.isContractData(stream)) continue;
+        const id = (stream as unknown as ActiveDefinitions.IContractData)._id;
+        let written: string | undefined;
+        if (typeof id === "string") {
+          const [contract, suffix] = id.split(":");
+          written = contract.length < 64 ? `${this.contractId}:${suffix}` : id;
+        }
+        // setContractData names it by the first 64 characters of $contract,
+        // which for a longer label is the label cut short: still this contract's
+        const $contract = this.entry.$tx?.$contract;
+        const named = typeof $contract === "string" ? `${$contract.substring(0, 64)}:data` : undefined;
+        if (written !== `${this.contractId}:data` && id !== named) {
+          return this.shared.raiseLedgerError(
+            1240,
+            new Error("A contract can only write its own data document")
+          );
+        }
+        // Only a transaction that declared the write took the data
+        // document's lock; an undeclared write would race another writer
+        if (!ActiveDefinitions.declaresContractData(this.entry.$tx)) {
+          return this.shared.raiseLedgerError(
+            1241,
+            new Error("Contract data written by a transaction that did not declare it ($tx.$data)")
+          );
+        }
+      }
+    }
+
     this.buildReferenceStreams();
 
     // Any inputs left (Means not modified, Unmodified outputs can be ignored)
@@ -436,10 +494,15 @@ export class StreamUpdater {
   private handleContractDataStream(
     contractData: ActiveDefinitions.IContractData
   ) {
-    // Replace contract label with ID if required
-    const [contract, suffix] = contractData._id.split(":");
-    if (contract.length < 64) {
-      contractData._id = `${this.contractId}:${suffix}`;
+    if (this.contractDataChecked()) {
+      // Checked before this runs: always the contract's own
+      contractData._id = `${this.contractId}:data`;
+    } else {
+      // Replace contract label with ID if required
+      const [contract, suffix] = contractData._id.split(":");
+      if (contract.length < 64) {
+        contractData._id = `${this.contractId}:${suffix}`;
+      }
     }
 
     this.docs.push(contractData);
@@ -454,11 +517,7 @@ export class StreamUpdater {
     // Loop Streams
     let i = this.streams.length;
     while (i--) {
-      if (
-        (
-          this.streams[i] as unknown as ActiveDefinitions.IContractData
-        )._id?.indexOf(":data") > -1
-      ) {
+      if (this.isContractData(this.streams[i])) {
         this.handleContractDataStream(
           this.streams[i] as unknown as ActiveDefinitions.IContractData
         );

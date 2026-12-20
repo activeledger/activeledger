@@ -137,6 +137,13 @@ export interface LedgerTransaction {
   $r?: LedgerIORputs;
   /** Ask for leader mode: the entry node decides, the others are told once it has voted yes. The contract must also accept it (vote() returns { leader: true }), otherwise it is a normal transaction */
   $leader?: boolean;
+  /**
+   * This transaction writes its contract's data document (`setContractData`).
+   * The node then locks `<contract id>:data` while it runs, as for an output
+   * stream, so two writers through one contract run in turn. From build 51300
+   * a write by a transaction that did not declare it is refused (1241).
+   */
+  $data?: boolean;
 }
 
 /**
@@ -358,4 +365,75 @@ export function hasNonExpiringAuthority(
 ): boolean {
   if (!authorities || !authorities.length) return true;
   return authorities.some((a) => a.expire === undefined);
+}
+
+/**
+ * The id of the data document a transaction's contract writes: the contract
+ * as the transaction names it, without its version (`<contract>:data`). The
+ * same normalisation the engine writes and reads it under (Process.contractId).
+ */
+export function contractDataId(contract: unknown): string | undefined {
+  if (typeof contract !== "string" || !contract) return undefined;
+  const id = contract.split("@")[0];
+  return id ? `${id}:data` : undefined;
+}
+
+/**
+ * The stream keys of one side of a transaction ($i or $o) that a node locks:
+ * each entry's `$stream`, or its key, by its last 64 characters (a prefixed
+ * id names the same stream). A `$sigOnly` entry is only signed for, so it is
+ * not locked. Shared by the host's locks and the commit's checks, so both
+ * see the same streams.
+ */
+export function ioLockKeys(txIO: any): string[] {
+  const keys = Object.keys(txIO && typeof txIO === "object" ? txIO : {});
+  const out: string[] = [];
+  for (let i = keys.length; i--; ) {
+    const entry = txIO[keys[i]];
+    if (entry?.$sigOnly) continue;
+    const named = String(entry?.$stream || keys[i]);
+    out.push(named.length > 64 ? named.slice(-64) : named);
+  }
+  return out;
+}
+
+/**
+ * A data document id in the form its lock is held under: as ioLockKeys gives
+ * it, padded past the 60 characters under which a key is not locked.
+ */
+function lockForm(id: string): string {
+  const trimmed = id.length > 64 ? id.slice(-64) : id;
+  return trimmed.length > 60 ? trimmed : trimmed.padStart(61, "~");
+}
+
+/**
+ * Does this transaction declare it writes its contract's data document?
+ * Only `$tx.$data: true` does. Never in the default namespace, whose
+ * contracts have no data document.
+ */
+export function declaresContractData(tx: any): boolean {
+  if (!contractDataId(tx?.$contract) || tx?.$namespace === "default") return false;
+  return tx.$data === true;
+}
+
+/**
+ * The lock a transaction that declares a contract data write takes, or
+ * undefined for one that does not (a reader takes no lock). Built from
+ * contractDataId, so every spelling of one contract (`<id>`, `<id>@1.0.0`,
+ * `<id>@=1.0.0`) gives the key of the one document they write.
+ */
+export function contractDataLockKey(tx: any): string | undefined {
+  return declaresContractData(tx) ? lockForm(contractDataId(tx.$contract)!) : undefined;
+}
+
+/**
+ * Every key a node locks for a transaction: its $i streams (not for a
+ * self-signed one) and $o streams, and its contract's data document when it
+ * declares a write to it.
+ */
+export function transactionLockKeys(tx: any, selfsign?: boolean): string[] {
+  const outputs = ioLockKeys(tx?.$o);
+  const keys = selfsign ? outputs : [...new Set([...ioLockKeys(tx?.$i), ...outputs])];
+  const data = contractDataLockKey(tx);
+  return data && !keys.includes(data) ? [...keys, data] : keys;
 }

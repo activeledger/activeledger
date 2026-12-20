@@ -54,6 +54,69 @@ describe("Storage process lifecycle (selfhost)", function () {
   this.timeout(60000);
   after(() => killAll());
 
+  describe("data folder", () => {
+    it("keeps its databases in an absolute data folder as given", async () => {
+      const mount = fs.mkdtempSync(path.join(os.tmpdir(), "cov-storage-mount-"));
+      const s = await startStorage(["level"], mount);
+      try {
+        expect((await s.req("POST", "/activeledger_mounted", { _id: "doc", v: 1 })).status).to.be.below(300);
+        expect(fs.existsSync(path.join(mount, "activeledger_mounted"))).to.equal(true);
+        // Not under the working folder
+        expect(fs.existsSync(path.join(s.dir, mount.replace(/^\//, ""), "activeledger_mounted"))).to.equal(false);
+      } finally {
+        await s.stop();
+        s.cleanup();
+        fs.rmSync(mount, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe("data folder from before 5.13", () => {
+    // Up to 5.12 an absolute db.selfhost.dir was opened under the working
+    // folder (`./<dir>/`). Those databases are seeded there before start.
+    const seedEarlier = async (prefix: string) => {
+      const { LevelMe } = require("../packages/storage/src/levelme");
+      const lm = new LevelMe(prefix, "activeledger_old", "level", false);
+      await lm.writeRaw("seeded", { _id: "seeded" });
+      await lm.close();
+    };
+
+    it("keeps the earlier location, with a warning, when the absolute folder holds no databases", async () => {
+      const mount = fs.mkdtempSync(path.join(os.tmpdir(), "cov-storage-mount-"));
+      const s = await startStorage(["level"], mount, seedEarlier);
+      const earlier = path.join(s.dir, mount);
+      try {
+        expect(await s.req("GET", "/_all_dbs").then((r) => r.json)).to.include("activeledger_old");
+        expect((await s.req("POST", "/activeledger_new", { _id: "doc", v: 1 })).status).to.be.below(300);
+        expect(fs.existsSync(path.join(earlier, "activeledger_new"))).to.equal(true);
+        expect(fs.existsSync(path.join(mount, "activeledger_new"))).to.equal(false);
+        // Nothing moved or copied
+        expect(fs.readdirSync(mount)).to.deep.equal([]);
+        expect(s.output()).to.contain("holds no databases").and.contain(earlier);
+      } finally {
+        await s.stop();
+        s.cleanup();
+        fs.rmSync(mount, { recursive: true, force: true });
+      }
+    });
+
+    it("uses the absolute folder when it holds databases, whatever is under the working folder", async () => {
+      const mount = fs.mkdtempSync(path.join(os.tmpdir(), "cov-storage-mount-"));
+      fs.mkdirSync(path.join(mount, "activeledger"));
+      const s = await startStorage(["level"], mount, seedEarlier);
+      try {
+        expect((await s.req("POST", "/activeledger_new", { _id: "doc", v: 1 })).status).to.be.below(300);
+        expect(fs.existsSync(path.join(mount, "activeledger_new"))).to.equal(true);
+        expect(fs.existsSync(path.join(s.dir, mount, "activeledger_new"))).to.equal(false);
+        expect(s.output()).to.not.contain("holds no databases");
+      } finally {
+        await s.stop();
+        s.cleanup();
+        fs.rmSync(mount, { recursive: true, force: true });
+      }
+    });
+  });
+
   describe("shutdown signals", () => {
     for (const signal of ["SIGTERM", "SIGINT", "SIGQUIT"] as const) {
       it(`exits cleanly with status 0 on ${signal} and stops listening`, async () => {

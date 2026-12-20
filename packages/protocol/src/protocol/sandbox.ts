@@ -23,6 +23,7 @@
 
 import { AsyncLocalStorage } from "async_hooks";
 import { ContractScope, StorageAccessError, IContractDestination } from "@activeledger/activeutilities";
+import { ActiveOptions } from "@activeledger/activeoptions";
 
 /**
  * Egress block for contracts running on a hybrid.
@@ -67,6 +68,8 @@ export interface ISandboxContext {
   spent?: { bytes: number };
   inflight?: Set<() => void>;
   ended?: { value: boolean };
+  /** In "storage" mode: the HTTP toolkit verifies the certificates of https destinations */
+  verifyTls?: boolean;
 }
 
 /** Where an outgoing connection is headed: a host and port (and the path of an HTTP request), or a unix socket */
@@ -234,6 +237,91 @@ const lightCheck = (args: unknown[]): void => {
   args.forEach((a) => visit(a, 0));
 };
 
+/**
+ * A host given by name is checked by its text first. A name that resolves to
+ * this machine (an alias, a hosts file entry) is this machine as well. The
+ * node resolves it itself, with the lookup it puts in the connection options
+ * (a contract may not set one): every address the name resolves to is
+ * checked, and a loopback address is refused as a loopback host would be
+ * (unless the namespace has allowLocalhost, or its allow list names the host
+ * or the address with no path) before any connection is made. The socket
+ * connects to the addresses that were checked. The node's storage port is
+ * decided by port whatever the host, so it is not looked at again here.
+ */
+/**
+ * Build level from which a contract's connection to a host name is checked by
+ * the addresses the name resolves to (see checkedLookup). Below it a name is
+ * judged by its text alone, as 5.12 nodes judge it, so nodes on either release
+ * give a contract the same answer. Named after the release that introduced it
+ * (5.13.0).
+ */
+export const RESOLVED_HOSTS_BUILD = 51300;
+
+// The resolver as it is when the node loads, before any contract runs
+const REAL_LOOKUP = require("dns").lookup;
+
+/**
+ * The resolver's answer copied to fresh plain data, read once, or undefined
+ * when it is not plain data (an accessor, a Proxy, an object of another kind)
+ */
+const plainAddresses = (value: unknown): Array<{ address: string; family: number }> | undefined => {
+  const types = require("util").types;
+  if (!Array.isArray(value) || types.isProxy(value)) return undefined;
+  const length = Object.getOwnPropertyDescriptor(value, "length")?.value;
+  if (typeof length !== "number") return undefined;
+  const out: Array<{ address: string; family: number }> = [];
+  for (let i = 0; i < length; i++) {
+    const entry = Object.getOwnPropertyDescriptor(value, i);
+    if (!entry || entry.get || entry.set) return undefined;
+    const item = entry.value;
+    if (!item || typeof item !== "object" || types.isProxy(item) || Object.getPrototypeOf(item) !== Object.prototype) return undefined;
+    const address = Object.getOwnPropertyDescriptor(item, "address");
+    const family = Object.getOwnPropertyDescriptor(item, "family");
+    if (!address || !family || address.get || address.set || family.get || family.set) return undefined;
+    if (typeof address.value !== "string" || typeof family.value !== "number") return undefined;
+    out.push({ address: address.value, family: family.value });
+  }
+  return out;
+};
+
+const checkedLookup = (ctx: ISandboxContext, host: string, port: number) =>
+  (name: string, options: any, callback: (...args: any[]) => void): void => {
+    if (typeof options === "function") (callback = options), (options = {});
+    const wantsAll = !!options?.all;
+    const family = Number(options?.family) || 0;
+    REAL_LOOKUP(String(name), { family, hints: Number(options?.hints) || 0, all: true }, (error: any, addresses: unknown) => {
+      if (error) return callback(error);
+      // Only this copy is checked, and only this copy is handed back to connect to
+      const list = plainAddresses(addresses);
+      if (!list) {
+        ctx.onBlocked("localhost");
+        return callback(new StorageAccessError("An address that is not plain data"));
+      }
+      const local = list.find((a) => ContractScope.isLoopbackHost(a.address));
+      if (local && !(ctx.allow?.({ host, port }) || list.every((a) => !ContractScope.isLoopbackHost(a.address) || ctx.allow?.({ host: a.address, port })))) {
+        ctx.onBlocked("localhost");
+        return callback(new StorageAccessError("A connection to this machine"));
+      }
+      if (!list.length) return callback(Object.assign(new Error(`getaddrinfo ENOTFOUND ${name}`), { code: "ENOTFOUND" }));
+      if (wantsAll) return callback(null, list);
+      callback(null, list[0].address, list[0].family);
+    });
+  };
+
+/** Socket.prototype.connect's arguments with the node's lookup in the options */
+const withLookup = (args: unknown[], lookup: unknown): unknown[] => {
+  const first = args[0];
+  // net.connect's normalised [options, callback]: the same array (net marks it), a copy of the options
+  if (Array.isArray(first)) {
+    if (first[0] && typeof first[0] === "object") first[0] = { ...(first[0] as object), lookup };
+    return args;
+  }
+  if (first && typeof first === "object") return [{ ...(first as object), lookup }, ...args.slice(1)];
+  // (port, host, callback)
+  const callback = args.find((a) => typeof a === "function");
+  return [{ port: first, host: args[1], lookup }, ...(callback ? [callback] : [])];
+};
+
 const guard = (
   target: any,
   method: string,
@@ -267,6 +355,13 @@ const guard = (
           }
           // A port is refused only if it is the storage's and this namespace is not allowed it
           if (dest.port !== undefined) {
+            const resolves =
+              !!ctx.denyLocalhost &&
+              ActiveOptions.get<number>("build", 0) >= RESOLVED_HOSTS_BUILD &&
+              typeof dest.host === "string" &&
+              require("net").isIP(dest.host.replace(/^\[|\]$/g, "")) === 0 &&
+              !ContractScope.isLoopbackHost(dest.host) &&
+              !ContractScope.isProtected(dest.port);
             // A method that carries a body is only approved if the body can be read: a raw
             // request is written to afterwards, and a fetch body may be a stream
             const bodyless = !dest.method || /^(GET|HEAD|DELETE|OPTIONS)$/i.test(dest.method);
@@ -274,6 +369,10 @@ const guard = (
             const approve = ContractScope.enforce(ctx, { host: dest.host, port: Number(dest.port), path: dest.path, body: dest.body, method: dest.method, unseenBody: unseen }, peek);
             // An approved request carries that approval to the connection it opens
             if (approve) return approve(() => original.apply(this, safe));
+            // A socket to a name: the addresses it resolves to are checked before it connects
+            if (resolves && this instanceof require("net").Socket) {
+              return original.apply(this, withLookup(safe, checkedLookup(ctx, dest.host as string, Number(dest.port))));
+            }
           }
         }
       } else {

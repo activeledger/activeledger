@@ -1,6 +1,6 @@
-# Upgrading to 5.12
+# Upgrading to 5.12 and 5.13
 
-What changes for a running network when its nodes move to 5.12.x. Builds and the order to upgrade nodes in are in [How many nodes, consensus, builds and upgrades](nodes.md).
+What changes for a running network when its nodes move to 5.12.x and 5.13.x. Builds and the order to upgrade nodes in are in [How many nodes, consensus, builds and upgrades](nodes.md).
 
 ## Storage
 
@@ -17,3 +17,30 @@ What changes for a running network when its nodes move to 5.12.x. Builds and the
 - The signatures map a contract is given (`this.sigs`) has no prototype. Code that calls `this.sigs.hasOwnProperty(key)` fails; use `Object.prototype.hasOwnProperty.call(this.sigs, key)` or `key in this.sigs`.
 - `setState()` stores the JSON form of the state, and `getState()` after it returns that form: values with a `toJSON` (such as a class wrapping a bigint) come back as what their `toJSON` answers, dates as strings, and `undefined` fields are gone. A state object whose class has its own `toJSON` is taken by its own fields, as in 5.11.
 - From build `51201` a transaction that names one stream twice in `$sigs`, or has a `__proto__`, `constructor` or `prototype` key there, is refused. Below that build the signatures map is built as in earlier releases.
+
+## Moving to build 51300
+
+5.13.0 adds build `51300`. A 5.13.0 node left at an earlier build behaves as 5.12.2 at that build, so nodes on 5.12.2 and 5.13.0 work together while every `build` stays below `51300`.
+
+1. Upgrade every node to 5.13.0, one at a time, keeping `build` as it is. After each node, send a transfer and see it committed before moving to the next.
+2. Upgrade every hybrid to 5.13.0 (they send the request signature a supernode at `51300` requires). A 5.12.x hybrid cannot reach a supernode at `51300`.
+3. Add `$data: true` to the `$tx` of every transaction that writes a contract's data document, such as an admin transaction that changes a fee structure. Transactions that only read it need nothing.
+4. When every node and every hybrid runs 5.13.0, raise `build` to `51300` on every node.
+
+Raising `build` on some nodes before every node runs 5.13.0 splits the network: a node at `51300` refuses transactions and commits a node below it accepts. From `51300`:
+
+- A signature in `$sigs` is accepted only as standard base64 with its padding (what a key's `sign()` and every Activeledger SDK produce). The same bytes written another way (no padding, line breaks, spaces, the URL-safe alphabet) fail the signature check (`1220`). A client that builds its own signature text must use standard padded base64.
+- A contract's data document (`setContractData`) is written only under its own contract id (`<contract id>:data`), and is stored in its JSON form, as stream state is. A commit that would write a data document under any other id, or under an id that is not a string, is refused with `1240`.
+- A transaction that writes its contract's data document must declare it, with `$tx.$data: true`. A commit that writes it without the declaration is refused with `1241` and nothing of it is written. Every node locks the data document for a declared transaction, so two writers through one contract run in turn and the second is answered `Output Stream Position Incorrect` where it came second; it can be sent again. A transaction that only reads the data document needs nothing. The lock is taken under `$contract` as the transaction spells it, and a contract's label and its id take different locks: every transaction that writes one contract's data must name it the same way (always the id, or always the label), or two of them can run side by side. Declared writers of one contract run one at a time on each node (readers take no lock), which suits occasional writes such as a fee change, not a counter every transfer updates. Below `51300` a declared transaction is locked the same way and an undeclared write is accepted as before.
+- A supernode serves `/h/*` only to requests that carry `x-hybrid-request-signature`, a signature over the key, timestamp, method, `Host` header, path with query, and a hash of the body. A proxy in front of a supernode must pass the `Host` header, the path and the query through unchanged (not decoded or re-encoded), or the supernode answers 401.
+- A contract's connection to a host name is checked by every address the name resolves to. A loopback address is treated as a connection to this machine: refused unless the namespace has `allowLocalhost`, or its `security.contractEgress.allow` list names that host or address without a path. A contract that calls a local service through such a name (a hosts file entry, a Docker `extra_hosts` alias) needs one of those. Private network addresses are not affected.
+
+One new option applies at any build, and changes nothing until it is set:
+
+- `security.contractEgress.verifyTls` (off by default) makes the `HTTP` toolkit verify certificates for a contract's `https` requests.
+
+One storage change applies at any build:
+
+- An absolute `db.selfhost.dir` is used as given. Up to 5.12 it was taken as relative to the node's working folder, so `/var/lib/al` opened `<working folder>/var/lib/al`. When 5.13.0 finds no databases in the absolute folder but finds them in that earlier place, it keeps using the earlier place and logs a warning naming both folders; nothing is moved or copied. To use the absolute folder, stop the node and move the database folders there (or set `db.selfhost.dir` to the folder in use). A relative `db.selfhost.dir` is unchanged.
+
+The one id for a signed transaction (the same `$tx` gets one `$umid` however it is sent, and is answered `Transaction Exists` inside its `$expire`) is build `51103` and is unchanged.

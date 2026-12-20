@@ -81,6 +81,8 @@ export interface IContractScope {
   inflight?: Set<() => void>;
   /** Set when the call has ended: a request that had not connected yet is dropped as it does */
   ended?: { value: boolean };
+  /** The HTTP toolkit verifies the certificates of https destinations (security.contractEgress.verifyTls) */
+  verifyTls?: boolean;
   /**
    * A request already approved at a higher level (it was checked with its path):
    * the connection that carries it is not a bare socket to be judged again.
