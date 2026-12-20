@@ -459,6 +459,7 @@ export class Host extends Home {
 
   /** Stops every pending give-up repair (on shutdown) */
   public stopGivenUpRepairs(): void {
+    if (!this.givenUpTimers) return;
     for (const timer of this.givenUpTimers) {
       clearTimeout(timer);
       (timer as any).cancel?.();
@@ -744,7 +745,7 @@ export class Host extends Home {
   public shutdown(): void {
     if (this.shuttingDown) return;
     this.shuttingDown = true;
-    this.stopGivenUpRepairs();
+    Host.prototype.stopGivenUpRepairs.call(this);
 
     // Not listening yet (the workers are still starting, or the port was
     // refused) is when someone is most likely to press Ctrl+C, and the exit
