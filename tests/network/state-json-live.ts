@@ -28,7 +28,7 @@ async function main(): Promise<number> {
     const contractId = await deployContract(base, admin, "cdata", "cdata", `${__dirname}/contracts/contract-data-contract.ts`);
     await sleep(1500);
     for (let run = 1; run <= 3; run++) {
-      const result = await runContract(base, admin, "cdata", contractId, { run });
+      const result = await runContract(base, admin, "cdata", contractId, { run }, undefined, undefined, { $data: true });
       check(result.$summary?.commit > 0 && !result.$summary?.errors, `run ${run} commits (${JSON.stringify(result.$summary)})`);
       await sleep(1200);
     }

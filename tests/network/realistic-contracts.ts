@@ -10,6 +10,8 @@
  *  - two transfers at once through the same contract, so both write the same
  *    `:data` stream: one may be refused, a retry of it must commit, and every
  *    node must hold the same documents afterwards
+ *  - a transaction that writes the data stream declares it ($tx.$data); one that
+ *    does not is refused (1241) and nothing of it is applied
  *  - another state shape: a list of mixed values, and a field cleared by
  *    setting it to undefined
  *
@@ -37,8 +39,9 @@ const why = (r: any) => JSON.stringify(r?.$summary?.errors ?? r?.$summary ?? r).
 
 async function main(): Promise<number> {
   await withNetwork({ nodeCount: 4, basePort: 6010, readyTimeoutMs: 60000 }, async (_h, nodes) => {
-    const send = (node: NetworkNode, signer: Identity, input: string, output: string, payload: Record<string, unknown>) => {
-      const $tx = { $namespace: NAMESPACE, $contract: contractId, $i: { [input]: {} }, $o: { [output]: payload } };
+    // open and transfer write the contract data stream, so they declare it ($data); shape only reads
+    const send = (node: NetworkNode, signer: Identity, input: string, output: string, payload: Record<string, unknown>, declare = payload.op !== "shape") => {
+      const $tx = { $namespace: NAMESPACE, $contract: contractId, $i: { [input]: {} }, $o: { [output]: payload }, ...(declare ? { $data: true } : {}) };
       return submit(node.baseUrl, { $tx, $sigs: { [input]: signer.keyPair.sign($tx) } });
     };
 
@@ -138,6 +141,16 @@ async function main(): Promise<number> {
       }
       const data = await agreed(dataId, `round ${round}: the contract data stream`, (d) => d?.data?.transfers === transfers);
       check(data?.data?.transfers === transfers, `round ${round}: the contract data stream counts every committed transfer (${data?.data?.transfers} of ${transfers})`);
+    }
+
+    console.log("== a transfer that writes the contract data stream without declaring it");
+    {
+      const before = await agreed(users[1].streamId, "wallet 1 before the undeclared transfer");
+      const r = await send(nodes[2], users[1], users[1].streamId, users[2].streamId, { op: "transfer", amount: "5", at: AT, undeclared: true }, false);
+      check(!committed(r) && /1241|did not declare/.test(why(r)), `it is refused with 1241 (${why(r)})`);
+      await sleep(2000);
+      const after = await agreed(users[1].streamId, "wallet 1 after the undeclared transfer");
+      check(!!before && after?._rev === before._rev && after?.balance === balances[1].toString(), `nothing of it is applied on any node (balance ${after?.balance})`);
     }
 
     console.log("== another state shape: a list of mixed values, and a field cleared with undefined");
