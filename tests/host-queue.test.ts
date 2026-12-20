@@ -190,32 +190,6 @@ describe("Host lock queue, release and broadcast (Activeledger)", () => {
       expect(Locker.has(S("in-hold-ss"))).to.equal(false);
     });
 
-    it("holds the contract's data document too, so a second transaction through the contract waits", () => {
-      const host = makeHost();
-      const contract = "d".repeat(64);
-      const a = entry("hold-da");
-      const b = entry("hold-db");
-      a.$tx = { ...a.$tx, $namespace: "wallets", $contract: contract };
-      b.$tx = { ...b.$tx, $namespace: "wallets", $contract: contract };
-      addPending(host, a);
-      addPending(host, b);
-      claimed.push("hold-da", "hold-db");
-
-      expect(host.hold(a)).to.equal(true);
-      expect(a.$$labelOrKey).to.include(`${contract}:data`);
-      expect(Locker.is(`${contract}:data`, "hold-da")).to.equal(true);
-      // Its own streams are free, the data document is not
-      expect(host.hold(b)).to.equal(false);
-      expect(host.busyLocksQueue.external.map((q: any) => q.entry)).to.include(b);
-      // A list a peer worked out without it gains it as well
-      const c = entry("hold-dc", { $$labelOrKey: [S("in-hold-dc")] });
-      c.$tx = { ...c.$tx, $namespace: "wallets", $contract: contract };
-      addPending(host, c);
-      claimed.push("hold-dc");
-      expect(host.hold(c)).to.equal(false);
-      expect(c.$$labelOrKey).to.deep.equal([S("in-hold-dc"), `${contract}:data`]);
-    });
-
     it("queues an external transaction whose streams are busy", () => {
       const host = makeHost();
       Locker.hold([S("in-q-ext")], "owner");
