@@ -2,6 +2,7 @@ import { expect } from "chai";
 import "mocha";
 import { Endpoints } from "../packages/network/src/network/endpoints";
 import { Locker } from "../packages/network/src/network/locker";
+import { ActiveDefinitions } from "@activeledger/activedefinitions";
 
 /**
  * The sampling endpoint itself - what a node hands back when another node
@@ -315,5 +316,23 @@ describe("what the sampling endpoint really sends, counted by spiAnswersShort", 
       (e: any) => e.content
     );
     expect(Endpoints.spiAnswersShort([refused, refused], 1)).to.equal(true);
+  });
+  describe("a contract data document", () => {
+    const DATA = `${STREAM}:data`;
+    const key = ActiveDefinitions.contractDataLockForm(DATA);
+    afterEach(() => Locker.release(key, "writer-tx"));
+
+    it("is reported as locked while a declared writer holds it", async () => {
+      Locker.hold(key, "writer-tx");
+      const { db } = makeDb([{ _id: DATA, _rev: "3-abc" }]);
+      const out = await ask(db, { $streams: [DATA] }, votedAgainst());
+      expect(out.content ?? out).to.deep.equal([{ _id: DATA, locked: true }]);
+    });
+
+    it("is reported when no writer holds it", async () => {
+      const { db } = makeDb([{ _id: DATA, _rev: "3-abc" }]);
+      const out = await ask(db, { $streams: [DATA] }, votedAgainst());
+      expect(JSON.stringify(out)).to.contain("3-abc");
+    });
   });
 });

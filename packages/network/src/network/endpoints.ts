@@ -2763,10 +2763,15 @@ export class Endpoints {
           // this lock, have I voted against THEM? Streams held by a
           // transaction this node is still voting on, or has voted yes on
           // and may commit, are refused exactly as before.
-          const holder = Locker.holder(holdValue);
+          // A contract data document is locked under the key a declared
+          // writer takes (contractDataLockForm), not under its id
+          const lockKey = holdValue.endsWith(":data")
+            ? ActiveDefinitions.contractDataLockForm(holdValue)
+            : holdValue;
+          const holder = Locker.holder(lockKey);
           const holderWillNotCommit = !!holder && !!host?.willNotCommit(holder);
 
-          if (Locker.has(holdValue) && !holderWillNotCommit) {
+          if (Locker.has(lockKey) && !holderWillNotCommit) {
             // Held by a transaction, so this node cannot report the stream
             // right now. Saying nothing is indistinguishable from "I do not
             // have it", and the caller votes on whatever comes back - so
