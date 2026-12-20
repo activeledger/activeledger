@@ -1,6 +1,6 @@
 # Lock cycles between transactions entered at different nodes
 
-Status: known limit, fix planned for the next minor release (needs a build gate) · 2026-12-20 · measured by `tests/network/divergence.ts` (the `KNOWN LIMIT` section)
+Status: known limit in 5.13.1, fix planned for the next minor release (needs a build gate) · 2026-12-20 · measured by `tests/network/divergence.ts` (the `KNOWN LIMIT` section)
 
 ## What happens
 

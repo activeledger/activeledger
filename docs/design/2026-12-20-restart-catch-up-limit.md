@@ -39,6 +39,7 @@ v5.13.0 failed this check in every run.
 - 2026-12-20-lock-cycle-ordering.md: the 4-way lock cycle, the other known limit.
 - SPI used to move a stream back to a revision from answers gathered before
   a transaction committed it. That could leave half of a transfer applied, on
-  every node. 5.13.1 fixes it: SPI moves a stream back only under the stream's
-  lock, and only if the network still names the older revision. Wallet totals
+  every node. 5.13.1 fixes it: SPI moves a stream (with its `:stream` meta) back
+  only under the stream's lock, only if its own copy has not changed, and only
+  if the network still names the older revision. Wallet totals
   were 6000 in 5 of 5 runs after the fix, and wrong in 2 of 5 on v5.13.0.
