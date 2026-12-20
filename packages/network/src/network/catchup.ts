@@ -310,8 +310,8 @@ export const GIVEN_UP_DELAYS = [1000, 2000, 4000, 8000, 15000];
  * catch-up does: its umid, the streams it wrote, and `extra` (the contract data
  * document a declared writer wrote, which the umid does not list). Only a
  * stream that is behind a revision a majority agrees on is written, under its
- * lock. Nothing is done when this node holds the umid itself, or when the
- * network never commits it.
+ * lock, so nothing is written when this node is already current (it ran the
+ * transaction itself after all), or when the network never commits it.
  *
  * @returns {Promise<CatchupResult | null>} The settled run, or null when there was nothing to do or it never settled
  */
@@ -324,8 +324,9 @@ export async function repairGivenUp(
   let streams: string[] | null = null;
   for (const delay of delays) {
     await deps.sleep(delay);
-    // Ran it after all (a later frame, or a resend)
-    if (!streams && (await deps.holds(umid))) return null;
+    // Holding the umid is not a sign the streams are current: SPI backfills
+    // the umid documents it walks past without writing their streams. The
+    // streams decide; when this node ran it itself they are current.
     const one = new Catchup(
       {
         ...deps,

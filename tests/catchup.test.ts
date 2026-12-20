@@ -290,13 +290,25 @@ describe("Catchup (a node finds the commits it missed)", () => {
       expect(history.sort()).to.deep.equal(["w0", "w1"]);
     });
 
-    it("does nothing when this node ran the transaction itself", async () => {
+    it("writes nothing when this node ran the transaction itself", async () => {
       stream("w0", "11-new");
-      local["w0"] = { _id: "w0", _rev: "10-old" };
+      local["w0"] = { _id: "w0", _rev: "11-new" };
+      local["w0:stream"] = { _id: "w0:stream", _rev: "11-new" };
       umidStreams["u1"] = ["w0"];
       held.add("u1");
-      expect(await repairGivenUp(deps(), "u1", [], delays)).to.equal(null);
+      const result = (await repairGivenUp(deps(), "u1", [], delays))!;
+      expect(result.current).to.equal(1);
       expect(rewrites).to.have.length(0);
+    });
+
+    it("still adopts the streams when SPI already backfilled the umid but not its streams", async () => {
+      stream("w0", "11-new");
+      for (const id of ["w0", "w0:stream"]) local[id] = { _id: id, _rev: "10-old" };
+      umidStreams["u1"] = ["w0"];
+      held.add("u1");
+      const result = (await repairGivenUp(deps(), "u1", [], delays))!;
+      expect(result.rewritten).to.equal(1);
+      expect(local["w0"]._rev).to.equal("11-new");
     });
 
     it("does nothing when the network never commits it", async () => {
