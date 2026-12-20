@@ -10,11 +10,22 @@
   network holds it, as the catch-up does. Most often seen with two `$data` writers of one contract sent to different
   nodes at the same moment. Local only: no build level. `catchUp: false` turns it off.
 - A node asked for a contract data document reports it as locked while a `$data` writer holds it.
+- **SPI no longer moves a stream back from answers that are out of date.** SPI acts on answers it gathered from the
+  other nodes, sometimes seconds earlier. If a transaction committed the stream in between, every node could move it
+  back to the older revision at once. The transaction then stayed applied to its other streams only: on every node,
+  a transfer could end up applied to one wallet but not the other. SPI now moves a stream back only while it holds the
+  stream's lock, and only if its own copy has not changed and the network still names the older revision. A node
+  that is really ahead of the network is still moved back. Also in 5.12. Local only: no build level.
+- A node that misses a `$data` writer's transaction (for example while it is down) now also catches up the contract
+  data document, which the umid document does not list.
 
 ### Known limit
 - Three or more transactions on overlapping streams sent to different nodes at once can lock each other on every
   node; they are resent and can take up to the transaction time limit, and a node can stay behind for a while. Also in
   5.12. See [docs/design/2026-12-20-lock-cycle-ordering.md](docs/design/2026-12-20-lock-cycle-ordering.md).
+- A node restarted while transactions are in flight can stay a revision behind on a stream until the next transaction
+  on that stream. Also in 5.13.0, which failed this check every time. See
+  [docs/design/2026-12-20-restart-catch-up-limit.md](docs/design/2026-12-20-restart-catch-up-limit.md).
 
 ## [5.13.0] - 2026-12-20
 
