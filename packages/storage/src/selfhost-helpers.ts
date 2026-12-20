@@ -21,6 +21,7 @@
  * SOFTWARE.
  */
 import { randomUUID } from "crypto";
+import * as fs from "fs";
 import { promises as fsPromises } from "fs";
 import * as path from "path";
 
@@ -37,6 +38,47 @@ import * as path from "path";
  */
 export const dataDirPrefix = (dir: string): string =>
   path.isAbsolute(dir) ? dir.replace(/[\\/]+$/, "") + "/" : "./" + dir + "/";
+
+/**
+ * Does this folder hold any of the store's databases (a folder named as one)?
+ *
+ * @param {string} folder
+ * @returns {boolean}
+ */
+export const holdsDatabases = (folder: string): boolean => {
+  try {
+    return fs
+      .readdirSync(folder, { withFileTypes: true })
+      .some((entry) => entry.isDirectory() && isValidDbName(entry.name));
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * The folder prefix the store opens, from db.selfhost.dir. Up to 5.12 an
+ * absolute folder was taken as relative to the working folder
+ * (`./<dir>/`), so a node upgraded with one has its databases there. When
+ * the absolute folder holds no databases and that earlier location does,
+ * the earlier location is kept (`legacy` names both, for a warning);
+ * otherwise the folder is used as given. Nothing is moved or copied.
+ *
+ * @param {string} dir db.selfhost.dir
+ * @param {string} [cwd=process.cwd()] the working folder `./` is relative to
+ * @returns {{ prefix: string; legacy?: { given: string; used: string } }}
+ */
+export const chooseDataDirPrefix = (
+  dir: string,
+  cwd: string = process.cwd()
+): { prefix: string; legacy?: { given: string; used: string } } => {
+  const prefix = dataDirPrefix(dir);
+  if (!path.isAbsolute(dir)) return { prefix };
+  const earlier = path.join(cwd, dir);
+  if (!holdsDatabases(prefix) && holdsDatabases(earlier)) {
+    return { prefix: "./" + dir + "/", legacy: { given: prefix, used: earlier + path.sep } };
+  }
+  return { prefix };
+};
 
 /**
  * Database names the store will open. Every distinct name opens (and

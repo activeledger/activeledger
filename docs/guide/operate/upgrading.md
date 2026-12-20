@@ -39,4 +39,8 @@ One new option applies at any build, and changes nothing until it is set:
 
 - `security.contractEgress.verifyTls` (off by default) makes the `HTTP` toolkit verify certificates for a contract's `https` requests.
 
+One storage change applies at any build:
+
+- An absolute `db.selfhost.dir` is used as given. Up to 5.12 it was taken as relative to the node's working folder, so `/var/lib/al` opened `<working folder>/var/lib/al`. When 5.13.0 finds no databases in the absolute folder but finds them in that earlier place, it keeps using the earlier place and logs a warning naming both folders; nothing is moved or copied. To use the absolute folder, stop the node and move the database folders there (or set `db.selfhost.dir` to the folder in use). A relative `db.selfhost.dir` is unchanged.
+
 The one id for a signed transaction (the same `$tx` gets one `$umid` however it is sent, and is answered `Transaction Exists` inside its `$expire`) is build `51103` and is unchanged.

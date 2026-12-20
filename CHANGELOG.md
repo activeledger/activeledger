@@ -40,7 +40,9 @@ See [Moving to build 51300](docs/guide/operate/upgrading.md#moving-to-build-5130
 - **Storage revision check:** two writes made from one revision of a document were both accepted. The check is now
   atomic: writes to one document id run one at a time, and the second is refused. Writes to other ids still run side
   by side.
-- **Storage folder:** an absolute `db.selfhost.dir` is used as given.
+- **Storage folder:** an absolute `db.selfhost.dir` is used as given (up to 5.12 it was opened under the working
+  folder). A node whose absolute folder holds no databases while that earlier place does keeps using the earlier
+  place and logs a warning naming both; nothing is moved or copied.
 - **Storage reads:** reading documents of a database that does not exist answers 404 and creates nothing.
 
 ### Added

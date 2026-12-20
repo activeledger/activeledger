@@ -37,7 +37,7 @@ import {
   dataSize,
   filterPrefix,
   isValidDbName,
-  dataDirPrefix,
+  chooseDataDirPrefix,
   prepareAllDocs,
 } from "./selfhost-helpers";
 import { ActiveLogger } from "@activeledger/activelogger";
@@ -48,8 +48,19 @@ import { IActiveHttpResponse } from "@activeledger/httpd/lib/httpd";
   const pageCache: { [key: string]: { mime: string; data: Buffer } } = {};
   const EXPLORER_PATH = __dirname + "/explorer";
 
-  // Directory Prefix
-  const DIR_PREFIX = dataDirPrefix(process.argv[2]);
+  // Directory Prefix. An absolute folder is used as given, unless it holds
+  // no databases and the place 5.12 and earlier kept them (under the working
+  // folder) does: then that place is kept, with a warning.
+  const DATA_DIR = chooseDataDirPrefix(process.argv[2]);
+  const DIR_PREFIX = DATA_DIR.prefix;
+  if (DATA_DIR.legacy) {
+    ActiveLogger.warn(
+      `db.selfhost.dir is absolute (${DATA_DIR.legacy.given}) but holds no databases, while ` +
+        `${DATA_DIR.legacy.used} (where 5.12 and earlier kept them, under the working folder) does: ` +
+        `using ${DATA_DIR.legacy.used}. Nothing was moved. To use the absolute folder, move the ` +
+        `databases there while the node is stopped, or set db.selfhost.dir to the folder in use.`
+    );
+  }
 
   // Listening Port
   const PORT = process.argv[3];
