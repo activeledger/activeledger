@@ -140,9 +140,12 @@ async function main(): Promise<number> {
     const users: Identity[] = [await onboard(nodes[1].baseUrl), await onboard(nodes[2].baseUrl)];
     const balances = [1000n, 1000n];
     let transfers = 0;
+    // The wallet contract writes its data document; transactions declare it
+    // ($tx.$data) once every node runs this checkout, before build is raised
+    let declare = false;
 
     const send = (node: NetworkNode, signer: Identity, input: string, output: string, payload: Record<string, unknown>) => {
-      const $tx = { $namespace: NAMESPACE, $contract: contractId, $i: { [input]: {} }, $o: { [output]: payload } };
+      const $tx = { $namespace: NAMESPACE, $contract: contractId, ...(declare ? { $data: true } : {}), $i: { [input]: {} }, $o: { [output]: payload } };
       return submit(node.baseUrl, { $tx, $sigs: { [input]: signer.keyPair.sign($tx) } });
     };
     /** Waits until every node holds the same document, as expected; says which differ if not */
@@ -195,6 +198,10 @@ async function main(): Promise<number> {
       await sleep(3000);
       await transfer(i, `${i + 1} of 4 nodes upgraded`);
     }
+
+    console.log("== transactions declare their contract data write ($tx.$data)");
+    declare = true;
+    await transfer(0, "declared, every node upgraded");
 
     console.log(`== build raised to ${currentBuild} on every node, one restart at a time`);
     for (let i = 0; i < 4; i++) {
