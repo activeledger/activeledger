@@ -1,5 +1,21 @@
 # Activeledger Changelog
 
+## [Unreleased]
+
+### Fixed
+- **A node that gave up a transaction now catches up with it.** A node that waited too long for a lock on a
+  transaction another node sent it answers `IBL01` without running it. When the other nodes committed it anyway, that
+  node stayed a revision behind on its streams (and on the contract data document of a `$data` writer) until a later
+  transaction touched them. It now looks again at 1, 3, 7, 15 and 30 seconds and adopts the transaction once the
+  network holds it, as the catch-up does. Most often seen with two `$data` writers of one contract sent to different
+  nodes at the same moment. Local only: no build level. `catchUp: false` turns it off.
+- A node asked for a contract data document reports it as locked while a `$data` writer holds it.
+
+### Known limit
+- Three or more transactions on overlapping streams sent to different nodes at once can lock each other on every
+  node; they are resent and can take up to the transaction time limit, and a node can stay behind for a while. Also in
+  5.12. See [docs/design/2026-12-20-lock-cycle-ordering.md](docs/design/2026-12-20-lock-cycle-ordering.md).
+
 ## [5.13.0] - 2026-12-20
 
 Follows 5.12.2. Adds build level `51300`; new nodes start at it. Below `51300` a 5.13.0 node behaves as 5.12.2, so
