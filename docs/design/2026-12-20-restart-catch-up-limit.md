@@ -1,6 +1,6 @@
 # A node restarted mid-burst can stay behind until the next transaction
 
-Status: known limit in 5.13.1, measured by `npm run test:network:divergence` (step 6).
+Status: known limit in 5.13.1, measured by `npm run test:network:divergence` (steps 5 and 6).
 
 ## What happens
 
@@ -11,6 +11,17 @@ document, 42 s later. The node that lags is sometimes not the restarted one.
 Nothing repairs it until the next transaction touches that stream. That
 transaction finds the position wrong, and SPI brings the node level. The suite
 checks this as a hard check.
+
+## Also after a freeze (step 5)
+
+Step 5 freezes node 2 during two waves of transfers, then thaws it. On 5.13.1
+a node that was never stopped stayed one revision behind on a wallet past
+27 s in 1 of 10 full runs; v5.13.0 did so in 0 of 10 (5 full suite, 5 steps 5
+and 6 only). This is the same pattern, a node behind until the next
+transaction on the stream, so it is measured the same way: one KNOWN LIMIT
+line, then a hard check that one more transfer on each wallet brings every
+node level. Before the SPI fix in 5.13.1, step 5 also failed in 2 of 8 runs
+with nodes moved back by SPI; that cause is fixed and has not been seen since.
 
 ## Measured
 

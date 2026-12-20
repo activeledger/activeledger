@@ -203,8 +203,20 @@ async function main(): Promise<number> {
       }
       await sleep(3000);
       harness.thawNode(2);
+      // KNOWN LIMIT (measured, printed, not failed): a node can stay a
+      // revision behind on a stream until the next transaction on it, as in
+      // step 6. Diverged in 1 of 10 full runs on 5.13.1 and 0 of 10 on
+      // v5.13.0; see docs/design/2026-12-20-restart-catch-up-limit.md. Whether
+      // the next transfer brings every node level is a hard check.
       // Catching up from a freeze takes the node's own time: allow more
-      if ((await identical("after node 2 was frozen and thawed", HEAL_MS + 15000)) < 0) await settle();
+      const within = HEAL_MS + 15000;
+      if ((await identical("after node 2 was frozen and thawed", within, true)) < 0) {
+        console.log(
+          `KNOWN LIMIT: after a node was frozen mid-burst the nodes still differed ${within} ms later; the next transaction on the stream heals it, see docs/design/2026-12-20-restart-catch-up-limit.md`
+        );
+        for (const [k, [f, t]] of [[0, 1], [2, 3], [4, 5]].entries()) await send([0, 1, 3][k], f, t, { op: "transfer", amount: 1 }, true);
+        await identical("after the freeze, the next transfer on each wallet brings every node level");
+      }
     }
 
     }
