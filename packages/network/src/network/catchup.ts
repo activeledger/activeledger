@@ -119,7 +119,9 @@ export class Catchup {
 
   constructor(
     private deps: CatchupDeps,
-    private options: CatchupOptions = CATCHUP_DEFAULTS
+    private options: CatchupOptions = CATCHUP_DEFAULTS,
+    /** Names the stream locks this run takes, `<prefix>:<n>` */
+    private ownerPrefix = "catchup"
   ) {}
 
   /** True while a run is in progress; a second never starts beside it */
@@ -261,7 +263,7 @@ export class Catchup {
         return;
       }
 
-      const owner = `catchup:${++this.owner}`;
+      const owner = `${this.ownerPrefix}:${++this.owner}`;
       if (!this.deps.lock([streamId], owner)) {
         // A transaction holds it; the next run
         result.undecided++;
@@ -271,6 +273,11 @@ export class Catchup {
         // The state first, then the meta that names its umid
         behind.sort((a, b) => (String(a._id).endsWith(":stream") ? 1 : 0) - (String(b._id).endsWith(":stream") ? 1 : 0));
         for (const doc of behind) {
+          // Read again under the lock: a commit or another repair may have
+          // moved this node's copy on since it was compared, and a rewrite
+          // forces the revision it is given
+          const now = await this.deps.local(doc._id);
+          if (now?._rev && Sync.revPosition(now._rev) >= Sync.revPosition(doc._rev)) continue;
           if (!(await this.deps.rewrite(doc))) {
             result.undecided++;
             return;
@@ -341,7 +348,8 @@ export async function repairGivenUp(
           return streams;
         },
       },
-      { ...CATCHUP_DEFAULTS, margin: 0 }
+      { ...CATCHUP_DEFAULTS, margin: 0 },
+      `given:${umid}`
     );
     const result = await one.run(0);
     if (result?.settled) {

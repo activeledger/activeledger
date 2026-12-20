@@ -366,4 +366,41 @@ describe("Catchup (a node finds the commits it missed)", () => {
       expect(catchupLockKeys(["s1", `${contract}`])).to.deep.equal(["s1", contract]);
     });
   });
+  describe("rewriting under the lock", () => {
+    it("does not write over a copy that moved on between the comparison and the lock", async () => {
+      stream("s1", "5-net");
+      local["s1"] = { _id: "s1", _rev: "4-old" };
+      local["s1:stream"] = { _id: "s1:stream", _rev: "4-old" };
+      missed("u1", 10000, ["s1"]);
+      const d = deps();
+      const owners: string[] = [];
+      const result = (await new Catchup(
+        {
+          ...d,
+          lock: (streams, owner) => {
+            owners.push(owner);
+            // a commit lands while the repair waits for the lock
+            local["s1"] = { _id: "s1", _rev: "6-live" };
+            local["s1:stream"] = { _id: "s1:stream", _rev: "6-live" };
+            return true;
+          },
+        },
+        options
+      ).run(10000))!;
+      expect(rewrites).to.have.length(0);
+      expect(local["s1"]._rev).to.equal("6-live");
+      expect(result.settled).to.equal(true);
+      expect(owners[0]).to.match(/^catchup:/);
+    });
+
+    it("takes its locks under an owner naming the given-up transaction", async () => {
+      stream("w0", "11-new");
+      for (const id of ["w0", "w0:stream"]) local[id] = { _id: id, _rev: "10-old" };
+      umidStreams["u9"] = ["w0"];
+      const owners: string[] = [];
+      const d = deps();
+      await repairGivenUp({ ...d, lock: (s, owner) => (owners.push(owner), true) }, "u9", [], [1]);
+      expect(owners).to.deep.equal(["given:u9:1"]);
+    });
+  });
 });
