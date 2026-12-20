@@ -25,13 +25,16 @@
  *   (HEAL_MS, DIVERGENCE_ROUNDS and DIVERGENCE_SEEDS adjust it)
  */
 
+import * as fs from "fs";
 import * as path from "path";
 import { Identity, deployContract, onboard, registerNamespace } from "./actions";
 import { storageGet, submit } from "./http";
 import { withNetwork } from "../stress/lib/workload";
 import { NetworkHarness, NetworkNode } from "./harness";
 
-const HEAL_MS = Number(process.env.HEAL_MS || 6000);
+// A node that gave up a transaction looks again 1, 3, 7, 15 and 30 s later;
+// the first look that finds the network's commit can be the one at 7 s
+const HEAL_MS = Number(process.env.HEAL_MS || 12000);
 const ROUNDS = Number(process.env.DIVERGENCE_ROUNDS || 6);
 const SEEDS = (process.env.DIVERGENCE_SEEDS || "7,19,31").split(",").map(Number);
 /** DIVERGENCE_ONLY=3,5 runs only those steps */
@@ -138,7 +141,19 @@ async function main(): Promise<number> {
 
     if (runs(1)) {
     console.log("== 1. two declared data writers at once, entering at different nodes");
-    for (let round = 1; round <= ROUNDS; round++) {
+    const logSizes = nodes.map((n) => fs.statSync(n.logPath).size);
+    /** Given-up and adopted umids per node since step 1 started, from the node logs */
+    const repairs = () =>
+      nodes.map((n, i) => {
+        const text = fs.readFileSync(n.logPath, "utf8").slice(logSizes[i]).replace(/\x1b\[[0-9;]*m/g, "");
+        const given = [...text.matchAll(/Given up ([0-9a-f]{64}) waiting for its locks/g)].map((m) => m[1]);
+        const adopted = [...text.matchAll(/Given up ([0-9a-f]{64}): the network committed it/g)].map((m) => m[1]);
+        return { given, adopted };
+      });
+    const gaveUp = () => repairs().some((r) => r.given.length);
+    // The race is timing dependent: up to 3 more rounds when it did not happen
+    for (let round = 1; round <= ROUNDS || (round <= ROUNDS + 3 && !gaveUp()); round++) {
+      if (round > ROUNDS) console.log(`     WARNING: the race did not trigger (no node gave up a transaction) in ${round - 1} rounds, one more`);
       const rs = await Promise.all([send(0, 0, 1, { op: "transfer", amount: 1, round }, true), send(3, 2, 3, { op: "transfer", amount: 1, round }, true)]);
       // 4. a refused one is retried through its own entry node and commits
       for (const [k, [n, f, t]] of ([[0, 0, 1], [3, 2, 3]] as const).entries()) {
@@ -152,6 +167,13 @@ async function main(): Promise<number> {
       }
       await step(`declared writers, round ${round}`);
     }
+    // Every transaction a node gave up and the network committed was adopted by that node
+    const seen = repairs();
+    const owed = seen.flatMap((r, i) => r.given.filter((u) => umids.includes(u) && !r.adopted.includes(u)).map((u) => `n${i}:${u.slice(0, 12)}`));
+    const given = seen.reduce((a, r) => a + r.given.length, 0);
+    const adopted = seen.reduce((a, r) => a + r.adopted.length, 0);
+    if (!given) console.log("     WARNING: the race did not trigger: no node gave up a transaction, the repair was not exercised");
+    else check(!owed.length, `each committed transaction a node gave up was adopted by it (${given} given up, ${adopted} adopted${owed.length ? `, not adopted: ${owed.join(" ")}` : ""})`);
 
     }
 
@@ -217,8 +239,10 @@ async function main(): Promise<number> {
 
     console.log("== every node holds the same documents, and no value was created or lost");
     await identical("at the end");
-    const balances = await Promise.all(users.map((u) => storageGet(nodes[0].storageUrl, u.streamId).then((d: any) => Number(d.balance))));
-    check(balances.reduce((a, b) => a + b, 0) === 6000, `the wallets hold 6000 between them (${balances.join(", ")})`);
+    for (const [i, n] of nodes.entries()) {
+      const balances = await Promise.all(users.map((u) => storageGet(n.storageUrl, u.streamId).then((d: any) => Number(d.balance), () => NaN)));
+      check(balances.reduce((a, b) => a + b, 0) === 6000, `node ${i}: the wallets hold 6000 between them (${balances.join(", ")})`);
+    }
 
     // KNOWN LIMIT: three or more transactions on overlapping streams entered at
     // different nodes can form a lock cycle that every node gives up on, and
