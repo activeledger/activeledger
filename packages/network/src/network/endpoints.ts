@@ -1566,7 +1566,8 @@ export class Endpoints {
       const now = await host.dbConnection.get(winningDoc._id).catch((): undefined => undefined);
       let again: any;
       if (now?._rev === local._rev) {
-        const fresh = await host.neighbourhood.knockAll("stream", { $streams: [stream], $umid: umid });
+        // The document itself: a :stream meta is only answered when asked by its own id
+        const fresh = await host.neighbourhood.knockAll("stream", { $streams: [...new Set([stream, winningDoc._id])], $umid: umid });
         again = Endpoints.spiConsensus(fresh || [], needed).winners[winningDoc._id];
       }
       if (again?.doc?._rev === winningDoc._rev) return { ok: true, release };

@@ -95,6 +95,6 @@ describe("SPI moving a stream back (Endpoints.spiMayRewrite)", () => {
     gate.release();
     const m = host(doc("16-b", `${ID}:stream`), [[doc("16-b", `${ID}:stream`)], [doc("16-b", `${ID}:stream`)]]);
     await Endpoints.spiMayRewrite(m, doc("15-a", `${ID}:stream`), doc("16-b", `${ID}:stream`), "u1", 2);
-    expect(m.asked).to.deep.equal([{ $streams: [ID], $umid: "u1" }]);
+    expect(m.asked).to.deep.equal([{ $streams: [ID, `${ID}:stream`], $umid: "u1" }]);
   });
 });
