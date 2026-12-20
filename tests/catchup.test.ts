@@ -1,6 +1,6 @@
 import { expect } from "chai";
 import "mocha";
-import { Catchup, CatchupDeps, CatchupOptions } from "../packages/network/src/network/catchup";
+import { Catchup, CatchupDeps, CatchupOptions, repairGivenUp } from "../packages/network/src/network/catchup";
 
 /**
  * The catch-up with fake neighbours: a node that missed commits adopts the tip
@@ -270,5 +270,70 @@ describe("Catchup (a node finds the commits it missed)", () => {
     expect(rewrites.length).to.equal(n);
     expect(again.missing).to.equal(0);
     expect(again.settled).to.equal(true);
+  });
+  describe("repairGivenUp (a node that answered IBL01 on a transaction the others committed)", () => {
+    const delays = [1, 1, 1];
+
+    it("adopts the transaction's streams and the contract data document it wrote", async () => {
+      stream("w0", "11-new");
+      stream("w1", "11-new");
+      networkDocs["c:data"] = { _id: "c:data", _rev: "21-new" };
+      for (const id of ["w0", "w0:stream", "w1", "w1:stream"]) local[id] = { _id: id, _rev: "10-old" };
+      local["c:data"] = { _id: "c:data", _rev: "20-old" };
+      umidStreams["u1"] = ["w0", "w1"];
+      const result = (await repairGivenUp(deps(), "u1", ["c:data"], delays))!;
+      expect(result.settled).to.equal(true);
+      expect(rewrites.map((d) => d._id).sort()).to.deep.equal(["c:data", "w0", "w0:stream", "w1", "w1:stream"]);
+      expect(held.has("u1")).to.equal(true);
+      // the data document has no :stream meta and no history to walk
+      expect(history.sort()).to.deep.equal(["w0", "w1"]);
+    });
+
+    it("does nothing when this node ran the transaction itself", async () => {
+      stream("w0", "11-new");
+      local["w0"] = { _id: "w0", _rev: "10-old" };
+      umidStreams["u1"] = ["w0"];
+      held.add("u1");
+      expect(await repairGivenUp(deps(), "u1", [], delays)).to.equal(null);
+      expect(rewrites).to.have.length(0);
+    });
+
+    it("does nothing when the network never commits it", async () => {
+      expect(await repairGivenUp(deps(), "lost", ["c:data"], delays)).to.equal(null);
+      expect(rewrites).to.have.length(0);
+    });
+
+    it("waits for a stream this node still holds, then adopts it on a later look", async () => {
+      stream("w0", "11-new");
+      for (const id of ["w0", "w0:stream"]) local[id] = { _id: id, _rev: "10-old" };
+      umidStreams["u1"] = ["w0"];
+      locked.add("w0");
+      let looks = 0;
+      const d = deps();
+      const result = await repairGivenUp(
+        {
+          ...d,
+          sleep: async (ms) => {
+            // the transaction holding it finishes before the second look
+            if (ms && ++looks === 2) locked.clear();
+          },
+        },
+        "u1",
+        [],
+        delays
+      );
+      expect(result?.settled).to.equal(true);
+      expect(local["w0"]._rev).to.equal("11-new");
+      expect(looks).to.equal(2);
+    });
+
+    it("never moves the contract data document backwards", async () => {
+      networkDocs["c:data"] = { _id: "c:data", _rev: "21-net" };
+      local["c:data"] = { _id: "c:data", _rev: "22-mine" };
+      umidStreams["u1"] = [];
+      const result = (await repairGivenUp(deps(), "u1", ["c:data"], delays))!;
+      expect(result.current).to.equal(1);
+      expect(rewrites).to.have.length(0);
+    });
   });
 });

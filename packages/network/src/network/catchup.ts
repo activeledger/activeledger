@@ -218,7 +218,9 @@ export class Catchup {
    * revision, if it is behind.
    */
   private async stream(streamId: string, umid: string, result: CatchupResult): Promise<void> {
-    const ids = [streamId, `${streamId}:stream`];
+    // A contract data document (`<contract id>:data`) has no :stream meta
+    const data = streamId.endsWith(":data");
+    const ids = data ? [streamId] : [streamId, `${streamId}:stream`];
     try {
       const network = await this.deps.networkStreams(ids, umid);
       const needed = this.deps.consensusNeeded();
@@ -277,13 +279,68 @@ export class Catchup {
         this.deps.unlock([streamId], owner);
       }
       result.rewritten++;
-      await this.deps.repairHistory(streamId);
+      if (!data) await this.deps.repairHistory(streamId);
       await this.deps.sleep(0);
     } catch (error) {
       ActiveLogger.error(error, `Catch-up ${streamId} failed`);
       result.undecided++;
     }
   }
+}
+
+/** When a node that gave up a transaction looks again (ms after it gave up, each from the one before) */
+export const GIVEN_UP_DELAYS = [1000, 2000, 4000, 8000, 15000];
+
+/**
+ * A node that waited too long for a lock on a transaction another node sent it
+ * answers IBL01 without running it. When the others commit it anyway, this node
+ * is left behind on that transaction's streams until another transaction
+ * touches them (SPI) or a catch-up runs. This looks again a few times after
+ * giving up and, once the network holds the transaction, adopts it as the
+ * catch-up does: its umid, the streams it wrote, and `extra` (the contract data
+ * document a declared writer wrote, which the umid does not list). Only a
+ * stream that is behind a revision a majority agrees on is written, under its
+ * lock. Nothing is done when this node holds the umid itself, or when the
+ * network never commits it.
+ *
+ * @returns {Promise<CatchupResult | null>} The settled run, or null when there was nothing to do or it never settled
+ */
+export async function repairGivenUp(
+  deps: CatchupDeps,
+  umid: string,
+  extra: string[] = [],
+  delays: number[] = GIVEN_UP_DELAYS
+): Promise<CatchupResult | null> {
+  let streams: string[] | null = null;
+  for (const delay of delays) {
+    await deps.sleep(delay);
+    // Ran it after all (a later frame, or a resend)
+    if (!streams && (await deps.holds(umid))) return null;
+    const one = new Catchup(
+      {
+        ...deps,
+        umidsSince: async () => ({ rows: [{ umid, timestamp: "0" }], more: false }),
+        // Adopted on an earlier look: only its streams are left to settle
+        holds: async () => false,
+        adopt: async (id) => {
+          if (!streams) {
+            const adopted = await deps.adopt(id);
+            if (adopted) streams = [...new Set([...adopted, ...extra])];
+          }
+          return streams;
+        },
+      },
+      { ...CATCHUP_DEFAULTS, margin: 0 }
+    );
+    const result = await one.run(0);
+    if (result?.settled) {
+      if (result.rewritten) {
+        ActiveLogger.warn(`Given up ${umid}: the network committed it, ${result.rewritten} stream(s) adopted`);
+      }
+      return result;
+    }
+  }
+  return null;
 }
 
 /** What the driver leaves in the events database while a catch-up is needed */

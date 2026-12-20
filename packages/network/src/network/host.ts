@@ -45,7 +45,7 @@ import { Neighbour } from "./neighbour";
 import { ActiveInterfaces } from "./utils";
 import { Endpoints, Maintain } from "./index";
 import { Locker } from "./locker";
-import { Catchup, CatchupDriver, CatchupDriverDeps, CatchupMarker } from "./catchup";
+import { Catchup, CatchupDeps, CatchupDriver, CatchupDriverDeps, CatchupMarker, repairGivenUp } from "./catchup";
 import { withJsonFallback } from "./ipc";
 import { PhysicalCores } from "./cpus";
 import { DEFAULT_WORKER_COUNT, workerCount } from "./workercount";
@@ -432,6 +432,33 @@ export class Host extends Home {
   /** The catch-up driver, once started (see startCatchup) */
   private catchupDriver?: CatchupDriver;
 
+  /** What the catch-up reads and writes with, once started; also used by repairAfterGivingUp */
+  private catchupDeps?: CatchupDeps;
+
+  /** Transactions this node gave up waiting for (IBL01) and is checking the outcome of */
+  private givenUp = new Set<string>();
+
+  /**
+   * After this node gave up waiting for a lock on a transaction another node
+   * sent it (IBL01), adopt the transaction if the others commit it, see
+   * repairGivenUp. Without this the node stayed behind on its streams until a
+   * later transaction touched them: two declared writers of one contract's data
+   * entering at different nodes each hold the lock on half the nodes, both wait
+   * out QUEUE_MAX_WAIT_MS, and the one that wins commits without the nodes that
+   * timed out on it. Purely local: reads what SPI and the catch-up read.
+   */
+  private repairAfterGivingUp(entry: ActiveDefinitions.LedgerEntry): void {
+    const deps = this.catchupDeps;
+    if (!deps || !entry?.$umid || !entry.$tx || this.givenUp.has(entry.$umid)) return;
+    this.givenUp.add(entry.$umid);
+    const extra = ActiveDefinitions.declaresContractData(entry.$tx)
+      ? [ActiveDefinitions.contractDataId(entry.$tx.$contract)!]
+      : [];
+    repairGivenUp(deps, entry.$umid, extra)
+      .catch((error) => ActiveLogger.warn(error, `Given up ${entry.$umid}: repair failed`))
+      .finally(() => this.givenUp.delete(entry.$umid));
+  }
+
   /**
    * Starts the catch-up (docs/design/2026-11-20-catch-up.md) unless `catchUp` is
    * set to false: every few seconds the driver looks at whether this node is in sync and,
@@ -459,7 +486,7 @@ export class Host extends Home {
       }
     };
 
-    const catchup = new Catchup({
+    const catchupDeps: CatchupDeps = {
       umidsSince: async (from, limit) => {
         for (const neighbour of others()) {
           if (!neighbour.isHome) continue;
@@ -525,7 +552,9 @@ export class Host extends Home {
       unlock: (streams, owner) => void Locker.release(streams, owner),
       repairHistory: (streamId) => Endpoints.repairHistoryNow(this, streamId, "catch-up"),
       sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-    });
+    };
+    this.catchupDeps = catchupDeps;
+    const catchup = new Catchup(catchupDeps);
 
     const deps: CatchupDriverDeps = {
       run: async (since) => {
@@ -2624,6 +2653,7 @@ export class Host extends Home {
                 commit: false,
                 error: "IBL01",
               };
+              this.repairAfterGivingUp(v);
 
               // Internal Busy Locks, Safe to track
               // const doc = {
