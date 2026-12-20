@@ -438,6 +438,34 @@ export class Host extends Home {
   /** Transactions this node gave up waiting for (IBL01) and is checking the outcome of */
   private givenUp = new Set<string>();
 
+  /** Most given-up transactions checked at once; past this the catch-up is left to find them */
+  public static GIVEN_UP_MAX = 200;
+
+  /** Pending looks of the give-up repair, cleared when the host stops */
+  private givenUpTimers = new Set<NodeJS.Timeout>();
+
+  /** Sleeps for the give-up repair: unref'd, and cancelled by stopGivenUpRepairs */
+  private givenUpSleep(ms: number): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.givenUpTimers.delete(timer);
+        resolve();
+      }, ms);
+      timer.unref?.();
+      (timer as any).cancel = () => reject(new Error("stopped"));
+      this.givenUpTimers.add(timer);
+    });
+  }
+
+  /** Stops every pending give-up repair (on shutdown) */
+  public stopGivenUpRepairs(): void {
+    for (const timer of this.givenUpTimers) {
+      clearTimeout(timer);
+      (timer as any).cancel?.();
+    }
+    this.givenUpTimers.clear();
+  }
+
   /**
    * After this node gave up waiting for a lock on a transaction another node
    * sent it (IBL01), adopt the transaction if the others commit it, see
@@ -450,13 +478,19 @@ export class Host extends Home {
   private repairAfterGivingUp(entry: ActiveDefinitions.LedgerEntry): void {
     const deps = this.catchupDeps;
     if (!deps || !entry?.$umid || !entry.$tx || this.givenUp.has(entry.$umid)) return;
+    if (this.givenUp.size >= Host.GIVEN_UP_MAX) {
+      ActiveLogger.debug(`Given up ${entry.$umid}: ${Host.GIVEN_UP_MAX} already being checked, left to the catch-up`);
+      return;
+    }
     this.givenUp.add(entry.$umid);
     ActiveLogger.info(`Given up ${entry.$umid} waiting for its locks (IBL01), checking whether the network commits it`);
     const extra = ActiveDefinitions.declaresContractData(entry.$tx)
       ? [ActiveDefinitions.contractDataId(entry.$tx.$contract)!]
       : [];
-    repairGivenUp(deps, entry.$umid, extra)
-      .catch((error) => ActiveLogger.warn(error, `Given up ${entry.$umid}: repair failed`))
+    repairGivenUp({ ...deps, sleep: (ms) => this.givenUpSleep(ms) }, entry.$umid, extra)
+      .catch((error) => {
+        if (error?.message !== "stopped") ActiveLogger.warn(error, `Given up ${entry.$umid}: repair failed`);
+      })
       .finally(() => this.givenUp.delete(entry.$umid));
   }
 
@@ -710,6 +744,7 @@ export class Host extends Home {
   public shutdown(): void {
     if (this.shuttingDown) return;
     this.shuttingDown = true;
+    this.stopGivenUpRepairs();
 
     // Not listening yet (the workers are still starting, or the port was
     // refused) is when someone is most likely to press Ctrl+C, and the exit
