@@ -26,7 +26,7 @@ import * as os from "os";
 import * as path from "path";
 import { Identity, deployContract, onboard, registerNamespace } from "./actions";
 import { NetworkHarness, NetworkNode } from "./harness";
-import { storageGet, submit } from "./http";
+import { requestJson, storageGet, submit } from "./http";
 
 let failures = 0;
 const check = (ok: boolean, what: string) => {
@@ -160,6 +160,37 @@ async function main(): Promise<number> {
       copies.forEach((c, i) => console.log(`     node ${i}: ${c.slice(0, 300)}`));
       return false;
     };
+    /**
+     * Waits until every node is Stable with every neighbour home, and each
+     * node in `builds` reports that build itself (/a/hybrid/status, to a
+     * caller on its machine); says what it saw if not. Replaces a fixed
+     * pause after a restart.
+     */
+    const ringAgrees = async (what: string, builds: Map<number, number>): Promise<boolean> => {
+      let seen = "";
+      for (let attempt = 0; attempt < 120; attempt++) {
+        const statuses = await Promise.all(live().map((n) => requestJson(`${n.baseUrl}/a/status`, "GET", undefined, 2000).catch(() => null)));
+        const refs = statuses.map((st: any) => st?.reference);
+        const problems: string[] = [];
+        statuses.forEach((st: any, i) => {
+          if (st?.status !== 4) return problems.push(`node ${i} status ${st?.status}`);
+          for (const [j, ref] of refs.entries()) {
+            if (j === i || !ref) continue;
+            const n = st.neighbourhood?.neighbours?.[ref];
+            if (!n?.isHome) problems.push(`node ${i} has node ${j} ${n?.state ?? "missing"}`);
+          }
+        });
+        for (const [j, build] of builds) {
+          const own: any = await requestJson(`${live()[j].baseUrl}/a/hybrid/status`, "GET", undefined, 2000).catch(() => null);
+          if (own?.build !== build) problems.push(`node ${j} reports build ${own?.build}`);
+        }
+        if (!problems.length) return check(true, `${what}: every node has every other home${builds.size ? `, at the expected build` : ""}`);
+        seen = problems.join("; ");
+        await sleep(250);
+      }
+      return check(false, `${what}: every node has every other home, at the expected build (${seen})`);
+    };
+
     let seq = 0;
     const transfer = async (via: number, what: string) => {
       const from = seq % 2;
@@ -195,8 +226,16 @@ async function main(): Promise<number> {
       }
       check(readConfig(live()[i]).build === previousBuild, `node ${i} rejoined on this checkout in ${Math.round((Date.now() - started) / 1000)}s, still at build ${previousBuild}`);
       // Let the others see it back before it leads a transaction
-      await sleep(3000);
+      await ringAgrees(`node ${i} upgraded`, new Map());
       await transfer(i, `${i + 1} of 4 nodes upgraded`);
+      if (i === 0) {
+        // $data declared while three nodes still run the previous release,
+        // which takes $tx keys it does not know as they are
+        declare = true;
+        await transfer(0, `declared, 3 nodes on ${ref}`);
+        await transfer(3, `declared, entering at a node on ${ref}`);
+        declare = false;
+      }
     }
 
     console.log("== transactions declare their contract data write ($tx.$data)");
@@ -204,6 +243,7 @@ async function main(): Promise<number> {
     await transfer(0, "declared, every node upgraded");
 
     console.log(`== build raised to ${currentBuild} on every node, one restart at a time`);
+    const raised = new Map<number, number>();
     for (let i = 0; i < 4; i++) {
       const file = path.join(live()[i].dataDir, "config.json");
       const config = JSON.parse(fs.readFileSync(file, "utf8"));
@@ -212,7 +252,8 @@ async function main(): Promise<number> {
       await harness.killNode(i);
       await harness.restartNode(i);
       check(true, `node ${i} restarted at build ${currentBuild}`);
-      await sleep(3000);
+      raised.set(i, currentBuild);
+      await ringAgrees(`node ${i} raised`, raised);
     }
     for (let i = 0; i < 4; i++) await transfer(i, `at build ${currentBuild}`);
 

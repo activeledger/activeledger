@@ -25,7 +25,8 @@ const check = (ok: boolean, what: string) => {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const AT = "2026-12-19T10:00:00.000Z";
 const NAMESPACE = "wallets";
-const BUILD = 51200;
+// The level a 5.12 network runs at until it is raised
+const BUILD = 51201;
 const committed = (r: any) => r?.$summary?.commit > 0 && !r?.$summary?.errors?.length;
 const why = (r: any) => JSON.stringify(r?.$summary?.errors ?? r?.$summary ?? r).slice(0, 200);
 
