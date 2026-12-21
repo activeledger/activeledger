@@ -160,6 +160,9 @@ See [Restoring a node](restore.md) for what these mean in practice.
 | `contractCheckTimeout` | How often a running contract is checked against its timeout, in ms. | `10000` |
 | `ipcBatching` | Experimental. Send runs of peer broadcasts to a worker as one message. Measured no gain on one machine; it may help where nodes are on separate machines. | `false` |
 | `ipcSerialization` | Experimental. `"advanced"` sends messages between a node and its workers as V8 structured clones instead of JSON. It keeps `undefined` keys and dates that JSON drops, so it is not a drop-in change. Measured no gain. Anything else means JSON. | `"json"` |
+| `dashboard.enabled` | Writes the reduced `owner/config.public.json` that the node dashboard's agent reads. See [Turn it on](../dashboard/enable.md). | `false` |
+| `dashboard.exposeVolatile` | Lets the dashboard show volatile data, only while the node is running and its audit chain is intact. See [what is hidden](../dashboard/using.md#what-is-hidden-by-default). | `false` |
+| `dashboard.publicConfig` | Where the reduced config is written. | `owner/config.public.json` |
 
 The generated file also carries `CORS` and `experimental`. Nothing reads them; the node always allows cross-origin requests.
 

@@ -35,6 +35,10 @@ The ledger's own documents (stream state and meta) must be the same on every nod
 
 A stream's volatile data, the node's working stores (events, errors) and custom databases can be edited without it.
 
+## From a browser away from the host
+
+This page is for the host. To look at a node's data from a tablet or another machine, without editing anything, use the read-only Explorer in [the node dashboard](../dashboard/using.md#explorer). It has its own sign-in and cannot write.
+
 ## Reading, not building
 
 The explorer is for an operator on the node's host checking what is there. It is not an API: do not build on it, and use the [node's endpoints](../api.md) for applications. Writing to the store bypasses consensus.

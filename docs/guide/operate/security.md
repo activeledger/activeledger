@@ -77,6 +77,10 @@ That is local to the node and is written to `hybrid-bans.json`. The key is refus
 
 `hybrid.minVersion` keeps old hybrid releases off the network: a hybrid below it stops applying items and reports itself outdated.
 
+## The node dashboard
+
+The node dashboard is off by default. When you turn it on it runs as a separate agent, under its own user, that cannot read `.identity` or `config.json`. What it can and cannot do, and how to reach it safely, are in [The node dashboard](../dashboard/security.md).
+
 ## Volatile data is private
 
 A contract can keep data on a stream that is never shared: the volatile part. It stays on the node that wrote it. No node serves it, a restore never copies it, and a hybrid never downloads it. Do not expect it to match between nodes, and do not treat it as a backup.

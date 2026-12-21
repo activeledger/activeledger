@@ -43,6 +43,13 @@ Pick the task you have. Each list is in the order to do it.
 3. [Operating hybrids](hybrid/operate.md)
 4. [Writing contracts that also run on hybrids](contracts/hybrid.md)
 
+**Watch and update a node from a browser**
+
+1. [What the node dashboard is](dashboard/index.md)
+2. [Turn it on](dashboard/enable.md)
+3. [Using it](dashboard/using.md)
+4. [Sign-in, approvals and updates](dashboard/signin.md)
+
 **Restore a node**
 
 1. [Restoring a node](operate/restore.md)
@@ -54,16 +61,21 @@ Pick the task you have. Each list is in the order to do it.
 - [Project commands: set up and deploy from the terminal](cli/project.md)
 - [The activehybrid command](cli/activehybrid.md)
 - [The activerestore command](cli/activerestore.md)
+- [The activeagent command](cli/activeagent.md)
+- [The activeupdate command](cli/activeupdate.md)
+- [The node dashboard](dashboard/index.md)
 - [Pruning old data](operate/prune.md)
 - [The database explorer](operate/explorer.md)
 - [Keeping it safe](operate/security.md)
 - [When something is wrong](operate/troubleshooting.md)
 - [Upgrading to 5.12](operate/upgrading.md)
 
-## Three programs
+## Programs
 
 | Program | What it does |
 | --- | --- |
 | `activeledger` | Runs a node. This is the only one you must run. |
 | `activerestore` | Heals a node that has fallen behind or started empty. A node starts it for you by default. |
 | `activehybrid` | Runs a hybrid: a lighter node that follows the network but does not vote. Optional. |
+| `activeagent` | The node dashboard's read-only agent. Optional, off by default. Runs as its own user. |
+| `activeupdate` | The node dashboard's updater. Optional, and in the release after 5.14.0. Runs as the node's user. |
