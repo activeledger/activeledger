@@ -160,11 +160,45 @@ See [Restoring a node](restore.md) for what these mean in practice.
 | `contractCheckTimeout` | How often a running contract is checked against its timeout, in ms. | `10000` |
 | `ipcBatching` | Experimental. Send runs of peer broadcasts to a worker as one message. Measured no gain on one machine; it may help where nodes are on separate machines. | `false` |
 | `ipcSerialization` | Experimental. `"advanced"` sends messages between a node and its workers as V8 structured clones instead of JSON. It keeps `undefined` keys and dates that JSON drops, so it is not a drop-in change. Measured no gain. Anything else means JSON. | `"json"` |
+| `log.format` | `"json"` writes the node's log as one JSON object per line instead of coloured text. See [JSON log lines](#json-log-lines). | `"text"` |
+| `log.file` | With `log.format` `"json"`: the file the lines are appended to, instead of standard output. | none |
 | `dashboard.enabled` | Writes the reduced `owner/config.public.json` that the node dashboard's agent reads. See [Turn it on](../dashboard/enable.md). | `false` |
 | `dashboard.exposeVolatile` | Lets the dashboard show volatile data, only while the node is running and its audit chain is intact. See [what is hidden](../dashboard/using.md#what-is-hidden-by-default). | `false` |
 | `dashboard.publicConfig` | Where the reduced config is written. | `owner/config.public.json` |
 
 The generated file also carries `CORS` and `experimental`. Nothing reads them; the node always allows cross-origin requests.
+
+## JSON log lines
+
+Off by default. With no `log` section, or `"format": "text"`, the node logs exactly as before: the same text, the same bytes, and no extra work per line. To turn it on:
+
+```json
+"log": { "format": "json", "file": "log/activeledger.jsonl" }
+```
+
+Each line is one JSON object:
+
+```json
+{"ts":"2026-12-21T10:15:02.114Z","level":"ERROR","pid":48211,"msg":"Failed to rebroadcast","code":"1610","data":{"code":1610,"umid":"..."}}
+```
+
+| Field | What it holds |
+|---|---|
+| `ts` | When, as an ISO 8601 time in UTC |
+| `level` | `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR` or `FATAL` |
+| `pid` | The process that wrote it: the node's main process or one of its workers, as the text line's `(Activeledger/<pid>)` |
+| `msg` | The message |
+| `code` | Only when the logged object has a `code` (or `error.code`), as a string: an engine error code such as `"1610"`, or a system error such as `"EADDRINUSE"`. Many errors are logged without one, so a missing `code` does not mean a line is harmless. Never on a contract's line |
+| `data` | The logged object, when there is one (an error's `name` and `message` included) |
+| `vm` | `true` when contract code wrote the line (through the `ActiveLogger` contracts get). Its object stays under `data`, so a contract cannot raise a code the updater's health gate or the dashboard counts |
+| `stack` | Trace lines only (`debug` on) |
+
+- The format is decided once, when each process starts. A change needs a restart; `activeledger reload` does not change it.
+- It covers the node's main process and its workers. The self-hosted database and the restore engine are separate programs and keep writing text to standard output.
+- Without `file`, the lines go to standard output (during start-up, above the progress display, as text lines do).
+- With `file` (a path relative to the node's folder, or absolute), the node opens it for appending when it starts. A new file is created mode 0640, owned by the node's user; an existing file keeps its mode. It is never opened through a symbolic link, and anything other than a regular file is refused: the node does not start, and says why.
+- The node does not rotate the file. Use `logrotate` with `copytruncate`, or rotate it and restart the node: the node keeps writing to the file it opened.
+- For the dashboard's agent to read it (`log` in `agent.json`), put the file in a folder the node's user owns with group `al-agent` and mode 2750 (setgid), as the `owner/` folder is in [Turn it on](../dashboard/enable.md). New files then take the group `al-agent`, and 0640 lets the agent read them. The updater's [health gate](../dashboard/updates.md#the-health-gate) reads the same file as `node.log`.
 
 ## After the network is asserted
 

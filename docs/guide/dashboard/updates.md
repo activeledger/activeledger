@@ -150,16 +150,19 @@ Replace every value in angle brackets. Every key not listed has the default show
   "node": {
     "stop": ["/usr/bin/systemctl", "--user", "stop", "activeledger"],
     "start": ["/usr/bin/systemctl", "--user", "start", "activeledger"],
-    "log": "/var/lib/activeledger/node/activeledger.log",
+    "log": "/var/lib/activeledger/node/log/activeledger.jsonl",
     "pidFile": "/var/lib/activeledger/node/.PID"
   },
-  "health": { "logFailCodes": ["<an error code that means the start failed>"] }
+  "health": { "logFailCodes": ["<an error code that means the start failed>"] },
+  "registryExtraHosts": ["codeload.github.com"]
 }
 ```
 
 - A signer may name `pemFile`, a file next to the config, instead of holding `publicPem` in line.
 - Commands are argument arrays and run with no shell.
 - `approvers` is empty here, and the updater will not start with it empty. Fill it in with [the next step](#pin-who-may-approve).
+- `node.log` is the engine's JSON log file: the node's config needs `"log": { "format": "json", "file": "log/activeledger.jsonl" }` (see [JSON log lines](../operate/configuration.md#json-log-lines)).
+- `registryExtraHosts` lets the engine's shrinkwrap fetch uWebSockets.js from GitHub's archive of its pinned commit (see [below](#what-the-updater-needs-from-the-engines-package)). Leave it out if you update only the agent.
 
 The updater and the node's `systemd` units, as one working set:
 
@@ -256,7 +259,7 @@ The update passes only if, within `health.timeoutSeconds`:
 
 - the node reports the new version, **from its own process**. Before and after each status read, `/proc` must show that one socket on the status address is held by the process in `node.pidFile`, so another process cannot answer for it;
 - the status has its `transactions.sinceStart` counters, and failed transactions stay at or below `health.maxFailed` (0 by default);
-- the node's log has none of the codes in `health.logFailCodes` (read as a `code` field of JSON log lines) for `health.cleanLogSeconds`. The engine itself writes plain text lines, not JSON, so today this check only sees JSON lines something else writes into `node.log`; it does not catch the engine's own errors. The node does not write `node.log` either: its unit must send the node's output there (with systemd, `StandardOutput=append:<node.log>` and `StandardError=append:<node.log>`);
+- the node's log has none of the codes in `health.logFailCodes` (read as a `code` field of JSON log lines) for `health.cleanLogSeconds`. Turn on the engine's [JSON log lines](../operate/configuration.md#json-log-lines) (`"log": { "format": "json", "file": "log/activeledger.jsonl" }` in the node's config) and set `node.log` to that file. The engine puts a `code` on a line when the object it logs carries one: its numeric error codes as strings (`"1610"`) and system errors (`"EADDRINUSE"`). Only lines in the engine's shape (`ts`, `level`, `pid`, `msg`) count, and never a contract's line (`vm: true`). Many errors are logged without a code, so this check catches only the codes you list, and only on lines that have them. With the node's default text log, the check sees only JSON lines something else writes into `node.log`;
 - if configured, the stores agree on `health.storeAgreement.reads` reads, and an operator attestation arrives.
 
 An agent update passes when the agent's `/o/hello` answers with the new version.
@@ -330,12 +333,14 @@ The request and answer format is in the updater's README in the repository (`pac
 
 ## What the updater needs from the engine's package
 
-An **npm-shrinkwrap requirement**: every engine and agent release must ship an `npm-shrinkwrap.json` inside its tarball. Its sha256 is in the signed catalog entry (`shrinkwrap`). Every dependency in it must come from the configured `registry` over HTTPS with a sha512 integrity. A tarball without one, with an `.npmrc` or `.yarnrc` anywhere, or with a link or path outside `package/`, is refused. `npm ci` reads only a root-owned `npmrc` the updater cannot write, whose `registry=` equals the config's `registry`.
+An **npm-shrinkwrap requirement**: every engine and agent release must ship an `npm-shrinkwrap.json` inside its tarball. Its sha256 is in the signed catalog entry (`shrinkwrap`). Every dependency in it must come from the configured `registry` over HTTPS with a sha512 integrity, or from a host in `registryExtraHosts` with a sha512 integrity. A tarball without one, with an `.npmrc` or `.yarnrc` anywhere, or with a link or path outside `package/`, is refused. `npm ci` reads only a root-owned `npmrc` the updater cannot write, whose `registry=` equals the config's `registry`, and fetches each URL exactly as the checked shrinkwrap names it (`--replace-registry-host=never`).
+
+**The engine's one dependency from outside the registry.** `uWebSockets.js` is not on the npm registry; the engine depends on one commit of it on GitHub. The engine's shrinkwrap names GitHub's archive of that commit, `https://codeload.github.com/uNetworking/uWebSockets.js/tar.gz/<commit>`, with the sha512 of the archive, taken when the release is made. Nothing is published to the registry for it. The updater fetches it only when `registryExtraHosts` lists `codeload.github.com`, and on that host it accepts only the archive of a full 40-character commit. List nothing else there. npm checks the archive against the sha512 as it does any package. GitHub does not promise that an archive's bytes never change; if they do, the install fails on the sha512 and changes nothing, and that release needs a new shrinkwrap.
 
 What that means in practice, found by running the updater end to end on a scratch node (`npm run test:network:updater` in the repository):
 
 - **No published release can be installed by the updater yet.** None ships an `npm-shrinkwrap.json`. The release process makes one with `scripts/make-shrinkwrap.mjs` (see `docs/design/2026-12-21-release-shrinkwrap.md` in the repository); the publish workflow does not run it yet.
-- **The engine has a git dependency.** `uWebSockets.js` comes from GitHub, with no registry tarball and no sha512 integrity, so an engine shrinkwrap cannot meet the rule above until that package is on the registry. The agent is not affected.
+- **The engine needs `codeload.github.com`.** Without it in `registryExtraHosts`, an engine release is refused at **stage** (`INSTALL`, `does not resolve to`). The node's host must be able to reach `codeload.github.com` over HTTPS. The agent is not affected.
 - **The node reports the version of its network package**, not of `@activeledger/activeledger`. The health gate compares that with the release's version, so every package of a release must carry the same version, as the release workflow sets them.
 - **A private registry with its own CA needs it twice.** `registryCa` is for the updater's own downloads (the catalog and the release tarball). `npm ci` reads only the `npmrc`, so that file needs `cafile=<the same CA file>` as well as `registry=`.
 - **The shrinkwrap names one registry.** Every `resolved` URL must start with the config's `registry`, so a release whose shrinkwrap names `https://registry.npmjs.org/` is refused by an updater pointed at a mirror.
@@ -375,6 +380,7 @@ The keys of `/etc/activeledger/update.json`. **Required** means the updater will
 | `registry` | `https://registry.npmjs.org` | The npm registry. HTTPS only |
 | `registryCa` | `""` | A CA file for a private mirror |
 | `allowHosts` | `[]` | Hosts a redirect may reach, besides the registry's own |
+| `registryExtraHosts` | `[]` | Hosts, besides the registry, a shrinkwrap entry may resolve to, each with a sha512 integrity. Engine updates need `["codeload.github.com"]` and nothing more. Host names only, no scheme, port or wildcard |
 | `npmrc` | `/etc/activeledger/updater.npmrc` | Root-owned, `registry=` equal to `registry` |
 | `npm` | `["npm"]` | The npm command, as an argument array |
 | `maxDownloadBytes` | `67108864` (64 MiB) | Download size cap |
@@ -405,7 +411,7 @@ The keys of `/etc/activeledger/update.json`. **Required** means the updater will
 | `node.stop`, `node.start` | none, **required** | Argument arrays that stop and start the node |
 | `node.status` | `http://127.0.0.1:5260/a/status` | The node's status, on loopback |
 | `node.commandTimeoutMs` | `60000` | How long a stop or start may take |
-| `node.log` | none, **required** | The node's log file, read for error codes after a start |
+| `node.log` | none, **required** | The node's log file, read for error codes after a start: the engine's JSON log (`log.format` `"json"`, `log.file`) |
 | `node.pidFile` | none | The node's `.PID`. Required unless `health.ownerCheck` is `false` |
 | `health.timeoutSeconds` | `120` | How long the node has to pass |
 | `health.cleanLogSeconds` | `60` | How long the log must stay free of the fail codes |

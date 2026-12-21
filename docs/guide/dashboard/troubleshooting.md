@@ -104,7 +104,7 @@ The updater's refusals have a code. They show in the Updates tab, in the updater
 | `FULL` (503) | The updater's nonce store is full or the disk is. Free space, and check `stateDir` |
 | `UNAUTHORISED` | An updater on a port needs the secret as a bearer token: check `updaterSecretFile` |
 | `INTEGRITY` | The downloaded tarball's sha512 is not the catalog entry's `integrity`. The run ends `refused` at stage, with nothing changed. Check the entry against `npm view <package>@<version> dist.integrity`, and that `registry` is the registry the catalog was made for |
-| `INSTALL` | `npm ci` failed in the new folder; the updater's log has the end of npm's output. `no npm-shrinkwrap.json`: the release does not ship one and cannot be installed by the updater. `does not resolve to`: a dependency in the shrinkwrap names another registry than `registry`. `self-signed certificate` or `unable to get local issuer`: the `npmrc` needs `cafile=` for a private registry's CA (`registryCa` is not read by npm). `double-loading config`: an older updater gave npm the `npmrc` as both user and global config, which npm 11 refuses; update the updater |
+| `INSTALL` | `npm ci` failed in the new folder; the updater's log has the end of npm's output. `no npm-shrinkwrap.json`: the release does not ship one and cannot be installed by the updater. `does not resolve to`: a dependency in the shrinkwrap names another registry than `registry`; for an engine release naming `https://codeload.github.com/...`, add `"registryExtraHosts": ["codeload.github.com"]` to the config. `EINTEGRITY` on a codeload.github.com URL: GitHub's archive of that commit no longer has the bytes the shrinkwrap pinned; nothing changed on the node, and the release holder must make the shrinkwrap again. `self-signed certificate` or `unable to get local issuer`: the `npmrc` needs `cafile=` for a private registry's CA (`registryCa` is not read by npm). `double-loading config`: an older updater gave npm the `npmrc` as both user and global config, which npm 11 refuses; update the updater |
 
 ### The updater will not start
 
@@ -120,4 +120,6 @@ It checks its config before it starts, and prints the reason:
 | `target is required`, `nodeId is required` | Both must be set |
 | `tcpSecret (32 characters or more) is required when no socket is set` | An updater on a port needs a secret. The Unix socket is recommended instead |
 | `registry must be https`, `catalog.url must be https` | Only HTTPS |
+| `registryExtraHosts must be a list of host names ...` | Host names only: `["codeload.github.com"]`, no `https://`, port or `*` |
+| Health gate never sees a code you listed | `node.log` must be the engine's JSON log file (`log.format` `"json"`, `log.file` in the node's config); text lines and lines a contract writes are not read |
 | A file or folder reported as unsafe | The config, `npmrc`, profile, catalog file, CA file or a handler, or a folder above it, is writable by the updater's user, or is not owned by root. Fix the owner and mode, as root |
