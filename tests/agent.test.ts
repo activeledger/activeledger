@@ -905,10 +905,21 @@ describe("Node agent (activeagent)", () => {
       expect(await auditHeadWarning({ first: "f0", seq: 3, hash: "h3" }, chain, none)).to.include("first entry");
     });
 
+    it("asks before another agent id moves the scope, only when state is kept under the old one", () => {
+      const { agentIdChange } = createRequire(__filename)("../packages/agent/src/ui/audithead.js");
+      const old = "a".repeat(32);
+      const now = "b".repeat(32);
+      expect(agentIdChange(undefined, now, false)).to.equal("");
+      expect(agentIdChange(old, old, true)).to.equal("");
+      expect(agentIdChange(old, now, false)).to.equal("");
+      expect(agentIdChange(old, now, true)).to.include("different agent");
+    });
+
     it("is served with the page, which has the acknowledge button", () => {
       const html = fs.readFileSync(path.join(__dirname, "../packages/agent/src/ui/index.html"), "utf8");
       expect(html).to.include("audithead.js");
       expect(html).to.include('id="audit-ack"');
+      expect(html).to.include('id="agent-ack"');
     });
   });
 

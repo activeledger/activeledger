@@ -70,16 +70,28 @@ const toPem = (spki) => {
 let owner = null;
 // This agent's id, read unsigned from /o/hello
 let agentId = "";
+// Set while another agent id answers than the one this browser kept state for; the scope does not change until it is acknowledged
+let agentWarning = "";
+let pendingAgentId = "";
 const hello = async () => {
   const res = await fetch("/o/hello", { cache: "no-store" });
   const id = res.headers.get("x-agent-id") || "";
   if (!/^[0-9a-f]{32,128}$/.test(id)) throw new Error("The agent did not give its id.");
+  const last = await idb("readonly", (s) => s.get("lastAgentId")).catch(() => undefined);
+  const held = last ? await idb("readonly", (s) => s.get(`owner:${last}`)).catch(() => undefined) : undefined;
+  agentWarning = agentIdChange(last, id, !!held);
+  if (agentWarning) {
+    pendingAgentId = id;
+    return id;
+  }
   agentId = id;
+  await idb("readwrite", (s) => s.put(id, "lastAgentId"));
   return id;
 };
 const stateKey = (name) => `${name}:${agentId}`;
 const loadKey = async () => {
   if (!agentId) await hello();
+  if (agentWarning) return null;
   owner = (await idb("readonly", (s) => s.get(stateKey("owner")))) || null;
   return owner;
 };
@@ -116,8 +128,8 @@ const signedFetch = async (path, signal, retry = true) => {
   });
   const id = res.headers.get("x-agent-id");
   if (res.status === 401 && id && id !== agentId) {
-    // Another agent answers here now: its own key and audit head are loaded at the next refresh
-    agentId = id;
+    // Another agent answers here now: /o/hello is read again at the next refresh, which asks before the scope changes
+    agentId = "";
     owner = null;
     return res;
   }
@@ -262,6 +274,13 @@ const checkAuditHead = async (audit) => {
 };
 
 document.addEventListener("click", async (e) => {
+  if (e.target.closest("#agent-ack") && agentWarning) {
+    agentId = pendingAgentId;
+    await idb("readwrite", (s) => s.put(agentId, "lastAgentId"));
+    agentWarning = "";
+    $("agent-ack").hidden = true;
+    return refresh().catch((err) => ($("sentence").textContent = String(err.message || err)));
+  }
   if (!e.target.closest("#audit-ack") || !pendingHead) return;
   await idb("readwrite", (s) => s.put(pendingHead, stateKey("auditHead")));
   pendingHead = undefined;
@@ -272,7 +291,8 @@ document.addEventListener("click", async (e) => {
 const ROUTES = ["status", "role", "connections", "transactions", "store", "resources", "config", "logs/summary"];
 
 const refresh = async () => {
-  if (!owner && !(await loadKey())) return showSetup();
+  $("agent-ack").hidden = true;
+  if (!owner && !(await loadKey())) return agentWarning ? showAgentWarning() : showSetup();
   const who = await signedGet("/o/whoami");
   if (who.status !== 200) return showSetup();
   $("setup").hidden = true;
@@ -286,6 +306,17 @@ const refresh = async () => {
   d.audit = audit.body;
   d.auditWarning = await checkAuditHead(audit.body);
   render(d);
+};
+
+const showAgentWarning = () => {
+  $("dash").hidden = true;
+  $("setup").hidden = true;
+  signedOut();
+  $("pill").textContent = "Not signed in";
+  $("pill").className = "tag";
+  $("sentence").textContent = agentWarning;
+  $("sentence").className = "strip bad";
+  $("agent-ack").hidden = false;
 };
 
 const showSetup = () => {
