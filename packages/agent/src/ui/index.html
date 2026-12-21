@@ -8,6 +8,7 @@
 <link rel="stylesheet" href="app.css">
 <script src="audithead.js" defer></script>
 <script src="app.js" defer></script>
+<script src="login.js" defer></script>
 <script src="views.js" defer></script>
 </head>
 <body>
@@ -15,7 +16,9 @@
 <header>
   <div class="brand"><span aria-hidden="true" class="logo"></span>Activeledger <span>Node</span></div>
   <span id="pill" class="tag" role="status">Not signed in</span>
+  <span id="who" class="tag" hidden></span>
   <div class="grow"></div>
+  <button type="button" class="btn ghost" id="signout" hidden>Sign out</button>
   <div class="seg" role="group" aria-label="Theme">
     <button type="button" data-theme-choice="auto" aria-pressed="false">Auto</button>
     <button type="button" data-theme-choice="light" aria-pressed="false">Light</button>
@@ -33,6 +36,36 @@
 <main id="main" tabindex="-1">
   <p id="chain-warn" class="strip bad alarm" role="alert" hidden>The audit log's chain is broken: entries were changed or removed on this machine. Volatile data is not shown and no change can be approved until the operator has checked the node. See the audit log below for where it breaks.</p>
   <p id="sentence" class="strip" aria-live="polite">Loading…</p>
+
+  <p id="pk-wait" class="strip wait" role="status" hidden><span class="spin" aria-hidden="true"></span><span id="pk-wait-text">Follow your device's prompt.</span></p>
+
+  <section id="login" class="card pad narrow" hidden aria-labelledby="login-h">
+    <h2 id="login-h">Sign in</h2>
+    <div id="pk-signin-row">
+      <p>Sign in with the passkey you registered for this node. Your device asks for your face, fingerprint or device code; nothing secret leaves it.</p>
+      <div class="row"><button type="button" class="btn wide" id="pk-signin">Sign in with passkey</button></div>
+    </div>
+    <div id="claim-box" hidden>
+      <p>This node has no owner yet. Enter the claim code from the install step and a name for this device, then create a passkey. The code works once; after it, new owners are added by an owner's approval.</p>
+      <label class="field" for="claim-secret">Claim code</label>
+      <input id="claim-secret" class="input full" type="password" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <label class="field" for="claim-label">Name for this device</label>
+      <input id="claim-label" class="input full" type="text" autocomplete="off" placeholder="for example: my iPad" maxlength="64">
+      <div class="row"><button type="button" class="btn wide" id="claim-go">Create passkey and claim this node</button></div>
+    </div>
+    <p id="pk-msg" role="status" class="muted"></p>
+    <details class="more">
+      <summary>I have an invite code</summary>
+      <label class="field" for="invite-code">Invite code</label>
+      <input id="invite-code" class="input full" type="text" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <div class="row"><button type="button" class="btn ghost" id="invite-go">Create passkey and join</button></div>
+    </details>
+    <details class="more">
+      <summary>Use a key kept in this browser instead</summary>
+      <p class="muted small">Over an SSH tunnel to this machine, the page can sign each request with a key kept in this browser and pinned at the node.</p>
+      <div class="row"><button type="button" class="btn ghost" id="use-key">Use a browser key</button></div>
+    </details>
+  </section>
 
   <section id="setup" class="card pad" hidden aria-labelledby="setup-h">
     <h2 id="setup-h">Set up this browser</h2>
@@ -73,6 +106,14 @@
         <dl class="kv" id="logs"></dl>
       </section>
     </div>
+
+    <section class="card pad" id="approvals-card" hidden aria-labelledby="appr-h">
+      <h2 id="appr-h">Approvals</h2>
+      <p class="muted small">Every change needs a passkey approval for that change alone. Any owner can cancel one that is waiting.</p>
+      <ul class="apprs" id="approvals" aria-live="polite"></ul>
+      <p id="approvals-msg" role="status" class="muted small mono hash"></p>
+      <div class="row"><button type="button" class="btn ghost" id="approvals-test" hidden>Try a test approval</button></div>
+    </section>
 
     <section class="card" aria-labelledby="audit-h">
       <h2 id="audit-h">Audit log <span class="tag" id="chain"></span></h2>
@@ -125,6 +166,15 @@
   </section>
 </main>
 <div class="scrim" id="scrim" hidden></div>
+<section class="modal" id="approve" role="dialog" aria-modal="true" aria-labelledby="approve-h" hidden>
+  <h2 id="approve-h">Approve</h2>
+  <dl class="kv" id="approve-what"></dl>
+  <div class="diff" id="approve-diff" hidden></div>
+  <dl class="kv" id="approve-notes"></dl>
+  <p class="muted small">Your passkey confirms this one action, on this node, with this target and hash. The approval works once and expires in 5 minutes.</p>
+  <p id="approve-msg" role="status" class="muted"></p>
+  <div class="row end"><button type="button" class="btn ghost" id="approve-cancel">Cancel</button><button type="button" class="btn" id="approve-go">Approve with passkey</button></div>
+</section>
 <aside class="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-h" hidden>
   <div class="bar"><h2 id="drawer-h">Details</h2><div class="grow"></div><button type="button" class="btn ghost" id="drawer-close">Close</button></div>
   <div id="drawer-body"></div>

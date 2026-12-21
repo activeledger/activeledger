@@ -55,6 +55,7 @@ const UI_FILES: Record<string, string> = {
   "/": "index.html",
   "/index.html": "index.html",
   "/app.js": "app.js",
+  "/login.js": "login.js",
   "/views.js": "views.js",
   "/audithead.js": "audithead.js",
   "/app.css": "app.css",

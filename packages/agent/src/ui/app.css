@@ -150,3 +150,36 @@ button.link { background: none; border: 0; padding: 0; color: var(--accent); cur
   .kids { padding-left: 18px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+/* Sign in, the waiting strip, approvals and the Approve dialog */
+.card.narrow { max-width: 560px; margin-left: auto; margin-right: auto; }
+.field { display: block; font-size: 13px; color: var(--muted); margin: 12px 0 4px; }
+.input.full { width: 100%; }
+.btn.wide { width: 100%; min-height: 52px; font-size: 16px; }
+details.more { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 4px; }
+details.more summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; color: var(--accent); }
+.strip.wait { display: flex; align-items: center; gap: 12px; border-color: var(--accent); }
+.strip.wait[hidden] { display: none; }
+.spin { width: 18px; height: 18px; border-radius: 50%; border: 3px solid var(--soft); border-top-color: var(--accent); animation: spin 1s linear infinite; flex: none; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.apprs { list-style: none; margin: 0; padding: 0; }
+.appr { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.appr:last-child { border-bottom: 0; }
+.appr .row { margin: 0; }
+.modal { position: fixed; z-index: 31; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(560px, calc(100% - 32px)); max-height: calc(100% - 32px); overflow-y: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 6px 20px 14px; box-shadow: 0 12px 40px #0006; }
+.modal[hidden] { display: none; }
+.modal h2 { font-size: 18px; margin: 14px 0 12px; }
+.modal .kv { margin-bottom: 12px; }
+.modal .kv dd { overflow-wrap: anywhere; }
+.diff { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: stretch; gap: 8px; margin: 0 0 12px; }
+.diff[hidden] { display: none; }
+.diff .side { background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; min-width: 0; overflow-wrap: anywhere; }
+.diff .side:last-child { border-color: var(--accent); }
+.diff .label { font-size: 13px; color: var(--muted); }
+.diff .arrow { align-self: center; color: var(--muted); font-size: 18px; }
+.row.end { justify-content: flex-end; }
+@media (max-width: 700px) {
+  /* A sheet from the bottom on a phone, clear of the home indicator */
+  .modal { left: 0; right: 0; top: auto; bottom: 0; transform: none; width: 100%; max-height: 92%; border-radius: 14px 14px 0 0; padding-bottom: calc(14px + env(safe-area-inset-bottom)); }
+  .row.end .btn { flex: 1; }
+  #who { display: none; }
+}

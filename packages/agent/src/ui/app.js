@@ -78,11 +78,16 @@ const makeKey = async () => {
   return record;
 };
 
-// ---- signed GET
+// ---- signed GET, or a plain GET carrying the passkey session cookie
 let lastTs = 0;
 let skew = 0;
+/** Signed in with a passkey: requests carry the HttpOnly session cookie instead of a signature */
+let sessionMode = false;
+/** The owner chose this browser's own key (the SSH prototype) over a passkey */
+let useKey = false;
 // The response itself, so a caller can read a stream (EventSource cannot send these headers)
 const signedFetch = async (path, signal, retry = true) => {
+  if (sessionMode) return fetch(path, { cache: "no-store", credentials: "same-origin", signal });
   // One timestamp per request: the agent accepts each key:timestamp once
   const ts = Math.max(Date.now() + skew, lastTs + 1);
   lastTs = ts;
@@ -250,11 +255,20 @@ document.addEventListener("click", async (e) => {
 const ROUTES = ["status", "role", "connections", "transactions", "store", "resources", "config", "logs/summary"];
 
 const refresh = async () => {
-  if (!owner && !(await loadKey())) return showSetup();
-  const who = await signedGet("/o/whoami");
-  if (who.status !== 200) return showSetup();
+  const state = await authState().catch(() => null);
+  sessionMode = !!state?.signedIn;
+  if (!sessionMode) {
+    // Without a session: this browser's pinned key, or the sign-in screen when passkeys are on
+    const noAuth = () => (state?.passkeys && !useKey ? showLogin(state) : showSetup());
+    if (!owner && !(await loadKey())) return noAuth();
+    const who = await signedGet("/o/whoami");
+    if (who.status !== 200) return noAuth();
+  }
   $("setup").hidden = true;
+  $("login").hidden = true;
+  showSession(state);
   signedIn();
+  refreshApprovals().catch(() => {});
   const d = {};
   await Promise.all(ROUTES.map(async (r) => {
     const res = await signedGet(`/o/${r}`);
@@ -268,6 +282,8 @@ const refresh = async () => {
 
 const showSetup = () => {
   $("dash").hidden = true;
+  $("login").hidden = true;
+  showSession(null);
   signedOut();
   $("setup").hidden = false;
   $("pill").textContent = "Not signed in";
@@ -295,6 +311,7 @@ $("make-key").addEventListener("click", async () => {
 $("copy-pem").addEventListener("click", () => navigator.clipboard?.writeText(owner.pem));
 $("refresh").addEventListener("click", () => refresh().catch((e) => ($("sentence").textContent = String(e.message || e))));
 
-refresh().catch((e) => ($("sentence").textContent = String(e.message || e)));
+// After every page script has run (login.js and views.js follow this one)
+document.addEventListener("DOMContentLoaded", () => refresh().catch((e) => ($("sentence").textContent = String(e.message || e))));
 // Refresh every 30 s while the page is visible
 setInterval(() => { if (document.visibilityState === "visible" && !$("dash").hidden) refresh().catch(() => {}); }, 30000);
