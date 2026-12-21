@@ -1,0 +1,471 @@
+# Node-owner dashboard: design
+
+Status: draft for review. Nothing is built yet. Based on master at 5.13.1.
+
+## Why
+
+An operator may want independent parties to own and run nodes, including people who never use a shell. Those owners need to watch, browse and update their node from a browser, often on a tablet. This design adds four parts to Activeledger, all generic:
+
+- a local agent;
+- a read-only view of the explorer;
+- a separate signed updater;
+- a dashboard.
+
+Activeledger builds the platform (agent, updater, explorer view, UI) for any operator (R13). Anything specific to one operator comes only as data in a small signed `profile.json`, pinned by the owner at install, and as optional components declared there. There are no operator forks of the platform.
+
+## Goals and non-goals
+
+Goals:
+
+- **Install, watch and update without Linux knowledge (R1).** An owner manages the node entirely from the dashboard, and the dashboard is designed for tablets and touch first (R11).
+- **One key per person (R2).** No credential is shared. Every action records who took it.
+- **Releases are trusted only through pinned signers (R3).** A checksum proves integrity only; it does not make a release trusted (R12).
+- **Nothing in the dashboard can read secrets (R4).** It cannot read key material, open a shell or run bytes that have not been checked.
+- **Updates follow a gate (R5).** Each update runs preflight, apply, a committed test transaction, a check that stores agree, and a check for a clean log, and rolls back on failure. This covers every component: the engine, the restore service, and any extra the operator declares (a gateway image next to the node, say). Raising `build` is a separate approval (R6).
+- **Config drift is shown read-only (R7).** Linux and Docker are supported first (R8).
+- **Plain language and accessibility (R9).** The dashboard meets WCAG 2.2 AA.
+- **Local or private access only (R10).**
+- **Volatile data stays hidden.** It is shown only if a flag in the agent's own config turns it on.
+
+Non-goals:
+
+- managing a fleet;
+- editing ledger data, contracts or config (the CLI stays for that);
+- a shell or a file browser;
+- hosting catalogs;
+- Windows or macOS hosts outside Docker.
+
+## Threat model
+
+Each item is something the design must guarantee.
+
+- **Network callers.** The agent and updater listen on loopback, or on an interface the owner names, over HTTPS. A request not signed by an owner key pinned on this node gets a 401 and nothing more.
+- **Captured requests.** A signature covers method, Host, path, query, body hash, key and timestamp. It is valid for 60 seconds and accepted once.
+- **Other local users.** Secrets are protected by file permissions and separate system users, not by the agent's own code.
+  - The secrets are `.identity`, the attest keys, `security.adminToken`, the credentials in `db.url`, `:volatile` documents and anything in the profile's `extraSecrets`.
+  - The agent reads none of them.
+- **A hijacked session.** Read routes change nothing. A change needs its own signed approval, bound to component, version and hash. It expires in minutes, works once and is rate-limited.
+- **Hostile mirrors and stale catalogs.**
+  - A release is trusted only through pinned signers, a hash match, and a catalog that is fresh and has a monotonic sequence.
+  - Only HTTPS, with a size limit.
+  - No version below the pinned minimum.
+  - Bytes that have not been verified are never run.
+- **A bad release.** Rollback is automatic. Data changes that cannot be undone are declared in advance, and automatic rollback is refused for them.
+- **A disputed action.** A hash-chained, append-only audit log keeps the signed approval itself.
+
+## Architecture
+
+```
+tablet or browser: dashboard, owner key (WebCrypto or passkey)
+  | HTTPS on a private interface (or loopback); every request signed
+activeagent   own user, read-only
+  |- node: /a/status, /a/locks, /a/hybrid/status|list|feeds (read token)
+  |- store: allow-listed read proxy (explorer view)
+  |- host: /proc, statfs, log source, node's public config
+  '- audit log
+activeupdate  own user or host unit
+  '- verify catalog and artifact; handlers: node (built in), other components (from the profile)
+```
+
+### Packages
+
+- **`packages/agent`** (`@activeledger/activeagent`, bin `activeagent`): the server, auth, collectors, reports, proxy and audit log. The UI sits in `src/ui/` as static files with no framework, as the explorer has.
+- **`packages/updater`** (`@activeledger/activeupdate`, bin `activeupdate`): depends only on crypto, options and logger, so an artifact it installs cannot replace the code that verifies it.
+- **Shared code:** canonical JSON and the profile and catalog checks go in `packages/crypto`; the approval and catalog types go in `packages/definitions`.
+- **Small node changes,** in `packages/network` and `packages/activeledger`:
+  - a read token;
+  - a redacted public config file;
+  - transaction counters;
+  - optionally, a log file sink.
+- **Install:** `activeledger owner install`, plus a Compose file.
+
+### What is reused
+
+- Signing and verifying with `ActiveCrypto.signBoundRequest` / `verifyBoundRequest` (`packages/crypto/src/crypto/attest.ts:141`, `:152`). The replay check copies `HybridApi.authenticate`: a once-only map keyed `key:timestamp`, with a 60-second window (`packages/network/src/network/hybridApi.ts`).
+- `GET /a/status` with the admin token: neighbours with their version and build, quorum, pending, uptime. Hybrid admin routes are at `packages/network/src/network/host.ts:3327`.
+- The explorer, `packages/storage/src/explorer/index.html`:
+  - one static page with no dependencies;
+  - all requests go through one fetch wrapper (line 176);
+  - consensus data is already identified (`tier()`, lines 477 and 537).
+- The `activeledger stats` process figures, and `tests/network/rolling-upgrade.ts` as the update procedure.
+
+## Auth, keys and tablets
+
+- **Pinned owners.** Owners are listed in `agent/owners.json` as `{label, keyHash, type, publicPem, roles: read|approve}`.
+  - Only the updater writes it, and only through a signed `owner.add` / `owner.remove` approval from an existing `approve` key.
+  - The first key is enrolled at install, and so is any key when no owner remains. A tablet-only owner can therefore add a new device or replace one from the dashboard.
+- **Owner key.** The dashboard creates a non-extractable Ed25519 key in WebCrypto (P-256 as fallback), stored in IndexedDB.
+  - Enrolment shows a short code to compare with the code the install step prints.
+  - WebCrypto needs a secure context, so any address other than loopback is HTTPS.
+- **Mobile Safari** can clear storage for sites not used recently; a Home Screen web app keeps it. Enrolment can be repeated, and an old key is removed at the node.
+- **Request headers:** `x-owner-key`, `x-owner-timestamp`, `x-owner-request-signature`, signing the same text as the hybrid request signature. Timestamps from before the agent started are refused, and clock skew is shown.
+- **Approval:** a separate signed object.
+  ```json
+  {"action":"update","node":"<identity hash>","component":"node","version":"5.14.0",
+   "sha256":"…","catalogSeq":42,"notBefore":1766300000,"expires":1766300300,"nonce":"…"}
+  ```
+  - The updater checks it itself against `owners.json`.
+  - It is valid for 5 minutes at most.
+  - The nonce is stored and works only once.
+  - A `catalogSeq` below the stored sequence is refused.
+  - The rate is limited by the profile.
+  - It is signed only after a confirmation screen showing what changes, the risk, how to undo it, and the hash.
+  - **One approval runs the whole roll gate with no further taps.** Rollback needs no approval either.
+- **Read token.** Decision: add `security.readToken`. It covers the detailed `/a/status` and `/a/locks` and the read-only hybrid routes, but never ban, tier or reload, so the agent never holds `adminToken`. Recommended.
+- **Reaching the dashboard (R10, R11).** It binds to `127.0.0.1` by default. Remote use goes over HTTPS on a private network or VPN, or a signed remote channel with a pinned key. There is no built-in relay.
+  - Decision: certificates. A local CA made at install that the tablet must trust, a certificate from the owner's VPN or tunnel, or both.
+- **Decision: tablet authentication.**
+  - Option 1, passkeys (WebAuthn): they survive storage clearing and use the device's secure hardware, but the signature format differs from the hybrid one.
+  - Option 2, a pinned WebCrypto key: the same scheme as everything else, but lost if Safari clears storage.
+  - Recommended: the pinned key in slice 4, with passkeys as an added key type later.
+- **Decision: PWA or not.** A Home Screen web app (manifest, no offline data) keeps the key's storage and feels like an app. A service worker adds caching that has to be invalidated on every agent upgrade. Recommended: a manifest without a caching service worker.
+
+## Volatile data
+
+- **Hidden by default.** The proxy refuses any path, id, `_find` selector or field list that contains `volatile` in any case or encoding, using the rule the contract storage guard uses. Reports show `:volatile` only as counts.
+- **Opt-in flag.** `"exposeVolatile": false` lives in the agent's local `agent/config.json` and is documented in the operate guide.
+  - It can be set only at the node (`activeagent config set exposeVolatile true`), never through the API or the profile.
+  - When it is on, each read is audited and every screen shows a banner.
+- Decision: may the profile forbid the flag for a whole network? Recommended: yes. The profile can forbid it but can never turn it on.
+
+## Stats and reports
+
+Reports are summaries. Raw ledger data appears only in the explorer view.
+
+| View | Content | Source |
+|---|---|---|
+| Overview | Up or down, version, build, chain id, role, home, quorum, skew, one status sentence | `/a/status`, public config |
+| Role | Supernode or plain node; hybrids on; leader or territorial setting; hybrid tier counts | config, `/a/hybrid/status` |
+| Connections | Neighbours (home, reason, version, build, last seen); hybrids registered; open, paused and closed feeds | `/a/status`, `/a/hybrid/*` |
+| Transactions | Committed and failed per minute (sparkline over 1 hour and 24 hours); outcomes by code; top failure reasons; pending | new counters in the detailed `/a/status` |
+| Sync | Catch-up and SPI activity, locks, waiting streams | `/a/locks`, log summary |
+| Store | Reachable, size and document count per database, last compact or backup | store info, cached |
+| Resources | CPU, RSS, free memory and disk, load | `/proc`, `statfs` |
+| Config | Redacted config, fingerprint, drift per profile field | public config file |
+| Logs | Counts by level, top repeated messages, last WARN or worse | log source |
+| Reports | Daily and weekly summaries, CSV or JSON export | agent `reports/` |
+
+- **Transaction counters.** Decision: add a 60-slot per-minute ring of committed and failed transactions, with counts by code, to the detailed `/a/status`. This costs a few integer increments per transaction. Counting log lines instead is fragile.
+- **Load on the node.**
+  - Node routes are polled at most every 5 seconds, with one shared cache.
+  - Store info is cached for 5 minutes, because `data_size` walks folders.
+  - Explorer pages are capped at 200 documents, and no whole-database scans are made.
+  - Host figures never touch the node.
+- **Config.**
+  - The node writes `owner/config.public.json` (mode 0640, group `al-agent`) at start and on reload.
+  - It contains only allow-listed fields, plus a fingerprint: the sha256 of the canonical JSON of the profile's `driftFields`.
+  - The agent never opens `config.json`.
+- **Logs.** The agent reads journald, Docker logs or a file, keeps a ring of 2,000 lines, and redacts anything that looks like a key or token. Decision: add a rotating file sink to the node, or rely on the supervisor's logs.
+
+## Read-only explorer view
+
+- **Build mode.** The explorer page is built a second time in a read-only mode with these removed:
+  - Danger mode;
+  - edit, delete and multi-select;
+  - restore, compact, backup and prune.
+- **Kept:** browsing, Ctrl+K go-to (plus a visible search box), history, the readable transaction, authorities, contracts, and page export.
+- **Proxy.** The page is served under `/o/explorer`, and its fetch wrapper calls `/o/db/...`. That proxy mounts only:
+  - `GET /_all_dbs`, `/<db>`, `/<db>/_all_docs` and `/<db>/<id>`;
+  - `POST /<db>/_find`, with its `limit` capped.
+
+  No write route or maintenance route exists in the proxy. The store port stays on loopback.
+
+## Updates: node and other components
+
+### Signed catalog
+
+```json
+{"catalog":"example-network/stable","seq":42,"issued_at":"2026-12-21T09:00:00Z",
+ "expires_at":"2026-12-28T09:00:00Z","revokes":[{"component":"node","version":"5.13.9"}],
+ "entries":[{"component":"node","version":"5.14.0","kind":"tarball","target":"linux-x64-node22",
+   "valid_from":"2026-12-21T09:00:00Z","valid_until":"2027-03-21T09:00:00Z",
+   "url":"https://…/activeledger-5.14.0-linux-x64-node22.tgz","sha256":"…","size":48211234,
+   "minBuild":51300,"introducesBuild":51400,"minFrom":"5.13.1","dataChange":"none",
+   "notes":"…","risk":"…","undo":"…","signatures":[{"signer":"r1","sig":"…"},{"signer":"r2","sig":"…"}]}],
+ "signatures":[{"signer":"r1","sig":"…"},{"signer":"r2","sig":"…"}]}
+```
+
+Each entry is signed as rule 1 describes. The catalog is signed over its canonical JSON with every `signatures` field left out.
+
+### Rules for accepting a release (R12)
+
+All checks run in the updater, and the agent repeats them for display. The browser only shows the results and is never trusted to verify.
+
+
+1. **Signatures.** Each entry carries its own signatures over `{component, version, target, sha256, valid_from, valid_until}`. The target is the platform and architecture, or the image name. One signature therefore binds version, target and hash together, and a link to a single entry can be checked on its own. The catalog's own signature, over `seq`, the dates and `revokes`, also verifies against release signers pinned in the profile, at its threshold or per role. A checksum alone never makes a release trusted.
+2. **Hash.** The downloaded bytes' sha256 equals the `sha256` in the signed entry.
+3. **URL checksum.** When a link carries a checksum (`…#sha256=<hex>`, or a query parameter), it must equal the signed entry's hash. A link whose checksum is not in a signed catalog is refused.
+4. **Fresh catalog.** `issued_at` is not in the future (allowing for skew), and `expires_at` has not passed. A stale catalog is refused, and the dashboard says that the operator must publish a new one.
+5. **Sequence only goes up.** `seq` must be at least the sequence stored locally, and the stored value is raised on acceptance. A catalog or approval with a lower sequence is refused (replay).
+6. **No downgrade.** The release must be newer than the installed version and not below the pinned `minVersion` or `minBuild`. The single exception is "return to previous", which is a separate approval and only reaches the version recorded as previously installed.
+7. **Valid and not revoked.** The current time is inside the entry's `valid_from`..`valid_until`, and the entry is not in the catalog's `revokes`.
+8. **Transport and size.** HTTPS only. Redirects stay on HTTPS, on the catalog host or the profile's `allowHosts`. Downloads stream to staging, stop at `size`, and are capped by the profile.
+9. **Nothing unverified runs.** Unpacking happens in-process after verification, with checks on paths and links. Handler commands come only from the signed profile, run as fixed arguments with no shell, with a timeout, as the component's user.
+
+### Recovering from a bad catalog
+
+- **Revoking a release.** A new catalog with a higher `seq` can list `revokes`. A revoked version is no longer offered. If it is installed, the dashboard offers "return to previous", which needs an approval.
+- **A bad catalog is replaced, never rolled back.** The operator publishes a corrected catalog with a higher `seq`. An older catalog is never re-accepted.
+- **A wrong sequence.** If a catalog's sequence was set too high by mistake, only a new profile (signed by the profile signers' threshold and approved by an owner) can reset the stored sequence.
+- Decision: is that reset allowed at all, or is the sequence permanent?
+- Decision: freshness and revocation policy. Choose the default `expires_at` length (recommended 14 days) and per-entry validity (recommended 90 days). Choose whether an installed release that is later revoked only raises a warning or also blocks new approvals until it is replaced. Recommended: warn, and block only upgrades that go through it.
+
+### How the link reaches the owner
+
+The operator can send a link to a single entry. The owner opens it in the dashboard, which fetches the signed catalog and applies the rules above.
+
+- Decision: delivery by message, QR code, or a deep link (`https://<dashboard>/#/release?url=…&sha256=…`). Recommended: a deep link, shown as a QR code for tablets. The link only selects a release; it is never trusted.
+
+### Component handlers
+
+The updater treats every component the same way. The engine (`node`) and the `restore` service have built-in handlers. Operator extras are declared in the signed profile. Each component has:
+
+- its own signers;
+- its own preflight and post-checks;
+- a `rollbackTag`: the previous image tag or release folder kept for rollback;
+- an `order` position.
+
+An approval names one component. When several components are approved together, they run in the profile's `order`, each through the full gate, and the run stops at the first failure. Example:
+
+```json
+"components": {"gateway": {"order":2,"signers":"release","minVersion":"2.3.0","user":"al-gateway",
+  "rollbackTag":"previous","post":["{dir}/bin/check","--post"],
+  "install":"/opt/al-components/gateway",
+  "preflight":["{dir}/bin/check","--preflight"],"apply":["{dir}/bin/apply"],
+  "health":["{dir}/bin/check","--health"],"rollback":["{prev}/bin/apply"],
+  "timeouts":{"apply":300,"health":120}}}
+```
+
+- Exit code 0 means success.
+- The audit log keeps a digest of the output and its last 50 lines, after redaction.
+- Decision: may a handler run as root? Recommended: no. Handlers switch a symlink, and the updater restarts the units listed in the profile.
+
+### State machine
+
+The state is fsynced before every step, and the updater resumes after a crash.
+
+```
+IDLE -> STAGED -> APPROVED -> PREFLIGHT -> STOPPING -> SWITCHED -> STARTING
+     -> HEALTH -> TESTING -> AGREEING -> WATCHING -> DONE
+failure from STOPPING to WATCHING -> ROLLING_BACK -> ROLLED_BACK
+rollback fails -> HALTED (plain-language message, no further automatic step)
+```
+
+- **PREFLIGHT** (node):
+  - this node is home and quorum is reached;
+  - every neighbour is home, so no peer is out for its own update and losing this node keeps quorum (this is the one-at-a-time check);
+  - the canary stream agrees across nodes;
+  - disk, memory and the roll window meet the profile;
+  - nothing has been pending for long.
+
+  Other components run their own `preflight`.
+- **SWITCHED.** The symlink is replaced atomically with a rename. On Docker, the Compose file gets the new image digest.
+- **HEALTH.** The node is home again within `rejoinSeconds`, or the component's `health` passes.
+- **TESTING** (node only). A test transaction commits.
+  - Decision: onboard a fresh identity through the default `onboard` contract (no setup; leaves one stream per update), or use a canary contract named in the profile.
+- **AGREEING.** The test stream has the same `_rev` and state through public `POST /a/stream` on every neighbour.
+- **WATCHING.** No `logFailPatterns`, and no rise in ERROR lines, for `cleanLogMinutes`.
+
+### Build raise
+
+Raising `build` is its own approval. It is allowed only when:
+
+- every neighbour reports a version at or above the release that introduced the level;
+- this node is home;
+- the target is no higher than `introducesBuild`.
+
+The updater, the only process that writes `build`, keeps a copy of the old config, restarts the node, and runs TESTING and AGREEING. It never lowers `build`.
+
+### Process
+
+- On Linux, the updater runs under systemd as `al-update`. It cannot read `.identity`, which is mode 0600 and owned by the node user.
+- Decision for Docker: mount the Docker socket (simple, but equivalent to root) or run a unit on the host. Recommended: a host unit where the node holds key-protection components.
+
+### Signer and owner key rotation
+
+- **Rotating signers.** A new profile adds the new signer keys and keeps the old ones for an overlap window (`rotation.overlapDays`). It is signed by the threshold of the *old* profile signers, and the owner approves it on the tablet. After the window, the old keys are dropped.
+- Decision: rotation and recovery for a tablet-only owner.
+  - Signer rotation: overlap window length, and whether a rotation needs a higher threshold than a normal profile change.
+  - Emergency path when the profile signer keys are lost: a recovery key held offline and pinned at install, a reinstall at the node, or both.
+  - Owner recovery when every owner device is lost: a one-time recovery code printed at install, or a reinstall at the node. Recommended: a recovery code that can enrol exactly one key, is used once, and is audited.
+
+## Audit log
+
+The log is `agent/audit.jsonl`, opened with `O_APPEND`. Rotated files are chained by hash.
+
+```json
+{"seq":1042,"time":"2026-12-21T10:00:00.000Z","owner":{"label":"ops-a","keyHash":"…"},
+ "action":"update.apply","target":{"component":"node","version":"5.14.0","sha256":"…"},
+ "request":{"method":"POST","path":"/u/apply","bodySha256":"…"},
+ "approval":{"…":"signed object","signature":"…"},"result":"rolled-back",
+ "detail":"test transaction not committed in 60s","prev":"<sha256>","hash":"<sha256>"}
+```
+
+- **Logged:**
+  - changes;
+  - refused signed requests (rate-limited);
+  - catalog acceptance and refusals, with the reason;
+  - volatile reads;
+  - each owner's first read in every hour.
+- **The updater** appends its steps through a local socket, or to its own file in the same format if the agent is down.
+- **`GET /o/audit`** returns the entries and the result of checking the chain.
+- Decision: log every read? And may the profile require the latest hash to be sent outside on a schedule? A local chain shows tampering but cannot prevent it.
+
+## API sketch
+
+All routes are signed and return `asOf`.
+
+- **Slice 1:**
+  - `GET /o/status|role|connections|transactions|sync|store|resources|config|profile`;
+  - `/o/logs/summary`;
+  - `/o/logs/tail?after=` (at most 500 lines);
+  - `/o/reports?period=`;
+  - `/o/audit?after=`.
+- **Slice 2:** `GET /o/explorer` and `/o/db/...`, the allow-listed proxy.
+- **Slice 3,** served by the updater; the agent passes signed bodies through unchanged:
+  - `GET /u/catalog`;
+  - `POST /u/stage {component, version | link}`;
+  - `POST /u/apply|raise-build|return {approval}`;
+  - `GET /u/state`.
+
+## `profile.json`
+
+A replacement profile must be signed by the threshold of the profile signers already pinned, and approved by an owner. It may never lower a minimum or the stored catalog sequence, apart from the reset in the bad-catalog Decision.
+
+```json
+{"schema":1,"name":"example-network","seq":3,
+ "issued_at":"2026-12-21T09:00:00Z","expires_at":"2027-12-21T09:00:00Z",
+ "signers":{"profile":{"threshold":1,"keys":[{"id":"p1","type":"ed25519","pem":"…"}]},
+            "release":{"rule":"per-role","keys":[{"id":"r1","role":"engine","pem":"…"},
+                                                 {"id":"r2","role":"operator","pem":"…"}]}},
+ "catalog":{"url":"https://releases.example/catalog.json","allowHosts":[],"pollMinutes":360,
+            "maxAgeDays":14,"maxArtifactMiB":512},
+ "minVersion":"5.13.1","minBuild":51300,
+ "components":{},
+ "roll":{"window":{"days":["Tue","Wed"],"start":"09:00","end":"16:00","tz":"UTC"},
+         "preflight":{"minDiskFreeGiB":10,"minMemFreeMiB":1024,"requireAllNeighboursHome":true},
+         "post":{"rejoinSeconds":300,"testTransaction":true,"storeAgreement":true,
+                 "cleanLogMinutes":10,"logFailPatterns":["FATAL","Failed to save streams"]},
+         "approvalTtlSeconds":300,"approvalsPerHour":6},
+ "driftFields":["build","chain.id","security.signedConsensus","security.encryptedConsensus",
+                "security.contractEgress","consensus.reached","neighbourhood"],
+ "driftExpect":{"chain.id":7},
+ "volatile":{"forbid":false},
+ "rotation":{"overlapDays":30},
+ "texts":{"en":{"update.title":"…","update.risk":"…","update.undo":"…","build.raise":"…"}},
+ "extraSecrets":[]}
+```
+
+`catalog.maxAgeDays` limits a catalog's lifetime even if its own `expires_at` is later.
+
+Decision: the release signer rule. Choose a flat n-of-m threshold or one signature per role. Recommended: per role, so that, for example, an engine signer and the operator must both sign.
+
+## Design language
+
+- **Follow the explorer**, which is the current standard.
+  - Use its CSS variables: `--bg`, `--panel`, `--ink`, `--muted`, `--line`, `--accent`, `--ok`, `--warn`, `--bad`, `--mono`.
+  - Use its system UI font and its monospace font for ids and hashes.
+  - Use its light and dark themes (`prefers-color-scheme`, overridden by `data-theme`), its segmented controls, its drawer with a Back stack, and its `ask()` dialogs.
+  - Decision: share these as one `ui-kit` file used by both pages, or copy them. Recommended: share, so the two pages cannot drift apart.
+- **High-tech but simple.**
+  - Dark theme on first visit.
+  - Status tiles each show one large value, with a text label as well as a colour.
+  - Inline SVG sparklines; no chart library.
+  - Hashes shortened in the middle, with copy buttons.
+  - One primary action per screen: "Update to 5.14.0" is the only filled button there.
+- **Plain language.** Every status says what it means and what to do. Every confirmation states what changes, the risk and the undo, using texts from the profile.
+- **Tablet first (R11).**
+  - Works from 320 px wide, with a bottom tab bar below 900 px.
+  - Touch targets at least 44×44 px.
+  - Nothing that only works on hover, no right-click and no drag. The explorer's kebab menus become visible buttons.
+  - `inputmode` on id fields, safe-area insets, and tested in mobile Safari.
+- **WCAG 2.2 AA.**
+  - Contrast checked in both themes.
+  - Focus never hidden by the sticky header.
+  - `aria-live` for status changes, and labels on every control.
+  - Reduced motion respected.
+  - The explorer's "type part of the id" step gets a button alternative.
+
+## Failure modes
+
+| Failure | Behaviour |
+|---|---|
+| Catalog stale, expired, lower sequence, bad signature or hash, URL checksum mismatch, oversize, not HTTPS | Nothing changes; the reason is shown and audited |
+| Disk full while staging | Staging fails; partial files are removed |
+| Node does not rejoin; a component's health check fails | Rollback |
+| Test transaction fails because the network has no quorum | Rollback, reported as "network not ready", not "release failed" |
+| Updater killed mid-step | Resumes; the switch is a rename |
+| Clock skew over 30 s | Warning; refusals name the skew, and freshness checks allow for it |
+| Agent down | Node unaffected; the updater still accepts signed approvals |
+| Two approvals at once | A lock file; the second gets 409 |
+| Tablet storage cleared | Enrol again at the node; the old key is removed |
+| Rollback fails | HALTED: plain text, audit entry |
+
+## Test plan
+
+**Unit tests** (`tests/*.test.ts`):
+
+- canonical JSON;
+- the R12 rules one by one: missing signature, wrong hash, URL checksum not in the catalog, stale or expired catalog, lower sequence, replayed nonce, revoked version, below the minimum;
+- HTTPS and redirect rules, and the size cap;
+- approval expiry;
+- replay after an agent restart;
+- the redaction allow-list;
+- the volatile refusal in every encoding, with the flag off and on;
+- unpack path checks;
+- the audit chain;
+- every transition and resume point of the state machine.
+
+**Live suites** in `tests/network` on `NetworkHarness`, added to `test:network:release`:
+
+- **`owner-agent.ts`** (four nodes, each with an agent):
+  - loopback bind only;
+  - each kind of bad request is refused;
+  - `/o/status` matches `/a/status`;
+  - counters match the transfers sent;
+  - no secrets appear in the config view;
+  - editing an audit line breaks the chain check.
+- **`owner-explorer.ts`:**
+  - browse and export through the proxy;
+  - writes and maintenance routes are refused;
+  - volatile is refused with the flag off, and readable and audited with it on.
+- **`owner-updater.ts`**, based on `rolling-upgrade.ts`: the previous release is signed per role with test keys and applied one node at a time. Every fault case below must end with all nodes in agreement:
+  - a stale catalog;
+  - an older-sequence replay;
+  - a release that will not start (rollback);
+  - a failing test transaction (rollback);
+  - the updater killed in SWITCHED (resume);
+  - a build raise while a neighbour runs an older release (refused);
+  - a revoked version.
+
+  A dummy component with scripted handlers covers success, a health failure and a timeout.
+- **`owner-install.ts`** (slice 4): install into Docker, enrol, see the status.
+
+**UI:**
+
+- axe or Lighthouse in CI, in both themes, at 390 px and 1280 px;
+- a manual pass with keyboard, screen reader and mobile Safari over a private network, recorded in the PR.
+
+## Slices
+
+| Slice | Content | Size | Risk |
+|---|---|---|---|
+| 1 | Agent, auth, stats and reports, audit, read token, public config, counters | 2-3 weeks | Medium: log sources; small node changes |
+| 2 | Read-only explorer mode, proxy, shared UI kit, volatile flag | 1 week | Low: proxy gaps, covered by the encoding tests |
+| 3 | Updater, catalog rules, node and component handlers, build raise | 3-5 weeks | High: process control on systemd and Docker; rollback after data changes; profile-declared handlers |
+| 4 | Install, tablet-first dashboard, enrolment, WCAG | 2-3 weeks | Medium: installing across distributions; certificates and keys on tablets |
+
+Slice 3 needs the operator's profile inputs: signers, catalog host, components, window and texts.
+
+## Open questions
+
+1. Node artifact: a tarball for each Node major and platform, an image digest, or both. This affects who builds and signs.
+2. Whether Activeledger signs engine releases as one of the roles.
+3. Whether to back up the ledger before updates, given its size and that `_backup` exists.
+4. Whether owner enrolment needs a countersignature from the operator.
+5. Where the agent and updater keep state on hardened hosts with no writable secret storage.
+6. Whether SPI and catch-up counters belong in `/a/status`.
+
+## First version: login by SSH (owner decision, 2026-12-21)
+
+The first version has no passkey or browser login of its own. The agent listens on loopback only and the owner reaches it through an SSH tunnel (or an SSH-forwarded port), so SSH key login is the authentication and the audit log records the SSH identity (`SSH_CLIENT`/forwarded key comment or a per-owner header added by a small local forwarder). Passkeys (WebAuthn) and the signed remote channel for an iPad-only owner come in a later version and bundle onto the same agent; the request-signing and audit design above is unchanged. The first version is built by Activeledger and the operator side together as a prototype for review; slice 1 (read-only agent and a minimal explorer-styled page) comes first.
