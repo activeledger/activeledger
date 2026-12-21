@@ -303,8 +303,45 @@ export const removePublicConfig = (config: any, file: string = config?.dashboard
  * when the dashboard is off, writes it when on, and removes it when the
  * write fails (then throws), so a file from before is never left to be trusted.
  */
+/** A group's id from /etc/group, or undefined */
+export const groupId = (name: string, groupFile = "/etc/group"): number | undefined => {
+  try {
+    for (const line of fs.readFileSync(groupFile, "utf8").split("\n")) {
+      const f = line.split(":");
+      if (f[0] === name && /^\d+$/.test(f[2] ?? "")) return Number(f[2]);
+    }
+  } catch {
+    // no group file
+  }
+  return undefined;
+};
+
+/**
+ * The folder the agent writes for the updater (its passkey copy), made by
+ * the node: owned by the node user, group the agent's group, mode 2770, so
+ * the agent can write in it and what it writes keeps that group. Without
+ * that group the folder is made 0755 and the agent refuses to write there.
+ * Returns what was done.
+ */
+export const ensureAgentShare = (config: any, groupFile?: string): string => {
+  const dir = config?.dashboard?.agentShare ?? "agent-share";
+  const group = config?.dashboard?.agentGroup ?? "al-agent";
+  const gid = groupId(group, groupFile);
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { mode: 0o700 });
+  const st = fs.lstatSync(dir);
+  if (!st.isDirectory()) throw new Error(`${dir} exists and is not a folder`);
+  if (gid === undefined) {
+    fs.chmodSync(dir, 0o755);
+    return `${dir}: group ${group} not found, made 0755; the agent cannot write the updater's passkey copy until the group exists`;
+  }
+  fs.chownSync(dir, st.uid, gid);
+  fs.chmodSync(dir, 0o2770);
+  return `${dir}: group ${group}, mode 2770`;
+};
+
 export const syncPublicConfig = (config: any, file?: string): void => {
   if (config?.dashboard?.enabled !== true) return removePublicConfig(config, file);
+  ensureAgentShare(config);
   try {
     writePublicConfig(config, file);
   } catch (e) {

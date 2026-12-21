@@ -63,3 +63,40 @@ describe("Updates page: release links", () => {
     expect(dialogs[0].params).to.include({ component: "engine", version: "5.15.0", linkSha256: sha.toLowerCase() });
   });
 });
+
+describe("agent-share: made by the node, checked by the agent", () => {
+  const os = require("os");
+  const { ensureAgentShare, shareRefusal, UpdatesClient, AGENT_DEFAULTS } = require("../packages/agent/src/agent");
+  const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "agent-share-"));
+
+  it("makes the folder with the agent's group and mode 2770, or 0755 without that group", () => {
+    const dir = tmp();
+    const groups = path.join(dir, "group");
+    fs.writeFileSync(groups, `al-agent:x:${process.getgid!()}:\n`);
+    const share = path.join(dir, "agent-share");
+    expect(ensureAgentShare({ dashboard: { agentShare: share } }, groups)).to.include("mode 2770");
+    expect(fs.statSync(share).mode & 0o7777).to.equal(0o2770);
+    expect(fs.statSync(share).gid).to.equal(process.getgid!());
+    const other = path.join(dir, "other-share");
+    expect(ensureAgentShare({ dashboard: { agentShare: other, agentGroup: "no-such-group" } }, groups)).to.include("not found, made 0755");
+    expect(fs.statSync(other).mode & 0o7777).to.equal(0o755);
+  });
+
+  it("writes the passkey copy only into a folder it may write, and audits a refusal once", () => {
+    const dir = tmp();
+    expect(shareRefusal(path.join(dir, "missing"))).to.include("does not exist");
+    const ro = path.join(dir, "ro");
+    fs.mkdirSync(ro, { mode: 0o555 });
+    expect(shareRefusal(ro)).to.include("is not writable by the agent");
+    const audit: any[] = [];
+    const login = { owners: () => [] };
+    const client = new UpdatesClient({ ...AGENT_DEFAULTS, nodeDir: dir, updater: "/run/x.sock", updaterPasskeys: "agent-share/passkeys.json" }, { append: (e: any) => audit.push(e) }, {}, login);
+    client.writePasskeyCopy();
+    client.writePasskeyCopy();
+    expect(audit.filter((e) => e.action === "update.passkey-copy" && e.result === "refused")).to.have.length(1);
+    expect(fs.existsSync(path.join(dir, "agent-share", "passkeys.json"))).to.equal(false);
+    fs.mkdirSync(path.join(dir, "agent-share"), { mode: 0o700 });
+    client.writePasskeyCopy();
+    expect(JSON.parse(fs.readFileSync(path.join(dir, "agent-share", "passkeys.json"), "utf8")).owners).to.deep.equal([]);
+  });
+});

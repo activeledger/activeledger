@@ -24,6 +24,7 @@
 import * as fs from "fs";
 import * as http from "http";
 import * as path from "path";
+import { randomBytes } from "crypto";
 import { AgentConfig, nodePath } from "./config";
 import { AuditEntry, AuditLog, entryHash } from "./audit";
 import { Approvals, UPDATER_ACTIONS } from "./approve";
@@ -42,7 +43,24 @@ const error = (status: number, message: string, extra: object = {}): Reply => ({
  * read, its chain checked, and each new entry mirrored into this audit log
  * as `update.step`.
  */
+/** Why the agent may not write in the shared folder: missing, a link, or not writable through its owner or group */
+export const shareRefusal = (dir: string): string | undefined => {
+  let st: fs.Stats;
+  try {
+    st = fs.lstatSync(dir);
+  } catch {
+    return `${dir} does not exist; the node makes it when dashboard.enabled is true`;
+  }
+  if (!st.isDirectory()) return `${dir} is not a folder`;
+  const mine = st.uid === process.getuid?.() && (st.mode & 0o200) !== 0;
+  const group = (process.getgroups?.() ?? []).includes(st.gid) && (st.mode & 0o020) !== 0;
+  if (!mine && !group) return `${dir} is not writable by the agent's user or group (mode ${(st.mode & 0o7777).toString(8)}); the node makes it with the agent's group, mode 2770`;
+  if (st.mode & 0o002) return `${dir} is writable by others`;
+  return undefined;
+};
+
 export class UpdatesClient {
+  private shareRefused?: string;
   public static RETRY_MS = 2000;
   private mirrored: { seq: number; hash: string; broken: boolean };
   private copyWritten = "";
@@ -130,9 +148,21 @@ export class UpdatesClient {
     const text = JSON.stringify({ owners, claimUsed: [], seenAddresses: [] }, null, 2);
     if (text === this.copyWritten) return;
     const file = nodePath(this.config, this.config.updaterPasskeys);
-    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o755 });
-    const tmp = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, text, { mode: 0o644, flag: "w" });
+    // The node makes this folder (group of the agent, 2770); the agent does not make it
+    const refusal = shareRefusal(path.dirname(file));
+    if (refusal) {
+      if (refusal !== this.shareRefused) this.audit.append({ owner: { label: "agent", keyHash: "", via: "agent" } as any, action: "update.passkey-copy", result: "refused", detail: refusal.slice(0, 240) });
+      this.shareRefused = refusal;
+      return;
+    }
+    this.shareRefused = undefined;
+    const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${randomBytes(6).toString("hex")}`);
+    const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o644);
+    try {
+      fs.writeSync(fd, text);
+    } finally {
+      fs.closeSync(fd);
+    }
     fs.renameSync(tmp, file);
     this.copyWritten = text;
   }
