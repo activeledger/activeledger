@@ -26,7 +26,7 @@ import * as http from "http";
 import * as path from "path";
 import { ContractScope } from "@activeledger/activeutilities";
 import { AgentConfig, HostAccess, PROCESS_ACCESS, bindRefusal, nodePath, nodeRefusal, startRefusal } from "./config";
-import { Owner, OwnerAuth, loadOwners } from "./auth";
+import { Owner, OwnerAuth, cleanLabel, loadOwners } from "./auth";
 import { AuditInput, AuditLog, ChainCheck } from "./audit";
 import { Collectors } from "./collect";
 
@@ -59,6 +59,12 @@ const SECURITY_HEADERS = {
 const REFUSALS_PER_MINUTE = 30;
 /** Refusals of authenticated owners written per minute, counted apart from the unauthenticated ones */
 const OWNER_REFUSALS_PER_MINUTE = 120;
+/** Failed requests naming a pinned key written per minute, apart from the unauthenticated ones */
+const PINNED_FAILURES_PER_MINUTE = 120;
+/** Owner-file changes entered in the audit log per read of the owners file */
+const OWNER_CHANGES_PER_BATCH = 128;
+/** How often the owners file is read */
+const OWNERS_INTERVAL_MS = 2000;
 /** Distinct owner, route and reason combinations a minute's volatile refusals are collapsed under */
 const COLLAPSED_PER_MINUTE = 120;
 
@@ -67,7 +73,8 @@ const COLLAPSED_PER_MINUTE = 120;
  * (OwnerAuth) and answers GET only. The audit log gets each owner's first
  * read of a route (and result) in each hour, every volatile read, and
  * refusals up to REFUSALS_PER_MINUTE (unauthenticated) and
- * OWNER_REFUSALS_PER_MINUTE (authenticated owners). Volatile refusals are
+ * OWNER_REFUSALS_PER_MINUTE (authenticated owners) and
+ * PINNED_FAILURES_PER_MINUTE (a failed request that names a pinned key). Volatile refusals are
  * collapsed: the first of each owner, route and reason in a minute is
  * written, and a later entry carries the count of the repeats (at most
  * COLLAPSED_PER_MINUTE combinations a minute). A minute that dropped
@@ -85,10 +92,12 @@ export class AgentServer {
   /** The last full check of the audit log, run at start and each hour */
   public fullVerify?: { time: string; chain: ChainCheck };
   private verifyTimer?: NodeJS.Timeout;
+  private ownersTimer?: NodeJS.Timeout;
   private refusals = {
     minute: 0,
     count: 0,
     ownerCount: 0,
+    pinnedCount: 0,
     dropped: 0,
     collapsed: new Map<string, { owner: AuditInput["owner"]; route: string; status: number; reason: string; repeats: number }>(),
   };
@@ -129,29 +138,35 @@ export class AgentServer {
   /**
    * The audit log is written by the agent alone, so a key pinned or removed
    * at the node (which writes only the owners file) is entered here, from
-   * the difference between the pinned keys and those the log last records.
+   * the difference between the pinned keys and those the log last records
+   * (each entry's `subject`). At most OWNER_CHANGES_PER_BATCH entries are
+   * written per read; the rest follow at the next.
    */
   private recordOwnerChanges(): void {
     if (!this.logged) {
-      this.logged = new Map();
-      for (const e of AuditLog.verify(nodePath(this.config, this.config.audit)).entries) {
-        const hash = String(e.detail ?? "").split(" ").pop() ?? "";
-        if (e.action === "owner.add") this.logged.set(hash, String(e.detail).slice(0, -hash.length - 1));
-        else if (e.action === "owner.remove") this.logged.delete(hash);
-      }
+      const logged = new Map<string, string>();
+      // Only owner entries are kept: nothing else of the log is held in memory
+      AuditLog.verify(nodePath(this.config, this.config.audit), 0, (e) => {
+        if (!e.subject || typeof e.subject.keyHash !== "string") return;
+        if (e.action === "owner.add") logged.set(e.subject.keyHash, String(e.subject.label));
+        else if (e.action === "owner.remove") logged.delete(e.subject.keyHash);
+      });
+      this.logged = logged;
     }
+    const logged = this.logged;
     const pinned = new Map(this.owners.map((o) => [o.keyHash, o.label]));
+    let written = 0;
+    const write = (action: string, keyHash: string, label: string): boolean => {
+      if (written >= OWNER_CHANGES_PER_BATCH) return false;
+      this.audit.append({ owner: { label: "agent", keyHash: null }, action, result: "ok", subject: { label: cleanLabel(label), keyHash } });
+      written++;
+      return true;
+    };
     for (const [hash, label] of pinned) {
-      if (this.logged.get(hash) !== label) {
-        this.audit.append({ owner: { label: "agent", keyHash: null }, action: "owner.add", result: "ok", detail: `${label} ${hash}` });
-        this.logged.set(hash, label);
-      }
+      if (logged.get(hash) !== label && write("owner.add", hash, label)) logged.set(hash, label);
     }
-    for (const [hash, label] of [...this.logged]) {
-      if (!pinned.has(hash)) {
-        this.audit.append({ owner: { label: "agent", keyHash: null }, action: "owner.remove", result: "ok", detail: `${label} ${hash}` });
-        this.logged.delete(hash);
-      }
+    for (const [hash, label] of [...logged]) {
+      if (!pinned.has(hash) && write("owner.remove", hash, label)) logged.delete(hash);
     }
   }
 
@@ -164,6 +179,16 @@ export class AgentServer {
     this.fullVerify = { time: new Date().toISOString(), chain: this.startChain };
     this.verifyTimer = setInterval(() => this.runFullVerify(), 60 * 60 * 1000);
     this.verifyTimer.unref();
+    // The owners file is read here as well as on requests, so a key pinned or removed between requests is entered at once
+    this.ownersTimer = setInterval(() => {
+      try {
+        this.ownersRead = 0;
+        this.currentOwners();
+      } catch {
+        // Retried at the next tick
+      }
+    }, OWNERS_INTERVAL_MS);
+    this.ownersTimer.unref();
     // Keys pinned while the agent was off are entered now
     this.ownersRead = 0;
     this.currentOwners();
@@ -182,15 +207,16 @@ export class AgentServer {
     });
   }
 
-  /** Checks every link of the audit log, as at start; `/o/audit` reports the result */
+  /** Checks every link of the audit log, reading only the current file and any segment that changed; `/o/audit` reports the result */
   public runFullVerify(): ChainCheck {
-    const chain = AuditLog.verify(nodePath(this.config, this.config.audit), 0).chain;
+    const chain = this.audit.verifyIncremental(`${nodePath(this.config, this.config.audit)}.verified`);
     this.fullVerify = { time: new Date().toISOString(), chain };
     return chain;
   }
 
   public close(): Promise<void> {
     if (this.verifyTimer) clearInterval(this.verifyTimer);
+    if (this.ownersTimer) clearInterval(this.ownersTimer);
     return new Promise((resolve) => (this.server ? this.server.close(() => resolve()) : resolve()));
   }
 
@@ -222,7 +248,7 @@ export class AgentServer {
     url: string,
     status: number,
     reason: string,
-    limit: "anonymous" | "owner" | "collapse" = "anonymous"
+    limit: "anonymous" | "owner" | "pinned" | "collapse" = "anonymous"
   ): void {
     this.flushDropped();
     if (limit === "collapse") {
@@ -235,6 +261,8 @@ export class AgentServer {
       }
       if (this.refusals.collapsed.size >= COLLAPSED_PER_MINUTE) return void this.refusals.dropped++;
       this.refusals.collapsed.set(key, { owner, route, status, reason, repeats: 0 });
+    } else if (limit === "pinned") {
+      if (++this.refusals.pinnedCount > PINNED_FAILURES_PER_MINUTE) return void this.refusals.dropped++;
     } else if (limit === "owner") {
       if (++this.refusals.ownerCount > OWNER_REFUSALS_PER_MINUTE) return void this.refusals.dropped++;
     } else if (++this.refusals.count > REFUSALS_PER_MINUTE) {
@@ -251,7 +279,7 @@ export class AgentServer {
     const minute = Math.floor(Date.now() / 60000);
     if (this.refusals.minute === minute) return;
     const { dropped, collapsed } = this.refusals;
-    this.refusals = { minute, count: 0, ownerCount: 0, dropped: 0, collapsed: new Map() };
+    this.refusals = { minute, count: 0, ownerCount: 0, pinnedCount: 0, dropped: 0, collapsed: new Map() };
     for (const c of collapsed.values()) {
       if (c.repeats > 0) {
         this.audit.append({
@@ -351,7 +379,8 @@ export class AgentServer {
         method,
         url,
         result.status,
-        result.reason
+        result.reason,
+        result.keyHash && !result.unpinned ? "pinned" : "anonymous"
       );
       res.setHeader("x-agent-time", String(Date.now()));
       return this.send(res, result.status, { error: result.status === 403 ? "forbidden" : "unauthorised" });

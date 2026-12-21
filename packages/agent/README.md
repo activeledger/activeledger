@@ -11,13 +11,13 @@ The agent is **off** unless its own config says `"enabled": true`. It changes no
 At the node, in the node's folder:
 
 ```
-activeagent [start] [--config agent/config.json]
-activeagent owner-add --label <name> --pem <public key PEM file> [--type ed25519]
+activeagent [start] [--config agent.json] [--skip-identity-check] [--skip-group-check]
+activeagent owner-add --label <name> --pem <public key PEM file> [--type ed25519] [--node-dir <dir> | --owners <path>/owners.json]
 activeagent key-hash <public key PEM file>
 activeagent audit-verify
 ```
 
-`agent/config.json` (every field optional; these are the defaults):
+`agent.json` in the node folder, owned by root with group `al-agent`, mode 0640 (the agent refuses to start if its user can write it; every field optional; these are the defaults):
 
 ```json
 {
@@ -59,8 +59,11 @@ The agent runs as its own user, `al-agent`, and checks this at start. It refuses
 - it runs as root;
 - it can read the node's identity file (`identity`) or `config.json` (`nodeConfig`);
 - it is not in the `group` named in its config (default `al-agent`; `""` skips this);
-- it can write the owners file or the folder it is in, or the node folder or its parent;
-- the node's identity file or `config.json` is not found at `identity` or `nodeConfig` (relative to `nodeDir`), so a wrong `nodeDir` does not pass; set the path to `""` when the node has none;
+- it holds any capability (`CapEff` in `/proc/self/status`, when readable);
+- it can write its own config file;
+- it can write the owners file, any folder from its own up to the node folder, or the node folder's parent;
+- the owner folder is not found;
+- the node's identity file or `config.json` is not found at `identity` or `nodeConfig` (relative to `nodeDir`), so a wrong `nodeDir` does not pass; the `--skip-identity-check` flag skips the identity check for a node that has none, and `--skip-group-check` the group check (an empty `identity` or `group` in the config file is ignored);
 - the public config exists and it cannot read it.
 
 Set the files up as:
@@ -75,7 +78,7 @@ Set the files up as:
 
 `owner/` is setgid (2750) so the files the node writes into it, by a temporary file and a rename, keep the group `al-agent`.
 
-Run `activeagent owner-add` as root (`sudo`) or as the node user: it keeps the owners file's owner and group. It writes the owners file only (a temporary file with a random name, created new and never through a link) and does not touch `agent/`. The agent reads the owners file every 2 s and enters each key added or removed in its audit log.
+Run `sudo -u <node user> activeagent owner-add --node-dir <node folder> ...`. It refuses to run as root, does not read the agent config, and uses `<node folder>/owner/owners.json` (or the file named by `--owners`, which must be called `owners.json`). It reads and writes the owners file only through plain files (no links, no FIFO, 1 MiB at most; at most 64 owners, labels cut to 64 characters). It writes the owners file only (a temporary file with a random name, created new and never through a link) and does not touch `agent/`. The agent reads the owners file every 2 s (on a timer, and at a request if the last read is older) and enters each key added or removed in its audit log, with the key in the entry's `subject` (`{label, keyHash}`) and at most 128 changes per read.
 
 In the node's `config.json`, the node writes the public config the agent reads only with:
 
@@ -101,12 +104,12 @@ The page makes an Ed25519 key in the browser (WebCrypto, not extractable) and sh
 
 `agent/audit.jsonl` is appended to only. Each line carries `seq`, `time`, the owner's label and key hash, the action, the request path, the result, the hash of the line before (`prev`) and its own hash.
 
-- What is written: each owner's first read of a route (with its result) in each hour; every `volatile.read`; refusals (unauthenticated up to 30 a minute, authenticated owners up to 120 a minute; the first volatile refusal of an owner and route in a minute is written, and the repeats are counted in one later entry; a minute that dropped any gets one `N refusals not logged` entry); `owner.add` and `owner.remove`, written by the agent; and at each start a `start` entry with the result of a full chain check.
+- What is written: each owner's first read of a route (with its result) in each hour; every `volatile.read`; refusals (unauthenticated up to 30 a minute, a failed request naming a pinned key up to 120 a minute, authenticated owners up to 120 a minute; the first volatile refusal of an owner and route in a minute is written, and the repeats are counted in one later entry; a minute that dropped any gets one `N refusals not logged` entry); `owner.add` and `owner.remove`, written by the agent; and at each start a `start` entry with the result of a full chain check.
 - A refusal records the key hash only when the key is pinned on this node; a request naming any other key is recorded as `claimed: "unpinned"`.
 - Only the agent writes the log. Every append takes `agent/audit.jsonl.lock` (mode 0644) and reads the last entry from the file. A lock whose process has gone, or that is older than 30 s by its modified time, is removed (only the one judged stale); a lock held by a live process makes the request fail at once with 503. Files are opened without following links and must be plain files with one link.
 - An incomplete last line (a write cut short) is removed at the next start or append, and a `recovered` entry records how many bytes.
 - At 4 MiB the file is renamed to `audit.jsonl.<last seq, 12 digits>` and a new one started; its first entry's `prev` is the last hash of the segment before. Keep old segments: a missing one shows as a break.
-- `activeagent audit-verify` checks every segment. `GET /o/audit` checks only what was added since its last call and returns `chain: {ok, count, head: {seq, hash}, first, breaks: [...]}` with the entries, broken or not, and `fullVerify: {time, chain}`, the whole-chain check run at start and each hour.
+- `activeagent audit-verify` checks every segment. `GET /o/audit` checks only what was added since its last call and returns `chain: {ok, count, head: {seq, hash}, first, breaks: [...]}` with the entries, broken or not, and `fullVerify: {time, chain}`, the whole-chain check run at start (every segment) and each hour (the current file and any segment that changed since `agent/audit.jsonl.verified` recorded it clean).
 - The chain cannot show lines removed from its end. The page keeps the last `{first, seq, hash}` it saw in the browser (`first` is the hash of entry 1) and warns when the head goes backwards or changes, or the log starts from another first entry; the warning stays until the Acknowledge button is used.
 
 ## Routes and where each reads from

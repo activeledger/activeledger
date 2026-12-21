@@ -27,6 +27,7 @@ import * as https from "https";
 import * as os from "os";
 import { AgentConfig, nodePath } from "./config";
 import { PublicConfig } from "./publicconfig";
+import { readPlainFile } from "./safefile";
 import { LogSummary, readLogSummary } from "./logs";
 
 /** A value read at most once per `ttlMs`; callers inside that share one read */
@@ -80,7 +81,7 @@ export const getJson = (url: string, timeoutMs = 3000, maxBytes = 1024 * 1024): 
 
 const readJsonFile = (file: string): any => {
   try {
-    return JSON.parse(fs.readFileSync(file, "utf8"));
+    return JSON.parse(readPlainFile(file));
   } catch {
     return undefined;
   }

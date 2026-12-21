@@ -25,6 +25,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { createHash } from "crypto";
 import { ActiveCrypto } from "@activeledger/activecrypto";
+import { readPlainFile } from "./safefile";
 
 export interface AuditInput {
   /** keyHash is set only for a key pinned on this node; `claimed` marks a request naming a key that is not */
@@ -33,6 +34,8 @@ export interface AuditInput {
   request?: { method: string; path: string };
   result: string | number;
   detail?: string;
+  /** The key an entry is about (`owner.add`, `owner.remove`), apart from the owner who acted */
+  subject?: { label: string; keyHash: string };
 }
 
 export interface AuditEntry extends AuditInput {
@@ -163,7 +166,13 @@ class Walker {
   public breaks: ChainBreak[] = [];
   public broken = 0;
   public first?: string;
-  constructor(public seq = 0, public prev = GENESIS, private keep = Infinity, public entries: AuditEntry[] = []) {}
+  constructor(
+    public seq = 0,
+    public prev = GENESIS,
+    private keep = Infinity,
+    public entries: AuditEntry[] = [],
+    private onEntry?: (entry: AuditEntry) => void
+  ) {}
 
   public lines(file: string, text: string, firstLine = 1): void {
     const lines = text.split("\n");
@@ -189,6 +198,7 @@ class Walker {
       this.prev = entry.hash;
       this.seq = entry.seq;
       this.count++;
+      this.onEntry?.(entry);
       this.entries.push(entry);
       if (this.entries.length > this.keep) this.entries.splice(0, this.entries.length - this.keep);
     }
@@ -289,6 +299,8 @@ export class AuditLog {
     if (Date.now() - st.mtimeMs > 30000) return st.ino;
     try {
       const pid = Number(fs.readFileSync(lock, "utf8"));
+      // Our own pid: left by an earlier run (a container's pid 1 is reused), as nothing here holds a lock across calls
+      if (pid === process.pid) return st.ino;
       if (pid > 0) process.kill(pid, 0);
     } catch (e: any) {
       if (e?.code === "ESRCH") return st.ino;
@@ -473,9 +485,68 @@ export class AuditLog {
     return { entries: found, chain };
   }
 
+  /**
+   * The whole chain, as `verify`, walking again only what changed. Each
+   * sealed segment that checked clean is recorded (its size and modified
+   * time, and the chain state before and after) in `checkpointFile`; a
+   * segment that matches is not read, so the work is the current file and
+   * any segment that changed. The start check uses `verify`, which reads all.
+   */
+  public verifyIncremental(checkpointFile: string): ChainCheck {
+    type Seen = { size: number; mtimeMs: number; fromSeq: number; fromHash: string; seq: number; hash: string; count: number; first?: string };
+    let known: Record<string, Seen> = {};
+    try {
+      known = JSON.parse(readPlainFile(checkpointFile));
+    } catch {
+      known = {};
+    }
+    const kept: Record<string, Seen> = {};
+    const walker = new Walker(0, GENESIS, 0);
+    for (const f of auditSegments(this.file)) {
+      const name = path.basename(f);
+      const st = fs.statSync(f);
+      const c = known[name];
+      if (c && c.size === st.size && c.mtimeMs === st.mtimeMs && c.fromSeq === walker.seq && c.fromHash === walker.prev) {
+        walker.seq = c.seq;
+        walker.prev = c.hash;
+        walker.count += c.count;
+        if (walker.first === undefined && c.first) walker.first = c.first;
+        kept[name] = c;
+        continue;
+      }
+      const from = { seq: walker.seq, hash: walker.prev, count: walker.count, broken: walker.broken, first: walker.first };
+      walker.lines(f, readPlainFile(f, Number.MAX_SAFE_INTEGER));
+      if (walker.broken === from.broken) {
+        kept[name] = {
+          size: st.size,
+          mtimeMs: st.mtimeMs,
+          fromSeq: from.seq,
+          fromHash: from.hash,
+          seq: walker.seq,
+          hash: walker.prev,
+          count: walker.count - from.count,
+          ...(from.first === undefined && walker.first ? { first: walker.first } : {}),
+        };
+      }
+    }
+    if (fs.existsSync(this.file)) walker.lines(this.file, readPlainFile(this.file, Number.MAX_SAFE_INTEGER));
+    try {
+      const tmp = `${checkpointFile}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(kept), { mode: 0o600 });
+      fs.renameSync(tmp, checkpointFile);
+    } catch {
+      // The next check reads the segments again
+    }
+    return walker.check();
+  }
+
   /** Walks every segment and the current file and checks every link; keeps the last `keep` entries */
-  public static verify(file: string, keep = Infinity): { entries: AuditEntry[]; chain: ChainCheck } {
-    const walker = new Walker(0, GENESIS, keep);
+  public static verify(
+    file: string,
+    keep = Infinity,
+    onEntry?: (entry: AuditEntry) => void
+  ): { entries: AuditEntry[]; chain: ChainCheck } {
+    const walker = new Walker(0, GENESIS, keep, [], onEntry);
     for (const f of [...auditSegments(file), file]) {
       if (!fs.existsSync(f)) continue;
       walker.lines(f, fs.readFileSync(f, "utf8"));

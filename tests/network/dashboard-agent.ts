@@ -54,7 +54,7 @@ async function main(): Promise<number> {
     const agents: Array<{ agent: AgentServer; port: number }> = [];
     for (const node of nodes) {
       addOwner(path.join(node.dataDir, "owner", "owners.json"), { label: "owner", type: "ed25519", publicPem });
-      const separateUser: HostAccess = { uid: () => 1001, exists: () => true, canRead: (f) => f.endsWith("config.public.json"), canWrite: () => false, groups: () => ["al-agent"] };
+      const separateUser: HostAccess = { uid: () => 1001, exists: () => true, canRead: (f) => f.endsWith("config.public.json"), canWrite: () => false, groups: () => ["al-agent"], status: () => undefined };
       const agent = new AgentServer(
         { ...AGENT_DEFAULTS, enabled: true, port: 0, nodeDir: node.dataDir, node: node.baseUrl, log: node.logPath },
         path.join(__dirname, "../../packages/agent/lib"),

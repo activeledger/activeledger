@@ -24,6 +24,7 @@
 import * as fs from "fs";
 import * as net from "net";
 import * as path from "path";
+import { readPlainFile } from "./safefile";
 
 /**
  * The agent's own settings, from `agent/config.json` next to the node. The
@@ -61,8 +62,16 @@ export interface AgentConfig {
   windowSeconds: number;
   /** Accept the version 1 request signature (sent without `x-owner-signature-version`) */
   acceptSignatureV1: boolean;
-  /** The group the agent's user must belong to; "" skips the check */
+  /** The group the agent's user must belong to; "" skips the check (set by a command-line flag only) */
   group: string;
+  /** The file this config was read from; the agent's user must not be able to write it */
+  configFile?: string;
+}
+
+/** Skips the start check asks for; they come from command-line flags, never from the config file the agent can be given */
+export interface ConfigSkips {
+  identity?: boolean;
+  group?: boolean;
 }
 
 export const AGENT_DEFAULTS: AgentConfig = {
@@ -84,13 +93,20 @@ export const AGENT_DEFAULTS: AgentConfig = {
   group: "al-agent",
 };
 
-/** Reads the agent config. A missing file gives the defaults, which are off */
-export const loadAgentConfig = (file: string): AgentConfig => {
+/**
+ * Reads the agent config. A missing file gives the defaults, which are off.
+ * An empty `identity` or `group` in the file is ignored: those checks are
+ * skipped only by `skips`.
+ */
+export const loadAgentConfig = (file: string, skips: ConfigSkips = {}): AgentConfig => {
   let raw: any = {};
   if (fs.existsSync(file)) {
-    raw = JSON.parse(fs.readFileSync(file, "utf8"));
+    raw = JSON.parse(readPlainFile(file));
   }
   const config: AgentConfig = { ...AGENT_DEFAULTS, ...raw };
+  config.identity = skips.identity ? "" : raw.identity || AGENT_DEFAULTS.identity;
+  config.group = skips.group ? "" : raw.group || AGENT_DEFAULTS.group;
+  config.configFile = path.resolve(file);
   config.enabled = raw.enabled === true;
   config.allowPrivateBind = raw.allowPrivateBind === true;
   config.acceptSignatureV1 = raw.acceptSignatureV1 === true;
@@ -158,7 +174,15 @@ export interface HostAccess {
   canWrite: (file: string) => boolean;
   /** Names of the groups the process belongs to */
   groups: () => string[];
+  /** The text of /proc/self/status, or undefined when it cannot be read */
+  status: () => string | undefined;
 }
+
+/** The effective capability set from the text of /proc/self/status; undefined when it has none */
+export const parseCapEff = (status: string | undefined): bigint | undefined => {
+  const m = /^CapEff:\s*([0-9a-fA-F]+)\s*$/m.exec(status ?? "");
+  return m ? BigInt(`0x${m[1]}`) : undefined;
+};
 
 const accessible = (file: string, mode: number): boolean => {
   try {
@@ -190,19 +214,35 @@ export const PROCESS_ACCESS: HostAccess = {
   canRead: (file) => accessible(file, fs.constants.R_OK),
   canWrite: (file) => accessible(file, fs.constants.W_OK),
   groups: processGroups,
+  status: () => {
+    try {
+      return fs.readFileSync("/proc/self/status", "utf8");
+    } catch {
+      return undefined;
+    }
+  },
 };
 
 /**
  * The agent runs as its own user (al-agent), apart from the node's: not
  * root, in the agent group, unable to read the node's identity or
  * config.json, unable to change the owners file, its folder or the node
- * folder, and able to read the public config when there is one. An identity
- * or config file that is not found is a refusal, so a wrong `nodeDir` does
- * not pass the check; set the path to "" when the node has none. Returns
- * the reason it may not start.
+ * folder, and able to read the public config when there is one. It also
+ * holds no capabilities (CapEff in /proc/self/status, when readable), cannot
+ * write its own config file, and finds the owner folder. An identity or
+ * config file that is not found is a refusal, so a wrong `nodeDir` does not
+ * pass the check; the identity and group checks are skipped only by the
+ * command-line flags. Returns the reason it may not start.
  */
 export const startRefusal = (config: AgentConfig, access: HostAccess = PROCESS_ACCESS): string | undefined => {
   if (access.uid() === 0) return "the agent must not run as root; run it as its own user (al-agent)";
+  const caps = parseCapEff(access.status());
+  if (caps !== undefined && caps !== 0n) {
+    return `the agent holds capabilities (CapEff ${caps.toString(16)}); it must hold none`;
+  }
+  if (config.configFile && access.canWrite(config.configFile)) {
+    return `the agent's config file (${config.configFile}) is writable by the agent's user; it must be read only to it`;
+  }
   if (config.group && !access.groups().includes(config.group)) {
     return `the agent's user is not in the ${config.group} group; the node's owner folder is read through it`;
   }
@@ -213,19 +253,25 @@ export const startRefusal = (config: AgentConfig, access: HostAccess = PROCESS_A
     if (!file) continue;
     const full = nodePath(config, file);
     if (!access.exists(full)) {
-      return `the node's ${name} file (${file}) was not found, so it cannot be checked; check nodeDir, or set it to "" if the node has none`;
+      return `the node's ${name} file (${file}) was not found, so it cannot be checked; check nodeDir`;
     }
     if (access.canRead(full)) {
       return `the node's ${name} file (${file}) is readable by the agent's user; it must not be`;
     }
   }
   const owners = nodePath(config, config.owners);
-  if (access.canWrite(owners) || access.canWrite(path.dirname(owners))) {
-    return `the owners file (${config.owners}) or its folder is writable by the agent's user; it must be read only to the agent`;
+  if (!access.exists(path.dirname(owners))) {
+    return `the owner folder (${path.dirname(config.owners)}) was not found; check nodeDir`;
   }
+  // The owners file, and every folder from its own up to the node folder and the one above it
   const nodeDir = nodePath(config, ".");
-  if (access.canWrite(nodeDir) || access.canWrite(path.dirname(nodeDir))) {
-    return `the node folder (${config.nodeDir}) or its parent is writable by the agent's user; it must not be`;
+  const folders = [path.dirname(nodeDir)];
+  for (let dir = path.dirname(owners); ; dir = path.dirname(dir)) {
+    folders.push(dir);
+    if (dir === nodeDir || dir === path.dirname(dir)) break;
+  }
+  if (access.canWrite(owners) || folders.some((dir) => access.canWrite(dir))) {
+    return `the owners file (${config.owners}), its folders or the node folder (${config.nodeDir}) or its parent is writable by the agent's user; they must be read only to it`;
   }
   const publicConfig = nodePath(config, config.publicConfig);
   if (access.exists(publicConfig) && !access.canRead(publicConfig)) {

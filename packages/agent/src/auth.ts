@@ -24,6 +24,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import { randomBytes } from "crypto";
+import { readPlainFile } from "./safefile";
 import { ActiveCrypto } from "@activeledger/activecrypto";
 
 export type OwnerRole = "read" | "approve";
@@ -37,6 +38,16 @@ export interface Owner {
   roles: OwnerRole[];
 }
 
+/** The most owners the agent pins; a longer list is cut here */
+export const MAX_OWNERS = 64;
+export const MAX_LABEL = 64;
+
+/** A label as shown and logged: no control or bidirectional characters, at most MAX_LABEL long */
+export const cleanLabel = (label: unknown): string =>
+  String(label ?? "")
+    .replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "")
+    .slice(0, MAX_LABEL);
+
 /** PEM text as it is pinned and hashed: LF line ends, no space around it */
 export const normalisePem = (pem: string): string => String(pem).replace(/\r\n/g, "\n").trim();
 
@@ -47,12 +58,12 @@ export const normalisePem = (pem: string): string => String(pem).replace(/\r\n/g
  */
 export const loadOwners = (file: string): Owner[] => {
   if (!fs.existsSync(file)) return [];
-  const raw = JSON.parse(fs.readFileSync(file, "utf8"));
+  const raw = JSON.parse(readPlainFile(file));
   const list: any[] = Array.isArray(raw?.owners) ? raw.owners : [];
   return list
     .filter((o) => o && typeof o.publicPem === "string" && typeof o.type === "string")
     .map((o) => ({
-      label: String(o.label ?? ""),
+      label: cleanLabel(o.label),
       keyHash: String(o.keyHash ?? ""),
       type: o.type,
       publicPem: normalisePem(o.publicPem),
@@ -60,7 +71,8 @@ export const loadOwners = (file: string): Owner[] => {
         (r: string): r is OwnerRole => r === "read" || r === "approve"
       ),
     }))
-    .filter((o) => o.keyHash === ActiveCrypto.keyHash(o.publicPem));
+    .filter((o) => o.keyHash === ActiveCrypto.keyHash(o.publicPem))
+    .slice(0, MAX_OWNERS);
 };
 
 /** Adds or replaces an owner (by key hash). Used at the node only */
@@ -72,18 +84,19 @@ export const addOwner = (
   // Fails here, at the node, rather than on the first request
   new ActiveCrypto.KeyPair(owner.type, publicPem);
   const entry: Owner = {
-    label: owner.label,
+    label: cleanLabel(owner.label),
     keyHash: ActiveCrypto.keyHash(publicPem),
     type: owner.type,
     publicPem,
     roles: owner.roles ?? ["read"],
   };
   const existing = fs.existsSync(file) ? fs.statSync(file) : undefined;
-  const current = existing ? JSON.parse(fs.readFileSync(file, "utf8")) : { owners: [] };
+  const current = existing ? JSON.parse(readPlainFile(file)) : { owners: [] };
   const owners = (Array.isArray(current.owners) ? current.owners : []).filter(
     (o: any) => o?.keyHash !== entry.keyHash
   );
   owners.push(entry);
+  if (owners.length > MAX_OWNERS) throw new Error(`at most ${MAX_OWNERS} owners can be pinned`);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   // A name no one can predict, created new (O_EXCL) and never through a link
   const tmp = `${file}.${randomBytes(8).toString("hex")}.tmp`;

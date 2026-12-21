@@ -248,3 +248,22 @@ export const writePublicConfig = (config: any, file: string = config?.dashboard?
 export const removePublicConfig = (config: any, file: string = config?.dashboard?.publicConfig ?? PUBLIC_CONFIG_FILE): void => {
   fs.rmSync(file, { force: true });
 };
+
+/**
+ * What the node does at start and at each reload: removes the public config
+ * when the dashboard is off, writes it when on, and removes it when the
+ * write fails (then throws), so a file from before is never left to be trusted.
+ */
+export const syncPublicConfig = (config: any, file?: string): void => {
+  if (config?.dashboard?.enabled !== true) return removePublicConfig(config, file);
+  try {
+    writePublicConfig(config, file);
+  } catch (e) {
+    try {
+      removePublicConfig(config, file);
+    } catch {
+      // The write error is the one to report
+    }
+    throw e;
+  }
+};

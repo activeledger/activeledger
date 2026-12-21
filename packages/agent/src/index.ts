@@ -24,20 +24,22 @@
  */
 
 import * as fs from "fs";
+import * as path from "path";
 import { ActiveCrypto } from "@activeledger/activecrypto";
-import { loadAgentConfig, nodePath } from "./config";
+import { AgentConfig, loadAgentConfig, nodePath } from "./config";
 import { addOwner, normalisePem } from "./auth";
 import { AuditLog } from "./audit";
 import { AgentServer } from "./server";
 
 const USAGE = `activeagent: read-only node agent for the node owner
 
-  activeagent [start] [--config agent/config.json]
+  activeagent [start] [--config agent.json] [--skip-identity-check] [--skip-group-check]
   activeagent key-hash <public key PEM file>
-  activeagent owner-add --label <name> --pem <public key PEM file> [--type ed25519] [--config ...]
+  activeagent owner-add --label <name> --pem <public key PEM file> [--type ed25519] [--node-dir <dir> | --owners <path>/owners.json]
   activeagent audit-verify [--config ...]
 
-The agent is off unless "enabled": true is set in its config file.`;
+The agent is off unless "enabled": true is set in its config file.
+owner-add runs as the node user (sudo -u <node user>), never as root, and does not read the agent config.`;
 
 const flag = (args: string[], name: string): string | undefined => {
   const i = args.indexOf(`--${name}`);
@@ -46,7 +48,10 @@ const flag = (args: string[], name: string): string | undefined => {
 
 const main = async (args: string[]): Promise<number> => {
   const command = args[0] && !args[0].startsWith("--") ? args[0] : "start";
-  const config = loadAgentConfig(flag(args, "config") ?? "agent/config.json");
+  const config = command === "owner-add" ? (undefined as unknown as AgentConfig) : loadAgentConfig(flag(args, "config") ?? "agent.json", {
+    identity: args.includes("--skip-identity-check"),
+    group: args.includes("--skip-group-check"),
+  });
 
   switch (command) {
     case "help":
@@ -64,7 +69,17 @@ const main = async (args: string[]): Promise<number> => {
         console.error(USAGE);
         return 2;
       }
-      const owner = addOwner(nodePath(config, config.owners), {
+      if (process.geteuid?.() === 0) {
+        console.error("owner-add must not run as root; run it as the node user: sudo -u <node user> activeagent owner-add ...");
+        return 2;
+      }
+      // Never the agent config (the agent's user can be given it): the node folder is named here
+      const owners = flag(args, "owners") ?? path.join(flag(args, "node-dir") ?? ".", "owner", "owners.json");
+      if (path.basename(owners) !== "owners.json") {
+        console.error("--owners must name a file called owners.json");
+        return 2;
+      }
+      const owner = addOwner(owners, {
         label,
         type: flag(args, "type") ?? "ed25519",
         publicPem: fs.readFileSync(pem, "utf8"),

@@ -6,11 +6,13 @@ import * as http from "http";
 import * as os from "os";
 import * as path from "path";
 import { ActiveCrypto } from "../packages/crypto/src";
-import { AGENT_DEFAULTS, AgentConfig, HostAccess, PROCESS_ACCESS, bindRefusal, loadAgentConfig, nodeRefusal, startRefusal } from "../packages/agent/src/config";
+import { AGENT_DEFAULTS, AgentConfig, HostAccess, PROCESS_ACCESS, bindRefusal, loadAgentConfig, nodeRefusal, parseCapEff, startRefusal } from "../packages/agent/src/config";
 import { OwnerAuth, addOwner, loadOwners } from "../packages/agent/src/auth";
 import { AuditLog, auditSegments } from "../packages/agent/src/audit";
-import { execFile } from "child_process";
-import { hash8, publicConfig, reduceConfig, reduceField, removePublicConfig, writePublicConfig } from "../packages/agent/src/publicconfig";
+import { Collectors } from "../packages/agent/src/collect";
+import { readPlainFile } from "../packages/agent/src/safefile";
+import { execFile, execFileSync } from "child_process";
+import { hash8, publicConfig, reduceConfig, reduceField, removePublicConfig, syncPublicConfig, writePublicConfig } from "../packages/agent/src/publicconfig";
 import { summariseLog } from "../packages/agent/src/logs";
 import { AgentServer } from "../packages/agent/src/server";
 import { TxCounters } from "../packages/network/src/network/txcounters";
@@ -18,7 +20,7 @@ import { TxCounters } from "../packages/network/src/network/txcounters";
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "agent-test-"));
 
 /** A host where the agent runs as its own user and cannot read the node's files */
-const SEPARATE_USER: HostAccess = { uid: () => 1001, exists: () => true, canRead: (f) => f.endsWith("config.public.json"), canWrite: () => false, groups: () => ["al-agent"] };
+const SEPARATE_USER: HostAccess = { uid: () => 1001, exists: () => true, canRead: (f) => f.endsWith("config.public.json"), canWrite: () => false, groups: () => ["al-agent"], status: () => "Name:\tnode\nCapEff:\t0000000000000000\n" };
 
 const ownerKey = () => {
   const pair = new ActiveCrypto.KeyPair("ed25519");
@@ -89,7 +91,7 @@ describe("Node agent (activeagent)", () => {
       // With the real file checks: this test's user wrote config.json, so it can read it
       const dir = tmp();
       fs.writeFileSync(path.join(dir, "config.json"), "{}");
-      expect(startRefusal({ ...config, nodeDir: dir, identity: "" }, { ...PROCESS_ACCESS, uid: () => 1001, groups: () => ["al-agent"] })).to.include("config");
+      expect(startRefusal({ ...config, nodeDir: dir, identity: "" }, { ...PROCESS_ACCESS, uid: () => 1001, groups: () => ["al-agent"], status: () => undefined })).to.include("config");
     });
   });
 
@@ -292,13 +294,16 @@ describe("Node agent (activeagent)", () => {
       fs.utimesSync(lock, old, old);
       expect(new AuditLog(file, { lockTimeoutMs: 0 }).append(entry).seq).to.equal(2);
       // Held by a live process and recent: the append throws at once, or after the timeout
-      fs.writeFileSync(lock, String(process.pid));
+      fs.writeFileSync(lock, String(process.ppid));
       const started = Date.now();
       expect(() => new AuditLog(file, { lockTimeoutMs: 0 }).append(entry)).to.throw("locked");
       expect(Date.now() - started).to.be.lessThan(100);
       expect(() => new AuditLog(file, { lockTimeoutMs: 80 }).append(entry)).to.throw("locked");
       expect(Date.now() - started).to.be.lessThan(1000);
       fs.rmSync(lock);
+      // Our own pid (a container's pid 1 is reused after a restart): the lock is left over, not held
+      fs.writeFileSync(lock, String(process.pid));
+      expect(new AuditLog(file, { lockTimeoutMs: 0 }).append(entry).seq).to.equal(3);
     });
 
     it("does not follow a link or use a file with more than one link, for a write or a cut", () => {
@@ -474,6 +479,193 @@ describe("Node agent (activeagent)", () => {
       expect(fs.statSync(file).mode & 0o777).to.equal(0o640);
       expect(JSON.parse(fs.readFileSync(file, "utf8")).schema).to.equal(1);
       expect(fs.readdirSync(path.dirname(file))).to.deep.equal(["config.public.json"]);
+    });
+  });
+
+  describe("files the agent reads from the node's folders", () => {
+    it("reads a plain file and refuses a link, a FIFO, a file with two links, or one over the cap", () => {
+      const dir = tmp();
+      const good = path.join(dir, "owners.json");
+      fs.writeFileSync(good, '{"owners":[]}');
+      expect(readPlainFile(good)).to.equal('{"owners":[]}');
+      const link = path.join(dir, "link.json");
+      fs.symlinkSync(good, link);
+      expect(() => readPlainFile(link)).to.throw();
+      const fifo = path.join(dir, "fifo.json");
+      execFileSync("mkfifo", [fifo]);
+      expect(() => readPlainFile(fifo)).to.throw("not a plain file");
+      const hard = path.join(dir, "hard.json");
+      fs.linkSync(good, hard);
+      expect(() => readPlainFile(good)).to.throw("one link");
+      const big = path.join(dir, "big.json");
+      fs.writeFileSync(big, "x".repeat(2048));
+      expect(() => readPlainFile(big, 1024)).to.throw("larger");
+      expect(() => readPlainFile("/dev/zero")).to.throw();
+    });
+
+    it("pins no one from an owners file that is a link, a FIFO or oversized, and the public config reads the same way", () => {
+      const dir = tmp();
+      const real = path.join(dir, "real.json");
+      addOwner(real, { label: "a", type: "ed25519", publicPem: ownerKey().publicPem });
+      const link = path.join(dir, "owners.json");
+      fs.symlinkSync(real, link);
+      expect(() => loadOwners(link)).to.throw();
+      const fifo = path.join(dir, "fifo-owners.json");
+      execFileSync("mkfifo", [fifo]);
+      expect(() => loadOwners(fifo)).to.throw();
+      const big = path.join(dir, "big-owners.json");
+      fs.writeFileSync(big, JSON.stringify({ owners: [], pad: "x".repeat(2 * 1024 * 1024) }));
+      expect(() => loadOwners(big)).to.throw("larger");
+      const nodeDir = tmp();
+      fs.mkdirSync(path.join(nodeDir, "owner"));
+      const target = path.join(nodeDir, "target.json");
+      writePublicConfig({ build: 1, dashboard: { enabled: true, exposeVolatile: true } }, target);
+      fs.symlinkSync(target, path.join(nodeDir, "owner", "config.public.json"));
+      expect(new Collectors({ ...AGENT_DEFAULTS, nodeDir }).publicConfig()).to.equal(undefined);
+    });
+
+    it("limits owners to 64 and a label to 64 characters without control or bidirectional characters", () => {
+      const dir = tmp();
+      const file = path.join(dir, "owners.json");
+      const entry = addOwner(file, { label: "x\u202Ey\u0007" + "n".repeat(100), type: "ed25519", publicPem: ownerKey().publicPem });
+      expect(entry.label).to.equal("xy" + "n".repeat(62));
+      for (let i = 1; i < 64; i++) addOwner(file, { label: `o${i}`, type: "ed25519", publicPem: ownerKey().publicPem });
+      expect(loadOwners(file)).to.have.length(64);
+      expect(() => addOwner(file, { label: "one too many", type: "ed25519", publicPem: ownerKey().publicPem })).to.throw("64");
+      // A longer list written by hand is cut when read
+      const raw = JSON.parse(fs.readFileSync(file, "utf8"));
+      const extra = ownerKey();
+      raw.owners.push({ label: "l".repeat(500), keyHash: extra.keyHash, type: "ed25519", publicPem: extra.publicPem, roles: ["read"] });
+      fs.writeFileSync(file, JSON.stringify(raw));
+      expect(loadOwners(file)).to.have.length(64);
+    });
+
+    it("enters a key in the audit log by its subject, with a long label cut, and rebuilds what it logged from the subject only", () => {
+      const nodeDir = tmp();
+      const owners = path.join(nodeDir, "owner", "owners.json");
+      const make = () => new AgentServer({ ...AGENT_DEFAULTS, enabled: true, nodeDir }, undefined, SEPARATE_USER) as any;
+      const first = make();
+      const k = addOwner(owners, { label: "a".repeat(300) + "\u202E", type: "ed25519", publicPem: ownerKey().publicPem });
+      first.currentOwners();
+      const added = first.audit.read(undefined, 10).entries.find((e: any) => e.action === "owner.add");
+      expect(added.subject).to.deep.equal({ label: "a".repeat(64), keyHash: k.keyHash });
+      expect(added.detail).to.equal(undefined);
+      // A detail string that looks like an entry for another key adds nothing to what is logged
+      first.audit.append({ owner: { keyHash: null }, action: "owner.add", result: "ok", detail: `forged ${"f".repeat(64)}` });
+      const second = make();
+      second.currentOwners();
+      expect([...second.logged.keys()]).to.deep.equal([k.keyHash]);
+    });
+
+    it("writes at most 128 owner changes in one read and the rest at the next", () => {
+      const nodeDir = tmp();
+      const owners = path.join(nodeDir, "owner", "owners.json");
+      const agent = new AgentServer({ ...AGENT_DEFAULTS, enabled: true, nodeDir }, undefined, SEPARATE_USER) as any;
+      agent.logged = new Map();
+      for (let i = 0; i < 200; i++) agent.logged.set(`gone-${i}`, "x");
+      agent.currentOwners();
+      const count = () => agent.audit.read(undefined, 1000).entries.filter((e: any) => e.action === "owner.remove").length;
+      expect(count()).to.equal(128);
+      agent.ownersRead = 0;
+      agent.currentOwners();
+      expect(count()).to.equal(200);
+      expect(fs.existsSync(owners)).to.equal(false);
+    });
+
+    it("enters a key pinned between requests, from the agent's own 2 s read of the owners file", async function () {
+      this.timeout(10000);
+      const nodeDir = tmp();
+      const owners = path.join(nodeDir, "owner", "owners.json");
+      addOwner(owners, { label: "before", type: "ed25519", publicPem: ownerKey().publicPem });
+      const agent = new AgentServer({ ...AGENT_DEFAULTS, enabled: true, port: 0, nodeDir, node: "http://127.0.0.1:1" }, path.join(__dirname, "../packages/agent/src"), SEPARATE_USER);
+      await agent.listen();
+      try {
+        const k = addOwner(owners, { label: "between", type: "ed25519", publicPem: ownerKey().publicPem });
+        await new Promise((r) => setTimeout(r, 2600));
+        const subjects = agent.audit.read(undefined, 20).entries.filter((e) => e.action === "owner.add").map((e) => e.subject?.keyHash);
+        expect(subjects).to.include(k.keyHash);
+      } finally {
+        await agent.close();
+      }
+    });
+
+    it("checks the whole chain by reading only the current file and the segments that changed", () => {
+      const dir = tmp();
+      const file = path.join(dir, "audit.jsonl");
+      const log = new AuditLog(file, { maxBytes: 1500 });
+      for (let i = 0; i < 40; i++) log.append({ owner: { keyHash: null }, action: "read", result: 200 });
+      const checkpoint = `${file}.verified`;
+      expect(log.verifyIncremental(checkpoint)).to.include({ ok: true, count: 40 });
+      const segments = auditSegments(file);
+      const names = Object.keys(JSON.parse(fs.readFileSync(checkpoint, "utf8")));
+      expect(names).to.have.length(segments.length);
+      // A sealed segment with the size and time recorded is not read again
+      const stat = fs.statSync(segments[0]);
+      const original = fs.readFileSync(segments[0], "utf8");
+      fs.writeFileSync(segments[0], original.replace('"result":200', '"result":201'));
+      fs.utimesSync(segments[0], stat.atimeMs / 1000, stat.mtimeMs / 1000);
+      expect(log.verifyIncremental(checkpoint)).to.include({ ok: true, count: 40 });
+      expect(AuditLog.verify(file).chain.ok).to.equal(false);
+      // One that changed in size is read, and the break found
+      fs.writeFileSync(segments[0], original.replace('"result":200', '"result":2000'));
+      expect(log.verifyIncremental(checkpoint).ok).to.equal(false);
+      // New entries are added to the count
+      fs.writeFileSync(segments[0], original);
+      fs.utimesSync(segments[0], stat.atimeMs / 1000, stat.mtimeMs / 1000);
+      log.append({ owner: { keyHash: null }, action: "read", result: 200 });
+      expect(log.verifyIncremental(checkpoint)).to.include({ ok: true, count: 41 });
+    });
+  });
+
+  describe("capabilities and the config file at start", () => {
+    const config = { ...AGENT_DEFAULTS, enabled: true, nodeDir: "/node" };
+
+    it("reads CapEff from the status text", () => {
+      expect(parseCapEff("Name:\tx\nCapEff:\t0000000000000000\nCapBnd:\tffff\n")).to.equal(0n);
+      expect(parseCapEff("CapEff:\t00000000a80425fb\n")).to.equal(0xa80425fbn);
+      expect(parseCapEff("no such line")).to.equal(undefined);
+      expect(parseCapEff(undefined)).to.equal(undefined);
+    });
+
+    it("refuses any capability, and a config file or an owner folder ancestor the agent can write", () => {
+      expect(startRefusal(config, { ...SEPARATE_USER, status: () => "CapEff:\t0000000000000400\n" })).to.include("capabilities");
+      expect(startRefusal(config, { ...SEPARATE_USER, status: () => undefined })).to.equal(undefined);
+      expect(startRefusal({ ...config, configFile: "/node/agent.json" }, { ...SEPARATE_USER, canWrite: (f) => f === "/node/agent.json" })).to.include("config file");
+      expect(startRefusal({ ...config, configFile: "/node/agent.json" }, SEPARATE_USER)).to.equal(undefined);
+      const deep = { ...config, owners: "owner/sub/owners.json" };
+      expect(startRefusal(deep, { ...SEPARATE_USER, canWrite: (f) => f === "/node/owner/sub" })).to.include("writable");
+      expect(startRefusal(deep, { ...SEPARATE_USER, canWrite: (f) => f === "/node/owner" })).to.include("writable");
+    });
+
+    it("fails when the owner folder is missing, and takes the identity and group skips only from flags", () => {
+      expect(startRefusal(config, { ...SEPARATE_USER, exists: (f) => f !== "/node/owner" })).to.include("owner folder");
+      const dir = tmp();
+      fs.writeFileSync(path.join(dir, "agent.json"), JSON.stringify({ enabled: true, identity: "", group: "" }));
+      const fromFile = loadAgentConfig(path.join(dir, "agent.json"));
+      expect(fromFile.identity).to.equal(".identity");
+      expect(fromFile.group).to.equal("al-agent");
+      const flagged = loadAgentConfig(path.join(dir, "agent.json"), { identity: true, group: true });
+      expect([flagged.identity, flagged.group]).to.deep.equal(["", ""]);
+      expect(flagged.configFile).to.equal(path.join(dir, "agent.json"));
+    });
+  });
+
+  describe("the node's public config at start and reload", () => {
+    it("removes the file when the dashboard is off, and when writing it fails", () => {
+      const dir = tmp();
+      const file = path.join(dir, "owner", "config.public.json");
+      const on = { build: 1, dashboard: { enabled: true, exposeVolatile: true, publicConfig: file } };
+      syncPublicConfig(on);
+      expect(JSON.parse(fs.readFileSync(file, "utf8")).dashboard.exposeVolatile).to.equal(true);
+      syncPublicConfig({ ...on, dashboard: { ...on.dashboard, exposeVolatile: false } });
+      expect(JSON.parse(fs.readFileSync(file, "utf8")).dashboard.exposeVolatile).to.equal(false);
+      // A write that fails removes what was there before, and says so
+      const failing = { build: 1, dashboard: { enabled: true, publicConfig: file, get exposeVolatile(): boolean { throw new Error("cannot write"); } } };
+      expect(() => syncPublicConfig(failing)).to.throw("cannot write");
+      expect(fs.existsSync(file)).to.equal(false);
+      syncPublicConfig(on);
+      syncPublicConfig({ build: 1, dashboard: { enabled: false, publicConfig: file } });
+      expect(fs.existsSync(file)).to.equal(false);
     });
   });
 
@@ -736,7 +928,7 @@ describe("Node agent (activeagent)", () => {
       const a = agent as any;
       const count = (detail: string) => agent.audit.read(undefined, 1000).entries.filter((e) => e.detail === detail).length;
       const minute = Math.floor(Date.now() / 60000);
-      a.refusals = { minute, count: 0, ownerCount: 0, dropped: 0, collapsed: new Map() };
+      a.refusals = { minute, count: 0, ownerCount: 0, pinnedCount: 0, dropped: 0, collapsed: new Map() };
       for (let i = 0; i < 35; i++) a.refused({ keyHash: null }, "GET", "/o/x", 401, "budget-anon");
       for (let i = 0; i < 130; i++) a.refused({ keyHash: owner.keyHash }, "POST", "/o/x", 405, "budget-owner", "owner");
       expect(count("budget-anon")).to.equal(30);
@@ -746,16 +938,29 @@ describe("Node agent (activeagent)", () => {
       a.refusals.minute = minute - 1;
       a.flushDropped();
       expect(count("15 refusals not logged")).to.equal(1);
-      expect(a.refusals.count + a.refusals.ownerCount + a.refusals.dropped + a.refusals.collapsed.size).to.equal(0);
+      expect(a.refusals.count + a.refusals.ownerCount + a.refusals.pinnedCount + a.refusals.dropped + a.refusals.collapsed.size).to.equal(0);
       a.flushDropped();
       expect(count("15 refusals not logged")).to.equal(1);
+    });
+
+    it("gives failed requests that name a pinned key a budget apart from the unauthenticated one", () => {
+      const a = agent as any;
+      const count = (detail: string) => agent.audit.read(undefined, 1000).entries.filter((e) => e.detail === detail).length;
+      a.refusals = { minute: Math.floor(Date.now() / 60000), count: 0, ownerCount: 0, pinnedCount: 0, dropped: 0, collapsed: new Map() };
+      for (let i = 0; i < 500; i++) a.refused({ keyHash: null, claimed: "unpinned" }, "GET", "/o/x", 401, "flood-anon");
+      for (let i = 0; i < 130; i++) a.refused({ keyHash: owner.keyHash }, "GET", "/o/x", 401, "login-failure", "pinned");
+      expect(count("flood-anon")).to.equal(30);
+      expect(count("login-failure")).to.equal(120);
+      a.refusals.minute -= 1;
+      a.flushDropped();
+      expect(count("480 refusals not logged")).to.equal(1);
     });
 
     it("collapses repeated volatile refusals to a bounded number of lines whose counts add up", () => {
       const a = agent as any;
       const lines = () => agent.audit.read(undefined, 1000).entries.filter((e) => String(e.request?.path).startsWith("/o/vol"));
       const minute = Math.floor(Date.now() / 60000);
-      a.refusals = { minute, count: 0, ownerCount: 0, dropped: 0, collapsed: new Map() };
+      a.refusals = { minute, count: 0, ownerCount: 0, pinnedCount: 0, dropped: 0, collapsed: new Map() };
       const before = lines().length;
       // 10,000 refusals: two routes for the owner, one for another key
       for (let i = 0; i < 10000; i++) {
@@ -772,7 +977,7 @@ describe("Node agent (activeagent)", () => {
       const repeats = written.map((e) => Number(/(\d+) more in the minute/.exec(String(e.detail))?.[1] ?? 0)).reduce((x, y) => x + y, 0);
       expect(3 + repeats).to.equal(10005);
       // Distinct routes past the cap are counted, not written
-      a.refusals = { minute: Math.floor(Date.now() / 60000), count: 0, ownerCount: 0, dropped: 0, collapsed: new Map() };
+      a.refusals = { minute: Math.floor(Date.now() / 60000), count: 0, ownerCount: 0, pinnedCount: 0, dropped: 0, collapsed: new Map() };
       for (let i = 0; i < 200; i++) a.refused({ keyHash: owner.keyHash }, "GET", `/o/vol-${i}`, 403, "volatile data is not exposed", "collapse");
       expect(a.refusals.collapsed.size).to.equal(120);
       expect(a.refusals.dropped).to.equal(80);
@@ -940,7 +1145,7 @@ describe("Node agent (activeagent)", () => {
       first.currentOwners();
       first.ownersRead = 0;
       first.currentOwners();
-      expect(events(first).map((e: any) => [e.action, e.detail, e.owner.label])).to.deep.equal([["owner.add", `first ${a.keyHash}`, "agent"]]);
+      expect(events(first).map((e: any) => [e.action, e.subject, e.owner.label])).to.deep.equal([["owner.add", { label: "first", keyHash: a.keyHash }, "agent"]]);
       // A restart reads the log and adds nothing; a key removed while it was off is entered
       fs.writeFileSync(owners, JSON.stringify({ owners: [] }));
       const second = make();
