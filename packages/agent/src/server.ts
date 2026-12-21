@@ -788,8 +788,13 @@ export class AgentServer {
         return this.reply(res, this.approvals.begin(s.session, s.owner, body));
       case "/o/approve/finish":
         return this.reply(res, this.approvals.finish(s.session, s.owner, body));
-      case "/o/approve/cancel":
-        return this.reply(res, this.approvals.cancel(s.owner, body));
+      case "/o/approve/cancel": {
+        const r = this.approvals.cancel(s.owner, body);
+        const record = r.status === 200 ? this.approvals.get(body?.id) : undefined;
+        // The updater refuses a cancelled update or rollback approval from now on
+        if (record) (r.body as any).updaterNotified = await this.updates.revoke(record, s.owner);
+        return this.reply(res, r);
+      }
       case "/o/updates/propose":
       case "/o/updates/start":
       case "/o/updates/cancel":

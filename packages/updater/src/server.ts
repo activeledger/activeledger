@@ -52,6 +52,7 @@ const groupId = (name: string): number | undefined => {
  *   GET  /log?after=<seq>   the updater's own hash-chained log
  *   POST /propose           {component, action}: what an owner approves
  *   POST /start             {approval}: verified here, then run
+ *   POST /revoke            {approvalId, nonce}: an owner cancelled it; refused from now on
  *   POST /cancel            {runId}: before apply only
  *   POST /attest            {runId, signer, sig}: operator attestation
  *   POST /build-raise       always refused: never part of an update
@@ -122,6 +123,9 @@ export class UpdaterServer {
           return send(res, 200, await this.updater.propose(String(body?.component ?? ""), body?.action === "rollback" ? "rollback" : "update"));
         case "/start":
           return send(res, 202, await this.updater.start(body?.approval));
+        case "/revoke":
+          this.updater.revoke(String(body?.approvalId ?? ""), body?.nonce);
+          return send(res, 200, { ok: true });
         case "/cancel":
           return send(res, 200, { run: this.updater.cancel(String(body?.runId ?? "")) });
         case "/attest":

@@ -160,6 +160,19 @@ export class UpdatesClient {
     }
   }
 
+  /** Tells the updater that an owner cancelled an update or rollback approval */
+  public async revoke(record: { id: string; nonce: string; action: string }, owner: PasskeyOwner): Promise<boolean> {
+    if (!this.enabled() || !UPDATER_ACTIONS.includes(record.action)) return true;
+    try {
+      const r = await this.call("POST", "/revoke", { approvalId: record.id, nonce: record.nonce });
+      this.audit.append({ owner: { label: owner.label, keyHash: owner.keyHash, via: "session" }, action: "update.revoke", result: r.status, detail: record.id });
+      return r.status === 200;
+    } catch (e: any) {
+      this.audit.append({ owner: { label: owner.label, keyHash: owner.keyHash, via: "session" }, action: "update.revoke", result: "unreachable", detail: `${record.id}: ${String(e?.message ?? e)}`.slice(0, 240) });
+      return false;
+    }
+  }
+
   /** POST /o/updates/propose, /start and /cancel, for a passkey session */
   public async post(route: string, owner: PasskeyOwner, body: any): Promise<Reply> {
     if (!this.enabled()) return error(404, "no updater is configured");

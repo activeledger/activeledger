@@ -648,10 +648,19 @@ describe("Node agent passkeys and approvals", () => {
         await updater.start(copy).catch((e: any) => (replay = e.code));
         expect(replay).to.equal("REPLAY");
         // A copy with one bound field changed has no owner whose assertion verifies
-        const changed = { ...copy, nonce: "other-nonce", version: "5.15.0", params: { ...copy.params, integrity } };
+        const changed = { ...copy, state: "approved", nonce: "other-nonce", version: "5.15.0", params: { ...copy.params, integrity } };
         let forged = "";
         await updater.start(changed).catch((e: any) => (forged = e.code));
         expect(forged).to.equal("THRESHOLD");
+        // Cancelled by an owner: the agent tells the updater, which refuses the record even when it claims approved
+        const second = await approve(cookie1, owner1, { action: "update", target: proposal.body.target, params: { component: "engine", version: "5.15.0", integrity } });
+        const cancelled = await call("/o/approve/cancel", { body: { id: second.body.approval.id }, cookie: cookie1 });
+        expect(cancelled.body).to.include({ updaterNotified: true });
+        expect((await call("/o/updates/start", { body: { id: second.body.approval.id }, cookie: cookie1 })).status).to.equal(409);
+        const revived = { ...JSON.parse(JSON.stringify(agent.approvals.get(second.body.approval.id))), state: "approved" };
+        let revoked = "";
+        await updater.start(revived).catch((e: any) => (revoked = e.code));
+        expect(revoked).to.equal("REVOKED");
         const view = await call("/o/updates", { cookie: cookie1 });
         expect(view.body.run).to.include({ approvalId: r.body.approval.id });
         expect(view.body.logChain).to.include({ ok: true, mirrorBroken: false });

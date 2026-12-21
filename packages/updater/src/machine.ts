@@ -123,6 +123,7 @@ export interface UpdaterOptions {
 export class Updater {
   public readonly log: AuditLog;
   private nonces: NonceStore;
+  private revoked: NonceStore;
   private releases: Releases;
   private state: State;
   private driving?: Promise<void>;
@@ -136,6 +137,7 @@ export class Updater {
     ensurePrivateDir(this.p("staging"));
     this.log = new AuditLog(this.p("update-log.jsonl"), { lockTimeoutMs: 2000 });
     this.nonces = new NonceStore(this.p("nonces.json"));
+    this.revoked = new NonceStore(this.p("revoked.json"));
     this.releases = new Releases(config.stateDir, config.installRoot, config.backupsKeep);
     this.state = readJson<State>(this.p("state.json"), { run: null, history: [] });
   }
@@ -340,7 +342,7 @@ export class Updater {
     }
     let verified: ReturnType<typeof verifyApproval>;
     try {
-      verified = verifyApproval(approval, { action, component, version: to.version, target: to.target, integrity: to.integrity, sha256: to.sha256 }, this.config, this.nonces, this.now());
+      verified = verifyApproval(approval, { action, component, version: to.version, target: to.target, integrity: to.integrity, sha256: to.sha256 }, this.config, this.nonces, this.now(), this.revoked);
     } catch (e: any) {
       this.write("update.refuse", e instanceof ApprovalError ? e.code : "INTERNAL", `${approval?.id ?? "?"}: ${e?.message ?? e}`);
       throw e;
@@ -408,6 +410,17 @@ export class Updater {
     run.attested = signer!.id;
     this.save();
     this.write("update.attest", "ok", `signer ${signer!.id}`, run);
+  }
+
+  /**
+   * An owner cancelled an approval: its nonce is refused from now on. A
+   * revocation can only refuse, so it needs no signature; the agent's audit
+   * entry names the owner.
+   */
+  public revoke(approvalId: string, nonce: string): void {
+    if (typeof nonce !== "string" || !/^[A-Za-z0-9_-]{8,64}$/.test(nonce)) throw new UpdateError("BAD_REQUEST", "nonce is required", 400);
+    this.revoked.add(nonce);
+    this.write("approval.revoke", "ok", `approval ${String(approvalId).slice(0, 40)}`);
   }
 
   /** A build raise is never part of an update */

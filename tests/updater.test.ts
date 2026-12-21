@@ -316,6 +316,20 @@ describe("Updater (activeupdate)", () => {
       expect(new NonceStore(path.join(dir, "nonces.json")).has(rec.nonce)).to.equal(true);
     });
 
+    it("refuses an approval the agent does not hold as approved, and one an owner revoked", () => {
+      expect(code(makeApproval([a], { ...fields, state: "cancelled" }))).to.equal("NOT_APPROVED");
+      const revoked = new NonceStore(path.join(dir, "revoked.json"));
+      const rec = makeApproval([a], fields);
+      revoked.add(rec.nonce);
+      let c = "";
+      try {
+        verifyApproval(rec, expect1, config, nonces, Date.now(), revoked);
+      } catch (e: any) {
+        c = e.code;
+      }
+      expect(c).to.equal("REVOKED");
+    });
+
     it("refuses another action, component, version, target, hash or node", () => {
       const rec = makeApproval([a], fields);
       expect(code(rec, { ...expect1, action: "rollback" })).to.equal("MISMATCH");

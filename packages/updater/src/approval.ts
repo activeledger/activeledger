@@ -29,7 +29,7 @@ import { APPROVAL_TTL_MS, ApprovalRecord, PasskeyStore, WebAuthnError, b64url, b
 import { UpdaterConfig } from "./config";
 import { NonceStore } from "./store";
 
-export type ApprovalCode = "NOT_APPROVED" | "EXPIRED" | "REPLAY" | "OUTSIDE_WINDOW" | "THRESHOLD" | "MISMATCH" | "CANCEL_WINDOW";
+export type ApprovalCode = "NOT_APPROVED" | "EXPIRED" | "REPLAY" | "OUTSIDE_WINDOW" | "THRESHOLD" | "MISMATCH" | "CANCEL_WINDOW" | "REVOKED";
 
 export class ApprovalError extends Error {
   constructor(
@@ -69,7 +69,8 @@ export const verifyApproval = (
   expect: ApprovalExpect,
   config: UpdaterConfig,
   nonces: NonceStore,
-  now: number
+  now: number,
+  revoked?: NonceStore
 ): { owners: { keyHash: string; label: string }[]; breakGlass: string | null } => {
   if (!record || typeof record !== "object" || typeof record.nonce !== "string" || !Array.isArray(record.grants)) throw new ApprovalError("NOT_APPROVED", "not an approval");
   if (record.node !== config.nodeId) throw new ApprovalError("MISMATCH", "the approval is for another node");
@@ -84,6 +85,8 @@ export const verifyApproval = (
   if (!Number.isFinite(issued) || !Number.isFinite(expires) || issued > now + SKEW_MS || expires - issued > APPROVAL_TTL_MS) throw new ApprovalError("NOT_APPROVED", "the approval's times are not valid");
   if (expires <= now) throw new ApprovalError("EXPIRED", `the approval expired at ${record.expiresAt}`);
   if (nonces.has(record.nonce)) throw new ApprovalError("REPLAY", "this approval was already used");
+  if (revoked?.has(record.nonce)) throw new ApprovalError("REVOKED", "an owner cancelled this approval");
+  if (record.state !== "approved") throw new ApprovalError("NOT_APPROVED", `the approval is ${String(record.state).slice(0, 20)}`);
 
   const store = new PasskeyStore(config.approvals.passkeys);
   store.reload();
