@@ -987,6 +987,34 @@ describe("Updater (activeupdate)", () => {
       expect((await u.status()).components[0].previous.rollback).to.include("runs up to build 51400");
     });
 
+    it("checks the roll slot again before apply, gives handlers the slot, and refuses a slot outside every action window", async () => {
+      const now = new Date();
+      const hhmm = (d: Date) => `${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")}`;
+      const roll = { start: hhmm(now), timezone: "UTC", order: ["node1"], slotMinutes: 30 };
+      const config = await setup({}, { roll });
+      let shift = 0;
+      const u = new Updater(config, { ca, now: () => Date.now() + shift });
+      const slot = u.slot()!;
+      expect(Date.parse(slot.start)).to.be.at.most(Date.now());
+      expect(Date.parse(slot.end) - Date.parse(slot.start)).to.equal(30 * 60_000);
+      // Staging ran past the end of the slot
+      const stage = (u as any).stage.bind(u);
+      (u as any).stage = async (run: any) => {
+        await stage(run);
+        shift = 2 * 3600_000;
+      };
+      await u.start(approvalFor());
+      await u.settled();
+      expect((await u.status()).run.error.code).to.equal("OUTSIDE_SLOT");
+      expect(pointedVersion(config.installRoot)).to.equal("5.14.0");
+      // An action window that never meets the slot
+      const away = new Date(now.getTime() + 6 * 3600_000);
+      const c2 = await setup({}, { roll, approvals: { ...config.approvals, actionWindows: parseActionWindows({ timezone: "UTC", windows: [{ days: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], hours: `${hhmm(away)}-${hhmm(new Date(away.getTime() + 60_000))}` }] }) } });
+      let refused = "";
+      await new Updater(c2, { ca }).start(approvalFor()).catch((e: any) => (refused = e.message));
+      expect(refused).to.include("falls outside every update action window");
+    });
+
     it("refuses outside this node's roll slot and never raises the build", async () => {
       const now = new Date();
       const later = `${String((now.getUTCHours() + 2) % 24).padStart(2, "0")}:00`;

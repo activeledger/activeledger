@@ -27,7 +27,7 @@ import * as https from "https";
 import * as path from "path";
 import { createHash, createPublicKey, randomBytes, verify } from "crypto";
 import { ActiveCrypto } from "@activeledger/activecrypto";
-import { ApprovalRecord, AuditEntry, AuditLog, localTime } from "@activeledger/activeagent";
+import { ApprovalRecord, AuditEntry, AuditLog, localTime, windowRefusal } from "@activeledger/activeagent";
 import { UpdaterConfig } from "./config";
 import { Catalog, CatalogEntry, CatalogError, StoredSequence, availableUpdate, entryRefusal, findEntry, verifyCatalog } from "./catalog";
 import { FetchError, TARBALL_TYPES, fetchJson, fetchVerified, tarballUrl } from "./fetch";
@@ -361,6 +361,11 @@ export class Updater {
       if (refusal) throw new UpdateError(refusal.code, refusal.reason);
       to = { version: entry.version, target: entry.target, integrity: entry.integrity ?? null, sha256: entry.sha256 ?? null, dir: null, maxBuild: entry.maxBuild, notes: entry.notes, entry };
     }
+    const slotWindow = this.slotWindowRefusal(action);
+    if (slotWindow) {
+      this.write("update.refuse", "OUTSIDE_WINDOW", slotWindow);
+      throw new UpdateError("OUTSIDE_WINDOW", slotWindow);
+    }
     let verified: ReturnType<typeof verifyApproval>;
     try {
       verified = verifyApproval(approval, { action, component, version: to.version, target: to.target, integrity: to.integrity, sha256: to.sha256 }, this.config, this.nonces, this.now(), this.revoked, this.firstSeen(approval?.nonce));
@@ -527,6 +532,30 @@ export class Updater {
   }
 
   /** Inside this node's roll slot today, in the roll's timezone; undefined when no roll is configured */
+  /** This node's roll slot that contains now, or the next one; null when no roll is configured */
+  public slot(): { start: string; end: string } | null {
+    const roll = this.config.roll;
+    if (!roll) return null;
+    const index = roll.order.indexOf(this.config.nodeId);
+    const [h, m] = roll.start.split(":").map(Number);
+    const start = h * 60 + m + index * roll.slotMinutes;
+    const now = this.now();
+    const minute = localTime(roll.timezone || "UTC", new Date(now)).minute;
+    const since = ((minute - start) % 1440 + 1440) % 1440;
+    const startMs = Math.floor(now / 60_000) * 60_000 - (since < roll.slotMinutes ? since : since - 1440) * 60_000;
+    return { start: new Date(startMs).toISOString(), end: new Date(startMs + roll.slotMinutes * 60_000).toISOString() };
+  }
+
+  /** Why the slot cannot be used for this action: no minute of it is inside the action windows */
+  private slotWindowRefusal(action: string): string | undefined {
+    const slot = this.slot();
+    if (!slot || !this.config.approvals.actionWindows) return undefined;
+    for (let t = Date.parse(slot.start); t < Date.parse(slot.end); t += 60_000) {
+      if (!windowRefusal(this.config.approvals.actionWindows, action, new Date(t))) return undefined;
+    }
+    return `this node's roll slot (${slot.start} to ${slot.end}) falls outside every ${action} action window`;
+  }
+
   private slotRefusal(): string | undefined {
     const roll = this.config.roll;
     if (!roll) return undefined;
@@ -643,6 +672,9 @@ export class Updater {
   }
 
   private async apply(run: Run): Promise<void> {
+    // Staging can take long: the slot is checked again before anything changes
+    const late = this.slotRefusal();
+    if (late) throw new StepFailure("OUTSIDE_SLOT", late);
     run.phase = "apply";
     this.save();
     const backup = this.releases.backup(run.component, run.from ?? undefined, run.action, run.approvalId);
@@ -806,7 +838,7 @@ export class Updater {
         entry: run.to.entry,
         approval: { id: run.approvalId, action: run.action, component: run.component, version: run.to.version, target: run.to.target, sha256: run.to.sha256 },
         nonce: run.nonce,
-        slot: null,
+        slot: this.slot(),
         deadline: new Date(this.now() + (comp.timeouts[phase] ?? 600) * 1000).toISOString(),
         artifact: run.artifact ? { path: run.artifact, size: fs.statSync(run.artifact).size } : null,
       },
