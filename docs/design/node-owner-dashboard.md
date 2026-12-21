@@ -24,7 +24,7 @@ Goals:
 - **Updates follow a gate (R5).** Each update runs preflight, apply, a committed test transaction, a check that stores agree, and a check for a clean log, and rolls back on failure. This covers every component: the engine, the restore service, and any extra the operator declares (a gateway image next to the node, say). Raising `build` is a separate approval (R6).
 - **Config drift is shown read-only (R7).** Linux and Docker are supported first (R8).
 - **Plain language and accessibility (R9).** The dashboard meets WCAG 2.2 AA.
-- **Local or private access only (R10).**
+- **Local access by default; direct remote access over HTTPS only when the owner turns it on, with no third party in between (R10).**
 - **Volatile data stays hidden.** It is shown only if a flag in the agent's own config turns it on.
 
 Non-goals:
@@ -39,7 +39,7 @@ Non-goals:
 
 Each item is something the design must guarantee.
 
-- **Network callers.** The agent and updater listen on loopback, or on an interface the owner names, over HTTPS. A request not signed by an owner key pinned on this node gets a 401 and nothing more.
+- **Network callers.** The agent and updater listen on loopback. Remote callers reach the agent only through the TLS-terminating reverse proxy, when the owner has turned it on (see "Auth for phone and tablet use"). A request not signed by an owner key pinned on this node gets a 401 and nothing more.
 - **Captured requests.** A signature covers method, Host, path, query, body hash, key and timestamp. It is valid for 60 seconds and accepted once.
 - **Other local users.** Secrets are protected by file permissions and separate system users, not by the agent's own code.
   - The secrets are `.identity`, the attest keys, `security.adminToken`, the credentials in `db.url`, `:volatile` documents and anything in the profile's `extraSecrets`.
@@ -115,8 +115,7 @@ activeupdate  own user or host unit
   - It is signed only after a confirmation screen showing what changes, the risk, how to undo it, and the hash.
   - **One approval runs the whole roll gate with no further taps.** Rollback needs no approval either.
 - **Read token.** Decision: add `security.readToken`. It covers the detailed `/a/status` and `/a/locks` and the read-only hybrid routes, but never ban, tier or reload, so the agent never holds `adminToken`. Recommended.
-- **Reaching the dashboard (R10, R11).** It binds to `127.0.0.1` by default. Remote use goes over HTTPS on a private network or VPN, or a signed remote channel with a pinned key. There is no built-in relay.
-  - Decision: certificates. A local CA made at install that the tablet must trust, a certificate from the owner's VPN or tunnel, or both.
+- **Reaching the dashboard (R10, R11).** The agent binds to `127.0.0.1`. Remote use is direct HTTPS to the node's host through a standard TLS-terminating reverse proxy, opt-in and off by default, with passkey login (see "Auth for phone and tablet use"). No third party (VPN provider, tunnel service or relay) sits between the owner and the node.
 - **Decision: tablet authentication.**
   - Option 1, passkeys (WebAuthn): they survive storage clearing and use the device's secure hardware, but the signature format differs from the hybrid one.
   - Option 2, a pinned WebCrypto key: the same scheme as everything else, but lost if Safari clears storage.
@@ -632,9 +631,20 @@ These rules apply to every action that changes the node or its host: a config ed
   - it is single-use and expires in under 60 s;
   - the assertion must carry the user-verified flag and a sign count above the stored one (or zero on both, for authenticators that do not count).
 - **Two-owner approval (optional).** The profile may require a second owner's step-up approval for an upgrade or a build raise. The first approval waits for the second up to its own expiry; the dashboard shows a visible cancel window before apply starts, and either owner can cancel inside it.
-- **TLS first.** WebAuthn and WebCrypto need a secure context. Any address other than loopback is HTTPS before passkeys are offered. Remote reach is through a private network (VPN) or a signed remote channel with a pinned key; the agent is never bound to a public port.
+- **Direct HTTPS, no third parties.** Owner decision: remote reach uses no third-party service. The design is direct HTTPS to the node's host:
+  - a standard TLS-terminating reverse proxy in front of the agent, which stays on loopback;
+  - opt-in and off by default: a public port is opened only behind that proxy, with passkey login, and only when the owner turns it on;
+  - passkey login, then step-up approvals for every action (below);
+  - login attempts rate-limited per client address;
+  - a failed login from an address not seen before writes a prominent audit entry, shown on the page;
+  - the login code gets its own security review before remote access is documented as safe on a public address.
+- **TLS first.** WebAuthn and WebCrypto need a secure context, so passkeys are offered only over HTTPS (or on loopback).
+- **External touchpoints that remain.** Each is a decision for the owner or the network:
+  - Decision: the TLS certificate. A public CA through ACME (the CA sees the hostname; the proxy renews), a certificate the owner supplies, or a private CA installed on each owner device.
+  - Decision: the DNS hostname. A name in a domain the owner or the network controls, pointing at the node's host; or none, with the certificate on the IP address (private CA only).
+  - Decision: distribution. Releases come from npm and GitHub; the installer and updater check each artifact's hash and signature against the pinned keys, so the registry is trusted for availability only.
 - **Verification with node crypto.** WebAuthn assertions (authenticator data, client data JSON, the signature over both, the RP id hash, origin and challenge checks) are verified with node's own `crypto` module, with no new runtime dependency. That code is reviewed separately before it is enabled.
-- Decision: remote reach. A VPN the owner already runs (WireGuard, Tailscale) with the agent on its private address, or a relay that carries only the signed remote channel. Recommended: VPN first; the relay only if owners cannot run a VPN.
+- Decision (taken): remote reach is direct HTTPS with passkeys, with no third parties. A relay stays a possible later option, run only by the network's own operators; it is not part of the first version.
 - Decision: two-owner thresholds. Which actions need two owners by default (recommended: build raise always; upgrade when the profile says so; pause and restart never), and whether a node with a single owner may then do them at all (recommended: no for a build raise).
 
 ## Remote setup, neighbourhood edits and "copy our entry"
