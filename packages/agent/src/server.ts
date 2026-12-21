@@ -131,6 +131,7 @@ const POST_ROUTES = new Set([
   "/o/approve/cancel",
   "/o/approve/apply",
   "/o/updates/propose",
+  "/o/updates/link",
   "/o/updates/start",
   "/o/updates/cancel",
 ]);
@@ -823,6 +824,7 @@ export class AgentServer {
         return this.reply(res, r);
       }
       case "/o/updates/propose":
+      case "/o/updates/link":
       case "/o/updates/start":
       case "/o/updates/cancel":
         return this.reply(res, await this.updates.post(pathname, s.owner, body));

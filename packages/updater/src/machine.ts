@@ -29,7 +29,7 @@ import { createHash, createPublicKey, randomBytes, verify } from "crypto";
 import { ActiveCrypto } from "@activeledger/activecrypto";
 import { ApprovalRecord, AuditEntry, AuditLog, localTime, windowRefusal } from "@activeledger/activeagent";
 import { UpdaterConfig, PROCESS_UPDATER_ACCESS, UpdaterAccess, writableInChain } from "./config";
-import { Catalog, CatalogEntry, CatalogError, StoredSequence, availableUpdate, compareVersions, entryRefusal, findEntry, verifyCatalog } from "./catalog";
+import { Catalog, CatalogEntry, CatalogError, StoredSequence, availableUpdate, compareVersions, entryRefusal, findEntry, verifyCatalog, entryHash } from "./catalog";
 import { FetchError, TARBALL_TYPES, fetchJson, fetchVerified, tarballUrl } from "./fetch";
 import { listTarball } from "./tarball";
 import { Installed, Releases, installRelease, readPointer, releaseComplete, switchPointer } from "./install";
@@ -275,7 +275,7 @@ export class Updater {
     const components = this.components().map(({ id, kind }) => {
       const inst = this.installed(id);
       const avail = c.catalog
-        ? availableUpdate(c.catalog, { component: id, target: this.config.target, installed: inst?.version, minVersion: this.config.catalog.minVersions[id], firstInstall: this.config.firstInstall.includes(id), currentBuild: build })
+        ? availableUpdate(c.catalog, { component: id, target: this.config.target, installed: inst?.version, minVersion: this.config.catalog.minVersions[id], firstInstall: this.config.firstInstall.includes(id), now: this.now(), currentBuild: build })
         : { refused: [] };
       return {
         id,
@@ -342,7 +342,7 @@ export class Updater {
     if (!kind) throw new UpdateError("UNKNOWN", `${component} is not a component this updater manages`, 404);
     const inst = this.installed(component);
     const build = (await this.nodeStatus().catch(() => undefined))?.node?.build;
-    const avail = availableUpdate(c.catalog, { component, target: this.config.target, installed: inst?.version, minVersion: this.config.catalog.minVersions[component], firstInstall: this.config.firstInstall.includes(component), currentBuild: build });
+    const avail = availableUpdate(c.catalog, { component, target: this.config.target, installed: inst?.version, minVersion: this.config.catalog.minVersions[component], firstInstall: this.config.firstInstall.includes(component), now: this.now(), currentBuild: build });
     if (!avail.entry) throw new UpdateError("NONE", "no newer release is available for this node", 404);
     const e = avail.entry;
     const signerRefusal = kind === "external" ? this.externalSignerRefusal(component, c.signers ?? []) : undefined;
@@ -385,10 +385,12 @@ export class Updater {
       const params = (approval.params ?? {}) as any;
       const entry = findEntry(c.catalog, { component, version: String(approval.version), target: approval.target, integrity: params.integrity ?? null, sha256: approval.sha256 ?? null });
       if (!entry) throw new UpdateError("NOT_IN_CATALOG", "the approved component, version, target and hash are not an entry of the signed catalog");
+      // A deep link's checksum, bound into the approval, must name this entry
+      if (params.linkSha256 !== undefined && params.linkSha256 !== entryHash(entry)) throw new UpdateError("URL_CHECKSUM", "the link's sha256 is not the signed entry's hash");
       const signerRefusal = kind === "external" ? this.externalSignerRefusal(component, c.signers ?? []) : undefined;
       if (signerRefusal) throw new UpdateError("SIGNERS", signerRefusal);
       const build = (await this.nodeStatus().catch(() => undefined))?.node?.build;
-      const refusal = entryRefusal(c.catalog, entry, { component, target: this.config.target, installed: inst?.version, minVersion: this.config.catalog.minVersions[component], firstInstall: this.config.firstInstall.includes(component), currentBuild: build });
+      const refusal = entryRefusal(c.catalog, entry, { component, target: this.config.target, installed: inst?.version, minVersion: this.config.catalog.minVersions[component], firstInstall: this.config.firstInstall.includes(component), now: this.now(), currentBuild: build });
       if (refusal) throw new UpdateError(refusal.code, refusal.reason);
       to = { version: entry.version, target: entry.target, integrity: entry.integrity ?? null, sha256: entry.sha256 ?? null, dir: null, maxBuild: entry.maxBuild, notes: entry.notes, entry };
     }

@@ -223,7 +223,9 @@ export class Approvals {
       const integrity = params.integrity === undefined || params.integrity === null ? null : String(params.integrity);
       if (integrity !== null && !/^sha512-[A-Za-z0-9+/]{86}==$/.test(integrity)) return "params.integrity must be sha512-<base64>";
       if (integrity === null && sha256 === null) return "params.integrity or params.sha256 is required";
-      return { params: { component, integrity }, version, sha256 };
+      // A deep link's checksum is signed with the rest, and the updater checks it against the catalog entry
+      if (params.linkSha256 !== undefined && !/^([0-9a-f]{64}|[0-9a-f]{128})$/.test(String(params.linkSha256))) return "params.linkSha256 must be 64 or 128 hex characters";
+      return { params: { component, integrity, ...(params.linkSha256 !== undefined ? { linkSha256: String(params.linkSha256) } : {}) }, version, sha256 };
     }
     // test-noop: before and after are shown in the dialog and bound, nothing else is done with them
     const text = (v: unknown) => (v === undefined ? undefined : String(v).slice(0, 200));

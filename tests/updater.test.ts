@@ -30,6 +30,7 @@ import {
   releaseDir,
   runHandler,
   runCommand,
+  entryHash,
   handlerTimeoutMs,
   lockfileRefusal,
   checkStatusOwner,
@@ -151,6 +152,13 @@ describe("Updater (activeupdate)", () => {
         why = e.message;
       }
       expect(why).to.include("shrinkwrap must be the sha256");
+      let bad = "";
+      try {
+        verify(signed(baseCatalog([{ validUntil: "someday" }])));
+      } catch (e: any) {
+        bad = e.message;
+      }
+      expect(bad).to.include("validUntil must be an ISO time");
       expect(codeOf(() => verify(signed(baseCatalog([{ shrinkwrap: "ab".repeat(32) }]))))).to.equal("OK");
     });
 
@@ -199,6 +207,13 @@ describe("Updater (activeupdate)", () => {
       expect(entryRefusal(c, e, { ...check, installed: undefined })?.code).to.equal("DOWNGRADE");
       expect(entryRefusal(c, e, { ...check, installed: "garbage" })?.code).to.equal("DOWNGRADE");
       expect(entryRefusal(c, e, { ...check, installed: undefined, firstInstall: true })).to.equal(undefined);
+      // An entry's own validity times
+      const past = new Date(Date.now() - 1000).toISOString();
+      const later = new Date(Date.now() + 3600_000).toISOString();
+      expect(entryRefusal(c, { ...e, validUntil: past }, check)?.code).to.equal("EXPIRED");
+      expect(entryRefusal(c, { ...e, validFrom: later }, check)?.code).to.equal("NOT_YET");
+      expect(entryRefusal(c, { ...e, validFrom: past, validUntil: later }, check)).to.equal(undefined);
+      expect(entryHash({ sha256: null as any, integrity: `sha512-${Buffer.alloc(64, 1).toString("base64")}` })).to.equal("01".repeat(64));
       expect(entryRefusal(c, { ...e, target: "linux-arm64-node24" }, check)?.code).to.equal("WRONG_TARGET");
       expect(entryRefusal(c, { ...e, minBuild: 51500 }, { ...check, currentBuild: 51400 })?.code).to.equal("BUILD");
       const many = baseCatalog([{ version: "5.15.0" }, { version: "5.16.0" }, { version: "5.17.0", target: "other" }]);
@@ -898,6 +913,11 @@ describe("Updater (activeupdate)", () => {
       let other = "";
       await u.start(approvalFor({ version: "5.16.0" })).catch((e) => (other = e.code));
       expect(other).to.equal("NOT_IN_CATALOG");
+      // A link checksum bound into the approval must be the entry's hash
+      await u.settled();
+      let link = "";
+      await u.start(approvalFor({ params: { component: "engine", integrity: integrityOf(tarballs.get("5.15.0")!), linkSha256: "0".repeat(64) } })).catch((e) => (link = e.code));
+      expect(link).to.equal("URL_CHECKSUM");
     });
 
     it("rolls back automatically when the health gate fails: the pointer flips back, the node restarts on the previous release", async () => {

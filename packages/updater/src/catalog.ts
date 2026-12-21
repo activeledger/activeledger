@@ -40,6 +40,9 @@ export interface CatalogEntry {
   target: string;
   /** npm integrity of the tarball: sha512-<base64> */
   integrity?: string;
+  /** When this entry may be installed from and until (ISO times); the catalog's own expiry also applies */
+  validFrom?: string;
+  validUntil?: string;
   /** npm-package: sha256 (hex) of the npm-shrinkwrap.json inside the tarball; dependencies install from it alone */
   shrinkwrap?: string;
   /** For an external component: the https link and the sha256 of its bytes */
@@ -140,6 +143,7 @@ const shapeRefusal = (c: any): string | undefined => {
     if (!isVersion(e.version)) return `entry ${e.component}: version is not x.y.z`;
     if (typeof e.target !== "string" || !e.target || e.target.length > 128) return `entry ${e.component}: target is required`;
     if (e.kind === "npm-package" && !(typeof e.integrity === "string" && /^sha512-[A-Za-z0-9+/]{86}==$/.test(e.integrity))) return `entry ${e.component}: integrity must be sha512-<base64>`;
+    for (const t of ["validFrom", "validUntil"] as const) if (e[t] !== undefined && (typeof e[t] !== "string" || Number.isNaN(Date.parse(e[t])))) return `entry ${e.component}: ${t} must be an ISO time`;
     if (e.kind === "npm-package" && !(typeof e.shrinkwrap === "string" && /^[0-9a-f]{64}$/.test(e.shrinkwrap))) return `entry ${e.component}: shrinkwrap must be the sha256 (hex) of the package's npm-shrinkwrap.json`;
     if (e.kind === "external" && !(typeof e.sha256 === "string" && /^[0-9a-f]{64}$/.test(e.sha256))) return `entry ${e.component}: sha256 must be 64 hex characters`;
     if (e.url !== undefined && !(typeof e.url === "string" && e.url.startsWith("https://"))) return `entry ${e.component}: url must be https`;
@@ -196,7 +200,7 @@ export const verifyCatalog = (raw: unknown, opts: { signers: Signer[]; threshold
 
 // ---- entries
 
-export type EntryCode = "NOT_IN_CATALOG" | "REVOKED" | "DOWNGRADE" | "BELOW_MINIMUM" | "WRONG_TARGET" | "BUILD";
+export type EntryCode = "NOT_IN_CATALOG" | "EXPIRED" | "NOT_YET" | "REVOKED" | "DOWNGRADE" | "BELOW_MINIMUM" | "WRONG_TARGET" | "BUILD";
 
 export interface EntryCheck {
   component: string;
@@ -204,15 +208,24 @@ export interface EntryCheck {
   installed?: string;
   minVersion?: string;
   currentBuild?: number;
+  /** Now, for the entry's own validity times */
+  now?: number;
   /** The host allows installing this component with no installed version recorded */
   firstInstall?: boolean;
 }
+
+/** The hash a deep link names for an entry: its sha256, or the hex of its sha512 integrity */
+export const entryHash = (entry: Pick<CatalogEntry, "sha256" | "integrity">): string =>
+  entry.sha256 ?? Buffer.from(String(entry.integrity ?? "").replace(/^sha512-/, ""), "base64").toString("hex");
 
 /** Why an entry may not be installed here, or undefined */
 export const entryRefusal = (catalog: Catalog, entry: CatalogEntry, check: EntryCheck): { code: EntryCode; reason: string } | undefined => {
   if (entry.component !== check.component) return { code: "NOT_IN_CATALOG", reason: `the entry is for ${entry.component}, not ${check.component}` };
   if (entry.target !== check.target) return { code: "WRONG_TARGET", reason: `the entry is for ${entry.target}; this node runs ${check.target}` };
   if (catalog.revoked.some((r) => r.component === entry.component && r.version === entry.version)) return { code: "REVOKED", reason: `${entry.component} ${entry.version} is revoked` };
+  const now = check.now ?? Date.now();
+  if (entry.validUntil && Date.parse(entry.validUntil) <= now) return { code: "EXPIRED", reason: `${entry.version} was valid until ${entry.validUntil}` };
+  if (entry.validFrom && Date.parse(entry.validFrom) > now + 60_000) return { code: "NOT_YET", reason: `${entry.version} is valid from ${entry.validFrom}` };
   if (check.installed !== undefined && !isVersion(check.installed)) return { code: "DOWNGRADE", reason: `the installed version (${String(check.installed).slice(0, 40)}) cannot be read as x.y.z` };
   if (check.installed === undefined && !check.firstInstall) return { code: "DOWNGRADE", reason: "no installed version is recorded; list the component in firstInstall on the host for a first install" };
   if (check.installed && compareVersions(entry.version, check.installed) <= 0) {

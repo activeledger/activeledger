@@ -206,6 +206,26 @@ export class UpdatesClient {
         this.audit.append({ owner: who, action: "update.propose", result: r.status, detail: `${body?.action ?? "update"} ${String(body?.component ?? "").slice(0, 40)}: ${r.body?.version ?? r.body?.error ?? ""}`.slice(0, 240) });
         return { status: r.status, body: r.body };
       }
+      if (route === "/o/updates/link") {
+        // A release link: ?component=<id>#sha256=<hex> (or sha256 in the query): the entry's sha256, or for an npm
+        // release the hex of its sha512 integrity. It must be the hash of the entry the signed catalog offers
+        let link: URL;
+        try {
+          link = new URL(String(body?.url ?? ""));
+        } catch {
+          return { status: 400, body: { error: "the link is not a URL", code: "URL_CHECKSUM" } };
+        }
+        const sha = new URLSearchParams(link.hash.replace(/^#/, "")).get("sha256") ?? link.searchParams.get("sha256") ?? "";
+        if (!/^([0-9a-f]{64}|[0-9a-f]{128})$/.test(sha)) return { status: 400, body: { error: "the link carries no sha256", code: "URL_CHECKSUM" } };
+        const component = link.searchParams.get("component") ?? "engine";
+        const r = await this.call("POST", "/propose", { component, action: "update" });
+        if (r.status !== 200) return { status: r.status, body: r.body };
+        const hash = r.body.sha256 ?? Buffer.from(String(r.body.integrity ?? "").replace(/^sha512-/, ""), "base64").toString("hex");
+        const match = hash === sha;
+        this.audit.append({ owner: who, action: "update.link", result: match ? 200 : 409, detail: `${component.slice(0, 40)} ${r.body.version ?? ""}` });
+        if (!match) return { status: 409, body: { error: "the link's sha256 is not the hash of the release the signed catalog offers", code: "URL_CHECKSUM" } };
+        return { status: 200, body: { ...r.body, linkSha256: sha } };
+      }
       if (route === "/o/updates/start") {
         const ready = this.approvals.ready(owner, body);
         if ("status" in ready) return ready;

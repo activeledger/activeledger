@@ -633,6 +633,13 @@ describe("Node agent passkeys and approvals", () => {
         expect(offered.body.catalog).to.include({ ok: true, sequence: 1 });
         expect(offered.body.components[0].available).to.include({ version: "5.15.0" });
         const proposal = await call("/o/updates/propose", { body: { component: "engine" }, cookie: cookie1 });
+        // A release link must carry the hash of the entry the signed catalog offers
+        const hex = Buffer.from(integrity.replace(/^sha512-/, ""), "base64").toString("hex");
+        const wrongLink = await call("/o/updates/link", { body: { url: `https://releases.example/al?component=engine#sha256=${"0".repeat(64)}` }, cookie: cookie1 });
+        expect(wrongLink.status).to.equal(409);
+        expect(wrongLink.body.code).to.equal("URL_CHECKSUM");
+        const goodLink = await call("/o/updates/link", { body: { url: `https://releases.example/al?component=engine#sha256=${hex}` }, cookie: cookie1 });
+        expect(goodLink.body).to.include({ version: "5.15.0", linkSha256: hex });
         expect(proposal.body).to.include({ version: "5.15.0", integrity, from: "5.14.0" });
         const r = await approve(cookie1, owner1, { action: "update", target: proposal.body.target, params: { component: "engine", version: "5.15.0", integrity } });
         expect(r.body.approval.state).to.equal("approved");
