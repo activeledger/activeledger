@@ -324,6 +324,30 @@ describe("Node agent (activeagent)", () => {
       expect(new AuditLog(file, { lockTimeoutMs: 0 }).append(entry).seq).to.equal(3);
     });
 
+    it("takes over an empty or unreadable lock after a short grace, and another user's lock once it is not recent", () => {
+      const file = path.join(tmp(), "audit.jsonl");
+      const lock = `${file}.lock`;
+      const entry = { owner: { keyHash: null }, action: "read", result: 200 };
+      const age = (ms: number) => {
+        const t = new Date(Date.now() - ms);
+        fs.utimesSync(lock, t, t);
+      };
+      fs.writeFileSync(lock, "");
+      expect(() => new AuditLog(file, { lockTimeoutMs: 0 }).append(entry)).to.throw("locked");
+      age(3000);
+      expect(new AuditLog(file, { lockTimeoutMs: 0 }).append(entry).seq).to.equal(1);
+      fs.writeFileSync(lock, "not a pid");
+      age(3000);
+      expect(new AuditLog(file, { lockTimeoutMs: 0 }).append(entry).seq).to.equal(2);
+      // pid 1 belongs to another user here (EPERM) unless the tests run as root
+      if (process.getuid?.() !== 0) {
+        fs.writeFileSync(lock, "1");
+        expect(() => new AuditLog(file, { lockTimeoutMs: 0 }).append(entry)).to.throw("locked");
+        age(6000);
+        expect(new AuditLog(file, { lockTimeoutMs: 0 }).append(entry).seq).to.equal(3);
+      }
+    });
+
     it("does not follow a link or use a file with more than one link, for a write or a cut", () => {
       const dir = tmp();
       const target = path.join(dir, "target.txt");

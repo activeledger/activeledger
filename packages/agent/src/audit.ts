@@ -233,6 +233,13 @@ class Walker {
  * under it. Only the agent writes the log; its files are opened without
  * following links.
  */
+/** A lock older than this is stale whoever holds it */
+const LOCK_MAX_MS = 30000;
+/** An empty or unreadable lock older than this is stale */
+const LOCK_EMPTY_GRACE_MS = 2000;
+/** A lock held by another user's process older than this is stale */
+const LOCK_FOREIGN_RECENT_MS = 5000;
+
 export class AuditLog {
   private readonly maxBytes: number;
   private readonly lockTimeoutMs: number;
@@ -306,25 +313,40 @@ export class AuditLog {
   }
 
   /**
-   * The inode of the lock when it is stale: older than 30 s (judged on its
-   * modified time, so a lock that cannot be read is still judged), or held
-   * by a process that has gone.
+   * The inode of the lock when it is stale, judged on its modified time
+   * first so a lock that cannot be read is still judged:
+   * - older than LOCK_MAX_MS;
+   * - empty, unreadable or not a pid, and older than LOCK_EMPTY_GRACE_MS (a
+   *   writer puts its pid in at once);
+   * - our own pid (nothing here holds a lock across calls), or a process
+   *   that has gone;
+   * - another user's process (EPERM), unless the lock is younger than
+   *   LOCK_FOREIGN_RECENT_MS: an append holds it for milliseconds.
    */
-  private staleLock(lock: string): number | undefined {
+  private staleLock(lock: string, now = Date.now()): number | undefined {
     let st: fs.Stats;
     try {
       st = fs.statSync(lock);
     } catch {
       return undefined;
     }
-    if (Date.now() - st.mtimeMs > 30000) return st.ino;
+    const age = now - st.mtimeMs;
+    if (age > LOCK_MAX_MS) return st.ino;
+    let pid: number;
     try {
-      const pid = Number(fs.readFileSync(lock, "utf8"));
-      // Our own pid: left by an earlier run (a container's pid 1 is reused), as nothing here holds a lock across calls
-      if (pid === process.pid) return st.ino;
-      if (pid > 0) process.kill(pid, 0);
+      const text = fs.readFileSync(lock, "utf8").trim();
+      pid = /^\d+$/.test(text) ? Number(text) : 0;
+    } catch {
+      pid = 0;
+    }
+    if (pid <= 0) return age > LOCK_EMPTY_GRACE_MS ? st.ino : undefined;
+    // Our own pid: left by an earlier run (a container's pid 1 is reused)
+    if (pid === process.pid) return st.ino;
+    try {
+      process.kill(pid, 0);
     } catch (e: any) {
       if (e?.code === "ESRCH") return st.ino;
+      if (e?.code === "EPERM") return age > LOCK_FOREIGN_RECENT_MS ? st.ino : undefined;
     }
     return undefined;
   }
