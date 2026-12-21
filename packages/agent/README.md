@@ -111,7 +111,7 @@ In the node's `config.json`, the node writes the public config the agent reads o
 
 Every `/o/*` request is signed by an owner key pinned in `owner/owners.json` (`{label, keyHash, type, publicPem, roles}`), with a bound request signature (`ActiveCrypto.signBoundRequest`): key hash, timestamp, method, Host, path with query, the body's sha256, and the agent id. Headers: `x-owner-key`, `x-owner-timestamp`, `x-owner-request-signature`, and `x-owner-signature-version: 2`.
 
-- The agent id is 16 random bytes in hex, made at the first start and kept in `agent/agent-id` (next to the audit log). It is not secret. `GET /o/hello` answers it unsigned, `{agentId, time}`, and is not written to the audit log; every `/o/*` answer carries it in `x-agent-id`. A request signed for another agent id is refused with 401. Delete `agent/agent-id` after cloning or restoring a node folder, so the copy makes an id of its own and two nodes do not share one.
+- The agent id is 16 random bytes in hex, made at the first start and kept in `agent/agent-id` (next to the audit log). It is not secret. `GET /o/hello` answers it unsigned, `{agentId, time, version}` (the agent package version, which the updater checks after an agent update), and is not written to the audit log; every `/o/*` answer carries it in `x-agent-id`. A request signed for another agent id is refused with 401. Delete `agent/agent-id` after cloning or restoring a node folder, so the copy makes an id of its own and two nodes do not share one.
 - Version 2 (what the page sends) signs `bound-request-v2` and then each field as its UTF-8 byte length, `:` and the field, one per line; the agent id is the last field (`audience` in `RequestBinding`). Version 1 (the fields joined with `:`, as hybrids sign) does not carry the agent id and is accepted only when `"acceptSignatureV1": true` is set in the agent config (default false; a version 1 signature is not bound to one agent, so a signature made for one agent is valid at another that pins the same key, and the agent logs a warning at start when the option is on); any other version is refused. Each audit entry made for an owner records its `sigVersion`.
 - `/o/*` requests carry no body (one with a body gets 413), apart from the passkey and approval `POST` routes. `OPTIONS` gets 204 with no CORS headers. A request with an `Origin` other than the agent's own gets 403 and is not written to the audit log.
 - Headers must arrive within 5 s and the whole request within 10 s.
@@ -236,7 +236,7 @@ server {
 
 With `"updater"` set in the agent config, the Updates tab shows the running and offered releases, the catalog's verification, the run's steps and the updater's log. The agent talks to the updater only over its socket and holds no right to write the node; see `packages/updater/README.md`.
 
-- Config: `updater` (the updater's socket path, or `http://127.0.0.1:<port>`; "" turns updates off), `updaterPasskeys` (default `agent-share/passkeys.json`: the passkey owners' public keys, written by the agent for the updater, without counters), `updaterTimeoutMs` (10000).
+- Config: `updater` (the updater's socket path, or `http://127.0.0.1:<port>`; "" turns updates off), `updaterPasskeys` (default `agent-share/passkeys.json`: the passkey owners' public keys, written by the agent for the updater, without counters), `updaterTimeoutMs` (10000), `updaterSecretFile` (for an updater on a loopback port: a file holding its `tcpSecret`, sent as a bearer token).
 - `GET /o/updates`: the updater's status and its log; each new log entry is checked against the chain and written to this audit log as `update.step`.
 - `POST /o/updates/propose {component, action}`, `/o/updates/start {id}`, `/o/updates/cancel {runId}`: for a passkey session of an owner with the approve role, as every `/o/approve/*` route.
 - `update` and `rollback` approvals keep each owner's grant (salt, grant time and assertion); the updater verifies them again and counts only credentials pinned in its own config. `/o/approve/apply` does not run them; the Updates tab passes them to the updater. Cancelling one tells the updater, which refuses it from then on.
@@ -265,7 +265,7 @@ All routes return `asOf`, the time of the answer. Routes that read through a cac
 
 | Route | Reads | How often |
 |---|---|---|
-| `/o/hello` | nothing: the agent id and time, unsigned | per request; not in the audit log |
+| `/o/hello` | nothing: the agent id, time and version, unsigned | per request; not in the audit log |
 | `/o/whoami` | the owners file, or the passkey store for a session | every 2 s at most |
 | `/o/auth/state` (no session needed) | whether passkeys are on, the claim is open, and this request's session | per request |
 | `/o/approve/pending` | the agent's open approvals | per request |
