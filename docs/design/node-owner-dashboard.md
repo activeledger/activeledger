@@ -425,6 +425,8 @@ A replacement profile must be signed by the threshold of the profile signers alr
                 {"path":"security.deploy.allowlist","as":"length+hash8"},{"path":"hybrid","as":"present"}],
  "driftExpect":{"chain.id":7,"neighbourhood.length":4},
  "volatile":{"forbid":false},
+ "explorer":{"allowedDatabases":["activeledger","activeledgerevents"],"redactFields":["$remoteAddr"]},
+ "live":{"maxViewersPerOwner":2},
  "unmanaged":[{"name":"confidential-vm","display":"version-only"}],
  "rotation":{"overlapDays":30},
  "texts":{"en":{"update.title":"…","update.risk":"…","update.undo":"…","build.raise":"…"}},
@@ -432,6 +434,13 @@ A replacement profile must be signed by the threshold of the profile signers alr
 ```
 
 `catalog.maxAgeDays` limits a catalog's lifetime even if its own `expires_at` is later.
+
+Profile fields for the slice 2 views (schema v0, not built yet):
+
+- `volatile.forbid: true` overrides the node's `dashboard.exposeVolatile` for Live and Explorer too: volatile names, streams, rows and documents stay hidden whatever the node sets.
+- `explorer.allowedDatabases`: the only databases the explorer proxy reads (the database list is filtered to them); absent means every database name the proxy accepts.
+- `explorer.redactFields`: field names added to the agent's own list (`$remoteAddr`, `remoteAddr`, `ip`) whose values are left out of documents, at any depth.
+- `live.maxViewersPerOwner`: live viewers one owner key may hold at once (the agent's default is 2), never above the agent's own cap of 8.
 
 Decision: the release signer rule. Choose a flat n-of-m threshold or one signature per role. Recommended: per role, so that, for example, an engine signer and the operator must both sign.
 
