@@ -93,7 +93,8 @@ activeupdate  own user or host unit
 
 - **Pinned owners.** Owners are listed in `agent/owners.json` as `{label, keyHash, type, publicPem, roles: read|approve}`.
   - Only the updater writes it, and only through a signed `owner.add` / `owner.remove` approval from an existing `approve` key.
-  - The first key is enrolled at install, and so is any key when no owner remains. A tablet-only owner can therefore add a new device or replace one from the dashboard.
+  - The first key is enrolled at install. A tablet-only owner can add a new device or replace one from the dashboard while at least one `approve` key remains.
+  - Re-enrolment when no owner remains needs a one-time install code read at the node itself (printed by `activeledger owner install` or a new `activeagent enrol-code` run at the node). Without that code no key can be enrolled.
 - **Owner key.** The dashboard creates a non-extractable Ed25519 key in WebCrypto (P-256 as fallback), stored in IndexedDB.
   - Enrolment shows a short code to compare with the code the install step prints.
   - WebCrypto needs a secure context, so any address other than loopback is HTTPS.
@@ -102,8 +103,10 @@ activeupdate  own user or host unit
 - **Approval:** a separate signed object.
   ```json
   {"action":"update","node":"<identity hash>","component":"node","version":"5.14.0",
-   "sha256":"…","catalogSeq":42,"notBefore":1766300000,"expires":1766300300,"nonce":"…"}
+   "target":"linux-x64-node22","sha256":"…","catalogSeq":42,
+   "notBefore":1766300000,"expires":1766300300,"nonce":"…"}
   ```
+  - `target` is the platform and architecture, or the image name, exactly as in the signed catalog entry. An approval whose target differs from the staged entry is refused.
   - The updater checks it itself against `owners.json`.
   - It is valid for 5 minutes at most.
   - The nonce is stored and works only once.
@@ -126,7 +129,7 @@ activeupdate  own user or host unit
 - **Opt-in flag.** `"exposeVolatile": false` lives in the agent's local `agent/config.json` and is documented in the operate guide.
   - It can be set only at the node (`activeagent config set exposeVolatile true`), never through the API or the profile.
   - When it is on, each read is audited and every screen shows a banner.
-- Decision: may the profile forbid the flag for a whole network? Recommended: yes. The profile can forbid it but can never turn it on.
+- **Profile `volatile.forbid`.** The profile may set `volatile.forbid: true` for a whole network. The agent then refuses volatile reads even when the local flag is on. The profile can forbid volatile reads but can never turn them on.
 
 ## Stats and reports
 
@@ -153,8 +156,19 @@ Reports are summaries. Raw ledger data appears only in the explorer view.
   - Host figures never touch the node.
 - **Config.**
   - The node writes `owner/config.public.json` (mode 0640, group `al-agent`) at start and on reload.
-  - It contains only allow-listed fields, plus a fingerprint: the sha256 of the canonical JSON of the profile's `driftFields`.
+  - It contains only allow-listed fields, plus a fingerprint: the sha256 of the canonical JSON of the profile's `driftFields`, each already reduced as below.
   - The agent never opens `config.json`.
+- **Drift fields are reduced, never raw.** Each entry in `driftFields` is `{path, as}`. `as` is one of:
+  - `value`: a scalar (number, boolean, short enum string) as is;
+  - `present`: `true` or `false`;
+  - `booleans`: the boolean children of an object, by name;
+  - `keys`: the sorted key names of an object;
+  - `sorted-names`: a sorted list of short names (never hosts or keys);
+  - `length`, `count`: a number;
+  - `length+hash8`, `count+hash8`: the number plus the first 8 hex characters of the sha256 of the canonical JSON.
+
+  Raw lists (neighbour hosts, allow lists, keys) are never shown or sent; only their length, count or 8-hex hash.
+- **`driftCompare`.** `"all-nodes-identical"` compares the reduced fields across every node in the profile's `nodes` list, not only against `driftExpect`. A field that differs on any node is shown as drift on every node.
 - **Logs.** The agent reads journald, Docker logs or a file, keeps a ring of 2,000 lines, and redacts anything that looks like a key or token. Decision: add a rotating file sink to the node, or rely on the supervisor's logs.
 
 ## Read-only explorer view
@@ -205,6 +219,7 @@ All checks run in the updater, and the agent repeats them for display. The brows
 ### Recovering from a bad catalog
 
 - **Revoking a release.** A new catalog with a higher `seq` can list `revokes`. A revoked version is no longer offered. If it is installed, the dashboard offers "return to previous", which needs an approval.
+- **"Return to previous" checks the build.** With `rollback.refuseIfBuildIncompatible` (default on), the updater refuses a previous release that cannot run at the node's current `build` (its catalog entry or recorded install has a highest supported build below it).
 - **A bad catalog is replaced, never rolled back.** The operator publishes a corrected catalog with a higher `seq`. An older catalog is never re-accepted.
 - **A wrong sequence.** If a catalog's sequence was set too high by mistake, only a new profile (signed by the profile signers' threshold and approved by an owner) can reset the stored sequence.
 - Decision: is that reset allowed at all, or is the sequence permanent?
@@ -238,7 +253,32 @@ An approval names one component. When several components are approved together, 
 
 - Exit code 0 means success.
 - The audit log keeps a digest of the output and its last 50 lines, after redaction.
-- Decision: may a handler run as root? Recommended: no. Handlers switch a symlink, and the updater restarts the units listed in the profile.
+- **Handlers never run as root.** Handlers switch a symlink, and the updater restarts the units listed in the profile.
+
+#### Built-in `compose-image` handler
+
+Most operator extras are a container image next to the node. For these the profile names `kind: "compose-image"` and the updater runs a built-in handler, so operators never ship scripts:
+
+```json
+"components": {"gateway": {"kind":"compose-image","order":2,"signers":"release:gateway",
+  "image":"example/gateway","runTag":"local","rollbackTag":"pre-{entry.tagId}",
+  "compose":{"projectDir":"<dir>","upArgs":["up","-d","--no-deps","--no-build"],
+             "services":["gateway{node.index}"],
+             "neverServices":["node{node.index}","restore{node.index}"]},
+  "preStart":[{"service":"fence{node.index}","args":["up","-d","--no-deps","--no-build","--force-recreate"],
+               "expectExit":0,"onFail":"leave-component-down"}],
+  "health":{"inContainer":"gateway{node.index}","http":"http://localhost:8080/","expectStatus":200,
+            "tries":30,"intervalSeconds":2,"requestTimeoutSeconds":5},
+  "rollback":{"retag":"pre-{entry.tagId}","to":"local","then":"preStart+up+health"},
+  "timeouts":{"preStart":60,"apply":300,"health":120}}}
+```
+
+- **Apply:** tag the running image as `pre-<n>` (the rollback tag), load and verify the new image, tag it as `runTag`, then run `up -d --no-deps --no-build` for the listed services only. These arguments are fixed by the handler; the profile cannot add others.
+- **`preStart`** steps run first and must exit 0. If one fails, the component stays down and the run rolls back.
+- **`neverServices`** can never be named by `services` or `preStart`, so the handler cannot restart the node or restore service.
+- **Health** is an HTTP request made inside the container, with a fixed number of tries.
+- **Rollback** retags `pre-<n>` as `runTag` and runs `preStart`, `up` and `health` again.
+- Substitutions are limited to `{entry.*}`, `{node.index}`, `{fromVersionDigits}`, `{testTransaction.stream}`, `{dir}` and `{prev}`.
 
 ### State machine
 
@@ -253,33 +293,50 @@ rollback fails -> HALTED (plain-language message, no further automatic step)
 
 - **PREFLIGHT** (node):
   - this node is home and quorum is reached;
-  - every neighbour is home, so no peer is out for its own update and losing this node keeps quorum (this is the one-at-a-time check);
-  - the canary stream agrees across nodes;
+  - every neighbour is home, so no peer is out for its own update and losing this node keeps quorum;
+  - **one at a time:** the profile's `roll.order` lists the nodes and `roll.slotMinutes` gives each a slot inside the window. The updater refuses to start outside this node's slot, so two owners cannot start in the same minute even when every neighbour is home;
+  - **store agreement:** each stream in `preflight.storeAgreement.streams` has the same `_rev` and state on every node, read `reads` times (default 3), `intervalSeconds` apart (default 5);
   - disk, memory and the roll window meet the profile;
   - nothing has been pending for long.
 
-  Other components run their own `preflight`.
+  Then the components in `preflight.pauseComponents` are stopped (to free memory) and started again after WATCHING or after rollback. Other components run their own `preflight`.
 - **SWITCHED.** The symlink is replaced atomically with a rename. On Docker, the Compose file gets the new image digest.
 - **HEALTH.** The node is home again within `rejoinSeconds`, or the component's `health` passes.
 - **TESTING** (node only). A test transaction commits.
   - Decision: onboard a fresh identity through the default `onboard` contract (no setup; leaves one stream per update), or use a canary contract named in the profile.
-- **AGREEING.** The test stream has the same `_rev` and state through public `POST /a/stream` on every neighbour.
-- **WATCHING.** No `logFailPatterns`, and no rise in ERROR lines, for `cleanLogMinutes`.
+- **AGREEING.** The test stream, and every stream in `post.storeAgreement.streams`, has the same `_rev` and state through public `POST /a/stream` on every neighbour, read 3 times, 5 seconds apart.
+- **WATCHING.** For `cleanLogMinutes`:
+  - no `logFailPatterns` and no `logFailCodes` (matched as an error code field, not a substring), apart from `logIgnorePatterns`, and no rise in ERROR lines;
+  - with `noRestartsOrOomKill`: the restart count of the node and of each paused component is unchanged, no process exited by crash, and no OOM kill was recorded.
+- **Operator attestation** (`post.operatorAttestation`). Some post-checks need keys or access the node must not have (a funded transfer, an operator-side scanner). After the node-side checks pass, the updater waits for a short message signed by a key in `signers.attestation`, bound to the node identity hash, component, version, sha256 and the run's nonce. If none arrives before `timeoutMinutes`, the update rolls back. Owners never hold funded keys; the operator's tooling sends the message after its own checks pass.
 
 ### Build raise
 
-Raising `build` is its own approval. It is allowed only when:
+Raising `build` is its own approval, never part of an update. It is allowed only when:
 
 - every neighbour reports a version at or above the release that introduced the level;
-- this node is home;
+- every component in `buildRaise.requires.components` is at or above the version named there (an extra that writes data may need a release that understands the new level first);
+- this node is home, and it is this node's slot in `buildRaise.order`;
 - the target is no higher than `introducesBuild`.
 
-The updater, the only process that writes `build`, keeps a copy of the old config, restarts the node, and runs TESTING and AGREEING. It never lowers `build`.
+The updater, the only process that writes `build`, keeps a copy of the old config, restarts the node, and runs TESTING and AGREEING. It never lowers `build`, and the dashboard offers no way for an owner to lower it.
 
 ### Process
 
 - On Linux, the updater runs under systemd as `al-update`. It cannot read `.identity`, which is mode 0600 and owned by the node user.
-- Decision for Docker: mount the Docker socket (simple, but equivalent to root) or run a unit on the host. Recommended: a host unit where the node holds key-protection components.
+- **No container runtime socket.** Neither the agent nor the updater is ever given the container runtime socket. On container hosts the updater talks to a host unit that performs a fixed allow-list of actions (pull or load an image, tag, `up -d --no-deps --no-build` for named services, restart count and OOM state); it takes no free-form commands.
+- **Unmanaged hosts.** The profile's `unmanaged` list names services the updater never updates, enters or writes to (confidential VMs, for example). The dashboard shows only their version.
+
+### Never automatable by owners
+
+The dashboard and updater never offer:
+
+- contract deploys or contract changes;
+- a build raise inside an update (it is always its own approval), or lowering `build`;
+- operator database migrations;
+- environment or secret changes of extras.
+
+These stay with the operator's own procedure.
 
 ### Signer and owner key rotation
 
@@ -336,21 +393,39 @@ A replacement profile must be signed by the threshold of the profile signers alr
 {"schema":1,"name":"example-network","seq":3,
  "issued_at":"2026-12-21T09:00:00Z","expires_at":"2027-12-21T09:00:00Z",
  "signers":{"profile":{"threshold":1,"keys":[{"id":"p1","type":"ed25519","pem":"…"}]},
-            "release":{"rule":"per-role","keys":[{"id":"r1","role":"engine","pem":"…"},
-                                                 {"id":"r2","role":"operator","pem":"…"}]}},
+            "release":{"rule":"per-role",
+                       "roles":{"engine":{"threshold":1,"keys":[{"id":"r1","pem":"…"}]},
+                                "operator":{"threshold":1,"keys":[{"id":"r2","pem":"…"}]}},
+                       "componentRoles":{"node":["engine","operator"],"gateway":["operator"]}},
+            "attestation":{"threshold":1,"keys":[{"id":"a1","type":"ed25519","pem":"…"}]}},
  "catalog":{"url":"https://releases.example/catalog.json","allowHosts":[],"pollMinutes":360,
             "maxAgeDays":14,"maxArtifactMiB":512},
  "minVersion":"5.13.1","minBuild":51300,
+ "nodes":[{"label":"node1","identityHash":"…","index":1},{"label":"node2","identityHash":"…","index":2}],
  "components":{},
- "roll":{"window":{"days":["Tue","Wed"],"start":"09:00","end":"16:00","tz":"UTC"},
-         "preflight":{"minDiskFreeGiB":10,"minMemFreeMiB":1024,"requireAllNeighboursHome":true},
-         "post":{"rejoinSeconds":300,"testTransaction":true,"storeAgreement":true,
-                 "cleanLogMinutes":10,"logFailPatterns":["FATAL","Failed to save streams"]},
+ "roll":{"oneAtATime":true,"order":["node2","node1"],"slotMinutes":20,
+         "window":{"days":["Tue","Wed"],"start":"09:00","end":"16:00","tz":"UTC"},
+         "preflight":{"minDiskFreeMiB":2500,"minMemAvailableMiB":800,"requireAllNeighboursHome":true,
+                      "storeAgreement":{"streams":["<canary stream>"],"reads":3,"intervalSeconds":5},
+                      "maxPendingSeconds":60,"pauseComponents":["gateway"]},
+         "post":{"rejoinSeconds":300,"testTransaction":{"mode":"onboard-ephemeral","timeoutSeconds":60},
+                 "storeAgreement":{"streams":["{testTransaction.stream}"],"reads":3,"intervalSeconds":5},
+                 "cleanLogMinutes":10,"logFailPatterns":["FATAL","Failed to save streams"],
+                 "logFailCodes":[],"logIgnorePatterns":[],"noRestartsOrOomKill":true,
+                 "operatorAttestation":{"required":true,"timeoutMinutes":15,"onTimeout":"rollback"}},
+         "rollback":{"automatic":true,"refuseIfBuildIncompatible":true},
          "approvalTtlSeconds":300,"approvalsPerHour":6},
- "driftFields":["build","chain.id","security.signedConsensus","security.encryptedConsensus",
-                "security.contractEgress","consensus.reached","neighbourhood"],
- "driftExpect":{"chain.id":7},
+ "buildRaise":{"order":["node2","node1"],"requires":{"components":{"gateway":{"minVersion":"…"}}},
+               "neverLower":true},
+ "driftCompare":"all-nodes-identical",
+ "driftFields":[{"path":"build","as":"value"},{"path":"chain.id","as":"value"},
+                {"path":"security","as":"keys"},{"path":"security.*","as":"booleans"},
+                {"path":"security.contractEgress.storage","as":"value"},
+                {"path":"consensus.reached","as":"value"},{"path":"neighbourhood","as":"length"},
+                {"path":"security.deploy.allowlist","as":"length+hash8"},{"path":"hybrid","as":"present"}],
+ "driftExpect":{"chain.id":7,"neighbourhood.length":4},
  "volatile":{"forbid":false},
+ "unmanaged":[{"name":"confidential-vm","display":"version-only"}],
  "rotation":{"overlapDays":30},
  "texts":{"en":{"update.title":"…","update.risk":"…","update.undo":"…","build.raise":"…"}},
  "extraSecrets":[]}
@@ -466,6 +541,9 @@ Slice 3 needs the operator's profile inputs: signers, catalog host, components, 
 5. Where the agent and updater keep state on hardened hosts with no writable secret storage.
 6. Whether SPI and catch-up counters belong in `/a/status`.
 
-## First version: login by SSH (owner decision, 2026-12-21)
+## First version: SSH as transport (2026-12-21)
 
-The first version has no passkey or browser login of its own. The agent listens on loopback only and the owner reaches it through an SSH tunnel (or an SSH-forwarded port), so SSH key login is the authentication and the audit log records the SSH identity (`SSH_CLIENT`/forwarded key comment or a per-owner header added by a small local forwarder). Passkeys (WebAuthn) and the signed remote channel for an iPad-only owner come in a later version and bundle onto the same agent; the request-signing and audit design above is unchanged. The first version is built by Activeledger and the operator side together as a prototype for review; slice 1 (read-only agent and a minimal explorer-styled page) comes first.
+- **SSH is transport only.** In the first version the agent listens on loopback and the owner reaches it through an SSH tunnel or forwarded port. SSH login decides who can reach the port; it is not the owner identity.
+- **Owner keys still sign.** Every request is signed by an owner key pinned in the agent's owners file, and every change needs a signed approval, exactly as above. The audit log records the owner key hash of each request, not an SSH identity.
+- **Re-enrolment** with no owners left needs the install-time code read at the node (see "Auth, keys and tablets").
+- **Status.** The first version over SSH is a prototype for reviewers, built by Activeledger and the operator side together. It is not the owner release: that is the tablet-first dashboard of slice 4, with passkeys and the signed remote channel added onto the same agent. Slice 1 (read-only agent and a minimal explorer-styled page) comes first.
