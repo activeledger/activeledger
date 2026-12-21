@@ -35,7 +35,7 @@ activeagent listening on 127.0.0.1:5265
 | `--skip-config-check` | Skip the checks of the node's `config.json`, for a node that has none |
 | `--skip-group-check` | Skip the check that the agent's user is in the `al-agent` group |
 
-Exit code 2 means it did not start and says why. `SIGINT` and `SIGTERM` stop it cleanly.
+It exits 2 when it is not enabled. Any other failure, such as a start check or a config the agent refuses, prints the reason and exits 1. `SIGINT` and `SIGTERM` stop it cleanly.
 
 ### owner-add
 
@@ -43,7 +43,7 @@ Pins an owner key, by adding it to `owner/owners.json`. Run it as the **node's u
 
 | Flag | What it does |
 |---|---|
-| `--label <name>` | A name for the owner, up to 64 characters. Required |
+| `--label <name>` | A name for the owner, longer than 64 characters is cut to 64. Required |
 | `--pem <file>` | The owner's public key as a PEM file. Required |
 | `--type <type>` | The key type, `ed25519` by default |
 | `--node-dir <dir>` | The node's folder. The file used is `<dir>/owner/owners.json`. Defaults to the current folder |

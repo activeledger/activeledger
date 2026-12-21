@@ -23,7 +23,7 @@ A plain-language account of what the dashboard protects, what each program is ab
 - It never reads the secrets: the node's key, `security.adminToken`, the credentials in `db.url`, or volatile documents (unless you set `exposeVolatile`).
 - It only listens on loopback, or a private address when you allow it.
 - It does not answer a request from a browser page on any other origin, or with a `Host` it does not know.
-- It refuses to start if it could write its own config, the owners file or any folder above it. A compromised agent cannot add itself an owner.
+- It refuses to start if it could write its own config, the owners file or any folder above it, so it cannot add an owner key to `owners.json`. (In the next release it does write its own `passkeys.json`, for passkey owners it enrolls through a claim or an approved invite.)
 
 ### What the updater checks itself
 
@@ -35,7 +35,9 @@ The updater does not take the agent's word for anything. For each update it chec
 - the expiry, the cancel window, single use, the action window and the owner threshold;
 - the node's health afterwards, from the node's own process.
 
-If the agent, the page or the owners' browsers were all compromised, they still could not make the updater install a release the signers did not sign, or one that the pinned approvers did not approve for this node.
+So whatever the agent or a page says, the updater will install only a release the catalog signers signed, and only on an approval from credentials pinned in its own config.
+
+One limit: the passkey prompt on a phone or tablet does not show what is being approved. The page shows the component, version, target and hash before you approve, so **check them there**. A browser or phone that an owner has lost control of could show one thing and ask for approval of another within the approval's five minutes. The signers' guarantee holds in every case: nothing that is not in the signed catalog is ever installed. Which of the signed releases is installed, and when, is what the owners' attention and a two-owner threshold protect.
 
 ## The audit log
 
@@ -92,7 +94,7 @@ At 4 MiB the file is renamed to `audit.jsonl.<last sequence, 12 digits>` and a n
 
 The agent makes no changes. Of the actions that do, the updater is the only one built. The rules it follows:
 
-- **Backup first.** Before the node is touched, it records what runs. The last `backupsKeep` (10) are kept, with release folders, in the updater's state folder, which the agent cannot write.
+- **Backup first.** Before the node is touched, it records what runs. The last `backupsKeep` (10) are kept, in the updater's state folder, which the agent cannot write. Release folders are under `installRoot`.
 - **Nothing changes unless it was approved.** Each approval is for one component, version and hash, works once, and lives five minutes.
 - **A health gate decides.** A release that does not come up is switched back automatically, and the outcome is in the log either way.
 - **Every step is recorded**, in the updater's own hash-chained log, and in the agent's audit log.

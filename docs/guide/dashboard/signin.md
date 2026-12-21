@@ -46,7 +46,7 @@ echo "Give this to the owner: $SECRET"
 printf %s "$SECRET" | sha256sum
 ```
 
-Put the 64 hex characters (without the trailing ` -`) in the agent's config as `"claimHash"` and restart it. The page then offers **Claim this node**. The owner enters the secret and a device name, and creates a passkey. That passkey is the first owner, with `read` and `approve`.
+Put the 64 hex characters (without the trailing ` -`) in the agent's config as `"claimHash"` and restart it. The page then offers to claim the node. The owner enters the secret in **Claim code** and a device name, and presses **Create passkey and claim this node**. That passkey is the first owner, with `read` and `approve`.
 
 The claim is open only while `claimHash` is set, no passkey owner exists, and the secret has not been used. Once used, the agent records it in `agent/passkeys.json` and the secret never works again. Remove `claimHash` from the config at the next edit.
 
@@ -59,7 +59,7 @@ An existing owner with `approve` approves an `owner.invite` action, naming the n
 
 ### Removing a passkey owner
 
-Stop the agent, take the owner out of `agent/passkeys.json`, and start the agent again. Sessions of an owner removed from the file end at once, and `owner.remove` is logged.
+Stop the agent, take the owner out of `agent/passkeys.json`, and start the agent again. The `agent/` folder is `0700` and belongs to `al-agent`, so make the edit as that user (`sudo -u al-agent`). If the updater is in use, also remove the owner's line from `approvals.approvers` in the updater's config, and restart the updater: a passkey stays pinned there until you do. Sessions of an owner removed from the file end at once, and `owner.remove` is logged.
 
 ## Sessions
 
