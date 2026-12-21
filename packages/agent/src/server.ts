@@ -257,7 +257,8 @@ export class AgentServer {
       ? 'the agent is off; set "enabled": true in its config file'
       : (bindRefusal(this.config) ?? nodeRefusal(this.config) ?? startRefusal(this.config, this.access));
     if (refusal) return Promise.reject(new Error(refusal));
-    this.startChain = this.audit.start();
+    const auditFile = nodePath(this.config, this.config.audit);
+    this.startChain = this.audit.start(new Date(), `${auditFile}.verified`);
     this.fullVerify = { time: new Date().toISOString(), chain: this.startChain };
     this.verifyTimer = setInterval(() => this.runFullVerify(), 60 * 60 * 1000);
     this.verifyTimer.unref();
@@ -298,7 +299,13 @@ export class AgentServer {
 
   /** Checks every link of the audit log, reading only the current file and any segment that changed; `/o/audit` reports the result */
   public runFullVerify(): ChainCheck {
-    const chain = this.audit.verifyIncremental(`${nodePath(this.config, this.config.audit)}.verified`);
+    let chain: ChainCheck;
+    try {
+      chain = this.audit.verifyIncremental(`${nodePath(this.config, this.config.audit)}.verified`);
+    } catch (e: any) {
+      // A segment that cannot be read as a plain file with one link is a broken chain
+      chain = { ok: false, count: 0, breaks: [{ file: path.basename(this.config.audit), line: 0, reason: `not checked: ${String(e?.message ?? e).slice(0, 120)}` }] };
+    }
     this.fullVerify = { time: new Date().toISOString(), chain };
     return chain;
   }

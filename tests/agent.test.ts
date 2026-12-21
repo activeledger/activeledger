@@ -245,6 +245,28 @@ describe("Node agent (activeagent)", () => {
   });
 
   describe("audit log", () => {
+    it("start checks with the checkpoints, and a segment it cannot read is a broken chain, not an end of the process", () => {
+      const dir = tmp();
+      const file = path.join(dir, "audit.jsonl");
+      const log = new AuditLog(file, { maxBytes: 600 });
+      for (let i = 0; i < 20; i++) log.append({ owner: { keyHash: null }, action: "read", result: 200 });
+      expect(log.verifyIncremental(`${file}.verified`).ok).to.equal(true);
+      let incremental = 0;
+      const again = new AuditLog(file, { maxBytes: 600 }) as any;
+      const verifyIncremental = again.verifyIncremental.bind(again);
+      again.verifyIncremental = (...a: any[]) => (incremental++, verifyIncremental(...a));
+      expect(again.start(new Date(), `${file}.verified`).ok).to.equal(true);
+      expect(incremental).to.equal(1);
+      // A hard link to a sealed segment: read as a plain file with one link, it is refused
+      fs.linkSync(auditSegments(file)[0], path.join(dir, "elsewhere"));
+      const chain = new AuditLog(file).start(new Date(), `${file}.verified-2`);
+      expect(chain.ok).to.equal(false);
+      expect(chain.breaks[0].reason).to.include("not checked");
+      const agent = new AgentServer({ ...AGENT_DEFAULTS, nodeDir: dir, audit: "audit.jsonl" });
+      expect(agent.runFullVerify().ok).to.equal(false);
+      expect(agent.fullVerify!.chain.ok).to.equal(false);
+    });
+
     it("chains entries, continues after a reopen, and reports an edited or removed line", () => {
       const dir = tmp();
       const file = path.join(dir, "audit", "audit.jsonl");

@@ -437,13 +437,21 @@ export class AuditLog {
 
   /**
    * At start: cut an incomplete last line (writing a `recovered` entry),
-   * check the whole chain, and write the result as a `start` entry.
+   * check the whole chain, and write the result as a `start` entry. With
+   * `checkpointFile`, the check is `verifyIncremental`: sealed segments
+   * recorded clean there (and checked within a day) are not read again.
    */
-  public start(now: Date = new Date()): ChainCheck {
+  public start(now: Date = new Date(), checkpointFile?: string): ChainCheck {
     return this.locked(() => {
       const cut = this.cutTornLine();
       if (cut) this.write(recoveredEntry(cut), now);
-      const chain = AuditLog.verify(this.file, 0).chain;
+      let chain: ChainCheck;
+      try {
+        chain = checkpointFile ? this.verifyIncremental(checkpointFile, now.getTime()) : AuditLog.verify(this.file, 0).chain;
+      } catch (e: any) {
+        // A segment that cannot be read as a plain file with one link is a broken chain
+        chain = { ok: false, count: 0, breaks: [{ file: path.basename(this.file), line: 0, reason: `not checked: ${String(e?.message ?? e).slice(0, 120)}` }] };
+      }
       this.write(
         {
           owner: { label: "agent", keyHash: null },
