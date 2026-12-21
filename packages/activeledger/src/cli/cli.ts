@@ -28,7 +28,7 @@ import { ActiveLogger } from "@activeledger/activelogger";
 import { ActiveCrypto } from "@activeledger/activecrypto";
 import { ActiveDataStore } from "@activeledger/activestorage";
 import { ActiveNetwork } from "@activeledger/activenetwork";
-import { writePublicConfig } from "@activeledger/activeagent";
+import { removePublicConfig, writePublicConfig } from "@activeledger/activeagent";
 import {
   ActiveDSConnect,
   ActiveOptions,
@@ -738,8 +738,12 @@ export class CLIHandler {
    * config.json. Written at boot and after each admin-reload. Off by default.
    */
   private static writeOwnerConfig(): void {
-    if (ActiveOptions.get<any>("dashboard", {})?.enabled !== true) return;
     try {
+      // Off at a reload: the file from an earlier config must not stay
+      if (ActiveOptions.get<any>("dashboard", {})?.enabled !== true) {
+        removePublicConfig(ActiveOptions.fetch(false));
+        return;
+      }
       writePublicConfig(ActiveOptions.fetch(false));
     } catch (e: any) {
       ActiveLogger.warn(`Public config for the node agent not written: ${e?.message ?? e}`);

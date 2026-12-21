@@ -116,6 +116,9 @@ const memAvailable = (): number | null => {
  * - host: os, /proc and statfs, which never touch the node;
  * - log: the end of a log file, at most every 10 s.
  */
+/** The node may write the public config this long before its .PID file */
+export const PUBLIC_CONFIG_SLACK_MS = 60000;
+
 export class Collectors {
   public readonly node: Cached<any>;
   public readonly locks: Cached<any>;
@@ -132,6 +135,23 @@ export class Collectors {
 
   public publicConfig(): PublicConfig | undefined {
     return readJsonFile(nodePath(this.config, this.config.publicConfig));
+  }
+
+  /**
+   * True unless the public config was written no earlier than the node's
+   * last start (the modified time of its .PID file, less
+   * PUBLIC_CONFIG_SLACK_MS). A missing .PID file, a missing config or an
+   * unreadable time counts as stale, so a file left from an earlier run is
+   * not trusted.
+   */
+  public publicConfigStale(): boolean {
+    const written = Date.parse(this.publicConfig()?.writtenAt ?? "");
+    if (Number.isNaN(written)) return true;
+    try {
+      return written < fs.statSync(nodePath(this.config, ".PID")).mtimeMs - PUBLIC_CONFIG_SLACK_MS;
+    } catch {
+      return true;
+    }
   }
 
   public pids(): { activeledger?: number; activestorage?: number; activerestore?: number } {

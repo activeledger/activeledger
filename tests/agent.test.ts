@@ -9,7 +9,7 @@ import { AGENT_DEFAULTS, AgentConfig, HostAccess, PROCESS_ACCESS, bindRefusal, l
 import { OwnerAuth, addOwner, loadOwners } from "../packages/agent/src/auth";
 import { AuditLog, auditSegments } from "../packages/agent/src/audit";
 import { execFile } from "child_process";
-import { hash8, publicConfig, reduceConfig, reduceField, writePublicConfig } from "../packages/agent/src/publicconfig";
+import { hash8, publicConfig, reduceConfig, reduceField, removePublicConfig, writePublicConfig } from "../packages/agent/src/publicconfig";
 import { summariseLog } from "../packages/agent/src/logs";
 import { AgentServer } from "../packages/agent/src/server";
 import { TxCounters } from "../packages/network/src/network/txcounters";
@@ -492,6 +492,7 @@ describe("Node agent (activeagent)", () => {
         publicPem: owner.publicPem,
       });
       setVolatile(false);
+      fs.writeFileSync(path.join(dir, ".PID"), "{}");
       const config: AgentConfig = {
         ...AGENT_DEFAULTS,
         enabled: true,
@@ -574,6 +575,55 @@ describe("Node agent (activeagent)", () => {
       const entries = agent.audit.read(undefined, 50).entries;
       expect(entries.some((e) => e.action === "volatile.read")).to.equal(true);
       expect(entries.some((e) => e.action === "refused" && e.detail === "volatile data is not exposed")).to.equal(true);
+    });
+
+    it("keeps a separate refusal budget for owners, never limits volatile refusals, and summarises what it did not log", () => {
+      const a = agent as any;
+      const count = (detail: string) => agent.audit.read(undefined, 1000).entries.filter((e) => e.detail === detail).length;
+      const minute = Math.floor(Date.now() / 60000);
+      a.refusals = { minute, count: 0, ownerCount: 0, dropped: 0 };
+      for (let i = 0; i < 35; i++) a.refused({ keyHash: null }, "GET", "/o/x", 401, "budget-anon");
+      for (let i = 0; i < 130; i++) a.refused({ keyHash: owner.keyHash }, "POST", "/o/x", 405, "budget-owner", "owner");
+      for (let i = 0; i < 200; i++) a.refused({ keyHash: owner.keyHash }, "GET", "/o/x", 403, "budget-volatile", "none");
+      expect(count("budget-anon")).to.equal(30);
+      expect(count("budget-owner")).to.equal(120);
+      expect(count("budget-volatile")).to.equal(200);
+      expect(a.refusals.dropped).to.equal(15);
+      // The next minute writes the summary once, with the budgets reset
+      a.refusals.minute = minute - 1;
+      a.flushDropped();
+      expect(count("15 refusals not logged")).to.equal(1);
+      expect(a.refusals).to.deep.equal({ minute: Math.floor(Date.now() / 60000), count: 0, ownerCount: 0, dropped: 0 });
+      a.flushDropped();
+      expect(count("15 refusals not logged")).to.equal(1);
+    });
+
+    it("does not expose volatile data from a public config written before the node started", async () => {
+      const pid = path.join(dir, ".PID");
+      setVolatile(true);
+      fs.writeFileSync(pid, "{}");
+      const later = new Date(Date.now() + 10 * 60000);
+      fs.utimesSync(pid, later, later);
+      expect(agent.collect.publicConfigStale()).to.equal(true);
+      expect((await request("/o/status?id=a:volatile")).status).to.equal(403);
+      const now = new Date();
+      fs.utimesSync(pid, now, now);
+      expect(agent.collect.publicConfigStale()).to.equal(false);
+      expect((await request("/o/status?id=a:volatile")).status).to.equal(200);
+      fs.rmSync(pid);
+      expect(agent.collect.publicConfigStale()).to.equal(true);
+      expect((await request("/o/status?id=a:volatile")).status).to.equal(403);
+      fs.writeFileSync(pid, "{}");
+      setVolatile(false);
+    });
+
+    it("removes the public config when the dashboard is turned off", () => {
+      const file = path.join(dir, "owner", "removable.public.json");
+      writePublicConfig({ dashboard: { enabled: true, exposeVolatile: true } }, file);
+      expect(fs.existsSync(file)).to.equal(true);
+      removePublicConfig({}, file);
+      expect(fs.existsSync(file)).to.equal(false);
+      removePublicConfig({}, file);
     });
 
     it("writes an owner's first read of a route in the hour, with the owner key hash", async () => {

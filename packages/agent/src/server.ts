@@ -54,14 +54,19 @@ const SECURITY_HEADERS = {
     "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
 };
 
-/** Refusals written to the audit log per minute, so a flood cannot fill the disk */
+/** Refusals of unauthenticated requests written to the audit log per minute, so a flood cannot fill the disk */
 const REFUSALS_PER_MINUTE = 30;
+/** Refusals of authenticated owners written per minute, counted apart from the unauthenticated ones */
+const OWNER_REFUSALS_PER_MINUTE = 120;
 
 /**
  * The read-only agent. Every `/o/*` route needs an owner-signed request
  * (OwnerAuth) and answers GET only. The audit log gets each owner's first
  * read of a route (and result) in each hour, every volatile read, and
- * refusals up to REFUSALS_PER_MINUTE.
+ * refusals up to REFUSALS_PER_MINUTE (unauthenticated) and
+ * OWNER_REFUSALS_PER_MINUTE (authenticated owners; volatile refusals are
+ * never limited). A minute that dropped refusals gets one "refusals not
+ * logged" entry with the count.
  */
 export class AgentServer {
   public readonly auth: OwnerAuth;
@@ -70,7 +75,7 @@ export class AgentServer {
   private server?: http.Server;
   private owners: Owner[] = [];
   private ownersRead = 0;
-  private refusals = { minute: 0, count: 0 };
+  private refusals = { minute: 0, count: 0, ownerCount: 0, dropped: 0 };
   private readsLogged = { hour: 0, keys: new Set<string>() };
   /** The chain check made at start */
   public startChain?: ChainCheck;
@@ -137,12 +142,37 @@ export class AgentServer {
     res.end(JSON.stringify(body));
   }
 
-  /** Refusals are written up to REFUSALS_PER_MINUTE */
-  private refused(owner: AuditInput["owner"], method: string, url: string, status: number, reason: string): void {
-    const minute = Math.floor(Date.now() / 60000);
-    if (this.refusals.minute !== minute) this.refusals = { minute, count: 0 };
-    if (++this.refusals.count > REFUSALS_PER_MINUTE) return;
+  /**
+   * Refusals are written up to REFUSALS_PER_MINUTE, or OWNER_REFUSALS_PER_MINUTE
+   * when `limit` is "owner"; `limit` "none" is always written. Refusals past
+   * the limit are counted and summarised once the minute has passed.
+   */
+  private refused(
+    owner: AuditInput["owner"],
+    method: string,
+    url: string,
+    status: number,
+    reason: string,
+    limit: "anonymous" | "owner" | "none" = "anonymous"
+  ): void {
+    this.flushDropped();
+    if (limit === "owner") {
+      if (++this.refusals.ownerCount > OWNER_REFUSALS_PER_MINUTE) return void this.refusals.dropped++;
+    } else if (limit === "anonymous") {
+      if (++this.refusals.count > REFUSALS_PER_MINUTE) return void this.refusals.dropped++;
+    }
     this.audit.append({ owner, action: "refused", request: { method, path: url.slice(0, 256) }, result: status, detail: reason });
+  }
+
+  /** Starts a new minute's budgets, writing the summary for refusals the last minute dropped */
+  private flushDropped(): void {
+    const minute = Math.floor(Date.now() / 60000);
+    if (this.refusals.minute === minute) return;
+    const dropped = this.refusals.dropped;
+    this.refusals = { minute, count: 0, ownerCount: 0, dropped: 0 };
+    if (dropped > 0) {
+      this.audit.append({ owner: { keyHash: null }, action: "refused", result: dropped, detail: `${dropped} refusals not logged` });
+    }
   }
 
   /** True the first time in this hour that an owner reads a route with this result */
@@ -167,9 +197,9 @@ export class AgentServer {
     }
   }
 
-  /** Volatile data is shown only when the node's own config says so */
+  /** Volatile data is shown only when the node's own config says so in a public config written since the node started */
   public volatileExposed(): boolean {
-    return this.collect.publicConfig()?.dashboard?.exposeVolatile === true;
+    return this.collect.publicConfig()?.dashboard?.exposeVolatile === true && !this.collect.publicConfigStale();
   }
 
   private async handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
@@ -210,6 +240,7 @@ export class AgentServer {
       return this.send(res, 413, { error: "request bodies are not accepted" });
     }
 
+    this.flushDropped();
     // Authenticate before anything else, so an unsigned caller learns nothing
     const result = this.auth.check(
       {
@@ -235,13 +266,13 @@ export class AgentServer {
     const owner = { label: result.owner.label, keyHash: result.owner.keyHash };
 
     if (method !== "GET") {
-      this.refused(owner, method, url, 405, "read only");
+      this.refused(owner, method, url, 405, "read only", "owner");
       return this.send(res, 405, { error: "read only" });
     }
 
     if (ContractScope.mentionsVolatileSquashed(url)) {
       if (!this.volatileExposed()) {
-        this.refused(owner, method, url, 403, "volatile data is not exposed");
+        this.refused(owner, method, url, 403, "volatile data is not exposed", "none");
         return this.send(res, 403, { error: "volatile data is not exposed on this node" });
       }
       this.audit.append({ owner, action: "volatile.read", request: { method, path: url.slice(0, 256) }, result: "allowed" });

@@ -241,3 +241,8 @@ export const writePublicConfig = (config: any, file: string = config?.dashboard?
   fs.renameSync(tmp, file);
   return file;
 };
+
+/** Removes the public config (a missing file is fine), so a stale one is not read after the dashboard is turned off */
+export const removePublicConfig = (config: any, file: string = config?.dashboard?.publicConfig ?? PUBLIC_CONFIG_FILE): void => {
+  fs.rmSync(file, { force: true });
+};
