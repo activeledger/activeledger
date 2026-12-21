@@ -1,0 +1,86 @@
+# Using the dashboard
+
+What each tab shows, and what the dashboard leaves out on purpose. Everything here is read only.
+
+!!! note "5.14.0 preview"
+    Status, Live, Explorer and Entry are in 5.14.0. The Updates tab, and the Approvals card on Status, arrive with the next release. See [Updates](updates.md).
+
+## Status
+
+The first tab. It refreshes itself every 30 seconds while the page is visible, and when you press **Refresh**. A sentence at the top says in words whether the node is up. The tiles and cards under it show:
+
+| Part | What it shows |
+|---|---|
+| Tiles | Whether the node is up, its version and build, its role |
+| Connections | Each neighbour: its state, version and whether peer-to-peer is on. A neighbour is named by a reference, not its address |
+| Transactions | Pending now, and committed and failed per minute over the last hour, as this node saw them |
+| Sync | Lock counts and how long the oldest waiter has queued, and mentions of SPI and catch-up in the log |
+| Store | For each of the node's databases, its size and, when the store reports one, its document count. The embedded store does not report a count, so it shows as unknown |
+| Resources | Memory, disk and restarts of the node's processes. It reads the machine, never the node |
+| Config | A fingerprint (8 hex characters) of a reduced copy of the node's config, and when it was written |
+| Logs | Counts by level and error code, never the text of a line |
+| Audit log | The agent's own record of what owners did, with its chain check. See [the audit log](security.md#the-audit-log) |
+
+How fresh a number is shows with it. Each answer carries the time it was made, and cached ones say when the data was read. The node's status is cached for 5 seconds, so many viewers do not load the node more. A node whose status cannot be read, or whose last good read is over 15 seconds old, shows as down.
+
+!!! note
+    The node gives its detailed local status (version, quorum, pending, transaction counts) only to a caller on its own machine, and only with the admin token when `security.adminToken` is set. The agent does not hold that token, so on such a node it shows the reduced status.
+
+### The config fingerprint
+
+The agent never reads `config.json`. It reads `owner/config.public.json`, which the node writes. In it, a field shows as a value (numbers, booleans and short names only), as present or not, or as a count or length. A field named like a secret (token, key, password, seed, cert, auth) shows as present or not and nothing more. A field named like an address (host, URL, neighbourhood, peers) shows as a count only. The fingerprint is the first 8 hex characters of the hash of those reduced fields. Two nodes with the same reduced config show the same fingerprint.
+
+## Live
+
+A feed of what the node writes while the tab is open, grouped by transaction. Each transaction is a row you can open to see its parts: the commit on each stream it wrote, events a contract raised, the node's vote counts, a failure, or a resend under a new id.
+
+- **From now on only.** Nothing earlier is replayed. A viewer sees only rows that arrive after it joined.
+- **No bodies.** A row shows its kind, time, transaction id (umid), contract, event name, the streams a commit wrote and vote counts. Transaction bodies, event data and signatures are never sent.
+- **Limits.** The page keeps the last 100 transactions, 50 rows each. At most 8 viewers at once per agent, and 200 rows a second; rows past the rate are counted and reported as dropped.
+- **Pause and Clear** are buttons at the top. The feed only runs while the tab is open and visible.
+- If the connection to the node's store drops, the chip says reconnecting and the agent asks again while someone is watching. A second row for one transaction can appear as "indexed again": the node adopted it later, by SPI or a restore.
+
+Each viewing session writes one `live.watch` line to the audit log, not one per row.
+
+## Explorer
+
+A read-only view of the node's own databases: the ledger (streams), the transactions and failures in the events database, and the errors database. Pick a database, search by the start of an id, page through, and open a document as JSON in a drawer. An id starting `_` is refused, and so is any path that tries to climb out of the database.
+
+It is not the [database explorer](../operate/explorer.md) that the store serves on the node's host. That one can edit and delete. This one cannot: no write, delete, bulk, find, raw, changes or maintenance route exists in the agent, so it cannot be made to write by a crafted request.
+
+- A page of rows is 51 by default and at most 201.
+- Only the node's own databases, as the public config lists them, are readable. Another name gets a not found.
+- An answer over 2 MiB is not shown.
+- Client addresses (`remoteAddr`, `ip`, `x-forwarded-for` and similar names, at any depth) are always removed from documents.
+- The first time you read each kind of thing in an hour, the audit log notes it.
+
+## Copy our entry
+
+On the **Entry** tab, **Copy our entry** gives this node's own neighbourhood entry: its identity key, its signing key when it has one, and the host and port other nodes reach it on. It holds public keys only, and nothing about any other node.
+
+Paste it into the other node's `neighbourhood` to add this one. See [Nodes, consensus and upgrades](../operate/nodes.md). Every copy is written to the audit log as `entry.copy`, at most 10 a minute for each owner.
+
+!!! note
+    The node finds its own entry as the one in its neighbourhood whose `host:port` is its own `host` setting. If the page says the entry is not available, the node has no such entry, or its key is not labelled `rsa` or `ed25519`. Check `config.json`, then restart or reload the node, so it writes the public config again.
+
+## What is hidden by default
+
+Volatile data is what a stream keeps outside the ledger's consensus. It can be private to the node. By default the dashboard hides it everywhere: in the Explorer, in the Live feed, and in any request whose path or query names it.
+
+- Volatile rows and database names are taken out of Explorer answers. The page tells you how many it hid on a page.
+- Volatile streams are left out of the Live feed.
+- A request that names volatile data is refused with 403.
+
+To show it, set `"dashboard": { "exposeVolatile": true }` in the node's `config.json` and restart or reload the node. It then works only while **all** of these hold:
+
+- the public config was written since the node last started;
+- the node's process in `.PID` is running, and started before `.PID` was written;
+- the audit log's chain is intact.
+
+Each volatile read is written to the audit log as `volatile.read`. A contract's volatile data is the developer's to close; see [Writing a contract](../contracts/write.md). Turn this on only for a node whose owners are allowed to see everything it holds.
+
+## On a tablet or phone
+
+The page is built for touch. Below 900 pixels wide the tab bar moves to the bottom of the screen. Tables stack their rows on a narrow screen instead of scrolling sideways. There is an **Auto**, **Light** and **Dark** switch at the top.
+
+To use it from a tablet in the 5.14.0 preview you need an SSH client that can forward a port, or one of the tunnel apps for your device. The browser must be able to make an Ed25519 key, which every current browser can on `localhost` or over HTTPS. From the next release a tablet can sign in with a passkey over HTTPS instead: see [Sign-in and approvals](signin.md) and [Reaching it from another device](remote.md).

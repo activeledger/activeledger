@@ -1,0 +1,121 @@
+# Troubleshooting
+
+The refusals you are most likely to meet, with the cause and what to do. Each message is what the software prints or sends, so search this page for it.
+
+!!! note
+    Entries marked "next release" apply only once passkeys, approvals or the updater are in your version. 5.14.0 has the agent, its start checks and owner keys.
+
+## The agent will not start
+
+The agent checks the machine at start and refuses on any failure. The full list, with fixes, is in [What the agent checks at start](enable.md#what-the-agent-checks-at-start). The messages you will see most:
+
+| Message | Cause and fix |
+|---|---|
+| `activeagent is off. Set "enabled": true in its config file to start it.` | The config does not say `"enabled": true`, or the file was not found at the `--config` path. A missing file means the defaults, which are off |
+| `the agent must not run as root; run it as its own user (al-agent)` | Start it as `al-agent`: `sudo -u al-agent activeagent start ...` |
+| `the agent holds capabilities (...); it must hold none` | The service was started with capabilities. In systemd, set `CapabilityBoundingSet=` empty and run as a plain user |
+| `the agent's config file (...) or its folder is writable by the agent's user` | Own the config as root, mode 0640, in a folder `al-agent` cannot write |
+| `the agent's user is not in the al-agent group` | Add `al-agent` to the group; the owner folder is read through it |
+| `the node's identity file (.identity) is readable by the agent's user; it must not be` | `chmod 600 .identity` and keep `al-agent` out of the node's group. Same for `config.json` |
+| `the node's identity file (.identity) was not found, so it cannot be checked; check nodeDir` | `nodeDir` is wrong. For a node with no such file, `--skip-identity-check` |
+| `the owners file (...), or a folder above it (up to /) is writable by the agent's user` | Something above the owners file, as far up as `/`, is writable by `al-agent`. Fix its owner or mode |
+| `the owner folder (owner) was not found; check nodeDir` | Create `owner/`, or fix `nodeDir`. It is made by you in [step 2](enable.md#2-give-the-agent-its-own-user-and-folders) |
+| `host ... is not loopback; set allowPrivateBind to listen on a private address` | The agent listens on loopback only. A private address needs `allowPrivateBind: true`. A public address, or every interface, is never allowed |
+| `port in ... must be a number from 1 to 65535`, `allowHosts in ... must be an array of strings` | Fix the type in the config. A string for a list is refused |
+| `rpId must be a lower-case host name...`, `origin must be https`, `rpId is set but origins is empty` (next release) | The passkey settings do not agree. See [Passkeys](signin.md#passkeys) |
+
+## The page will not open or read
+
+| What you see | Cause and fix |
+|---|---|
+| `421 unknown host` | The page was opened with a `Host` the agent does not know. Over a tunnel to a local port other than 5265, add it: `"allowHosts": ["localhost:9443"]` |
+| The sentence says "This browser has no key yet", or "This browser's key is not pinned at the node yet" | Make a key and run `owner-add`, as in [Pin your first owner key](enable.md#6-pin-your-first-owner-key). A different host name or port is a different browser origin, so a different key |
+| `401 {"error":"unauthorised"}` | The key is not pinned, or the request is stale. A signature is valid for 60 seconds. Check the clocks of the browser's device and the node, and that the key hash the page shows is in `owner/owners.json` |
+| `401`, with a signature for another agent | The page signed for a different agent id. You restored or copied the node folder. Delete `agent/agent-id` on the copy and press **Use this agent** |
+| A warning with **Use this agent** | The agent's id changed since this browser last saw it. Press it only if you know why |
+| `403 forbidden` | The request had an `Origin` other than the agent's own, or a body where none is allowed |
+| `403 volatile data is not exposed on this node` | The request names volatile data. See [what is hidden](using.md#what-is-hidden-by-default) |
+| `403 volatile data is not shown while the audit log's chain is broken` | The audit log's chain is broken. See below |
+| `404 not one of this node's databases` | The Explorer asked for a database that is not in the node's public config |
+| `409 the public config is from before the node's last start...` | The node was restarted and has not written the public config again, or is not running. Start the node |
+| `404 this node's own entry was not found in its neighbourhood` | Copy our entry found no neighbourhood entry whose `host:port` is the node's `host`. See [Copy our entry](using.md#copy-our-entry) |
+| `404 no public config; set dashboard.enabled in the node config` | `dashboard.enabled` is not `true` in the node's `config.json`, or the node has not been restarted since |
+| `429 too many copies in a minute` | At most 10 copies of the entry a minute for each owner |
+| `429` on Live | At most 8 viewers; close another |
+| `503 audit log is busy` | Another process holds the audit lock. Only the agent should write that file; check that two agents are not running on it |
+| Status says the node is down | The node's status could not be read, or the last good read is over 15 seconds old. Check the node, and that `node` in the agent config points at its API on loopback |
+| Live says "reconnecting" | The store did not answer within 10 seconds. It asks again while someone is watching |
+
+### The audit log's chain is broken
+
+A banner at the top says "The audit log's chain is broken". Volatile data is not shown and, in the next release, no change can be approved (HTTP 423). On the host, run:
+
+```bash
+sudo -u al-agent activeagent audit-verify --config /etc/activeledger/agent.json
+```
+
+It names the file, line and sequence of each break. A break can mean a line was edited, a file was removed, or a segment was moved to an archive: see [Keeping it](security.md#size-and-keeping-it). Find out which before you carry on. If it was an archive move you did on purpose, the break at the first kept segment is expected.
+
+### The page warns about the head going backwards
+
+The page remembers the last head of the log it saw. A warning means the head went backwards, or the log starts from a different first entry: lines were removed from the end, or the agent's folder was restored from an older copy. Find out why, then press **Acknowledge**.
+
+## Sign-in and approvals (next release)
+
+| What you see | Cause and fix |
+|---|---|
+| The page offers a browser key only | `rpId` and `origins` are not set. Over a tunnel: `"rpId": "localhost"` and `"origins": ["http://localhost:5265"]` |
+| Sign-in is refused after a few tries | The rate limit: 10 a minute for an address, and 20 failures in an hour refuses the address for that hour. Wait, or fix the proxy so the agent sees the client's address (`trustedProxies`) |
+| `Claim this node` is not offered | The claim is open only while `claimHash` is set, no passkey owner exists, and the secret has not been used |
+| `401 sign in with a passkey first` | Approval and update routes need a passkey session, not an owner key |
+| `403 this owner does not have the approve role` | The owner was invited with `read` only |
+| Refused with `409` and a time | The action is outside every action window. The time is the next opening. Wait, or use [break-glass](signin.md#break-glass) |
+| An approval says it is not accepted any more | Approvals are used once and expire five minutes after the first grant. Begin a new one |
+| A second owner is needed | `approvalThresholds` (agent) or `approvals.thresholds` (updater) names more than one. Another owner with the `approve` role must approve. After the last grant, wait `approvalCancelSeconds` |
+| An action needs more approvers than the node has | The threshold is higher than the number of owners with `approve`. Lower it, or invite another owner |
+
+## The updater (next release)
+
+The updater's refusals have a code. They show in the Updates tab, in the updater's log, and in the agent's audit log as `update.step`.
+
+| Code | Cause and fix |
+|---|---|
+| `HALTED` | An earlier run could not finish or roll back. Check the node, then `activeupdate clear-halt` on the host: see [A halted updater](updates.md#a-halted-updater) |
+| `CLOCK` | The host's clock ran ahead and was set right. Wait until real time passes the highest time the updater saw, or run `activeupdate clear-clock` |
+| `BUSY` | Another update is running, or holds the run lock |
+| `DOWNGRADE` | The release is not newer than what is installed, or the installed version is unknown or not `x.y.z`. On a fresh host list the component in `firstInstall`, then remove it after |
+| `BELOW_MINIMUM` | The release is below `catalog.minVersions` |
+| `BUILD` | The release needs a higher `build` than the node runs, or return to previous would go to a release that cannot run at this build. A build raise is its own action, and is never done by the updater |
+| `NO_PREVIOUS` | There is no earlier release recorded for the component |
+| `NOT_IN_CATALOG` | The approved component, version, target and hash are not in the signed catalog |
+| `WRONG_TARGET` | The entry is for another platform than the config's `target` |
+| `REVOKED` | The release is in the catalog's `revoked` list |
+| `EXPIRED`, `NOT_YET` | The entry is outside its `validFrom` and `validUntil`, or the catalog has expired or is not yet valid |
+| `SEQUENCE` | The catalog's sequence is lower than one already seen, or the same sequence with other content. Publish a catalog with a higher sequence |
+| `SIGNATURE` | A catalog signature, or an operator attestation, does not verify. Check a catalog with `activeupdate catalog-verify` |
+| `THRESHOLD` | A catalog has fewer valid signatures from pinned signers than `catalog.threshold`, or an approval has fewer verified owners than `approvals.thresholds` needs. Only credentials pinned in `approvals.approvers` count |
+| `REPLAY`, `MISMATCH`, `CANCEL_WINDOW` | The approval was used already, differs from what the updater would run, or is still inside its cancel window |
+| `URL_CHECKSUM` | A release link's `#sha256=` is not the hash of an entry in the signed catalog. A link that is not in the catalog is never accepted |
+| `OUTSIDE_WINDOW`, `OUTSIDE_SLOT` | The action window, or this node's slot in the roll, is closed. Try in the window, or use break-glass (not for a slot) |
+| `NOT_APPROVED` | The approval is not in the approved state |
+| `TOO_LATE` | A cancel came after the update reached apply. It finishes, or rolls back, on its own |
+| `HEALTH_FAILED`, `APPLY_FAILED` | The new release did not come up, and the node was switched back. See the updater's log for the step |
+| `ROLLBACK_FAILED` | The node could not be switched back. The run is `halted` |
+| `FULL` (503) | The updater's nonce store is full or the disk is. Free space, and check `stateDir` |
+| `UNAUTHORISED` | An updater on a port needs the secret as a bearer token: check `updaterSecretFile` |
+
+### The updater will not start
+
+It checks its config before it starts, and prints the reason:
+
+| Message | Fix |
+|---|---|
+| `the updater must not run as root` | Run it as the node's user |
+| `approvals.approvers must pin at least one credential ...` | Run `activeupdate approver-add` and add the line to the config |
+| `catalog.minVersions.engine must be x.y.z` | Every npm component needs a pinned minimum |
+| `node.log and at least one health.logFailCodes entry are required` | The health gate reads the node's log |
+| `node.pidFile is required` | Set `node.pidFile`, or set `health.ownerCheck` to `false` and accept the weaker check |
+| `target is required`, `nodeId is required` | Both must be set |
+| `tcpSecret (32 characters or more) is required when no socket is set` | An updater on a port needs a secret. The Unix socket is recommended instead |
+| `registry must be https`, `catalog.url must be https` | Only HTTPS |
+| A file or folder reported as unsafe | The config, `npmrc`, profile, catalog file, CA file or a handler, or a folder above it, is writable by the updater's user, or is not owned by root. Fix the owner and mode, as root |

@@ -1,0 +1,115 @@
+# What it can and cannot do
+
+A plain-language account of what the dashboard protects, what each program is able to do, and what it does not cover. Read it before you give anyone an owner key.
+
+!!! note "Preview and next release"
+    In 5.14.0 the agent can only read, and is reached through an SSH tunnel. The updater, passkeys and approvals come with the next release, and the parts about them below describe how that release behaves.
+
+## What each program can do
+
+| | The agent (`activeagent`) | The updater (`activeupdate`) |
+|---|---|---|
+| Runs as | `al-agent`, never root, no capabilities | The node's user, never root |
+| Reads | The reduced public config, the owners file, the node's status and its stores on loopback, `/proc` for the node's processes, the end of the log | Its own config and state, the agent's passkey copy, the catalog |
+| Writes | Its own folder (`agent/`): the audit log, and in the next release the passkeys | Its own state folder and the install folder |
+| Can read the node's `.identity` or `config.json` | No. It refuses to start if it can | It runs as the node's user, so file permissions do not separate it from them |
+| Can change the node | **No.** There is no route that writes to the node or the store | Only by installing a release an approval named, then starting the node |
+| Can run what it is sent | No | Only a release listed in the signed catalog, checked by hash |
+
+### What the agent will not do
+
+- It has no write, delete or bulk route to the node or its stores. The Explorer is read only by construction, not just hidden buttons.
+- It cannot open a shell or run bytes: it has no such feature.
+- It never reads the secrets: the node's key, `security.adminToken`, the credentials in `db.url`, or volatile documents (unless you set `exposeVolatile`).
+- It only listens on loopback, or a private address when you allow it.
+- It does not answer a request from a browser page on any other origin, or with a `Host` it does not know.
+- It refuses to start if it could write its own config, the owners file or any folder above it. A compromised agent cannot add itself an owner.
+
+### What the updater checks itself
+
+The updater does not take the agent's word for anything. For each update it checks, on its own:
+
+- the catalog's signatures against its own pinned signers, its freshness, and that its sequence never goes down;
+- the release's hash and integrity before it opens the file, and the list of files inside it;
+- every owner's passkey assertion again, against the credentials pinned in its own root-owned config, with the node, action, component, version, target and hash all bound into what each owner signed;
+- the expiry, the cancel window, single use, the action window and the owner threshold;
+- the node's health afterwards, from the node's own process.
+
+If the agent, the page or the owners' browsers were all compromised, they still could not make the updater install a release the signers did not sign, or one that the pinned approvers did not approve for this node.
+
+## The audit log
+
+`agent/audit.jsonl` is an append-only file written by the agent alone. Each line carries a sequence number, the time, the owner's label and key hash, the action, the path, the result, the hash of the line before it (`prev`) and its own hash. Change or remove a line in the middle and every hash after it stops matching.
+
+What is written:
+
+- each owner's first read of each route in an hour (with its result);
+- every `volatile.read`, every `entry.copy`, and one `live.watch` for each viewing session;
+- every refusal, rate limited so a flood cannot fill the disk (a count of dropped refusals is written too);
+- owner changes (`owner.add`, `owner.remove`), written by the agent when it sees the file change;
+- at each start, a `start` entry with the result of a full check;
+- in the next release: sign-ins and failures, session ends, each approval grant with the passkey assertion that made it, cancels, window refusals, break-glass use, and each step the updater reports (`update.step`).
+
+A refusal records a key hash only when that key is pinned on this node. A request naming any other key is recorded as `claimed: "unpinned"`.
+
+### Verify it
+
+On the host:
+
+```bash
+sudo -u al-agent activeagent audit-verify --config /etc/activeledger/agent.json
+```
+
+```json
+{"ok":true,"count":2,"head":{"seq":2,"hash":"aa654966..."},"first":"5a3c0432...","breaks":[]}
+```
+
+A changed line shows where it breaks, and the command exits 1:
+
+```json
+{"ok":false,"count":2,"head":{...},"first":"5a3c0432...","breaks":[{"file":"audit.jsonl","line":2,"seq":2,"reason":"hash does not match the entry"}]}
+```
+
+It checks every segment and exits 0 when the chain is intact, 1 when it is not. The agent also checks at each start and every hour, and the page checks what was added since it last looked.
+
+When the chain is broken:
+
+- the page shows a warning at the top;
+- volatile reads are refused;
+- (next release) no approval can be made or applied (HTTP 423).
+
+Check the node, find where the chain breaks in the audit table, and decide what happened. Only the host operator can put it right.
+
+### What the chain cannot show
+
+A hash chain proves lines were not changed in the middle. It cannot show that lines were **cut off the end**. So the page keeps the last head it saw (`{first, seq, hash}`) in the browser. If the head goes backwards or changes, or the log starts from a different first entry, the page warns and stays warned until you press **Acknowledge**. A browser that has never seen the log has nothing to compare it with.
+
+### Size and keeping it
+
+At 4 MiB the file is renamed to `audit.jsonl.<last sequence, 12 digits>` and a new one starts, carrying on the chain. Keep old segments: a missing one shows as a break. Nothing deletes them for you. You can move sealed segments that `audit-verify` checks clean and that are older than your retention period to an archive outside `agent/`. Record the hash of the last entry you moved, which is the `prev` of the first entry you kept, with the archive. The next start check will report a break at the first kept segment, and that recorded hash explains it. A command that does this for you (`activeagent audit-prune`) is planned.
+
+## Backups and change rules
+
+The agent makes no changes. Of the actions that do, the updater is the only one built. The rules it follows:
+
+- **Backup first.** Before the node is touched, it records what runs. The last `backupsKeep` (10) are kept, with release folders, in the updater's state folder, which the agent cannot write.
+- **Nothing changes unless it was approved.** Each approval is for one component, version and hash, works once, and lives five minutes.
+- **A health gate decides.** A release that does not come up is switched back automatically, and the outcome is in the log either way.
+- **Every step is recorded**, in the updater's own hash-chained log, and in the agent's audit log.
+- **One run at a time**, and, if you set a roll, only in this node's time slot.
+
+Other changes the design describes (editing the node's config, pause, restart, a build raise from the dashboard) are not built. Change those by hand on the host, as before.
+
+## Known limits
+
+These are things the dashboard does not do, or does only in part.
+
+- **5.14.0 has no TLS and no passkeys.** It is reached by an SSH tunnel and an owner key. A key kept in a browser is as safe as that browser's profile on that device.
+- **The sign-in code has not been independently reviewed.** Until it has, do not put the dashboard on an open public address. See [Reaching it from another device](remote.md).
+- **The host operator is trusted.** Anyone who is root on the host can read everything, change any file, and stop any of these programs. File permissions and separate users protect the node from the agent, not from root.
+- **Volatile data.** `exposeVolatile` lets owners see it. A contract's developer decides what is volatile.
+- **The updater on a port.** If you run the updater on a loopback port, not the Unix socket, it authenticates the agent with a shared secret, but the agent does not authenticate the updater. Use the Unix socket.
+- **The audit log's tail.** See above.
+- **Partly built.** The design describes a signed operator profile that can limit the explorer's databases and fields. 5.14.0 reads none of it: the databases and the fields left out are fixed as described in [Using the dashboard](using.md#explorer). A check that warns when a component in `firstInstall` already has an install on record is not built, so remove the id yourself.
+- **The config fingerprint is not secret.** It is eight characters of a hash. If fingerprints are ever sent off the node, they must be keyed by the network's profile.
+- **Requests signed in the older style.** `acceptSignatureV1` (default `false`) accepts signatures that are not bound to one agent. Leave it off. The agent warns at start when it is on.
