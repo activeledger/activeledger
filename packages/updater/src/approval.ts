@@ -136,7 +136,7 @@ export const verifyApproval = (
   // The cancel window, from the signed grant times and the signed cancelSeconds
   const needs = Math.max(needed, breakGlass === "two owners" ? 2 : 1);
   const cancelMs = needs > 1 ? Math.max(Number(record.cancelSeconds) || 0, config.approvals.cancelSeconds ?? 0) * 1000 : 0;
-  const from = Math.max(lastGrant, firstSeen ?? 0);
+  const from = Math.max(lastGrant, Math.min(firstSeen ?? 0, now));
   if (now < from + cancelMs) throw new ApprovalError("CANCEL_WINDOW", `owners can cancel until ${new Date(from + cancelMs).toISOString()}`);
   return { owners: [...counted].map(([keyHash, label]) => ({ keyHash, label })), breakGlass };
 };
