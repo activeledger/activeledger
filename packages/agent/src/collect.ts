@@ -122,6 +122,48 @@ const memAvailable = (): number | null => {
  * - host: os, /proc and statfs, which never touch the node;
  * - log: the end of a log file, at most every 10 s.
  */
+/** A process may have started this long after the .PID file naming it was written, and still be the one named */
+const PID_START_SLACK_MS = 2000;
+
+/** The start time of a Linux process (ms since the epoch), from /proc/<pid>/stat and the boot time in /proc/stat; clock ticks of 100 a second */
+export const linuxStartMs = (pid: number, read: (f: string) => string = (f) => fs.readFileSync(f, "utf8")): number => {
+  const stat = read(`/proc/${pid}/stat`);
+  // Fields after the command name, which is in parentheses and may hold spaces
+  const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+  const ticks = Number(fields[19]);
+  const boot = Number(/^btime\s+(\d+)$/m.exec(read("/proc/stat"))?.[1]);
+  if (!Number.isFinite(ticks) || !Number.isFinite(boot)) throw new Error("process start time not readable");
+  return boot * 1000 + ticks * 10;
+};
+
+/**
+ * True when `pid` names a running process that started no later than
+ * `notAfterMs` (with PID_START_SLACK_MS), so a pid reused after the node
+ * was killed is not taken for the node. Fails closed: a pid that is not a
+ * number, a process that is gone, or (on Linux) a start time that cannot be
+ * read is false. EPERM (another user's process) counts as running.
+ */
+export const pidAlive = (
+  pid: unknown,
+  notAfterMs: number,
+  platform: string = process.platform,
+  startMs: (pid: number) => number = linuxStartMs
+): boolean => {
+  const n = Number(pid);
+  if (!Number.isInteger(n) || n <= 0) return false;
+  try {
+    process.kill(n, 0);
+  } catch (e: any) {
+    if (e?.code !== "EPERM") return false;
+  }
+  if (platform !== "linux") return true;
+  try {
+    return startMs(n) <= notAfterMs + PID_START_SLACK_MS;
+  } catch {
+    return false;
+  }
+};
+
 /** The node may write the public config this long before its .PID file */
 export const PUBLIC_CONFIG_SLACK_MS = 60000;
 
@@ -146,15 +188,19 @@ export class Collectors {
   /**
    * True unless the public config was written no earlier than the node's
    * last start (the modified time of its .PID file, less
-   * PUBLIC_CONFIG_SLACK_MS). A missing .PID file, a missing config or an
-   * unreadable time counts as stale, so a file left from an earlier run is
-   * not trusted.
+   * PUBLIC_CONFIG_SLACK_MS), and the node pid in .PID is a running process
+   * that started before .PID was written (pidAlive). A missing .PID file, a
+   * missing config, an unreadable time or a pid that is gone counts as stale,
+   * so a file left from an earlier run or a killed node is not trusted.
    */
   public publicConfigStale(): boolean {
     const written = Date.parse(this.publicConfig()?.writtenAt ?? "");
     if (Number.isNaN(written)) return true;
     try {
-      return written < fs.statSync(nodePath(this.config, ".PID")).mtimeMs - PUBLIC_CONFIG_SLACK_MS;
+      const pidMtime = fs.statSync(nodePath(this.config, ".PID")).mtimeMs;
+      if (written < pidMtime - PUBLIC_CONFIG_SLACK_MS) return true;
+      // A .PID left by a node that was killed: its process must still be the one that wrote it
+      return !pidAlive(this.pids().activeledger, pidMtime);
     } catch {
       return true;
     }

@@ -9,7 +9,7 @@ import { ActiveCrypto } from "../packages/crypto/src";
 import { AGENT_DEFAULTS, AgentConfig, HostAccess, PROCESS_ACCESS, bindRefusal, loadAgentConfig, nodeRefusal, parseCaps, startRefusal } from "../packages/agent/src/config";
 import { OwnerAuth, addOwner, loadOwners } from "../packages/agent/src/auth";
 import { AuditLog, auditSegments } from "../packages/agent/src/audit";
-import { Collectors } from "../packages/agent/src/collect";
+import { Collectors, linuxStartMs, pidAlive } from "../packages/agent/src/collect";
 import { readPlainFile } from "../packages/agent/src/safefile";
 import { execFile, execFileSync } from "child_process";
 import { hash8, publicConfig, reduceConfig, reduceField, removePublicConfig, syncPublicConfig, writePublicConfig } from "../packages/agent/src/publicconfig";
@@ -763,6 +763,20 @@ describe("Node agent (activeagent)", () => {
     });
   });
 
+  describe("node pid check", () => {
+    it("takes a running process that started before .PID was written, and refuses a gone, later or unreadable one", () => {
+      expect(pidAlive(process.pid, Date.now())).to.equal(true);
+      expect(pidAlive(0, Date.now())).to.equal(false);
+      expect(pidAlive("x", Date.now())).to.equal(false);
+      expect(pidAlive(process.pid, 1000, "linux", () => 5000)).to.equal(false);
+      expect(pidAlive(process.pid, 1000, "linux", () => 2500)).to.equal(true);
+      expect(pidAlive(process.pid, 1000, "linux", () => { throw new Error("hidden"); })).to.equal(false);
+      expect(pidAlive(process.pid, 1000, "darwin", () => 5000)).to.equal(true);
+      const stat = "123 (node (a b)) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 500 20";
+      expect(linuxStartMs(123, (f) => (f === "/proc/stat" ? "cpu 1\nbtime 1700000000\n" : stat))).to.equal(1700000000 * 1000 + 5000);
+    });
+  });
+
   describe("log summary", () => {
     it("counts by level, code and known message, and returns no line text", () => {
       const text = [
@@ -908,7 +922,7 @@ describe("Node agent (activeagent)", () => {
         publicPem: owner.publicPem,
       });
       setVolatile(false);
-      fs.writeFileSync(path.join(dir, ".PID"), "{}");
+      fs.writeFileSync(path.join(dir, ".PID"), JSON.stringify({ activeledger: process.pid }));
       const config: AgentConfig = {
         ...AGENT_DEFAULTS,
         enabled: true,
@@ -1079,7 +1093,7 @@ describe("Node agent (activeagent)", () => {
     it("does not expose volatile data from a public config written before the node started", async () => {
       const pid = path.join(dir, ".PID");
       setVolatile(true);
-      fs.writeFileSync(pid, "{}");
+      fs.writeFileSync(pid, JSON.stringify({ activeledger: process.pid }));
       const later = new Date(Date.now() + 10 * 60000);
       fs.utimesSync(pid, later, later);
       expect(agent.collect.publicConfigStale()).to.equal(true);
@@ -1091,8 +1105,26 @@ describe("Node agent (activeagent)", () => {
       fs.rmSync(pid);
       expect(agent.collect.publicConfigStale()).to.equal(true);
       expect((await request("/o/status?id=a:volatile")).status).to.equal(403);
-      fs.writeFileSync(pid, "{}");
+      fs.writeFileSync(pid, JSON.stringify({ activeledger: process.pid }));
       setVolatile(false);
+    });
+
+    it("does not expose volatile data when the node named in .PID is gone or its pid now names a later process", async () => {
+      const pid = path.join(dir, ".PID");
+      setVolatile(true);
+      try {
+        const dead = execFileSync(process.execPath, ["-e", "process.stdout.write(String(process.pid))"]).toString();
+        fs.writeFileSync(pid, JSON.stringify({ activeledger: Number(dead) }));
+        expect(agent.collect.publicConfigStale()).to.equal(true);
+        expect((await request("/o/status?id=a:volatile")).status).to.equal(403);
+        fs.writeFileSync(pid, "{}");
+        expect(agent.collect.publicConfigStale()).to.equal(true);
+        fs.writeFileSync(pid, JSON.stringify({ activeledger: process.pid }));
+        expect(agent.collect.publicConfigStale()).to.equal(false);
+      } finally {
+        fs.writeFileSync(pid, JSON.stringify({ activeledger: process.pid }));
+        setVolatile(false);
+      }
     });
 
     it("removes the public config when the dashboard is turned off", () => {
