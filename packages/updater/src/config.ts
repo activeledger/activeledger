@@ -121,6 +121,8 @@ export interface UpdaterConfig {
      * its public key. Required. Roles in the agent's copy are not read.
      */
     approvers: Approver[];
+    /** The agent's user (name or uid): owner, with root, of the passkey copy and its folder */
+    agentUser: string;
     thresholds: Record<string, number>;
     /** The least cancel window after the last owner's grant when more than one owner is needed */
     cancelSeconds: number;
@@ -197,7 +199,7 @@ export const UPDATER_DEFAULTS: UpdaterConfig = {
   },
   catalog: { file: "", url: "", signers: [], threshold: 1, minVersions: {} },
   profile: { file: "", signers: [], threshold: 1 },
-  approvals: { passkeys: "", rpId: "", origins: [], approvers: [], thresholds: {}, cancelSeconds: 60, breakGlass: "break-glass.json" },
+  approvals: { passkeys: "", rpId: "", origins: [], approvers: [], agentUser: "al-agent", thresholds: {}, cancelSeconds: 60, breakGlass: "break-glass.json" },
   agent: { stop: [], start: [], restart: [] },
   node: { stop: [], start: [], status: "http://127.0.0.1:5260/a/status", commandTimeoutMs: 60_000, log: "", pidFile: "" },
   health: { timeoutSeconds: 120, cleanLogSeconds: 60, logFailCodes: [], maxFailed: 0, pollMs: 1000 },
@@ -363,6 +365,8 @@ export interface UpdaterAccess {
   /** Owner, mode and kind; leave out to check writability only */
   stat?: (file: string) => { uid: number; mode: number; dir: boolean } | undefined;
   realpath?: (file: string) => string;
+  /** A user's id from its name (or a number), undefined when unknown */
+  uidOf?: (user: string) => number | undefined;
   /** Like stat, without following a symbolic link: undefined when missing, throws when it cannot be examined */
   lstat?: (file: string) => { uid: number; mode: number; dir: boolean; link: boolean } | undefined;
 }
@@ -389,6 +393,18 @@ export const PROCESS_UPDATER_ACCESS: UpdaterAccess = {
     }
   },
   realpath: (file) => fs.realpathSync(file),
+  uidOf: (user) => {
+    if (/^\d+$/.test(user)) return Number(user);
+    try {
+      for (const line of fs.readFileSync("/etc/passwd", "utf8").split("\n")) {
+        const f = line.split(":");
+        if (f[0] === user && /^\d+$/.test(f[2] ?? "")) return Number(f[2]);
+      }
+    } catch {
+      // no passwd file
+    }
+    return undefined;
+  },
   lstat: (file) => {
     let st: fs.Stats;
     try {
@@ -469,6 +485,45 @@ export const writableInChain = (file: string, access: UpdaterAccess): string | u
 };
 
 /**
+ * The passkey copy and its folder are the agent's: each owned by root or the
+ * agent's user (`approvals.agentUser`), never by the updater's user, not
+ * writable by the updater, group or others; a link on the way must be
+ * root-owned, and every folder above is checked as for other trusted files.
+ */
+export const passkeyCopyRefusal = (c: UpdaterConfig, access: UpdaterAccess): string | undefined => {
+  const agentUid = access.uidOf?.(c.approvals.agentUser);
+  if (agentUid === undefined) return `approvals.agentUser (${c.approvals.agentUser || "not set"}) is not a known user on this host`;
+  const me = access.uid();
+  const check = (p: string, what: string): string | undefined => {
+    let st: { uid: number; mode: number; dir: boolean; link?: boolean } | undefined;
+    try {
+      st = access.lstat ? access.lstat(p) : access.stat?.(p);
+    } catch {
+      return `${what} (${p}) cannot be examined`;
+    }
+    if (st?.link) {
+      if (st.uid !== 0) return `${what} (${p}) is a link not owned by root`;
+      let real: string;
+      try {
+        real = access.realpath ? access.realpath(p) : p;
+      } catch {
+        return `${what} (${p}) is a link that does not resolve`;
+      }
+      return check(real, what) ?? writableInChain(path.dirname(real), access);
+    }
+    if (access.canWrite(p)) return `${what} (${p}) is writable by the updater's user`;
+    if (st && (st.uid === me || (st.uid !== 0 && st.uid !== agentUid))) return `${what} (${p}) must be owned by the agent's user or root, not the updater's`;
+    if (st && st.mode & 0o022) return `${what} (${p}) is writable by group or others`;
+    return undefined;
+  };
+  const share = path.dirname(c.approvals.passkeys);
+  const bad = check(c.approvals.passkeys, "the passkey copy") ?? check(share, "the passkey copy's folder");
+  if (bad) return bad;
+  const above = writableInChain(path.dirname(share), access);
+  return above ? `a folder above the passkey copy (${above}) is not root-owned or is writable by the updater's user, group or others` : undefined;
+};
+
+/**
  * The updater runs as the node user, the owner of the install folder: not
  * root, unable to write its own config or the folder holding it, or the
  * passkey copy the agent provides, and able to write the install folder and
@@ -490,12 +545,8 @@ export const updaterStartRefusal = (c: UpdaterConfig, access: UpdaterAccess = PR
   }
   if (!access.exists(c.approvals.passkeys)) return `the passkey copy (${c.approvals.passkeys}) was not found; the agent writes it`;
   if (access.canWrite(c.approvals.passkeys)) return `the passkey copy (${c.approvals.passkeys}) is writable by the updater's user; it must be read only to it`;
-  // The folder the agent writes it in is the agent's: the updater's user neither owns nor can write it
-  const share = path.dirname(c.approvals.passkeys);
-  const shareStat = access.stat?.(share);
-  if (access.canWrite(share) || (shareStat && (shareStat.uid === access.uid() || shareStat.mode & 0o022))) {
-    return `the passkey copy's folder (${share}) must be owned by the agent's user (or root), mode 0755, not writable by the updater's user`;
-  }
+  const copy = passkeyCopyRefusal(c, access);
+  if (copy) return copy;
   if (!access.exists(c.installRoot) || !access.canWrite(c.installRoot)) return `the install folder (${c.installRoot}) must exist and be writable by the updater's user`;
   if (Object.keys(c.components).length) {
     if (!access.exists(c.npmrc)) return `the npmrc (${c.npmrc}) was not found; it pins the registry for npm ci`;

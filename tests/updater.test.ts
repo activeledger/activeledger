@@ -703,7 +703,7 @@ describe("Updater (activeupdate)", () => {
       const npmrc = path.join(npmrcDir, "updater.npmrc");
       fs.writeFileSync(npmrc, "registry=https://registry.npmjs.org/\n");
       const c: UpdaterConfig = { ...UPDATER_DEFAULTS, npmrc, configFile: "/etc/activeledger/update.json", installRoot: "/opt/al", approvals: { ...UPDATER_DEFAULTS.approvals, passkeys: "/srv/agent-share/passkeys.json" } };
-      const host = (o: any = {}) => ({ uid: () => 1001, canWrite: (f: string) => f === "/opt/al", exists: () => true, ...o });
+      const host = (o: any = {}) => ({ uid: () => 1001, uidOf: (u: string) => (u === "al-agent" ? 1002 : undefined), canWrite: (f: string) => f === "/opt/al", exists: () => true, ...o });
       expect(updaterStartRefusal(c, host())).to.equal(undefined);
       expect(updaterStartRefusal(c, host({ uid: () => 0 }))).to.include("must not run as root");
       expect(updaterStartRefusal(c, host({ canWrite: (f: string) => f === "/etc/activeledger" || f === "/opt/al" }))).to.include("config file");
@@ -756,6 +756,16 @@ describe("Updater (activeupdate)", () => {
       expect(updaterStartRefusal(c, host({ canWrite: (f: string) => f === "/srv/agent-share" || f === "/opt/al" }))).to.include("the passkey copy's folder");
       expect(updaterStartRefusal(c, host({ stat: (f: string) => (f === "/srv/agent-share" ? { uid: 1001, mode: 0o40755, dir: true } : undefined) }))).to.include("the passkey copy's folder");
       expect(updaterStartRefusal(c, host({ stat: (f: string) => (f === "/srv/agent-share" ? { uid: 1002, mode: 0o40755, dir: true } : undefined) }))).to.equal(undefined);
+      // The copy and its folder: root or the agent may own them; links must be root's; every folder above is root's and closed
+      const lst = (m: Record<string, any>) => host({ lstat: (f: string) => m[f] ?? { uid: 0, mode: 0o40755, dir: true, link: false }, stat: (f: string) => m[f] ?? { uid: 0, mode: 0o40755, dir: true }, realpath: (f: string) => f });
+      const file = "/srv/agent-share/passkeys.json";
+      expect(updaterStartRefusal(c, lst({ [file]: { uid: 1002, mode: 0o100644, dir: false, link: false }, "/srv/agent-share": { uid: 1002, mode: 0o40755, dir: true, link: false } }))).to.equal(undefined);
+      expect(updaterStartRefusal(c, lst({}))).to.equal(undefined);
+      expect(updaterStartRefusal(c, lst({ "/srv/agent-share": { uid: 1002, mode: 0o120777, dir: false, link: true } }))).to.include("a link not owned by root");
+      expect(updaterStartRefusal(c, lst({ "/srv/agent-share": { uid: 1001, mode: 0o40755, dir: true, link: false } }))).to.include("must be owned by the agent's user or root");
+      expect(updaterStartRefusal(c, lst({ [file]: { uid: 1002, mode: 0o100664, dir: false, link: false } }))).to.include("writable by group or others");
+      expect(updaterStartRefusal(c, lst({ "/srv": { uid: 0, mode: 0o40777, dir: true, link: false } }))).to.include("a folder above the passkey copy (/srv)");
+      expect(updaterStartRefusal({ ...c, approvals: { ...c.approvals, agentUser: "nobody-here" } }, host())).to.include("is not a known user");
       expect(updaterStartRefusal(c, host({ canWrite: () => false }))).to.include("install folder");
       // The npmrc pins the registry and is not the updater's to change
       expect(updaterStartRefusal(c, host({ exists: (f: string) => f !== npmrc }))).to.include("was not found; it pins the registry");
