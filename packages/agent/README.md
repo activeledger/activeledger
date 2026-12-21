@@ -139,12 +139,50 @@ All routes return `asOf`, the time of the answer. Routes that read through a cac
 | `/o/config` | the public config: fingerprint and reduced fields | per request |
 | `/o/logs/summary` | the last `logTailBytes` of the log file: counts by level, error code and known message; never line text | 10 s cache |
 | `/o/audit?after=&limit=` | the audit log, with the chain check from the last checkpoint | per request (new lines only) |
+| `/o/live` | store `GET /<events db>/events?also=umid,fail,resent` on its loopback port, live only, reduced to summaries (below) | one upstream while at least one viewer watches; streamed |
+| `/o/db/...` | store reads on its loopback port, allow-listed (below); the explorer view | per request, capped |
+| `/o/entry` | the public config: this node's own neighbourhood entry | on a tap; every copy is written to the audit log |
 
 The node's local status details (version, quorum, pending, transaction counts) are given only to a caller on the node's machine, and only with the admin token when `security.adminToken` is set. The agent does not hold that token, so on such a node it shows the reduced status.
 
+## Page views
+
+The page has four tabs: Status (slice 1), Live, Explorer and Entry. Below 900 px the tab bar sits along the bottom of the screen.
+
+### Live
+
+- `GET /o/live` answers a stream of JSON lines (`application/x-ndjson`): `state` (live, reconnecting), `tree`, `node` and `dropped` messages, and a blank line every 15 s. The page reads it with a signed `fetch` (an `EventSource` cannot send the signed headers).
+- The agent opens one upstream connection to the store when the first viewer joins, shares it, and closes it 20 s after the last viewer leaves, dropping everything it held. At most 8 viewers (a ninth gets 429) and 200 rows a second; rows past the rate are counted and reported as `dropped`.
+- Live only: nothing is replayed, and a viewer gets only rows that arrived after it joined.
+- Each viewer session writes one `live.watch` audit entry, not one per row.
+- What links a row to its transaction: `umid:<ms>,<umid>` (committed here, or adopted later by SPI or restore; a second row for one umid is shown as "indexed again"), `fail:<ms>,<umid>` (a failed transaction recorded for the hybrid feed: build 40300 and up, only when some node voted yes), `event:<ms>-<seq>,<umid>` (an event a contract emitted) and `resent:<umid>` with `to` (a transaction sent again under a new umid). Anything else is a node event.
+- Each row is reduced to its kind, time, umid, row id, contract, event name and phase, the streams a commit wrote and the node vote counts from its attestation facts. Event data, transaction bodies and signatures are never sent. No events-database row carries an error code, so none is shown.
+- Rows are grouped into a tree per transaction: the last 100 transactions, 50 rows each, and 50 node events.
+
+### Explorer
+
+`/o/db/...` mounts only these reads, each a GET (HEAD answers the same with no body):
+
+| Route | Store read |
+|---|---|
+| `/o/db/_all_dbs` | `GET /_all_dbs` |
+| `/o/db/<db>` | `GET /<db>` |
+| `/o/db/<db>/_all_docs?…` | `GET /<db>/_all_docs`, with `startkey`, `endkey`, `key`, `limit`, `include_docs`, `descending` and `inclusive_end` only; `limit` defaults to 51 and is capped at 201 |
+| `/o/db/<db>/<id>` | `GET /<db>/<id>` |
+
+- No write, delete, `_bulk_docs`, `_find`, `_raw`, `_changes`, maintenance or event-stream route exists. An id starting `_`, `events`, `umids` and `transactions` (store routes) are refused, as are `.`, `..`, an encoded `/` or `\`, and anything decoded more than once.
+- An answer over 2 MiB is refused with 502.
+- Volatile rows and database names are taken out of an answer unless the node shows volatile data; a path naming volatile data is refused as for every route.
+- The owner's first read of each kind in the hour is written to the audit log.
+- The page shows databases, streams and documents of the ledger, transactions and failures in the events database, a search by the start of an id, paging, and each document as JSON in a drawer. The full explorer page in read-only mode is not built yet (see the design).
+
+### Entry
+
+`GET /o/entry` returns this node's own `neighbourhood` entry (`identity`, `attest` when listed, `host`, `port`), which another node needs to add this one. The node writes it into the public config as `self`: the entry whose `host:port` is the node's `host` setting, public keys only. It is fetched only when the owner taps "Copy our entry", written to the audit log as `entry.copy` each time, at most 10 a minute an owner.
+
 ## Config fingerprint
 
-The node writes `owner/config.public.json` (mode 0640) at start and after each `admin-reload`. It holds role flags, the node and store ports, the database names and the reduced fields. A field is shown as a value (numbers, booleans and short names only), present or not, boolean children, key names, a length or count, or a length or count with the first 8 hex characters of its sha256.
+The node writes `owner/config.public.json` (mode 0640) at start and after each `admin-reload`. It holds role flags, the node and store ports, the database names (and which one holds events), the reduced fields, and this node's own neighbourhood entry (`self`). A field is shown as a value (numbers, booleans and short names only), present or not, boolean children, key names, a length or count, or a length or count with the first 8 hex characters of its sha256.
 
 - Paths named like a secret (token, key, password, seed, secret, cert, auth and similar) are shown as present or not only.
 - Paths named like an address (host, URL, address, neighbourhood, peers) are never a value and never hashed: a length or count only.
@@ -153,4 +191,4 @@ The fingerprint is the first 8 hex characters of the sha256 of the reduced field
 
 ## Volatile data
 
-Any request whose path or query names volatile data, in any case or encoding, is refused with 403 unless the node config sets `dashboard.exposeVolatile: true`, the public config was written since the node last started, the node pid in `.PID` is a running process that started before `.PID` was written (on Linux from `/proc/<pid>/stat`; a pid that is gone or cannot be checked counts as not running), and the audit log's chain is intact. When it is set, each such request is written to the audit log as `volatile.read`. In this slice no route returns ledger documents.
+Any request whose path or query names volatile data, in any case or encoding, is refused with 403 unless the node config sets `dashboard.exposeVolatile: true`, the public config was written since the node last started, the node pid in `.PID` is a running process that started before `.PID` was written (on Linux from `/proc/<pid>/stat`; a pid that is gone or cannot be checked counts as not running), and the audit log's chain is intact. When it is set, each such request is written to the audit log as `volatile.read`. The explorer view's reads and the live feed take volatile rows, names and streams out unless all of these hold.
