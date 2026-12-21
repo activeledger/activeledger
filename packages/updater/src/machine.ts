@@ -213,7 +213,7 @@ export class Updater {
       }
       this.catalogCache = { at: this.now(), catalog: v.catalog, hash: v.hash, signers: v.signers };
       // Kept for revocations when the catalog later cannot be read
-      if (!stored || v.catalog.sequence >= stored.sequence) writeJsonAtomic(this.p("last-catalog.json"), { sequence: v.catalog.sequence, revoked: v.catalog.revoked });
+      if (!stored || v.catalog.sequence >= stored.sequence) writeJsonAtomic(this.p("last-catalog.json"), raw);
     } catch (e: any) {
       const code = e instanceof CatalogError ? e.code : "INTERNAL";
       if (this.catalogCache?.error?.code !== code) this.write("catalog.refuse", code, String(e?.message ?? e));
@@ -322,7 +322,16 @@ export class Updater {
    * the node's build.
    */
   private rollbackRefusal(component: string, previous: Installed, build: number | undefined, catalog: Catalog | undefined): string | undefined {
-    const known = catalog ?? readJson<{ revoked: Catalog["revoked"] } | undefined>(this.p("last-catalog.json"), undefined);
+    // The last verified catalog, kept signed and verified again here (its expiry aside)
+    let known: { revoked: Catalog["revoked"] } | undefined = catalog;
+    if (!known) {
+      try {
+        const raw = readJson<any>(this.p("last-catalog.json"), undefined);
+        if (raw) known = verifyCatalog(raw, { signers: this.config.catalog.signers, threshold: this.config.catalog.threshold, now: Date.parse(raw.issuedAt) }).catalog;
+      } catch {
+        known = undefined;
+      }
+    }
     if (!known) return "no verified catalog has been seen, so the previous release cannot be checked against revocations";
     if (known.revoked.some((r) => r.component === component && r.version === previous.version)) return `the previous release ${previous.version} is revoked in the signed catalog`;
     const min = this.config.catalog.minVersions[component];
