@@ -312,6 +312,22 @@ describe("Node agent, slice 2 views", () => {
     });
   });
 
+  describe("the store's event stream when the store does not answer", () => {
+    it("gives up after the connect time, reports one error and closes the request", async () => {
+      let closed = false;
+      const silent = http.createServer((req) => req.on("close", () => (closed = true)));
+      await new Promise<void>((r) => silent.listen(0, "127.0.0.1", () => r()));
+      const states: string[] = [];
+      const up = storageUpstream((silent.address() as any).port, "activeledgerevents", 50)(() => {}, (s) => states.push(s));
+      await sleep(250);
+      up.close();
+      silent.closeAllConnections();
+      await new Promise((r) => silent.close(r));
+      expect(states).to.deep.equal(["error"]);
+      expect(closed).to.equal(true);
+    });
+  });
+
   describe("store report", () => {
     it("shows the document count as unknown when the store does not report one, never as 0", async () => {
       const srv = http.createServer((req, res) => res.end(JSON.stringify(req.url === "/counted" ? { doc_count: 7, data_size: 10 } : { db_name: "x", data_size: 99 })));
