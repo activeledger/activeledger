@@ -30,6 +30,7 @@ import {
   releaseDir,
   runHandler,
   runCommand,
+  checkStatusOwner,
   signCatalog,
   switchPointer,
   tarballUrl,
@@ -56,6 +57,33 @@ const SIGNERS = [
   { id: "r2", publicPem: r2.pub },
 ];
 
+/** /proc socket tables and processes for the ownership check */
+const HEAD = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
+const row = (addr: string, port: number, inode: string, st = "0A") => `   0: ${addr}:${port.toString(16).toUpperCase().padStart(4, "0")} 00000000:0000 ${st} 00000000:00000000 00:00000000 00000000  1000        0 ${inode} 1\n`;
+const LOOP4 = "0100007F";
+const ANY6 = "0".repeat(32);
+/** A /proc with the given socket rows and processes (pid -> socket inodes held, parent) */
+const fakeProc = (v4: string, v6: string, procs: Record<string, { sockets: string[]; ppid?: string }>, pidFile = "4000") => ({
+  readFile: (p: string) => {
+    if (p === "/run/node.pid") return pidFile;
+    if (p === "/proc/net/tcp") return HEAD + v4;
+    if (p === "/proc/net/tcp6") return HEAD + v6;
+    const m = /^\/proc\/(\d+)\/stat$/.exec(p);
+    if (m && procs[m[1]]) return `${m[1]} (node) S ${procs[m[1]].ppid ?? "1"} 0 0`;
+    throw new Error("ENOENT");
+  },
+  readdir: (p: string) => {
+    if (p === "/proc") return [...Object.keys(procs), "self", "net"];
+    const m = /^\/proc\/(\d+)\/fd$/.exec(p);
+    if (m && procs[m[1]]) return procs[m[1]].sockets.map((_, i) => String(i + 3));
+    throw new Error("EACCES");
+  },
+  readlink: (p: string) => {
+    const m = /^\/proc\/(\d+)\/fd\/(\d+)$/.exec(p)!;
+    return `socket:[${procs[m[1]].sockets[Number(m[2]) - 3]}]`;
+  },
+});
+
 /** Configs the updater refuses, each with the words of its refusal */
 const CONFIG_REFUSALS = (ok: any): [any, string][] => [
   [{ ...ok, approvals: { ...ok.approvals, thresholds: { update: 1 } } }, "approvals.thresholds.rollback is required"],
@@ -67,6 +95,7 @@ const CONFIG_REFUSALS = (ok: any): [any, string][] => [
   [{ ...ok, approvals: { ...ok.approvals, cancelSeconds: 300 } }, "approvals.cancelSeconds must be"],
   [{ ...ok, health: { logFailCodes: [] } }, "logFailCodes"],
   [{ ...ok, node: { ...ok.node, pidFile: "" } }, "node.pidFile is required"],
+  [{ ...ok, health: { ...ok.health, ownerCheck: "no" } }, "health.ownerCheck must be true or false"],
 ];
 
 const baseCatalog = (entries: Partial<CatalogEntry>[], over: Partial<Catalog> = {}): Catalog => ({
@@ -486,6 +515,32 @@ describe("Updater (activeupdate)", () => {
     });
   });
 
+  describe("status ownership", () => {
+    const URL4 = "http://127.0.0.1:5260/a/status";
+
+    it("accepts the node's own listener on the status address or a wildcard covering it", () => {
+      expect(checkStatusOwner(URL4, "/run/node.pid", fakeProc(row(LOOP4, 5260, "111"), "", { "4000": { sockets: ["111"] } }))).to.deep.equal({ ok: true, inode: "111" });
+      expect(checkStatusOwner(URL4, "/run/node.pid", fakeProc("", row(ANY6, 5260, "222"), { "4000": { sockets: ["222"] }, "4001": { sockets: ["222"], ppid: "4000" } }))).to.deep.equal({ ok: true, inode: "222" });
+      // A listener on another address or port is not the status socket
+      const other = fakeProc(row("0101A8C0", 5260, "333") + row(LOOP4, 5261, "334"), "", { "4000": { sockets: ["333", "334"] } });
+      expect(checkStatusOwner(URL4, "/run/node.pid", other)).to.deep.include({ ok: false, reason: "no socket listens on 127.0.0.1:5260" });
+    });
+
+    it("refuses a listener held by another process, a second listener, a wildcard not the node's, and /proc it cannot read", () => {
+      const refusal = (v4: string, v6: string, procs: any) => (checkStatusOwner(URL4, "/run/node.pid", fakeProc(v4, v6, procs)) as any).reason as string;
+      expect(refusal(row(LOOP4, 5260, "111"), "", { "4000": { sockets: [] }, "5000": { sockets: ["111"] } })).to.include("not served by the node process 4000");
+      expect(refusal(row(LOOP4, 5260, "111"), "", { "4000": { sockets: ["111"] }, "5000": { sockets: ["111"] } })).to.include("also held by process 5000");
+      // SO_REUSEPORT: two sockets on one address and port
+      expect(refusal(row(LOOP4, 5260, "111") + row(LOOP4, 5260, "112"), "", { "4000": { sockets: ["111"] }, "5000": { sockets: ["112"] } })).to.include("2 sockets listen");
+      // A wildcard owned elsewhere next to the node's loopback listener
+      expect(refusal(row(LOOP4, 5260, "111"), row(ANY6, 5260, "900"), { "4000": { sockets: ["111"] }, "5000": { sockets: ["900"] } })).to.include("2 sockets listen");
+      expect(refusal(row(LOOP4, 5260, "111", "01"), "", { "4000": { sockets: ["111"] } })).to.include("no socket listens");
+      const blind = { readFile: () => { throw new Error("EACCES"); }, readdir: () => { throw new Error("EACCES"); }, readlink: () => "" };
+      expect((checkStatusOwner(URL4, "/run/node.pid", blind) as any).ok).to.equal(false);
+      expect((checkStatusOwner("http://10.0.0.5:5260/a/status", "/run/node.pid", fakeProc("", "", {})) as any).reason).to.include("is not 127.0.0.1");
+    });
+  });
+
   describe("commands", function () {
     this.timeout(10000);
     it("answer when the process exits even if a grandchild keeps the pipes open, and after a timeout kill", async () => {
@@ -779,6 +834,26 @@ describe("Updater (activeupdate)", () => {
       expect(run).to.include({ outcome: "halted" });
       expect(run.error.code).to.equal("NO_PREVIOUS");
       expect(fs.existsSync(stopped)).to.equal(true);
+    });
+
+    it("refuses the status when the node's socket changes between the checks before and after the read", async () => {
+      const config = await setup();
+      config.health.timeoutSeconds = 1;
+      config.health.pollMs = 50;
+      fs.writeFileSync(config.node.pidFile, "4000");
+      let reads = 0;
+      const base = fakeProc(row(LOOP4, Number(new URL(config.node.status).port), "111"), "", { "4000": { sockets: ["111", "112"] } });
+      const flipping = { ...base, readFile: (p: string) => {
+        if (p === config.node.pidFile) return "4000";
+        // Every second check sees a different listening socket
+        if (p === "/proc/net/tcp") return HEAD + row(LOOP4, Number(new URL(config.node.status).port), reads++ % 2 ? "112" : "111");
+        return base.readFile(p);
+      } };
+      const u = new Updater(config, { ca, proc: flipping });
+      await u.start(approvalFor());
+      await u.settled();
+      expect((await u.status()).run.error.message).to.include("changed during the status read");
+      expect(pointedVersion(config.installRoot)).to.equal("5.14.0");
     });
 
     it("rolls back when the status port is not served by the process the pid file names, or the status has no counters", async () => {

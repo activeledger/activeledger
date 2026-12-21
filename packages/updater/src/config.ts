@@ -134,6 +134,12 @@ export interface UpdaterConfig {
     /** The highest failed-transaction count the node may report after its start */
     maxFailed: number;
     pollMs: number;
+    /**
+     * The status must come from the node's own listening socket, checked in
+     * /proc before and after each read (Linux). false turns this off and the
+     * gate then trusts whatever answers on the status port.
+     */
+    ownerCheck?: boolean;
     storeAgreement?: StoreAgreement;
     /** Operator attestation: a message signed by one of these keys, bound to the run */
     attestation?: { signers: Signer[]; timeoutSeconds: number };
@@ -243,7 +249,8 @@ export const configRefusal = (c: UpdaterConfig): string | undefined => {
     return "health.storeAgreement needs reads of 1 or more and http(s) urls";
   }
   if (!c.node.log || !c.health.logFailCodes.length) return "node.log and at least one health.logFailCodes entry are required: the health gate reads the node's log";
-  if (!c.node.pidFile) return "node.pidFile is required: the health gate checks the status comes from the node's own process";
+  if (c.health.ownerCheck !== undefined && typeof c.health.ownerCheck !== "boolean") return "health.ownerCheck must be true or false";
+  if (!c.node.pidFile && c.health.ownerCheck !== false) return "node.pidFile is required: the health gate checks the status comes from the node's own process";
   const dup = (values: string[]) => new Set(values).size !== values.length;
   const pems = (list: Signer[]) => list.map((x) => String(x.publicPem ?? "").replace(/\s+/g, ""));
   if (dup(c.catalog.signers.map((x) => x.id)) || dup(pems(c.catalog.signers))) return "catalog.signers must not repeat an id or a key";

@@ -46,7 +46,7 @@ The agent writes a copy of the passkey owners' public keys (no counters, no sess
 | `profile` | The signed operator profile with external components: `file`, `signers`, `threshold` |
 | `approvals` | `passkeys` (the agent's copy), `rpId`, `origins`, `approvers` (required: the credentials whose approvals count, `[{label, keyHash, credentialId, publicKeyHash}]`; roles in the agent's copy are not read), `thresholds` per action, `cancelSeconds` (60), `actionWindows`, `breakGlass` (a file next to this config) |
 | `node` | `stop` and `start` argument arrays, `status` (the node's `/a/status` on loopback), `commandTimeoutMs`, `log` (the node's log file) |
-| `health` | `timeoutSeconds` (120), `cleanLogSeconds` (60), `logFailCodes`, `maxFailed` (0), `pollMs`, `storeAgreement` (`urls` with `{stream}`, `streams`, `reads`, `intervalSeconds`), `attestation` (`signers`, `timeoutSeconds`) |
+| `health` | `timeoutSeconds` (120), `cleanLogSeconds` (60), `logFailCodes` (at least one), `maxFailed` (0), `pollMs`, `ownerCheck` (true; `false` drops the check that the node's own process serves the status), `storeAgreement` (`urls` with `{stream}`, `streams`, `reads`, `intervalSeconds`), `attestation` (`signers`, `timeoutSeconds`) |
 | `preflight.minFreeBytes` | Free space the install folder needs (512 MiB) |
 | `roll` | `start` (`HH:MM`), `timezone`, `order` (node ids), `slotMinutes`: this node runs only in its slot |
 | `pauseComponents` | `[{id, stop, start}]` stopped before apply and started after |
@@ -77,7 +77,7 @@ The agent is the only client. Reads answer the state; every change carries an ap
 - **Preflight:** free space, the node reports the installed version, one store agreement read, and the run lock (one run at a time).
 - **Stage:** the tarball is fetched from the registry by exact version, its sha512 compared with the signed integrity before anything else, its members listed (only `package/`, no links, absolute paths, `..` or duplicates), then `npm install --ignore-scripts --offline` into a new folder.
 - **Apply:** a backup record of what runs, the paused components stopped, the node stopped, the link switched, the node started.
-- **Health gate:** the node reports the new version, its counters are whole numbers and failed transactions stay at most `maxFailed`, its log has none of `logFailCodes` (as a `code` field of JSON lines) for `cleanLogSeconds`, store agreement `reads` times, and an operator attestation when configured.
+- **Health gate:** the node reports the new version from its own process (before and after each status read, /proc must show exactly one socket listening on the status address or a wildcard covering it, held by the pid in `node.pidFile` or its children, the same socket both times; when /proc cannot be read the gate refuses unless `health.ownerCheck` is `false`), its `transactions.sinceStart` counters are present and whole numbers and failed transactions stay at most `maxFailed`, its log has none of `logFailCodes` (as a `code` field of JSON lines) for `cleanLogSeconds`, store agreement `reads` times, and an operator attestation when configured.
 
 External components run the handler of their signed profile entry through the handler interface v0 (`preflight`, `apply`, `health`, `rollback`, one JSON request on stdin and one response on stdout, per-phase timeouts and an output cap). A release of an external component needs the catalog signed by the threshold of the signers its profile entry pins.
 
