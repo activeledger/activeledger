@@ -50,6 +50,7 @@ const SUITES = [
   ["restore:load", "npm run test:network:restore:load"],
   ["state-json", "npm run test:network:state-json"],
   ["realistic-contracts", "npm run test:network:realistic-contracts"],
+  ["divergence", "npm run test:network:divergence"],
   ["contract-data-below-gate", "npm run test:network:contract-data-below-gate"],
   ["docker-style", "npm run test:network:docker-style"],
   ["admin-and-limits", "npm run test:network:admin-and-limits"],

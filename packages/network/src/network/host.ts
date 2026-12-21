@@ -45,7 +45,7 @@ import { Neighbour } from "./neighbour";
 import { ActiveInterfaces } from "./utils";
 import { Endpoints, Maintain } from "./index";
 import { Locker } from "./locker";
-import { Catchup, CatchupDriver, CatchupDriverDeps, CatchupMarker } from "./catchup";
+import { Catchup, CatchupDeps, CatchupDriver, CatchupDriverDeps, CatchupMarker, catchupLockKeys, repairGivenUp, umidDocStreams } from "./catchup";
 import { withJsonFallback } from "./ipc";
 import { PhysicalCores } from "./cpus";
 import { DEFAULT_WORKER_COUNT, workerCount } from "./workercount";
@@ -432,6 +432,69 @@ export class Host extends Home {
   /** The catch-up driver, once started (see startCatchup) */
   private catchupDriver?: CatchupDriver;
 
+  /** What the catch-up reads and writes with, once started; also used by repairAfterGivingUp */
+  private catchupDeps?: CatchupDeps;
+
+  /** Transactions this node gave up waiting for (IBL01) and is checking the outcome of */
+  private givenUp = new Set<string>();
+
+  /** Most given-up transactions checked at once; past this the catch-up is left to find them */
+  public static GIVEN_UP_MAX = 200;
+
+  /** Pending looks of the give-up repair, cleared when the host stops */
+  private givenUpTimers = new Set<NodeJS.Timeout>();
+
+  /** Sleeps for the give-up repair: unref'd, and cancelled by stopGivenUpRepairs */
+  private givenUpSleep(ms: number): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.givenUpTimers.delete(timer);
+        resolve();
+      }, ms);
+      timer.unref?.();
+      (timer as any).cancel = () => reject(new Error("stopped"));
+      this.givenUpTimers.add(timer);
+    });
+  }
+
+  /** Stops every pending give-up repair (on shutdown) */
+  public stopGivenUpRepairs(): void {
+    if (!this.givenUpTimers) return;
+    for (const timer of this.givenUpTimers) {
+      clearTimeout(timer);
+      (timer as any).cancel?.();
+    }
+    this.givenUpTimers.clear();
+  }
+
+  /**
+   * After this node gave up waiting for a lock on a transaction another node
+   * sent it (IBL01), adopt the transaction if the others commit it, see
+   * repairGivenUp. Without this the node stayed behind on its streams until a
+   * later transaction touched them: two declared writers of one contract's data
+   * entering at different nodes each hold the lock on half the nodes, both wait
+   * out QUEUE_MAX_WAIT_MS, and the one that wins commits without the nodes that
+   * timed out on it. Purely local: reads what SPI and the catch-up read.
+   */
+  private repairAfterGivingUp(entry: ActiveDefinitions.LedgerEntry): void {
+    const deps = this.catchupDeps;
+    if (!deps || !entry?.$umid || !entry.$tx || this.givenUp.has(entry.$umid)) return;
+    if (this.givenUp.size >= Host.GIVEN_UP_MAX) {
+      ActiveLogger.debug(`Given up ${entry.$umid}: ${Host.GIVEN_UP_MAX} already being checked, left to the catch-up`);
+      return;
+    }
+    this.givenUp.add(entry.$umid);
+    ActiveLogger.info(`Given up ${entry.$umid} waiting for its locks (IBL01), checking whether the network commits it`);
+    const extra = ActiveDefinitions.declaresContractData(entry.$tx)
+      ? [ActiveDefinitions.contractDataId(entry.$tx.$contract)!]
+      : [];
+    repairGivenUp({ ...deps, sleep: (ms) => this.givenUpSleep(ms) }, entry.$umid, extra)
+      .catch((error) => {
+        if (error?.message !== "stopped") ActiveLogger.warn(error, `Given up ${entry.$umid}: repair failed`);
+      })
+      .finally(() => this.givenUp.delete(entry.$umid));
+  }
+
   /**
    * Starts the catch-up (docs/design/2026-11-20-catch-up.md) unless `catchUp` is
    * set to false: every few seconds the driver looks at whether this node is in sync and,
@@ -459,7 +522,7 @@ export class Host extends Home {
       }
     };
 
-    const catchup = new Catchup({
+    const catchupDeps: CatchupDeps = {
       umidsSince: async (from, limit) => {
         for (const neighbour of others()) {
           if (!neighbour.isHome) continue;
@@ -477,10 +540,7 @@ export class Host extends Home {
       adopt: async (umid) => {
         if (!(await Endpoints.backfillUmid(this, umid))) return null;
         const doc: any = await this.dbConnection.get(`${umid}:umid`).catch(() => undefined);
-        const ids = [...(doc?.streams?.new || []), ...(doc?.streams?.updated || [])]
-          .map((entry: any) => entry?.id)
-          .filter((id: unknown): id is string => typeof id === "string" && !!id);
-        return [...new Set(ids)];
+        return umidDocStreams(doc);
       },
       networkStreams: (streams, umid) =>
         this.neighbourhood.knockAll("stream", { $streams: streams, $umid: umid }),
@@ -521,11 +581,13 @@ export class Host extends Home {
           return false;
         }
       },
-      lock: (streams, owner) => Locker.hold(streams, owner),
-      unlock: (streams, owner) => void Locker.release(streams, owner),
+      lock: (streams, owner) => Locker.hold(catchupLockKeys(streams), owner),
+      unlock: (streams, owner) => void Locker.release(catchupLockKeys(streams), owner),
       repairHistory: (streamId) => Endpoints.repairHistoryNow(this, streamId, "catch-up"),
       sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-    });
+    };
+    this.catchupDeps = catchupDeps;
+    const catchup = new Catchup(catchupDeps);
 
     const deps: CatchupDriverDeps = {
       run: async (since) => {
@@ -680,6 +742,7 @@ export class Host extends Home {
   public shutdown(): void {
     if (this.shuttingDown) return;
     this.shuttingDown = true;
+    Host.prototype.stopGivenUpRepairs.call(this);
 
     // Not listening yet (the workers are still starting, or the port was
     // refused) is when someone is most likely to press Ctrl+C, and the exit
@@ -2624,6 +2687,7 @@ export class Host extends Home {
                 commit: false,
                 error: "IBL01",
               };
+              this.repairAfterGivingUp(v);
 
               // Internal Busy Locks, Safe to track
               // const doc = {

@@ -105,6 +105,14 @@ jobs:
         timeout-minutes: 15
         run: npm run test:network:realistic-contracts
 
+      # Transactions racing on shared streams and locks, a frozen node and a
+      # killed node: after each step every node must hold the same documents
+      # (state, :stream, contract data, :umid) within a few seconds, without
+      # waiting for another transaction to touch them. Takes about ten minutes.
+      - name: Live check, nodes end with the same documents after races on a 4-node network
+        timeout-minutes: 20
+        run: npm run test:network:divergence
+
       # Nodes configured as in containers: storage on 0.0.0.0 reached by a
       # host name, data folders made beforehand at 0775, and a namespace with
       # allowDatabases writing its custom databases through the egress guard

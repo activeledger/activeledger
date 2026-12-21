@@ -142,7 +142,9 @@ async function main(): Promise<number> {
     let transfers = 0;
     // The wallet contract writes its data document; transactions declare it
     // ($tx.$data) once every node runs this checkout, before build is raised
-    let declare = false;
+    // A previous release at or above 51300 already refuses an undeclared write
+    // (from 5.13.0), so transactions declare it from the start
+    let declare = previousBuild >= 51300;
 
     const send = (node: NetworkNode, signer: Identity, input: string, output: string, payload: Record<string, unknown>) => {
       const $tx = { $namespace: NAMESPACE, $contract: contractId, ...(declare ? { $data: true } : {}), $i: { [input]: {} }, $o: { [output]: payload } };
@@ -234,7 +236,7 @@ async function main(): Promise<number> {
         declare = true;
         await transfer(0, `declared, 3 nodes on ${ref}`);
         await transfer(3, `declared, entering at a node on ${ref}`);
-        declare = false;
+        declare = previousBuild >= 51300;
       }
     }
 

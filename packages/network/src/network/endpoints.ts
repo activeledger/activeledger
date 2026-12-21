@@ -899,7 +899,9 @@ export class Endpoints {
                                     }
                                   }
 
+                                  const gates = new Map<string, { ok: boolean; release: () => void }>();
                                   const docs = Object.keys(agreed.winners);
+                                  try {
                                   for (let g = docs.length; g--;) {
                                     if (rewrote.has(docs[g])) {
                                       continue;
@@ -922,6 +924,12 @@ export class Endpoints {
                                       continue;
                                     }
                                     if (dblCheck._rev !== winningDoc._rev) {
+                                      const gate = await Endpoints.spiMayRewrite(host, winningDoc, dblCheck, tx.$umid, consensusReached, agreed.winners, gates);
+                                      if (!gate.ok) {
+                                        rewrote.delete(winningDoc._id);
+                                        continue;
+                                      }
+                                      try {
                                       ActiveLogger.error(
                                         `SPI REWRITING #1 ${winningDoc._id} @ ${winningDoc._rev} NOT ${dblCheck._rev} : ${tx.$umid} CACHE : ${rewrote.get(winningDoc._id)}`
                                       );
@@ -950,7 +958,13 @@ export class Endpoints {
                                           winningDoc._id.replace(":stream", "")
                                         );
                                       }
+                                      } finally {
+                                        gate.release();
+                                      }
                                     }
+                                  }
+                                  } finally {
+                                    Endpoints.spiReleaseGates(gates);
                                   }
 
                                   // The origin genuinely does not need a check on tx.$umid:
@@ -1520,6 +1534,100 @@ export class Endpoints {
   }
 
   /**
+   * SPI decides from answers it gathered before it writes, seconds earlier
+   * when it had to ask again. If a transaction committed this stream in
+   * between, those answers are older than this node's copy, and every node
+   * running the same SPI would move the stream back together, losing half of
+   * a committed transaction. A rewrite to an older revision therefore takes
+   * the stream's lock, checks the copy did not move and asks the network
+   * again; it goes ahead only if the fresh answers still elect that revision.
+   * A node genuinely ahead of the network (a lone commit) is still moved
+   * back. Forward and same-position rewrites go ahead as before.
+   *
+   * @returns ok to write, and release to call once written (holds the lock)
+   */
+  public static async spiMayRewrite(
+    host: any,
+    winningDoc: any,
+    local: any,
+    umid: string,
+    needed: number,
+    winners: { [id: string]: any } = { [winningDoc._id]: { doc: winningDoc } },
+    gates?: Map<string, { ok: boolean; release: () => void }>
+  ): Promise<{ ok: boolean; release: () => void }> {
+    const none = () => undefined;
+    if (!local?._rev || Endpoints.revPosition(winningDoc._rev) >= Endpoints.revPosition(local._rev)) {
+      return { ok: true, release: none };
+    }
+    // A stream and its :stream meta are gated together, once: the lock is
+    // held until both are written (the caller releases gates), so one is
+    // never moved back without the other
+    const stream = String(winningDoc._id).replace(/:stream$/, "");
+    const cached = gates?.get(stream);
+    if (cached) return { ok: cached.ok, release: none };
+    const key = stream.endsWith(":data") ? ActiveDefinitions.contractDataLockForm(stream) : stream;
+    const owner = `spi-back:${umid}`;
+    // The transaction this SPI runs for may hold it already: then it is ours
+    const mine = Locker.holder(key) === umid;
+    const refuse = (why: string) => {
+      ActiveLogger.warn(`SPI not moving ${winningDoc._id} back to ${winningDoc._rev}: ${why}, left for the next check : ${umid}`);
+      const gate = { ok: false, release: none };
+      gates?.set(stream, gate);
+      return gate;
+    };
+    if (!mine && !Locker.hold(key, owner)) return refuse("the stream is busy");
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      if (!mine) Locker.release(key, owner);
+    };
+    try {
+      // The pair as first sampled; a :stream meta is only answered when asked by its own id
+      const sampled = [stream, `${stream}:stream`].filter((id) => winners[id] || id === winningDoc._id);
+      const ids = [...new Set([stream, ...sampled])];
+      let timer: NodeJS.Timeout | undefined;
+      const fresh = await Promise.race([
+        host.neighbourhood.knockAll("stream", { $streams: ids, $umid: umid }),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error("no answer in time")), Endpoints.SPI_BACK_ASK_MS);
+          timer.unref?.();
+        }),
+      ]).finally(() => clearTimeout(timer));
+      const again = Endpoints.spiConsensus((fresh as any[]) || [], needed).winners;
+      const changed = sampled.find((id) => again[id]?.doc?._rev !== (winners[id]?.doc ?? winningDoc)._rev);
+      if (changed) {
+        release();
+        return refuse(`the network now says ${again[changed]?.rev ?? "nothing agreed"} for ${changed}`);
+      }
+      // After the answers: the copy must not have moved, nor the lock changed hands
+      const now = await host.dbConnection.get(winningDoc._id).catch((): undefined => undefined);
+      if (now?._rev !== local._rev || (mine && Locker.holder(key) !== umid)) {
+        release();
+        return refuse(now?._rev !== local._rev ? "the copy moved" : "the lock changed hands");
+      }
+      const gate = { ok: true, release };
+      if (gates) {
+        gates.set(stream, gate);
+        return { ok: true, release: none };
+      }
+      return gate;
+    } catch (e) {
+      release();
+      return refuse(`the check failed (${(e as Error)?.message ?? e})`);
+    }
+  }
+
+  /** How long SPI waits for the fresh answers while it holds a stream's lock to move it back */
+  public static SPI_BACK_ASK_MS = 3000;
+
+  /** Releases the locks spiMayRewrite took for one SPI pass */
+  public static spiReleaseGates(gates: Map<string, { ok: boolean; release: () => void }>): void {
+    for (const gate of gates.values()) gate.release();
+    gates.clear();
+  }
+
+  /**
    * The response a client gets back for a finished transaction.
    *
    * Built in one place because it was built in three, and one of them
@@ -2053,7 +2161,9 @@ export class Endpoints {
                           }
                         }
 
+                        const gates = new Map<string, { ok: boolean; release: () => void }>();
                         const docs = Object.keys(agreed.winners);
+                        try {
                         for (let g = docs.length; g--;) {
                           if (rewrote.has(docs[g])) {
                             continue;
@@ -2078,6 +2188,12 @@ export class Endpoints {
                             continue;
                           }
                           if (dblCheck._rev !== winningDoc._rev) {
+                            const gate = await Endpoints.spiMayRewrite(host, winningDoc, dblCheck, tx.$umid, consensusReached, agreed.winners, gates);
+                            if (!gate.ok) {
+                              rewrote.delete(winningDoc._id);
+                              continue;
+                            }
+                            try {
                             ActiveLogger.error(
                               `SPI REWRITING #2 ${winningDoc._id} @ ${winningDoc._rev} NOT ${dblCheck._rev} : ${tx.$umid} CACHE : ${rewrote.get(winningDoc._id)}`
                             );
@@ -2112,7 +2228,13 @@ export class Endpoints {
                                 winningDoc._id.replace(":stream", "")
                               );
                             }
+                            } finally {
+                              gate.release();
+                            }
                           }
+                        }
+                        } finally {
+                          Endpoints.spiReleaseGates(gates);
                         }
 
                         // We should also check to see if this failing umid did actually save (Assume only if SPI rewrite is called)
@@ -2763,10 +2885,15 @@ export class Endpoints {
           // this lock, have I voted against THEM? Streams held by a
           // transaction this node is still voting on, or has voted yes on
           // and may commit, are refused exactly as before.
-          const holder = Locker.holder(holdValue);
+          // A contract data document is locked under the key a declared
+          // writer takes (contractDataLockForm), not under its id
+          const lockKey = holdValue.endsWith(":data")
+            ? ActiveDefinitions.contractDataLockForm(holdValue)
+            : holdValue;
+          const holder = Locker.holder(lockKey);
           const holderWillNotCommit = !!holder && !!host?.willNotCommit(holder);
 
-          if (Locker.has(holdValue) && !holderWillNotCommit) {
+          if (Locker.has(lockKey) && !holderWillNotCommit) {
             // Held by a transaction, so this node cannot report the stream
             // right now. Saying nothing is indistinguishable from "I do not
             // have it", and the caller votes on whatever comes back - so

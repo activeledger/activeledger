@@ -23,6 +23,7 @@
 
 import { ActiveLogger } from "@activeledger/activelogger";
 import * as Sync from "@activeledger/activesync";
+import { ActiveDefinitions } from "@activeledger/activedefinitions";
 
 /** One row of a neighbour's umid index */
 export interface UmidRow {
@@ -118,7 +119,9 @@ export class Catchup {
 
   constructor(
     private deps: CatchupDeps,
-    private options: CatchupOptions = CATCHUP_DEFAULTS
+    private options: CatchupOptions = CATCHUP_DEFAULTS,
+    /** Names the stream locks this run takes, `<prefix>:<n>` */
+    private ownerPrefix = "catchup"
   ) {}
 
   /** True while a run is in progress; a second never starts beside it */
@@ -218,7 +221,9 @@ export class Catchup {
    * revision, if it is behind.
    */
   private async stream(streamId: string, umid: string, result: CatchupResult): Promise<void> {
-    const ids = [streamId, `${streamId}:stream`];
+    // A contract data document (`<contract id>:data`) has no :stream meta
+    const data = streamId.endsWith(":data");
+    const ids = data ? [streamId] : [streamId, `${streamId}:stream`];
     try {
       const network = await this.deps.networkStreams(ids, umid);
       const needed = this.deps.consensusNeeded();
@@ -258,7 +263,7 @@ export class Catchup {
         return;
       }
 
-      const owner = `catchup:${++this.owner}`;
+      const owner = `${this.ownerPrefix}:${++this.owner}`;
       if (!this.deps.lock([streamId], owner)) {
         // A transaction holds it; the next run
         result.undecided++;
@@ -268,6 +273,11 @@ export class Catchup {
         // The state first, then the meta that names its umid
         behind.sort((a, b) => (String(a._id).endsWith(":stream") ? 1 : 0) - (String(b._id).endsWith(":stream") ? 1 : 0));
         for (const doc of behind) {
+          // Read again under the lock: a commit or another repair may have
+          // moved this node's copy on since it was compared, and a rewrite
+          // forces the revision it is given
+          const now = await this.deps.local(doc._id);
+          if (now?._rev && Sync.revPosition(now._rev) >= Sync.revPosition(doc._rev)) continue;
           if (!(await this.deps.rewrite(doc))) {
             result.undecided++;
             return;
@@ -277,13 +287,94 @@ export class Catchup {
         this.deps.unlock([streamId], owner);
       }
       result.rewritten++;
-      await this.deps.repairHistory(streamId);
+      if (!data) await this.deps.repairHistory(streamId);
       await this.deps.sleep(0);
     } catch (error) {
       ActiveLogger.error(error, `Catch-up ${streamId} failed`);
       result.undecided++;
     }
   }
+}
+
+/**
+ * The lock keys for streams the catch-up holds: a contract data document
+ * (`<contract>:data`) under the key a live declared writer of it takes
+ * (ActiveDefinitions.contractDataLockForm), every other id as it is.
+ */
+export function catchupLockKeys(streams: string[]): string[] {
+  return streams.map((id) => (id.endsWith(":data") ? ActiveDefinitions.contractDataLockForm(id) : id));
+}
+
+/**
+ * The streams a held `:umid` document says its transaction touched, for the
+ * catch-up to adopt: the ids it lists as new or updated, plus the contract
+ * data document a declared writer (`$tx.$data: true`) wrote, which the umid
+ * document never lists.
+ */
+export function umidDocStreams(doc: any): string[] {
+  const ids: string[] = [...(doc?.streams?.new || []), ...(doc?.streams?.updated || [])]
+    .map((entry: any) => entry?.id)
+    .filter((id: unknown): id is string => typeof id === "string" && !!id);
+  const tx = doc?.umid?.$tx;
+  if (ActiveDefinitions.declaresContractData(tx)) ids.push(ActiveDefinitions.contractDataId(tx.$contract)!);
+  return [...new Set(ids)];
+}
+
+/** When a node that gave up a transaction looks again (ms after it gave up, each from the one before) */
+export const GIVEN_UP_DELAYS = [1000, 2000, 4000, 8000, 15000];
+
+/**
+ * A node that waited too long for a lock on a transaction another node sent it
+ * answers IBL01 without running it. When the others commit it anyway, this node
+ * is left behind on that transaction's streams until another transaction
+ * touches them (SPI) or a catch-up runs. This looks again a few times after
+ * giving up and, once the network holds the transaction, adopts it as the
+ * catch-up does: its umid, the streams it wrote, and `extra` (the contract data
+ * document a declared writer wrote, which the umid does not list). Only a
+ * stream that is behind a revision a majority agrees on is written, under its
+ * lock, so nothing is written when this node is already current (it ran the
+ * transaction itself after all), or when the network never commits it.
+ *
+ * @returns {Promise<CatchupResult | null>} The settled run, or null when there was nothing to do or it never settled
+ */
+export async function repairGivenUp(
+  deps: CatchupDeps,
+  umid: string,
+  extra: string[] = [],
+  delays: number[] = GIVEN_UP_DELAYS
+): Promise<CatchupResult | null> {
+  let streams: string[] | null = null;
+  for (const delay of delays) {
+    await deps.sleep(delay);
+    // Holding the umid is not a sign the streams are current: SPI backfills
+    // the umid documents it walks past without writing their streams. The
+    // streams decide; when this node ran it itself they are current.
+    const one = new Catchup(
+      {
+        ...deps,
+        umidsSince: async () => ({ rows: [{ umid, timestamp: "0" }], more: false }),
+        // Adopted on an earlier look: only its streams are left to settle
+        holds: async () => false,
+        adopt: async (id) => {
+          if (!streams) {
+            const adopted = await deps.adopt(id);
+            if (adopted) streams = [...new Set([...adopted, ...extra])];
+          }
+          return streams;
+        },
+      },
+      { ...CATCHUP_DEFAULTS, margin: 0 },
+      `given:${umid}`
+    );
+    const result = await one.run(0);
+    if (result?.settled) {
+      if (result.rewritten) {
+        ActiveLogger.warn(`Given up ${umid}: the network committed it, ${result.rewritten} stream(s) adopted`);
+      }
+      return result;
+    }
+  }
+  return null;
 }
 
 /** What the driver leaves in the events database while a catch-up is needed */

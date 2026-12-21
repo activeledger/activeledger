@@ -407,6 +407,15 @@ function lockForm(id: string): string {
 }
 
 /**
+ * The key the lock on a contract data document (`<contract>:data`, as
+ * contractDataId gives it) is held under, the one a declared writer takes.
+ * For anything else that locks it (the catch-up) so both exclude each other.
+ */
+export function contractDataLockForm(id: string): string {
+  return lockForm(id);
+}
+
+/**
  * Does this transaction declare it writes its contract's data document?
  * Only `$tx.$data: true` does. Never in the default namespace, whose
  * contracts have no data document.
