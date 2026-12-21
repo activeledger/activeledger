@@ -24,6 +24,7 @@
  */
 
 import * as fs from "fs";
+import * as path from "path";
 import { Catalog, signCatalog, verifyCatalog, availableUpdate } from "./catalog";
 import { loadUpdaterConfig, updaterStartRefusal } from "./config";
 import { Updater } from "./machine";
@@ -35,6 +36,7 @@ const USAGE = `activeupdate: installs signed releases the node's owners approved
 
   activeupdate [start] [--config /etc/activeledger/update.json]
   activeupdate approver-add --passkeys <the agent's passkey copy> --credential <credential id> [--label <name>]
+  activeupdate clear-halt [--config ...]   (on the host, after checking the node: lets a halted updater take runs again)
   activeupdate catalog-sign --catalog <catalog.json> --key <ed25519 private key PEM file> --signer <id> [--out <file>]
   activeupdate catalog-verify --catalog <catalog.json> [--config ...] [--signers <signers.json>] [--threshold n]
 
@@ -89,6 +91,18 @@ const main = async (args: string[]): Promise<number> => {
       const out = flag(args, "out") ?? file;
       fs.writeFileSync(out, JSON.stringify(signed, null, 2) + "\n");
       console.log(`signed by ${signer}: ${signed.signatures.length} signature(s) in ${out}`);
+      return 0;
+    }
+    case "clear-halt": {
+      const config = loadUpdaterConfig(flag(args, "config") ?? "/etc/activeledger/update.json");
+      const file = path.join(config.stateDir, "halted.json");
+      if (!fs.existsSync(file)) {
+        console.log("the updater is not halted");
+        return 0;
+      }
+      const halted = JSON.parse(fs.readFileSync(file, "utf8"));
+      fs.rmSync(file);
+      console.log(`cleared: run ${halted.runId} halted at ${halted.at} (${halted.code})`);
       return 0;
     }
     case "catalog-verify": {

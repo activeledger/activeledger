@@ -894,6 +894,15 @@ describe("Updater (activeupdate)", () => {
       const run = (await u.status()).run;
       expect(run).to.include({ outcome: "halted" });
       expect(run.error.code).to.equal("NO_PREVIOUS");
+      // Halted stays halted: no new run until clear-halt on the host
+      let again = "";
+      await u.start(approvalFor()).catch((e: any) => (again = e.code));
+      expect(again).to.equal("HALTED");
+      const cfgFile = path.join(path.dirname(config.stateDir), "update.json");
+      fs.writeFileSync(cfgFile, JSON.stringify({ ...config, approvals: { ...config.approvals, thresholds: { update: 1, rollback: 1 } } }));
+      const out = execFileSync(process.execPath, ["--import", "tsx", path.join(__dirname, "../packages/updater/src/index.ts"), "clear-halt", "--config", cfgFile], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+      expect(out).to.include("cleared: run");
+      expect(fs.existsSync(path.join(config.stateDir, "halted.json"))).to.equal(false);
       expect(fs.existsSync(stopped)).to.equal(true);
     });
 

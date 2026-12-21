@@ -352,6 +352,8 @@ export class Updater {
   /** Verifies the approval itself and starts the run; returns its id. One run at a time */
   public async start(approval: ApprovalRecord): Promise<{ runId: string }> {
     if (this.state.run && this.state.run.outcome === "running") throw new UpdateError("BUSY", "another update is running", 409);
+    const halted = readJson<any>(this.p("halted.json"), null);
+    if (halted) throw new UpdateError("HALTED", `run ${halted.runId} halted (${halted.code}); check the node, then run activeupdate clear-halt on the host`, 409);
     const action = approval?.action === "rollback" ? "rollback" : "update";
     const component = String((approval?.params as any)?.component ?? "");
     const kind = this.components().find((x) => x.id === component)?.kind;
@@ -959,6 +961,8 @@ export class Updater {
     this.state.history = [...this.state.history, run].slice(-HISTORY);
     this.save();
     this.write("update.end", outcome, error ? `${error.code}: ${error.message}` : "", run);
+    // A halted host takes no new run until someone on the host clears it
+    if (outcome === "halted") writeJsonAtomic(this.p("halted.json"), { runId: run.id, at: run.endedAt, code: error?.code ?? "HALTED", message: error?.message ?? "" });
     fs.rmSync(this.p("run.lock"), { force: true });
   }
 
