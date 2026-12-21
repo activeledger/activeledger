@@ -494,7 +494,7 @@ describe("Node agent (activeagent)", () => {
       expect(pub.fields["neighbourhood"]).to.equal(1);
       expect(pub.fields["hybrid"]).to.equal(false);
       expect(pub.node).to.deep.equal({ build: 51300, chain: 7, port: 5260 });
-      expect(pub.store).to.deep.equal({ port: 5259, databases: ["activeledger", "activeledgerevents", "activeledgererrors"] });
+      expect(pub.store).to.deep.equal({ port: 5259, databases: ["activeledger", "activeledgerevents", "activeledgererrors"], events: "activeledgerevents" });
       expect(pub.dashboard.exposeVolatile).to.equal(false);
     });
 

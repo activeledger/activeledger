@@ -183,9 +183,38 @@ export interface PublicConfig {
     p2pStream: boolean;
   };
   node: { build: number; chain: number | string | null; port: number | null };
-  store: { port: number | null; databases: string[] };
+  store: { port: number | null; databases: string[]; events?: string | null };
   dashboard: { exposeVolatile: boolean };
+  /** This node's own neighbourhood entry: what another node needs to add it */
+  self?: NeighbourEntry | null;
 }
+
+/** A neighbourhood entry as the node reads one: public keys and its own address only */
+export interface NeighbourEntry {
+  identity: { type: string; public: string };
+  attest?: { type: string; public: string };
+  host: string;
+  port: string;
+}
+
+const publicKey = (k: any): { type: string; public: string } | undefined =>
+  k && typeof k.type === "string" && typeof k.public === "string" && /^-----BEGIN PUBLIC KEY-----[\s\S]+-----END PUBLIC KEY-----\s*$/.test(k.public.trim())
+    ? { type: k.type, public: k.public.trim() }
+    : undefined;
+
+/**
+ * This node's own entry in its neighbourhood: the one whose `host:port` is
+ * the node's `host` setting. Public keys only (a private key in the entry is
+ * never copied), and nothing of any other entry. Null when it is not found.
+ */
+export const selfEntry = (config: any): NeighbourEntry | null => {
+  const list: any[] = Array.isArray(config?.neighbourhood) ? config.neighbourhood : [];
+  const own = list.find((n) => n && `${n.host}:${n.port}` === String(config?.host ?? ""));
+  const identity = publicKey(own?.identity);
+  if (!own || !identity) return null;
+  const attest = publicKey(own.attest);
+  return { identity, ...(attest ? { attest } : {}), host: String(own.host), port: String(own.port) };
+};
 
 const portOf = (hostPort: unknown): number | null => {
   const m = /:(\d+)$/.exec(String(hostPort ?? ""));
@@ -194,8 +223,10 @@ const portOf = (hostPort: unknown): number | null => {
 
 /**
  * What the node publishes for the agent: role, ports on this machine,
- * database names and the reduced fields. Never a host, key, token, URL or
- * credential.
+ * database names and the reduced fields. Never a token, URL, credential or
+ * private key, and no neighbour's host. The one address and the public keys
+ * it carries are this node's own neighbourhood entry (`self`), which the
+ * owner hands to other nodes so they can add this one.
  */
 export const publicConfig = (config: any, fields: DriftField[] = DEFAULT_DRIFT_FIELDS, now = new Date()): PublicConfig => {
   const reduced = reduceConfig(config, fields);
@@ -223,8 +254,10 @@ export const publicConfig = (config: any, fields: DriftField[] = DEFAULT_DRIFT_F
     store: {
       port: selfhost && Number(selfhost.port) ? Number(selfhost.port) : null,
       databases: [db.database, db.event, db.error].filter(plainName),
+      events: plainName(db.event) ? db.event : null,
     },
     dashboard: { exposeVolatile: config?.dashboard?.exposeVolatile === true },
+    self: selfEntry(config),
   };
 };
 
