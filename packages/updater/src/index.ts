@@ -26,7 +26,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import { Catalog, signCatalog, verifyCatalog, availableUpdate } from "./catalog";
-import { loadUpdaterConfig, updaterStartRefusal } from "./config";
+import { loadUpdaterConfig, testHostChecksOff, updaterStartRefusal } from "./config";
 import { Updater } from "./machine";
 import { PasskeyStore } from "@activeledger/activeagent";
 import { ActiveCrypto } from "@activeledger/activecrypto";
@@ -194,7 +194,10 @@ const main = async (args: string[]): Promise<number> => {
         console.error('activeupdate is off. Set "enabled": true in its config file to start it.');
         return 2;
       }
-      const refusal = updaterStartRefusal(config);
+      // TEST ONLY: see testHostChecksOff; never met on a production host
+      const testOnly = testHostChecksOff(config);
+      if (testOnly) console.error("TEST ONLY: the host checks are off (NODE_ENV=test, ACTIVEUPDATE_TEST_HOST_CHECKS, every path in the temp folder); never run a node like this");
+      const refusal = process.getuid?.() === 0 ? "the updater must not run as root; run it as the node user, the owner of the install folder" : testOnly ? undefined : updaterStartRefusal(config);
       if (refusal) {
         console.error(refusal);
         return 2;

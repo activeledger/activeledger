@@ -22,6 +22,7 @@
  */
 
 import * as fs from "fs";
+import * as os from "os";
 import * as path from "path";
 import { ActionWindows, parseActionWindows, readPlainFile } from "@activeledger/activeagent";
 
@@ -521,6 +522,35 @@ export const passkeyCopyRefusal = (c: UpdaterConfig, access: UpdaterAccess): str
   if (bad) return bad;
   const above = writableInChain(path.dirname(share), access);
   return above ? `a folder above the passkey copy (${above}) is not root-owned or is writable by the updater's user, group or others` : undefined;
+};
+
+/** The value ACTIVEUPDATE_TEST_HOST_CHECKS must have for testHostChecksOff */
+export const TEST_HOST_CHECKS_OFF = "off-for-a-test-in-the-temp-folder";
+
+/**
+ * TEST ONLY, for tests/network/updater-e2e.ts. The start check needs files
+ * owned by root, which a test run as a normal user cannot make, so the end
+ * to end test runs the updater with updaterStartRefusal skipped (the
+ * not-root check stays). That happens only when NODE_ENV is "test",
+ * ACTIVEUPDATE_TEST_HOST_CHECKS is TEST_HOST_CHECKS_OFF, and the config
+ * file and every path the config names for state, install, npmrc, catalog
+ * and passkeys are inside the OS temp folder. A production host meets none
+ * of these.
+ */
+export const testHostChecksOff = (c: UpdaterConfig, env: NodeJS.ProcessEnv = process.env, tmp: string = os.tmpdir()): boolean => {
+  if (env.NODE_ENV !== "test" || env.ACTIVEUPDATE_TEST_HOST_CHECKS !== TEST_HOST_CHECKS_OFF) return false;
+  let base: string;
+  try {
+    base = fs.realpathSync(tmp);
+  } catch {
+    return false;
+  }
+  const paths = [c.configFile ?? "", c.stateDir, c.installRoot, c.npmrc, c.approvals.passkeys, c.catalog.file || path.join(base, "none")];
+  return paths.every((p) => {
+    if (!p || !path.isAbsolute(p)) return false;
+    const rel = path.relative(base, path.resolve(p));
+    return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
+  });
 };
 
 /**

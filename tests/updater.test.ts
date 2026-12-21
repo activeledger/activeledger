@@ -40,6 +40,8 @@ import {
   switchPointer,
   tarballUrl,
   updaterStartRefusal,
+  testHostChecksOff,
+  TEST_HOST_CHECKS_OFF,
   loadUpdaterConfig,
   verifyApproval,
   verifyCatalog,
@@ -713,6 +715,26 @@ describe("Updater (activeupdate)", () => {
         fs.writeFileSync(path.join(dir, "u.json"), JSON.stringify(change));
         expect(() => loadUpdaterConfig(path.join(dir, "u.json")), why).to.throw(why);
       }
+    });
+
+    it("turns the host checks off only for a test: NODE_ENV=test, the exact flag value, and every path in the temp folder", () => {
+      const t = fs.realpathSync(os.tmpdir());
+      const c: UpdaterConfig = { ...UPDATER_DEFAULTS, configFile: path.join(t, "e2e", "etc", "update.json"), stateDir: path.join(t, "e2e", "state"), installRoot: path.join(t, "e2e", "install"), npmrc: path.join(t, "e2e", "etc", "npmrc"), catalog: { ...UPDATER_DEFAULTS.catalog, file: path.join(t, "e2e", "etc", "catalog.json") }, approvals: { ...UPDATER_DEFAULTS.approvals, passkeys: path.join(t, "e2e", "node", "agent-share", "passkeys.json") } };
+      const env = { NODE_ENV: "test", ACTIVEUPDATE_TEST_HOST_CHECKS: TEST_HOST_CHECKS_OFF };
+      expect(testHostChecksOff(c, env, t)).to.equal(true);
+      expect(testHostChecksOff(c, { ...env, NODE_ENV: "production" }, t)).to.equal(false);
+      expect(testHostChecksOff(c, { ACTIVEUPDATE_TEST_HOST_CHECKS: TEST_HOST_CHECKS_OFF }, t)).to.equal(false);
+      expect(testHostChecksOff(c, { ...env, ACTIVEUPDATE_TEST_HOST_CHECKS: "1" }, t)).to.equal(false);
+      // One path outside the temp folder, a relative one, or the temp folder itself: the checks stay on
+      expect(testHostChecksOff({ ...c, installRoot: "/opt/activeledger" }, env, t)).to.equal(false);
+      expect(testHostChecksOff({ ...c, npmrc: "/etc/activeledger/updater.npmrc" }, env, t)).to.equal(false);
+      expect(testHostChecksOff({ ...c, configFile: "/etc/activeledger/update.json" }, env, t)).to.equal(false);
+      expect(testHostChecksOff({ ...c, stateDir: path.join(t, "..", "state") }, env, t)).to.equal(false);
+      expect(testHostChecksOff({ ...c, stateDir: "state" }, env, t)).to.equal(false);
+      expect(testHostChecksOff({ ...c, stateDir: t }, env, t)).to.equal(false);
+      expect(testHostChecksOff({ ...c, approvals: { ...c.approvals, passkeys: "/var/lib/activeledger/node/agent-share/passkeys.json" } }, env, t)).to.equal(false);
+      // The production defaults never qualify
+      expect(testHostChecksOff({ ...UPDATER_DEFAULTS, configFile: "/etc/activeledger/update.json" }, env, t)).to.equal(false);
     });
 
     it("refuses root, a config or its folder the updater can write, a writable or missing passkey copy, and an install folder it cannot write", () => {
