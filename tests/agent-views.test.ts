@@ -266,6 +266,13 @@ describe("Node agent, slice 2 views", () => {
       exposed = true;
       f.row!("umid:1795000000002,u2", { revsOut: { "s:volatile": {} } });
       expect(hub.trees.get("u2")!.streams).to.deep.equal(["s:volatile"]);
+      // Turned off: what was gathered while it was on is dropped before anything more is sent
+      exposed = false;
+      const late = viewer();
+      hub.join(late);
+      expect(hub.trees.get("u2")).to.equal(undefined);
+      f.row!("umid:1795000000003,u2", {});
+      expect(JSON.stringify(late.messages)).to.not.include("volatile");
       hub.shutdown();
     });
   });

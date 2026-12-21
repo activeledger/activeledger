@@ -292,6 +292,8 @@ export class LiveHub {
   private second = 0;
   private inSecond = 0;
   private dropped = 0;
+  /** The volatile setting the trees were gathered under */
+  private gatheredVolatile = false;
   public readonly trees: LiveTrees;
 
   constructor(
@@ -336,9 +338,22 @@ export class LiveHub {
     return this.upstream !== undefined;
   }
 
+  /**
+   * The volatile setting now. When it has turned off (or the audit chain
+   * broke), what was gathered while it was on is dropped, so no viewer is
+   * sent volatile names or streams from before.
+   */
+  private volatileNow(): boolean {
+    const volatile = this.volatile();
+    if (this.gatheredVolatile && !volatile) this.trees.clear();
+    this.gatheredVolatile = volatile;
+    return volatile;
+  }
+
   /** Adds a viewer for an owner key; false when a cap is reached */
   public join(viewer: Viewer, key = ""): boolean {
     if (this.refusal(key)) return false;
+    this.volatileNow();
     if (this.idleTimer) {
       clearTimeout(this.idleTimer);
       this.idleTimer = undefined;
@@ -429,7 +444,8 @@ export class LiveHub {
         return;
       }
     }
-    const item = reduceRow(id, doc, this.volatile(), now);
+    const volatile = this.volatileNow();
+    const item = reduceRow(id, doc, volatile, now);
     const changed = this.trees.add(item, now);
     if (!changed.length) {
       const node = this.trees.nodeEvents[this.trees.nodeEvents.length - 1];
