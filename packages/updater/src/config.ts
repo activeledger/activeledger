@@ -124,6 +124,8 @@ export interface UpdaterConfig {
     commandTimeoutMs: number;
     /** The node's log file, read for error codes after a start */
     log: string;
+    /** The node's pid file (the node folder's .PID, {"activeledger": pid}, or a plain number): the status must come from that process */
+    pidFile: string;
   };
   health: {
     timeoutSeconds: number;
@@ -171,7 +173,7 @@ export const UPDATER_DEFAULTS: UpdaterConfig = {
   catalog: { file: "", url: "", signers: [], threshold: 1, minVersions: {} },
   profile: { file: "", signers: [], threshold: 1 },
   approvals: { passkeys: "", rpId: "", origins: [], approvers: [], thresholds: {}, cancelSeconds: 60, breakGlass: "break-glass.json" },
-  node: { stop: [], start: [], status: "http://127.0.0.1:5260/a/status", commandTimeoutMs: 60_000, log: "" },
+  node: { stop: [], start: [], status: "http://127.0.0.1:5260/a/status", commandTimeoutMs: 60_000, log: "", pidFile: "" },
   health: { timeoutSeconds: 120, cleanLogSeconds: 60, logFailCodes: [], maxFailed: 0, pollMs: 1000 },
   preflight: { minFreeBytes: 512 * 1024 * 1024 },
   pauseComponents: [],
@@ -240,6 +242,8 @@ export const configRefusal = (c: UpdaterConfig): string | undefined => {
   if (c.health.storeAgreement && !(c.health.storeAgreement.reads >= 1 && c.health.storeAgreement.urls.every((u) => /^https?:\/\//.test(u)))) {
     return "health.storeAgreement needs reads of 1 or more and http(s) urls";
   }
+  if (!c.node.log || !c.health.logFailCodes.length) return "node.log and at least one health.logFailCodes entry are required: the health gate reads the node's log";
+  if (!c.node.pidFile) return "node.pidFile is required: the health gate checks the status comes from the node's own process";
   const dup = (values: string[]) => new Set(values).size !== values.length;
   const pems = (list: Signer[]) => list.map((x) => String(x.publicPem ?? "").replace(/\s+/g, ""));
   if (dup(c.catalog.signers.map((x) => x.id)) || dup(pems(c.catalog.signers))) return "catalog.signers must not repeat an id or a key";

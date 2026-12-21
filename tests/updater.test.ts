@@ -65,6 +65,8 @@ const CONFIG_REFUSALS = (ok: any): [any, string][] => [
   [{ ...ok, approvals: { ...ok.approvals, approvers: [ok.approvals.approvers[0], { ...ok.approvals.approvers[0], credentialId: "d".repeat(43) }] } }, "approvals.approvers must not repeat"],
   [{ ...ok, approvals: { ...ok.approvals, approvers: [ok.approvals.approvers[0], { ...ok.approvals.approvers[0], publicKeyHash: "e".repeat(64) }] } }, "approvals.approvers must not repeat"],
   [{ ...ok, approvals: { ...ok.approvals, cancelSeconds: 300 } }, "approvals.cancelSeconds must be"],
+  [{ ...ok, health: { logFailCodes: [] } }, "logFailCodes"],
+  [{ ...ok, node: { ...ok.node, pidFile: "" } }, "node.pidFile is required"],
 ];
 
 const baseCatalog = (entries: Partial<CatalogEntry>[], over: Partial<Catalog> = {}): Catalog => ({
@@ -513,7 +515,7 @@ describe("Updater (activeupdate)", () => {
       const base: any = { enabled: true, nodeId: "n", target: TARGET, catalog: { file: "c.json", signers: SIGNERS, threshold: 1 }, node: { stop: ["/bin/true"], start: ["/bin/true"] }, approvals: { passkeys: "/p.json", rpId: "node.example", origins: ["https://node.example"] } };
       fs.writeFileSync(path.join(dir, "u.json"), JSON.stringify(base));
       expect(() => loadUpdaterConfig(path.join(dir, "u.json"))).to.throw("approvals.approvers");
-      const ok = { ...base, approvals: { ...base.approvals, thresholds: { update: 1, rollback: 1 }, approvers: [{ label: "t", keyHash: "a".repeat(64), credentialId: "c".repeat(43), publicKeyHash: "b".repeat(64) }] } };
+      const ok = { ...base, node: { ...base.node, log: "/var/log/al.log", pidFile: "/srv/node/.PID" }, health: { logFailCodes: ["E_FATAL"] }, approvals: { ...base.approvals, thresholds: { update: 1, rollback: 1 }, approvers: [{ label: "t", keyHash: "a".repeat(64), credentialId: "c".repeat(43), publicKeyHash: "b".repeat(64) }] } };
       fs.writeFileSync(path.join(dir, "u.json"), JSON.stringify(ok));
       expect(loadUpdaterConfig(path.join(dir, "u.json")).approvals.approvers).to.have.length(1);
       for (const [change, why] of CONFIG_REFUSALS(ok)) {
@@ -679,13 +681,15 @@ describe("Updater (activeupdate)", () => {
         npm: [process.execPath, path.join(dir, "npm.js")],
         catalog: { file: catalogFile, url: "", signers: SIGNERS, threshold: 2, minVersions: {} },
         approvals: { ...UPDATER_DEFAULTS.approvals, passkeys, rpId: "node.example", origins: ["https://node.example"], thresholds: {}, approvers: [owner.approver()] },
-        node: { stop: ctl("stop"), start: ctl("start"), status: `http://127.0.0.1:${nodePort}/a/status`, commandTimeoutMs: 5000, log: path.join(currentDir, "node.log") },
+        node: { stop: ctl("stop"), start: ctl("start"), status: `http://127.0.0.1:${nodePort}/a/status`, commandTimeoutMs: 5000, log: path.join(currentDir, "node.log"), pidFile: path.join(currentDir, ".PID") },
         health: { timeoutSeconds: 1.5, cleanLogSeconds: 0.2, logFailCodes: ["E_FATAL"], maxFailed: 0, pollMs: 50 },
         preflight: { minFreeBytes: 1 },
         backupsKeep: 3,
         ...configOver,
       };
       fs.writeFileSync(config.node.log, "");
+      // The fake node's status server runs in this process
+      fs.writeFileSync(config.node.pidFile, JSON.stringify({ activeledger: process.pid }));
       base = () => config;
       return config;
     };
@@ -775,6 +779,16 @@ describe("Updater (activeupdate)", () => {
       expect(run).to.include({ outcome: "halted" });
       expect(run.error.code).to.equal("NO_PREVIOUS");
       expect(fs.existsSync(stopped)).to.equal(true);
+    });
+
+    it("rolls back when the status port is not served by the process the pid file names, or the status has no counters", async () => {
+      const config = await setup();
+      const u = new Updater(config, { ca });
+      fs.writeFileSync(config.node.pidFile, JSON.stringify({ activeledger: process.ppid }));
+      await u.start(approvalFor());
+      await u.settled();
+      expect((await u.status()).run.error.message).to.include("not served by the node process");
+      expect(pointedVersion(config.installRoot)).to.equal("5.14.0");
     });
 
     it("rolls back on a listed error code in the node's log and on failed transactions after the start", async () => {

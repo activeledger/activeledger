@@ -656,9 +656,12 @@ export class Updater {
       if (this.now() >= deadline) throw new StepFailure("HEALTH_FAILED", s ? `the node reports ${s?.node?.version ?? "no version"}, not ${run.to.version}` : "the node status cannot be read");
       await sleep(h.pollMs);
     }
-    const checks = [`node reports ${run.to.version}`];
+    const owner = this.statusOwnerRefusal();
+    if (owner) throw new StepFailure("HEALTH_FAILED", owner);
+    const checks = [`node reports ${run.to.version}`, "served by the node's own process"];
     const counters = s?.transactions?.sinceStart;
-    if (counters) {
+    if (!counters) throw new StepFailure("HEALTH_FAILED", "the node's status has no transactions.sinceStart counters");
+    {
       const n = (v: unknown) => Number.isSafeInteger(v) && (v as number) >= 0;
       if (!n(counters.committed) || !n(counters.failed)) throw new StepFailure("HEALTH_FAILED", "the node's transaction counters are not whole numbers");
       if (counters.failed > h.maxFailed) throw new StepFailure("HEALTH_FAILED", `${counters.failed} failed transactions since start; at most ${h.maxFailed}`);
@@ -686,6 +689,52 @@ export class Updater {
       checks.push(`attested by ${run.attested}`);
     }
     this.step(run, "health", true, checks.join(", "));
+  }
+
+  /**
+   * Why the status port is not served by the process the node's pid file
+   * names: the listening socket's inode must be among that process's open
+   * files (Linux /proc).
+   */
+  private statusOwnerRefusal(): string | undefined {
+    let pid: number;
+    try {
+      const raw = fs.readFileSync(this.config.node.pidFile, "utf8").trim();
+      pid = /^\d+$/.test(raw) ? Number(raw) : Number(JSON.parse(raw)?.activeledger);
+    } catch {
+      return "the node's pid file cannot be read";
+    }
+    if (!Number.isInteger(pid) || pid <= 0) return "the node's pid file names no process";
+    const port = Number(new URL(this.config.node.status).port || 80);
+    const inodes = new Set<string>();
+    for (const table of ["/proc/net/tcp", "/proc/net/tcp6"]) {
+      let text = "";
+      try {
+        text = fs.readFileSync(table, "utf8");
+      } catch {
+        continue;
+      }
+      for (const line of text.split("\n").slice(1)) {
+        const f = line.trim().split(/\s+/);
+        if (f.length > 9 && f[3] === "0A" && parseInt(f[1].split(":")[1], 16) === port) inodes.add(f[9]);
+      }
+    }
+    if (!inodes.size) return `no process listens on the status port ${port} (or /proc cannot be read)`;
+    let fds: string[] = [];
+    try {
+      fds = fs.readdirSync(`/proc/${pid}/fd`);
+    } catch {
+      return `the node process ${pid} cannot be read`;
+    }
+    for (const fd of fds) {
+      try {
+        const m = /^socket:\[(\d+)\]$/.exec(fs.readlinkSync(`/proc/${pid}/fd/${fd}`));
+        if (m && inodes.has(m[1])) return undefined;
+      } catch {
+        // closed meanwhile
+      }
+    }
+    return `the status port ${port} is not served by the node process ${pid}`;
   }
 
   /** The first listed error code in the node's log after `offset`, read as a `code` field of JSON lines */
