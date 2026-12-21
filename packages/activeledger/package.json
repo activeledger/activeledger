@@ -51,6 +51,7 @@
   "jsnext:main": "./es/index.js",
   "module": "./es/index.js",
   "dependencies": {
+    "@activeledger/activeagent": "5.13.1",
     "@activeledger/activecontracts": "5.13.1",
     "@activeledger/activecrypto": "5.13.1",
     "@activeledger/activelogger": "5.13.1",

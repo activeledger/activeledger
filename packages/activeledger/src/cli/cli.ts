@@ -28,6 +28,7 @@ import { ActiveLogger } from "@activeledger/activelogger";
 import { ActiveCrypto } from "@activeledger/activecrypto";
 import { ActiveDataStore } from "@activeledger/activestorage";
 import { ActiveNetwork } from "@activeledger/activenetwork";
+import { writePublicConfig } from "@activeledger/activeagent";
 import {
   ActiveDSConnect,
   ActiveOptions,
@@ -731,10 +732,25 @@ export class CLIHandler {
   /** How long start-up waits for enough neighbours for consensus before reporting ready anyway */
   public static QUORUM_WAIT_MS = 30000;
 
+  /**
+   * With `dashboard.enabled`, the reduced public config the node agent reads
+   * (never a host, key, token or credential), so the agent need not read
+   * config.json. Off by default.
+   */
+  private static writeOwnerConfig(): void {
+    if (ActiveOptions.get<any>("dashboard", {})?.enabled !== true) return;
+    try {
+      writePublicConfig(ActiveOptions.fetch(false));
+    } catch (e: any) {
+      ActiveLogger.warn(`Public config for the node agent not written: ${e?.message ?? e}`);
+    }
+  }
+
   private static async boot(datastore?: ActiveDataStore): Promise<void> {
     try {
       // Set Base Path
       ActiveOptions.set("__base", __dirname + "/..");
+      CLIHandler.writeOwnerConfig();
       Startup.begin("network");
       // Maintain Network Neighbourhood & Let Workers know
       const host = new ActiveNetwork.Host();
