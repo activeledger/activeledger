@@ -23,6 +23,7 @@
 
 import * as fs from "fs";
 import * as path from "path";
+import { randomBytes } from "crypto";
 import { ActiveCrypto } from "@activeledger/activecrypto";
 
 export type OwnerRole = "read" | "approve";
@@ -84,17 +85,27 @@ export const addOwner = (
   );
   owners.push(entry);
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.tmp`;
+  // A name no one can predict, created new (O_EXCL) and never through a link
+  const tmp = `${file}.${randomBytes(8).toString("hex")}.tmp`;
   // 0640: the agent reads it through the al-agent group and never writes it
-  fs.writeFileSync(tmp, JSON.stringify({ owners }, null, 2), { mode: 0o640 });
-  if (existing) {
-    try {
-      // Run as root (sudo), keep the file's owner and group
-      fs.chownSync(tmp, existing.uid, existing.gid);
-    } catch {
-      // Not root: the file is ours already
+  const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o640);
+  try {
+    if (existing) {
+      try {
+        // Run as root (sudo), keep the file's owner and group; on the open file, not the path
+        fs.fchownSync(fd, existing.uid, existing.gid);
+      } catch {
+        // Not root: the file is ours already
+      }
     }
+    fs.writeSync(fd, JSON.stringify({ owners }, null, 2));
+    fs.fsyncSync(fd);
+  } catch (e) {
+    fs.closeSync(fd);
+    fs.rmSync(tmp, { force: true });
+    throw e;
   }
+  fs.closeSync(fd);
   fs.renameSync(tmp, file);
   return entry;
 };
@@ -109,13 +120,13 @@ export interface AuthHeaders {
 
 /** `keyHash` is set only when the request names a pinned key; `unpinned` when it names any other */
 export type AuthResult =
-  | { ok: true; owner: Owner }
+  | { ok: true; owner: Owner; sigVersion: number }
   | { ok: false; status: number; reason: string; keyHash?: string; unpinned?: boolean };
 
 /**
  * Owner-signed requests. The headers carry the key hash, a timestamp and a
  * signature over the request (ActiveCrypto.signBoundRequest, version 2 when
- * `x-owner-signature-version: 2` is sent, else version 1): its method,
+ * `x-owner-signature-version: 2` is sent; version 1 only when `acceptSignatureV1` is set): its method,
  * Host, path with query, and body hash, with the key and timestamp. As in
  * HybridApi.authenticate, a signature is valid inside the window and is
  * accepted once.
@@ -130,7 +141,9 @@ export class OwnerAuth {
   constructor(
     private owners: () => Owner[],
     private windowSeconds = 60,
-    private now: () => number = Date.now
+    private now: () => number = Date.now,
+    /** Accept the version 1 signature text (no `x-owner-signature-version` header) */
+    private acceptV1 = false
   ) {
     this.startedAt = this.now();
   }
@@ -147,6 +160,9 @@ export class OwnerAuth {
     const version = headers.version === undefined ? 1 : headers.version === "2" ? 2 : undefined;
     if (!version) {
       return { ok: false, status: 401, reason: "unknown signature version", keyHash: key };
+    }
+    if (version === 1 && !this.acceptV1) {
+      return { ok: false, status: 401, reason: "signature version 1 is not accepted", keyHash: key };
     }
     const ts = Number(timestamp);
     if (!Number.isFinite(ts) || ts < this.startedAt) {
@@ -180,6 +196,6 @@ export class OwnerAuth {
     if (!owner.roles.includes(role)) {
       return { ok: false, status: 403, reason: `key does not have the ${role} role`, keyHash: key };
     }
-    return { ok: true, owner };
+    return { ok: true, owner, sigVersion: version };
   }
 }

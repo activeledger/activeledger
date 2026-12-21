@@ -69,12 +69,7 @@ const main = async (args: string[]): Promise<number> => {
         type: flag(args, "type") ?? "ed25519",
         publicPem: fs.readFileSync(pem, "utf8"),
       });
-      new AuditLog(nodePath(config, config.audit)).append({
-        owner: { label: "node", keyHash: null },
-        action: "owner.add",
-        result: "ok",
-        detail: `${owner.label} ${owner.keyHash}`,
-      });
+      // The audit log is the agent's alone: it enters the new key at its next read of the owners file
       console.log(`pinned ${owner.label}: ${owner.keyHash}`);
       return 0;
     }

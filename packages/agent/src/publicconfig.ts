@@ -134,6 +134,8 @@ export const reduceField = (config: any, field: DriftField): unknown => {
       return out;
     }
     case "keys":
+      // Key names under an address-named path can be addresses
+      if (value !== undefined && segments.some(addressNamed)) return "[not shown]";
       if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
       return Object.keys(value).filter(plainName).sort();
     case "sorted-names": {

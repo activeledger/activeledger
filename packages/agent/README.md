@@ -58,19 +58,24 @@ The agent runs as its own user, `al-agent`, and checks this at start. It refuses
 
 - it runs as root;
 - it can read the node's identity file (`identity`) or `config.json` (`nodeConfig`);
-- it can write the owners file or the folder it is in.
+- it is not in the `group` named in its config (default `al-agent`; `""` skips this);
+- it can write the owners file or the folder it is in, or the node folder or its parent;
+- the node's identity file or `config.json` is not found at `identity` or `nodeConfig` (relative to `nodeDir`), so a wrong `nodeDir` does not pass; set the path to `""` when the node has none;
+- the public config exists and it cannot read it.
 
 Set the files up as:
 
 | Path | Owner | Group | Mode | The agent |
 |---|---|---|---|---|
-| `owner/` | node user | `al-agent` | 0750 | reads |
+| `owner/` | node user | `al-agent` | 2750 (setgid) | reads |
 | `owner/config.public.json` | node user | `al-agent` | 0640 | reads |
 | `owner/owners.json` | node user | `al-agent` | 0640 | reads |
 | `agent/` | `al-agent` | `al-agent` | 0700 | writes the audit log |
 | `.identity`, `config.json` | node user | node group | 0600 / 0640 | cannot read |
 
-Run `activeagent owner-add` as root (`sudo`) or as the node user: it keeps the owners file's owner and group. Under root, a new audit file it creates is given to the owner of `agent/`.
+`owner/` is setgid (2750) so the files the node writes into it, by a temporary file and a rename, keep the group `al-agent`.
+
+Run `activeagent owner-add` as root (`sudo`) or as the node user: it keeps the owners file's owner and group. It writes the owners file only (a temporary file with a random name, created new and never through a link) and does not touch `agent/`. The agent reads the owners file every 2 s and enters each key added or removed in its audit log.
 
 In the node's `config.json`, the node writes the public config the agent reads only with:
 
@@ -82,7 +87,7 @@ In the node's `config.json`, the node writes the public config the agent reads o
 
 Every `/o/*` request is signed by an owner key pinned in `owner/owners.json` (`{label, keyHash, type, publicPem, roles}`), with a bound request signature (`ActiveCrypto.signBoundRequest`): key hash, timestamp, method, Host, path with query, and the body's sha256. Headers: `x-owner-key`, `x-owner-timestamp`, `x-owner-request-signature`, and `x-owner-signature-version: 2`.
 
-- Version 2 (what the page sends) signs `bound-request-v2` and then each field as its UTF-8 byte length, `:` and the field, one per line. Version 1 (the fields joined with `:`, as hybrids sign) is still accepted when the version header is absent.
+- Version 2 (what the page sends) signs `bound-request-v2` and then each field as its UTF-8 byte length, `:` and the field, one per line. Version 1 (the fields joined with `:`, as hybrids sign) is accepted only when `"acceptSignatureV1": true` is set in the agent config (default false); any other version is refused. Each audit entry made for an owner records its `sigVersion`.
 - `/o/*` requests carry no body: one with a body gets 413. `OPTIONS` gets 204 with no CORS headers. A request with an `Origin` other than the agent's own gets 403 and is not written to the audit log.
 - Headers must arrive within 5 s and the whole request within 10 s.
 
@@ -96,13 +101,13 @@ The page makes an Ed25519 key in the browser (WebCrypto, not extractable) and sh
 
 `agent/audit.jsonl` is appended to only. Each line carries `seq`, `time`, the owner's label and key hash, the action, the request path, the result, the hash of the line before (`prev`) and its own hash.
 
-- What is written: each owner's first read of a route (with its result) in each hour; every `volatile.read`; refusals, up to 30 a minute; `owner.add`; and at each start a `start` entry with the result of a full chain check.
+- What is written: each owner's first read of a route (with its result) in each hour; every `volatile.read`; refusals (unauthenticated up to 30 a minute, authenticated owners up to 120 a minute; the first volatile refusal of an owner and route in a minute is written, and the repeats are counted in one later entry; a minute that dropped any gets one `N refusals not logged` entry); `owner.add` and `owner.remove`, written by the agent; and at each start a `start` entry with the result of a full chain check.
 - A refusal records the key hash only when the key is pinned on this node; a request naming any other key is recorded as `claimed: "unpinned"`.
-- Every append takes `agent/audit.jsonl.lock` and reads the last entry from the file, so the agent and `owner-add` can write at the same time.
+- Only the agent writes the log. Every append takes `agent/audit.jsonl.lock` (mode 0644) and reads the last entry from the file. A lock whose process has gone, or that is older than 30 s by its modified time, is removed (only the one judged stale); a lock held by a live process makes the request fail at once with 503. Files are opened without following links and must be plain files with one link.
 - An incomplete last line (a write cut short) is removed at the next start or append, and a `recovered` entry records how many bytes.
 - At 4 MiB the file is renamed to `audit.jsonl.<last seq, 12 digits>` and a new one started; its first entry's `prev` is the last hash of the segment before. Keep old segments: a missing one shows as a break.
-- `activeagent audit-verify` checks every segment. `GET /o/audit` checks only what was added since its last call and returns `chain: {ok, count, head: {seq, hash}, breaks: [...]}` with the entries, broken or not.
-- The chain cannot show lines removed from its end. The page keeps the last `{seq, hash}` it saw in the browser and warns when it goes backwards or changes.
+- `activeagent audit-verify` checks every segment. `GET /o/audit` checks only what was added since its last call and returns `chain: {ok, count, head: {seq, hash}, first, breaks: [...]}` with the entries, broken or not, and `fullVerify: {time, chain}`, the whole-chain check run at start and each hour.
+- The chain cannot show lines removed from its end. The page keeps the last `{first, seq, hash}` it saw in the browser (`first` is the hash of entry 1) and warns when the head goes backwards or changes, or the log starts from another first entry; the warning stays until the Acknowledge button is used.
 
 ## Routes and where each reads from
 

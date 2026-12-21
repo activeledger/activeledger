@@ -6,6 +6,7 @@
 <meta name="color-scheme" content="dark light">
 <title>Activeledger Node</title>
 <link rel="stylesheet" href="app.css">
+<script src="audithead.js" defer></script>
 <script src="app.js" defer></script>
 </head>
 <body>
@@ -68,6 +69,7 @@
     <section class="card" aria-labelledby="audit-h">
       <h2 id="audit-h">Audit log <span class="tag" id="chain"></span></h2>
       <p class="muted note-line" id="audit-note"></p>
+      <button type="button" class="btn" id="audit-ack" hidden>Acknowledge</button>
       <div class="scroll"><table class="stack compact wrap"><thead><tr><th scope="col">Last time</th><th scope="col">Owner key</th><th scope="col">Action</th><th scope="col">Path</th><th scope="col">Result</th></tr></thead><tbody id="audit"></tbody></table></div>
     </section>
   </section>

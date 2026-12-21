@@ -48,7 +48,7 @@ export interface AgentConfig {
   publicConfig: string;
   /** Pinned owner keys. In a folder the agent user can read but not write */
   owners: string;
-  /** The node's identity file and config: the agent user must not be able to read either */
+  /** The node's identity file and config: the agent user must not be able to read either. "" says the node has none */
   identity: string;
   nodeConfig: string;
   /** Append-only, hash-chained */
@@ -59,6 +59,10 @@ export interface AgentConfig {
   logTailBytes: number;
   /** How long a signed request stays valid, seconds */
   windowSeconds: number;
+  /** Accept the version 1 request signature (sent without `x-owner-signature-version`) */
+  acceptSignatureV1: boolean;
+  /** The group the agent's user must belong to; "" skips the check */
+  group: string;
 }
 
 export const AGENT_DEFAULTS: AgentConfig = {
@@ -76,6 +80,8 @@ export const AGENT_DEFAULTS: AgentConfig = {
   audit: "agent/audit.jsonl",
   logTailBytes: 256 * 1024,
   windowSeconds: 60,
+  acceptSignatureV1: false,
+  group: "al-agent",
 };
 
 /** Reads the agent config. A missing file gives the defaults, which are off */
@@ -87,6 +93,7 @@ export const loadAgentConfig = (file: string): AgentConfig => {
   const config: AgentConfig = { ...AGENT_DEFAULTS, ...raw };
   config.enabled = raw.enabled === true;
   config.allowPrivateBind = raw.allowPrivateBind === true;
+  config.acceptSignatureV1 = raw.acceptSignatureV1 === true;
   return config;
 };
 
@@ -146,8 +153,11 @@ export const nodeRefusal = (config: Pick<AgentConfig, "node">): string | undefin
 /** What the start check asks of the host; injectable so it can be tested */
 export interface HostAccess {
   uid: () => number | undefined;
+  exists: (file: string) => boolean;
   canRead: (file: string) => boolean;
   canWrite: (file: string) => boolean;
+  /** Names of the groups the process belongs to */
+  groups: () => string[];
 }
 
 const accessible = (file: string, mode: number): boolean => {
@@ -159,30 +169,67 @@ const accessible = (file: string, mode: number): boolean => {
   }
 };
 
+/** Group names for the process's group ids, from /etc/group */
+const processGroups = (): string[] => {
+  const ids = new Set([process.getgid?.(), process.getegid?.(), ...(process.getgroups?.() ?? [])]);
+  try {
+    return fs
+      .readFileSync("/etc/group", "utf8")
+      .split("\n")
+      .map((l) => l.split(":"))
+      .filter((f) => f.length > 2 && ids.has(Number(f[2])))
+      .map((f) => f[0]);
+  } catch {
+    return [];
+  }
+};
+
 export const PROCESS_ACCESS: HostAccess = {
   uid: () => process.getuid?.(),
+  exists: (file) => fs.existsSync(file),
   canRead: (file) => accessible(file, fs.constants.R_OK),
   canWrite: (file) => accessible(file, fs.constants.W_OK),
+  groups: processGroups,
 };
 
 /**
  * The agent runs as its own user (al-agent), apart from the node's: not
- * root, unable to read the node's identity or config.json, and unable to
- * change the owners file or its folder. Returns the reason it may not start.
+ * root, in the agent group, unable to read the node's identity or
+ * config.json, unable to change the owners file, its folder or the node
+ * folder, and able to read the public config when there is one. An identity
+ * or config file that is not found is a refusal, so a wrong `nodeDir` does
+ * not pass the check; set the path to "" when the node has none. Returns
+ * the reason it may not start.
  */
 export const startRefusal = (config: AgentConfig, access: HostAccess = PROCESS_ACCESS): string | undefined => {
   if (access.uid() === 0) return "the agent must not run as root; run it as its own user (al-agent)";
+  if (config.group && !access.groups().includes(config.group)) {
+    return `the agent's user is not in the ${config.group} group; the node's owner folder is read through it`;
+  }
   for (const [name, file] of [
     ["identity", config.identity],
     ["config", config.nodeConfig],
   ]) {
-    if (access.canRead(nodePath(config, file))) {
+    if (!file) continue;
+    const full = nodePath(config, file);
+    if (!access.exists(full)) {
+      return `the node's ${name} file (${file}) was not found, so it cannot be checked; check nodeDir, or set it to "" if the node has none`;
+    }
+    if (access.canRead(full)) {
       return `the node's ${name} file (${file}) is readable by the agent's user; it must not be`;
     }
   }
   const owners = nodePath(config, config.owners);
   if (access.canWrite(owners) || access.canWrite(path.dirname(owners))) {
     return `the owners file (${config.owners}) or its folder is writable by the agent's user; it must be read only to the agent`;
+  }
+  const nodeDir = nodePath(config, ".");
+  if (access.canWrite(nodeDir) || access.canWrite(path.dirname(nodeDir))) {
+    return `the node folder (${config.nodeDir}) or its parent is writable by the agent's user; it must not be`;
+  }
+  const publicConfig = nodePath(config, config.publicConfig);
+  if (access.exists(publicConfig) && !access.canRead(publicConfig)) {
+    return `the public config (${config.publicConfig}) is not readable by the agent's user; check the owner folder's group and mode`;
   }
   return undefined;
 };

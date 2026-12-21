@@ -185,6 +185,7 @@ const render = (d) => {
   $("chain").className = `tag ${a.chain?.ok ? "ok" : "bad"}`;
   $("audit-note").textContent = d.auditWarning || "";
   $("audit-note").className = `muted note-line ${d.auditWarning ? "bad" : ""}`;
+  $("audit-ack").hidden = !d.auditWarning;
   $("audit").innerHTML = groupAudit(a.entries || [])
     .map(({ e, count }) => {
       const who = e.owner?.keyHash ? `${e.owner?.label || ""} ${short(e.owner.keyHash)}` : e.owner?.claimed ? `key not pinned` : e.owner?.label || "–";
@@ -208,26 +209,34 @@ const groupAudit = (entries) => {
   return rows;
 };
 
-// The audit head this browser saw last ({seq, hash}), kept in IndexedDB. The
-// chain cannot show lines cut from its end; a head that goes backwards can.
-// An anchor kept off this machine is slice 3.
+// The audit head this browser saw last ({first, seq, hash}), kept in IndexedDB.
+// The chain cannot show lines cut from its end; a head that goes backwards
+// can, and `first` (the hash of entry 1) shows a log that started again. A
+// warning stays until it is acknowledged, which keeps the head now seen. An
+// anchor kept off this machine is slice 3.
+let pendingHead;
 const checkAuditHead = async (audit) => {
   const head = audit?.chain?.head;
+  pendingHead = undefined;
   if (!head) return "";
   const seen = await idb("readonly", (s) => s.get("auditHead")).catch(() => undefined);
-  let warning = "";
-  if (seen && seen.seq > head.seq) {
-    warning = `The audit log is shorter than when this browser last read it (entry ${seen.seq}, now ${head.seq}).`;
-  } else if (seen && seen.seq === head.seq && seen.hash !== head.hash) {
-    warning = `The audit log's last entry (${seen.seq}) differs from the one this browser read before.`;
-  } else if (seen && seen.seq < head.seq) {
-    let then = (audit.entries || []).find((e) => e.seq === seen.seq);
-    if (!then) then = (await signedGet(`/o/audit?after=${seen.seq - 1}&limit=1`)).body?.entries?.[0];
-    if (!then || then.hash !== seen.hash) warning = `Audit entry ${seen.seq} differs from the one this browser read before.`;
-  }
-  if (!warning) await idb("readwrite", (s) => s.put({ seq: head.seq, hash: head.hash }, "auditHead"));
+  const now = { first: audit.chain.first, seq: head.seq, hash: head.hash };
+  const warning = await auditHeadWarning(seen, audit.chain, async (seq) => {
+    const held = (audit.entries || []).find((e) => e.seq === seq);
+    return held || (await signedGet(`/o/audit?after=${seq - 1}&limit=1`)).body?.entries?.[0];
+  });
+  if (warning) pendingHead = now;
+  else await idb("readwrite", (s) => s.put(now, "auditHead"));
   return warning;
 };
+
+document.addEventListener("click", async (e) => {
+  if (!e.target.closest("#audit-ack") || !pendingHead) return;
+  await idb("readwrite", (s) => s.put(pendingHead, "auditHead"));
+  pendingHead = undefined;
+  $("audit-note").textContent = "";
+  $("audit-ack").hidden = true;
+});
 
 const ROUTES = ["status", "role", "connections", "transactions", "store", "resources", "config", "logs/summary"];
 

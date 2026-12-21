@@ -28,7 +28,7 @@ import { ActiveCrypto } from "@activeledger/activecrypto";
 
 export interface AuditInput {
   /** keyHash is set only for a key pinned on this node; `claimed` marks a request naming a key that is not */
-  owner: { label?: string; keyHash: string | null; claimed?: "unpinned" };
+  owner: { label?: string; keyHash: string | null; claimed?: "unpinned"; sigVersion?: number };
   action: string;
   request?: { method: string; path: string };
   result: string | number;
@@ -55,6 +55,8 @@ export interface ChainCheck {
   count: number;
   /** The last entry: the page keeps it to notice the log going backwards */
   head?: { seq: number; hash: string };
+  /** The hash of entry 1: the page keys the head it keeps on it, so a log that starts again is noticed */
+  first?: string;
   /** Every link that does not hold (the first 100); the entries are still returned */
   breaks: ChainBreak[];
 }
@@ -62,7 +64,7 @@ export interface ChainCheck {
 export interface AuditOptions {
   /** The current file is rotated to a numbered segment once it reaches this size */
   maxBytes?: number;
-  /** How long an append waits for another writer's lock */
+  /** How long an append waits for another writer's lock; 0 fails at once */
   lockTimeoutMs?: number;
 }
 
@@ -75,6 +77,25 @@ const RECENT = 500;
 export const entryHash = (entry: Omit<AuditEntry, "hash"> & { hash?: string }): string => {
   const { hash: _hash, ...rest } = entry;
   return createHash("sha256").update(ActiveCrypto.canonicalJson(rest)).digest("hex");
+};
+
+const { O_WRONLY, O_RDWR, O_RDONLY, O_APPEND, O_CREAT, O_NOFOLLOW } = fs.constants;
+
+/**
+ * Opens an audit file without following a symbolic link, and only if it is
+ * a plain file with one link: a link in the agent's folder cannot send a
+ * write (or a truncate) to another file.
+ */
+const openPlain = (file: string, flags: number, mode = 0o600): number => {
+  const fd = fs.openSync(file, flags | O_NOFOLLOW, mode);
+  try {
+    const st = fs.fstatSync(fd);
+    if (!st.isFile() || st.nlink !== 1) throw new Error(`audit file is not a plain file with one link (${file})`);
+    return fd;
+  } catch (e) {
+    fs.closeSync(fd);
+    throw e;
+  }
 };
 
 const sleep = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -100,7 +121,7 @@ const sizeOf = (file: string): number => {
 const lastEntry = (file: string): AuditEntry | undefined => {
   let fd: number;
   try {
-    fd = fs.openSync(file, "r");
+    fd = openPlain(file, O_RDONLY);
   } catch {
     return undefined;
   }
@@ -141,6 +162,7 @@ class Walker {
   public count = 0;
   public breaks: ChainBreak[] = [];
   public broken = 0;
+  public first?: string;
   constructor(public seq = 0, public prev = GENESIS, private keep = Infinity, public entries: AuditEntry[] = []) {}
 
   public lines(file: string, text: string, firstLine = 1): void {
@@ -163,6 +185,7 @@ class Walker {
               : undefined;
       if (reason) this.fault({ ...at, seq: entry.seq, reason });
       // Carry on from this entry, so one break does not hide what follows
+      if (this.first === undefined && entry.seq === 1) this.first = entry.hash;
       this.prev = entry.hash;
       this.seq = entry.seq;
       this.count++;
@@ -181,6 +204,7 @@ class Walker {
       ok: this.broken === 0,
       count: this.count,
       ...(this.count ? { head: { seq: this.seq, hash: this.prev } } : {}),
+      ...(this.first ? { first: this.first } : {}),
       breaks: this.breaks,
     };
   }
@@ -194,7 +218,8 @@ class Walker {
  * segment carries the head hash of the one before.
  *
  * Every append takes `<file>.lock` and reads the last entry from the file
- * under it, so the agent and `activeagent owner-add` can both write.
+ * under it. Only the agent writes the log; its files are opened without
+ * following links.
  */
 export class AuditLog {
   private readonly maxBytes: number;
@@ -208,28 +233,34 @@ export class AuditLog {
     fs.mkdirSync(path.dirname(file), { recursive: true });
   }
 
-  /** Runs `fn` holding the lock file; a lock left by a process that has gone is removed */
+  /**
+   * Runs `fn` holding the lock file. A lock left by a process that has gone
+   * (or older than 30 s) is removed. Waits up to `lockTimeoutMs` for a live
+   * holder, then throws.
+   */
   private locked<T>(fn: () => T): T {
     const lock = `${this.file}.lock`;
     const deadline = Date.now() + this.lockTimeoutMs;
     for (;;) {
       try {
-        const fd = fs.openSync(lock, "wx", 0o600);
+        const fd = fs.openSync(lock, "wx", 0o644);
         fs.writeSync(fd, String(process.pid));
         fs.closeSync(fd);
         break;
       } catch (e: any) {
         if (e?.code !== "EEXIST") throw e;
       }
-      if (this.lockIsStale(lock)) {
+      const stale = this.staleLock(lock);
+      if (stale !== undefined) {
         try {
-          fs.unlinkSync(lock);
+          // Only the lock that was judged stale: another writer may have replaced it since
+          if (fs.statSync(lock).ino === stale) fs.unlinkSync(lock);
         } catch {
           // Another writer removed it first
         }
         continue;
       }
-      if (Date.now() > deadline) throw new Error(`audit log is locked (${lock})`);
+      if (Date.now() >= deadline) throw new Error(`audit log is locked (${lock})`);
       sleep(5);
     }
     try {
@@ -243,20 +274,26 @@ export class AuditLog {
     }
   }
 
-  private lockIsStale(lock: string): boolean {
+  /**
+   * The inode of the lock when it is stale: older than 30 s (judged on its
+   * modified time, so a lock that cannot be read is still judged), or held
+   * by a process that has gone.
+   */
+  private staleLock(lock: string): number | undefined {
+    let st: fs.Stats;
+    try {
+      st = fs.statSync(lock);
+    } catch {
+      return undefined;
+    }
+    if (Date.now() - st.mtimeMs > 30000) return st.ino;
     try {
       const pid = Number(fs.readFileSync(lock, "utf8"));
-      if (pid > 0) {
-        try {
-          process.kill(pid, 0);
-        } catch (e: any) {
-          if (e?.code === "ESRCH") return true;
-        }
-      }
-      return Date.now() - fs.statSync(lock).mtimeMs > 30000;
-    } catch {
-      return false;
+      if (pid > 0) process.kill(pid, 0);
+    } catch (e: any) {
+      if (e?.code === "ESRCH") return st.ino;
     }
+    return undefined;
   }
 
   /**
@@ -266,9 +303,10 @@ export class AuditLog {
   private cutTornLine(): number {
     let fd: number;
     try {
-      fd = fs.openSync(this.file, "r+");
-    } catch {
-      return 0;
+      fd = openPlain(this.file, O_RDWR);
+    } catch (e: any) {
+      if (e?.code === "ENOENT") return 0;
+      throw e;
     }
     try {
       const size = fs.fstatSync(fd).size;
@@ -315,15 +353,9 @@ export class AuditLog {
       prev: last?.hash ?? GENESIS,
     };
     const entry: AuditEntry = { ...base, hash: entryHash(base) };
-    const created = !fs.existsSync(this.file);
-    // "a" is O_APPEND: every write goes to the end
-    const fd = fs.openSync(this.file, "a", 0o600);
+    // O_APPEND: every write goes to the end
+    const fd = openPlain(this.file, O_WRONLY | O_APPEND | O_CREAT);
     try {
-      if (created && process.getuid?.() === 0) {
-        // Written by root (owner-add under sudo): give a new file to the folder's owner, the agent user
-        const dir = fs.statSync(path.dirname(this.file));
-        fs.fchownSync(fd, dir.uid, dir.gid);
-      }
       fs.writeSync(fd, JSON.stringify(entry) + "\n");
       fs.fsyncSync(fd);
     } finally {
@@ -398,7 +430,7 @@ export class AuditLog {
   private readFrom(file: string, offset: number, line: number, walker: Walker): { offset: number; line: number } {
     const size = sizeOf(file);
     if (size <= offset) return { offset, line };
-    const fd = fs.openSync(file, "r");
+    const fd = openPlain(file, O_RDONLY);
     try {
       const buffer = Buffer.alloc(size - offset);
       fs.readSync(fd, buffer, 0, buffer.length, offset);
@@ -425,9 +457,20 @@ export class AuditLog {
     if (!recent.length || after >= recent[0].seq - 1) {
       return { entries: recent.filter((e) => e.seq > after).slice(0, limit), chain };
     }
-    // Older than the entries held: walk the files again
-    const all = AuditLog.verify(this.file);
-    return { entries: all.entries.filter((e) => e.seq > after).slice(0, limit), chain };
+    // Older than the entries held: read the files that can hold them. A
+    // segment is named for its last seq, so those named at or below `after`
+    // are skipped, and reading stops at `limit`.
+    const found: AuditEntry[] = [];
+    const segments = auditSegments(this.file).filter((f) => Number(f.slice(this.file.length + 1)) > after);
+    for (const f of [...segments, this.file]) {
+      if (!fs.existsSync(f)) continue;
+      for (const line of fs.readFileSync(f, "utf8").split("\n")) {
+        const e = line.trim() ? parse(line) : undefined;
+        if (e && e.seq > after) found.push(e);
+        if (found.length >= limit) return { entries: found, chain };
+      }
+    }
+    return { entries: found, chain };
   }
 
   /** Walks every segment and the current file and checks every link; keeps the last `keep` entries */
