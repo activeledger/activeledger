@@ -397,6 +397,35 @@ export const ENGINE_CODES: ReadonlySet<string> = new Set([
 /** System error names (EADDRINUSE and the rest), as Node reports them */
 const SYSTEM_CODES: ReadonlySet<string> = new Set(Object.keys(os.constants?.errno ?? {}));
 
+/**
+ * What the JSON lines use, taken when this module loads: contract code runs in
+ * the same process and can replace Error.captureStackTrace, Array.isArray,
+ * prototype methods, Date or JSON afterwards, and none of that may change how
+ * a line is attributed or written.
+ */
+const uncurry = <A extends any[], R>(f: (...args: A) => R): ((self: any, ...args: A) => R) => Function.prototype.call.bind(f) as any;
+const I = {
+  captureStackTrace: Error.captureStackTrace,
+  isArray: Array.isArray,
+  startsWith: uncurry(String.prototype.startsWith),
+  getOwnPropertyDescriptor: Object.getOwnPropertyDescriptor,
+  isExtensible: Object.isExtensible,
+  weakHas: uncurry(WeakSet.prototype.has),
+  weakAdd: uncurry(WeakSet.prototype.add),
+  setHas: uncurry(Set.prototype.has),
+  getStore: uncurry(AsyncLocalStorage.prototype.getStore),
+  run: uncurry(AsyncLocalStorage.prototype.run) as (als: any, store: any, fn: () => any) => any,
+  exit: uncurry(AsyncLocalStorage.prototype.exit) as (als: any, fn: () => any) => any,
+  isProxy: types.isProxy,
+  stringify: JSON.stringify,
+  parse: JSON.parse,
+  Date,
+  toISOString: uncurry(Date.prototype.toISOString),
+  now: Date.now,
+};
+/** The engine codes as this module was given them; the exported set can be changed, this copy cannot be reached */
+const engineCodes: ReadonlySet<string> = new Set(ENGINE_CODES);
+
 /** The node's `log` config section */
 export interface LogConfig {
   /** "text" (the default) or "json": one JSON object per line */
@@ -416,52 +445,75 @@ const fromContracts = new WeakSet<object>();
 let jsonOn = false;
 let jsonFd: number | undefined;
 /** Folders contract files are loaded from (JsonLog.contractFile): a line with one of their frames on the stack is the contract's */
-const contractDirs = new Set<string>();
+const contractDirs: string[] = [];
+
+/** A plain data property that can be assigned (or none, on an object that can take one) */
+const assignable = (o: object, key: string): boolean => {
+  const d: any = I.getOwnPropertyDescriptor(o, key);
+  return d ? "value" in d && d.writable === true : I.isExtensible(o);
+};
 
 /**
  * Whether code from a contract file is on the stack. The backstop for contract
  * code the host calls outside asContract (a getter or toJSON on something a
- * contract returned). Unsure (the stack cannot be read): true, so the line
- * gets no code.
+ * contract returned). Unsure (Error cannot be set up to read the stack, the
+ * stack is empty or cannot be read): true, so the line gets no code.
  */
 const contractOnStack = (): boolean => {
-  if (!contractDirs.size) return false;
+  if (!contractDirs.length) return false;
   const E: any = Error;
-  const prepare = E.prepareStackTrace;
-  const limit = E.stackTraceLimit;
+  let prepare: any;
+  let limit: any;
+  let hadPrepare: boolean;
+  try {
+    if (!assignable(E, "prepareStackTrace") || !assignable(E, "stackTraceLimit")) return true;
+    hadPrepare = !!I.getOwnPropertyDescriptor(E, "prepareStackTrace");
+    prepare = E.prepareStackTrace;
+    limit = E.stackTraceLimit;
+  } catch {
+    return true;
+  }
+  let onStack = true;
   try {
     E.prepareStackTrace = (_e: unknown, sites: any[]) => sites;
     E.stackTraceLimit = 200;
     const holder: any = {};
-    E.captureStackTrace(holder);
+    I.captureStackTrace(holder);
     const sites = holder.stack;
-    if (!Array.isArray(sites)) return true;
-    for (const site of sites) {
-      const file = site?.getFileName?.();
-      if (typeof file !== "string") continue;
-      for (const dir of contractDirs) if (file.startsWith(dir)) return true;
+    if (I.isArray(sites) && sites.length) {
+      onStack = false;
+      for (let i = 0; i < sites.length && !onStack; i++) {
+        const file = sites[i]?.getFileName?.();
+        if (typeof file !== "string") continue;
+        for (let d = 0; d < contractDirs.length; d++) if (I.startsWith(file, contractDirs[d])) onStack = true;
+      }
     }
-    return false;
   } catch {
-    return true;
+    onStack = true;
   } finally {
-    E.prepareStackTrace = prepare;
-    E.stackTraceLimit = limit;
+    try {
+      if (hadPrepare) E.prepareStackTrace = prepare;
+      else delete E.prepareStackTrace;
+      E.stackTraceLimit = limit;
+    } catch {
+      // put back as far as it can be
+    }
   }
+  return onStack;
 };
 
 /** An own data property, read without running a getter or a proxy trap; undefined otherwise */
 const ownValue = (o: any, key: string): any => {
-  if (!o || (typeof o !== "object" && typeof o !== "function") || types.isProxy(o)) return undefined;
+  if (!o || (typeof o !== "object" && typeof o !== "function") || I.isProxy(o)) return undefined;
   try {
-    const d = Object.getOwnPropertyDescriptor(o, key);
+    const d: any = I.getOwnPropertyDescriptor(o, key);
     return d && "value" in d ? d.value : undefined;
   } catch {
     return undefined;
   }
 };
 
-const marked = (v: any): boolean => !!v && (typeof v === "object" || typeof v === "function") && fromContracts.has(v);
+const marked = (v: any): boolean => !!v && (typeof v === "object" || typeof v === "function") && I.weakHas(fromContracts, v);
 
 /**
  * Opens the JSON log file for appending: created 0640 when new, never
@@ -594,27 +646,27 @@ export const JsonLog = {
         if (p1?.toString) dataText = `${p1.toString()}`;
       }
     }
-    const ts = new Date().toISOString();
+    const ts = I.toISOString(new I.Date(I.now()));
     const lvl = String(level).trim();
     try {
       const out: Record<string, unknown> = { ts, level: lvl, pid: process.pid, msg };
       const error = ownValue(p1, "error");
-      const vm = contractRun.getStore() === true || marked(p1) || marked(error) || contractOnStack();
+      const vm = I.getStore(contractRun) === true || marked(p1) || marked(error) || contractOnStack();
       if (!vm) {
         let raw = ownValue(p1, "code");
         if (raw === undefined) raw = ownValue(error, "code");
         const code = typeof raw === "number" || typeof raw === "string" ? String(raw) : "";
-        if (ENGINE_CODES.has(code) || SYSTEM_CODES.has(code)) out.code = code;
+        if (I.setHas(engineCodes, code) || I.setHas(SYSTEM_CODES, code)) out.code = code;
       }
-      if (data !== undefined) out.data = JSON.parse(data);
+      if (data !== undefined) out.data = I.parse(data);
       else if (dataText !== undefined) out.data = dataText;
       if (vm) out.vm = true;
       if (trace) out.stack = String(new Error().stack ?? "").split("\n").slice(3).join("\n");
       // JSON leaves U+2028 and U+2029 raw; some readers take them as line breaks
-      return JSON.stringify(out).replace(/[\u2028\u2029]/g, (c) => (c === "\u2028" ? "\\u2028" : "\\u2029"));
+      return I.stringify(out).replace(/[\u2028\u2029]/g, (c) => (c === "\u2028" ? "\\u2028" : "\\u2029"));
     } catch {
       // Attribution or formatting failed: never a code
-      return JSON.stringify({ ts, level: lvl, pid: process.pid, msg: "(log line could not be written as JSON)" });
+      return I.stringify({ ts, level: lvl, pid: process.pid, msg: "(log line could not be written as JSON)" });
     }
   },
 
@@ -624,35 +676,37 @@ export const JsonLog = {
    * value. Does nothing unless JSON lines are on.
    */
   fromContract<T>(value: T): T {
-    if (jsonOn && value !== null && (typeof value === "object" || typeof value === "function")) fromContracts.add(value as any);
+    if (jsonOn && value !== null && (typeof value === "object" || typeof value === "function")) I.weakAdd(fromContracts, value);
     return value;
   },
 
   /** Runs contract code: with JSON lines on, what it logs (now or later) is marked vm. Otherwise just runs it */
   asContract<T>(fn: () => T): T {
-    return jsonOn ? contractRun.run(true, fn) : fn();
+    return jsonOn ? I.run(contractRun, true, fn) : fn();
   },
 
   /** A callback contract code hands the host (a listener): with JSON lines on, it runs as the contract's when called */
   bind<F extends (...args: any[]) => any>(fn: F): F {
-    if (!jsonOn || contractRun.getStore() !== true) return fn;
-    return ((...args: any[]) => contractRun.run(true, () => fn(...args))) as F;
+    if (!jsonOn || I.getStore(contractRun) !== true) return fn;
+    return ((...args: any[]) => I.run(contractRun, true, () => fn(...args))) as F;
   },
 
   /** The VM loads a contract from this file: lines with code from its folder on the stack are the contract's */
   contractFile(file: string): void {
     if (!jsonOn) return;
+    let dir: string;
     try {
-      contractDirs.add(path.dirname(fs.realpathSync(file)) + path.sep);
+      dir = path.dirname(fs.realpathSync(file)) + path.sep;
     } catch {
-      contractDirs.add(path.dirname(path.resolve(file)) + path.sep);
+      dir = path.dirname(path.resolve(file)) + path.sep;
     }
+    if (!contractDirs.includes(dir)) contractDirs.push(dir);
   },
 
   /** Back to text lines (tests) */
   reset(): void {
     Object.defineProperty(ActiveLogger, "log", { ...textLogDescriptor, value: textLog });
-    contractDirs.clear();
+    contractDirs.length = 0;
     jsonOn = false;
     if (jsonFd !== undefined) {
       try {

@@ -556,20 +556,53 @@ exports.value = () => ({
     expect(JsonLog.bind(f)).to.equal(f);
   });
 
-  it("gives a line no code when it cannot tell whose it is", () => {
+  it("works from what it took at load: a contract replacing Error.captureStackTrace, Array.isArray, JSON or Date changes nothing", () => {
     const lines: string[] = [];
     JsonLog.configure({ format: "json" }, (l) => lines.push(l));
-    JsonLog.contractFile(path.join(dir, "c.js"));
-    const capture = Error.captureStackTrace;
-    (Error as any).captureStackTrace = () => {
-      throw new Error("no stack");
-    };
+    const file = path.join(dir, "contract.js");
+    fs.writeFileSync(file, `exports.log = (L) => L.error({ code: 1610 }, "from a contract file");`);
+    JsonLog.contractFile(file);
+    const saved = { capture: Error.captureStackTrace, isArray: Array.isArray, stringify: JSON.stringify, now: Date.now, has: WeakSet.prototype.has };
     try {
-      ActiveLogger.error({ code: 1610 }, "unknown");
+      (Error as any).captureStackTrace = () => undefined;
+      (Array as any).isArray = () => false;
+      (JSON as any).stringify = () => '{"ts":"x","level":"ERROR","pid":1,"msg":"forged","code":"1610"}';
+      Date.now = () => 0;
+      (WeakSet.prototype as any).has = () => false;
+      require(file).log(ActiveLogger);
+      ActiveLogger.error({ code: 1610 }, "from the engine");
     } finally {
-      (Error as any).captureStackTrace = capture;
+      Error.captureStackTrace = saved.capture;
+      (Array as any).isArray = saved.isArray;
+      (JSON as any).stringify = saved.stringify;
+      Date.now = saved.now;
+      (WeakSet.prototype as any).has = saved.has;
     }
-    expect(JSON.parse(lines[0])).to.not.have.property("code");
+    const j = lines.map((l) => JSON.parse(l));
+    expect(j[0]).to.include({ vm: true, msg: "from a contract file" });
+    expect(j[0]).to.not.have.property("code");
+    expect(j[1]).to.include({ code: "1610", msg: "from the engine" });
+    expect(j[1].ts).to.not.equal(new Date(0).toISOString());
+  });
+
+  it("writes lines with no code, and keeps working, when a contract freezes Error", () => {
+    // In a process of its own: a frozen Error cannot be unfrozen
+    const script = `
+      const { ActiveLogger, JsonLog } = require("./packages/logger/src/index");
+      const lines = [];
+      JsonLog.configure({ format: "json" }, (l) => lines.push(l));
+      JsonLog.contractFile(${JSON.stringify(path.join(os.tmpdir(), "any-contract", "c.js"))});
+      Object.freeze(Error);
+      ActiveLogger.error({ code: 1610 }, "after freeze");
+      ActiveLogger.info("still");
+      process.stdout.write(JSON.stringify(lines));
+    `;
+    const r = spawnSync(process.execPath, ["--import", "tsx", "-e", script], { cwd: path.resolve(__dirname, ".."), encoding: "utf8" });
+    expect(r.status, r.stderr).to.equal(0);
+    const j = JSON.parse(r.stdout).map((l: string) => JSON.parse(l));
+    expect(j).to.have.length(2);
+    expect(j[0]).to.include({ msg: "after freeze", vm: true });
+    expect(j[0]).to.not.have.property("code");
   });
 
   it("cannot be made to write a second line: a message's newlines and quotes stay inside its one JSON string", () => {
