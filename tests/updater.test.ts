@@ -985,6 +985,17 @@ describe("Updater (activeupdate)", () => {
       await u.propose("engine", "rollback").catch((e) => (code = e.code));
       expect(code).to.equal("BUILD");
       expect((await u.status()).components[0].previous.rollback).to.include("runs up to build 51400");
+      // A previous release below the pinned minimum, or revoked in the catalog, is refused too
+      node.build = 51400;
+      const prev = u.installed("engine")!.previous!;
+      expect((u as any).rollbackRefusal("engine", prev, 51400, { revoked: [{ component: "engine", version: prev.version }] })).to.include("is revoked");
+      config.catalog.minVersions = { engine: "5.16.0" };
+      code = "";
+      await u.propose("engine", "rollback").catch((e) => (code = e.code));
+      expect(code).to.equal("BUILD");
+      expect((await u.status()).components[0].previous.rollback).to.include("below the pinned minimum 5.16.0");
+      // Operator rollbacks are inside the action windows by default; the automatic one after a failed health gate is not an approval
+      expect(parseActionWindows({ timezone: "UTC", windows: [{ days: ["Mon"], hours: "00:00-01:00" }] }).actions).to.include("rollback");
     });
 
     it("checks the roll slot again before apply, gives handlers the slot, and refuses a slot outside every action window", async () => {

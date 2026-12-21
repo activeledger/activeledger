@@ -29,7 +29,7 @@
 export const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 /** Every state-changing action the windows apply to when `actions` is not given */
-export const WINDOWED_ACTIONS = ["update", "pause", "restart", "config.change", "build.raise", "owner.invite", "test-noop"];
+export const WINDOWED_ACTIONS = ["update", "rollback", "pause", "restart", "config.change", "build.raise", "owner.invite", "test-noop"];
 
 export interface ActionWindow {
   days: string[];

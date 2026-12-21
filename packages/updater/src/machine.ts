@@ -29,7 +29,7 @@ import { createHash, createPublicKey, randomBytes, verify } from "crypto";
 import { ActiveCrypto } from "@activeledger/activecrypto";
 import { ApprovalRecord, AuditEntry, AuditLog, localTime, windowRefusal } from "@activeledger/activeagent";
 import { UpdaterConfig } from "./config";
-import { Catalog, CatalogEntry, CatalogError, StoredSequence, availableUpdate, entryRefusal, findEntry, verifyCatalog } from "./catalog";
+import { Catalog, CatalogEntry, CatalogError, StoredSequence, availableUpdate, compareVersions, entryRefusal, findEntry, verifyCatalog } from "./catalog";
 import { FetchError, TARBALL_TYPES, fetchJson, fetchVerified, tarballUrl } from "./fetch";
 import { listTarball } from "./tarball";
 import { Installed, Releases, installRelease, readPointer, releaseComplete, switchPointer } from "./install";
@@ -262,7 +262,7 @@ export class Updater {
         id,
         kind,
         installed: inst ? { version: inst.version, integrity: inst.integrity, installedAt: inst.installedAt } : null,
-        previous: inst?.previous ? { version: inst.previous.version, rollback: this.rollbackRefusal(inst.previous, build) ?? "available" } : null,
+        previous: inst?.previous ? { version: inst.previous.version, rollback: this.rollbackRefusal(id, inst.previous, build, c.catalog) ?? "available" } : null,
         available: avail.entry ?? null,
         refused: avail.refused,
       };
@@ -286,7 +286,15 @@ export class Updater {
     return { entries: r.entries, chain: { ok: r.chain.ok, count: r.chain.count } };
   }
 
-  private rollbackRefusal(previous: Installed, build: number | undefined): string | undefined {
+  /**
+   * Why "return to previous" is refused: the previous release is below the
+   * pinned minimum, revoked in the last verified catalog, or cannot run at
+   * the node's build.
+   */
+  private rollbackRefusal(component: string, previous: Installed, build: number | undefined, catalog: Catalog | undefined): string | undefined {
+    const min = this.config.catalog.minVersions[component];
+    if (min && compareVersions(previous.version, min) < 0) return `the previous release ${previous.version} is below the pinned minimum ${min}`;
+    if (catalog?.revoked.some((r) => r.component === component && r.version === previous.version)) return `the previous release ${previous.version} is revoked in the signed catalog`;
     if (!this.config.refuseIfBuildIncompatible) return undefined;
     if (build === undefined) return "the node's build cannot be read, so the previous release cannot be checked against it";
     if (previous.maxBuild !== undefined && previous.maxBuild < build) return `the previous release runs up to build ${previous.maxBuild}; the node runs ${build}`;
@@ -303,7 +311,7 @@ export class Updater {
       const inst = this.installed(component);
       if (!inst?.previous) throw new UpdateError("NO_PREVIOUS", "there is no previous release recorded for this component");
       const build = (await this.nodeStatus().catch(() => undefined))?.node?.build;
-      const refusal = this.rollbackRefusal(inst.previous, build);
+      const refusal = this.rollbackRefusal(component, inst.previous, build, (await this.catalog().catch(() => undefined))?.catalog);
       if (refusal) throw new UpdateError("BUILD", refusal);
       return { action, component, version: inst.previous.version, target: this.config.target, integrity: inst.previous.integrity, sha256: null, from: inst.version, notes: "Return to the release that ran before this one." };
     }
@@ -345,7 +353,7 @@ export class Updater {
     if (action === "rollback") {
       if (!inst?.previous) throw new UpdateError("NO_PREVIOUS", "there is no previous release recorded");
       const build = (await this.nodeStatus().catch(() => undefined))?.node?.build;
-      const refusal = this.rollbackRefusal(inst.previous, build);
+      const refusal = this.rollbackRefusal(component, inst.previous, build, (await this.catalog().catch(() => undefined))?.catalog);
       if (refusal) throw new UpdateError("BUILD", refusal);
       to = { version: inst.previous.version, target: this.config.target, integrity: inst.previous.integrity, sha256: null, dir: inst.previous.dir, maxBuild: inst.previous.maxBuild, notes: "return to previous", entry: null };
     } else {
