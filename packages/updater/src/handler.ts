@@ -186,5 +186,10 @@ export const runHandler = async (
   }
   if (res.ok !== (res.code === "OK")) return fail("INTERNAL", "the handler's ok and code disagree", lines);
   if (r.code !== 0 && res.ok) return fail("INTERNAL", `the handler said OK but exited with ${r.code}`, lines);
+  // The backup is kept in the updater's state: only {sha256: 64 hex, id: up to 256 characters}
+  if (res.backup !== undefined && !(res.backup && typeof res.backup === "object" && /^[0-9a-f]{64}$/.test(res.backup.sha256) && typeof res.backup.id === "string" && res.backup.id.length > 0 && res.backup.id.length <= 256)) {
+    return fail("INTERNAL", "the handler's backup must be {sha256: 64 hex, id: up to 256 characters}", lines);
+  }
+  if (res.backup) res.backup = { sha256: res.backup.sha256, id: res.backup.id };
   return { ...res, output: { ...(res.output ?? {}), tail: Array.isArray(res.output?.tail) ? res.output.tail.slice(-50).map((l: unknown) => String(l).slice(0, 500)) : lines } };
 };

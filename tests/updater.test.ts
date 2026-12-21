@@ -746,6 +746,8 @@ describe("Updater (activeupdate)", () => {
       expect((await run("badjson")).code).to.equal("INTERNAL");
       expect((await run("flood")).result?.reason).to.include("passed");
       expect((await run("mismatch")).result?.reason).to.include("does not match");
+      expect((await run("bad-backup", "apply")).result?.reason).to.include("backup must be");
+      expect((await run("ok", "apply")).backup?.sha256).to.equal("b".repeat(64));
       expect(await run("fail-health", "health")).to.include({ ok: false, code: "HEALTH_FAILED" });
     });
 

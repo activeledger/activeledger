@@ -184,7 +184,7 @@ process.stdin.on("end", () => {
   if (mode === "badjson") return process.stdout.write("not json\\n");
   if (mode === "flood") return process.stdout.write("x".repeat(2 * 1024 * 1024));
   const ok = !(mode === "fail-health" && req.phase === "health");
-  const res = { schemaVersion: 0, requestId: mode === "mismatch" ? "other" : req.requestId, phase: req.phase, ok, code: ok ? "OK" : "HEALTH_FAILED", result: { from: req.currentVersion, to: req.targetVersion }, ...(req.phase === "apply" ? { backup: { sha256: "b".repeat(64), id: "before-" + req.targetVersion } } : {}), output: { tail: ["stub " + req.phase] } };
+  const res = { schemaVersion: 0, requestId: mode === "mismatch" ? "other" : req.requestId, phase: req.phase, ok, code: ok ? "OK" : "HEALTH_FAILED", result: { from: req.currentVersion, to: req.targetVersion }, ...(req.phase === "apply" ? { backup: mode === "bad-backup" ? { sha256: "x", id: "y".repeat(1000) } : { sha256: "b".repeat(64), id: "before-" + req.targetVersion } } : {}), output: { tail: ["stub " + req.phase] } };
   process.stdout.write(JSON.stringify(res) + "\\n");
 });
 `;
