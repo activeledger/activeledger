@@ -28,7 +28,6 @@ import { ActiveLogger } from "@activeledger/activelogger";
 import { ActiveCrypto } from "@activeledger/activecrypto";
 import { ActiveDataStore } from "@activeledger/activestorage";
 import { ActiveNetwork } from "@activeledger/activenetwork";
-import { syncPublicConfig } from "@activeledger/activeagent";
 import {
   ActiveDSConnect,
   ActiveOptions,
@@ -735,13 +734,18 @@ export class CLIHandler {
   /**
    * With `dashboard.enabled`, the reduced public config the node agent reads
    * (never a host, key, token or credential), so the agent need not read
-   * config.json. Written at boot and after each admin-reload. Off by default.
+   * config.json. Written at boot and after each admin-reload only: a config
+   * change made another way (such as a neighbourhood change) shows in it at
+   * the next of those. Off by default. The agent package is loaded here, so
+   * the node starts without it when the dashboard is off.
    */
   private static writeOwnerConfig(): void {
+    const config = ActiveOptions.fetch(false);
     try {
-      syncPublicConfig(ActiveOptions.fetch(false));
+      const { syncPublicConfig } = require("@activeledger/activeagent");
+      syncPublicConfig(config);
     } catch (e: any) {
-      ActiveLogger.warn(`Public config for the node agent not written: ${e?.message ?? e}`);
+      if (config?.dashboard?.enabled === true) ActiveLogger.warn(`Public config for the node agent not written: ${e?.message ?? e}`);
     }
   }
 

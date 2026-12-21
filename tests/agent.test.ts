@@ -40,6 +40,12 @@ describe("Node agent (activeagent)", () => {
       expect(loadAgentConfig(path.join(dir, "c.json")).enabled).to.equal(true);
     });
 
+    it("loads the agent package only inside writeOwnerConfig, so the node starts without it", () => {
+      const cli = fs.readFileSync(path.join(__dirname, "../packages/activeledger/src/cli/cli.ts"), "utf8");
+      expect(cli).to.not.match(/^import .*@activeledger\/activeagent/m);
+      expect(cli).to.match(/try \{\s*const \{ syncPublicConfig \} = require\("@activeledger\/activeagent"\)/);
+    });
+
     it("refuses a port of 0, a string port or one out of range in the config file", () => {
       const dir = tmp();
       const file = path.join(dir, "c.json");
