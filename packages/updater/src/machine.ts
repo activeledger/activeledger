@@ -139,8 +139,8 @@ export class Updater {
     ensurePrivateDir(config.stateDir);
     ensurePrivateDir(this.p("staging"));
     this.log = new AuditLog(this.p("update-log.jsonl"), { lockTimeoutMs: 2000 });
-    this.nonces = new NonceStore(this.p("nonces.json"));
-    this.revoked = new NonceStore(this.p("revoked.json"));
+    this.nonces = new NonceStore(this.p("nonces.json"), () => this.now());
+    this.revoked = new NonceStore(this.p("revoked.json"), () => this.now());
     this.releases = new Releases(config.stateDir, config.installRoot, config.backupsKeep);
     this.state = readJson<State>(this.p("state.json"), { run: null, history: [] });
   }
@@ -397,7 +397,12 @@ export class Updater {
     }
     if (!takeLock(this.p("run.lock"))) throw new UpdateError("BUSY", "another update holds the run lock", 409);
     // Used from here on, whatever happens next
-    this.nonces.add(approval.nonce);
+    try {
+      this.nonces.add(approval.nonce);
+    } catch (e: any) {
+      fs.rmSync(this.p("run.lock"), { force: true });
+      throw new UpdateError("FULL", String(e?.message ?? e), 503);
+    }
     const run: Run = {
       id: `run_${randomBytes(9).toString("base64url")}`,
       action,
@@ -467,7 +472,11 @@ export class Updater {
    */
   public revoke(approvalId: string, nonce: string): { used: boolean; runId: string | null; runCancelled: boolean } {
     if (typeof nonce !== "string" || !/^[A-Za-z0-9_-]{8,64}$/.test(nonce)) throw new UpdateError("BAD_REQUEST", "nonce is required", 400);
-    this.revoked.add(nonce);
+    try {
+      this.revoked.add(nonce);
+    } catch (e: any) {
+      throw new UpdateError("FULL", String(e?.message ?? e), 503);
+    }
     // A run already started on this approval is cancelled when it has not reached apply
     const used = this.nonces.has(nonce);
     const run = this.state.run;
@@ -494,9 +503,15 @@ export class Updater {
     if (typeof nonce !== "string" || !/^[A-Za-z0-9_-]{8,64}$/.test(nonce)) return undefined;
     const file = this.p("first-seen.json");
     const now = this.now();
-    const seen: Record<string, number> = readJson(file, {});
+    let seen: Record<string, number> = {};
+    try {
+      seen = readJson(file, {});
+    } catch {
+      // unreadable: started again; first sight then counts from now
+    }
     if (seen[nonce] === undefined) {
-      for (const [k, at] of Object.entries(seen)) if (now - at > 86_400_000) delete seen[k];
+      for (const [k, at] of Object.entries(seen)) if (now - at > NonceStore.KEEP_MS) delete seen[k];
+      if (Object.keys(seen).length >= NonceStore.MAX) throw new UpdateError("FULL", "too many approvals seen; try again later", 503);
       seen[nonce] = now;
       writeJsonAtomic(file, seen);
     }

@@ -60,6 +60,14 @@ const groupId = (name: string): number | undefined => {
  */
 export class UpdaterServer {
   private server?: http.Server;
+  private rate = { minute: 0, count: 0 };
+  public static RATE_PER_MINUTE = 120;
+
+  private overRate(): boolean {
+    const minute = Math.floor(Date.now() / 60_000);
+    if (minute !== this.rate.minute) this.rate = { minute, count: 0 };
+    return ++this.rate.count > UpdaterServer.RATE_PER_MINUTE;
+  }
 
   constructor(
     private config: UpdaterConfig,
@@ -124,6 +132,8 @@ export class UpdaterServer {
     } catch (e: any) {
       return send(res, e?.message === "too large" ? 413 : 400, { error: e?.message === "too large" ? "body too large" : "the body is not JSON" });
     }
+    // /seen and /revoke take no owner proof: a member of the socket group may send them, at a bounded rate
+    if ((url.pathname === "/seen" || url.pathname === "/revoke") && this.overRate()) return send(res, 429, { error: "too many requests; try again in a minute", code: "RATE" });
     try {
       switch (url.pathname) {
         case "/propose":

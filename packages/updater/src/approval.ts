@@ -74,6 +74,7 @@ export const verifyApproval = (
   firstSeen?: number
 ): { owners: { keyHash: string; label: string }[]; breakGlass: string | null } => {
   if (!record || typeof record !== "object" || typeof record.nonce !== "string" || !Array.isArray(record.grants)) throw new ApprovalError("NOT_APPROVED", "not an approval");
+  if (!/^[A-Za-z0-9_-]{8,64}$/.test(record.nonce)) throw new ApprovalError("NOT_APPROVED", "the approval's nonce is not 8 to 64 characters of A-Z, a-z, 0-9, _ or -");
   if (record.node !== config.nodeId) throw new ApprovalError("MISMATCH", "the approval is for another node");
   if (record.action !== expect.action) throw new ApprovalError("MISMATCH", `the approval is for ${record.action}, not ${expect.action}`);
   const params = (record.params ?? {}) as Record<string, unknown>;

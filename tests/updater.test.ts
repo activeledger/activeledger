@@ -416,6 +416,25 @@ describe("Updater (activeupdate)", () => {
 
     it("refuses an approval the agent does not hold as approved, and one an owner revoked", () => {
       expect(code(makeApproval([a], { ...fields, state: "cancelled" }))).to.equal("NOT_APPROVED");
+      // A flood does not push a revocation out: old nonces go by age, and a full store refuses new ones
+      {
+        let t = Date.now();
+        const store = new NonceStore(path.join(dir, `flood-${t}.json`), () => t);
+        store.add("keep-this-nonce");
+        const max = NonceStore.MAX;
+        NonceStore.MAX = 50;
+        try {
+          for (let i = 0; i < 49; i++) store.add(`junk-nonce-${i}`);
+          expect(() => store.add("one-more-nonce")).to.throw("full");
+          expect(store.has("keep-this-nonce")).to.equal(true);
+          t += NonceStore.KEEP_MS + 1000;
+          store.add("one-more-nonce");
+          expect(store.has("keep-this-nonce")).to.equal(false);
+        } finally {
+          NonceStore.MAX = max;
+        }
+      }
+      expect(code(makeApproval([a], { ...fields, nonce: "bad nonce!" }))).to.equal("NOT_APPROVED");
       const revoked = new NonceStore(path.join(dir, "revoked.json"));
       const rec = makeApproval([a], fields);
       revoked.add(rec.nonce);
@@ -1262,6 +1281,17 @@ describe("Updater (activeupdate)", () => {
       } finally {
         await server.close();
       }
+    });
+
+    it("limits /seen and /revoke to a rate, and a first-seen file it cannot read does not stop starts", async () => {
+      const config = await setup();
+      const u = new Updater(config, { ca });
+      const server = new UpdaterServer(config, u);
+      let over = 0;
+      for (let i = 0; i <= UpdaterServer.RATE_PER_MINUTE; i++) if ((server as any).overRate()) over++;
+      expect(over).to.equal(1);
+      fs.writeFileSync(path.join(config.stateDir, "first-seen.json"), "x".repeat(5 * 1024 * 1024));
+      expect(u.firstSeen("a-fresh-nonce")).to.be.a("number");
     });
 
     it("on a loopback port, answers only requests that carry the shared secret, and the agent sends it from its secret file", async () => {

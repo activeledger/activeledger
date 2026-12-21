@@ -57,17 +57,29 @@ export const readJson = <T>(file: string, fallback: T, maxBytes = 4 * 1024 * 102
  * approval is refused across restarts.
  */
 export class NonceStore {
-  private used: Set<string>;
-  constructor(private file: string) {
-    this.used = new Set(readJson<{ used: string[] }>(file, { used: [] }).used);
+  /** An approval lives 5 minutes; a nonce is kept well past any approval that could carry it */
+  public static KEEP_MS = 30 * 60_000;
+  public static MAX = 10_000;
+  private at: Map<string, number>;
+  constructor(
+    private file: string,
+    private now: () => number = Date.now
+  ) {
+    const raw = readJson<{ used?: string[]; at?: Record<string, number> }>(file, {});
+    this.at = new Map(Object.entries(raw.at ?? {}));
+    for (const n of raw.used ?? []) if (!this.at.has(n)) this.at.set(n, this.now());
   }
   public has(nonce: string): boolean {
-    return this.used.has(nonce);
+    return this.at.has(nonce);
   }
+  /** Records a nonce; old ones are pruned by age, and when the store is still full a new one is refused, never an old one evicted */
   public add(nonce: string): void {
-    this.used.add(nonce);
-    // An approval lives minutes; the last 10000 nonces cover far more than that
-    writeJsonAtomic(this.file, { used: [...this.used].slice(-10000) });
+    if (this.at.has(nonce)) return;
+    const cutoff = this.now() - NonceStore.KEEP_MS;
+    for (const [n, t] of this.at) if (t < cutoff) this.at.delete(n);
+    if (this.at.size >= NonceStore.MAX) throw Object.assign(new Error("the nonce store is full; try again later"), { code: "FULL" });
+    this.at.set(nonce, this.now());
+    writeJsonAtomic(this.file, { at: Object.fromEntries(this.at) });
   }
 }
 
