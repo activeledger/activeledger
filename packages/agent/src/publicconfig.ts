@@ -200,7 +200,8 @@ export interface NeighbourEntry {
 /**
  * A public key as the entry lists it, parsed and written again as SPKI PEM.
  * Anything naming a private key, not a PEM public key block, not parsing as
- * a public key, or of another type than it says (rsa, ed25519) is refused.
+ * a public key, of a type other than rsa or ed25519 (the node identity
+ * types), or of another type than it says is refused.
  */
 const publicKey = (k: any): { type: string; public: string } | undefined => {
   if (!k || typeof k.type !== "string" || typeof k.public !== "string") return undefined;
@@ -210,7 +211,7 @@ const publicKey = (k: any): { type: string; public: string } | undefined => {
     const key = createPublicKey({ key: pem, format: "pem" });
     if (key.type !== "public") return undefined;
     const expected: Record<string, string> = { rsa: "rsa", ed25519: "ed25519" };
-    if (expected[k.type] && key.asymmetricKeyType !== expected[k.type]) return undefined;
+    if (!Object.prototype.hasOwnProperty.call(expected, k.type) || key.asymmetricKeyType !== expected[k.type]) return undefined;
     return { type: k.type, public: String(key.export({ type: "spki", format: "pem" })).trim() };
   } catch {
     return undefined;

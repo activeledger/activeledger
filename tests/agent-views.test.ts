@@ -447,6 +447,14 @@ describe("Node agent, slice 2 views", () => {
       expect(selfEntry({ host: "h:1", neighbourhood: [{ identity: { type: "rsa", public: PEM("self-key") }, attest: { type: "ed25519", public: wrapped }, host: "h", port: 1 }] })).to.not.have.property("attest");
       expect(selfEntry({ host: "h:1", neighbourhood: [{ identity: { type: "rsa", public: "-----BEGIN PRIVATE KEY-----x" }, host: "h", port: 1 }] })).to.equal(null);
     });
+
+    it("takes only rsa and ed25519 key labels, each matching the parsed key", () => {
+      const at = (type: string, pub: string) => selfEntry({ host: "h:1", neighbourhood: [{ identity: { type, public: pub }, host: "h", port: 1 }] });
+      expect(at("rsa", PEM("self-key"))).to.not.equal(null);
+      expect(at("ed25519", PEM("self-attest"))).to.not.equal(null);
+      for (const type of ["secp256k1", "bitcoin", "RSA", "constructor", "__proto__", ""]) expect(at(type, PEM("self-key")), type).to.equal(null);
+      expect(at("ed25519", PEM("self-key"))).to.equal(null);
+    });
   });
 
   describe("HTTP", () => {
