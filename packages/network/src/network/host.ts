@@ -40,6 +40,7 @@ import { Home, leaderMarkHolds } from "./home";
 import { HybridApi, LedgerHybridRegistry, recordFailed } from "./hybridApi";
 import { FeedClient, registerHybridRoutes } from "./hybridRoutes";
 import { startHybridP2P } from "./hybridP2P";
+import { TxCounters } from "./txcounters";
 import { HybridBans, adminTokenOk, feedsStatus, hybridStatus, isLocalAdmin, listHybrids } from "./hybridAdmin";
 import { Neighbour } from "./neighbour";
 import { ActiveInterfaces } from "./utils";
@@ -689,6 +690,9 @@ export class Host extends Home {
   public quorum(): { configured: number; home: number; needed: number; reached: boolean } {
     return Endpoints.quorum(this.neighbourhood.get(), this.neighbourhood.keys());
   }
+
+  /** Committed and failed per minute over the last hour (for the local status view) */
+  public readonly txCounters = new TxCounters();
 
   /** How many transactions this node is holding in flight (for the local status view) */
   public pendingCount(): number {
@@ -1931,6 +1935,7 @@ export class Host extends Home {
       switch (m.type) {
         case "failed":
           if (!pending) return; // Fail safe, May happen when process being closed
+          this.txCounters.note("failed");
           // So if we send as resolve it should still work (Will it keep our error?)
           pending.resolve({
             status: 200,
@@ -1957,6 +1962,7 @@ export class Host extends Home {
             this.broadcast(m.data.umid, false);
           }
           if (!pending) return; // Fail safe, May happen when process being closed
+          this.txCounters.note("committed");
           this.noteStored(pending.entry.$umid, pending.entry.$tx?.$expire);
           // Under its first id too, on every node that commits it
           if (pending.entry.$replaces && this.firstIdHolds(pending.entry)) {

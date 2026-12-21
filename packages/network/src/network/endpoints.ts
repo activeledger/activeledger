@@ -2753,6 +2753,7 @@ export class Endpoints {
       // This node counts itself, as consensus does
       quorum,
       pending: typeof (host as any).pendingCount === "function" ? (host as any).pendingCount() : 0,
+      transactions: (host as any).txCounters?.summary?.() ?? null,
     };
   }
 
