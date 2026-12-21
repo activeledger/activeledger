@@ -422,7 +422,17 @@ const I = {
   Date,
   toISOString: uncurry(Date.prototype.toISOString),
   now: Date.now,
+  bufferFrom: Buffer.from.bind(Buffer) as (text: string) => Buffer,
+  openSync: fs.openSync,
+  writeSync: fs.writeSync as (fd: number, buffer: Buffer, offset: number, length: number) => number,
+  fstatSync: fs.fstatSync,
+  lstatSync: fs.lstatSync,
+  closeSync: fs.closeSync,
+  fchmodSync: fs.fchmodSync,
+  realpathSync: fs.realpathSync,
 };
+/** How often (ms) the log file's path is checked for a rotation; also checked after a failed write */
+const ROTATE_CHECK_MS = 5000;
 /** The engine codes as this module was given them; the exported set can be changed, this copy cannot be reached */
 const engineCodes: ReadonlySet<string> = new Set(ENGINE_CODES);
 
@@ -521,28 +531,87 @@ const marked = (v: any): boolean => !!v && (typeof v === "object" || typeof v ==
 
 /**
  * Opens the JSON log file for appending: created 0640 when new, never
- * followed through a symlink, refused unless it is a regular file.
+ * followed through a symlink, refused unless it is a regular file. Opened
+ * non-blocking, so a FIFO at the path cannot hold up the start.
  */
 const openLogFile = (file: string): number => {
-  const { O_WRONLY, O_APPEND, O_CREAT, O_EXCL, O_NOFOLLOW } = fs.constants;
+  const { O_WRONLY, O_APPEND, O_CREAT, O_EXCL, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
   let fd: number;
   try {
-    fd = fs.openSync(file, O_WRONLY | O_APPEND | O_CREAT | O_EXCL | O_NOFOLLOW, 0o640);
+    fd = I.openSync(file, O_WRONLY | O_APPEND | O_CREAT | O_EXCL | O_NOFOLLOW | O_NONBLOCK, 0o640);
     // The mode given to open is reduced by the umask
-    fs.fchmodSync(fd, 0o640);
+    I.fchmodSync(fd, 0o640);
   } catch (e: any) {
     if (e?.code !== "EEXIST") throw new Error(`log.file ${file}: ${e?.message ?? e}`);
     try {
-      fd = fs.openSync(file, O_WRONLY | O_APPEND | O_NOFOLLOW);
+      fd = I.openSync(file, O_WRONLY | O_APPEND | O_NOFOLLOW | O_NONBLOCK);
     } catch (e2: any) {
       throw new Error(`log.file ${file}: ${e2?.code === "ELOOP" ? "is a symlink" : e2?.message ?? e2}`);
     }
   }
-  if (!fs.fstatSync(fd).isFile()) {
-    fs.closeSync(fd);
+  if (!I.fstatSync(fd).isFile()) {
+    I.closeSync(fd);
     throw new Error(`log.file ${file} is not a regular file`);
   }
   return fd;
+};
+
+/**
+ * Writes JSON lines to log.file. After a rotation (the path renamed away,
+ * or another file put there) the path is opened again, so the lines follow
+ * the path, as the agent and the updater read it: checked at most every
+ * checkMs and after a failed write. A path that has become a symlink or
+ * anything other than a regular file is not opened; the lines stay on the
+ * file already open.
+ */
+const fileWriter = (file: string, first: number, checkMs: number): ((line: string) => void) => {
+  let fd = first;
+  let checkedAt = I.now();
+  const rotated = (): boolean => {
+    try {
+      const at = I.lstatSync(file);
+      const open = I.fstatSync(fd);
+      return at.ino !== open.ino || at.dev !== open.dev;
+    } catch (e: any) {
+      return e?.code === "ENOENT";
+    }
+  };
+  const reopen = (): void => {
+    let next: number;
+    try {
+      next = openLogFile(file);
+    } catch {
+      return;
+    }
+    const old = fd;
+    fd = next;
+    jsonFd = next;
+    try {
+      I.closeSync(old);
+    } catch {
+      // already closed
+    }
+  };
+  return (line: string): void => {
+    const now = I.now();
+    if (now - checkedAt >= checkMs || now < checkedAt) {
+      checkedAt = now;
+      if (rotated()) reopen();
+    }
+    try {
+      const buf = I.bufferFrom(line + "\n");
+      I.writeSync(fd, buf, 0, buf.length);
+    } catch {
+      checkedAt = now;
+      if (rotated()) reopen();
+      try {
+        const buf = I.bufferFrom(line + "\n");
+        I.writeSync(fd, buf, 0, buf.length);
+      } catch {
+        // nowhere to write
+      }
+    }
+  };
 };
 
 /** The handler contract code gets when it reads ActiveLogger.log: it always writes as the contract's */
@@ -593,9 +662,10 @@ export const JsonLog = {
    * section or format "text", nothing changes. A value it does not
    * understand is ignored with one warning. Throws only for format "json"
    * whose file is not a path or cannot be opened. JSON lines go to the file,
-   * or to stdout (never through ActiveLogger.sink); testWrite is for tests.
+   * or to stdout (never through ActiveLogger.sink). options are for tests:
+   * write takes the lines, rotateCheckMs is how often the file's path is checked.
    */
-  configure(config: unknown, testWrite?: (line: string) => void): void {
+  configure(config: unknown, options: { write?: (line: string) => void; rotateCheckMs?: number } = {}): void {
     if (config === undefined || config === null) return;
     if (typeof config !== "object" || Array.isArray(config)) {
       ActiveLogger.warn('Ignoring the "log" setting: it is an object such as {"format": "json", "file": "..."}; logging text');
@@ -619,15 +689,16 @@ export const JsonLog = {
     const stdout = process.stdout;
     const toStdout = stdout.write;
     const write =
-      testWrite ??
-      ((line: string): void => {
-        try {
-          if (fd === undefined) toStdout.call(stdout, line + "\n");
-          else fs.writeSync(fd, line + "\n");
-        } catch {
-          // nowhere to write
-        }
-      });
+      options.write ??
+      (fd !== undefined
+        ? fileWriter(file!, fd, options.rotateCheckMs ?? ROTATE_CHECK_MS)
+        : (line: string): void => {
+            try {
+              toStdout.call(stdout, line + "\n");
+            } catch {
+              // nowhere to write
+            }
+          });
     const line = JsonLog.line;
     const handler = (level: string, _colour: number, _logFn: unknown, p1: any, p2?: any, trace = false): void => {
       write(line(level, p1, p2, trace));
@@ -718,7 +789,7 @@ export const JsonLog = {
     if (!jsonOn) return;
     let dir: string;
     try {
-      dir = path.dirname(fs.realpathSync(file)) + path.sep;
+      dir = path.dirname(I.realpathSync(file)) + path.sep;
     } catch {
       dir = path.dirname(path.resolve(file)) + path.sep;
     }
@@ -735,7 +806,7 @@ export const JsonLog = {
     jsonOn = false;
     if (jsonFd !== undefined) {
       try {
-        fs.closeSync(jsonFd);
+        I.closeSync(jsonFd);
       } catch {
         // already closed
       }

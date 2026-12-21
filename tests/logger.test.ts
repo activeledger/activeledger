@@ -375,7 +375,7 @@ describe("ActiveLogger with JSON lines off: the logger as it was before them", (
     expect(JsonLog.fromContract(value)).to.equal(value);
     // Marked only while JSON lines are on: a value marked before is not
     const lines: string[] = [];
-    JsonLog.configure({ format: "json" }, (l) => lines.push(l));
+    JsonLog.configure({ format: "json" }, { write: (l) => lines.push(l) });
     ActiveLogger.error(value, "engine");
     expect(JSON.parse(lines[0]).code).to.equal("1610");
   });
@@ -405,7 +405,7 @@ describe("JsonLog (log.format \"json\", log.file)", () => {
 
   it("writes one JSON object per line, through the sink while one is set", () => {
     const lines: string[] = [];
-    JsonLog.configure({ format: "json" }, (l) => lines.push(l));
+    JsonLog.configure({ format: "json" }, { write: (l) => lines.push(l) });
     ActiveLogger.info("plain");
     ActiveLogger.error({ code: 1610, umid: "u1" }, "Failed to rebroadcast");
     ActiveLogger.error({ umid: "u2", error: { code: 950 } }, "Failed transaction record not written");
@@ -433,7 +433,7 @@ describe("JsonLog (log.format \"json\", log.file)", () => {
 
   it("keeps the calls a contract can see as they are in text mode: fatal() errors, throws, and what runs on the values", () => {
     const old = runAll(OldLogger, { console: false });
-    JsonLog.configure({ format: "json" }, toCurrent);
+    JsonLog.configure({ format: "json" }, { write: toCurrent });
     const now = runAll(ActiveLogger, { console: false });
     expect(now.length).to.equal(old.length);
     for (let i = 0; i < old.length; i++) {
@@ -450,7 +450,7 @@ describe("JsonLog (log.format \"json\", log.file)", () => {
 
   it("does no work for debug and trace while debug is off", () => {
     const lines: string[] = [];
-    JsonLog.configure({ format: "json" }, (l) => lines.push(l));
+    JsonLog.configure({ format: "json" }, { write: (l) => lines.push(l) });
     let touched = 0;
     const value = { toString: () => (touched++, "x"), toJSON: () => (touched++, {}) };
     ActiveLogger.debug(value, value as any);
@@ -461,7 +461,7 @@ describe("JsonLog (log.format \"json\", log.file)", () => {
 
   it("marks what is logged while contract code runs, or later from what it started, vm with no top-level code", async () => {
     const lines: string[] = [];
-    JsonLog.configure({ format: "json" }, (l) => lines.push(l));
+    JsonLog.configure({ format: "json" }, { write: (l) => lines.push(l) });
     let later: Promise<void> = Promise.resolve();
     JsonLog.asContract(() => {
       ActiveLogger.error({ code: "1610", umid: "u" }, "from a contract");
@@ -486,7 +486,7 @@ describe("JsonLog (log.format \"json\", log.file)", () => {
 
   it("keeps the engine's lines when contract code replaces log, sink, isVMRuntime or enableDebug", () => {
     const lines: string[] = [];
-    JsonLog.configure({ format: "json" }, (l) => lines.push(l));
+    JsonLog.configure({ format: "json" }, { write: (l) => lines.push(l) });
     const own: any[] = [];
     const sunk: string[] = [];
     JsonLog.asContract(() => {
@@ -514,7 +514,7 @@ describe("JsonLog (log.format \"json\", log.file)", () => {
 
   it("cannot have log redefined, and gives contract code a handler that writes as the contract's", () => {
     const lines: string[] = [];
-    JsonLog.configure({ format: "json" }, (l) => lines.push(l));
+    JsonLog.configure({ format: "json" }, { write: (l) => lines.push(l) });
     let handed: any;
     JsonLog.asContract(() => {
       expect(() => Object.defineProperty(ActiveLogger, "log", { value: () => undefined })).to.throw(TypeError);
@@ -533,7 +533,7 @@ describe("JsonLog (log.format \"json\", log.file)", () => {
 
   it("marks a line written by a getter or toJSON of a contract's value the host runs outside contract code", () => {
     const lines: string[] = [];
-    JsonLog.configure({ format: "json" }, (l) => lines.push(l));
+    JsonLog.configure({ format: "json" }, { write: (l) => lines.push(l) });
     const file = path.join(dir, "contract.js");
     fs.writeFileSync(
       file,
@@ -562,7 +562,7 @@ exports.value = () => ({
 
   it("runs a listener contract code adds as the contract's, when the host calls it later", () => {
     const lines: string[] = [];
-    JsonLog.configure({ format: "json" }, (l) => lines.push(l));
+    JsonLog.configure({ format: "json" }, { write: (l) => lines.push(l) });
     const listener = JsonLog.asContract(() => JsonLog.bind(() => ActiveLogger.error({ code: 1610 }, "listener")));
     listener();
     expect(JSON.parse(lines[0])).to.include({ vm: true });
@@ -574,7 +574,7 @@ exports.value = () => ({
 
   it("works from what it took at load: a contract replacing Error.captureStackTrace, Array.isArray, JSON or Date changes nothing", () => {
     const lines: string[] = [];
-    JsonLog.configure({ format: "json" }, (l) => lines.push(l));
+    JsonLog.configure({ format: "json" }, { write: (l) => lines.push(l) });
     const file = path.join(dir, "contract.js");
     fs.writeFileSync(file, `exports.log = (L) => L.error({ code: 1610 }, "from a contract file");`);
     JsonLog.contractFile(file);
@@ -606,7 +606,7 @@ exports.value = () => ({
     const script = `
       const { ActiveLogger, JsonLog } = require("./packages/logger/src/index");
       const lines = [];
-      JsonLog.configure({ format: "json" }, (l) => lines.push(l));
+      JsonLog.configure({ format: "json" }, { write: (l) => lines.push(l) });
       JsonLog.contractFile(${JSON.stringify(path.join(os.tmpdir(), "any-contract", "c.js"))});
       Object.freeze(Error);
       ActiveLogger.error({ code: 1610 }, "after freeze");
@@ -623,7 +623,7 @@ exports.value = () => ({
 
   it("cannot be made to write a second line: a message's newlines and quotes stay inside its one JSON string", () => {
     const lines: string[] = [];
-    JsonLog.configure({ format: "json" }, (l) => lines.push(l));
+    JsonLog.configure({ format: "json" }, { write: (l) => lines.push(l) });
     const forged = JSON.stringify({ ts: "2026-12-21T00:00:00.000Z", level: "ERROR", pid: 1, msg: "forged", code: "1610" });
     const msg = `"}\n${forged}\r\n${forged}\u2028`;
     JsonLog.asContract(() => {
@@ -643,7 +643,7 @@ exports.value = () => ({
 
   it("takes a top-level code only from the engine's own code list or a system error name, and never from a value contract code threw", () => {
     const lines: string[] = [];
-    JsonLog.configure({ format: "json" }, (l) => lines.push(l));
+    JsonLog.configure({ format: "json" }, { write: (l) => lines.push(l) });
     ActiveLogger.error({ code: "1234" }, "not an engine code");
     ActiveLogger.error({ code: "E_ANYTHING" }, "not a system error name");
     ActiveLogger.error({ code: 1610 }, "engine code");
@@ -683,7 +683,7 @@ exports.value = () => ({
 
   it("keeps a circular object as its text form", () => {
     const lines: string[] = [];
-    JsonLog.configure({ format: "json" }, (l) => lines.push(l));
+    JsonLog.configure({ format: "json" }, { write: (l) => lines.push(l) });
     const c: any = { code: "1610" };
     c.self = c;
     c.toString = () => "CIRCULAR";
@@ -694,7 +694,7 @@ exports.value = () => ({
   it("adds the stack to a trace line instead of printing a console trace", () => {
     const lines: string[] = [];
     ActiveLogger.enableDebug = true;
-    JsonLog.configure({ format: "json" }, (l) => lines.push(l));
+    JsonLog.configure({ format: "json" }, { write: (l) => lines.push(l) });
     const savedTrace = console.trace;
     let traced = 0;
     console.trace = () => void traced++;
@@ -746,6 +746,54 @@ exports.value = () => ({
     ActiveLogger.info("three");
     expect(lines).to.have.length(0);
     expect(fs.readFileSync(file, "utf8").trim().split("\n").map((l) => JSON.parse(l).msg)).to.deep.equal(["one", "two", "three"]);
+  });
+
+  it("follows the path after a rotation: renamed away, renamed and created again, or copied and truncated", () => {
+    const file = path.join(dir, "node.jsonl");
+    const read = (f: string) => fs.readFileSync(f, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l).msg);
+    JsonLog.configure({ format: "json", file }, { rotateCheckMs: 0 });
+    ActiveLogger.info("one");
+    // logrotate without create: renamed away, nothing at the path
+    fs.renameSync(file, file + ".1");
+    ActiveLogger.info("two");
+    expect(read(file + ".1")).to.deep.equal(["one"]);
+    expect(read(file)).to.deep.equal(["two"]);
+    expect(fs.statSync(file).mode & 0o777).to.equal(0o640);
+    // logrotate with create: renamed away and a new empty file put there
+    fs.renameSync(file, file + ".2");
+    fs.writeFileSync(file, "", { mode: 0o640 });
+    ActiveLogger.info("three");
+    expect(read(file)).to.deep.equal(["three"]);
+    // copytruncate: the same file, emptied; appending carries on at its new end
+    fs.truncateSync(file, 0);
+    ActiveLogger.info("four");
+    expect(fs.readFileSync(file, "utf8")).to.match(/^\{.*"msg":"four".*\}\n$/);
+    // A symlink put at the path is not followed: the lines stay on the file already open
+    fs.renameSync(file, file + ".3");
+    fs.writeFileSync(path.join(dir, "elsewhere"), "");
+    fs.symlinkSync(path.join(dir, "elsewhere"), file);
+    ActiveLogger.info("five");
+    expect(fs.readFileSync(path.join(dir, "elsewhere"), "utf8")).to.equal("");
+    expect(read(file + ".3")).to.deep.equal(["four", "five"]);
+  });
+
+  it("checks for a rotation only every few seconds", () => {
+    const file = path.join(dir, "node.jsonl");
+    JsonLog.configure({ format: "json", file }, { rotateCheckMs: 60_000 });
+    ActiveLogger.info("one");
+    fs.renameSync(file, file + ".1");
+    ActiveLogger.info("two");
+    expect(fs.existsSync(file)).to.equal(false);
+    expect(fs.readFileSync(file + ".1", "utf8").trim().split("\n")).to.have.length(2);
+  });
+
+  it("does not wait on a FIFO at log.file, and refuses it", function () {
+    const fifo = path.join(dir, "fifo");
+    if (spawnSync("mkfifo", [fifo]).status !== 0) this.skip();
+    const started = Date.now();
+    expect(() => JsonLog.configure({ format: "json", file: fifo })).to.throw(/log.file/);
+    expect(Date.now() - started).to.be.lessThan(2000);
+    expect(JsonLog.enabled).to.equal(false);
   });
 
   it("leaves the mode of a file that is already there", () => {

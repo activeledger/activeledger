@@ -70,7 +70,7 @@ exports.default = Thrower;
     installSandbox();
     ActiveOptions.set("contractCheckTimeout", 5000);
     ActiveLogger.enableDebug = true;
-    JsonLog.configure({ format: "json" }, (l) => lines.push(l));
+    JsonLog.configure({ format: "json" }, { write: (l) => lines.push(l) });
   });
 
   after(() => {
