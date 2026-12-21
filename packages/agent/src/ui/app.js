@@ -1,7 +1,8 @@
 // Activeledger node agent page. No framework and no requests to anywhere
 // but this agent. Every /o/ request is signed with a key held in this
 // browser (WebCrypto Ed25519, not extractable), as ActiveCrypto.signBoundRequest
-// signs: key hash, timestamp, method, Host, path with query, body sha256.
+// version 2 signs: key hash, timestamp, method, Host, path with query, body
+// sha256, each as its byte length, ":" and the field, one per line.
 "use strict";
 
 const $ = (id) => document.getElementById(id);
@@ -84,10 +85,16 @@ const signedGet = async (path, retry = true) => {
   // One timestamp per request: the agent accepts each key:timestamp once
   const ts = Math.max(Date.now() + skew, lastTs + 1);
   lastTs = ts;
-  const text = [owner.hash, ts, "GET", location.host.toLowerCase(), path, await sha256hex("")].join(":");
+  const fields = [owner.hash, String(ts), "GET", location.host.toLowerCase(), path, await sha256hex("")];
+  const text = ["bound-request-v2", ...fields.map((f) => `${enc.encode(f).length}:${f}`)].join("\n");
   const sig = b64(await crypto.subtle.sign({ name: "Ed25519" }, owner.privateKey, enc.encode(text)));
   const res = await fetch(path, {
-    headers: { "x-owner-key": owner.hash, "x-owner-timestamp": String(ts), "x-owner-request-signature": sig },
+    headers: {
+      "x-owner-key": owner.hash,
+      "x-owner-timestamp": String(ts),
+      "x-owner-request-signature": sig,
+      "x-owner-signature-version": "2",
+    },
     cache: "no-store",
   });
   if (res.status === 401 && retry && res.headers.get("x-agent-time")) {
@@ -102,6 +109,8 @@ const signedGet = async (path, retry = true) => {
 // ---- rendering
 const tile = (label, value, note, tone) =>
   `<li class="tile ${tone || ""}"><div class="label">${esc(label)}</div><div class="value">${esc(value)}</div><div class="note">${esc(note || "")}</div></li>`;
+// One wrapper per cell, so a narrow layout that labels each cell keeps its content together
+const td = (label, html, cls) => `<td data-label="${esc(label)}"${cls ? ` class="${cls}"` : ""}><span>${html}</span></td>`;
 const kv = (rows) => rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("");
 const fieldText = (v) => {
   if (v === null || v === undefined) return "–";
@@ -143,16 +152,17 @@ const render = (d) => {
 
   const conn = d.connections?.neighbours || [];
   $("conn").innerHTML = conn.length
-    ? conn.map((n) => `<tr><td class="mono" title="${esc(n.reference)}">${esc(short(n.reference))}</td><td class="${n.isHome ? "ok" : "bad"}">${n.isHome ? "Home" : esc(n.state || "Away")}${n.reason ? ` <span class="muted">(${esc(n.reason)})</span>` : ""}</td><td>${esc(n.version || "–")}${n.build ? ` <span class="muted">${esc(n.build)}</span>` : ""}</td><td>${esc(n.p2p || "–")}</td></tr>`).join("")
+    ? conn.map((n) => `<tr>${td("Node", `<span title="${esc(n.reference)}">${esc(short(n.reference))}</span>`, "mono")}${td("State", `<span class="${n.isHome ? "ok" : "bad"}">${n.isHome ? "Home" : esc(n.state || "Away")}</span>${n.reason ? ` <span class="muted">(${esc(n.reason)})</span>` : ""}`)}${td("Version", `${esc(n.version || "–")}${n.build ? ` <span class="muted">${esc(n.build)}</span>` : ""}`)}${td("P2P", esc(n.p2p || "–"))}</tr>`).join("")
     : `<tr><td colspan="4" class="muted">No neighbours reported.</td></tr>`;
 
   const st = d.store || {};
   $("store").innerHTML = (st.databases || []).length
-    ? st.databases.map((x) => `<tr><td class="mono">${esc(x.name)}</td><td>${x.error ? `<span class="bad">${esc(x.error)}</span>` : esc(x.docCount)}</td><td>${x.error ? "" : bytes(x.dataSize)}</td></tr>`).join("")
+    ? st.databases.map((x) => `<tr>${td("Database", esc(x.name), "mono")}${td("Documents", x.error ? `<span class="bad">${esc(x.error)}</span>` : esc(x.docCount))}${td("Size", x.error ? "" : bytes(x.dataSize))}</tr>`).join("")
     : `<tr><td colspan="3" class="muted">${esc(st.reason || "No store information.")}</td></tr>`;
 
   const cfg = d.config || {};
-  $("fp").textContent = cfg.fingerprint ? `fingerprint ${cfg.fingerprint}` : "";
+  // Written by the node at start and on admin-reload: the value as of then
+  $("fp").textContent = cfg.fingerprint ? `fingerprint ${cfg.fingerprint} as of ${new Date(cfg.writtenAt).toLocaleString()}` : "";
   $("cfg").innerHTML = cfg.known
     ? kv([["Written", new Date(cfg.writtenAt).toLocaleString()], ["Volatile data", cfg.volatileExposed ? "Shown (node setting)" : "Hidden"], ...Object.entries(cfg.fields || {}).map(([k, v]) => [k, fieldText(v)])])
     : kv([["Config", cfg.reason || "Not available"]]);
@@ -170,10 +180,53 @@ const render = (d) => {
     : kv([["Logs", "No log file is set in the agent config."]]);
 
   const a = d.audit || {};
-  $("chain").textContent = a.chain ? (a.chain.ok ? `chain intact · ${a.chain.count}` : `chain broken at line ${a.chain.brokenAtLine}`) : "";
+  const breaks = a.chain?.breaks || [];
+  $("chain").textContent = a.chain ? (a.chain.ok ? `chain intact · ${a.chain.count}` : `chain broken · ${breaks.length} ${breaks.length === 1 ? "break" : "breaks"}, first at ${breaks[0]?.file} line ${breaks[0]?.line}`) : "";
   $("chain").className = `tag ${a.chain?.ok ? "ok" : "bad"}`;
-  $("audit").innerHTML = (a.entries || []).slice().reverse()
-    .map((e) => `<tr><td>${esc(new Date(e.time).toLocaleTimeString())}</td><td class="mono" title="${esc(e.owner?.keyHash || "")}">${esc(e.owner?.label || "")} ${esc(short(e.owner?.keyHash || ""))}</td><td>${esc(e.action)}</td><td class="mono">${esc(e.request?.path || e.detail || "")}</td><td>${esc(e.result)}</td></tr>`).join("");
+  $("audit-note").textContent = d.auditWarning || "";
+  $("audit-note").className = `muted note-line ${d.auditWarning ? "bad" : ""}`;
+  $("audit").innerHTML = groupAudit(a.entries || [])
+    .map(({ e, count }) => {
+      const who = e.owner?.keyHash ? `${e.owner?.label || ""} ${short(e.owner.keyHash)}` : e.owner?.claimed ? `key not pinned` : e.owner?.label || "–";
+      const path = e.request?.path ? e.request.path.split("?")[0] : e.detail || "";
+      return `<tr class="${e.action === "read" ? "" : "event"}">${td("Last time", esc(new Date(e.time).toLocaleTimeString()))}${td("Owner key", `<span title="${esc(e.owner?.keyHash || "")}">${esc(who)}</span>`, "mono")}${td("Action", `${esc(e.action)}${count > 1 ? `<span class="count" aria-label="${count} times">×${count}</span>` : ""}`)}${td("Path", esc(path), "mono")}${td("Result", esc(e.result))}</tr>`;
+    }).join("");
+};
+
+// Repeated reads of one route by one owner with one result fold into one
+// row with a count, so starts, refusals, volatile reads and owner changes stand out
+const groupAudit = (entries) => {
+  const rows = [];
+  const reads = new Map();
+  for (const e of entries.slice().reverse()) {
+    if (e.action !== "read") { rows.push({ e, count: 1 }); continue; }
+    const key = `${e.owner?.keyHash} ${String(e.request?.path || "").split("?")[0]} ${e.result}`;
+    const row = reads.get(key);
+    if (row) row.count++;
+    else { const r = { e, count: 1 }; reads.set(key, r); rows.push(r); }
+  }
+  return rows;
+};
+
+// The audit head this browser saw last ({seq, hash}), kept in IndexedDB. The
+// chain cannot show lines cut from its end; a head that goes backwards can.
+// An anchor kept off this machine is slice 3.
+const checkAuditHead = async (audit) => {
+  const head = audit?.chain?.head;
+  if (!head) return "";
+  const seen = await idb("readonly", (s) => s.get("auditHead")).catch(() => undefined);
+  let warning = "";
+  if (seen && seen.seq > head.seq) {
+    warning = `The audit log is shorter than when this browser last read it (entry ${seen.seq}, now ${head.seq}).`;
+  } else if (seen && seen.seq === head.seq && seen.hash !== head.hash) {
+    warning = `The audit log's last entry (${seen.seq}) differs from the one this browser read before.`;
+  } else if (seen && seen.seq < head.seq) {
+    let then = (audit.entries || []).find((e) => e.seq === seen.seq);
+    if (!then) then = (await signedGet(`/o/audit?after=${seen.seq - 1}&limit=1`)).body?.entries?.[0];
+    if (!then || then.hash !== seen.hash) warning = `Audit entry ${seen.seq} differs from the one this browser read before.`;
+  }
+  if (!warning) await idb("readwrite", (s) => s.put({ seq: head.seq, hash: head.hash }, "auditHead"));
+  return warning;
 };
 
 const ROUTES = ["status", "role", "connections", "transactions", "store", "resources", "config", "logs/summary"];
@@ -189,8 +242,9 @@ const refresh = async () => {
     const res = await signedGet(`/o/${r}`);
     d[r === "logs/summary" ? "logs" : r] = res.status === 200 ? res.body : { error: res.body?.error };
   }));
-  const audit = await signedGet("/o/audit?limit=20");
+  const audit = await signedGet("/o/audit?limit=100");
   d.audit = audit.body;
+  d.auditWarning = await checkAuditHead(audit.body);
   render(d);
 };
 

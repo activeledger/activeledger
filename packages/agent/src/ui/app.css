@@ -18,7 +18,7 @@
 body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
 button { font: inherit; color: inherit; }
-.skip { position: absolute; left: -999px; top: 8px; background: var(--panel); color: var(--ink); padding: 10px 14px; border-radius: 8px; z-index: 20; }
+.skip { position: absolute; left: -999px; top: 8px; background: var(--panel); color: var(--ink); padding: 0 14px; min-height: 48px; display: inline-flex; align-items: center; border-radius: 8px; z-index: 20; }
 .skip:focus { left: 8px; }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 header { display: flex; align-items: center; gap: 12px; padding: 8px 20px; background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; flex-wrap: wrap; }
@@ -45,12 +45,16 @@ main { padding: 18px 20px 40px; max-width: 1280px; margin: 0 auto; outline: 0; }
 .card > h2 { padding: 0 18px; }
 .card.pad > h2 { padding: 0; }
 .tiles { list-style: none; padding: 0; margin: 0 0 16px; display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px; }
-.tile { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; min-height: 96px; }
+.tile { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; min-height: 96px; container-type: inline-size; min-width: 0; }
 .tile .label { font-size: 13px; color: var(--muted); }
-.tile .value { font-size: 26px; font-weight: 650; letter-spacing: -.02em; margin: 2px 0; overflow-wrap: anywhere; }
+/* Values wrap between words only, and shrink with a narrow tile so a word such as "Supernode" stays whole */
+.tile .value { font-size: clamp(17px, 15.5cqi, 26px); font-weight: 650; letter-spacing: -.02em; margin: 2px 0; overflow-wrap: normal; word-break: keep-all; hyphens: none; }
 .tile .note { font-size: 13px; color: var(--muted); }
 .tile.ok .value { color: var(--ok); } .tile.warn .value { color: var(--warn); } .tile.bad .value { color: var(--bad); }
-.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; }
+/* Connections across the top; Store and Logs beside the taller Config */
+.grid2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; grid-template-areas: "conn conn" "store cfg" "logs cfg"; align-items: start; margin-bottom: 16px; }
+.grid2 > .card { margin-bottom: 0; }
+.a-conn { grid-area: conn; } .a-store { grid-area: store; } .a-cfg { grid-area: cfg; align-self: stretch; } .a-logs { grid-area: logs; }
 .scroll { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; }
 th { text-align: left; font-weight: 600; font-size: 13px; color: var(--muted); padding: 10px 14px; border-bottom: 1px solid var(--line); }
@@ -60,14 +64,45 @@ tr:last-child td { border-bottom: 0; }
 .muted { color: var(--muted); }
 .kv { display: grid; grid-template-columns: minmax(120px, max-content) 1fr; gap: 6px 14px; margin: 0; }
 .kv dt { color: var(--muted); overflow-wrap: anywhere; }
-.kv dd { margin: 0; overflow-wrap: anywhere; }
+.kv dd { margin: 0; overflow-wrap: break-word; }
+table.wrap td { white-space: normal; overflow-wrap: anywhere; }
+table.wrap td:first-child { white-space: nowrap; }
+tr.event td { font-weight: 600; }
+tr.event td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+.note-line { padding: 0 18px; margin: 0 0 8px; }
+.note-line.bad { color: var(--bad); }
+.count { display: inline-block; font-size: 12px; padding: 0 7px; margin-left: 6px; border-radius: 99px; background: var(--soft); color: var(--ink); font-weight: 600; }
 pre.box { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; white-space: pre-wrap; word-break: break-all; }
 .hash { overflow-wrap: anywhere; }
 .row { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0; }
 .err { color: var(--bad); }
 @media (max-width: 900px) {
-  .grid2 { grid-template-columns: 1fr; }
+  .grid2 { grid-template-columns: minmax(0, 1fr); grid-template-areas: "conn" "store" "cfg" "logs"; }
   header { padding: 8px 12px; }
   main { padding: 14px 12px 40px; }
+}
+/* Narrow: each table row becomes a block of labelled lines, and config keys sit above their values */
+@media (max-width: 700px) {
+  table.stack thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  table.stack tr { display: block; padding: 8px 0; border-bottom: 1px solid var(--line); }
+  table.stack tr:last-child { border-bottom: 0; }
+  table.stack td { display: grid; grid-template-columns: 7.5em minmax(0, 1fr); gap: 10px; padding: 3px 18px; border: 0; white-space: normal; overflow-wrap: anywhere; }
+  table.stack td::before { content: attr(data-label); color: var(--muted); font: 13px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; font-weight: 400; }
+  table.stack td[colspan]::before { content: none; }
+  table.stack td[colspan] { display: block; }
+  tr.event td:first-child { box-shadow: none; }
+  tr.event { box-shadow: inset 3px 0 0 var(--accent); }
+  /* The audit log: two lines an entry (time, action, result; then owner and path) */
+  table.compact tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; padding: 8px 18px; }
+  table.compact tr::after { content: ""; flex-basis: 100%; order: 2; }
+  table.compact td { display: block; padding: 0; white-space: nowrap; }
+  table.compact td::before { content: none; }
+  table.compact td:nth-child(1), table.compact td:nth-child(3) { order: 1; }
+  table.compact td:nth-child(5) { order: 1; margin-left: auto; }
+  table.compact td:nth-child(2) { order: 3; color: var(--muted); }
+  table.compact td:nth-child(4) { order: 3; margin-left: auto; white-space: normal; overflow-wrap: anywhere; min-width: 0; text-align: right; }
+  .kv { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .kv dt { font-size: 13px; margin-top: 8px; }
+  .kv dt:first-child { margin-top: 0; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }

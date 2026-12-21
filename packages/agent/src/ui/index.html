@@ -47,19 +47,19 @@
     <ul class="tiles" id="tiles"></ul>
 
     <div class="grid2">
-      <section class="card" aria-labelledby="conn-h">
+      <section class="card a-conn" aria-labelledby="conn-h">
         <h2 id="conn-h">Connections</h2>
-        <div class="scroll"><table><thead><tr><th scope="col">Node</th><th scope="col">State</th><th scope="col">Version</th><th scope="col">P2P</th></tr></thead><tbody id="conn"></tbody></table></div>
+        <div class="scroll"><table class="stack"><thead><tr><th scope="col">Node</th><th scope="col">State</th><th scope="col">Version</th><th scope="col">P2P</th></tr></thead><tbody id="conn"></tbody></table></div>
       </section>
-      <section class="card" aria-labelledby="store-h">
+      <section class="card a-store" aria-labelledby="store-h">
         <h2 id="store-h">Store</h2>
         <div class="scroll"><table><thead><tr><th scope="col">Database</th><th scope="col">Documents</th><th scope="col">Size</th></tr></thead><tbody id="store"></tbody></table></div>
       </section>
-      <section class="card pad" aria-labelledby="cfg-h">
+      <section class="card pad a-cfg" aria-labelledby="cfg-h">
         <h2 id="cfg-h">Config <span class="mono muted" id="fp"></span></h2>
         <dl class="kv" id="cfg"></dl>
       </section>
-      <section class="card pad" aria-labelledby="log-h">
+      <section class="card pad a-logs" aria-labelledby="log-h">
         <h2 id="log-h">Logs</h2>
         <dl class="kv" id="logs"></dl>
       </section>
@@ -67,7 +67,8 @@
 
     <section class="card" aria-labelledby="audit-h">
       <h2 id="audit-h">Audit log <span class="tag" id="chain"></span></h2>
-      <div class="scroll"><table><thead><tr><th scope="col">Time</th><th scope="col">Owner key</th><th scope="col">Action</th><th scope="col">Path</th><th scope="col">Result</th></tr></thead><tbody id="audit"></tbody></table></div>
+      <p class="muted note-line" id="audit-note"></p>
+      <div class="scroll"><table class="stack compact wrap"><thead><tr><th scope="col">Last time</th><th scope="col">Owner key</th><th scope="col">Action</th><th scope="col">Path</th><th scope="col">Result</th></tr></thead><tbody id="audit"></tbody></table></div>
     </section>
   </section>
 </main>
