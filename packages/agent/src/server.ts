@@ -153,6 +153,9 @@ export const agentIdAt = (file: string): string => {
   return id;
 };
 
+/** Routes that need an owner with the approve role */
+const APPROVE_ROUTES = new Set([...POST_ROUTES].filter((r) => r.startsWith("/o/approve/") || r.startsWith("/o/updates/")));
+
 /** Test seams: the live upstream and its limits, and the clock for passkeys and approvals */
 export interface AgentOptions {
   liveUpstream?: UpstreamOpener;
@@ -780,6 +783,11 @@ export class AgentServer {
     if (!s) {
       this.refused({ keyHash: null }, method, pathname, 401, "no valid session");
       return this.send(res, 401, { error: "sign in with a passkey first" });
+    }
+    // One gate for every route that begins, grants, cancels or runs an approval or an update
+    if (APPROVE_ROUTES.has(pathname) && !s.owner.roles.includes("approve")) {
+      this.refused({ label: s.owner.label, keyHash: s.owner.keyHash, via: "session" }, method, pathname, 403, "no approve role", "owner");
+      return this.send(res, 403, { error: "this owner does not have the approve role" });
     }
     switch (pathname) {
       case "/o/auth/logout":

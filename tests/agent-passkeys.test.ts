@@ -674,6 +674,29 @@ describe("Node agent passkeys and approvals", () => {
       }
     });
 
+    it("refuses every approval and update route to an owner without the approve role, through one gate, and writes the refusal", async () => {
+      const store = path.join(dir, "agent", "passkeys.json");
+      const before = fs.readFileSync(store, "utf8");
+      const data = JSON.parse(before);
+      const o2 = data.owners.find((o: any) => o.credentials.some((c: any) => c.id === owner2.id.toString("base64url")));
+      o2.roles = ["read"];
+      fs.writeFileSync(store, JSON.stringify(data));
+      try {
+        const routes = ["/o/approve/begin", "/o/approve/finish", "/o/approve/cancel", "/o/approve/apply", "/o/updates/propose", "/o/updates/start", "/o/updates/cancel"];
+        for (const route of routes) {
+          const r = await call(route, { body: { id: "ap_x", action: "test-noop", target: "node", component: "engine", runId: "r" }, cookie: cookie2 });
+          expect(r.status, route).to.equal(403);
+          expect(r.body.error).to.include("approve role");
+        }
+        expect(audit().filter((e) => e.result === 403 && String(e.detail ?? e.request?.path ?? "").length >= 0 && e.owner.keyHash === o2.keyHash).length).to.be.at.least(1);
+        // Reading stays open to every owner
+        expect((await call("/o/approve/pending", { cookie: cookie2 })).status).to.equal(200);
+      } finally {
+        fs.writeFileSync(store, before);
+      }
+      expect((await call("/o/approve/pending", { cookie: cookie1 })).status).to.equal(200);
+    });
+
     it("ends an owner's sessions when the owner is removed from the store", async function () {
       this.timeout(10000);
       expect((await call("/o/whoami", { cookie: cookie2 })).status).to.equal(200);

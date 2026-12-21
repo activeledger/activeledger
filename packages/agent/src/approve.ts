@@ -379,6 +379,8 @@ export class Approvals {
 
   /** POST /o/approve/cancel {id}: any owner, while it waits for owners or for its cancel window */
   public cancel(owner: PasskeyOwner, body: any): Reply {
+    const refused = this.ownerRefusal(owner);
+    if (refused) return refused;
     this.expire();
     const record = typeof body?.id === "string" ? this.records.get(body.id) : undefined;
     if (!record || (record.state !== "pending" && record.state !== "approved")) return error(404, "no open approval has this id");
