@@ -40,6 +40,17 @@ describe("Node agent (activeagent)", () => {
       expect(loadAgentConfig(path.join(dir, "c.json")).enabled).to.equal(true);
     });
 
+    it("refuses a port of 0, a string port or one out of range in the config file", () => {
+      const dir = tmp();
+      const file = path.join(dir, "c.json");
+      for (const port of [0, "5265", 70000, 1.5, -1, null]) {
+        fs.writeFileSync(file, JSON.stringify({ enabled: true, port }));
+        expect(() => loadAgentConfig(file), String(port)).to.throw("port");
+      }
+      fs.writeFileSync(file, JSON.stringify({ enabled: true, port: 5266 }));
+      expect(loadAgentConfig(file).port).to.equal(5266);
+    });
+
     it("listens on loopback by default and on a private address only when allowed", () => {
       expect(AGENT_DEFAULTS.host).to.equal("127.0.0.1");
       expect(bindRefusal({ host: "127.0.0.1", allowPrivateBind: false })).to.equal(undefined);

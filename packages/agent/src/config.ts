@@ -105,6 +105,10 @@ export const loadAgentConfig = (file: string, skips: ConfigSkips = {}): AgentCon
   if (fs.existsSync(file)) {
     raw = JSON.parse(readPlainFile(file));
   }
+  // A number from 1 to 65535: not 0 (any free port), not a string
+  if (raw.port !== undefined && !(typeof raw.port === "number" && Number.isInteger(raw.port) && raw.port >= 1 && raw.port <= 65535)) {
+    throw new Error(`port in ${file} must be a number from 1 to 65535`);
+  }
   const config: AgentConfig = { ...AGENT_DEFAULTS, ...raw };
   config.identity = skips.identity ? "" : raw.identity || AGENT_DEFAULTS.identity;
   config.nodeConfig = skips.config ? "" : raw.nodeConfig || AGENT_DEFAULTS.nodeConfig;
