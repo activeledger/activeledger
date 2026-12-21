@@ -107,6 +107,7 @@ const AGENT_ID = /^[0-9a-f]{32,128}$/;
  */
 export const agentIdAt = (file: string): string => {
   if (!fs.existsSync(file)) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
     const { O_WRONLY, O_CREAT, O_EXCL, O_NOFOLLOW } = fs.constants;
     const fd = fs.openSync(file, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600);
     try {
@@ -290,8 +291,9 @@ export class AgentServer {
       : (bindRefusal(this.config) ?? nodeRefusal(this.config) ?? startRefusal(this.config, this.access));
     if (refusal) return Promise.reject(new Error(refusal));
     const auditFile = nodePath(this.config, this.config.audit);
-    this.startChain = this.audit.start(new Date(), `${auditFile}.verified`);
+    // The agent id is read first: a bad id file stops the start before anything is logged
     this.agentId = agentIdAt(path.join(path.dirname(auditFile), AGENT_ID_FILE));
+    this.startChain = this.audit.start(new Date(), `${auditFile}.verified`);
     this.fullVerify = { time: new Date().toISOString(), chain: this.startChain };
     this.verifyTimer = setInterval(() => this.runFullVerify(), 60 * 60 * 1000);
     this.verifyTimer.unref();
