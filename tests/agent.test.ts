@@ -1,3 +1,4 @@
+import { webcrypto } from "node:crypto";
 import { expect } from "chai";
 import "mocha";
 import * as fs from "fs";
@@ -1592,7 +1593,7 @@ describe("Node agent (activeagent)", () => {
 
     it("accepts a request signed the way the page signs it (WebCrypto Ed25519)", async function () {
       this.timeout(10000);
-      const subtle = globalThis.crypto.subtle;
+      const subtle = webcrypto.subtle;
       const pair = (await subtle.generateKey({ name: "Ed25519" } as any, false, ["sign", "verify"])) as CryptoKeyPair;
       const spki = Buffer.from(await subtle.exportKey("spki", pair.publicKey));
       const pem = `-----BEGIN PUBLIC KEY-----\n${spki.toString("base64").match(/.{1,64}/g)!.join("\n")}\n-----END PUBLIC KEY-----`;
