@@ -25,12 +25,18 @@ import * as fs from "fs";
 import * as http from "http";
 import * as path from "path";
 import { ContractScope } from "@activeledger/activeutilities";
-import { AgentConfig, HostAccess, PROCESS_ACCESS, bindRefusal, nodePath, nodeRefusal, startRefusal } from "./config";
+import * as net from "net";
+import { ActiveCrypto } from "@activeledger/activecrypto";
+import { AgentConfig, HostAccess, PROCESS_ACCESS, addressList, bindRefusal, loginConfigRefusal, nodePath, nodeRefusal, startRefusal } from "./config";
 import { Owner, OwnerAuth, cleanLabel, loadOwners } from "./auth";
+import { OwnerLogin, Reply, clientAddress, readSessionCookie, sessionCookie } from "./login";
+import { Approvals } from "./approve";
 import { AuditInput, AuditLog, ChainCheck } from "./audit";
 import { Cached, Collectors } from "./collect";
 import { HUB_LIMITS, HubLimits, LiveHub, UpstreamOpener, Viewer, storageUpstream } from "./live";
 import { PROXY_PREFIX, filterProxied, proxyTarget, storeGet } from "./proxy";
+import { readPlainFile } from "./safefile";
+import { nextOpening, windowOpen } from "./windows";
 
 const STATUS_NAMES = ["unrecognised", "pairing", "recognised", "unstable", "stable"];
 
@@ -93,10 +99,31 @@ const LIVE_WATCHES_PER_MINUTE = 10;
 /** A blank line to each live viewer this often, so a quiet feed is not taken for a dead one */
 const LIVE_HEARTBEAT_MS = 15000;
 
-/** Test seams: the live upstream and its limits */
+/** The largest JSON body a passkey or approval route reads */
+const MAX_POST_BYTES = 64 * 1024;
+/** A host break-glass file may open the action windows at most this far ahead */
+const BREAK_GLASS_MAX_MS = 24 * 3600_000;
+
+/** Routes that take a JSON body by POST: passkey login, claim, invite, and step-up approvals */
+const POST_ROUTES = new Set([
+  "/o/auth/claim/begin",
+  "/o/auth/claim/finish",
+  "/o/auth/invite/begin",
+  "/o/auth/invite/finish",
+  "/o/auth/login/begin",
+  "/o/auth/login/finish",
+  "/o/auth/logout",
+  "/o/approve/begin",
+  "/o/approve/finish",
+  "/o/approve/cancel",
+  "/o/approve/apply",
+]);
+
+/** Test seams: the live upstream and its limits, and the clock for passkeys and approvals */
 export interface AgentOptions {
   liveUpstream?: UpstreamOpener;
   hubLimits?: HubLimits;
+  now?: () => number;
 }
 
 /**
@@ -142,6 +169,11 @@ export class AgentServer {
   private entryCopies = { minute: 0, keys: new Map<string, number>() };
   private watchStarts = { minute: 0, keys: new Map<string, number>() };
   private volatileCache = { at: 0, value: false };
+  /** Passkey owners, sessions, the claim and invites */
+  public readonly login: OwnerLogin;
+  /** Step-up approvals */
+  public readonly approvals: Approvals;
+  private allowFrom?: net.BlockList;
 
   constructor(
     private config: AgentConfig,
@@ -153,6 +185,42 @@ export class AgentServer {
     this.audit = new AuditLog(nodePath(config, config.audit), { lockTimeoutMs: 0 });
     this.collect = new Collectors(config);
     this.live = new LiveHub(options.liveUpstream ?? this.storeEvents(), () => this.volatileForLive(), options.hubLimits ?? HUB_LIMITS);
+    this.login = new OwnerLogin(config, this.audit, {
+      ownersChanged: () => {
+        this.ownersRead = 0;
+        this.currentOwners();
+      },
+      now: options.now,
+    });
+    this.approvals = new Approvals(config, this.audit, this.login, {
+      chainBroken: () => this.chainBroken(),
+      nodeId: () => {
+        const self = this.collect.publicConfig()?.self;
+        return self ? ActiveCrypto.keyHash(self.identity.public) : "unknown";
+      },
+      breakGlass: () => this.breakGlass(),
+      now: options.now,
+    });
+  }
+
+  /**
+   * The host's break-glass file next to the agent config: `{until, reason}`,
+   * honoured while `until` is ahead and at most 24 hours ahead, and only
+   * when the agent's user cannot write the file.
+   */
+  private breakGlass(): { until: string; reason: string } | undefined {
+    if (!this.config.configFile || !this.config.actionWindowsBreakGlass) return undefined;
+    const file = path.resolve(path.dirname(this.config.configFile), this.config.actionWindowsBreakGlass);
+    try {
+      if (!fs.existsSync(file) || this.access.canWrite(file)) return undefined;
+      const raw = JSON.parse(readPlainFile(file, 4096));
+      const until = Date.parse(String(raw?.until));
+      const now = Date.now();
+      if (!Number.isFinite(until) || until <= now || until - now > BREAK_GLASS_MAX_MS) return undefined;
+      return { until: new Date(until).toISOString(), reason: cleanLabel(raw?.reason) || "no reason given" };
+    } catch {
+      return undefined;
+    }
   }
 
   /** The events database's live stream on the store's loopback port, both read from the public config when it opens */
@@ -236,7 +304,7 @@ export class AgentServer {
       this.logged = logged;
     }
     const logged = this.logged;
-    const pinned = new Map(this.owners.map((o) => [o.keyHash, o.label]));
+    const pinned = new Map([...this.owners, ...this.login.owners()].map((o) => [o.keyHash, o.label]));
     let written = 0;
     const write = (action: string, keyHash: string, label: string): boolean => {
       if (written >= OWNER_CHANGES_PER_BATCH) return false;
@@ -255,8 +323,9 @@ export class AgentServer {
   public listen(): Promise<http.Server> {
     const refusal = !this.config.enabled
       ? 'the agent is off; set "enabled": true in its config file'
-      : (bindRefusal(this.config) ?? nodeRefusal(this.config) ?? startRefusal(this.config, this.access));
+      : (bindRefusal(this.config) ?? nodeRefusal(this.config) ?? loginConfigRefusal(this.config) ?? startRefusal(this.config, this.access));
     if (refusal) return Promise.reject(new Error(refusal));
+    this.allowFrom = this.config.allowFrom.length ? addressList(this.config.allowFrom) : undefined;
     this.startChain = this.audit.start();
     this.fullVerify = { time: new Date().toISOString(), chain: this.startChain };
     this.verifyTimer = setInterval(() => this.runFullVerify(), 60 * 60 * 1000);
@@ -266,6 +335,8 @@ export class AgentServer {
       try {
         this.ownersRead = 0;
         this.currentOwners();
+        // Sessions past their time, or of an owner removed, end here
+        this.login.sweep();
       } catch {
         // Retried at the next tick
       }
@@ -308,7 +379,7 @@ export class AgentServer {
     const port = (this.server?.address() as any)?.port ?? this.config.port;
     const host = this.config.host.includes(":") ? `[${this.config.host}]` : this.config.host;
     return new Set(
-      [`${host}:${port}`, `localhost:${port}`, `127.0.0.1:${port}`, `[::1]:${port}`, ...this.config.allowHosts].map((h) =>
+      [`${host}:${port}`, `localhost:${port}`, `127.0.0.1:${port}`, `[::1]:${port}`, ...this.config.allowHosts, ...this.config.origins.map((o) => new URL(o).host)].map((h) =>
         h.toLowerCase()
       )
     );
@@ -429,10 +500,44 @@ export class AgentServer {
     return this.collect.publicConfig()?.dashboard?.exposeVolatile === true && !this.collect.publicConfigStale() && !this.chainBroken();
   }
 
+  /** The host's action windows as the page shows them: they are changed on the host only */
+  public windowsView(): any {
+    const w = this.config.actionWindows;
+    if (!w) return { configured: false };
+    const hhmm = (m: number) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+    const now = new Date();
+    const glass = this.breakGlass();
+    return {
+      configured: true,
+      timezone: w.timezone,
+      windows: w.windows.map((x) => ({ days: x.days, hours: `${hhmm(x.start)}-${hhmm(x.end)}` })),
+      actions: w.actions,
+      openNow: windowOpen(w, now),
+      next: windowOpen(w, now) ? null : (nextOpening(w, now)?.toISOString() ?? null),
+      breakGlassUntil: glass?.until ?? null,
+    };
+  }
+
+  /** The client address: the socket's, or X-Forwarded-For's when the socket is a trusted proxy */
+  private address(req: http.IncomingMessage): string {
+    return clientAddress(req.socket.remoteAddress, header(req, "x-forwarded-for"), this.config.trustedProxies);
+  }
+
+  private reply(res: http.ServerResponse, r: Reply): void {
+    if (r.cookie) res.setHeader("Set-Cookie", r.cookie);
+    this.send(res, r.status, r.status < 300 ? { asOf: new Date().toISOString(), ...r.body } : r.body);
+  }
+
   private async handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     const method = String(req.method ?? "GET").toUpperCase();
     const url = String(req.url ?? "/");
     const host = String(req.headers.host ?? "").toLowerCase();
+    const address = this.address(req);
+    // Not on the host's allowFrom list: closed before anything is read or answered
+    if (this.allowFrom && !(net.isIP(address) && this.allowFrom.check(address, net.isIPv4(address) ? "ipv4" : "ipv6"))) {
+      req.socket.destroy();
+      return;
+    }
     if (!this.allowedHosts().has(host)) {
       return this.send(res, 421, { error: "unknown host" });
     }
@@ -460,7 +565,10 @@ export class AgentServer {
     if (this.originRefused(req, host)) {
       return this.send(res, 403, { error: "forbidden" });
     }
-    // Every route is a GET: a request body is refused unread
+    // The page's sign-in state: needs no session, and says only whether one is open
+    if (pathname === "/o/auth/state" && method === "GET") return this.reply(res, this.login.state(header(req, "cookie")));
+    if (POST_ROUTES.has(pathname)) return this.post(req, res, method, pathname, host, address);
+    // Every other route is a GET: a request body is refused unread
     if ((req.headers["content-length"] ?? "0") !== "0" || req.headers["transfer-encoding"] !== undefined) {
       this.refused({ keyHash: null }, method, url, 413, "request body");
       res.setHeader("Connection", "close");
@@ -468,6 +576,16 @@ export class AgentServer {
     }
 
     this.flushDropped();
+    // A passkey session (the cookie) when the request is not signed
+    if (header(req, "x-owner-key") === undefined && readSessionCookie(header(req, "cookie"))) {
+      const s = this.login.session(header(req, "cookie"));
+      if (!s) {
+        this.refused({ keyHash: null }, method, url, 401, "session not valid");
+        res.setHeader("Set-Cookie", sessionCookie("", 0));
+        return this.send(res, 401, { error: "unauthorised" });
+      }
+      return this.serve(req, res, method, url, pathname, OwnerLogin.asOwner(s.owner), { label: s.owner.label, keyHash: s.owner.keyHash, via: "session" });
+    }
     // Authenticate before anything else, so an unsigned caller learns nothing
     const result = this.auth.check(
       {
@@ -491,8 +609,19 @@ export class AgentServer {
       res.setHeader("x-agent-time", String(Date.now()));
       return this.send(res, result.status, { error: result.status === 403 ? "forbidden" : "unauthorised" });
     }
-    const owner = { label: result.owner.label, keyHash: result.owner.keyHash, sigVersion: result.sigVersion };
+    return this.serve(req, res, method, url, pathname, result.owner, { label: result.owner.label, keyHash: result.owner.keyHash, sigVersion: result.sigVersion });
+  }
 
+  /** An authenticated read: by a signed request or a passkey session */
+  private async serve(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    method: string,
+    url: string,
+    pathname: string,
+    authOwner: Owner,
+    owner: AuditInput["owner"] & { keyHash: string }
+  ): Promise<void> {
     const proxied = pathname.startsWith(PROXY_PREFIX);
     if (method !== "GET" && !(method === "HEAD" && proxied)) {
       this.refused(owner, method, url, 405, "read only", "owner");
@@ -526,7 +655,7 @@ export class AgentServer {
     let status = 200;
     let content: any;
     try {
-      content = await route(this, query, result.owner);
+      content = await route(this, query, authOwner);
     } catch (e: any) {
       status = 502;
       content = { error: "source not readable", detail: String(e?.message ?? e).slice(0, 120) };
@@ -535,6 +664,64 @@ export class AgentServer {
       this.audit.append({ owner, action: "read", request: { method, path: url.slice(0, 256) }, result: status });
     }
     this.send(res, status, { asOf: new Date().toISOString(), ...content });
+  }
+
+  /**
+   * The passkey and approval routes: POST with a JSON body of at most
+   * MAX_POST_BYTES, sent with a Content-Length, from a page of this agent
+   * (an Origin header is required). Login, claim and invite need no
+   * session; logout and approvals need one.
+   */
+  private async post(req: http.IncomingMessage, res: http.ServerResponse, method: string, pathname: string, host: string, address: string): Promise<void> {
+    if (method !== "POST") {
+      this.refused({ keyHash: null }, method, pathname, 405, "POST only");
+      return this.send(res, 405, { error: "POST only" });
+    }
+    if (header(req, "origin") === undefined || this.originRefused(req, host)) return this.send(res, 403, { error: "forbidden" });
+    if (!/^application\/json\s*(;|$)/i.test(header(req, "content-type") ?? "")) return this.send(res, 415, { error: "send application/json" });
+    const length = Number(req.headers["content-length"]);
+    if (req.headers["transfer-encoding"] !== undefined || !Number.isInteger(length) || length > MAX_POST_BYTES) {
+      res.setHeader("Connection", "close");
+      return this.send(res, 413, { error: `a JSON body of at most ${MAX_POST_BYTES} bytes, with a Content-Length` });
+    }
+    let body: any;
+    try {
+      body = JSON.parse((await readBody(req, length)) || "{}");
+    } catch {
+      return this.send(res, 400, { error: "the body is not JSON" });
+    }
+    this.flushDropped();
+    switch (pathname) {
+      case "/o/auth/claim/begin":
+        return this.reply(res, this.login.claimBegin(body, address));
+      case "/o/auth/claim/finish":
+        return this.reply(res, this.login.claimFinish(body, address));
+      case "/o/auth/invite/begin":
+        return this.reply(res, this.login.inviteBegin(body, address));
+      case "/o/auth/invite/finish":
+        return this.reply(res, this.login.inviteFinish(body, address));
+      case "/o/auth/login/begin":
+        return this.reply(res, this.login.loginBegin(address));
+      case "/o/auth/login/finish":
+        return this.reply(res, this.login.loginFinish(body, address));
+    }
+    const s = this.login.session(header(req, "cookie"));
+    if (!s) {
+      this.refused({ keyHash: null }, method, pathname, 401, "no valid session");
+      return this.send(res, 401, { error: "sign in with a passkey first" });
+    }
+    switch (pathname) {
+      case "/o/auth/logout":
+        return this.reply(res, this.login.logout(s.session));
+      case "/o/approve/begin":
+        return this.reply(res, this.approvals.begin(s.session, s.owner, body));
+      case "/o/approve/finish":
+        return this.reply(res, this.approvals.finish(s.session, s.owner, body));
+      case "/o/approve/cancel":
+        return this.reply(res, this.approvals.cancel(s.owner, body));
+      default:
+        return this.reply(res, this.approvals.apply(s.owner, body));
+    }
   }
 
   /**
@@ -627,7 +814,7 @@ export class AgentServer {
 
   /** Ends live viewers whose key is no longer pinned or whose session has run its length */
   private endLiveSessions(): void {
-    const pinned = new Set(this.owners.map((o) => o.keyHash));
+    const pinned = new Set([...this.owners, ...this.login.owners()].map((o) => o.keyHash));
     const now = Date.now();
     this.live.endWhere((key, until) => until <= now || !pinned.has(key));
   }
@@ -701,6 +888,23 @@ const header = (req: http.IncomingMessage, name: string): string | undefined => 
   return typeof v === "string" ? v : undefined;
 };
 
+/** Reads exactly `length` bytes of a request body; more is refused */
+const readBody = (req: http.IncomingMessage, length: number): Promise<string> =>
+  new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    req.on("data", (c: Buffer) => {
+      size += c.length;
+      if (size > length) {
+        req.destroy();
+        return reject(new Error("body longer than its Content-Length"));
+      }
+      chunks.push(c);
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    req.on("error", reject);
+  });
+
 type Route = (agent: AgentServer, query: URLSearchParams, owner: Owner) => Promise<any>;
 
 /** What each route reads is documented on Collectors and in the package README */
@@ -709,6 +913,7 @@ const ROUTES: Record<string, Route> = {
     label: owner.label,
     keyHash: owner.keyHash,
     roles: owner.roles,
+    via: owner.type === "passkey" ? "session" : "key",
     serverTime: Date.now(),
     volatileExposed: agent.volatileExposed(),
     chainBroken: agent.chainBroken(),
@@ -814,6 +1019,12 @@ const ROUTES: Record<string, Route> = {
   },
 
   "/o/logs/summary": async (agent) => agent.collect.log.get(),
+
+  /** Open step-up approvals, and those ended in the last minutes; visible to every owner */
+  "/o/approve/pending": async (agent) => agent.approvals.list(),
+
+  /** The host's action windows, read only */
+  "/o/windows": async (agent) => agent.windowsView(),
 
   "/o/audit": async (agent, q) => {
     const after = q.has("after") ? Math.max(0, Number(q.get("after")) || 0) : undefined;

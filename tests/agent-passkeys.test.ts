@@ -1,0 +1,648 @@
+import { expect } from "chai";
+import "mocha";
+import * as fs from "fs";
+import * as http from "http";
+import * as net from "net";
+import * as os from "os";
+import * as path from "path";
+import { KeyObject, createHash, generateKeyPairSync, randomBytes, sign } from "crypto";
+import { AGENT_DEFAULTS, AgentConfig, HostAccess, loadAgentConfig, loginConfigRefusal } from "../packages/agent/src/config";
+import { AuditLog } from "../packages/agent/src/audit";
+import { writePublicConfig } from "../packages/agent/src/publicconfig";
+import { AgentServer } from "../packages/agent/src/server";
+import { SESSION_IDLE_MS, clientAddress } from "../packages/agent/src/login";
+import { decodeCbor, verifyAssertion, verifyRegistration } from "../packages/agent/src/webauthn";
+import { nextOpening, parseActionWindows, windowOpen, windowRefusal } from "../packages/agent/src/windows";
+
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "agent-passkeys-"));
+
+/** A host where the agent runs as its own user and cannot read the node's files */
+const SEPARATE_USER: HostAccess = { uid: () => 1001, exists: () => true, canRead: (f) => f.endsWith("config.public.json"), canWrite: () => false, groups: () => ["al-agent"], platform: () => "linux", status: () => "Name:\tnode\nCapEff:\t0000000000000000\n" };
+
+// ---- a software authenticator: CBOR encoder, COSE keys, "none" attestation and assertions
+
+const head = (major: number, n: number): Buffer => {
+  if (n < 24) return Buffer.from([(major << 5) | n]);
+  if (n < 256) return Buffer.from([(major << 5) | 24, n]);
+  if (n < 65536) {
+    const b = Buffer.alloc(3);
+    b[0] = (major << 5) | 25;
+    b.writeUInt16BE(n, 1);
+    return b;
+  }
+  const b = Buffer.alloc(5);
+  b[0] = (major << 5) | 26;
+  b.writeUInt32BE(n, 1);
+  return b;
+};
+const cbor = (v: unknown): Buffer => {
+  if (typeof v === "number") return v >= 0 ? head(0, v) : head(1, -1 - v);
+  if (typeof v === "string") return Buffer.concat([head(3, Buffer.byteLength(v)), Buffer.from(v)]);
+  if (Buffer.isBuffer(v)) return Buffer.concat([head(2, v.length), v]);
+  if (v instanceof Map) return Buffer.concat([head(5, v.size), ...[...v].flatMap(([k, x]) => [cbor(k), cbor(x)])]);
+  if (Array.isArray(v)) return Buffer.concat([head(4, v.length), ...v.map(cbor)]);
+  if (v === true) return Buffer.from([0xf5]);
+  if (v === false) return Buffer.from([0xf4]);
+  return Buffer.from([0xf6]);
+};
+
+type Alg = "es256" | "eddsa" | "rs256";
+const b64u = (b: Buffer) => b.toString("base64url");
+
+interface Overrides {
+  origin?: string;
+  rpId?: string;
+  type?: string;
+  challenge?: string;
+  up?: boolean;
+  uv?: boolean;
+  crossOrigin?: boolean;
+  fmt?: string;
+  count?: number;
+  badSignature?: boolean;
+}
+
+class SoftAuthenticator {
+  public readonly id = randomBytes(32);
+  public count = 0;
+  public userHandle?: string;
+  private priv: KeyObject;
+  private pub: KeyObject;
+  constructor(public alg: Alg = "es256", public origin = "https://node.example", public rpId = "node.example") {
+    const pair =
+      alg === "es256" ? generateKeyPairSync("ec", { namedCurve: "P-256" }) : alg === "eddsa" ? generateKeyPairSync("ed25519") : generateKeyPairSync("rsa", { modulusLength: 2048 });
+    this.priv = pair.privateKey;
+    this.pub = pair.publicKey;
+  }
+  private cose(): Map<number, unknown> {
+    const j: any = this.pub.export({ format: "jwk" });
+    const B = (x: string) => Buffer.from(x, "base64url");
+    if (this.alg === "es256") return new Map<number, unknown>([[1, 2], [3, -7], [-1, 1], [-2, B(j.x)], [-3, B(j.y)]]);
+    if (this.alg === "eddsa") return new Map<number, unknown>([[1, 1], [3, -8], [-1, 6], [-2, B(j.x)]]);
+    return new Map<number, unknown>([[1, 3], [3, -257], [-1, B(j.n)], [-2, B(j.e)]]);
+  }
+  private authData(o: Overrides, attested: boolean): Buffer {
+    const flags = (o.up === false ? 0 : 0x01) | (o.uv === false ? 0 : 0x04) | (attested ? 0x40 : 0);
+    const count = Buffer.alloc(4);
+    count.writeUInt32BE(o.count ?? this.count);
+    const parts = [createHash("sha256").update(o.rpId ?? this.rpId).digest(), Buffer.from([flags]), count];
+    if (attested) {
+      const len = Buffer.alloc(2);
+      len.writeUInt16BE(this.id.length);
+      parts.push(Buffer.alloc(16), len, this.id, cbor(this.cose()));
+    }
+    return Buffer.concat(parts);
+  }
+  private clientData(type: string, challenge: string, o: Overrides): Buffer {
+    return Buffer.from(JSON.stringify({ type: o.type ?? type, challenge: o.challenge ?? challenge, origin: o.origin ?? this.origin, crossOrigin: o.crossOrigin ?? false }));
+  }
+  create(options: any, o: Overrides = {}) {
+    this.userHandle = options.user?.id;
+    const attestationObject = cbor(new Map<string, unknown>([["fmt", o.fmt ?? "none"], ["attStmt", new Map()], ["authData", this.authData(o, true)]]));
+    return { id: b64u(this.id), rawId: b64u(this.id), type: "public-key", response: { clientDataJSON: b64u(this.clientData("webauthn.create", options.challenge, o)), attestationObject: b64u(attestationObject) } };
+  }
+  get(options: any, o: Overrides = {}) {
+    if (o.count === undefined) this.count++;
+    const authData = this.authData(o, false);
+    const clientData = this.clientData("webauthn.get", options.challenge, o);
+    const data = Buffer.concat([authData, createHash("sha256").update(clientData).digest()]);
+    let sig = this.alg === "es256" ? sign("sha256", data, { key: this.priv, dsaEncoding: "der" }) : sign(this.alg === "eddsa" ? null : "sha256", data, this.priv);
+    if (o.badSignature) sig = Buffer.from(sig.map((b, i) => (i === sig.length - 1 ? b ^ 1 : b)));
+    return {
+      id: b64u(this.id),
+      rawId: b64u(this.id),
+      type: "public-key",
+      response: { clientDataJSON: b64u(clientData), authenticatorData: b64u(authData), signature: b64u(sig), userHandle: this.userHandle ?? null },
+    };
+  }
+}
+
+const EXPECTED = { rpId: "node.example", origins: ["https://node.example"] };
+
+describe("Node agent passkeys and approvals", () => {
+  describe("CBOR", () => {
+    it("reads what WebAuthn uses and refuses tags, floats, indefinite lengths, repeated keys and trailing bytes", () => {
+      const v = decodeCbor(cbor(new Map<unknown, unknown>([[1, 2], [-1, Buffer.from("ab")], ["t", [true, null]]]))) as Map<unknown, unknown>;
+      expect(v.get(1)).to.equal(2);
+      expect((v.get(-1) as Buffer).toString()).to.equal("ab");
+      expect(v.get("t")).to.deep.equal([true, null]);
+      expect(() => decodeCbor(Buffer.from([0xc0, 0x01]))).to.throw("tag");
+      expect(() => decodeCbor(Buffer.from([0xf9, 0x3c, 0x00]))).to.throw("float");
+      expect(() => decodeCbor(Buffer.from([0x9f, 0xff]))).to.throw("indefinite");
+      expect(() => decodeCbor(Buffer.from([0xa2, 0x01, 0x01, 0x01, 0x02]))).to.throw("repeated");
+      expect(() => decodeCbor(Buffer.from([0x01, 0x02]))).to.throw("after");
+      expect(() => decodeCbor(Buffer.from([0x5a, 0xff, 0xff, 0xff, 0xff]))).to.throw("early");
+    });
+  });
+
+  describe("registration and assertion", () => {
+    for (const alg of ["es256", "eddsa", "rs256"] as Alg[]) {
+      it(`accepts a ${alg} passkey with attestation none, and its assertions while the counter rises`, () => {
+        const a = new SoftAuthenticator(alg);
+        const reg = verifyRegistration(a.create({ challenge: "c1", user: { id: "u1" } }) as any, { ...EXPECTED, challenge: "c1" });
+        expect(reg.credentialId).to.equal(b64u(a.id));
+        const stored = { credentialId: reg.credentialId, publicPem: reg.publicPem, alg: reg.alg, signCount: reg.signCount, userHandle: "u1" };
+        const r1 = verifyAssertion(a.get({ challenge: "c2" }) as any, { ...EXPECTED, challenge: "c2" }, stored);
+        expect(r1.signCount).to.equal(1);
+        // The same assertion again: the counter has not risen
+        const again = a.get({ challenge: "c3" }, { count: 1 });
+        expect(() => verifyAssertion(again as any, { ...EXPECTED, challenge: "c3" }, { ...stored, signCount: 1 })).to.throw("counter");
+      });
+    }
+
+    it("refuses a wrong origin, rp id, challenge or type, missing user verification or presence, cross-origin, and other attestation formats", () => {
+      const a = new SoftAuthenticator();
+      const ok = { ...EXPECTED, challenge: "c" };
+      const cases: [Overrides, string][] = [
+        [{ origin: "https://evil.example" }, "origin"],
+        [{ rpId: "evil.example" }, "rp id"],
+        [{ challenge: "other" }, "challenge"],
+        [{ type: "webauthn.get" }, "type"],
+        [{ uv: false }, "verification"],
+        [{ up: false }, "presence"],
+        [{ crossOrigin: true }, "cross-origin"],
+        [{ fmt: "packed" }, "format"],
+      ];
+      for (const [o, msg] of cases) expect(() => verifyRegistration(a.create({ challenge: "c" }, o) as any, ok), msg).to.throw(msg);
+      expect(() => verifyRegistration(a.create({ challenge: "c" }) as any, ok)).to.not.throw();
+    });
+
+    it("refuses an assertion with a bad signature, no user verification, a wrong origin, rp id or type, or a counter that went back", () => {
+      const a = new SoftAuthenticator("eddsa");
+      const reg = verifyRegistration(a.create({ challenge: "c", user: { id: "u" } }) as any, { ...EXPECTED, challenge: "c" });
+      const stored = { credentialId: reg.credentialId, publicPem: reg.publicPem, alg: reg.alg, signCount: 5, userHandle: "u" };
+      const exp = { ...EXPECTED, challenge: "g" };
+      const cases: [Overrides, string][] = [
+        [{ badSignature: true, count: 9 }, "signature"],
+        [{ uv: false, count: 9 }, "verification"],
+        [{ origin: "https://node.example:8443", count: 9 }, "origin"],
+        [{ rpId: "example", count: 9 }, "rp id"],
+        [{ type: "webauthn.create", count: 9 }, "type"],
+        [{ count: 4 }, "counter"],
+        [{ count: 0 }, "counter"],
+      ];
+      for (const [o, msg] of cases) expect(() => verifyAssertion(a.get({ challenge: "g" }, o) as any, exp, stored), msg).to.throw(msg);
+      expect(verifyAssertion(a.get({ challenge: "g" }, { count: 6 }) as any, exp, stored).signCount).to.equal(6);
+      // An authenticator that keeps no counter: zero on both sides is accepted
+      expect(verifyAssertion(a.get({ challenge: "g" }, { count: 0 }) as any, exp, { ...stored, signCount: 0 }).signCount).to.equal(0);
+      // Another user handle
+      a.userHandle = "someone-else";
+      expect(() => verifyAssertion(a.get({ challenge: "g" }, { count: 7 }) as any, exp, stored)).to.throw("user handle");
+    });
+  });
+
+  describe("action windows", () => {
+    const w = parseActionWindows({ timezone: "UTC", windows: [{ days: ["Tue", "Wed"], hours: "09:00-16:00" }, { days: ["Fri"], hours: "22:00-02:00" }] })!;
+    it("opens only on its days and hours, across midnight too, and names the next opening", () => {
+      expect(windowOpen(w, new Date("2026-12-22T10:00:00Z"))).to.equal(true); // Tue
+      expect(windowOpen(w, new Date("2026-12-22T16:00:00Z"))).to.equal(false);
+      expect(windowOpen(w, new Date("2026-12-21T10:00:00Z"))).to.equal(false); // Mon
+      expect(windowOpen(w, new Date("2026-12-25T23:00:00Z"))).to.equal(true); // Fri night
+      expect(windowOpen(w, new Date("2026-12-26T01:30:00Z"))).to.equal(true); // Sat early, from Fri
+      expect(windowOpen(w, new Date("2026-12-26T02:00:00Z"))).to.equal(false);
+      expect(nextOpening(w, new Date("2026-12-21T10:00:00Z"))!.toISOString()).to.equal("2026-12-22T09:00:00.000Z");
+      const r = windowRefusal(w, "test-noop", new Date("2026-12-21T10:00:00Z"))!;
+      expect(r.next).to.equal("2026-12-22T09:00:00.000Z");
+      expect(r.reason).to.include("UTC");
+      expect(windowRefusal(w, "read", new Date("2026-12-21T10:00:00Z"))).to.equal(undefined);
+    });
+    it("follows the timezone, and refuses a config it cannot read", () => {
+      const ny = parseActionWindows({ timezone: "America/New_York", windows: [{ days: ["Mon"], hours: "09:00-10:00" }] })!;
+      expect(windowOpen(ny, new Date("2026-12-21T14:30:00Z"))).to.equal(true);
+      expect(windowOpen(ny, new Date("2026-12-21T09:30:00Z"))).to.equal(false);
+      for (const bad of [{ timezone: "Nowhere/City", windows: [{ days: ["Mon"], hours: "09:00-10:00" }] }, { timezone: "UTC", windows: [{ days: ["Monday"], hours: "09:00-10:00" }] }, { timezone: "UTC", windows: [{ days: ["Mon"], hours: "9-10" }] }, { timezone: "UTC", windows: [] }]) {
+        expect(() => parseActionWindows(bad)).to.throw();
+      }
+    });
+  });
+
+  describe("config and client address", () => {
+    it("takes X-Forwarded-For only from a trusted proxy on loopback", () => {
+      expect(clientAddress("127.0.0.1", "203.0.113.9", [])).to.equal("127.0.0.1");
+      expect(clientAddress("127.0.0.1", "203.0.113.9", ["127.0.0.1"])).to.equal("203.0.113.9");
+      expect(clientAddress("::ffff:127.0.0.1", "1.1.1.1, 203.0.113.9", ["127.0.0.1"])).to.equal("203.0.113.9");
+      expect(clientAddress("127.0.0.1", "203.0.113.9, 127.0.0.1", ["127.0.0.1"])).to.equal("203.0.113.9");
+      expect(clientAddress("127.0.0.1", "not-an-address", ["127.0.0.1"])).to.equal("unknown");
+      expect(clientAddress("10.0.0.5", "203.0.113.9", ["127.0.0.1"])).to.equal("10.0.0.5");
+    });
+    it("refuses origins off https or off the rp id, proxies off loopback, and unreadable allowFrom entries", () => {
+      const base = { ...AGENT_DEFAULTS, rpId: "node.example", origins: ["https://node.example"] };
+      expect(loginConfigRefusal(base)).to.equal(undefined);
+      expect(loginConfigRefusal({ ...base, origins: ["http://node.example"] })).to.include("https");
+      expect(loginConfigRefusal({ ...base, origins: ["https://evil.example"] })).to.include("not on the rpId");
+      expect(loginConfigRefusal({ ...base, origins: ["https://node.example/path"] })).to.include("scheme, host and port");
+      expect(loginConfigRefusal({ ...base, rpId: "https://node.example" })).to.include("rpId");
+      expect(loginConfigRefusal({ ...base, origins: [] })).to.include("origins");
+      expect(loginConfigRefusal({ ...base, trustedProxies: ["10.0.0.1"] })).to.include("loopback");
+      expect(loginConfigRefusal({ ...base, allowFrom: ["10.0.0.0/33"] })).to.include("allowFrom");
+      expect(loginConfigRefusal({ ...base, allowFrom: ["10.0.0.0/8", "2001:db8::1"] })).to.equal(undefined);
+      expect(loginConfigRefusal({ ...base, approvalThresholds: { "test-noop": 9 } })).to.include("1 to 5");
+      expect(loginConfigRefusal({ ...base, claimHash: "abc" })).to.include("claimHash");
+      expect(loginConfigRefusal({ ...AGENT_DEFAULTS, origins: ["http://localhost:5265"], rpId: "localhost" })).to.equal(undefined);
+      const dir = tmp();
+      fs.writeFileSync(path.join(dir, "c.json"), JSON.stringify({ rpId: "node.example", origins: ["http://node.example"] }));
+      expect(() => loadAgentConfig(path.join(dir, "c.json"))).to.throw("https");
+      fs.writeFileSync(path.join(dir, "c.json"), JSON.stringify({ actionWindows: { timezone: "UTC", windows: [{ days: ["Mon"], hours: "25:00-26:00" }] } }));
+      expect(() => loadAgentConfig(path.join(dir, "c.json"))).to.throw("HH:MM");
+    });
+  });
+
+  describe("HTTP", () => {
+    let dir: string;
+    let agent: AgentServer;
+    let port: number;
+    let config: AgentConfig;
+    let offset = 0;
+    let calls = 0;
+    const SECRET = randomBytes(24).toString("base64url");
+    const owner1 = new SoftAuthenticator("es256");
+    const owner2 = new SoftAuthenticator("eddsa");
+    let cookie1 = "";
+    let cookie2 = "";
+
+    const freePort = (): Promise<number> =>
+      new Promise((resolve) => {
+        const s = net.createServer().listen(0, "127.0.0.1", () => {
+          const p = (s.address() as any).port;
+          s.close(() => resolve(p));
+        });
+      });
+
+    const call = (
+      urlPath: string,
+      opts: { method?: string; body?: any; cookie?: string; origin?: string | null; from?: string; contentType?: string; host?: string } = {}
+    ): Promise<{ status: number; body: any; headers: http.IncomingHttpHeaders }> =>
+      new Promise((resolve, reject) => {
+        const method = opts.method ?? (opts.body !== undefined ? "POST" : "GET");
+        const text = opts.body === undefined ? undefined : JSON.stringify(opts.body);
+        // Each call from its own address unless one is named, so the per-address limits are met only where a test means to
+        const headers: Record<string, string> = { host: opts.host ?? `localhost:${port}`, "x-forwarded-for": opts.from ?? `198.51.100.${(++calls % 250) + 1}` };
+        if (opts.origin !== null) headers.origin = opts.origin ?? `http://localhost:${port}`;
+        if (opts.cookie) headers.cookie = opts.cookie;
+        if (text !== undefined) {
+          headers["content-type"] = opts.contentType ?? "application/json";
+          headers["content-length"] = String(Buffer.byteLength(text));
+        }
+        const req = http.request({ host: "127.0.0.1", port, path: urlPath, method, headers }, (res) => {
+          const chunks: Buffer[] = [];
+          res.on("data", (c) => chunks.push(c));
+          res.on("end", () => {
+            const t = Buffer.concat(chunks).toString("utf8");
+            let body: any = t;
+            try {
+              body = JSON.parse(t);
+            } catch {
+              // not JSON
+            }
+            resolve({ status: res.statusCode!, body, headers: res.headers });
+          });
+        });
+        req.on("error", reject);
+        req.end(text);
+      });
+
+    const cookieOf = (r: { headers: http.IncomingHttpHeaders }) => String(r.headers["set-cookie"]?.[0] ?? "").split(";")[0];
+    const audit = () => AuditLog.verify(path.join(dir, "agent", "audit.jsonl")).entries;
+
+    /** Begins and finishes a step-up approval with `auth` in `cookie`'s session */
+    const approve = async (cookie: string, auth: SoftAuthenticator, body: any) => {
+      const begin = await call("/o/approve/begin", { body, cookie });
+      if (begin.status !== 200) return begin;
+      return call("/o/approve/finish", { body: { credential: auth.get(begin.body.publicKey) }, cookie });
+    };
+
+    before(async () => {
+      dir = tmp();
+      port = await freePort();
+      writePublicConfig({ build: 51300, dashboard: { enabled: true } }, path.join(dir, "owner", "config.public.json"));
+      fs.writeFileSync(path.join(dir, ".PID"), JSON.stringify({ activeledger: process.pid }));
+      owner1.origin = owner2.origin = `http://localhost:${port}`;
+      owner1.rpId = owner2.rpId = "localhost";
+      config = {
+        ...AGENT_DEFAULTS,
+        enabled: true,
+        port,
+        nodeDir: dir,
+        node: "http://127.0.0.1:1",
+        rpId: "localhost",
+        origins: [`http://localhost:${port}`],
+        trustedProxies: ["127.0.0.1"],
+        claimHash: createHash("sha256").update(SECRET).digest("hex"),
+        enableTestNoop: true,
+        approvalCancelSeconds: 30,
+      };
+      agent = new AgentServer(config, path.join(__dirname, "../packages/agent/src"), SEPARATE_USER, { now: () => Date.now() + offset });
+      await agent.listen();
+    });
+
+    after(async () => {
+      await agent.close();
+    });
+
+    it("claims the node once with the install secret and the first passkey, then closes the claim", async () => {
+      expect((await call("/o/auth/state")).body).to.include({ passkeys: true, claimOpen: true, signedIn: false });
+      const wrong = await call("/o/auth/claim/begin", { body: { secret: "x".repeat(32) } });
+      expect(wrong.status).to.equal(403);
+      expect(audit().at(-1)).to.include({ action: "claim.failed" });
+      const begin = await call("/o/auth/claim/begin", { body: { secret: SECRET, label: "tablet" } });
+      expect(begin.status).to.equal(200);
+      expect(begin.body.publicKey).to.deep.include({ attestation: "none" });
+      expect(begin.body.publicKey.authenticatorSelection.userVerification).to.equal("required");
+      const finish = await call("/o/auth/claim/finish", { body: { secret: SECRET, credential: owner1.create(begin.body.publicKey) } });
+      expect(finish.status, JSON.stringify(finish.body)).to.equal(200);
+      const set = String(finish.headers["set-cookie"]?.[0]);
+      expect(set).to.match(/^__Host-al-session=[A-Za-z0-9_-]{43}; Path=\/; HttpOnly; Secure; SameSite=Strict; Max-Age=28800$/);
+      cookie1 = cookieOf(finish);
+      const state = (await call("/o/auth/state", { cookie: cookie1 })).body;
+      expect(state).to.include({ claimOpen: false, signedIn: true });
+      expect(state.session.label).to.equal("tablet");
+      expect((await call("/o/auth/claim/begin", { body: { secret: SECRET } })).status).to.equal(403);
+      const store = path.join(dir, "agent", "passkeys.json");
+      expect(fs.statSync(store).mode & 0o777).to.equal(0o600);
+      expect(fs.readFileSync(store, "utf8")).to.not.include(SECRET);
+      const actions = audit().map((e) => e.action);
+      expect(actions).to.include.members(["owner.add", "claim.used", "login.ok"]);
+      // The session value is never written down
+      expect(fs.readFileSync(path.join(dir, "agent", "audit.jsonl"), "utf8")).to.not.include(cookie1.split("=")[1]);
+    });
+
+    it("answers reads with a valid session, and 401 for a session it does not hold", async () => {
+      const who = await call("/o/whoami", { cookie: cookie1 });
+      expect(who.status).to.equal(200);
+      expect(who.body).to.include({ label: "tablet", via: "session" });
+      expect(who.body.roles).to.deep.equal(["read", "approve"]);
+      const bad = await call("/o/whoami", { cookie: `__Host-al-session=${"A".repeat(43)}` });
+      expect(bad.status).to.equal(401);
+      expect(String(bad.headers["set-cookie"])).to.include("Max-Age=0");
+      expect((await call("/o/whoami")).status).to.equal(401);
+    });
+
+    it("signs in with a passkey once per challenge; a replayed or regressed assertion is refused and audited", async () => {
+      const begin = await call("/o/auth/login/begin", { body: {} });
+      expect(begin.body.publicKey.userVerification).to.equal("required");
+      const assertion = owner1.get(begin.body.publicKey);
+      const ok = await call("/o/auth/login/finish", { body: { credential: assertion } });
+      expect(ok.status).to.equal(200);
+      expect(cookieOf(ok)).to.match(/^__Host-al-session=/);
+      // The same assertion again: its challenge is used
+      expect((await call("/o/auth/login/finish", { body: { credential: assertion } })).status).to.equal(401);
+      // A counter that does not rise
+      const b2 = await call("/o/auth/login/begin", { body: {} });
+      const stale = owner1.get(b2.body.publicKey, { count: owner1.count });
+      expect((await call("/o/auth/login/finish", { body: { credential: stale } })).status).to.equal(401);
+      const failed = audit().filter((e) => e.action === "login.failed");
+      expect(failed.at(-1)!.detail).to.include("counter");
+      expect(failed.at(-1)!.owner.keyHash).to.be.a("string");
+    });
+
+    it("refuses a sign-in from another origin or without user verification, and marks a new address", async () => {
+      for (const o of [{ origin: "https://evil.example" }, { uv: false }, { type: "webauthn.create" }] as Overrides[]) {
+        const begin = await call("/o/auth/login/begin", { body: {}, from: "203.0.113.50" });
+        const r = await call("/o/auth/login/finish", { body: { credential: owner1.get(begin.body.publicKey, o) }, from: "203.0.113.50" });
+        expect(r.status, JSON.stringify(o)).to.equal(401);
+      }
+      const last = audit().filter((e) => e.action === "login.failed").at(-1)!;
+      expect(last.client).to.deep.equal({ address: "203.0.113.50", newAddress: true });
+    });
+
+    it("refuses an expired challenge", async () => {
+      const begin = await call("/o/auth/login/begin", { body: {} });
+      offset += 61_000;
+      const r = await call("/o/auth/login/finish", { body: { credential: owner1.get(begin.body.publicKey) } });
+      offset -= 61_000;
+      expect(r.status).to.equal(401);
+    });
+
+    it("limits sign-in attempts per client address", async () => {
+      const codes: number[] = [];
+      for (let i = 0; i < 12; i++) codes.push((await call("/o/auth/login/begin", { body: {}, from: "192.0.2.77" })).status);
+      expect(codes.slice(0, 10).every((c) => c === 200)).to.equal(true);
+      expect(codes.slice(10)).to.deep.equal([429, 429]);
+      // Another address is not held up
+      expect((await call("/o/auth/login/begin", { body: {}, from: "192.0.2.78" })).status).to.equal(200);
+    });
+
+    it("needs POST with JSON from this page's origin", async () => {
+      expect((await call("/o/auth/login/begin", { body: {}, origin: null })).status).to.equal(403);
+      expect((await call("/o/auth/login/begin", { body: {}, origin: "https://evil.example" })).status).to.equal(403);
+      expect((await call("/o/auth/login/begin", { body: {}, contentType: "text/plain" })).status).to.equal(415);
+      expect((await call("/o/auth/login/begin", { method: "GET" })).status).to.equal(405);
+    });
+
+    it("approves test-noop with step-up once: a second apply is refused", async () => {
+      const r = await approve(cookie1, owner1, { action: "test-noop", target: "node", params: { version: "1.2.3", sha256: "ab".repeat(32), before: "a", after: "b" } });
+      expect(r.status, JSON.stringify(r.body)).to.equal(200);
+      const a = r.body.approval;
+      expect(a).to.include({ action: "test-noop", target: "node", version: "1.2.3", state: "approved" });
+      expect(a.nonce).to.be.a("string");
+      const grant = audit().find((e) => e.action === "approval.grant" && (e.approval as any)?.id === a.id)!;
+      expect((grant.approval as any).assertion.signature).to.be.a("string");
+      expect((await call("/o/approve/apply", { body: { id: a.id }, cookie: cookie1 })).status).to.equal(200);
+      const second = await call("/o/approve/apply", { body: { id: a.id }, cookie: cookie1 });
+      expect(second.status).to.equal(409);
+      expect(second.body.error).to.include("already used");
+      expect(audit().map((e) => e.action)).to.include("test-noop");
+    });
+
+    it("refuses a step-up challenge finished in another session, or one used twice", async () => {
+      const login = await call("/o/auth/login/begin", { body: {} });
+      const other = cookieOf(await call("/o/auth/login/finish", { body: { credential: owner1.get(login.body.publicKey) } }));
+      const begin = await call("/o/approve/begin", { body: { action: "test-noop", target: "node" }, cookie: cookie1 });
+      const credential = owner1.get(begin.body.publicKey);
+      const cross = await call("/o/approve/finish", { body: { credential }, cookie: other });
+      expect(cross.status).to.equal(403);
+      // Taken by that attempt: not usable in its own session now
+      expect((await call("/o/approve/finish", { body: { credential }, cookie: cookie1 })).status).to.equal(400);
+    });
+
+    it("lets an approval expire", async () => {
+      const r = await approve(cookie1, owner1, { action: "test-noop", target: "node" });
+      offset += 6 * 60_000;
+      const a = await call("/o/approve/apply", { body: { id: r.body.approval.id }, cookie: cookie1 });
+      offset -= 6 * 60_000;
+      expect(a.status).to.equal(409);
+      expect(a.body.error).to.include("expired");
+      expect(audit().some((e) => e.action === "approval.expire" && (e.approval as any)?.id === r.body.approval.id)).to.equal(true);
+    });
+
+    it("refuses outside the action window with the next opening, at begin and at apply", async () => {
+      const r = await approve(cookie1, owner1, { action: "test-noop", target: "node" });
+      expect(r.status).to.equal(200);
+      // A window that is never open now: the day before today, UTC
+      const yesterday = ["Sat", "Sun", "Mon", "Tue", "Wed", "Thu", "Fri"][new Date().getUTCDay()];
+      config.actionWindows = parseActionWindows({ timezone: "UTC", windows: [{ days: [yesterday], hours: "00:00-00:01" }] });
+      try {
+        const begin = await call("/o/approve/begin", { body: { action: "test-noop", target: "node" }, cookie: cookie1 });
+        expect(begin.status).to.equal(409);
+        expect(begin.body.error).to.include("action window");
+        expect(Date.parse(begin.body.next)).to.be.greaterThan(Date.now());
+        const apply = await call("/o/approve/apply", { body: { id: r.body.approval.id }, cookie: cookie1 });
+        expect(apply.status).to.equal(409);
+        expect(apply.body.next).to.be.a("string");
+        // Reads are never limited
+        expect((await call("/o/whoami", { cookie: cookie1 })).status).to.equal(200);
+        expect((await call("/o/windows", { cookie: cookie1 })).body).to.include({ configured: true, openNow: false });
+      } finally {
+        config.actionWindows = undefined;
+      }
+    });
+
+    it("adds a second owner by an approved invite and a one-time code", async () => {
+      const r = await approve(cookie1, owner1, { action: "owner.invite", target: "phone", params: { roles: ["approve"] } });
+      expect(r.status, JSON.stringify(r.body)).to.equal(200);
+      const applied = await call("/o/approve/apply", { body: { id: r.body.approval.id }, cookie: cookie1 });
+      expect(applied.status).to.equal(200);
+      const code = applied.body.inviteCode;
+      expect(code).to.be.a("string");
+      expect(fs.readFileSync(path.join(dir, "agent", "audit.jsonl"), "utf8")).to.not.include(code);
+      expect((await call("/o/auth/invite/begin", { body: { code: "y".repeat(24) } })).status).to.equal(403);
+      const begin = await call("/o/auth/invite/begin", { body: { code } });
+      expect(begin.status).to.equal(200);
+      const finish = await call("/o/auth/invite/finish", { body: { code, credential: owner2.create(begin.body.publicKey) } });
+      expect(finish.status, JSON.stringify(finish.body)).to.equal(200);
+      expect(finish.body).to.include({ label: "phone" });
+      expect(finish.body.roles).to.deep.equal(["read", "approve"]);
+      cookie2 = cookieOf(finish);
+      // The code works once
+      expect((await call("/o/auth/invite/begin", { body: { code } })).status).to.equal(403);
+    });
+
+    it("needs two different owners when the threshold says so, with a cancel window any owner can use", async () => {
+      config.approvalThresholds = { "test-noop": 2 };
+      try {
+        const first = await approve(cookie1, owner1, { action: "test-noop", target: "node" });
+        expect(first.body.approval).to.include({ state: "pending", needed: 2 });
+        const id = first.body.approval.id;
+        expect((await call("/o/approve/apply", { body: { id }, cookie: cookie1 })).status).to.equal(409);
+        expect((await call("/o/approve/begin", { body: { id }, cookie: cookie1 })).status).to.equal(409);
+        const pending = await call("/o/approve/pending", { cookie: cookie2 });
+        expect(pending.body.approvals.map((a: any) => a.id)).to.include(id);
+        const second = await approve(cookie2, owner2, { id });
+        expect(second.status, JSON.stringify(second.body)).to.equal(200);
+        expect(second.body.approval.state).to.equal("approved");
+        expect(Date.parse(second.body.approval.applyAfter)).to.be.greaterThan(Date.now());
+        const early = await call("/o/approve/apply", { body: { id }, cookie: cookie1 });
+        expect(early.status).to.equal(409);
+        expect(early.body.error).to.include("cancel window");
+        expect((await call("/o/approve/cancel", { body: { id }, cookie: cookie2 })).status).to.equal(200);
+        expect((await call("/o/approve/apply", { body: { id }, cookie: cookie1 })).body.error).to.include("cancelled");
+        // Past the cancel window, another one applies
+        const again = await approve(cookie1, owner1, { action: "test-noop", target: "node" });
+        await approve(cookie2, owner2, { id: again.body.approval.id });
+        offset += 31_000;
+        const applied = await call("/o/approve/apply", { body: { id: again.body.approval.id }, cookie: cookie1 });
+        offset -= 31_000;
+        expect(applied.status).to.equal(200);
+        // Break-glass outside a window needs two owners whatever the threshold
+        config.approvalThresholds = {};
+        const yesterday = ["Sat", "Sun", "Mon", "Tue", "Wed", "Thu", "Fri"][new Date().getUTCDay()];
+        config.actionWindows = parseActionWindows({ timezone: "UTC", windows: [{ days: [yesterday], hours: "00:00-00:01" }] });
+        const glass = await approve(cookie1, owner1, { action: "test-noop", target: "node", breakGlass: true });
+        expect(glass.body.approval).to.include({ state: "pending", needed: 2, breakGlass: true });
+        const glass2 = await approve(cookie2, owner2, { id: glass.body.approval.id });
+        expect(glass2.body.approval.state).to.equal("approved");
+        expect(audit().some((e) => e.action === "window.break-glass" && e.result === "two owners")).to.equal(true);
+      } finally {
+        config.approvalThresholds = {};
+        config.actionWindows = undefined;
+      }
+    });
+
+    it("ends a session after 15 minutes idle", async () => {
+      const login = await call("/o/auth/login/begin", { body: {} });
+      const c = cookieOf(await call("/o/auth/login/finish", { body: { credential: owner1.get(login.body.publicKey) } }));
+      offset += SESSION_IDLE_MS + 1000;
+      const r = await call("/o/whoami", { cookie: c });
+      offset -= SESSION_IDLE_MS + 1000;
+      expect(r.status).to.equal(401);
+      expect(audit().some((e) => e.action === "session.end" && e.detail === "15 minutes idle")).to.equal(true);
+      // Re-sign in owner 1 and 2: their sessions went idle too
+      const l1 = await call("/o/auth/login/begin", { body: {} });
+      cookie1 = cookieOf(await call("/o/auth/login/finish", { body: { credential: owner1.get(l1.body.publicKey) } }));
+      const l2 = await call("/o/auth/login/begin", { body: {} });
+      cookie2 = cookieOf(await call("/o/auth/login/finish", { body: { credential: owner2.get(l2.body.publicKey) } }));
+    });
+
+    it("ends a session 8 hours after login, however it is used", async () => {
+      const login = await call("/o/auth/login/begin", { body: {} });
+      const c = cookieOf(await call("/o/auth/login/finish", { body: { credential: owner1.get(login.body.publicKey) } }));
+      const start = offset;
+      let status = 200;
+      while (status === 200 && offset - start < 9 * 3600_000) {
+        offset += 14 * 60_000;
+        status = (await call("/o/whoami", { cookie: c })).status;
+      }
+      const ran = offset - start;
+      offset = start;
+      expect(status).to.equal(401);
+      expect(ran).to.be.within(8 * 3600_000, 8 * 3600_000 + 14 * 60_000);
+      expect(audit().some((e) => e.action === "session.end" && e.detail === "8 hours since login")).to.equal(true);
+      const l1 = await call("/o/auth/login/begin", { body: {} });
+      cookie1 = cookieOf(await call("/o/auth/login/finish", { body: { credential: owner1.get(l1.body.publicKey) } }));
+      const l2 = await call("/o/auth/login/begin", { body: {} });
+      cookie2 = cookieOf(await call("/o/auth/login/finish", { body: { credential: owner2.get(l2.body.publicKey) } }));
+    });
+
+    it("ends an owner's sessions when the owner is removed from the store", async function () {
+      this.timeout(10000);
+      expect((await call("/o/whoami", { cookie: cookie2 })).status).to.equal(200);
+      const store = path.join(dir, "agent", "passkeys.json");
+      const data = JSON.parse(fs.readFileSync(store, "utf8"));
+      data.owners = data.owners.filter((o: any) => o.label !== "phone");
+      fs.writeFileSync(store + ".new", JSON.stringify(data));
+      fs.renameSync(store + ".new", store);
+      await new Promise((r) => setTimeout(r, 2500));
+      expect(audit().some((e) => e.action === "session.end" && e.detail === "owner or passkey removed")).to.equal(true);
+      expect(audit().some((e) => e.action === "owner.remove" && e.subject?.label === "phone")).to.equal(true);
+      expect((await call("/o/whoami", { cookie: cookie2 })).status).to.equal(401);
+      expect((await call("/o/whoami", { cookie: cookie1 })).status).to.equal(200);
+    });
+
+    it("logs out", async () => {
+      const login = await call("/o/auth/login/begin", { body: {} });
+      const c = cookieOf(await call("/o/auth/login/finish", { body: { credential: owner1.get(login.body.publicKey) } }));
+      const out = await call("/o/auth/logout", { body: {}, cookie: c });
+      expect(out.status).to.equal(200);
+      expect(String(out.headers["set-cookie"])).to.include("Max-Age=0");
+      expect((await call("/o/whoami", { cookie: c })).status).to.equal(401);
+    });
+
+    it("refuses every approval while the audit chain is broken", async () => {
+      const file = path.join(dir, "agent", "audit.jsonl");
+      const lines = fs.readFileSync(file, "utf8").split("\n");
+      lines[1] = lines[1].replace('"result":', '"result":"edited","was":');
+      fs.writeFileSync(file, lines.join("\n"));
+      const begin = await call("/o/approve/begin", { body: { action: "test-noop", target: "node" }, cookie: cookie1 });
+      expect(begin.status).to.equal(423);
+    });
+  });
+
+  describe("allowFrom", () => {
+    it("closes connections from addresses not listed, before anything is answered", async () => {
+      const dir = tmp();
+      writePublicConfig({ build: 51300, dashboard: { enabled: true } }, path.join(dir, "owner", "config.public.json"));
+      const agent = new AgentServer(
+        { ...AGENT_DEFAULTS, enabled: true, port: 0, nodeDir: dir, node: "http://127.0.0.1:1", trustedProxies: ["127.0.0.1"], allowFrom: ["203.0.113.0/24"] },
+        path.join(__dirname, "../packages/agent/src"),
+        SEPARATE_USER
+      );
+      const server = await agent.listen();
+      const p = (server.address() as any).port;
+      const get = (from: string) =>
+        new Promise<number | string>((resolve) => {
+          const req = http.request({ host: "127.0.0.1", port: p, path: "/", headers: { host: `127.0.0.1:${p}`, "x-forwarded-for": from } }, (res) => {
+            res.resume();
+            resolve(res.statusCode!);
+          });
+          req.on("error", (e: any) => resolve(e.code));
+          req.end();
+        });
+      try {
+        expect(await get("203.0.113.4")).to.equal(200);
+        expect(await get("198.51.100.4")).to.equal("ECONNRESET");
+      } finally {
+        await agent.close();
+      }
+    });
+  });
+});

@@ -29,13 +29,17 @@ import { readPlainFile } from "./safefile";
 
 export interface AuditInput {
   /** keyHash is set only for a key pinned on this node; `claimed` marks a request naming a key that is not */
-  owner: { label?: string; keyHash: string | null; claimed?: "unpinned"; sigVersion?: number };
+  owner: { label?: string; keyHash: string | null; claimed?: "unpinned"; sigVersion?: number; via?: "session" };
   action: string;
   request?: { method: string; path: string };
   result: string | number;
   detail?: string;
   /** The key an entry is about (`owner.add`, `owner.remove`), apart from the owner who acted */
   subject?: { label: string; keyHash: string };
+  /** The client address of a login, claim or invite, and whether an owner has signed in from it before */
+  client?: { address: string; newAddress: boolean };
+  /** A step-up approval as granted, used or cancelled, with the assertion that granted it */
+  approval?: Record<string, unknown>;
 }
 
 export interface AuditEntry extends AuditInput {

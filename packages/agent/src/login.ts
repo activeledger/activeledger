@@ -1,0 +1,725 @@
+/*
+ * MIT License (MIT)
+ * Copyright (c) 2018 Activeledger
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+
+import * as fs from "fs";
+import * as net from "net";
+import * as path from "path";
+import { createHash, randomBytes, timingSafeEqual } from "crypto";
+import { ActiveCrypto } from "@activeledger/activecrypto";
+import { AgentConfig, nodePath } from "./config";
+import { AuditLog } from "./audit";
+import { MAX_OWNERS, Owner, OwnerRole, cleanLabel } from "./auth";
+import { readPlainFile } from "./safefile";
+import {
+  ACCEPTED_ALGS,
+  AssertionResponse,
+  RegistrationResponse,
+  WebAuthnError,
+  b64url,
+  clientDataChallenge,
+  verifyAssertion,
+  verifyRegistration,
+} from "./webauthn";
+
+/**
+ * Passkey login for the owner page: the agent's own store of passkey
+ * owners, single-use challenges, sessions held by an HttpOnly cookie, the
+ * first-owner claim and invites, and per-address rate limits.
+ */
+
+export const SESSION_COOKIE = "__Host-al-session";
+/** A challenge is used once and only within this time */
+export const CHALLENGE_MS = 60_000;
+/** A session ends after this long without a request */
+export const SESSION_IDLE_MS = 15 * 60_000;
+/** A session ends this long after login, whatever its use */
+export const SESSION_MAX_MS = 8 * 3600_000;
+/** An invite code is valid this long after the approval that made it */
+export const INVITE_MS = 24 * 3600_000;
+/** Login, claim and invite requests from one client address in a minute */
+export const AUTH_ATTEMPTS_PER_MINUTE = 10;
+/** Of all addresses together in a minute */
+export const AUTH_ATTEMPTS_ALL_PER_MINUTE = 120;
+/** Failed logins, claims or invites from one address in an hour; past it the address is refused until the hour ends */
+export const AUTH_FAILURES_PER_HOUR = 20;
+/** Failed logins written to the audit log in a minute; the rest are counted in one entry */
+const FAILURES_LOGGED_PER_MINUTE = 60;
+const MAX_CHALLENGES = 1024;
+const MAX_SESSIONS = 256;
+const MAX_INVITES = 32;
+const MAX_TRACKED_ADDRESSES = 4096;
+const MAX_SEEN_ADDRESSES = 256;
+const MAX_CREDENTIALS = 8;
+
+export interface PasskeyCredential {
+  /** base64url credential id */
+  id: string;
+  publicPem: string;
+  alg: number;
+  signCount: number;
+  label: string;
+  created: string;
+  lastUsed: string | null;
+  backupEligible: boolean;
+  backedUp: boolean;
+}
+
+export interface PasskeyOwner {
+  label: string;
+  /** keyHash of the first credential's public key: the owner as the audit log names it */
+  keyHash: string;
+  /** base64url WebAuthn user handle */
+  userId: string;
+  roles: OwnerRole[];
+  created: string;
+  credentials: PasskeyCredential[];
+}
+
+interface StoreData {
+  owners: PasskeyOwner[];
+  /** Claim hashes already used: a claim works once */
+  claimUsed: string[];
+  /** sha256 of client addresses that have signed in, so a failed login from a new one is marked */
+  seenAddresses: string[];
+}
+
+const emptyStore = (): StoreData => ({ owners: [], claimUsed: [], seenAddresses: [] });
+
+const sha256hex = (text: string | Buffer) => createHash("sha256").update(text).digest("hex");
+
+/** Keeps only well-formed entries; an owner whose keyHash is not its first key's hash is left out */
+const cleanStore = (raw: any): StoreData => {
+  const owners: PasskeyOwner[] = (Array.isArray(raw?.owners) ? raw.owners : [])
+    .map((o: any) => ({
+      label: cleanLabel(o?.label),
+      keyHash: String(o?.keyHash ?? ""),
+      userId: String(o?.userId ?? ""),
+      roles: (Array.isArray(o?.roles) ? o.roles : ["read"]).filter((r: string): r is OwnerRole => r === "read" || r === "approve"),
+      created: String(o?.created ?? ""),
+      credentials: (Array.isArray(o?.credentials) ? o.credentials : [])
+        .filter((c: any) => c && typeof c.id === "string" && /^[A-Za-z0-9_-]{16,1400}$/.test(c.id) && typeof c.publicPem === "string" && ACCEPTED_ALGS.includes(c.alg))
+        .slice(0, MAX_CREDENTIALS)
+        .map((c: any) => ({
+          id: c.id,
+          publicPem: c.publicPem.trim(),
+          alg: c.alg,
+          signCount: Number.isInteger(c.signCount) && c.signCount >= 0 ? c.signCount : 0,
+          label: cleanLabel(c.label),
+          created: String(c.created ?? ""),
+          lastUsed: typeof c.lastUsed === "string" ? c.lastUsed : null,
+          backupEligible: c.backupEligible === true,
+          backedUp: c.backedUp === true,
+        })),
+    }))
+    .filter((o: PasskeyOwner) => o.credentials.length > 0 && o.userId && o.keyHash === ActiveCrypto.keyHash(o.credentials[0].publicPem))
+    .slice(0, MAX_OWNERS);
+  const strings = (v: any, max: number) => (Array.isArray(v) ? v.filter((x) => typeof x === "string" && /^[0-9a-f]{64}$/.test(x)).slice(-max) : []);
+  return { owners, claimUsed: strings(raw?.claimUsed, 16), seenAddresses: strings(raw?.seenAddresses, MAX_SEEN_ADDRESSES) };
+};
+
+/**
+ * Passkey owners in the agent's own folder (written by the agent alone,
+ * 0600, a new file renamed over the old). Read again whenever the file
+ * changes, so an owner removed at the host loses its sessions.
+ */
+export class PasskeyStore {
+  private data: StoreData = emptyStore();
+  private stamp = "";
+
+  constructor(public readonly file: string) {}
+
+  /** Reads the file again when it changed; true when it did. Throws when it cannot be used */
+  public reload(): boolean {
+    let st: fs.Stats;
+    try {
+      st = fs.lstatSync(this.file);
+    } catch {
+      if (this.stamp === "none") return false;
+      this.data = emptyStore();
+      this.stamp = "none";
+      return true;
+    }
+    const stamp = `${st.ino}:${st.size}:${st.mtimeMs}`;
+    if (stamp === this.stamp) return false;
+    this.data = cleanStore(JSON.parse(readPlainFile(this.file)));
+    this.stamp = stamp;
+    return true;
+  }
+
+  public owners(): PasskeyOwner[] {
+    return this.data.owners;
+  }
+
+  /** Pins no one until the file can be read again */
+  public clear(): void {
+    this.data = emptyStore();
+    this.stamp = "";
+  }
+
+  public claimUsed(hash: string): boolean {
+    return this.data.claimUsed.includes(hash);
+  }
+
+  public seen(addressHash: string): boolean {
+    return this.data.seenAddresses.includes(addressHash);
+  }
+
+  public find(credentialId: string): { owner: PasskeyOwner; credential: PasskeyCredential } | undefined {
+    for (const owner of this.data.owners) {
+      const credential = owner.credentials.find((c) => c.id === credentialId);
+      if (credential) return { owner, credential };
+    }
+    return undefined;
+  }
+
+  /** Reads the current file, applies `change` and writes it back */
+  public update(change: (data: StoreData) => void): void {
+    this.reload();
+    const data = cleanStore(JSON.parse(JSON.stringify(this.data)));
+    change(data);
+    fs.mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 });
+    const tmp = `${this.file}.${randomBytes(8).toString("hex")}.tmp`;
+    const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600);
+    try {
+      fs.writeSync(fd, JSON.stringify(data, null, 2));
+      fs.fsyncSync(fd);
+    } catch (e) {
+      fs.closeSync(fd);
+      fs.rmSync(tmp, { force: true });
+      throw e;
+    }
+    fs.closeSync(fd);
+    fs.renameSync(tmp, this.file);
+    this.stamp = "";
+    this.reload();
+  }
+}
+
+export interface Session {
+  /** sha256 of the cookie value: the value itself is never kept */
+  idHash: string;
+  ownerKeyHash: string;
+  credentialId: string;
+  label: string;
+  createdAt: number;
+  lastSeen: number;
+  address: string;
+}
+
+export interface Reply {
+  status: number;
+  body: any;
+  /** A Set-Cookie value */
+  cookie?: string;
+}
+
+interface Issued {
+  kind: "claim" | "invite" | "login" | "approve";
+  expiresAt: number;
+  bound: any;
+}
+
+interface Invite {
+  label: string;
+  roles: OwnerRole[];
+  approvalId: string;
+  expiresAt: number;
+}
+
+/**
+ * The client address of a request: the socket's, or, when the socket is a
+ * trusted proxy on loopback, the right-most X-Forwarded-For entry that is
+ * not itself a trusted proxy. "unknown" when that entry is not an address.
+ */
+export const clientAddress = (socketAddress: string | undefined, forwarded: string | undefined, trustedProxies: string[]): string => {
+  const plain = (a: string) => a.trim().replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/, "");
+  const socket = plain(socketAddress ?? "");
+  const trusted = trustedProxies.map(plain);
+  if (forwarded === undefined || !trusted.includes(socket)) return socket || "unknown";
+  const hops = forwarded.split(",").map(plain).filter(Boolean);
+  for (let i = hops.length - 1; i >= 0; i--) {
+    if (trusted.includes(hops[i])) continue;
+    return net.isIP(hops[i]) ? hops[i] : "unknown";
+  }
+  return socket;
+};
+
+export const sessionCookie = (value: string, maxAgeSeconds: number) =>
+  `${SESSION_COOKIE}=${value}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${maxAgeSeconds}`;
+
+/** The session cookie's value from a Cookie header, when it is well formed */
+export const readSessionCookie = (header: string | undefined): string | undefined => {
+  for (const part of String(header ?? "").split(";")) {
+    const [name, ...rest] = part.trim().split("=");
+    const value = rest.join("=");
+    if (name === SESSION_COOKIE && /^[A-Za-z0-9_-]{43}$/.test(value)) return value;
+  }
+  return undefined;
+};
+
+const error = (status: number, message: string, extra: object = {}): Reply => ({ status, body: { error: message, ...extra } });
+
+export class OwnerLogin {
+  public readonly store: PasskeyStore;
+  private challenges = new Map<string, Issued>();
+  private sessions = new Map<string, Session>();
+  private invites = new Map<string, Invite>();
+  private attempts = { minute: 0, all: 0, perAddress: new Map<string, number>() };
+  private failures = { hour: 0, perAddress: new Map<string, number>() };
+  private failuresLogged = { minute: 0, count: 0, dropped: 0 };
+  private storeError = "";
+
+  constructor(
+    private config: AgentConfig,
+    private audit: AuditLog,
+    private hooks: { ownersChanged: () => void; now?: () => number } = { ownersChanged: () => {} }
+  ) {
+    this.store = new PasskeyStore(nodePath(config, config.passkeys));
+  }
+
+  private now(): number {
+    return (this.hooks.now ?? Date.now)();
+  }
+
+  /** Passkeys are on when the agent config names the rp id and its origins */
+  public enabled(): boolean {
+    return !!this.config.rpId && this.config.origins.length > 0;
+  }
+
+  private expected(challenge: string) {
+    return { challenge, rpId: this.config.rpId, origins: this.config.origins };
+  }
+
+  /** The passkey owners, from the store as last read; none when it cannot be read */
+  public owners(): PasskeyOwner[] {
+    this.refresh();
+    return this.store.owners();
+  }
+
+  /** Reads the store again when it changed. A store that cannot be used pins no one, written to the audit log once per reason */
+  private refresh(): void {
+    try {
+      this.store.reload();
+      this.storeError = "";
+    } catch (e: any) {
+      const reason = String(e?.code ?? e?.message ?? e).slice(0, 120);
+      this.store.clear();
+      if (reason !== this.storeError) {
+        this.storeError = reason;
+        this.audit.append({ owner: { label: "agent", keyHash: null }, action: "passkeys.unreadable", result: "no passkey owners", detail: reason });
+      }
+    }
+  }
+
+  /** As the routes take an owner */
+  public static asOwner(owner: PasskeyOwner): Owner {
+    return { label: owner.label, keyHash: owner.keyHash, type: "passkey", publicPem: "", roles: owner.roles };
+  }
+
+  // ---- challenges
+
+  /** A single-use challenge for `kind`, expiring in CHALLENGE_MS; `challenge` is given when it is derived from what it binds */
+  public issue(kind: Issued["kind"], bound: any, challenge = b64url(randomBytes(32))): { challenge: string; expiresAt: number } | undefined {
+    const now = this.now();
+    for (const [c, i] of this.challenges) if (i.expiresAt <= now) this.challenges.delete(c);
+    if (this.challenges.size >= MAX_CHALLENGES) return undefined;
+    const expiresAt = now + CHALLENGE_MS;
+    this.challenges.set(challenge, { kind, expiresAt, bound });
+    return { challenge, expiresAt };
+  }
+
+  /** Takes a challenge: it is gone after this, whether it was still valid or not */
+  public take(challenge: string | undefined, kind: Issued["kind"]): Issued | undefined {
+    if (!challenge) return undefined;
+    const issued = this.challenges.get(challenge);
+    if (!issued) return undefined;
+    this.challenges.delete(challenge);
+    return issued.kind === kind && issued.expiresAt > this.now() ? issued : undefined;
+  }
+
+  // ---- rate limits
+
+  /** Counts an attempt from `address`; the reason it is refused, if it is */
+  private limited(address: string): string | undefined {
+    const now = this.now();
+    const minute = Math.floor(now / 60000);
+    if (this.attempts.minute !== minute) this.attempts = { minute, all: 0, perAddress: new Map() };
+    const hour = Math.floor(now / 3600000);
+    if (this.failures.hour !== hour) this.failures = { hour, perAddress: new Map() };
+    if ((this.failures.perAddress.get(address) ?? 0) >= AUTH_FAILURES_PER_HOUR) return "too many failed attempts from this address; try again next hour";
+    if (++this.attempts.all > AUTH_ATTEMPTS_ALL_PER_MINUTE) return "too many sign-in attempts; try again in a minute";
+    if (this.attempts.perAddress.size >= MAX_TRACKED_ADDRESSES && !this.attempts.perAddress.has(address)) return "too many sign-in attempts; try again in a minute";
+    const n = (this.attempts.perAddress.get(address) ?? 0) + 1;
+    this.attempts.perAddress.set(address, n);
+    if (n > AUTH_ATTEMPTS_PER_MINUTE) return "too many sign-in attempts from this address; try again in a minute";
+    return undefined;
+  }
+
+  /**
+   * A failed login, claim or invite: counted against the address, and
+   * written to the audit log (at most FAILURES_LOGGED_PER_MINUTE a minute;
+   * the rest in one entry) with whether the address has signed in before.
+   */
+  private failed(action: string, address: string, reason: string, owner?: PasskeyOwner): void {
+    if (this.failures.perAddress.size < MAX_TRACKED_ADDRESSES || this.failures.perAddress.has(address)) {
+      this.failures.perAddress.set(address, (this.failures.perAddress.get(address) ?? 0) + 1);
+    }
+    const minute = Math.floor(this.now() / 60000);
+    if (this.failuresLogged.minute !== minute) {
+      const dropped = this.failuresLogged.dropped;
+      this.failuresLogged = { minute, count: 0, dropped: 0 };
+      if (dropped) this.audit.append({ owner: { keyHash: null }, action: "login.failed", result: dropped, detail: `${dropped} failed attempts not logged` });
+    }
+    if (++this.failuresLogged.count > FAILURES_LOGGED_PER_MINUTE) {
+      this.failuresLogged.dropped++;
+      return;
+    }
+    const newAddress = !this.store.seen(sha256hex(address));
+    this.audit.append({
+      owner: owner ? { label: owner.label, keyHash: owner.keyHash } : { keyHash: null },
+      action,
+      result: "refused",
+      detail: reason.slice(0, 160),
+      client: { address, newAddress },
+    });
+  }
+
+  // ---- sessions
+
+  private startSession(owner: PasskeyOwner, credentialId: string, address: string, action: string): Reply["cookie"] {
+    const now = this.now();
+    if (this.sessions.size >= MAX_SESSIONS) {
+      // The session idle longest makes room
+      const oldest = [...this.sessions.values()].sort((a, b) => a.lastSeen - b.lastSeen)[0];
+      this.end(oldest, "too many sessions");
+    }
+    const value = b64url(randomBytes(32));
+    const session: Session = { idHash: sha256hex(value), ownerKeyHash: owner.keyHash, credentialId, label: owner.label, createdAt: now, lastSeen: now, address };
+    this.sessions.set(session.idHash, session);
+    const addressHash = sha256hex(address);
+    const newAddress = !this.store.seen(addressHash);
+    if (newAddress) this.store.update((d) => void (d.seenAddresses = [...d.seenAddresses.filter((a) => a !== addressHash), addressHash].slice(-MAX_SEEN_ADDRESSES)));
+    this.audit.append({ owner: { label: owner.label, keyHash: owner.keyHash }, action, result: "ok", client: { address, newAddress } });
+    return sessionCookie(value, SESSION_MAX_MS / 1000);
+  }
+
+  private end(session: Session, reason: string): void {
+    this.sessions.delete(session.idHash);
+    this.audit.append({ owner: { label: session.label, keyHash: session.ownerKeyHash }, action: "session.end", result: "ended", detail: reason });
+  }
+
+  /** Why a session can no longer be used, if it cannot */
+  private endReason(s: Session, now: number): string | undefined {
+    if (now - s.createdAt >= SESSION_MAX_MS) return "8 hours since login";
+    if (now - s.lastSeen >= SESSION_IDLE_MS) return "15 minutes idle";
+    const found = this.store.find(s.credentialId);
+    if (!found || found.owner.keyHash !== s.ownerKeyHash) return "owner or passkey removed";
+    return undefined;
+  }
+
+  /** The session a request's cookie names, while it is valid; its idle time starts again */
+  public session(cookieHeader: string | undefined): { session: Session; owner: PasskeyOwner } | undefined {
+    const value = readSessionCookie(cookieHeader);
+    if (!value || !this.enabled()) return undefined;
+    const session = this.sessions.get(sha256hex(value));
+    if (!session) return undefined;
+    this.refresh();
+    const reason = this.endReason(session, this.now());
+    if (reason) {
+      this.end(session, reason);
+      return undefined;
+    }
+    session.lastSeen = this.now();
+    return { session, owner: this.store.find(session.credentialId)!.owner };
+  }
+
+  /** Ends sessions past their time or whose owner was removed, and drops old challenges and invites; run on the agent's 2 s timer */
+  public sweep(): void {
+    this.refresh();
+    const now = this.now();
+    for (const s of [...this.sessions.values()]) {
+      const reason = this.endReason(s, now);
+      if (reason) this.end(s, reason);
+    }
+    for (const [c, i] of this.challenges) if (i.expiresAt <= now) this.challenges.delete(c);
+    for (const [h, i] of this.invites) if (i.expiresAt <= now) this.invites.delete(h);
+  }
+
+  public sessionCount(): number {
+    return this.sessions.size;
+  }
+
+  public logout(session: Session): Reply {
+    this.sessions.delete(session.idHash);
+    this.audit.append({ owner: { label: session.label, keyHash: session.ownerKeyHash }, action: "logout", result: "ok" });
+    return { status: 200, body: { signedOut: true }, cookie: sessionCookie("", 0) };
+  }
+
+  // ---- state for the page (no session needed)
+
+  public claimOpen(): boolean {
+    return this.enabled() && !!this.config.claimHash && !this.store.claimUsed(this.config.claimHash) && this.owners().length === 0;
+  }
+
+  public state(cookieHeader: string | undefined): Reply {
+    const s = this.session(cookieHeader);
+    return {
+      status: 200,
+      body: {
+        passkeys: this.enabled(),
+        claimOpen: this.claimOpen(),
+        signedIn: !!s,
+        session: s
+          ? {
+              label: s.owner.label,
+              keyHash: s.owner.keyHash,
+              roles: s.owner.roles,
+              expiresAt: new Date(s.session.createdAt + SESSION_MAX_MS).toISOString(),
+              idleMinutes: SESSION_IDLE_MS / 60000,
+            }
+          : null,
+      },
+    };
+  }
+
+  // ---- registration (claim and invite)
+
+  private creationOptions(challenge: string, userId: string, label: string) {
+    return {
+      challenge,
+      rp: { id: this.config.rpId, name: "Activeledger node" },
+      user: { id: userId, name: label, displayName: label },
+      pubKeyCredParams: [-8, -7, -257].map((alg) => ({ type: "public-key", alg })),
+      authenticatorSelection: { residentKey: "required", requireResidentKey: true, userVerification: "required" },
+      attestation: "none",
+      timeout: CHALLENGE_MS,
+      excludeCredentials: this.owners().flatMap((o) => o.credentials.map((c) => ({ type: "public-key", id: c.id }))),
+    };
+  }
+
+  /** The claim secret matches the configured hash and the claim is still open */
+  private claimMatches(secret: unknown): boolean {
+    if (typeof secret !== "string" || secret.length < 16 || secret.length > 256 || !this.claimOpen()) return false;
+    return timingSafeEqual(Buffer.from(sha256hex(secret)), Buffer.from(this.config.claimHash));
+  }
+
+  private inviteFor(code: unknown): { hash: string; invite: Invite } | undefined {
+    if (typeof code !== "string" || code.length < 16 || code.length > 128) return undefined;
+    const hash = sha256hex(code);
+    const invite = this.invites.get(hash);
+    return invite && invite.expiresAt > this.now() ? { hash, invite } : undefined;
+  }
+
+  /** The first owner: the install step's claim secret, then a new passkey */
+  public claimBegin(body: any, address: string): Reply {
+    if (!this.enabled()) return error(404, "passkeys are not set up in the agent config");
+    const limit = this.limited(address);
+    if (limit) return error(429, limit);
+    if (!this.claimMatches(body?.secret)) {
+      this.failed("claim.failed", address, "claim secret not valid or claim closed");
+      return error(403, "the claim secret is not valid, or this node is already claimed");
+    }
+    const label = cleanLabel(body?.label) || "owner";
+    const userId = b64url(randomBytes(16));
+    const issued = this.issue("claim", { userId, label });
+    if (!issued) return error(503, "too many sign-ins in progress; try again in a minute");
+    return { status: 200, body: { publicKey: this.creationOptions(issued.challenge, userId, label), expiresAt: new Date(issued.expiresAt).toISOString() } };
+  }
+
+  public claimFinish(body: any, address: string): Reply {
+    if (!this.enabled()) return error(404, "passkeys are not set up in the agent config");
+    const limit = this.limited(address);
+    if (limit) return error(429, limit);
+    const issued = this.take(clientDataChallenge(body?.credential?.response?.clientDataJSON), "claim");
+    if (!issued) {
+      this.failed("claim.failed", address, "challenge not issued, already used or expired");
+      return error(400, "the challenge was not issued, was already used or has expired; start again");
+    }
+    if (!this.claimMatches(body?.secret)) {
+      this.failed("claim.failed", address, "claim secret not valid or claim closed");
+      return error(403, "the claim secret is not valid, or this node is already claimed");
+    }
+    return this.enrol(body, address, issued, ["read", "approve"], "claim", () => {
+      this.store.update((d) => void d.claimUsed.push(this.config.claimHash));
+      this.audit.append({ owner: { label: "agent", keyHash: null }, action: "claim.used", result: "ok", detail: "the claim secret cannot be used again" });
+    });
+  }
+
+  /** An owner invited by an approved `owner.invite`: the one-time code, then a new passkey */
+  public inviteBegin(body: any, address: string): Reply {
+    if (!this.enabled()) return error(404, "passkeys are not set up in the agent config");
+    const limit = this.limited(address);
+    if (limit) return error(429, limit);
+    const found = this.inviteFor(body?.code);
+    if (!found) {
+      this.failed("invite.failed", address, "invite code not valid or expired");
+      return error(403, "the invite code is not valid or has expired");
+    }
+    const userId = b64url(randomBytes(16));
+    const issued = this.issue("invite", { userId, label: found.invite.label, inviteHash: found.hash });
+    if (!issued) return error(503, "too many sign-ins in progress; try again in a minute");
+    return { status: 200, body: { publicKey: this.creationOptions(issued.challenge, userId, found.invite.label), expiresAt: new Date(issued.expiresAt).toISOString() } };
+  }
+
+  public inviteFinish(body: any, address: string): Reply {
+    if (!this.enabled()) return error(404, "passkeys are not set up in the agent config");
+    const limit = this.limited(address);
+    if (limit) return error(429, limit);
+    const issued = this.take(clientDataChallenge(body?.credential?.response?.clientDataJSON), "invite");
+    const found = this.inviteFor(body?.code);
+    if (!issued || !found || found.hash !== issued.bound.inviteHash) {
+      this.failed("invite.failed", address, issued ? "invite code not valid or expired" : "challenge not issued, already used or expired");
+      return error(issued ? 403 : 400, issued ? "the invite code is not valid or has expired" : "the challenge was not issued, was already used or has expired; start again");
+    }
+    return this.enrol(body, address, issued, found.invite.roles, `invite ${found.invite.approvalId}`, () => this.invites.delete(found.hash));
+  }
+
+  /** Verifies the new credential, stores the owner, starts a session */
+  private enrol(body: any, address: string, issued: Issued, roles: OwnerRole[], how: string, done: () => void): Reply {
+    let cred;
+    try {
+      cred = verifyRegistration(body?.credential as RegistrationResponse, this.expected(this.challengeOf(body)));
+    } catch (e: any) {
+      this.failed(how === "claim" ? "claim.failed" : "invite.failed", address, e instanceof WebAuthnError ? e.message : "registration not readable");
+      return error(400, `the passkey was not accepted: ${e instanceof WebAuthnError ? e.message : "not readable"}`);
+    }
+    if (this.store.find(cred.credentialId)) return error(409, "this passkey is already registered");
+    if (this.owners().length >= MAX_OWNERS) return error(409, `at most ${MAX_OWNERS} owners can be pinned`);
+    const now = new Date(this.now()).toISOString();
+    const owner: PasskeyOwner = {
+      label: issued.bound.label,
+      keyHash: ActiveCrypto.keyHash(cred.publicPem),
+      userId: issued.bound.userId,
+      roles,
+      created: now,
+      credentials: [
+        {
+          id: cred.credentialId,
+          publicPem: cred.publicPem,
+          alg: cred.alg,
+          signCount: cred.signCount,
+          label: issued.bound.label,
+          created: now,
+          lastUsed: now,
+          backupEligible: cred.backupEligible,
+          backedUp: cred.backedUp,
+        },
+      ],
+    };
+    this.store.update((d) => void d.owners.push(owner));
+    done();
+    // The agent enters owner.add from the difference with its log, as for the owners file
+    this.hooks.ownersChanged();
+    const cookie = this.startSession(owner, cred.credentialId, address, "login.ok");
+    return { status: 200, body: { registered: true, label: owner.label, keyHash: owner.keyHash, roles, via: how.split(" ")[0] }, cookie };
+  }
+
+  private challengeOf(body: any): string {
+    return clientDataChallenge(body?.credential?.response?.clientDataJSON) ?? "";
+  }
+
+  // ---- login
+
+  public loginBegin(address: string): Reply {
+    if (!this.enabled()) return error(404, "passkeys are not set up in the agent config");
+    const limit = this.limited(address);
+    if (limit) return error(429, limit);
+    const issued = this.issue("login", {});
+    if (!issued) return error(503, "too many sign-ins in progress; try again in a minute");
+    return {
+      status: 200,
+      body: {
+        publicKey: { challenge: issued.challenge, rpId: this.config.rpId, userVerification: "required", timeout: CHALLENGE_MS, allowCredentials: [] },
+        expiresAt: new Date(issued.expiresAt).toISOString(),
+      },
+    };
+  }
+
+  public loginFinish(body: any, address: string): Reply {
+    if (!this.enabled()) return error(404, "passkeys are not set up in the agent config");
+    const limit = this.limited(address);
+    if (limit) return error(429, limit);
+    const challenge = this.challengeOf(body);
+    const issued = this.take(challenge, "login");
+    this.refresh();
+    const found = typeof body?.credential?.id === "string" ? this.store.find(body.credential.id) : undefined;
+    if (!issued) {
+      this.failed("login.failed", address, "challenge not issued, already used or expired", found?.owner);
+      return error(401, "the sign-in was not accepted; start again");
+    }
+    if (!found) {
+      this.failed("login.failed", address, "passkey not registered on this node");
+      return error(401, "the sign-in was not accepted; start again");
+    }
+    const result = this.assertWith(found.owner, found.credential, body.credential, challenge);
+    if ("error" in result) {
+      this.failed("login.failed", address, result.error, found.owner);
+      return error(401, "the sign-in was not accepted; start again");
+    }
+    const cookie = this.startSession(found.owner, found.credential.id, address, "login.ok");
+    return { status: 200, body: { signedIn: true, label: found.owner.label, keyHash: found.owner.keyHash, roles: found.owner.roles }, cookie };
+  }
+
+  /** Verifies an assertion by one of `owner`'s passkeys for `challenge` and stores its new counter */
+  public assertOwner(owner: PasskeyOwner, credential: any, challenge: string): { ok: true; credentialId: string } | { error: string } {
+    const found = typeof credential?.id === "string" ? this.store.find(credential.id) : undefined;
+    if (!found || found.owner.keyHash !== owner.keyHash) return { error: "passkey does not belong to this owner" };
+    const r = this.assertWith(found.owner, found.credential, credential, challenge);
+    return "error" in r ? r : { ok: true, credentialId: found.credential.id };
+  }
+
+  private assertWith(owner: PasskeyOwner, stored: PasskeyCredential, credential: any, challenge: string): { ok: true } | { error: string } {
+    let r;
+    try {
+      r = verifyAssertion(credential as AssertionResponse, this.expected(challenge), {
+        credentialId: stored.id,
+        publicPem: stored.publicPem,
+        alg: stored.alg,
+        signCount: stored.signCount,
+        userHandle: owner.userId,
+      });
+    } catch (e: any) {
+      return { error: e instanceof WebAuthnError ? e.message : "assertion not readable" };
+    }
+    const now = new Date(this.now()).toISOString();
+    this.store.update((d) => {
+      const c = d.owners.find((o) => o.keyHash === owner.keyHash)?.credentials.find((x) => x.id === stored.id);
+      if (c) Object.assign(c, { signCount: r.signCount, backedUp: r.backedUp, lastUsed: now });
+    });
+    return { ok: true };
+  }
+
+  // ---- invites
+
+  /** A one-time invite code for a new owner, made by an applied `owner.invite` approval. Only its hash is kept */
+  public createInvite(label: string, roles: OwnerRole[], approvalId: string): { code: string; expiresAt: string } | undefined {
+    const now = this.now();
+    for (const [h, i] of this.invites) if (i.expiresAt <= now) this.invites.delete(h);
+    if (this.invites.size >= MAX_INVITES) return undefined;
+    const code = b64url(randomBytes(18));
+    const expiresAt = now + INVITE_MS;
+    this.invites.set(sha256hex(code), { label: cleanLabel(label) || "owner", roles, approvalId, expiresAt });
+    return { code, expiresAt: new Date(expiresAt).toISOString() };
+  }
+}
+

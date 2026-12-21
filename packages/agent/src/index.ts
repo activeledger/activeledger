@@ -123,3 +123,7 @@ main(process.argv.slice(2))
     console.error(String(e?.message ?? e));
     process.exit(1);
   });
+export * from "./webauthn";
+export * from "./windows";
+export * from "./login";
+export * from "./approve";

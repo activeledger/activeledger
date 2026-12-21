@@ -25,6 +25,7 @@ import * as fs from "fs";
 import * as net from "net";
 import * as path from "path";
 import { readPlainFile } from "./safefile";
+import { ActionWindows, parseActionWindows } from "./windows";
 
 /**
  * The agent's own settings, from `agent/config.json` next to the node. The
@@ -66,6 +67,28 @@ export interface AgentConfig {
   group: string;
   /** The file this config was read from; the agent's user must not be able to write it */
   configFile?: string;
+  /** Passkeys: the WebAuthn relying party id (the public hostname); "" turns passkey login off */
+  rpId: string;
+  /** Page origins a passkey may be used from, such as "https://node.example"; each host is also answered as a Host value */
+  origins: string[];
+  /** Loopback addresses of the TLS proxy in front of the agent: only from these is X-Forwarded-For read */
+  trustedProxies: string[];
+  /** When set, only client addresses or ranges listed here are answered; any other connection is closed before login */
+  allowFrom: string[];
+  /** When state-changing actions may be approved or applied (host config only) */
+  actionWindows?: ActionWindows;
+  /** A file next to this config that opens the windows until a time; the agent's user must not be able to write it */
+  actionWindowsBreakGlass: string;
+  /** Owners whose step-up approval an action needs, by action name; 1 when not listed */
+  approvalThresholds: Record<string, number>;
+  /** Time after a two-owner approval during which any owner can cancel it before it is applied */
+  approvalCancelSeconds: number;
+  /** Allows the harmless `test-noop` approval action */
+  enableTestNoop: boolean;
+  /** sha256 (hex) of the one-time claim secret the install step made; the first passkey is registered with it */
+  claimHash: string;
+  /** Passkey owners, their credentials and counters, written by the agent (in its own folder) */
+  passkeys: string;
 }
 
 /** Skips the start check asks for; they come from command-line flags, never from the config file the agent can be given */
@@ -93,6 +116,76 @@ export const AGENT_DEFAULTS: AgentConfig = {
   windowSeconds: 60,
   acceptSignatureV1: false,
   group: "al-agent",
+  rpId: "",
+  origins: [],
+  trustedProxies: [],
+  allowFrom: [],
+  actionWindowsBreakGlass: "break-glass.json",
+  approvalThresholds: {},
+  approvalCancelSeconds: 60,
+  enableTestNoop: false,
+  claimHash: "",
+  passkeys: "agent/passkeys.json",
+};
+
+const isLocalHostname = (h: string) => h === "localhost" || h === "127.0.0.1" || h === "[::1]";
+
+/**
+ * The passkey and proxy settings: an rp id that is a host name, origins on
+ * https (http only on localhost) whose host is the rp id or under it,
+ * trusted proxies on loopback, allowFrom entries that are addresses or
+ * ranges, thresholds from 1 to 5. Returns the reason they cannot be used.
+ */
+export const loginConfigRefusal = (config: AgentConfig): string | undefined => {
+  const rpId = String(config.rpId ?? "");
+  if (rpId && !/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/.test(rpId)) {
+    return `rpId must be a lower-case host name without scheme or port (${rpId})`;
+  }
+  if (!Array.isArray(config.origins)) return "origins must be a list";
+  for (const origin of config.origins) {
+    let u: URL;
+    try {
+      u = new URL(origin);
+    } catch {
+      return `origin is not a URL (${origin})`;
+    }
+    if (u.origin !== origin) return `origin must be scheme, host and port only (${origin})`;
+    if (u.protocol !== "https:" && !(u.protocol === "http:" && isLocalHostname(u.hostname))) return `origin must be https (${origin})`;
+    if (!rpId || (u.hostname !== rpId && !u.hostname.endsWith(`.${rpId}`))) return `origin ${origin} is not on the rpId (${rpId || "not set"})`;
+  }
+  if (rpId && !config.origins.length) return "rpId is set but origins is empty";
+  if (!Array.isArray(config.trustedProxies) || !config.trustedProxies.every((a) => net.isIP(a) && isLoopbackAddress(a))) {
+    return "trustedProxies must list loopback addresses only";
+  }
+  if (!Array.isArray(config.allowFrom)) return "allowFrom must be a list";
+  try {
+    addressList(config.allowFrom);
+  } catch (e: any) {
+    return e.message;
+  }
+  for (const [action, n] of Object.entries(config.approvalThresholds ?? {})) {
+    if (!Number.isInteger(n) || n < 1 || n > 5) return `approvalThresholds.${action} must be a whole number from 1 to 5`;
+  }
+  const cancel = config.approvalCancelSeconds;
+  if (!Number.isInteger(cancel) || cancel < 0 || cancel > 3600) return "approvalCancelSeconds must be a whole number from 0 to 3600";
+  if (config.claimHash && !/^[0-9a-f]{64}$/.test(config.claimHash)) return "claimHash must be 64 lower-case hex characters";
+  return undefined;
+};
+
+/** Addresses and CIDR ranges as a BlockList; throws on an entry it cannot read */
+export const addressList = (entries: string[]): net.BlockList => {
+  const list = new net.BlockList();
+  for (const entry of entries) {
+    const [address, bits, extra] = String(entry).split("/");
+    const type = net.isIPv4(address) ? "ipv4" : net.isIPv6(address) ? "ipv6" : undefined;
+    const prefix = Number(bits);
+    if (!type || extra !== undefined || (bits !== undefined && !(Number.isInteger(prefix) && prefix >= 0 && prefix <= (type === "ipv4" ? 32 : 128)))) {
+      throw new Error(`allowFrom entry is not an address or range (${entry})`);
+    }
+    if (bits === undefined) list.addAddress(address, type);
+    else list.addSubnet(address, prefix, type);
+  }
+  return list;
 };
 
 /**
@@ -117,6 +210,10 @@ export const loadAgentConfig = (file: string, skips: ConfigSkips = {}): AgentCon
   config.enabled = raw.enabled === true;
   config.allowPrivateBind = raw.allowPrivateBind === true;
   config.acceptSignatureV1 = raw.acceptSignatureV1 === true;
+  config.enableTestNoop = raw.enableTestNoop === true;
+  config.actionWindows = parseActionWindows(raw.actionWindows);
+  const refusal = loginConfigRefusal(config);
+  if (refusal) throw new Error(`${refusal} in ${file}`);
   return config;
 };
 
