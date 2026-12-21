@@ -3,7 +3,7 @@
 The node updater (preview). It installs engine and agent releases, and runs the handlers of external components, after the node's owners approve each one with a passkey in the dashboard. It requires Node.js 24 or later.
 
 - It runs as the **node user**, the owner of the install folder, never as root. It refuses to start as root, with a config file (or its folder) it can write, or with a passkey copy it can write.
-- It verifies every approval **itself**: the agent passes the approval as granted, with each owner's salt, grant time and WebAuthn assertion; the updater checks each assertion again against the owners' public keys, counts only owners pinned in its own config, and checks the node, action, component, version, target and hash, the expiry, the cancel window, single use, the action window and the owner threshold.
+- It verifies every approval **itself**: the agent passes the approval as granted, with each owner's salt, grant time and WebAuthn assertion; the updater checks each assertion again against the owners' public keys, counts only credentials pinned in its own config, and checks the node, action, component, version, target and hash, the expiry, the cancel window, single use, the action window and the owner threshold.
 - It installs only what a **signed catalog** lists, by exact version and integrity, into a new folder next to the running one, and switches with a symbolic link, so going back is switching the link back.
 - It never changes `build`. A build raise is its own approved action, performed by the node's own mechanism.
 
@@ -40,7 +40,7 @@ The agent writes a copy of the passkey owners' public keys (no counters, no sess
 | `components` | npm components: `{"engine": {"package": "@activeledger/activeledger"}, "agent": {"package": "@activeledger/activeagent"}}` |
 | `catalog` | `file` or `url` (https), `signers` (`[{id, publicPem}]` or `pemFile` next to the config), `threshold`, `minVersions` |
 | `profile` | The signed operator profile with external components: `file`, `signers`, `threshold` |
-| `approvals` | `passkeys` (the agent's copy), `rpId`, `origins`, `owners` (required: the owner key hashes whose approvals count), `thresholds` per action, `cancelSeconds` (60), `actionWindows`, `breakGlass` (a file next to this config) |
+| `approvals` | `passkeys` (the agent's copy), `rpId`, `origins`, `approvers` (required: the credentials whose approvals count, `[{label, keyHash, credentialId, publicKeyHash}]`; roles in the agent's copy are not read), `thresholds` per action, `cancelSeconds` (60), `actionWindows`, `breakGlass` (a file next to this config) |
 | `node` | `stop` and `start` argument arrays, `status` (the node's `/a/status` on loopback), `commandTimeoutMs`, `log` (the node's log file) |
 | `health` | `timeoutSeconds` (120), `cleanLogSeconds` (60), `logFailCodes`, `maxFailed` (0), `pollMs`, `storeAgreement` (`urls` with `{stream}`, `streams`, `reads`, `intervalSeconds`), `attestation` (`signers`, `timeoutSeconds`) |
 | `preflight.minFreeBytes` | Free space the install folder needs (512 MiB) |
@@ -76,6 +76,16 @@ The agent is the only client. Reads answer the state; every change carries an ap
 - **Health gate:** the node reports the new version, its counters are whole numbers and failed transactions stay at most `maxFailed`, its log has none of `logFailCodes` (as a `code` field of JSON lines) for `cleanLogSeconds`, store agreement `reads` times, and an operator attestation when configured.
 
 External components run the handler of their signed profile entry through the handler interface v0 (`preflight`, `apply`, `health`, `rollback`, one JSON request on stdin and one response on stdout, per-phase timeouts and an output cap). A release of an external component needs the catalog signed by the threshold of the signers its profile entry pins.
+
+## Pinning approvers
+
+A passkey counts for approvals only once it is pinned in the updater's config. After an owner registers a passkey in the dashboard (the claim, an invite, or a second passkey), the host operator runs, as the node user:
+
+```
+activeupdate approver-add --passkeys /var/lib/activeledger/node/agent-share/passkeys.json --credential <credential id>
+```
+
+It prints `{label, keyHash, credentialId, publicKeyHash}`. Compare the public key hash with the one the owner's dashboard shows, then add the line to `approvals.approvers` in the root-owned config and restart the updater. Nothing the agent writes adds an approver.
 
 ## Catalog commands (for the release holder)
 

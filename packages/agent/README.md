@@ -232,6 +232,16 @@ server {
 
 `proxy_set_header X-Forwarded-For $remote_addr` replaces any value the client sent, so the agent reads the address nginx saw. `proxy_buffering off` keeps the Live tab's stream flowing.
 
+## Updates (preview)
+
+With `"updater"` set in the agent config, the Updates tab shows the running and offered releases, the catalog's verification, the run's steps and the updater's log. The agent talks to the updater only over its socket and holds no right to write the node; see `packages/updater/README.md`.
+
+- Config: `updater` (the updater's socket path, or `http://127.0.0.1:<port>`; "" turns updates off), `updaterPasskeys` (default `agent-share/passkeys.json`: the passkey owners' public keys, written by the agent for the updater, without counters), `updaterTimeoutMs` (10000).
+- `GET /o/updates`: the updater's status and its log; each new log entry is checked against the chain and written to this audit log as `update.step`.
+- `POST /o/updates/propose {component, action}`, `/o/updates/start {id}`, `/o/updates/cancel {runId}`: for a passkey session of an owner with the approve role, as every `/o/approve/*` route.
+- `update` and `rollback` approvals keep each owner's grant (salt, grant time and assertion); the updater verifies them again and counts only credentials pinned in its own config. `/o/approve/apply` does not run them; the Updates tab passes them to the updater. Cancelling one tells the updater, which refuses it from then on.
+- Login and approval challenges carry their own prefix (`al-login-v1`, `al-approve-v1`), so an assertion made for one is not accepted as the other.
+
 ## Audit log
 
 `agent/audit.jsonl` is appended to only. Each line carries `seq`, `time`, the owner's label and key hash, the action, the request path, the result, the hash of the line before (`prev`) and its own hash.

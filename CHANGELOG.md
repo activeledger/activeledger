@@ -1,5 +1,17 @@
 # Activeledger Changelog
 
+## [Unreleased]
+
+### Added
+- **Node updater (preview).** A new package, `@activeledger/activeupdate`, installs engine and agent releases that the
+  node's owners approve with a passkey in the dashboard's new Updates tab. It runs as the node user and verifies each
+  approval itself against the credentials pinned in its root-owned config. Releases come from a catalog signed by
+  pinned release signers and are installed by exact version and npm integrity into a folder next to the running one;
+  a health gate switches back on its own when the new release does not come up. External components run through the
+  handler interface v0. It never changes `build`. See `packages/updater/README.md`.
+- The agent's step-up approvals sign every field the updater acts on, and login and approval challenges carry their
+  own prefix.
+
 ## [5.14.0] - 2026-12-21
 
 ### Added
