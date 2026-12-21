@@ -6,7 +6,7 @@ import * as https from "https";
 import * as os from "os";
 import * as path from "path";
 import { generateKeyPairSync, sign } from "crypto";
-import { parseActionWindows, AuditLog } from "../packages/agent/src/agent";
+import { parseActionWindows, AuditLog, AGENT_DEFAULTS, UpdatesClient } from "../packages/agent/src/agent";
 import {
   Catalog,
   CatalogEntry,
@@ -416,6 +416,28 @@ describe("Updater (activeupdate)", () => {
       fs.chmodSync(path.join(dir, "break-glass.json"), 0o444);
       // The test runs as the file's owner: a read-only file is still writable by root only, so this holds unless the suite runs as root
       if (process.getuid?.() !== 0) expect(code(makeApproval([a], fields))).to.equal("OK");
+    });
+  });
+
+  describe("agent routes", () => {
+    it("refuse propose, start and cancel from an owner without the approve role, before anything reaches the updater", async () => {
+      const dir = tmp();
+      const audit = new AuditLog(path.join(dir, "audit.jsonl"));
+      let called = 0;
+      const client = new UpdatesClient({ ...AGENT_DEFAULTS, nodeDir: dir, updater: path.join(dir, "none.sock") } as any, audit, { ready: () => ((called++, { status: 500, body: {} })) } as any, { owners: () => [] } as any);
+      (client as any).call = async () => {
+        called++;
+        return { status: 200, body: {} };
+      };
+      const reader = { label: "reader", keyHash: "k".repeat(64), roles: ["read"] } as any;
+      for (const route of ["/o/updates/propose", "/o/updates/start", "/o/updates/cancel"]) {
+        expect((await client.post(route, reader, { component: "engine", runId: "r", id: "a" })).status, route).to.equal(403);
+      }
+      expect(called).to.equal(0);
+      expect(AuditLog.verify(path.join(dir, "audit.jsonl")).entries.filter((e) => e.action === "update.refused").length).to.equal(3);
+      const approver = { ...reader, roles: ["read", "approve"] };
+      expect((await client.post("/o/updates/cancel", approver, { runId: "r" })).status).to.equal(200);
+      expect(called).to.equal(1);
     });
   });
 

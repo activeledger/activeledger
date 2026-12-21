@@ -176,6 +176,11 @@ export class UpdatesClient {
   /** POST /o/updates/propose, /start and /cancel, for a passkey session */
   public async post(route: string, owner: PasskeyOwner, body: any): Promise<Reply> {
     if (!this.enabled()) return error(404, "no updater is configured");
+    // Proposing, starting and cancelling are for owners with the approve role, as approvals are
+    if (!owner.roles.includes("approve")) {
+      this.audit.append({ owner: { label: owner.label, keyHash: owner.keyHash, via: "session" }, action: "update.refused", result: 403, detail: `${route}: no approve role` });
+      return error(403, "this owner does not have the approve role");
+    }
     const who = { label: owner.label, keyHash: owner.keyHash, via: "session" as const };
     try {
       if (route === "/o/updates/propose") {
