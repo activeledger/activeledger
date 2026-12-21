@@ -2,6 +2,9 @@
  * Live check of the node agent (packages/agent) on a real 4-node network: each node writes its public config
  * (dashboard.enabled), an agent per node reads it, and the owner routes agree with the node itself.
  *
+ * The agents run in this process as this user, so the start check is given a host where the agent is a separate
+ * user. Not covered yet: starting the activeagent binary, and running it as a separate OS user (al-agent).
+ *
  *   npx tsx tests/network/dashboard-agent.ts
  */
 
@@ -9,7 +12,7 @@ import * as fs from "fs";
 import * as http from "http";
 import * as path from "path";
 import { ActiveCrypto } from "@activeledger/activecrypto";
-import { AGENT_DEFAULTS, AgentServer, AuditLog, addOwner } from "@activeledger/activeagent";
+import { AGENT_DEFAULTS, AgentServer, AuditLog, HostAccess, addOwner } from "@activeledger/activeagent";
 import { onboard } from "./actions";
 import { withNetwork } from "../stress/lib/workload";
 
@@ -34,7 +37,8 @@ const get = (port: number, urlPath: string, sign = true): Promise<{ status: numb
       lastTs = ts;
       headers["x-owner-key"] = keyHash;
       headers["x-owner-timestamp"] = String(ts);
-      headers["x-owner-request-signature"] = ActiveCrypto.signBoundRequest(pair, keyHash, ts, { method: "GET", host, path: urlPath, body: "" });
+      headers["x-owner-signature-version"] = "2";
+      headers["x-owner-request-signature"] = ActiveCrypto.signBoundRequest(pair, keyHash, ts, { method: "GET", host, path: urlPath, body: "" }, 2);
     }
     const req = http.request({ host: "127.0.0.1", port, path: urlPath, headers }, (res) => {
       const chunks: Buffer[] = [];
@@ -49,10 +53,12 @@ async function main(): Promise<number> {
   await withNetwork({ nodeCount: 4, basePort: 5910, readyTimeoutMs: 60000, config: { dashboard: { enabled: true } } }, async (_h, nodes) => {
     const agents: Array<{ agent: AgentServer; port: number }> = [];
     for (const node of nodes) {
-      addOwner(path.join(node.dataDir, "agent", "owners.json"), { label: "owner", type: "ed25519", publicPem });
+      addOwner(path.join(node.dataDir, "owner", "owners.json"), { label: "owner", type: "ed25519", publicPem });
+      const separateUser: HostAccess = { uid: () => 1001, canRead: () => false, canWrite: () => false };
       const agent = new AgentServer(
         { ...AGENT_DEFAULTS, enabled: true, port: 0, nodeDir: node.dataDir, node: node.baseUrl, log: node.logPath },
-        path.join(__dirname, "../../packages/agent/lib")
+        path.join(__dirname, "../../packages/agent/lib"),
+        separateUser
       );
       const server = await agent.listen();
       const address = server.address() as any;
@@ -84,6 +90,8 @@ async function main(): Promise<number> {
       check(after - before >= 3, `committed counter rose by the transactions sent (${before} -> ${after})`);
 
       const config = JSON.parse(fs.readFileSync(path.join(nodes[0].dataDir, "config.json"), "utf8"));
+      // Without a db.url the leak check below would pass on nothing
+      check(typeof config.db?.url === "string" && config.db.url.length > 0, "the node config has a db.url to look for");
       const shown = JSON.stringify((await get(port, "/o/config")).body);
       const hosts = (config.neighbourhood ?? []).map((n: any) => String(n.host)).filter((h: string) => h && h !== "127.0.0.1");
       check(

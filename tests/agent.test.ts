@@ -5,15 +5,19 @@ import * as http from "http";
 import * as os from "os";
 import * as path from "path";
 import { ActiveCrypto } from "../packages/crypto/src";
-import { AGENT_DEFAULTS, AgentConfig, bindRefusal, loadAgentConfig, nodeRefusal } from "../packages/agent/src/config";
+import { AGENT_DEFAULTS, AgentConfig, HostAccess, PROCESS_ACCESS, bindRefusal, loadAgentConfig, nodeRefusal, startRefusal } from "../packages/agent/src/config";
 import { OwnerAuth, addOwner, loadOwners } from "../packages/agent/src/auth";
-import { AuditLog } from "../packages/agent/src/audit";
+import { AuditLog, auditSegments } from "../packages/agent/src/audit";
+import { execFile } from "child_process";
 import { hash8, publicConfig, reduceConfig, reduceField, writePublicConfig } from "../packages/agent/src/publicconfig";
 import { summariseLog } from "../packages/agent/src/logs";
 import { AgentServer } from "../packages/agent/src/server";
 import { TxCounters } from "../packages/network/src/network/txcounters";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "agent-test-"));
+
+/** A host where the agent runs as its own user and cannot read the node's files */
+const SEPARATE_USER: HostAccess = { uid: () => 1001, canRead: () => false, canWrite: () => false };
 
 const ownerKey = () => {
   const pair = new ActiveCrypto.KeyPair("ed25519");
@@ -60,10 +64,31 @@ describe("Node agent (activeagent)", () => {
 
     it("refuses to start on a public address", async () => {
       const dir = tmp();
-      const agent = new AgentServer({ ...AGENT_DEFAULTS, enabled: true, nodeDir: dir, host: "0.0.0.0", port: 0 });
+      const agent = new AgentServer({ ...AGENT_DEFAULTS, enabled: true, nodeDir: dir, host: "0.0.0.0", port: 0 }, undefined, SEPARATE_USER);
       let caught: any;
       await agent.listen().catch((e) => (caught = e));
       expect(caught).to.be.instanceOf(Error);
+    });
+
+    it("listen() refuses when enabled is false, whoever calls it", async () => {
+      const agent = new AgentServer({ ...AGENT_DEFAULTS, enabled: false, nodeDir: tmp(), port: 0 }, undefined, SEPARATE_USER);
+      let caught: any;
+      await agent.listen().catch((e) => (caught = e));
+      expect(String(caught?.message)).to.include("off");
+    });
+
+    it("refuses to start as root, or where the agent's user can read the node's identity or config or change the owners file", () => {
+      const config = { ...AGENT_DEFAULTS, enabled: true, nodeDir: "/node" };
+      expect(startRefusal(config, SEPARATE_USER)).to.equal(undefined);
+      expect(startRefusal(config, { ...SEPARATE_USER, uid: () => 0 })).to.include("root");
+      expect(startRefusal(config, { ...SEPARATE_USER, canRead: (f) => f === "/node/.identity" })).to.include("identity");
+      expect(startRefusal(config, { ...SEPARATE_USER, canRead: (f) => f === "/node/config.json" })).to.include("config");
+      expect(startRefusal(config, { ...SEPARATE_USER, canWrite: (f) => f === "/node/owner/owners.json" })).to.include("owners");
+      expect(startRefusal(config, { ...SEPARATE_USER, canWrite: (f) => f === "/node/owner" })).to.include("owners");
+      // With the real file checks: this test's user wrote config.json, so it can read it
+      const dir = tmp();
+      fs.writeFileSync(path.join(dir, "config.json"), "{}");
+      expect(startRefusal({ ...config, nodeDir: dir }, { ...PROCESS_ACCESS, uid: () => 1001 })).to.include("config");
     });
   });
 
@@ -76,7 +101,7 @@ describe("Node agent (activeagent)", () => {
       const a = ownerKey();
       const entry = addOwner(file, { label: "a", type: "ed25519", publicPem: a.publicPem + "\r\n" });
       expect(entry.keyHash).to.equal(a.keyHash);
-      expect(fs.statSync(file).mode & 0o777).to.equal(0o600);
+      expect(fs.statSync(file).mode & 0o777).to.equal(0o640);
       const raw = JSON.parse(fs.readFileSync(file, "utf8"));
       raw.owners.push({ label: "b", keyHash: "0".repeat(64), type: "ed25519", publicPem: ownerKey().publicPem, roles: ["read"] });
       fs.writeFileSync(file, JSON.stringify(raw));
@@ -155,9 +180,89 @@ describe("Node agent (activeagent)", () => {
       fs.writeFileSync(file, [lines[0], lines[1].replace("/o/config", "/o/other"), lines[2]].join("\n") + "\n");
       const edited = AuditLog.verify(file).chain;
       expect(edited.ok).to.equal(false);
-      expect(edited.brokenAtLine).to.equal(2);
+      expect(edited.breaks.map((b) => b.line)).to.deep.equal([2]);
+      // Still returned, with the entries after the break
+      expect(AuditLog.verify(file).entries.map((e) => e.seq)).to.deep.equal([1, 2, 3]);
 
       fs.writeFileSync(file, [lines[0], lines[2]].join("\n") + "\n");
+      expect(AuditLog.verify(file).chain.ok).to.equal(false);
+    });
+
+    it("keeps one chain when two writers append to the same file (the agent and owner-add)", () => {
+      const file = path.join(tmp(), "audit.jsonl");
+      const agentLog = new AuditLog(file);
+      const cli = new AuditLog(file);
+      agentLog.append({ owner: { keyHash: null }, action: "read", result: 200 });
+      cli.append({ owner: { label: "node", keyHash: null }, action: "owner.add", result: "ok" });
+      agentLog.append({ owner: { keyHash: null }, action: "read", result: 200 });
+      const { chain, entries } = AuditLog.verify(file);
+      expect(chain.ok).to.equal(true);
+      expect(entries.map((e) => e.seq)).to.deep.equal([1, 2, 3]);
+      expect(fs.existsSync(file + ".lock")).to.equal(false);
+    });
+
+    it("keeps one chain with appenders in separate processes", async function () {
+      this.timeout(60000);
+      const file = path.join(tmp(), "audit.jsonl");
+      const auditSrc = path.join(__dirname, "../packages/agent/src/audit.ts");
+      const script = `const { AuditLog } = require(${JSON.stringify(auditSrc)}); const log = new AuditLog(${JSON.stringify(file)}); for (let i = 0; i < 60; i++) log.append({ owner: { keyHash: null }, action: "read", result: process.pid });`;
+      const run = () =>
+        new Promise<void>((resolve, reject) =>
+          execFile(process.execPath, ["--import", "tsx", "-e", script], { cwd: path.join(__dirname, "..") }, (e, _o, err) => (e ? reject(new Error(err || String(e))) : resolve()))
+        );
+      await Promise.all([run(), run()]);
+      const { chain, entries } = AuditLog.verify(file);
+      expect(chain.breaks).to.deep.equal([]);
+      expect(entries).to.have.length(120);
+      expect(new Set(entries.map((e) => e.result)).size).to.equal(2);
+    });
+
+    it("cuts an incomplete last line at start, writes a recovered entry and the start check", () => {
+      const file = path.join(tmp(), "audit.jsonl");
+      const log = new AuditLog(file);
+      log.append({ owner: { keyHash: null }, action: "read", result: 200 });
+      log.append({ owner: { keyHash: null }, action: "read", result: 200 });
+      fs.appendFileSync(file, '{"seq":3,"time":"2026-12-21T00:00:00.000Z","owner":{"keyH');
+      const chain = new AuditLog(file).start();
+      expect(chain.ok).to.equal(true);
+      const { entries, chain: after } = AuditLog.verify(file);
+      expect(after.ok).to.equal(true);
+      expect(entries.map((e) => e.action)).to.deep.equal(["read", "read", "recovered", "start"]);
+      expect(entries[3].result).to.equal("chain intact");
+    });
+
+    it("lines cut from the end still verify; the head the page keeps goes backwards", () => {
+      const file = path.join(tmp(), "audit.jsonl");
+      const log = new AuditLog(file);
+      for (let i = 0; i < 5; i++) log.append({ owner: { keyHash: null }, action: "read", result: 200 });
+      const before = log.read(undefined, 10).chain.head!;
+      const lines = fs.readFileSync(file, "utf8").split("\n").filter(Boolean);
+      fs.writeFileSync(file, lines.slice(0, 3).join("\n") + "\n");
+      const after = new AuditLog(file).read(undefined, 10).chain;
+      expect(after.ok).to.equal(true);
+      expect(after.head!.seq).to.be.lessThan(before.seq);
+    });
+
+    it("rotates to chained segments and reads only what was added since the checkpoint", () => {
+      const file = path.join(tmp(), "audit.jsonl");
+      const log = new AuditLog(file, { maxBytes: 1500 });
+      for (let i = 0; i < 30; i++) log.append({ owner: { keyHash: null }, action: "read", result: 200 });
+      const segments = auditSegments(file);
+      expect(segments.length).to.be.greaterThan(2);
+      const firstOfCurrent = JSON.parse(fs.readFileSync(file, "utf8").split("\n")[0]);
+      const lastOfSegment = fs.readFileSync(segments[segments.length - 1], "utf8").trim().split("\n").pop()!;
+      expect(firstOfCurrent.prev).to.equal(JSON.parse(lastOfSegment).hash);
+      expect(AuditLog.verify(file).chain).to.include({ ok: true, count: 30 });
+
+      expect(log.read(undefined, 5).chain.count).to.equal(30);
+      // An edit to an older line is not re-read by /o/audit; audit-verify and the start check find it
+      const old = fs.readFileSync(segments[0], "utf8").replace('"result":200', '"result":201');
+      fs.writeFileSync(segments[0], old);
+      for (let i = 0; i < 30; i++) log.append({ owner: { keyHash: null }, action: "read", result: 200 });
+      const r = log.read(undefined, 5);
+      expect(r.chain).to.include({ ok: true, count: 60 });
+      expect(r.entries.map((e) => e.seq)).to.deep.equal([56, 57, 58, 59, 60]);
+      expect(log.read(40, 2).entries.map((e) => e.seq)).to.deep.equal([41, 42]);
       expect(AuditLog.verify(file).chain.ok).to.equal(false);
     });
   });
@@ -205,7 +310,7 @@ describe("Node agent (activeagent)", () => {
       expect(pub.fields["chain.id"]).to.equal(7);
       expect(pub.fields["security.*"]).to.deep.equal({ hardenedKeys: false, signedConsensus: true });
       expect(pub.fields["security.deploy.allowlist"]).to.deep.equal({ length: 2, hash8: hash8(["key-one", "key-two"]) });
-      expect(pub.fields["neighbourhood"]).to.have.keys(["length", "hash8"]);
+      expect(pub.fields["neighbourhood"]).to.equal(1);
       expect(pub.fields["hybrid"]).to.equal(false);
       expect(pub.node).to.deep.equal({ build: 51300, chain: 7, port: 5260 });
       expect(pub.store).to.deep.equal({ port: 5259, databases: ["activeledger", "activeledgerevents", "activeledgererrors"] });
@@ -215,10 +320,22 @@ describe("Node agent (activeagent)", () => {
     it("never shows a secret-named path as a value, whatever the field list asks", () => {
       expect(reduceField(config, { path: "security.adminToken", as: "value" })).to.equal("[not shown]");
       expect(reduceField(config, { path: "db.url", as: "value" })).to.equal("[not shown]");
-      expect(reduceField(config, { path: "neighbourhood", as: "sorted-names" })).to.deep.equal([]);
-      expect(reduceField(config, { path: "neighbourhood", as: "count+hash8" })).to.have.keys(["count", "hash8"]);
+      expect(reduceField(config, { path: "neighbourhood", as: "sorted-names" })).to.equal("[not shown]");
+      expect(reduceField(config, { path: "neighbourhood", as: "count+hash8" })).to.deep.equal({ count: 1 });
       expect(reduceField({ list: ["a", "10.0.0.1", "h:5260", "http://x", "b"] }, { path: "list", as: "sorted-names" })).to.deep.equal(["a", "b"]);
       expect(reduceConfig({ a: { b: 1 } }, [{ path: "a", as: "count" }, { path: "a", as: "keys" }])).to.deep.equal({ a: 1, "a:keys": ["b"] });
+    });
+
+    it("shows a secret-named path as present only: no length and no hash", () => {
+      const c = { security: { adminToken: "abc", hardenedKeys: true }, db: { password: "pw" }, seed: [1, 2], cert: "x", auth: { a: 1 } };
+      for (const p of ["security.adminToken", "db.password", "seed", "cert", "auth"]) {
+        expect(reduceField(c, { path: p, as: "present" }), p).to.equal(true);
+        for (const as of ["value", "length", "count", "length+hash8", "count+hash8", "sorted-names", "keys", "booleans"] as const) {
+          const out = JSON.stringify(reduceField(c, { path: p, as }) ?? null);
+          expect(out, `${p} ${as}`).to.not.match(/hash8|\d/);
+        }
+      }
+      expect(JSON.stringify(reduceConfig(c, [{ path: "security.adminToken", as: "length+hash8" }]))).to.not.include("hash8");
     });
 
     it("is written whole, mode 0640", () => {
@@ -281,21 +398,34 @@ describe("Node agent (activeagent)", () => {
 
     const request = (
       urlPath: string,
-      opts: { method?: string; host?: string; sign?: boolean; ts?: number; signature?: string } = {}
+      opts: {
+        method?: string;
+        host?: string;
+        sign?: boolean;
+        ts?: number;
+        signature?: string;
+        key?: ReturnType<typeof ownerKey>;
+        headers?: Record<string, string>;
+        body?: string;
+        port?: number;
+      } = {}
     ): Promise<{ status: number; body: any; headers: http.IncomingHttpHeaders }> =>
       new Promise((resolve, reject) => {
         const method = opts.method ?? "GET";
-        const host = opts.host ?? `127.0.0.1:${port}`;
-        const headers: Record<string, string> = { host };
+        const to = opts.port ?? port;
+        const host = opts.host ?? `127.0.0.1:${to}`;
+        const headers: Record<string, string> = { host, ...(opts.headers ?? {}) };
         if (opts.sign !== false) {
+          const k = opts.key ?? owner;
           const ts = opts.ts ?? Math.max(Date.now(), lastTs + 1);
-          lastTs = ts;
-          headers["x-owner-key"] = owner.keyHash;
+          if (opts.ts === undefined) lastTs = ts;
+          headers["x-owner-key"] = k.keyHash;
           headers["x-owner-timestamp"] = String(ts);
+          headers["x-owner-signature-version"] = "2";
           headers["x-owner-request-signature"] =
-            opts.signature ?? ActiveCrypto.signBoundRequest(owner.pair, owner.keyHash, ts, { method, host, path: urlPath, body: "" });
+            opts.signature ?? ActiveCrypto.signBoundRequest(k.pair, k.keyHash, ts, { method, host, path: urlPath, body: "" }, 2);
         }
-        const req = http.request({ host: "127.0.0.1", port, path: urlPath, method, headers }, (res) => {
+        const req = http.request({ host: "127.0.0.1", port: to, path: urlPath, method, headers }, (res) => {
           const chunks: Buffer[] = [];
           res.on("data", (c) => chunks.push(c));
           res.on("end", () => {
@@ -310,8 +440,10 @@ describe("Node agent (activeagent)", () => {
           });
         });
         req.on("error", reject);
-        req.end();
+        req.end(opts.body);
       });
+
+    const auditTail = (n = 5) => AuditLog.verify(path.join(dir, "agent", "audit.jsonl")).entries.slice(-n);
 
     const setVolatile = (on: boolean) =>
       writePublicConfig({ build: 51300, chain: { id: 7 }, dashboard: { enabled: true, exposeVolatile: on } }, path.join(dir, "owner", "config.public.json"));
@@ -336,7 +468,17 @@ describe("Node agent (activeagent)", () => {
             })
           );
         } else if (req.url === "/a/locks") {
-          res.end(JSON.stringify({ L: { s1: "u1" }, Q: { internal: [{ umid: "u2", running: true, queuedAt: Date.now() - 2000 }], external: [] } }));
+          // As the node holds them: whole transactions in the queues
+          const $tx = { $namespace: "ns-not-for-output", $contract: "c", $i: { "id-not-for-output": { amount: 1 } }, $sigs: { "id-not-for-output": "sig-not-for-output" } };
+          res.end(
+            JSON.stringify({
+              L: { "stream-not-for-output": "umid-not-for-output" },
+              Q: {
+                internal: [{ umid: "umid-q-not-for-output", running: true, queuedAt: Date.now() - 2000, tx: { $tx, $umid: "umid-q-not-for-output" } }],
+                external: [{ umid: "umid-x-not-for-output", queuedAt: Date.now() - 1000, $tx }],
+              },
+            })
+          );
         } else {
           res.statusCode = 404;
           res.end("{}");
@@ -344,7 +486,7 @@ describe("Node agent (activeagent)", () => {
       });
       await new Promise<void>((r) => node.listen(0, "127.0.0.1", () => r()));
       owner = ownerKey();
-      addOwner(path.join(dir, "agent", "owners.json"), {
+      addOwner(path.join(dir, "owner", "owners.json"), {
         label: "tablet",
         type: "ed25519",
         publicPem: owner.publicPem,
@@ -356,8 +498,10 @@ describe("Node agent (activeagent)", () => {
         port: 0,
         nodeDir: dir,
         node: `http://127.0.0.1:${(node.address() as any).port}`,
+        // An SSH tunnel from another local port: ssh -L 9443:127.0.0.1:5265
+        allowHosts: ["localhost:9443"],
       };
-      agent = new AgentServer(config, path.join(__dirname, "../packages/agent/src"));
+      agent = new AgentServer(config, path.join(__dirname, "../packages/agent/src"), SEPARATE_USER);
       const server = await agent.listen();
       port = (server.address() as any).port;
       expect((server.address() as any).address).to.equal("127.0.0.1");
@@ -383,7 +527,7 @@ describe("Node agent (activeagent)", () => {
       const ts = Math.max(Date.now(), lastTs + 1);
       lastTs = ts;
       const host = `127.0.0.1:${port}`;
-      const signature = ActiveCrypto.signBoundRequest(owner.pair, owner.keyHash, ts, { method: "GET", host, path: "/o/whoami", body: "" });
+      const signature = ActiveCrypto.signBoundRequest(owner.pair, owner.keyHash, ts, { method: "GET", host, path: "/o/whoami", body: "" }, 2);
       expect((await request("/o/whoami", { ts, signature })).status).to.equal(200);
       expect((await request("/o/whoami", { ts, signature })).status).to.equal(401);
     });
@@ -432,16 +576,107 @@ describe("Node agent (activeagent)", () => {
       expect(entries.some((e) => e.action === "refused" && e.detail === "volatile data is not exposed")).to.equal(true);
     });
 
-    it("writes every request to the audit log with the owner key hash", async () => {
+    it("writes an owner's first read of a route in the hour, with the owner key hash", async () => {
       await request("/o/version");
       const { entries, chain } = agent.audit.read(undefined, 5);
       expect(chain.ok).to.equal(true);
       const last = entries[entries.length - 1];
       expect(last.owner.keyHash).to.equal(owner.keyHash);
       expect(last.request?.path).to.equal("/o/version");
+      const count = agent.audit.read(undefined, 5).chain.count;
+      await request("/o/version");
+      await request("/o/version?again=1");
+      expect(agent.audit.read(undefined, 5).chain.count).to.equal(count);
       const a = await request("/o/audit?limit=3");
       expect(a.body.entries).to.have.length(3);
       expect(a.body.chain.ok).to.equal(true);
+      expect(a.body.chain.head.seq).to.equal(a.body.entries[2].seq);
+    });
+
+    it("wrote the start check to the audit log", () => {
+      expect(agent.startChain?.ok).to.equal(true);
+      const start = AuditLog.verify(path.join(dir, "agent", "audit.jsonl")).entries.find((e) => e.action === "start");
+      expect(start?.result).to.equal("chain intact");
+    });
+
+    it("records a refused key's hash only when the key is pinned here", async () => {
+      // Pinned key, bad signature
+      const bad = await request("/o/role", { signature: ActiveCrypto.signBoundRequest(owner.pair, owner.keyHash, 1, { method: "GET", host: "x", path: "/", body: "" }, 2) });
+      expect(bad.status).to.equal(401);
+      expect(auditTail(1)[0].owner).to.deep.equal({ keyHash: owner.keyHash });
+      // A key that is not pinned: its hash, chosen by the caller, is not stored
+      const other = ownerKey();
+      const r = await request("/o/role", { key: other });
+      expect(r.status).to.equal(401);
+      const entry = auditTail(1)[0];
+      expect(entry.owner).to.deep.equal({ keyHash: null, claimed: "unpinned" });
+      expect(JSON.stringify(entry)).to.not.include(other.keyHash);
+    });
+
+    it("refuses a timestamp ahead of the window", async () => {
+      const r = await request("/o/whoami", { ts: Date.now() + 61_000 });
+      expect(r.status).to.equal(401);
+    });
+
+    it("answers OPTIONS with 204, no CORS headers and nothing in the audit log", async () => {
+      const before = auditTail(1)[0].seq;
+      const r = await request("/o/status", { method: "OPTIONS", sign: false, headers: { origin: "http://other.example", "access-control-request-method": "GET" } });
+      expect(r.status).to.equal(204);
+      expect(Object.keys(r.headers).filter((h) => h.startsWith("access-control-"))).to.deep.equal([]);
+      expect(auditTail(1)[0].seq).to.equal(before);
+    });
+
+    it("refuses a request from another origin without writing it, and accepts its own origin", async () => {
+      const before = auditTail(1)[0].seq;
+      const r = await request("/o/status", { headers: { origin: "http://other.example" } });
+      expect(r.status).to.equal(403);
+      expect(Object.keys(r.headers).filter((h) => h.startsWith("access-control-"))).to.deep.equal([]);
+      expect(auditTail(1)[0].seq).to.equal(before);
+      expect((await request("/o/status", { headers: { origin: `http://127.0.0.1:${port}` } })).status).to.equal(200);
+    });
+
+    it("refuses a request body", async () => {
+      const r = await request("/o/status", { body: "x".repeat(10), headers: { "content-length": "10" } });
+      expect(r.status).to.equal(413);
+    });
+
+    it("answers Host [::1]:port and a tunnel's local port named in allowHosts", async () => {
+      expect((await request("/o/whoami", { host: `[::1]:${port}` })).status).to.equal(200);
+      expect((await request("/o/whoami", { host: "localhost:9443" })).status).to.equal(200);
+      expect((await request("/o/whoami", { host: "localhost:9444" })).status).to.equal(421);
+    });
+
+    it("keeps counts only from /a/locks: no stream, umid or transaction", async () => {
+      const r = await request("/o/sync");
+      expect(r.status).to.equal(200);
+      expect(r.body.locks).to.include({ held: 1, running: 1 });
+      expect(r.body.locks.queued).to.deep.equal({ internal: 1, external: 1 });
+      expect(JSON.stringify(r.body)).to.not.include("not-for-output");
+    });
+
+    it("still accepts a version 1 signature", async () => {
+      const ts = Math.max(Date.now(), lastTs + 1);
+      lastTs = ts;
+      const host = `127.0.0.1:${port}`;
+      const signature = ActiveCrypto.signBoundRequest(owner.pair, owner.keyHash, ts, { method: "GET", host, path: "/o/whoami", body: "" });
+      const r = await new Promise<number>((resolve, reject) => {
+        const req = http.request(
+          { host: "127.0.0.1", port, path: "/o/whoami", headers: { host, "x-owner-key": owner.keyHash, "x-owner-timestamp": String(ts), "x-owner-request-signature": signature } },
+          (res) => (res.resume(), resolve(res.statusCode!))
+        );
+        req.on("error", reject);
+        req.end();
+      });
+      expect(r).to.equal(200);
+      // and version 2 is a different text: its signature does not verify as version 1
+      const ts2 = ts + 1;
+      lastTs = ts2;
+      const v2 = ActiveCrypto.signBoundRequest(owner.pair, owner.keyHash, ts2, { method: "GET", host, path: "/o/whoami", body: "" }, 2);
+      const r2 = await request("/o/whoami", { ts: ts2, signature: v2, headers: {} });
+      expect(r2.status).to.equal(200);
+      expect(
+        ActiveCrypto.verifyBoundRequest(owner.publicPem, "ed25519", { key: owner.keyHash, timestamp: ts2, signature: v2 }, { method: "GET", host, path: "/o/whoami", body: "" }, 60, ts2, 1)
+      ).to.equal(false);
     });
 
     it("accepts a request signed the way the page signs it (WebCrypto Ed25519)", async function () {
@@ -450,7 +685,7 @@ describe("Node agent (activeagent)", () => {
       const pair = (await subtle.generateKey({ name: "Ed25519" } as any, false, ["sign", "verify"])) as CryptoKeyPair;
       const spki = Buffer.from(await subtle.exportKey("spki", pair.publicKey));
       const pem = `-----BEGIN PUBLIC KEY-----\n${spki.toString("base64").match(/.{1,64}/g)!.join("\n")}\n-----END PUBLIC KEY-----`;
-      const entry = addOwner(path.join(dir, "agent", "owners.json"), { label: "browser", type: "ed25519", publicPem: pem });
+      const entry = addOwner(path.join(dir, "owner", "owners.json"), { label: "browser", type: "ed25519", publicPem: pem });
       expect(entry.keyHash).to.equal(ActiveCrypto.Hash.getHash(pem));
       await new Promise((r) => setTimeout(r, 2100)); // the owners file is read again every 2 s
       const ts = Math.max(Date.now(), lastTs + 1);
@@ -468,6 +703,34 @@ describe("Node agent (activeagent)", () => {
         req.end();
       });
       expect(r).to.equal(200);
+    });
+
+    it("on a node with security.adminToken set, shows the reduced status the node gives without the token", async () => {
+      // What /a/status answers a caller without the admin token: no node, quorum, pending or counters
+      const reduced = http.createServer((req, res) => {
+        res.setHeader("Content-Type", "application/json");
+        res.end(JSON.stringify({ status: 4, reference: "ref-self", left: "ref-a", right: "ref-b", pem: "node-pem-not-for-output", neighbourhood: { neighbours: { "ref-a": { isHome: true, state: "home" } } } }));
+      });
+      await new Promise<void>((r) => reduced.listen(0, "127.0.0.1", () => r()));
+      const other = new AgentServer(
+        { ...AGENT_DEFAULTS, enabled: true, port: 0, nodeDir: dir, audit: "agent/audit-token.jsonl", node: `http://127.0.0.1:${(reduced.address() as any).port}` },
+        path.join(__dirname, "../packages/agent/src"),
+        SEPARATE_USER
+      );
+      const otherPort = ((await other.listen()).address() as any).port;
+      try {
+        const st = await request("/o/status", { port: otherPort });
+        expect(st.status).to.equal(200);
+        expect(st.body).to.include({ up: true, detail: false, version: null });
+        expect(st.body.sentence).to.include("local status reads");
+        const tx = await request("/o/transactions", { port: otherPort });
+        expect(tx.body.counters).to.equal(null);
+        expect(tx.body.reason).to.be.a("string");
+        expect(JSON.stringify(st.body) + JSON.stringify(tx.body)).to.not.include("node-pem-not-for-output");
+      } finally {
+        await other.close();
+        await new Promise((r) => reduced.close(r));
+      }
     });
 
     it("serves the page without node data and with a strict content policy", async () => {
