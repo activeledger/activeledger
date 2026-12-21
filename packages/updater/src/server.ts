@@ -60,13 +60,14 @@ const groupId = (name: string): number | undefined => {
  */
 export class UpdaterServer {
   private server?: http.Server;
-  private rate = { minute: 0, count: 0 };
+  private rate: Record<string, { minute: number; count: number }> = {};
   public static RATE_PER_MINUTE = 120;
 
-  private overRate(): boolean {
+  /** One bucket per route, so a flood of /seen never holds back an owner's /revoke */
+  private overRate(route: string): boolean {
     const minute = Math.floor(Date.now() / 60_000);
-    if (minute !== this.rate.minute) this.rate = { minute, count: 0 };
-    return ++this.rate.count > UpdaterServer.RATE_PER_MINUTE;
+    if (this.rate[route]?.minute !== minute) this.rate[route] = { minute, count: 0 };
+    return ++this.rate[route].count > UpdaterServer.RATE_PER_MINUTE;
   }
 
   constructor(
@@ -133,7 +134,7 @@ export class UpdaterServer {
       return send(res, e?.message === "too large" ? 413 : 400, { error: e?.message === "too large" ? "body too large" : "the body is not JSON" });
     }
     // /seen and /revoke take no owner proof: a member of the socket group may send them, at a bounded rate
-    if ((url.pathname === "/seen" || url.pathname === "/revoke") && this.overRate()) return send(res, 429, { error: "too many requests; try again in a minute", code: "RATE" });
+    if ((url.pathname === "/seen" || url.pathname === "/revoke") && this.overRate(url.pathname)) return send(res, 429, { error: "too many requests; try again in a minute", code: "RATE" });
     try {
       switch (url.pathname) {
         case "/propose":

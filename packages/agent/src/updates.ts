@@ -43,6 +43,7 @@ const error = (status: number, message: string, extra: object = {}): Reply => ({
  * as `update.step`.
  */
 export class UpdatesClient {
+  public static RETRY_MS = 2000;
   private mirrored: { seq: number; hash: string; broken: boolean };
   private copyWritten = "";
 
@@ -179,7 +180,12 @@ export class UpdatesClient {
   public async revoke(record: { id: string; nonce: string; action: string }, owner: PasskeyOwner): Promise<boolean | { notified: true; used: boolean; runId: string | null; runCancelled: boolean }> {
     if (!this.enabled() || !UPDATER_ACTIONS.includes(record.action)) return true;
     try {
-      const r = await this.call("POST", "/revoke", { approvalId: record.id, nonce: record.nonce });
+      let r = await this.call("POST", "/revoke", { approvalId: record.id, nonce: record.nonce });
+      // Rate limited: try again, a cancel must reach the updater
+      for (let i = 0; r.status === 429 && i < 5; i++) {
+        await new Promise((ok) => setTimeout(ok, UpdatesClient.RETRY_MS));
+        r = await this.call("POST", "/revoke", { approvalId: record.id, nonce: record.nonce });
+      }
       const b = (r.body ?? {}) as any;
       const detail = `${record.id}${b.used ? `, already used${b.runId ? ` by run ${b.runId}${b.runCancelled ? ", cancelled" : ", past apply"}` : ""}` : ""}`;
       this.audit.append({ owner: { label: owner.label, keyHash: owner.keyHash, via: "session" }, action: "update.revoke", result: r.status, detail });

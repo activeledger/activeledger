@@ -1364,8 +1364,10 @@ describe("Updater (activeupdate)", () => {
       const u = new Updater(config, { ca });
       const server = new UpdaterServer(config, u);
       let over = 0;
-      for (let i = 0; i <= UpdaterServer.RATE_PER_MINUTE; i++) if ((server as any).overRate()) over++;
+      for (let i = 0; i <= UpdaterServer.RATE_PER_MINUTE; i++) if ((server as any).overRate("/seen")) over++;
       expect(over).to.equal(1);
+      // /revoke has its own bucket
+      expect((server as any).overRate("/revoke")).to.equal(false);
       fs.writeFileSync(path.join(config.stateDir, "first-seen.json"), "x".repeat(5 * 1024 * 1024));
       expect(u.firstSeen("a-fresh-nonce")).to.be.a("number");
     });

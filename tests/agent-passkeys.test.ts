@@ -15,6 +15,7 @@ import { decodeCbor, verifyAssertion, verifyRegistration } from "../packages/age
 import { nextOpening, parseActionWindows, windowOpen, windowRefusal } from "../packages/agent/src/windows";
 import { ActiveCrypto } from "@activeledger/activecrypto";
 import { UPDATER_DEFAULTS, Updater, UpdaterServer, signCatalog, switchPointer } from "../packages/updater/src/updater";
+import { UpdatesClient } from "../packages/agent/src/updates";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "agent-passkeys-"));
 
@@ -676,7 +677,15 @@ describe("Node agent passkeys and approvals", () => {
         const seenFile = JSON.parse(fs.readFileSync(path.join((updater as any).config.stateDir, "first-seen.json"), "utf8"));
         expect(seenFile[raced.nonce]).to.be.a("number");
         await updater.start(JSON.parse(JSON.stringify(raced))).catch(() => undefined);
+        // The updater's /revoke bucket is full at first: the agent tries again until the cancel gets through
+        const over = (server as any).overRate.bind(server);
+        let refusedOnce = 0;
+        (server as any).overRate = (route: string) => (route === "/revoke" && refusedOnce++ < 2 ? true : over(route));
+        const retry = UpdatesClient.RETRY_MS;
+        UpdatesClient.RETRY_MS = 20;
         const late = await call("/o/approve/cancel", { body: { id: third.body.approval.id }, cookie: cookie1 });
+        UpdatesClient.RETRY_MS = retry;
+        expect(refusedOnce).to.be.at.least(3);
         expect(late.body.updater).to.include({ used: true });
         agent.approvals.markUsed({ label: "t", keyHash: "k", roles: ["approve"] } as any, raced);
         expect(agent.approvals.get(third.body.approval.id)!.state).to.equal("cancelled");
