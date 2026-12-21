@@ -240,6 +240,12 @@ export class AgentServer {
       ownersChanged: () => {
         this.ownersRead = 0;
         this.currentOwners();
+        // A new passkey is in the updater's copy at once, so the host operator can pin it (activeupdate approver-add)
+        try {
+          if (this.config.updater) this.updates.writePasskeyCopy();
+        } catch {
+          // Written again at the agent's next start and before each update start
+        }
       },
       now: options.now,
     });

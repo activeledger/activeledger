@@ -705,4 +705,42 @@ describe("Node agent passkeys and approvals", () => {
       }
     });
   });
+
+  describe("the updater's passkey copy", () => {
+    it("lists a passkey as soon as it is registered, so the host operator can pin it without restarting the agent", async () => {
+      const dir = tmp();
+      writePublicConfig({ build: 51300, dashboard: { enabled: true } }, path.join(dir, "owner", "config.public.json"));
+      fs.mkdirSync(path.join(dir, "agent-share"), { mode: 0o755 });
+      const secret = randomBytes(24).toString("base64url");
+      const agent = new AgentServer(
+        { ...AGENT_DEFAULTS, enabled: true, port: 0, nodeDir: dir, node: "http://127.0.0.1:1", rpId: "localhost", origins: ["http://localhost:1"], trustedProxies: ["127.0.0.1"], claimHash: createHash("sha256").update(secret).digest("hex"), updater: path.join(dir, "update.sock") },
+        path.join(__dirname, "../packages/agent/src"),
+        SEPARATE_USER
+      );
+      const server = await agent.listen();
+      const p = (server.address() as any).port;
+      const auth = new SoftAuthenticator("es256", "http://localhost:1", "localhost");
+      const post = (urlPath: string, body: any) =>
+        new Promise<any>((resolve, reject) => {
+          const text = JSON.stringify(body);
+          const req = http.request({ host: "127.0.0.1", port: p, path: urlPath, method: "POST", headers: { host: "localhost:1", origin: "http://localhost:1", "x-forwarded-for": "198.51.100.7", "content-type": "application/json", "content-length": String(Buffer.byteLength(text)) } }, (res) => {
+            const parts: Buffer[] = [];
+            res.on("data", (c) => parts.push(c));
+            res.on("end", () => resolve({ status: res.statusCode, body: JSON.parse(Buffer.concat(parts).toString("utf8")) }));
+          });
+          req.on("error", reject);
+          req.end(text);
+        });
+      try {
+        const copy = path.join(dir, "agent-share", "passkeys.json");
+        expect(JSON.parse(fs.readFileSync(copy, "utf8")).owners).to.deep.equal([]);
+        const begin = await post("/o/auth/claim/begin", { secret, label: "first" });
+        expect((await post("/o/auth/claim/finish", { secret, credential: auth.create(begin.body.publicKey) })).status).to.equal(200);
+        const owners = JSON.parse(fs.readFileSync(copy, "utf8")).owners;
+        expect(owners.map((o: any) => o.credentials.map((c: any) => c.id)).flat()).to.deep.equal([b64u(auth.id)]);
+      } finally {
+        await agent.close();
+      }
+    });
+  });
 });
