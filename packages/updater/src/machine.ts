@@ -200,6 +200,8 @@ export class Updater {
         this.write("catalog.accept", "ok", `sequence ${v.catalog.sequence}, signed by ${v.signers.join(", ")}`);
       }
       this.catalogCache = { at: this.now(), catalog: v.catalog, hash: v.hash, signers: v.signers };
+      // Kept for revocations when the catalog later cannot be read
+      if (!stored || v.catalog.sequence >= stored.sequence) writeJsonAtomic(this.p("last-catalog.json"), { sequence: v.catalog.sequence, revoked: v.catalog.revoked });
     } catch (e: any) {
       const code = e instanceof CatalogError ? e.code : "INTERNAL";
       if (this.catalogCache?.error?.code !== code) this.write("catalog.refuse", code, String(e?.message ?? e));
@@ -300,9 +302,11 @@ export class Updater {
    * the node's build.
    */
   private rollbackRefusal(component: string, previous: Installed, build: number | undefined, catalog: Catalog | undefined): string | undefined {
+    const known = catalog ?? readJson<{ revoked: Catalog["revoked"] } | undefined>(this.p("last-catalog.json"), undefined);
+    if (!known) return "no verified catalog has been seen, so the previous release cannot be checked against revocations";
+    if (known.revoked.some((r) => r.component === component && r.version === previous.version)) return `the previous release ${previous.version} is revoked in the signed catalog`;
     const min = this.config.catalog.minVersions[component];
     if (min && compareVersions(previous.version, min) < 0) return `the previous release ${previous.version} is below the pinned minimum ${min}`;
-    if (catalog?.revoked.some((r) => r.component === component && r.version === previous.version)) return `the previous release ${previous.version} is revoked in the signed catalog`;
     if (!this.config.refuseIfBuildIncompatible) return undefined;
     if (build === undefined) return "the node's build cannot be read, so the previous release cannot be checked against it";
     if (previous.maxBuild !== undefined && previous.maxBuild < build) return `the previous release runs up to build ${previous.maxBuild}; the node runs ${build}`;

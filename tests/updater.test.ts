@@ -1055,6 +1055,13 @@ describe("Updater (activeupdate)", () => {
       node.build = 51400;
       const prev = u.installed("engine")!.previous!;
       expect((u as any).rollbackRefusal("engine", prev, 51400, { revoked: [{ component: "engine", version: prev.version }] })).to.include("is revoked");
+      // When the catalog cannot be read, the revocations of the last verified one still apply; with none ever seen, refused
+      const last = path.join(config.stateDir, "last-catalog.json");
+      expect(JSON.parse(fs.readFileSync(last, "utf8")).sequence).to.equal(5);
+      fs.writeFileSync(last, JSON.stringify({ sequence: 6, revoked: [{ component: "engine", version: prev.version }] }));
+      expect((u as any).rollbackRefusal("engine", prev, 51400, undefined)).to.include("is revoked");
+      fs.rmSync(last);
+      expect((u as any).rollbackRefusal("engine", prev, 51400, undefined)).to.include("no verified catalog has been seen");
       config.catalog.minVersions = { engine: "5.16.0" };
       code = "";
       await u.propose("engine", "rollback").catch((e) => (code = e.code));
