@@ -73,6 +73,8 @@ export interface ApprovalRecord {
   needed: number;
   /** Approved outside the action window by two owners */
   breakGlass: boolean;
+  /** The cancel window after the last owner's grant, when more than one owner is needed */
+  cancelSeconds: number;
   owners: { keyHash: string; label: string; at: string }[];
   state: ApprovalState;
   /** The end of the cancel window: apply waits until then */
@@ -87,6 +89,8 @@ export interface ApprovalGrant {
   keyHash: string;
   credentialId: string;
   salt: string;
+  /** When the challenge was issued; signed with it, so a grant is tied to the approval's life */
+  at: string;
   challenge: string;
   assertion: { authenticatorData: string; clientDataJSON: string; signature: string; userHandle: string | null };
 }
@@ -94,8 +98,18 @@ export interface ApprovalGrant {
 /** Actions run by the updater, not by the agent */
 export const UPDATER_ACTIONS = ["update", "rollback"];
 
-/** What the challenge commits to; the challenge is the sha256 of its canonical JSON with a salt */
-export const bindingOf = (r: Pick<ApprovalRecord, "id" | "action" | "node" | "target" | "version" | "sha256" | "params" | "nonce">) => ({
+/**
+ * What the challenge commits to: every field the updater acts on. The
+ * challenge is the sha256 of the canonical JSON of {binding, salt, at}.
+ */
+export const bindingOf = (
+  r: Pick<ApprovalRecord, "id" | "action" | "node" | "target" | "version" | "sha256" | "params" | "nonce" | "issuedAt" | "expiresAt" | "needed" | "breakGlass" | "cancelSeconds">
+) => ({
+  issuedAt: r.issuedAt,
+  expiresAt: r.expiresAt,
+  needed: r.needed,
+  breakGlass: r.breakGlass,
+  cancelSeconds: r.cancelSeconds,
   id: r.id,
   action: r.action,
   node: r.node,
@@ -259,6 +273,7 @@ export class Approvals {
         expiresAt: new Date(now + APPROVAL_TTL_MS).toISOString(),
         needed: this.threshold(action),
         breakGlass: false,
+        cancelSeconds: this.config.approvalCancelSeconds,
         owners: [],
         state: "pending",
         applyAfter: null,
@@ -279,8 +294,9 @@ export class Approvals {
       return error(409, `${record.action} needs ${record.needed} owners with the approve role; this node has ${this.approvers()}`);
     }
     const salt = b64url(randomBytes(16));
-    const challenge = b64url(createHash("sha256").update(ActiveCrypto.canonicalJson({ binding: bindingOf(record), salt })).digest());
-    const issued = this.login.issue("approve", { record: joining ? undefined : record, id: record.id, sessionHash: session.idHash, ownerKeyHash: owner.keyHash, binding: bindingOf(record), salt }, challenge);
+    const at = new Date(this.now()).toISOString();
+    const challenge = b64url(createHash("sha256").update(ActiveCrypto.canonicalJson({ binding: bindingOf(record), salt, at })).digest());
+    const issued = this.login.issue("approve", { record: joining ? undefined : record, id: record.id, sessionHash: session.idHash, ownerKeyHash: owner.keyHash, binding: bindingOf(record), salt, at }, challenge);
     if (!issued) return error(503, "too many approvals in progress; try again in a minute");
     const ownCredentials = owner.credentials.map((c) => ({ type: "public-key", id: c.id }));
     return {
@@ -330,6 +346,7 @@ export class Approvals {
       keyHash: owner.keyHash,
       credentialId: asserted.credentialId,
       salt: issued.bound.salt,
+      at: issued.bound.at,
       challenge: challenge!,
       assertion: { authenticatorData: String(c.authenticatorData), clientDataJSON: String(c.clientDataJSON), signature: String(c.signature), userHandle: c.userHandle ?? null },
     });
@@ -344,7 +361,7 @@ export class Approvals {
     }
     if (record.owners.length >= record.needed) {
       record.state = "approved";
-      record.applyAfter = new Date(nowMs + (record.needed > 1 ? this.config.approvalCancelSeconds * 1000 : 0)).toISOString();
+      record.applyAfter = new Date(nowMs + (record.needed > 1 ? record.cancelSeconds * 1000 : 0)).toISOString();
     }
     this.records.set(record.id, record);
     this.audit.append({

@@ -29,7 +29,7 @@ import { APPROVAL_TTL_MS, ApprovalRecord, PasskeyStore, WebAuthnError, b64url, b
 import { UpdaterConfig } from "./config";
 import { NonceStore } from "./store";
 
-export type ApprovalCode = "NOT_APPROVED" | "EXPIRED" | "REPLAY" | "OUTSIDE_WINDOW" | "THRESHOLD" | "MISMATCH";
+export type ApprovalCode = "NOT_APPROVED" | "EXPIRED" | "REPLAY" | "OUTSIDE_WINDOW" | "THRESHOLD" | "MISMATCH" | "CANCEL_WINDOW";
 
 export class ApprovalError extends Error {
   constructor(
@@ -91,11 +91,15 @@ export const verifyApproval = (
   const owners = store.owners().filter((o) => o.roles.includes("approve") && (!pinned.size || pinned.has(o.keyHash)));
   const binding = bindingOf(record);
   const counted = new Map<string, string>();
+  let lastGrant = 0;
   for (const g of record.grants) {
     const owner = owners.find((o) => o.keyHash === g?.keyHash);
     const credential = owner?.credentials.find((c) => c.id === g?.credentialId);
     if (!owner || !credential || counted.has(owner.keyHash)) continue;
-    const challenge = b64url(createHash("sha256").update(ActiveCrypto.canonicalJson({ binding, salt: g.salt })).digest());
+    // The grant's time is signed with it and must fall inside the approval's signed life
+    const at = Date.parse(String(g.at));
+    if (!Number.isFinite(at) || at < issued - SKEW_MS || at > expires) continue;
+    const challenge = b64url(createHash("sha256").update(ActiveCrypto.canonicalJson({ binding, salt: g.salt, at: g.at })).digest());
     if (challenge !== g.challenge) continue;
     try {
       // The counter was raised by the agent when it checked the same assertion; the nonce store stops a replay here
@@ -109,6 +113,7 @@ export const verifyApproval = (
       throw e;
     }
     counted.set(owner.keyHash, owner.label);
+    lastGrant = Math.max(lastGrant, at);
   }
   const needed = Math.max(config.approvals.thresholds[expect.action] ?? 1, Number(record.needed) || 1);
   let breakGlass: string | null = null;
@@ -122,6 +127,10 @@ export const verifyApproval = (
   if (counted.size < Math.max(needed, breakGlass === "two owners" ? 2 : 1)) {
     throw new ApprovalError("THRESHOLD", `${counted.size} owner approvals verify here; ${needed} are required`);
   }
+  // The cancel window, from the signed grant times and the signed cancelSeconds
+  const needs = Math.max(needed, breakGlass === "two owners" ? 2 : 1);
+  const cancelMs = needs > 1 ? Math.max(Number(record.cancelSeconds) || 0, config.approvals.cancelSeconds ?? 0) * 1000 : 0;
+  if (now < lastGrant + cancelMs) throw new ApprovalError("CANCEL_WINDOW", `owners can cancel until ${new Date(lastGrant + cancelMs).toISOString()}`);
   return { owners: [...counted].map(([keyHash, label]) => ({ keyHash, label })), breakGlass };
 };
 

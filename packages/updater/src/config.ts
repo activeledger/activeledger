@@ -99,6 +99,8 @@ export interface UpdaterConfig {
     /** When set, only these owner key hashes count */
     owners: string[];
     thresholds: Record<string, number>;
+    /** The least cancel window after the last owner's grant when more than one owner is needed */
+    cancelSeconds: number;
     actionWindows?: ActionWindows;
     /** A break-glass file next to this config: `{until, reason}`, at most 24 hours ahead */
     breakGlass: string;
@@ -157,7 +159,7 @@ export const UPDATER_DEFAULTS: UpdaterConfig = {
   },
   catalog: { file: "", url: "", signers: [], threshold: 1, minVersions: {} },
   profile: { file: "", signers: [], threshold: 1 },
-  approvals: { passkeys: "", rpId: "", origins: [], owners: [], thresholds: {}, breakGlass: "break-glass.json" },
+  approvals: { passkeys: "", rpId: "", origins: [], owners: [], thresholds: {}, cancelSeconds: 60, breakGlass: "break-glass.json" },
   node: { stop: [], start: [], status: "http://127.0.0.1:5260/a/status", commandTimeoutMs: 60_000, log: "" },
   health: { timeoutSeconds: 120, cleanLogSeconds: 60, logFailCodes: [], maxFailed: 0, pollMs: 1000 },
   preflight: { minFreeBytes: 512 * 1024 * 1024 },

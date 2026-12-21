@@ -296,7 +296,7 @@ describe("Updater (activeupdate)", () => {
       const data = JSON.parse(fs.readFileSync(passkeys, "utf8"));
       data.owners.push(reader.owner(["read"]));
       fs.writeFileSync(passkeys, JSON.stringify(data));
-      config = { ...UPDATER_DEFAULTS, nodeId: "node1", approvals: { ...UPDATER_DEFAULTS.approvals, passkeys, rpId: "node.example", origins: ["https://node.example"], thresholds: {} } };
+      config = { ...UPDATER_DEFAULTS, nodeId: "node1", approvals: { ...UPDATER_DEFAULTS.approvals, passkeys, rpId: "node.example", origins: ["https://node.example"], thresholds: {}, cancelSeconds: 0 } };
       nonces = new NonceStore(path.join(dir, "nonces.json"));
     });
     const code = (rec: any, ex: any = expect1, now = Date.now()) => {
@@ -341,6 +341,37 @@ describe("Updater (activeupdate)", () => {
       config.approvals.owners = [b.keyHash];
       expect(code(makeApproval([a], fields))).to.equal("THRESHOLD");
       expect(code(makeApproval([b], fields))).to.equal("OK");
+    });
+
+    it("refuses an approval whose signed fields were changed after the owners signed: times, owners needed, break-glass, cancel window", () => {
+      config.approvals.thresholds = { update: 2 };
+      const rec = makeApproval([a, b], { ...fields, needed: 2 });
+      expect(code(rec)).to.equal("OK");
+      for (const change of [
+        { issuedAt: new Date(Date.now() - 1000).toISOString() },
+        { expiresAt: new Date(Date.now() + 4.5 * 60_000).toISOString() },
+        { needed: 1 },
+        { breakGlass: true },
+        { cancelSeconds: 1 },
+      ]) {
+        expect(code({ ...structuredClone(rec), ...change }), JSON.stringify(change)).to.equal("THRESHOLD");
+      }
+      // A grant whose signed time is outside the approval's life does not count
+      const stale = makeApproval([a, b], { ...fields, needed: 2 }, Date.now(), { at: new Date(Date.now() - 3600_000).toISOString() });
+      expect(code(stale)).to.equal("THRESHOLD");
+      const moved = structuredClone(rec);
+      moved.grants[0].at = new Date(Date.now() + 1000).toISOString();
+      expect(code(moved)).to.equal("THRESHOLD");
+    });
+
+    it("refuses a two-owner approval inside its cancel window, counted from the last signed grant", () => {
+      config.approvals.thresholds = { update: 2 };
+      config.approvals.cancelSeconds = 60;
+      expect(code(makeApproval([a, b], { ...fields, needed: 2 }))).to.equal("CANCEL_WINDOW");
+      const older = Date.now() - 2 * 60_000;
+      expect(code(makeApproval([a, b], { ...fields, needed: 2 }, older))).to.equal("OK");
+      // The longer of the signed window and the updater's own applies
+      expect(code(makeApproval([a, b], { ...fields, needed: 2, cancelSeconds: 600 }, older))).to.equal("CANCEL_WINDOW");
     });
 
     it("needs two distinct owners when the threshold says so; the same owner twice counts once", () => {

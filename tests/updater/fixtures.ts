@@ -103,7 +103,7 @@ export const writePasskeys = (file: string, keys: SoftPasskey[], roles?: string[
 };
 
 /** An approval record as the agent passes it, granted by `keys` */
-export const makeApproval = (keys: SoftPasskey[], fields: Record<string, any>, now = Date.now(), o: { bad?: boolean; origin?: string } = {}) => {
+export const makeApproval = (keys: SoftPasskey[], fields: Record<string, any>, now = Date.now(), o: { bad?: boolean; origin?: string; at?: string } = {}) => {
   const rec: any = {
     id: `ap_${b64u(randomBytes(9))}`,
     action: "update",
@@ -117,6 +117,7 @@ export const makeApproval = (keys: SoftPasskey[], fields: Record<string, any>, n
     expiresAt: new Date(now + 4 * 60_000).toISOString(),
     needed: 1,
     breakGlass: false,
+    cancelSeconds: 0,
     owners: [],
     state: "approved",
     applyAfter: new Date(now).toISOString(),
@@ -126,8 +127,9 @@ export const makeApproval = (keys: SoftPasskey[], fields: Record<string, any>, n
   };
   for (const k of keys) {
     const salt = b64u(randomBytes(16));
-    const challenge = b64u(createHash("sha256").update(ActiveCrypto.canonicalJson({ binding: bindingOf(rec), salt })).digest());
-    rec.grants.push({ keyHash: k.keyHash, credentialId: k.id, salt, challenge, assertion: k.assert(challenge, o) });
+    const at = o.at ?? rec.issuedAt;
+    const challenge = b64u(createHash("sha256").update(ActiveCrypto.canonicalJson({ binding: bindingOf(rec), salt, at })).digest());
+    rec.grants.push({ keyHash: k.keyHash, credentialId: k.id, salt, at, challenge, assertion: k.assert(challenge, o) });
     rec.owners.push({ keyHash: k.keyHash, label: k.label, at: rec.issuedAt });
   }
   return rec;
