@@ -32,6 +32,7 @@ import {
   switchPointer,
   tarballUrl,
   updaterStartRefusal,
+  loadUpdaterConfig,
   verifyApproval,
   verifyCatalog,
 } from "../packages/updater/src/updater";
@@ -296,7 +297,7 @@ describe("Updater (activeupdate)", () => {
       const data = JSON.parse(fs.readFileSync(passkeys, "utf8"));
       data.owners.push(reader.owner(["read"]));
       fs.writeFileSync(passkeys, JSON.stringify(data));
-      config = { ...UPDATER_DEFAULTS, nodeId: "node1", approvals: { ...UPDATER_DEFAULTS.approvals, passkeys, rpId: "node.example", origins: ["https://node.example"], thresholds: {}, cancelSeconds: 0 } };
+      config = { ...UPDATER_DEFAULTS, nodeId: "node1", approvals: { ...UPDATER_DEFAULTS.approvals, passkeys, rpId: "node.example", origins: ["https://node.example"], thresholds: {}, cancelSeconds: 0, owners: [a.keyHash, b.keyHash, reader.keyHash] } };
       nonces = new NonceStore(path.join(dir, "nonces.json"));
     });
     const code = (rec: any, ex: any = expect1, now = Date.now()) => {
@@ -355,6 +356,9 @@ describe("Updater (activeupdate)", () => {
       config.approvals.owners = [b.keyHash];
       expect(code(makeApproval([a], fields))).to.equal("THRESHOLD");
       expect(code(makeApproval([b], fields))).to.equal("OK");
+      // No owner pinned: no approval counts, whatever the passkey copy holds
+      config.approvals.owners = [];
+      expect(code(makeApproval([a, b], fields))).to.equal("THRESHOLD");
     });
 
     it("refuses an approval whose signed fields were changed after the owners signed: times, owners needed, break-glass, cancel window", () => {
@@ -442,6 +446,15 @@ describe("Updater (activeupdate)", () => {
   });
 
   describe("start check", () => {
+    it("refuses an enabled config that pins no owners", () => {
+      const dir = tmp();
+      const base: any = { enabled: true, nodeId: "n", target: TARGET, catalog: { file: "c.json", signers: SIGNERS, threshold: 1 }, node: { stop: ["/bin/true"], start: ["/bin/true"] }, approvals: { passkeys: "/p.json", rpId: "node.example", origins: ["https://node.example"] } };
+      fs.writeFileSync(path.join(dir, "u.json"), JSON.stringify(base));
+      expect(() => loadUpdaterConfig(path.join(dir, "u.json"))).to.throw("approvals.owners");
+      fs.writeFileSync(path.join(dir, "u.json"), JSON.stringify({ ...base, approvals: { ...base.approvals, owners: ["a".repeat(64)] } }));
+      expect(loadUpdaterConfig(path.join(dir, "u.json")).approvals.owners).to.have.length(1);
+    });
+
     it("refuses root, a config or its folder the updater can write, a writable or missing passkey copy, and an install folder it cannot write", () => {
       const c: UpdaterConfig = { ...UPDATER_DEFAULTS, configFile: "/etc/activeledger/update.json", installRoot: "/opt/al", approvals: { ...UPDATER_DEFAULTS.approvals, passkeys: "/srv/agent-share/passkeys.json" } };
       const host = (o: any = {}) => ({ uid: () => 1001, canWrite: (f: string) => f === "/opt/al", exists: () => true, ...o });
@@ -598,7 +611,7 @@ describe("Updater (activeupdate)", () => {
         registry: `https://127.0.0.1:${regPort}`,
         npm: [process.execPath, path.join(dir, "npm.js")],
         catalog: { file: catalogFile, url: "", signers: SIGNERS, threshold: 2, minVersions: {} },
-        approvals: { ...UPDATER_DEFAULTS.approvals, passkeys, rpId: "node.example", origins: ["https://node.example"], thresholds: {} },
+        approvals: { ...UPDATER_DEFAULTS.approvals, passkeys, rpId: "node.example", origins: ["https://node.example"], thresholds: {}, owners: [owner.keyHash] },
         node: { stop: ctl("stop"), start: ctl("start"), status: `http://127.0.0.1:${nodePort}/a/status`, commandTimeoutMs: 5000, log: path.join(currentDir, "node.log") },
         health: { timeoutSeconds: 1.5, cleanLogSeconds: 0.2, logFailCodes: ["E_FATAL"], maxFailed: 0, pollMs: 50 },
         preflight: { minFreeBytes: 1 },

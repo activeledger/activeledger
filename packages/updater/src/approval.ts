@@ -91,7 +91,8 @@ export const verifyApproval = (
   const store = new PasskeyStore(config.approvals.passkeys);
   store.reload();
   const pinned = new Set(config.approvals.owners);
-  const owners = store.owners().filter((o) => o.roles.includes("approve") && (!pinned.size || pinned.has(o.keyHash)));
+  // Only owners pinned in this root-owned config count; the copy the agent writes supplies their public keys
+  const owners = store.owners().filter((o) => o.roles.includes("approve") && pinned.has(o.keyHash));
   const binding = bindingOf(record);
   const counted = new Map<string, string>();
   let lastGrant = 0;

@@ -619,7 +619,7 @@ describe("Node agent passkeys and approvals", () => {
         target: "linux-x64-node24",
         registry: "https://127.0.0.1:1",
         catalog: { file: path.join(ud, "catalog.json"), url: "", signers: [{ id: "r1", publicPem: signer.publicKey.export({ type: "spki", format: "pem" }).toString() }], threshold: 1, minVersions: {} },
-        approvals: { ...UPDATER_DEFAULTS.approvals, passkeys: path.join(dir, "agent-share", "passkeys.json"), rpId: "localhost", origins: config.origins, thresholds: {} },
+        approvals: { ...UPDATER_DEFAULTS.approvals, passkeys: path.join(dir, "agent-share", "passkeys.json"), rpId: "localhost", origins: config.origins, thresholds: {}, owners: agent.login.owners().map((o) => o.keyHash) },
         node: { ...UPDATER_DEFAULTS.node, stop: ["/bin/true"], start: ["/bin/true"], status: "http://127.0.0.1:1/a/status" },
         preflight: { minFreeBytes: 1 },
       };

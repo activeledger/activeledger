@@ -96,7 +96,7 @@ export interface UpdaterConfig {
     passkeys: string;
     rpId: string;
     origins: string[];
-    /** When set, only these owner key hashes count */
+    /** The owner key hashes whose approvals count; required, and only these are read from the passkey copy */
     owners: string[];
     thresholds: Record<string, number>;
     /** The least cancel window after the last owner's grant when more than one owner is needed */
@@ -198,6 +198,9 @@ export const configRefusal = (c: UpdaterConfig): string | undefined => {
   if (!c.nodeId) return "nodeId is required (the node's identity hash)";
   if (!c.approvals.passkeys) return "approvals.passkeys is required";
   if (!c.approvals.rpId || !c.approvals.origins.length) return "approvals.rpId and approvals.origins are required";
+  if (!Array.isArray(c.approvals.owners) || !c.approvals.owners.length || !c.approvals.owners.every((h) => typeof h === "string" && /^[0-9a-f]{64}$/.test(h))) {
+    return "approvals.owners must list the key hashes of the owners whose approvals count (sha256 hex)";
+  }
   if (!isCommand(c.npm)) return "npm must be an argument array";
   for (const [name, cmd] of [["node.stop", c.node.stop], ["node.start", c.node.start]] as const) {
     if (!isCommand(cmd)) return `${name} must be an argument array`;
