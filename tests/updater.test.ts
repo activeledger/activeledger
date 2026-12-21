@@ -943,6 +943,21 @@ describe("Updater (activeupdate)", () => {
       const phases = fs.readFileSync(calls, "utf8").trim().split("\n").map((l) => JSON.parse(l).phase);
       expect(phases).to.deep.equal(["preflight", "apply", "health", "rollback"]);
       expect(JSON.parse(fs.readFileSync(calls, "utf8").split("\n")[0]).approval).to.include({ version: "2.4.0", sha256: sha });
+
+      // After a restart in health: health is sent again, then rollback when it fails; with a passing handler the run completes
+      const stateFile = path.join(config.stateDir, "state.json");
+      const state = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+      for (const [m, outcome, tailPhases] of [["fail-health", "rolled-back", ["health", "rollback"]], ["ok", "done", ["health"]]] as const) {
+        fs.writeFileSync(mode, m);
+        fs.writeFileSync(calls, "");
+        state.run = { ...state.history.at(-1), phase: "health", outcome: "running", endedAt: null, error: null };
+        fs.writeFileSync(stateFile, JSON.stringify(state));
+        const again = new Updater(config, { ca });
+        again.resume();
+        await again.settled();
+        expect((await again.status()).run.outcome).to.equal(outcome);
+        expect(fs.readFileSync(calls, "utf8").trim().split("\n").map((l) => JSON.parse(l).phase)).to.deep.equal(tailPhases);
+      }
     });
 
     it("serves the agent over a Unix socket of mode 0660, and refuses a build raise there", async () => {

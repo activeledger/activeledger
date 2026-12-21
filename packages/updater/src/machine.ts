@@ -869,6 +869,17 @@ export class Updater {
     this.driving = (async () => {
       try {
         if (run.phase === "rolling-back") return await this.rollback(run);
+        if (run.kind === "external") {
+          // The handler's own record decides: health is sent again, and rollback when it fails
+          const r = await this.handlerPhase(run, "health");
+          if (!r.ok) {
+            this.step(run, "health", false, `handler health after restart: ${r.code}`);
+            run.error = { code: r.code === "TIMEOUT" ? "TIMEOUT" : "HEALTH_FAILED", message: `handler health: ${r.code}` };
+            return await this.rollback(run);
+          }
+          this.step(run, "health", true, "handler health passed after restart");
+          return await this.finish(run);
+        }
         const pointed = readPointer(this.config.installRoot, run.component);
         const onTarget = !!run.to.dir && pointed === path.resolve(run.to.dir);
         run.switched = onTarget;
