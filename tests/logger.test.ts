@@ -507,12 +507,28 @@ describe("JsonLog (log.format \"json\", log.file)", () => {
     expect(j[0]).to.include({ code: "1610", msg: "from the engine" });
     expect(j[0]).to.not.have.property("vm");
     expect(j[1]).to.include({ code: "1610", level: "DEBUG" });
-    // Back to text: log is the class's own method again, as it was
+    // Back to text (tests): log gives the class's own method again
     JsonLog.reset();
-    const now = Object.getOwnPropertyDescriptor(ActiveLogger, "log")!;
-    const before = Object.getOwnPropertyDescriptor(OldLogger, "log")!;
-    expect({ ...now, value: undefined }).to.deep.equal({ ...before, value: undefined });
-    expect(String(now.value)).to.equal(String(before.value));
+    expect(String((ActiveLogger as any).log)).to.equal(String((OldLogger as any).log));
+  });
+
+  it("cannot have log redefined, and gives contract code a handler that writes as the contract's", () => {
+    const lines: string[] = [];
+    JsonLog.configure({ format: "json" }, (l) => lines.push(l));
+    let handed: any;
+    JsonLog.asContract(() => {
+      expect(() => Object.defineProperty(ActiveLogger, "log", { value: () => undefined })).to.throw(TypeError);
+      handed = (ActiveLogger as any).log;
+    });
+    expect(Object.getOwnPropertyDescriptor(ActiveLogger, "log")!.configurable).to.equal(false);
+    // Called later from outside contract code, what the contract was handed still writes as the contract's
+    handed("ERROR", 91, console.error, { code: 1610 }, "kept and called later");
+    ActiveLogger.error({ code: 1610 }, "from the engine");
+    const j = lines.map((l) => JSON.parse(l));
+    expect(j[0]).to.include({ vm: true, msg: "kept and called later" });
+    expect(j[0]).to.not.have.property("code");
+    expect(j[1]).to.include({ code: "1610", msg: "from the engine" });
+    expect(j[1]).to.not.have.property("vm");
   });
 
   it("marks a line written by a getter or toJSON of a contract's value the host runs outside contract code", () => {

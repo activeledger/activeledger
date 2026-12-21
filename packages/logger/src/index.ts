@@ -436,8 +436,12 @@ export interface LogConfig {
 
 /** The text handler, as the class above has it; JSON lines replace it only after configure() turns them on */
 const textLog = (ActiveLogger as any).log;
-/** How the class has `log` (a static method: writable, configurable, not enumerable), to put it back as it was */
-const textLogDescriptor = Object.getOwnPropertyDescriptor(ActiveLogger, "log")!;
+/** The JSON handler configure() made; what the log accessor gives engine code */
+let jsonHandler: ((...args: any[]) => void) | undefined;
+/** What code assigned to ActiveLogger.log since JSON lines were turned on: used only while contract code runs */
+let assignedLog: unknown;
+let hasAssignedLog = false;
+let logAccessor = false;
 /** Set while contract code runs (JSON lines on only): what is logged then, or later from what it started, is the contract's */
 const contractRun = new AsyncLocalStorage<true>();
 /** Values that came out of contract code (thrown or rejected), marked with JsonLog.fromContract */
@@ -541,6 +545,36 @@ const openLogFile = (file: string): number => {
   return fd;
 };
 
+/** The handler contract code gets when it reads ActiveLogger.log: it always writes as the contract's */
+const contractHandler = (...args: any[]): void => {
+  I.run(contractRun, true, () => (jsonHandler ? jsonHandler(...args) : Reflect.apply(textLog, ActiveLogger, args)));
+};
+
+/**
+ * ActiveLogger's methods call ActiveLogger.log. With JSON lines on it becomes
+ * an accessor, once, that cannot be redefined: engine code gets the JSON
+ * handler; contract code gets what it assigned (its own calls use it, as with
+ * text lines) or a handler that writes as the contract's. Off (and before
+ * configure() turns JSON lines on), log is the class's own method, untouched.
+ */
+const installLogAccessor = (): void => {
+  if (logAccessor) return;
+  Object.defineProperty(ActiveLogger, "log", {
+    configurable: false,
+    enumerable: false,
+    get: () => {
+      if (!jsonOn) return hasAssignedLog ? assignedLog : textLog;
+      if (I.getStore(contractRun) === true) return hasAssignedLog ? assignedLog : contractHandler;
+      return jsonHandler;
+    },
+    set: (value: unknown) => {
+      assignedLog = value;
+      hasAssignedLog = true;
+    },
+  });
+  logAccessor = true;
+};
+
 /**
  * Opt-in JSON log lines (log.format "json", log.file). ActiveLogger itself,
  * the object contract code is given, is the same class as without them:
@@ -598,20 +632,8 @@ export const JsonLog = {
     const handler = (level: string, _colour: number, _logFn: unknown, p1: any, p2?: any, trace = false): void => {
       write(line(level, p1, p2, trace));
     };
-    // ActiveLogger's methods call ActiveLogger.log. Contract code may assign it (as it can in text mode); what it
-    // assigns is what it reads back and what its own calls use, while contract code runs. The engine's lines
-    // keep this handler
-    let assigned: unknown;
-    let hasAssigned = false;
-    Object.defineProperty(ActiveLogger, "log", {
-      configurable: true,
-      enumerable: false,
-      get: () => (hasAssigned && contractRun.getStore() === true ? assigned : handler),
-      set: (value: unknown) => {
-        assigned = value;
-        hasAssigned = true;
-      },
-    });
+    jsonHandler = handler;
+    installLogAccessor();
     jsonOn = true;
   },
 
@@ -705,7 +727,10 @@ export const JsonLog = {
 
   /** Back to text lines (tests) */
   reset(): void {
-    Object.defineProperty(ActiveLogger, "log", { ...textLogDescriptor, value: textLog });
+    // The accessor stays (it cannot be removed); with jsonOn false it gives the text handler
+    jsonHandler = undefined;
+    assignedLog = undefined;
+    hasAssignedLog = false;
     contractDirs.length = 0;
     jsonOn = false;
     if (jsonFd !== undefined) {
