@@ -1,6 +1,10 @@
-# @activeledger/activeupdate
+<img src="https://raw.githubusercontent.com/activeledger/activeledger/master/docs/assets/Asset-23.png" alt="Activeledger" width="300"/>
 
-The node updater (preview). It installs engine and agent releases, and runs the handlers of external components, after the node's owners approve each one with a passkey in the dashboard. It requires Node.js 24 or later.
+# Activeupdate
+
+The node updater (preview), part of the node-owner dashboard (design: `docs/design/node-owner-dashboard.md` in the Activeledger repository). Activeledger documentation: https://activeledger.github.io/activeledger/
+
+The updater installs engine and agent releases, and runs the handlers of external components, after the node's owners approve each one with a passkey in the dashboard. It requires Node.js 24 or later.
 
 - It runs as the **node user**, the owner of the install folder, never as root. It refuses to start as root, with a config file (or its folder) it can write, or with a passkey copy it can write.
 - It verifies every approval **itself**: the agent passes the approval as granted, with each owner's salt, grant time and WebAuthn assertion; the updater checks each assertion again against the owners' public keys, counts only credentials pinned in its own config, and checks the node, action, component, version, target and hash, the expiry, the cancel window, single use, the action window and the owner threshold.

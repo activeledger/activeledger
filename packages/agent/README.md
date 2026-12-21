@@ -4,7 +4,7 @@
 
 A read-only status service for the owner of an Activeledger node, and a small status page it serves. It is the first slice of the node-owner dashboard (design: `docs/design/node-owner-dashboard.md` in the Activeledger repository). Activeledger documentation: https://activeledger.github.io/activeledger/
 
-The agent is **off** unless its own config says `"enabled": true`. It changes nothing on the node. Reads are `GET`s, signed by an owner key or sent with a passkey session; the only `POST` routes sign in with a passkey and grant step-up approvals, and no approval in this version acts on the node.
+The agent is **off** unless its own config says `"enabled": true`. It changes nothing on the node. Reads are `GET`s, signed by an owner key or sent with a passkey session; the only `POST` routes sign in with a passkey and grant step-up approvals; only the updater (see Updates below) acts on an approved update or rollback, after verifying it itself.
 
 ## Requirements
 
