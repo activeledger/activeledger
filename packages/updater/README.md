@@ -103,6 +103,10 @@ A run that cannot finish or roll back ends `halted` and the updater takes no new
 sudo -u <node user> activeupdate clear-halt --config /etc/activeledger/update.json
 ```
 
+If the host clock ran ahead and was set right, approvals are refused (`CLOCK`) until real time passes the highest time the updater saw, or until `activeupdate clear-clock` is run on the host.
+
+Trusted files (config, npmrc, profile, catalog file, registry CA and every absolute handler argument) and every folder above them must be owned by root and not writable by group or others (sticky folders allowed); a symbolic link on the way must be root-owned, and the folders above its target are checked too.
+
 ## Catalog commands (for the release holder)
 
 ```
