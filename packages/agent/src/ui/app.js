@@ -88,7 +88,10 @@ const hello = async () => {
   await idb("readwrite", (s) => s.put(id, "lastAgentId"));
   return id;
 };
-const stateKey = (name) => `${name}:${agentId}`;
+const stateKey = (name) => {
+  if (!agentId) throw new Error("No agent id yet, so there is no state key.");
+  return `${name}:${agentId}`;
+};
 const loadKey = async () => {
   if (!agentId) await hello();
   if (agentWarning) return null;
@@ -100,6 +103,7 @@ const makeKey = async () => {
   const pem = toPem(await crypto.subtle.exportKey("spki", pair.publicKey));
   const record = { privateKey: pair.privateKey, pem, hash: await sha256hex(pem) };
   if (!agentId) await hello();
+  if (!agentId) throw new Error("The agent id is not acknowledged, so the key is not saved.");
   await idb("readwrite", (s) => s.put(record, stateKey("owner")));
   owner = record;
   return record;
@@ -258,7 +262,13 @@ const groupAudit = (entries) => {
 // warning stays until it is acknowledged, which keeps the head now seen. An
 // anchor kept off this machine is slice 3.
 let pendingHead;
-const checkAuditHead = async (audit) => {
+// A check already running is shared, so two refreshes do not race on pendingHead
+let headCheck;
+const checkAuditHead = (audit) => {
+  if (!headCheck) headCheck = checkAuditHeadOnce(audit).finally(() => (headCheck = undefined));
+  return headCheck;
+};
+const checkAuditHeadOnce = async (audit) => {
   const head = audit?.chain?.head;
   pendingHead = undefined;
   if (!head) return "";
