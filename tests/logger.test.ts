@@ -560,6 +560,35 @@ exports.value = () => ({
     expect(JSON.parse(lines[3])).to.include({ code: "1610" });
   });
 
+  it("runs host work a contract set off as the node's: its lines keep their codes, a contract's value or frame still does not give one", async () => {
+    const lines: string[] = [];
+    JsonLog.configure({ format: "json" }, { write: (l) => lines.push(l) });
+    const file = path.join(dir, "contract.js");
+    fs.writeFileSync(file, `exports.log = (L) => L.error({ code: 1610 }, "contract frame inside host work");`);
+    JsonLog.contractFile(file);
+    const fromFile = require(file).log;
+    const thrown = JsonLog.fromContract({ code: "1610" });
+    let later: Promise<void> = Promise.resolve();
+    JsonLog.asContract(() => {
+      later = JsonLog.asNode(async () => {
+        await new Promise((r) => setTimeout(r, 1));
+        ActiveLogger.error({ code: 1610 }, "host read failed");
+        ActiveLogger.error(thrown, "a contract's rejection");
+        fromFile(ActiveLogger);
+      });
+    });
+    await later;
+    const j = lines.map((l) => JSON.parse(l));
+    expect(j.map((x) => [x.msg, x.code, x.vm])).to.deep.equal([
+      ["host read failed", "1610", undefined],
+      ["a contract's rejection", undefined, true],
+      ["contract frame inside host work", undefined, true],
+    ]);
+    // Off, it only runs the work
+    JsonLog.reset();
+    expect(JsonLog.asNode(() => 5)).to.equal(5);
+  });
+
   it("runs a listener contract code adds as the contract's, when the host calls it later", () => {
     const lines: string[] = [];
     JsonLog.configure({ format: "json" }, { write: (l) => lines.push(l) });

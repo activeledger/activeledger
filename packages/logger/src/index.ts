@@ -881,6 +881,17 @@ export const JsonLog = {
     return jsonOn ? I.run(contractRun, true, fn) : fn();
   },
 
+  /**
+   * Runs host work that contract code set off (a read it asked for, a
+   * rejection handler) outside the contract's context, so the engine's own
+   * lines keep their codes. A value that came out of contract code is still
+   * marked, and code from a contract's folder on the stack still makes a line
+   * the contract's. Otherwise just runs it.
+   */
+  asNode<T>(fn: () => T): T {
+    return jsonOn ? I.exit(contractRun, fn) : fn();
+  },
+
   /** A callback contract code hands the host (a listener): with JSON lines on, it runs as the contract's when called */
   bind<F extends (...args: any[]) => any>(fn: F): F {
     if (!jsonOn || I.getStore(contractRun) !== true) return fn;

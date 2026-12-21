@@ -58,6 +58,8 @@ exports.default = Thrower;
 `;
   let dir: string;
   let location: string;
+  let defaultLocation: string;
+  let defaultDir: string;
   let vm: VirtualMachine;
   let n = 0;
   const lines: string[] = [];
@@ -67,6 +69,10 @@ exports.default = Thrower;
     dir = fs.mkdtempSync(path.join(os.tmpdir(), "log-contract-codes-"));
     location = path.join(dir, "thrower.js");
     fs.writeFileSync(location, source);
+    // The node's own (default namespace) contracts live elsewhere and are trusted
+    defaultDir = fs.mkdtempSync(path.join(os.tmpdir(), "log-contract-codes-default-"));
+    defaultLocation = path.join(defaultDir, "thrower.js");
+    fs.writeFileSync(defaultLocation, source);
     installSandbox();
     ActiveOptions.set("contractCheckTimeout", 5000);
     ActiveLogger.enableDebug = true;
@@ -80,6 +86,7 @@ exports.default = Thrower;
     if (saved.timeout === undefined) delete (ActiveOptions as any).config.contractCheckTimeout;
     else ActiveOptions.set("contractCheckTimeout", saved.timeout);
     fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(defaultDir, { recursive: true, force: true });
   });
 
   beforeEach(() => {
@@ -87,10 +94,10 @@ exports.default = Thrower;
     VirtualMachine.registerIsolateBackend(null);
   });
 
-  const start = async (mode: string) => {
+  const start = async (mode: string, namespace = "ns") => {
     const umid = `umid-log-${n++}`;
     await vm.initialise(
-      { contractLocation: location, umid, date: new Date(), remoteAddress: "10.0.0.9", transaction: { $namespace: "ns", $contract: "c", $entry: mode, $i: {}, $o: {} } as any, signatures: {} as any, inputs: [] as any, outputs: [] as any, readonly: {} as any, key: 1 } as any,
+      { contractLocation: namespace === "default" ? defaultLocation : location, umid, date: new Date(), remoteAddress: "10.0.0.9", transaction: { $namespace: namespace, $contract: "c", $entry: mode, $i: {}, $o: {} } as any, signatures: {} as any, inputs: [] as any, outputs: [] as any, readonly: {} as any, key: 1 } as any,
       "thrower"
     );
     return umid;
@@ -158,6 +165,20 @@ exports.default = Thrower;
       expect(j, j.msg).to.include({ vm: true });
       expect(j, j.msg).to.not.have.property("code");
     }
+  });
+
+  it("keeps the codes of what the node's own default namespace contracts log", async () => {
+    lines.length = 0;
+    const umid = await start("log", "default");
+    await vm.verify(false, umid).then(
+      () => undefined,
+      () => undefined
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    const own = lines.map((l) => JSON.parse(l)).filter((j) => j.msg === "a contract logs an engine code");
+    expect(own).to.have.length(1);
+    expect(own[0]).to.include({ code: "1610" });
+    expect(own[0]).to.not.have.property("vm");
   });
 
   it("still gives an engine error its code", () => {

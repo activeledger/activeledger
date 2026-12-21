@@ -277,7 +277,8 @@ export class VirtualMachine
    * @private
    */
   private sandboxed<T>(umid: string, fn: () => T): T {
-    if (!JsonLog.enabled) return this.runContract(umid, fn);
+    // The node's own (default namespace) contracts are trusted, as runContract and the security scan treat them
+    if (!JsonLog.enabled || this.contractReferences?.[umid]?.tx?.$namespace === "default") return this.runContract(umid, fn);
     // With JSON log lines on: what contract code logs is marked as the contract's, and what it throws is
     // marked so its line carries no code (the same value is thrown on). A rejection is marked where it is caught
     return JsonLog.asContract(() => {
@@ -786,7 +787,7 @@ export class VirtualMachine
             );
           }
           if (!this.contracts[payload.contractLocation]) {
-            JsonLog.contractFile(payload.contractLocation);
+            if (payload.transaction.$namespace !== "default") JsonLog.contractFile(payload.contractLocation);
             this.contracts[payload.contractLocation] = await backend.load(
               payload.contractLocation
             );
@@ -803,7 +804,7 @@ export class VirtualMachine
             // Fetch Contract Constructable
             if (!this.contracts[payload.contractLocation]) {
               // With JSON log lines on: code from the contract's folder on the stack marks a line as the contract's
-              JsonLog.contractFile(payload.contractLocation);
+              if (payload.transaction.$namespace !== "default") JsonLog.contractFile(payload.contractLocation);
               this.contracts[payload.contractLocation] = require(payload.contractLocation).default;
             }
 
@@ -1350,8 +1351,8 @@ export class VirtualMachine
       // object whose toString or indexOf is the contract's own code, which would
       // run outside the sandbox.
       const umid = String(umidIn), streamId = String(streamIdIn);
-      // Host work: never inside the contract's egress sandbox
-      return runUnsandboxed(async () => {
+      // Host work: never inside the contract's egress sandbox, and its log lines are the engine's
+      return JsonLog.asNode(() => runUnsandboxed(async () => {
         // Volatile is per node. A hybrid reads its own copy, as every node
         // does; what a contract does with a value that may differ is up to
         // the contract.
@@ -1373,7 +1374,7 @@ export class VirtualMachine
         } catch (error) {
           this.emitter.emit(`volatileFetched-${umid}${streamId}`, error);
         }
-      });
+      }));
     });
   }
 
@@ -1386,8 +1387,8 @@ export class VirtualMachine
     this.emitter.on("getStreamData", (umidIn: string, streamIdIn: string) => {
       // As getVolatile: plain strings, made inside the contract's sandbox
       const umid = String(umidIn), streamId = String(streamIdIn);
-      // Host work: never inside the contract's egress sandbox
-      return runUnsandboxed(async () => {
+      // Host work: never inside the contract's egress sandbox, and its log lines are the engine's
+      return JsonLog.asNode(() => runUnsandboxed(async () => {
         try {
           const db = this.executions[umid]?.db || this.db;
           const data: ActiveDefinitions.IStream = await this.contractRead(
@@ -1403,7 +1404,7 @@ export class VirtualMachine
         } catch (error) {
           this.emitter.emit(`getStreamDataFetched-${umid}${streamId}`, error);
         }
-      });
+      }));
     });
   }
 

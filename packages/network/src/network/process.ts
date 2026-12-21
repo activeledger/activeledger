@@ -687,23 +687,28 @@ class Processor {
     process.on("unhandledRejection", (reason: Error) => {
       // Most often a contract's: never a code in a JSON log line
       JsonLog.fromContract(reason);
-      const handlers = Object.values(this.unhandledRejection);
-      if (!handlers.length) {
-        // Nothing is in flight to blame (a contract's late rejection after its
-        // transaction was cleared, or one in idle time). Say so rather than
-        // swallow it.
-        ActiveLogger.error(reason, "UnhandledRejection (no transaction in flight)");
-        return;
-      }
-      for (const handler of handlers) {
-        // One transaction's handler failing must not stop the others hearing it
-        try {
-          handler(reason);
-        } catch (error) {
-          ActiveLogger.error(error, "UnhandledRejection handler failed");
-        }
-      }
+      // Handled as the node, not inside the context of the code that rejected: the reason itself stays marked
+      JsonLog.asNode(() => this.onRejection(reason));
     });
+  }
+
+  private onRejection(reason: Error): void {
+    const handlers = Object.values(this.unhandledRejection);
+    if (!handlers.length) {
+      // Nothing is in flight to blame (a contract's late rejection after its
+      // transaction was cleared, or one in idle time). Say so rather than
+      // swallow it.
+      ActiveLogger.error(reason, "UnhandledRejection (no transaction in flight)");
+      return;
+    }
+    for (const handler of handlers) {
+      // One transaction's handler failing must not stop the others hearing it
+      try {
+        handler(reason);
+      } catch (error) {
+        ActiveLogger.error(error, "UnhandledRejection handler failed");
+      }
+    }
   }
 
   /**
