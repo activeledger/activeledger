@@ -42,6 +42,8 @@ export interface Installed {
   integrity: string | null;
   maxBuild?: number;
   installedAt: string;
+  /** External components: the backup the handler answered at apply */
+  backup?: { sha256: string; id: string };
 }
 
 export interface InstalledRecord extends Installed {

@@ -1252,6 +1252,23 @@ describe("Updater (activeupdate)", () => {
         expect((await again.status()).run.outcome).to.equal(outcome);
         expect(fs.readFileSync(calls, "utf8").trim().split("\n").map((l) => JSON.parse(l).phase)).to.deep.equal(tailPhases);
       }
+      // Return to previous for an external component: 2.5.0 replaces 2.4.0, then the owners go back; the handler gets action rollback and the backup it answered
+      fs.writeFileSync(mode, "ok");
+      const sha25 = "d".repeat(64);
+      fs.writeFileSync(config.catalog.file, JSON.stringify(signed(baseCatalog([{ component: "gateway", kind: "external", version: "2.5.0", target: TARGET, integrity: undefined, sha256: sha25 }], { sequence: 7 }))));
+      const u2 = new Updater(config, { ca });
+      await u2.start(makeApproval([owner], { version: "2.5.0", sha256: sha25, params: { component: "gateway", integrity: null } }));
+      await u2.settled();
+      expect((await u2.status()).run).to.include({ outcome: "done" });
+      const back = await u2.propose("gateway", "rollback");
+      expect(back).to.include({ version: "2.4.0" });
+      fs.writeFileSync(calls, "");
+      await u2.start(makeApproval([owner], { action: "rollback", version: "2.4.0", sha256: null, params: { component: "gateway", integrity: null } }));
+      await u2.settled();
+      expect((await u2.status()).run).to.include({ outcome: "done", action: "rollback" });
+      const applied = fs.readFileSync(calls, "utf8").trim().split("\n").map((l) => JSON.parse(l)).find((r) => r.phase === "apply");
+      expect(applied.approval.action).to.equal("rollback");
+      expect(applied.backup).to.deep.equal({ sha256: "b".repeat(64), id: "before-2.5.0" });
       // An older signed profile, or the same sequence with other content, is refused
       writeProfile({}, 1);
       expect(() => (u as any).profile()).to.throw("lower than");

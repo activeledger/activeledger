@@ -71,7 +71,9 @@ export interface Run {
   owners: { keyHash: string; label: string }[];
   breakGlass: string | null;
   from: Installed | null;
-  to: { version: string; target: string; integrity: string | null; sha256: string | null; dir: string | null; maxBuild?: number; notes: string; entry: CatalogEntry | null };
+  to: { version: string; target: string; integrity: string | null; sha256: string | null; dir: string | null; maxBuild?: number; notes: string; entry: CatalogEntry | null; backup?: { sha256: string; id: string } };
+  /** External components: the backup the handler answered at apply */
+  handlerBackup?: { sha256: string; id: string };
   phase: Phase;
   outcome: Outcome;
   steps: Step[];
@@ -369,7 +371,7 @@ export class Updater {
       const build = (await this.nodeStatus().catch(() => undefined))?.node?.build;
       const refusal = this.rollbackRefusal(component, inst.previous, build, (await this.catalog().catch(() => undefined))?.catalog);
       if (refusal) throw new UpdateError("BUILD", refusal);
-      to = { version: inst.previous.version, target: this.config.target, integrity: inst.previous.integrity, sha256: null, dir: inst.previous.dir, maxBuild: inst.previous.maxBuild, notes: "return to previous", entry: null };
+      to = { version: inst.previous.version, target: this.config.target, integrity: inst.previous.integrity, sha256: null, dir: inst.previous.dir || null, maxBuild: inst.previous.maxBuild, notes: "return to previous", entry: null, ...(inst.backup ? { backup: inst.backup } : {}) };
     } else {
       const c = await this.catalog(true);
       if (!c.catalog) throw new UpdateError(c.error?.code ?? "CATALOG", `the catalog is not usable: ${c.error?.message ?? "unknown"}`);
@@ -640,6 +642,11 @@ export class Updater {
   private async stage(run: Run): Promise<void> {
     run.phase = "stage";
     if (run.action === "rollback") {
+      if (run.kind === "external") {
+        // There is no folder: the handler returns to the previous release in its own apply, given action rollback and the backup
+        this.step(run, "stage", true, `the handler returns to ${run.to.version}${run.to.backup ? ` (backup ${run.to.backup.id})` : ""}`);
+        return;
+      }
       if (!run.to.dir || !releaseComplete(run.to.dir)) throw new StepFailure("PRECONDITION", "the previous release folder is not complete");
       this.step(run, "stage", true, `previous release ${run.to.version} is in place`);
       return;
@@ -722,6 +729,10 @@ export class Updater {
     if (run.kind === "external") {
       const r = await this.handlerPhase(run, "apply");
       if (!r.ok) throw new StepFailure(r.code === "TIMEOUT" ? "TIMEOUT" : "APPLY_FAILED", `handler apply: ${r.code}`);
+      if (r.backup) {
+        run.handlerBackup = r.backup;
+        this.save();
+      }
       this.step(run, "apply", true, "handler applied");
       return;
     }
@@ -895,6 +906,8 @@ export class Updater {
         slot: this.slot(),
         deadline: new Date(this.now() + handlerTimeoutMs(phase, comp.timeouts[phase])).toISOString(),
         artifact: run.artifact ? { path: run.artifact, size: fs.statSync(run.artifact).size } : null,
+        // Apply of a return to previous gets the previous release's backup; a rollback inside a run gets the one its apply answered
+        backup: (phase === "rollback" ? run.handlerBackup : run.action === "rollback" ? run.to.backup : null) ?? null,
       },
       { timeoutSeconds: comp.timeouts[phase], maxOutputBytes: this.config.handler.maxOutputBytes }
     );
@@ -960,8 +973,9 @@ export class Updater {
     const previous = run.from ?? undefined;
     this.releases.record(run.component, {
       version: run.to.version,
-      dir: run.to.dir!,
+      dir: run.to.dir ?? "",
       integrity: run.to.integrity,
+      ...(run.handlerBackup ? { backup: run.handlerBackup } : {}),
       maxBuild: run.to.maxBuild,
       installedAt: new Date(this.now()).toISOString(),
       previous,

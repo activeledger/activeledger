@@ -73,6 +73,8 @@ export interface HandlerRequest {
   slot: { start: string; end: string } | null;
   deadline: string;
   artifact: { path: string; size: number } | null;
+  /** The backup the handler answered when it applied the release now being replaced (it holds the release before it) */
+  backup: { sha256: string; id: string } | null;
 }
 
 export interface HandlerResponse {
