@@ -170,7 +170,7 @@ The generated file also carries `CORS` and `experimental`. Nothing reads them; t
 
 ## JSON log lines
 
-Off by default. With no `log` section, or `"format": "text"`, the node logs exactly as before: the same text, the same bytes, and no extra work per line. To turn it on:
+Off by default. With no `log` section, or `"format": "text"`, the node logs exactly as before: the same text, the same bytes, and no extra work per line. Contracts see no difference in either format: they get the same `ActiveLogger` as before, with the same methods, the same `fatal()` errors and the same exceptions. To turn it on:
 
 ```json
 "log": { "format": "json", "file": "log/activeledger.jsonl" }
@@ -187,14 +187,14 @@ Each line is one JSON object:
 | `ts` | When, as an ISO 8601 time in UTC |
 | `level` | `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR` or `FATAL` |
 | `pid` | The process that wrote it: the node's main process or one of its workers, as the text line's `(Activeledger/<pid>)` |
-| `msg` | The message |
+| `msg` | The message, as the text line has it (line breaks and quotes escaped by JSON, so a message cannot start a line of its own) |
 | `code` | Only when the logged object has a `code` (or `error.code`) that is one of the engine's own error codes (`950`, `1000` to `1800`, such as `"1610"`) or a system error name (such as `"EADDRINUSE"`), as a string. Never on a contract's line, and never from anything a contract threw or rejected with, even when engine code logs it. Many errors are logged without one, so a missing `code` does not mean a line is harmless |
-| `data` | The logged object, when there is one (an error's `name` and `message` included) |
-| `vm` | `true` when contract code wrote the line (through the `ActiveLogger` contracts get). Its object stays under `data`, so a contract cannot raise a code the updater's health gate or the dashboard counts |
+| `data` | The logged object, when a message is logged with it, as the text line prints it (an error shows only its own fields, such as `code`) |
+| `vm` | `true` when the line was written while contract code ran (or from a timer or promise it started), or is about an error or rejection that came out of contract code. Such a line has no `code`; its object stays under `data`, so a contract cannot raise a code the updater's health gate or the dashboard counts |
 | `stack` | Trace lines only (`debug` on) |
 
-- A contract's text is kept to one line in both formats: line breaks (CR, LF, U+2028, U+2029) in what a contract logs become spaces.
-- The format is decided once, when each process starts. A change needs a restart; `activeledger reload` does not change it.
+- The format is decided once, when each process starts, from the `log` section of the config file (never from a command line flag). A change needs a restart; `activeledger reload` does not change it.
+- A `log` value the node does not use (not an object, a `format` other than `"text"` or `"json"`, or `file` without `"format": "json"`) is ignored with one warning, and the node logs text. Only `"format": "json"` with a `file` that cannot be used stops the node from starting.
 - It covers the node's main process and its workers. The self-hosted database and the restore engine are separate programs and keep writing text to standard output.
 - Without `file`, the lines go to standard output (during start-up, above the progress display, as text lines do).
 - With `file` (a path relative to the node's folder, or absolute), the node opens it for appending when it starts. A new file is created mode 0640, owned by the node's user; an existing file keeps its mode. It is never opened through a symbolic link, and anything other than a regular file is refused: the node does not start, and says why.
