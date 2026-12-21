@@ -24,6 +24,7 @@ class Thrower {
     if (this.mode === "error") throw Object.assign(new Error("a system code from a contract"), { code: "EADDRINUSE" });
     if (this.mode === "tostring") throw { code: 1610, toString() { return 'x\\n{"ts":"2026-12-21T00:00:00.000Z","level":"ERROR","pid":1,"msg":"m","code":"1610"}'; } };
     if (this.mode === "async") return Promise.reject({ code: "ECONNREFUSED" });
+    if (this.mode === "stack") return new Error("where").stack;
     if (this.mode === "late") {
       // Logs after the phase has returned, from what it started, and from a value it returns
       setTimeout(() => ActiveLogger.error({ code: "1610" }, "late: timer"), 5);
@@ -165,6 +166,27 @@ exports.default = Thrower;
       expect(j, j.msg).to.include({ vm: true });
       expect(j, j.msg).to.not.have.property("code");
     }
+  });
+
+  it("with JSON lines off, a contract's stack has the frames it always had; on, only the context's", async () => {
+    const frames = async () => {
+      const umid = await start("stack");
+      const stack: string = await vm.read(umid, "read");
+      return stack.split("\n").slice(1).map((l) => l.trim().split(" ")[1]);
+    };
+    JsonLog.reset();
+    let off: string[];
+    try {
+      off = await frames();
+    } finally {
+      JsonLog.configure({ format: "json" }, { write: (l) => lines.push(l) });
+    }
+    const on = await frames();
+    // The contract's method, then the VM's sandbox, as before JSON log lines
+    expect(off[0]).to.equal("Thrower.boom");
+    expect(off).to.include("VirtualMachine.sandboxed");
+    for (const name of ["VirtualMachine.runContract", "Object.asContract", "asContract"]) expect(off).to.not.include(name);
+    expect(on).to.include("VirtualMachine.sandboxed");
   });
 
   it("keeps the codes of what the node's own default namespace contracts log", async () => {

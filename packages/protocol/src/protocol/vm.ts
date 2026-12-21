@@ -276,21 +276,20 @@ export class VirtualMachine
    *
    * @private
    */
-  private sandboxed<T>(umid: string, fn: () => T): T {
-    // The node's own (default namespace) contracts are trusted, as runContract and the security scan treat them
-    if (!JsonLog.enabled || this.contractReferences?.[umid]?.tx?.$namespace === "default") return this.runContract(umid, fn);
+  private sandboxed<T>(umid: string, fn: () => T, json: boolean = JsonLog.enabled): T {
     // With JSON log lines on: what contract code logs is marked as the contract's, and what it throws is
-    // marked so its line carries no code (the same value is thrown on). A rejection is marked where it is caught
-    return JsonLog.asContract(() => {
-      try {
-        return this.runContract(umid, fn);
-      } catch (e) {
-        throw JsonLog.fromContract(e);
-      }
-    });
-  }
-
-  private runContract<T>(umid: string, fn: () => T): T {
+    // marked so its line carries no code (the same value is thrown on). A rejection is marked where it is
+    // caught. The node's own (default namespace) contracts are trusted, as below and in the security scan.
+    // Off, this is the function as it was, with the same frames on a contract's stack
+    if (json && this.contractReferences?.[umid]?.tx?.$namespace !== "default") {
+      return JsonLog.asContract(() => {
+        try {
+          return this.sandboxed(umid, fn, false);
+        } catch (e) {
+          throw JsonLog.fromContract(e);
+        }
+      });
+    }
     const execution = this.executions[umid];
     if (!execution || execution.supernode) {
       const tx = this.contractReferences?.[umid]?.tx;
@@ -814,8 +813,10 @@ export class VirtualMachine
           });
         }
 
-        // Calls into the contract (it may replace these methods): what they log is the contract's
-        JsonLog.asContract(() => {
+        // Calls into the contract (it may replace these methods): with JSON log lines on, what they log is the
+        // contract's. Entered without a callback, so a contract's stack has the frames it always had
+        const outside = JsonLog.enter();
+        try {
           // Tell the contract where it runs (isSupernode)
           if (
             execution &&
@@ -849,7 +850,9 @@ export class VirtualMachine
               );
             }
           }
-        });
+        } finally {
+          JsonLog.leave(outside);
+        }
 
         // From here the host only reaches the contract through a facade that runs every call
         // inside the contract's sandbox (see scopedContract)

@@ -416,6 +416,7 @@ const I = {
   getStore: uncurry(AsyncLocalStorage.prototype.getStore),
   run: uncurry(AsyncLocalStorage.prototype.run) as (als: any, store: any, fn: () => any) => any,
   exit: uncurry(AsyncLocalStorage.prototype.exit) as (als: any, fn: () => any) => any,
+  enterWith: uncurry(AsyncLocalStorage.prototype.enterWith) as (als: any, store: any) => void,
   isProxy: types.isProxy,
   stringify: JSON.stringify,
   parse: JSON.parse,
@@ -880,6 +881,23 @@ export const JsonLog = {
   /** Runs contract code: with JSON lines on, what it logs (now or later) is marked vm. Otherwise just runs it */
   asContract<T>(fn: () => T): T {
     return jsonOn ? I.run(contractRun, true, fn) : fn();
+  },
+
+  /**
+   * Marks what follows, in this function and what it starts, as contract
+   * code, without a callback (so no frame is added to a contract's stack).
+   * Returns what leave() puts back. Off, does nothing.
+   */
+  enter(): unknown {
+    if (!jsonOn) return undefined;
+    const outside = I.getStore(contractRun);
+    I.enterWith(contractRun, true);
+    return outside;
+  },
+
+  /** Ends what enter() started */
+  leave(outside: unknown): void {
+    if (jsonOn) I.enterWith(contractRun, outside);
   },
 
   /**
