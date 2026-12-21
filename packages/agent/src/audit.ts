@@ -242,7 +242,20 @@ export class AuditLog {
   constructor(private file: string, options: AuditOptions = {}) {
     this.maxBytes = options.maxBytes ?? 4 * 1024 * 1024;
     this.lockTimeoutMs = options.lockTimeoutMs ?? 5000;
-    fs.mkdirSync(path.dirname(file), { recursive: true });
+  }
+
+  /**
+   * Creates the audit folder at the first write, never at construction, so
+   * a refused start (as root, or with a wrong node folder) leaves nothing
+   * behind. A folder that cannot be made gives a plain message.
+   */
+  private ensureFolder(): void {
+    const dir = path.dirname(this.file);
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+    } catch (e: any) {
+      throw new Error(`the audit folder ${dir} cannot be created (${e?.code ?? e?.message ?? e}); check the node folder in the agent config and that the agent's user owns ${dir}`);
+    }
   }
 
   /**
@@ -253,6 +266,7 @@ export class AuditLog {
   private locked<T>(fn: () => T): T {
     const lock = `${this.file}.lock`;
     const deadline = Date.now() + this.lockTimeoutMs;
+    let made = false;
     for (;;) {
       try {
         const fd = fs.openSync(lock, "wx", 0o644);
@@ -260,6 +274,11 @@ export class AuditLog {
         fs.closeSync(fd);
         break;
       } catch (e: any) {
+        if ((e?.code === "ENOENT" || e?.code === "ENOTDIR") && !made) {
+          this.ensureFolder();
+          made = true;
+          continue;
+        }
         if (e?.code !== "EEXIST") throw e;
       }
       const stale = this.staleLock(lock);

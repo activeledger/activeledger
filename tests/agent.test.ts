@@ -97,6 +97,24 @@ describe("Node agent (activeagent)", () => {
 
   describe("start check", () => {
     const config = { ...AGENT_DEFAULTS, enabled: true, nodeDir: "/node" };
+    it("creates no audit folder until a start passes the checks, and names a folder it cannot make", async () => {
+      const dir = tmp();
+      const asRoot = new AgentServer({ ...AGENT_DEFAULTS, enabled: true, nodeDir: dir, port: 0 }, undefined, { ...SEPARATE_USER, uid: () => 0 });
+      let caught: any;
+      await asRoot.listen().catch((e) => (caught = e));
+      expect(String(caught?.message)).to.include("root");
+      expect(fs.readdirSync(dir)).to.deep.equal([]);
+      const missing = path.join(dir, "no-such-node");
+      const wrong = new AgentServer({ ...AGENT_DEFAULTS, enabled: true, nodeDir: missing, port: 0 }, undefined, { ...SEPARATE_USER, exists: (f) => !f.startsWith(missing) });
+      caught = undefined;
+      await wrong.listen().catch((e) => (caught = e));
+      expect(String(caught?.message)).to.include("was not found");
+      expect(fs.existsSync(missing)).to.equal(false);
+      fs.writeFileSync(path.join(dir, "a-file"), "");
+      const log = new AuditLog(path.join(dir, "a-file", "agent", "audit.jsonl"));
+      expect(() => log.append({ owner: { keyHash: null }, action: "x", result: "ok" })).to.throw(/audit folder .* cannot be created/);
+    });
+
 
     it("refuses when an identity or config path is not found, unless the path is set to empty", () => {
       const missing = { ...SEPARATE_USER, exists: (f: string) => f !== "/node/.identity" };
