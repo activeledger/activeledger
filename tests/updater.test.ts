@@ -1257,8 +1257,7 @@ describe("Updater (activeupdate)", () => {
       const u = new Updater(config, { ca });
       // A contract logging an object with the listed code, while contract code runs, in JSON mode
       const lines: string[] = [];
-      ActiveLogger.sink = (l) => lines.push(l);
-      JsonLog.configure({ format: "json" });
+      JsonLog.configure({ format: "json" }, (l) => lines.push(l));
       try {
         JsonLog.asContract(() => {
           ActiveLogger.error({ code: "EDQUOT" }, "from a contract");

@@ -786,6 +786,7 @@ export class VirtualMachine
             );
           }
           if (!this.contracts[payload.contractLocation]) {
+            JsonLog.contractFile(payload.contractLocation);
             this.contracts[payload.contractLocation] = await backend.load(
               payload.contractLocation
             );
@@ -801,6 +802,8 @@ export class VirtualMachine
           this.sandboxed(payload.umid, () => {
             // Fetch Contract Constructable
             if (!this.contracts[payload.contractLocation]) {
+              // With JSON log lines on: code from the contract's folder on the stack marks a line as the contract's
+              JsonLog.contractFile(payload.contractLocation);
               this.contracts[payload.contractLocation] = require(payload.contractLocation).default;
             }
 
@@ -1264,7 +1267,8 @@ export class VirtualMachine
     const emitter = this.emitter;
     const bound = new WeakMap<Function, Function[]>();
     const add = (method: "on" | "once") => (event: string, listener: (...args: any[]) => void) => {
-      const wrapped = bindToContext(listener);
+      // With JSON log lines on, a listener added by contract code also logs as the contract's
+      const wrapped = JsonLog.bind(bindToContext(listener));
       const list = bound.get(listener) || [];
       list.push(wrapped);
       bound.set(listener, list);

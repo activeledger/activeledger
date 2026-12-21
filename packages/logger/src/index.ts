@@ -24,6 +24,7 @@
 import { AsyncLocalStorage } from "async_hooks";
 import * as fs from "fs";
 import * as os from "os";
+import * as path from "path";
 import * as process from "process";
 import { types } from "util";
 
@@ -406,12 +407,48 @@ export interface LogConfig {
 
 /** The text handler, as the class above has it; JSON lines replace it only after configure() turns them on */
 const textLog = (ActiveLogger as any).log;
+/** How the class has `log` (a static method: writable, configurable, not enumerable), to put it back as it was */
+const textLogDescriptor = Object.getOwnPropertyDescriptor(ActiveLogger, "log")!;
 /** Set while contract code runs (JSON lines on only): what is logged then, or later from what it started, is the contract's */
 const contractRun = new AsyncLocalStorage<true>();
 /** Values that came out of contract code (thrown or rejected), marked with JsonLog.fromContract */
 const fromContracts = new WeakSet<object>();
 let jsonOn = false;
 let jsonFd: number | undefined;
+/** Folders contract files are loaded from (JsonLog.contractFile): a line with one of their frames on the stack is the contract's */
+const contractDirs = new Set<string>();
+
+/**
+ * Whether code from a contract file is on the stack. The backstop for contract
+ * code the host calls outside asContract (a getter or toJSON on something a
+ * contract returned). Unsure (the stack cannot be read): true, so the line
+ * gets no code.
+ */
+const contractOnStack = (): boolean => {
+  if (!contractDirs.size) return false;
+  const E: any = Error;
+  const prepare = E.prepareStackTrace;
+  const limit = E.stackTraceLimit;
+  try {
+    E.prepareStackTrace = (_e: unknown, sites: any[]) => sites;
+    E.stackTraceLimit = 200;
+    const holder: any = {};
+    E.captureStackTrace(holder);
+    const sites = holder.stack;
+    if (!Array.isArray(sites)) return true;
+    for (const site of sites) {
+      const file = site?.getFileName?.();
+      if (typeof file !== "string") continue;
+      for (const dir of contractDirs) if (file.startsWith(dir)) return true;
+    }
+    return false;
+  } catch {
+    return true;
+  } finally {
+    E.prepareStackTrace = prepare;
+    E.stackTraceLimit = limit;
+  }
+};
 
 /** An own data property, read without running a getter or a proxy trap; undefined otherwise */
 const ownValue = (o: any, key: string): any => {
@@ -469,9 +506,10 @@ export const JsonLog = {
    * Applies the node's `log` config section once at start-up. With no
    * section or format "text", nothing changes. A value it does not
    * understand is ignored with one warning. Throws only for format "json"
-   * whose file is not a path or cannot be opened.
+   * whose file is not a path or cannot be opened. JSON lines go to the file,
+   * or to stdout (never through ActiveLogger.sink); testWrite is for tests.
    */
-  configure(config: unknown): void {
+  configure(config: unknown, testWrite?: (line: string) => void): void {
     if (config === undefined || config === null) return;
     if (typeof config !== "object" || Array.isArray(config)) {
       ActiveLogger.warn('Ignoring the "log" setting: it is an object such as {"format": "json", "file": "..."}; logging text');
@@ -488,32 +526,40 @@ export const JsonLog = {
     }
     if (file !== undefined && (typeof file !== "string" || !file)) throw new Error("log.file must be a file path");
     const fd = file ? openLogFile(file) : undefined;
-    if (jsonFd !== undefined) JsonLog.reset();
+    if (jsonOn) JsonLog.reset();
     jsonFd = fd;
-    const write = (line: string): void => {
-      if (fd === undefined) {
-        // Through the start-up display while it is drawn, as text lines are
-        if (ActiveLogger.sink) return ActiveLogger.sink(line);
+    // Everything a line needs is taken here and kept in this closure: no static of ActiveLogger (sink, log,
+    // isVMRuntime), which contract code holds and can change, is read when a line is written
+    const stdout = process.stdout;
+    const toStdout = stdout.write;
+    const write =
+      testWrite ??
+      ((line: string): void => {
         try {
-          process.stdout.write(line + "\n");
-        } catch {
-          // stdout closed: nowhere to write
-        }
-        return;
-      }
-      try {
-        fs.writeSync(fd, line + "\n");
-      } catch {
-        try {
-          process.stderr.write(line + "\n");
+          if (fd === undefined) toStdout.call(stdout, line + "\n");
+          else fs.writeSync(fd, line + "\n");
         } catch {
           // nowhere to write
         }
-      }
+      });
+    const line = JsonLog.line;
+    const handler = (level: string, _colour: number, _logFn: unknown, p1: any, p2?: any, trace = false): void => {
+      write(line(level, p1, p2, trace));
     };
-    (ActiveLogger as any).log = (level: string, _colour: number, _logFn: unknown, p1: any, p2?: any, trace = false): void => {
-      write(JsonLog.line(level, p1, p2, trace));
-    };
+    // ActiveLogger's methods call ActiveLogger.log. Contract code may assign it (as it can in text mode); what it
+    // assigns is what it reads back and what its own calls use, while contract code runs. The engine's lines
+    // keep this handler
+    let assigned: unknown;
+    let hasAssigned = false;
+    Object.defineProperty(ActiveLogger, "log", {
+      configurable: true,
+      enumerable: false,
+      get: () => (hasAssigned && contractRun.getStore() === true ? assigned : handler),
+      set: (value: unknown) => {
+        assigned = value;
+        hasAssigned = true;
+      },
+    });
     jsonOn = true;
   },
 
@@ -529,7 +575,9 @@ export const JsonLog = {
    * after that is this function's own and never throws.
    *
    * vm: true marks a line written while contract code runs (or from what it
-   * started), or one about a value that came out of contract code. Such a
+   * started), one written with code from a contract's folder on the stack
+   * (a getter or toJSON the host runs), or one about a value that came out
+   * of contract code. When that cannot be worked out, the line has no code. Such a
    * line never gets a top-level code. Otherwise code is the logged object's
    * own `code` (or its `error`'s), when it is one of the engine's codes or a
    * system error name.
@@ -551,7 +599,7 @@ export const JsonLog = {
     try {
       const out: Record<string, unknown> = { ts, level: lvl, pid: process.pid, msg };
       const error = ownValue(p1, "error");
-      const vm = contractRun.getStore() === true || ActiveLogger.isVMRuntime === true || marked(p1) || marked(error);
+      const vm = contractRun.getStore() === true || marked(p1) || marked(error) || contractOnStack();
       if (!vm) {
         let raw = ownValue(p1, "code");
         if (raw === undefined) raw = ownValue(error, "code");
@@ -565,6 +613,7 @@ export const JsonLog = {
       // JSON leaves U+2028 and U+2029 raw; some readers take them as line breaks
       return JSON.stringify(out).replace(/[\u2028\u2029]/g, (c) => (c === "\u2028" ? "\\u2028" : "\\u2029"));
     } catch {
+      // Attribution or formatting failed: never a code
       return JSON.stringify({ ts, level: lvl, pid: process.pid, msg: "(log line could not be written as JSON)" });
     }
   },
@@ -584,9 +633,26 @@ export const JsonLog = {
     return jsonOn ? contractRun.run(true, fn) : fn();
   },
 
+  /** A callback contract code hands the host (a listener): with JSON lines on, it runs as the contract's when called */
+  bind<F extends (...args: any[]) => any>(fn: F): F {
+    if (!jsonOn || contractRun.getStore() !== true) return fn;
+    return ((...args: any[]) => contractRun.run(true, () => fn(...args))) as F;
+  },
+
+  /** The VM loads a contract from this file: lines with code from its folder on the stack are the contract's */
+  contractFile(file: string): void {
+    if (!jsonOn) return;
+    try {
+      contractDirs.add(path.dirname(fs.realpathSync(file)) + path.sep);
+    } catch {
+      contractDirs.add(path.dirname(path.resolve(file)) + path.sep);
+    }
+  },
+
   /** Back to text lines (tests) */
   reset(): void {
-    (ActiveLogger as any).log = textLog;
+    Object.defineProperty(ActiveLogger, "log", { ...textLogDescriptor, value: textLog });
+    contractDirs.clear();
     jsonOn = false;
     if (jsonFd !== undefined) {
       try {

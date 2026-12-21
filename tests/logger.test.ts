@@ -264,6 +264,10 @@ const shapes = (): [string, () => { args: any[]; probe: () => number }][] => {
   ];
 };
 
+/** Where a JSON line written by the test writer goes: the outcome being recorded */
+let current: string[] = [];
+const toCurrent = (l: string) => current.push(l);
+
 type Outcome = { key: string; lines: string[]; console: string[]; ret?: string; threw?: string; probe: number };
 
 /** Calls every level, static and on an instance, with every shape, debug off and on, into a sink and to the console */
@@ -284,6 +288,7 @@ const runAll = (L: any, opts: { console: boolean } = { console: true }): Outcome
               const o: Outcome = { key: `${level} debug=${debug} sink=${sink} instance=${instance} ${name}`, lines: [], console: [], probe: 0 };
               L.enableDebug = debug;
               L.sink = sink ? (l: string) => o.lines.push(l) : undefined;
+              current = o.lines;
               for (const m of methods) (console as any)[m] = (...a: any[]) => o.console.push(`${m}(${a.map(String).join(",")})`);
               try {
                 const r = (instance ? new L() : L)[level](...args);
@@ -370,8 +375,7 @@ describe("ActiveLogger with JSON lines off: the logger as it was before them", (
     expect(JsonLog.fromContract(value)).to.equal(value);
     // Marked only while JSON lines are on: a value marked before is not
     const lines: string[] = [];
-    ActiveLogger.sink = (l) => lines.push(l);
-    JsonLog.configure({ format: "json" });
+    JsonLog.configure({ format: "json" }, (l) => lines.push(l));
     ActiveLogger.error(value, "engine");
     expect(JSON.parse(lines[0]).code).to.equal("1610");
   });
@@ -401,8 +405,7 @@ describe("JsonLog (log.format \"json\", log.file)", () => {
 
   it("writes one JSON object per line, through the sink while one is set", () => {
     const lines: string[] = [];
-    ActiveLogger.sink = (l) => lines.push(l);
-    JsonLog.configure({ format: "json" });
+    JsonLog.configure({ format: "json" }, (l) => lines.push(l));
     ActiveLogger.info("plain");
     ActiveLogger.error({ code: 1610, umid: "u1" }, "Failed to rebroadcast");
     ActiveLogger.error({ umid: "u2", error: { code: 950 } }, "Failed transaction record not written");
@@ -430,7 +433,7 @@ describe("JsonLog (log.format \"json\", log.file)", () => {
 
   it("keeps the calls a contract can see as they are in text mode: fatal() errors, throws, and what runs on the values", () => {
     const old = runAll(OldLogger, { console: false });
-    JsonLog.configure({ format: "json" });
+    JsonLog.configure({ format: "json" }, toCurrent);
     const now = runAll(ActiveLogger, { console: false });
     expect(now.length).to.equal(old.length);
     for (let i = 0; i < old.length; i++) {
@@ -446,9 +449,8 @@ describe("JsonLog (log.format \"json\", log.file)", () => {
   });
 
   it("does no work for debug and trace while debug is off", () => {
-    JsonLog.configure({ format: "json" });
     const lines: string[] = [];
-    ActiveLogger.sink = (l) => lines.push(l);
+    JsonLog.configure({ format: "json" }, (l) => lines.push(l));
     let touched = 0;
     const value = { toString: () => (touched++, "x"), toJSON: () => (touched++, {}) };
     ActiveLogger.debug(value, value as any);
@@ -459,8 +461,7 @@ describe("JsonLog (log.format \"json\", log.file)", () => {
 
   it("marks what is logged while contract code runs, or later from what it started, vm with no top-level code", async () => {
     const lines: string[] = [];
-    ActiveLogger.sink = (l) => lines.push(l);
-    JsonLog.configure({ format: "json" });
+    JsonLog.configure({ format: "json" }, (l) => lines.push(l));
     let later: Promise<void> = Promise.resolve();
     JsonLog.asContract(() => {
       ActiveLogger.error({ code: "1610", umid: "u" }, "from a contract");
@@ -483,10 +484,97 @@ describe("JsonLog (log.format \"json\", log.file)", () => {
     expect(j[3]).to.not.have.property("vm");
   });
 
+  it("keeps the engine's lines when contract code replaces log, sink, isVMRuntime or enableDebug", () => {
+    const lines: string[] = [];
+    JsonLog.configure({ format: "json" }, (l) => lines.push(l));
+    const own: any[] = [];
+    const sunk: string[] = [];
+    JsonLog.asContract(() => {
+      (ActiveLogger as any).log = (...args: any[]) => own.push(args[3]);
+      ActiveLogger.sink = (l) => sunk.push(l);
+      ActiveLogger.isVMRuntime = true;
+      ActiveLogger.enableDebug = true;
+      // As in text mode: the contract reads back what it assigned, and its own calls use it
+      expect(typeof (ActiveLogger as any).log).to.equal("function");
+      ActiveLogger.error({ code: "1610" }, "the contract's own call");
+    });
+    ActiveLogger.error({ code: 1610 }, "from the engine");
+    ActiveLogger.debug({ code: 1610 }, "debug, which the contract turned on");
+    expect(own).to.deep.equal([{ code: "1610" }]);
+    expect(sunk).to.have.length(0);
+    const j = lines.map((l) => JSON.parse(l));
+    expect(j).to.have.length(2);
+    expect(j[0]).to.include({ code: "1610", msg: "from the engine" });
+    expect(j[0]).to.not.have.property("vm");
+    expect(j[1]).to.include({ code: "1610", level: "DEBUG" });
+    // Back to text: log is the class's own method again, as it was
+    JsonLog.reset();
+    const now = Object.getOwnPropertyDescriptor(ActiveLogger, "log")!;
+    const before = Object.getOwnPropertyDescriptor(OldLogger, "log")!;
+    expect({ ...now, value: undefined }).to.deep.equal({ ...before, value: undefined });
+    expect(String(now.value)).to.equal(String(before.value));
+  });
+
+  it("marks a line written by a getter or toJSON of a contract's value the host runs outside contract code", () => {
+    const lines: string[] = [];
+    JsonLog.configure({ format: "json" }, (l) => lines.push(l));
+    const file = path.join(dir, "contract.js");
+    fs.writeFileSync(
+      file,
+      `const { ActiveLogger } = require(${JSON.stringify(path.resolve(__dirname, "../packages/logger/src/index.ts"))});
+exports.value = () => ({
+  get x() { ActiveLogger.error({ code: "1610" }, "from a getter"); return 1; },
+  toJSON() { ActiveLogger.error({ code: 1610 }, "from toJSON"); return { y: 2 }; },
+});`
+    );
+    // Not yet known as a contract's folder: the engine's view is all there is
+    const value = require(file).value;
+    JSON.stringify(value());
+    JsonLog.contractFile(file);
+    JSON.stringify(value());
+    void value().x;
+    const j = lines.map((l) => JSON.parse(l));
+    expect(j.map((x) => [x.msg, x.code, x.vm])).to.deep.equal([
+      ["from toJSON", "1610", undefined],
+      ["from toJSON", undefined, true],
+      ["from a getter", undefined, true],
+    ]);
+    // The engine's own line is not the contract's
+    ActiveLogger.error({ code: 1610 }, "engine");
+    expect(JSON.parse(lines[3])).to.include({ code: "1610" });
+  });
+
+  it("runs a listener contract code adds as the contract's, when the host calls it later", () => {
+    const lines: string[] = [];
+    JsonLog.configure({ format: "json" }, (l) => lines.push(l));
+    const listener = JsonLog.asContract(() => JsonLog.bind(() => ActiveLogger.error({ code: 1610 }, "listener")));
+    listener();
+    expect(JSON.parse(lines[0])).to.include({ vm: true });
+    expect(JSON.parse(lines[0])).to.not.have.property("code");
+    // Outside contract code, bind gives the function back
+    const f = () => undefined;
+    expect(JsonLog.bind(f)).to.equal(f);
+  });
+
+  it("gives a line no code when it cannot tell whose it is", () => {
+    const lines: string[] = [];
+    JsonLog.configure({ format: "json" }, (l) => lines.push(l));
+    JsonLog.contractFile(path.join(dir, "c.js"));
+    const capture = Error.captureStackTrace;
+    (Error as any).captureStackTrace = () => {
+      throw new Error("no stack");
+    };
+    try {
+      ActiveLogger.error({ code: 1610 }, "unknown");
+    } finally {
+      (Error as any).captureStackTrace = capture;
+    }
+    expect(JSON.parse(lines[0])).to.not.have.property("code");
+  });
+
   it("cannot be made to write a second line: a message's newlines and quotes stay inside its one JSON string", () => {
     const lines: string[] = [];
-    ActiveLogger.sink = (l) => lines.push(l);
-    JsonLog.configure({ format: "json" });
+    JsonLog.configure({ format: "json" }, (l) => lines.push(l));
     const forged = JSON.stringify({ ts: "2026-12-21T00:00:00.000Z", level: "ERROR", pid: 1, msg: "forged", code: "1610" });
     const msg = `"}\n${forged}\r\n${forged}\u2028`;
     JsonLog.asContract(() => {
@@ -506,8 +594,7 @@ describe("JsonLog (log.format \"json\", log.file)", () => {
 
   it("takes a top-level code only from the engine's own code list or a system error name, and never from a value contract code threw", () => {
     const lines: string[] = [];
-    ActiveLogger.sink = (l) => lines.push(l);
-    JsonLog.configure({ format: "json" });
+    JsonLog.configure({ format: "json" }, (l) => lines.push(l));
     ActiveLogger.error({ code: "1234" }, "not an engine code");
     ActiveLogger.error({ code: "E_ANYTHING" }, "not a system error name");
     ActiveLogger.error({ code: 1610 }, "engine code");
@@ -547,8 +634,7 @@ describe("JsonLog (log.format \"json\", log.file)", () => {
 
   it("keeps a circular object as its text form", () => {
     const lines: string[] = [];
-    ActiveLogger.sink = (l) => lines.push(l);
-    JsonLog.configure({ format: "json" });
+    JsonLog.configure({ format: "json" }, (l) => lines.push(l));
     const c: any = { code: "1610" };
     c.self = c;
     c.toString = () => "CIRCULAR";
@@ -558,9 +644,8 @@ describe("JsonLog (log.format \"json\", log.file)", () => {
 
   it("adds the stack to a trace line instead of printing a console trace", () => {
     const lines: string[] = [];
-    ActiveLogger.sink = (l) => lines.push(l);
     ActiveLogger.enableDebug = true;
-    JsonLog.configure({ format: "json" });
+    JsonLog.configure({ format: "json" }, (l) => lines.push(l));
     const savedTrace = console.trace;
     let traced = 0;
     console.trace = () => void traced++;
@@ -574,17 +659,20 @@ describe("JsonLog (log.format \"json\", log.file)", () => {
     expect(JSON.parse(lines[0]).stack).to.be.a("string");
   });
 
-  it("writes to stdout without a sink", () => {
-    ActiveLogger.sink = undefined;
-    JsonLog.configure({ format: "json" });
+  it("writes to stdout without a file, never through the sink", () => {
+    const sunk: string[] = [];
+    ActiveLogger.sink = (l) => sunk.push(l);
     const saved = process.stdout.write;
     const out: string[] = [];
     (process.stdout as any).write = (s: string) => out.push(s);
     try {
+      // stdout's write is taken when JSON lines are turned on
+      JsonLog.configure({ format: "json" });
       ActiveLogger.warn("to stdout");
     } finally {
       (process.stdout as any).write = saved;
     }
+    expect(sunk).to.have.length(0);
     expect(out).to.have.length(1);
     expect(out[0].endsWith("\n")).to.equal(true);
     expect(JSON.parse(out[0]).msg).to.equal("to stdout");

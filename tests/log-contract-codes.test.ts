@@ -24,6 +24,16 @@ class Thrower {
     if (this.mode === "error") throw Object.assign(new Error("a system code from a contract"), { code: "EADDRINUSE" });
     if (this.mode === "tostring") throw { code: 1610, toString() { return 'x\\n{"ts":"2026-12-21T00:00:00.000Z","level":"ERROR","pid":1,"msg":"m","code":"1610"}'; } };
     if (this.mode === "async") return Promise.reject({ code: "ECONNREFUSED" });
+    if (this.mode === "late") {
+      // Logs after the phase has returned, from what it started, and from a value it returns
+      setTimeout(() => ActiveLogger.error({ code: "1610" }, "late: timer"), 5);
+      setImmediate(() => ActiveLogger.error({ code: "1610" }, "late: immediate"));
+      Promise.resolve().then(() => undefined).then(() => ActiveLogger.error({ code: 1610 }, "late: promise chain"));
+      return {
+        get g() { ActiveLogger.error({ code: "1610" }, "late: getter"); return 1; },
+        toJSON() { ActiveLogger.error({ code: "1610" }, "late: toJSON"); return { t: 1 }; },
+      };
+    }
     if (this.mode === "log") {
       ActiveLogger.error({ code: "1610" }, "a contract logs an engine code");
       new ActiveLogger().warn({ error: { code: "EADDRINUSE" } }, "and a system one");
@@ -59,9 +69,8 @@ exports.default = Thrower;
     fs.writeFileSync(location, source);
     installSandbox();
     ActiveOptions.set("contractCheckTimeout", 5000);
-    ActiveLogger.sink = (l) => lines.push(l);
     ActiveLogger.enableDebug = true;
-    JsonLog.configure({ format: "json" });
+    JsonLog.configure({ format: "json" }, (l) => lines.push(l));
   });
 
   after(() => {
@@ -124,6 +133,32 @@ exports.default = Thrower;
       if (mode === "log") expect(lines.filter((l) => JSON.parse(l).msg === "from a timer the contract set")).to.have.length(6);
     });
   }
+
+  it("marks what a contract logs after its phase returns: timers, promise chains, a returned value's getter and toJSON", async () => {
+    lines.length = 0;
+    const phases: [string, (u: string) => Promise<any>][] = [
+      ["verify", (u) => vm.verify(false, u)],
+      ["vote", (u) => vm.vote({} as any, u)],
+      ["commit", (u) => vm.commit({}, false, u)],
+      ["read", (u) => vm.read(u, "read")],
+    ];
+    for (const [phase, run] of phases) {
+      const umid = await start("late");
+      const result = await run(umid);
+      // As the host serialises or reads what came back, outside contract code
+      JSON.stringify(result);
+      void (result as any)?.g;
+      expect(phase).to.be.a("string");
+    }
+    await new Promise((r) => setTimeout(r, 30));
+    const late = lines.map((l) => JSON.parse(l)).filter((j) => String(j.msg).startsWith("late: "));
+    for (const kind of ["timer", "immediate", "promise chain"]) expect(late.filter((j) => j.msg === `late: ${kind}`), kind).to.have.length(4);
+    expect(late.length).to.be.greaterThan(12);
+    for (const j of late) {
+      expect(j, j.msg).to.include({ vm: true });
+      expect(j, j.msg).to.not.have.property("code");
+    }
+  });
 
   it("still gives an engine error its code", () => {
     lines.length = 0;
