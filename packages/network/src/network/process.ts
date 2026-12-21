@@ -23,7 +23,7 @@
 
 import { ActiveDSConnect, ActiveOptions } from "@activeledger/activeoptions";
 import { ActiveCrypto } from "@activeledger/activecrypto";
-import { ActiveLogger, ActiveTiming } from "@activeledger/activelogger";
+import { ActiveLogger, ActiveTiming, JsonLog } from "@activeledger/activelogger";
 import { Home } from "./home";
 import { Neighbour } from "./neighbour";
 import { ActiveProtocol } from "@activeledger/activeprotocol";
@@ -166,8 +166,8 @@ class Processor {
     // Now we can parse configuration
     ActiveOptions.parseConfig();
 
-    // The same log format as the host (log.format, decided once here)
-    ActiveLogger.configure(ActiveOptions.get<any>("log", null));
+    // The same log format as the host (log.format, decided once here, from the config file only)
+    JsonLog.configure(ActiveOptions.fetch(false)?.log);
 
     // Enable Extended Debugging
     ActiveLogger.enableDebug = ActiveOptions.get<boolean>("debug", false);
@@ -686,7 +686,7 @@ class Processor {
     this.unhandledRejectionListening = true;
     process.on("unhandledRejection", (reason: Error) => {
       // Most often a contract's: never a code in a JSON log line
-      ActiveLogger.fromContract(reason);
+      JsonLog.fromContract(reason);
       const handlers = Object.values(this.unhandledRejection);
       if (!handlers.length) {
         // Nothing is in flight to blame (a contract's late rejection after its

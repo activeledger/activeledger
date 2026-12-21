@@ -21,32 +21,11 @@
  * SOFTWARE.
  */
 
+import { AsyncLocalStorage } from "async_hooks";
 import * as fs from "fs";
 import * as os from "os";
 import * as process from "process";
-
-/**
- * The engine's own numeric error codes: the `code` of the error documents and
- * answers it builds, and the codes of its 500 answers. tests/logger.test.ts
- * checks this list against every `code: <number>` in the engine's sources.
- */
-export const ENGINE_CODES: ReadonlySet<string> = new Set([
-  "950", "1000", "1100", "1200", "1220", "1225", "1230", "1300", "1400", "1401", "1500", "1510", "1600", "1610", "1700", "1710", "1800",
-]);
-
-/** System error names (EADDRINUSE and the rest), as Node reports them */
-const SYSTEM_CODES: ReadonlySet<string> = new Set(Object.keys(os.constants?.errno ?? {}));
-
-/** Values that came out of contract code (thrown or rejected); see ActiveLogger.fromContract */
-const fromContracts = new WeakSet<object>();
-
-/** The node's `log` config section */
-export interface LogConfig {
-  /** "text" (the default) or "json": one JSON object per line */
-  format?: string;
-  /** With format "json": append the lines to this file instead of stdout */
-  file?: string;
-}
+import { types } from "util";
 
 /**
  * Simplified Logging
@@ -77,9 +56,6 @@ export class ActiveLogger {
    * start-up display uses it to keep log lines above its own line.
    */
   public static sink?: (line: string) => void;
-
-  /** True once configure() has turned on JSON lines; read by ContractLogger only, never per line here */
-  public static jsonMode: boolean = false;
 
   /**
    * Cached process string for performance
@@ -308,117 +284,6 @@ export class ActiveLogger {
   }
 
   /**
-   * Applies the node's `log` config once at start-up. With no section, or
-   * format "text", nothing changes: the logger keeps the text path above
-   * and does no extra work per line. With format "json" the log handler is
-   * replaced by one that writes a JSON object per line, to `file` when set
-   * (opened here, appended to, never through a symlink) or to stdout.
-   * Throws on a value it does not know.
-   */
-  public static configure(config?: LogConfig | null): void {
-    if (config === undefined || config === null) return;
-    if (typeof config !== "object") throw new Error("log must be an object");
-    const format = config.format ?? "text";
-    if (format !== "text" && format !== "json") throw new Error(`log.format must be "text" or "json", not ${JSON.stringify(format)}`);
-    if (config.file !== undefined && (typeof config.file !== "string" || !config.file)) throw new Error("log.file must be a file path");
-    if (format === "text") {
-      if (config.file) throw new Error('log.file is used only with log.format "json"');
-      return;
-    }
-    let write: (line: string) => void;
-    if (config.file) {
-      const fd = ActiveLogger.openLogFile(config.file);
-      write = (line) => {
-        fs.writeSync(fd, line + "\n");
-      };
-    } else {
-      // Through the start-up display while it is drawn, as text lines are
-      write = (line) => {
-        if (ActiveLogger.sink) ActiveLogger.sink(line);
-        else process.stdout.write(line + "\n");
-      };
-    }
-    ActiveLogger.jsonMode = true;
-    ActiveLogger.log = (level, _colour, _logFn, p1, p2, trace = false) => {
-      write(ActiveLogger.jsonLine(level, p1, p2, trace));
-    };
-  }
-
-  /**
-   * Opens the JSON log file for appending: created 0640 when new, never
-   * followed through a symlink, refused unless it is a regular file.
-   */
-  private static openLogFile(file: string): number {
-    const { O_WRONLY, O_APPEND, O_CREAT, O_EXCL, O_NOFOLLOW } = fs.constants;
-    let fd: number;
-    try {
-      fd = fs.openSync(file, O_WRONLY | O_APPEND | O_CREAT | O_EXCL | O_NOFOLLOW, 0o640);
-      // The mode given to open is reduced by the umask
-      fs.fchmodSync(fd, 0o640);
-    } catch (e: any) {
-      if (e?.code !== "EEXIST") throw new Error(`log.file ${file}: ${e?.message ?? e}`);
-      try {
-        fd = fs.openSync(file, O_WRONLY | O_APPEND | O_NOFOLLOW);
-      } catch (e2: any) {
-        throw new Error(`log.file ${file}: ${e2?.code === "ELOOP" ? "is a symlink" : e2?.message ?? e2}`);
-      }
-    }
-    if (!fs.fstatSync(fd).isFile()) {
-      fs.closeSync(fd);
-      throw new Error(`log.file ${file} is not a regular file`);
-    }
-    return fd;
-  }
-
-  /**
-   * One JSON log line: ts (ISO), level, pid, msg, and when there is one,
-   * code (the logged object's `code`, or its `error.code`, as a string),
-   * vm (the line came from contract code) and data (the logged object).
-   * A contract's line gets no top-level code: its object stays under data,
-   * so contract code cannot raise a code the updater's health gate reads.
-   * The whole line is one JSON.stringify, so no message can start a line.
-   */
-  public static jsonLine(level: string, p1: any, p2?: any, trace = false): string {
-    const out: Record<string, unknown> = {
-      ts: new Date().toISOString(),
-      level: level.trim(),
-      pid: process.pid,
-      msg: String(p2 || (p1 instanceof Error ? p1.message : p1)),
-    };
-    if (p1 && typeof p1 === "object") {
-      // A top-level code only from the engine: not on a contract's line, not from a value contract code threw or
-      // rejected with (or one carried as .error), and only one of the engine's own codes or a system error name
-      if (!ActiveLogger.isVMRuntime && !fromContracts.has(p1) && !(p1.error && typeof p1.error === "object" && fromContracts.has(p1.error))) {
-        const raw = p1.code ?? p1.error?.code;
-        const code = typeof raw === "number" || typeof raw === "string" ? String(raw) : "";
-        if (ENGINE_CODES.has(code) || SYSTEM_CODES.has(code)) out.code = code;
-      }
-      // An Error's message and name are not enumerable, so JSON would drop them
-      const data = p1 instanceof Error ? Object.assign({ name: p1.name, message: p1.message }, p1) : p1;
-      try {
-        const text = JSON.stringify(data);
-        if (text && text !== "{}") out.data = JSON.parse(text);
-      } catch {
-        // Circular or not serialisable: its text form, as the text line does
-        if (p1.toString) out.data = String(p1.toString());
-      }
-    }
-    if (ActiveLogger.isVMRuntime) out.vm = true;
-    if (trace) out.stack = String(new Error().stack ?? "").split("\n").slice(3).join("\n");
-    return JSON.stringify(out);
-  }
-
-  /**
-   * Marks a value that came out of contract code (an error it threw, a
-   * rejection), so a JSON log line never takes its `code`. Returns the value.
-   * Costs nothing in text mode beyond the WeakSet entry.
-   */
-  public static fromContract<T>(value: T): T {
-    if (value !== null && (typeof value === "object" || typeof value === "function")) fromContracts.add(value as any);
-    return value;
-  }
-
-  /**
    * Set VM Runtime as static
    *
    * @static
@@ -520,115 +385,219 @@ export class ActiveLogger {
 }
 
 /**
- * The logger contract code is given (as ActiveLogger, through
- * @activeledger/activecontracts). Its message and object are kept to one
- * line (see oneLine); otherwise in text mode each call is the engine
- * logger's own. With JSON lines on, each call
- * is made with isVMRuntime set, so the line is marked `vm: true` and carries
- * no top-level `code`. It offers the log calls only, not the sink, the
- * format or the handler.
+ * The engine's own numeric error codes: the `code` of the error documents and
+ * answers it builds, and the codes of its 500 answers. tests/logger.test.ts
+ * checks this list against every `code: <number>` in the engine's sources.
  */
-export class ContractLogger {
+export const ENGINE_CODES: ReadonlySet<string> = new Set([
+  "950", "1000", "1100", "1200", "1220", "1225", "1230", "1300", "1400", "1401", "1500", "1510", "1600", "1610", "1700", "1710", "1800",
+]);
+
+/** System error names (EADDRINUSE and the rest), as Node reports them */
+const SYSTEM_CODES: ReadonlySet<string> = new Set(Object.keys(os.constants?.errno ?? {}));
+
+/** The node's `log` config section */
+export interface LogConfig {
+  /** "text" (the default) or "json": one JSON object per line */
+  format?: string;
+  /** With format "json": append the lines to this file instead of stdout */
+  file?: string;
+}
+
+/** The text handler, as the class above has it; JSON lines replace it only after configure() turns them on */
+const textLog = (ActiveLogger as any).log;
+/** Set while contract code runs (JSON lines on only): what is logged then, or later from what it started, is the contract's */
+const contractRun = new AsyncLocalStorage<true>();
+/** Values that came out of contract code (thrown or rejected), marked with JsonLog.fromContract */
+const fromContracts = new WeakSet<object>();
+let jsonOn = false;
+let jsonFd: number | undefined;
+
+/** An own data property, read without running a getter or a proxy trap; undefined otherwise */
+const ownValue = (o: any, key: string): any => {
+  if (!o || (typeof o !== "object" && typeof o !== "function") || types.isProxy(o)) return undefined;
+  try {
+    const d = Object.getOwnPropertyDescriptor(o, key);
+    return d && "value" in d ? d.value : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+const marked = (v: any): boolean => !!v && (typeof v === "object" || typeof v === "function") && fromContracts.has(v);
+
+/**
+ * Opens the JSON log file for appending: created 0640 when new, never
+ * followed through a symlink, refused unless it is a regular file.
+ */
+const openLogFile = (file: string): number => {
+  const { O_WRONLY, O_APPEND, O_CREAT, O_EXCL, O_NOFOLLOW } = fs.constants;
+  let fd: number;
+  try {
+    fd = fs.openSync(file, O_WRONLY | O_APPEND | O_CREAT | O_EXCL | O_NOFOLLOW, 0o640);
+    // The mode given to open is reduced by the umask
+    fs.fchmodSync(fd, 0o640);
+  } catch (e: any) {
+    if (e?.code !== "EEXIST") throw new Error(`log.file ${file}: ${e?.message ?? e}`);
+    try {
+      fd = fs.openSync(file, O_WRONLY | O_APPEND | O_NOFOLLOW);
+    } catch (e2: any) {
+      throw new Error(`log.file ${file}: ${e2?.code === "ELOOP" ? "is a symlink" : e2?.message ?? e2}`);
+    }
+  }
+  if (!fs.fstatSync(fd).isFile()) {
+    fs.closeSync(fd);
+    throw new Error(`log.file ${file} is not a regular file`);
+  }
+  return fd;
+};
+
+/**
+ * Opt-in JSON log lines (log.format "json", log.file). ActiveLogger itself,
+ * the object contract code is given, is the same class as without them:
+ * the same members, text, return values and throws. Turning JSON lines on
+ * only swaps its line handler for one that writes the same line as one JSON
+ * object. Off (the default), nothing here runs.
+ */
+export const JsonLog = {
+  /** JSON lines are on (configure() was given format "json") */
+  get enabled(): boolean {
+    return jsonOn;
+  },
+
   /**
-   * A contract's text is kept to one line, in both modes: CR, LF, U+2028 and
-   * U+2029 become spaces in its message, and its object is passed as a JSON
-   * copy (strings escaped when printed) or, when it has none, as its text.
+   * Applies the node's `log` config section once at start-up. With no
+   * section or format "text", nothing changes. A value it does not
+   * understand is ignored with one warning. Throws only for format "json"
+   * whose file is not a path or cannot be opened.
    */
-  private static oneLine(p1: any, p2?: any): [any, any] {
-    const text = (v: any): string => {
+  configure(config: unknown): void {
+    if (config === undefined || config === null) return;
+    if (typeof config !== "object" || Array.isArray(config)) {
+      ActiveLogger.warn('Ignoring the "log" setting: it is an object such as {"format": "json", "file": "..."}; logging text');
+      return;
+    }
+    const { format, file } = config as LogConfig;
+    if (format !== "json") {
+      const ignored: string[] = [];
+      if (format !== undefined && format !== "text")
+        ignored.push(`log.format ${typeof format === "string" ? JSON.stringify(format) : typeof format} (it is "text" or "json")`);
+      if (file !== undefined) ignored.push('log.file (it is used only with log.format "json")');
+      if (ignored.length) ActiveLogger.warn(`Ignoring ${ignored.join(" and ")}; logging text`);
+      return;
+    }
+    if (file !== undefined && (typeof file !== "string" || !file)) throw new Error("log.file must be a file path");
+    const fd = file ? openLogFile(file) : undefined;
+    if (jsonFd !== undefined) JsonLog.reset();
+    jsonFd = fd;
+    const write = (line: string): void => {
+      if (fd === undefined) {
+        // Through the start-up display while it is drawn, as text lines are
+        if (ActiveLogger.sink) return ActiveLogger.sink(line);
+        try {
+          process.stdout.write(line + "\n");
+        } catch {
+          // stdout closed: nowhere to write
+        }
+        return;
+      }
       try {
-        return String(v).replace(/[\r\n\u2028\u2029]/g, " ");
+        fs.writeSync(fd, line + "\n");
       } catch {
-        return "(unprintable)";
+        try {
+          process.stderr.write(line + "\n");
+        } catch {
+          // nowhere to write
+        }
       }
     };
-    if (p1 === null || typeof p1 !== "object") return [text(p1), p2 === undefined ? undefined : text(p2)];
-    let copy: any;
+    (ActiveLogger as any).log = (level: string, _colour: number, _logFn: unknown, p1: any, p2?: any, trace = false): void => {
+      write(JsonLog.line(level, p1, p2, trace));
+    };
+    jsonOn = true;
+  },
+
+  /**
+   * One JSON log line: ts (ISO), level, pid, msg, and when there is one,
+   * code, vm and data. Called only after the level check (debug off: never).
+   *
+   * The message and the object are converted exactly as the text line
+   * converts them, in the same order: the message is `${p2 || p1}` and the
+   * object, only when there is a message, is JSON.stringify(p1, null, 2) or
+   * its toString(). So a value's toString, toJSON and getters run exactly as
+   * often as in text mode, and what throws there throws here. Everything
+   * after that is this function's own and never throws.
+   *
+   * vm: true marks a line written while contract code runs (or from what it
+   * started), or one about a value that came out of contract code. Such a
+   * line never gets a top-level code. Otherwise code is the logged object's
+   * own `code` (or its `error`'s), when it is one of the engine's codes or a
+   * system error name.
+   */
+  line(level: string, p1: any, p2?: any, trace = false): string {
+    const msg = `${p2 || p1}`;
+    let data: string | undefined;
+    let dataText: string | undefined;
+    if (p2) {
+      try {
+        const text = JSON.stringify(p1, null, 2);
+        if (text && text !== "{}") data = text;
+      } catch {
+        if (p1?.toString) dataText = `${p1.toString()}`;
+      }
+    }
+    const ts = new Date().toISOString();
+    const lvl = String(level).trim();
     try {
-      const json = JSON.stringify(p1 instanceof Error ? Object.assign({ name: p1.name, message: p1.message }, p1) : p1);
-      copy = json === undefined ? text(p1) : JSON.parse(json);
+      const out: Record<string, unknown> = { ts, level: lvl, pid: process.pid, msg };
+      const error = ownValue(p1, "error");
+      const vm = contractRun.getStore() === true || ActiveLogger.isVMRuntime === true || marked(p1) || marked(error);
+      if (!vm) {
+        let raw = ownValue(p1, "code");
+        if (raw === undefined) raw = ownValue(error, "code");
+        const code = typeof raw === "number" || typeof raw === "string" ? String(raw) : "";
+        if (ENGINE_CODES.has(code) || SYSTEM_CODES.has(code)) out.code = code;
+      }
+      if (data !== undefined) out.data = JSON.parse(data);
+      else if (dataText !== undefined) out.data = dataText;
+      if (vm) out.vm = true;
+      if (trace) out.stack = String(new Error().stack ?? "").split("\n").slice(3).join("\n");
+      // JSON leaves U+2028 and U+2029 raw; some readers take them as line breaks
+      return JSON.stringify(out).replace(/[\u2028\u2029]/g, (c) => (c === "\u2028" ? "\\u2028" : "\\u2029"));
     } catch {
-      copy = text(p1);
+      return JSON.stringify({ ts, level: lvl, pid: process.pid, msg: "(log line could not be written as JSON)" });
     }
-    return [copy, text(p2 || (p1 instanceof Error ? p1.message : p1))];
-  }
+  },
 
-  private static call(fn: (p1: any, p2?: any) => any, a1: any, a2?: any): any {
-    const [p1, p2] = ContractLogger.oneLine(a1, a2);
-    if (!ActiveLogger.jsonMode) return fn.call(ActiveLogger, p1, p2);
-    const was = ActiveLogger.isVMRuntime;
-    ActiveLogger.isVMRuntime = true;
-    try {
-      return fn.call(ActiveLogger, p1, p2);
-    } finally {
-      ActiveLogger.isVMRuntime = was;
+  /**
+   * Marks a value that came out of contract code (an error it threw, a
+   * rejection), so its JSON log line is vm and has no code. Returns the
+   * value. Does nothing unless JSON lines are on.
+   */
+  fromContract<T>(value: T): T {
+    if (jsonOn && value !== null && (typeof value === "object" || typeof value === "function")) fromContracts.add(value as any);
+    return value;
+  },
+
+  /** Runs contract code: with JSON lines on, what it logs (now or later) is marked vm. Otherwise just runs it */
+  asContract<T>(fn: () => T): T {
+    return jsonOn ? contractRun.run(true, fn) : fn();
+  },
+
+  /** Back to text lines (tests) */
+  reset(): void {
+    (ActiveLogger as any).log = textLog;
+    jsonOn = false;
+    if (jsonFd !== undefined) {
+      try {
+        fs.closeSync(jsonFd);
+      } catch {
+        // already closed
+      }
+      jsonFd = undefined;
     }
-  }
-
-  public static get enableDebug(): boolean {
-    return ActiveLogger.enableDebug;
-  }
-
-  public static trace(obj: object, msg?: string): void;
-  public static trace(msg: string): void;
-  public static trace(p1: any, p2?: any): void {
-    ContractLogger.call(ActiveLogger.trace, p1, p2);
-  }
-
-  public static debug(obj: object, msg?: string): void;
-  public static debug(msg: string): void;
-  public static debug(p1: any, p2?: any): void {
-    ContractLogger.call(ActiveLogger.debug, p1, p2);
-  }
-
-  public static info(obj: object, msg?: string): void;
-  public static info(msg: string): void;
-  public static info(p1: any, p2?: any): void {
-    ContractLogger.call(ActiveLogger.info, p1, p2);
-  }
-
-  public static warn(obj: object, msg?: string): void;
-  public static warn(msg: string): void;
-  public static warn(p1: any, p2?: any): void {
-    ContractLogger.call(ActiveLogger.warn, p1, p2);
-  }
-
-  public static error(obj: object, msg?: string): void;
-  public static error(msg: string): void;
-  public static error(p1: any, p2?: any): void {
-    ContractLogger.call(ActiveLogger.error, p1, p2);
-  }
-
-  public static fatal(obj: object, msg?: string): Error;
-  public static fatal(msg: string): Error;
-  public static fatal(p1: any, p2?: any): Error {
-    return ContractLogger.call(ActiveLogger.fatal, p1, p2);
-  }
-
-  public trace(p1: any, p2?: any): void {
-    ContractLogger.trace(p1, p2);
-  }
-
-  public debug(p1: any, p2?: any): void {
-    ContractLogger.debug(p1, p2);
-  }
-
-  public info(p1: any, p2?: any): void {
-    ContractLogger.info(p1, p2);
-  }
-
-  public warn(p1: any, p2?: any): void {
-    ContractLogger.warn(p1, p2);
-  }
-
-  public error(p1: any, p2?: any): void {
-    ContractLogger.error(p1, p2);
-  }
-
-  public fatal(p1: any, p2?: any): Error {
-    return ContractLogger.fatal(p1, p2);
-  }
-}
+  },
+};
 
 /**
  * Cross-process transaction timing marks.

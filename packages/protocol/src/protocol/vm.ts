@@ -26,7 +26,7 @@ import { ActiveOptions, ActiveDSConnect, ActiveClone } from "@activeledger/activ
 import { ActiveDefinitions } from "@activeledger/activedefinitions";
 import { Activity, PostProcessEvent } from "@activeledger/activecontracts";
 import { EventEngine } from "@activeledger/activequery";
-import { ActiveLogger } from "@activeledger/activelogger";
+import { ActiveLogger, JsonLog } from "@activeledger/activelogger";
 import { ContractScope } from "@activeledger/activeutilities";
 import { setTimeout } from "timers";
 import * as fs from "fs";
@@ -277,19 +277,16 @@ export class VirtualMachine
    * @private
    */
   private sandboxed<T>(umid: string, fn: () => T): T {
-    // What contract code throws or rejects with is marked, so a JSON log line never takes its code
-    let out: any;
-    try {
-      out = this.runContract(umid, fn);
-    } catch (e) {
-      throw ActiveLogger.fromContract(e);
-    }
-    if (out instanceof Promise) {
-      return out.then(undefined, (e) => {
-        throw ActiveLogger.fromContract(e);
-      }) as any;
-    }
-    return out;
+    if (!JsonLog.enabled) return this.runContract(umid, fn);
+    // With JSON log lines on: what contract code logs is marked as the contract's, and what it throws is
+    // marked so its line carries no code (the same value is thrown on). A rejection is marked where it is caught
+    return JsonLog.asContract(() => {
+      try {
+        return this.runContract(umid, fn);
+      } catch (e) {
+        throw JsonLog.fromContract(e);
+      }
+    });
   }
 
   private runContract<T>(umid: string, fn: () => T): T {
@@ -813,39 +810,42 @@ export class VirtualMachine
           });
         }
 
-        // Tell the contract where it runs (isSupernode)
-        if (
-          execution &&
-          typeof this.smartContracts[payload.umid].setHostMode === "function"
-        ) {
-          this.smartContracts[payload.umid].setHostMode(execution.supernode);
-        }
+        // Calls into the contract (it may replace these methods): what they log is the contract's
+        JsonLog.asContract(() => {
+          // Tell the contract where it runs (isSupernode)
+          if (
+            execution &&
+            typeof this.smartContracts[payload.umid].setHostMode === "function"
+          ) {
+            this.smartContracts[payload.umid].setHostMode(execution.supernode);
+          }
 
-        // Reserve activeledger.default.* stream names for the default
-        // namespace. Gated because it changes which transactions pass.
-        if (
-          typeof this.smartContracts[payload.umid].setReservedStreams ===
-          "function"
-        ) {
-          this.smartContracts[payload.umid].setReservedStreams(
-            ActiveOptions.get<number>("build", 0) >= Attestation.BUILD
-          );
-        }
-
-        if ("setEvent" in this.smartContracts[payload.umid]) {
-          (this.smartContracts[payload.umid] as PostProcessEvent).setEvent(
-            this.events[payload.umid]
-          );
-        }
-
-        // Set Sys Config for default namespace contracts
-        if (payload.transaction.$namespace === "default") {
-          if ("sysConfig" in this.smartContracts[payload.umid]) {
-            (this.smartContracts[payload.umid] as unknown as any).sysConfig(
-              sysConfigCopy()
+          // Reserve activeledger.default.* stream names for the default
+          // namespace. Gated because it changes which transactions pass.
+          if (
+            typeof this.smartContracts[payload.umid].setReservedStreams ===
+            "function"
+          ) {
+            this.smartContracts[payload.umid].setReservedStreams(
+              ActiveOptions.get<number>("build", 0) >= Attestation.BUILD
             );
           }
-        }
+
+          if ("setEvent" in this.smartContracts[payload.umid]) {
+            (this.smartContracts[payload.umid] as PostProcessEvent).setEvent(
+              this.events[payload.umid]
+            );
+          }
+
+          // Set Sys Config for default namespace contracts
+          if (payload.transaction.$namespace === "default") {
+            if ("sysConfig" in this.smartContracts[payload.umid]) {
+              (this.smartContracts[payload.umid] as unknown as any).sysConfig(
+                sysConfigCopy()
+              );
+            }
+          }
+        });
 
         // From here the host only reaches the contract through a facade that runs every call
         // inside the contract's sandbox (see scopedContract)
@@ -861,6 +861,8 @@ export class VirtualMachine
         );
       })
       .catch(async (e) => {
+        // What contract code threw or rejected with: a JSON log line takes no code from it
+        JsonLog.fromContract(e);
         // Rethrow a formatted exception
         throw await this.catchException(e, payload.umid);
       });
@@ -909,6 +911,8 @@ export class VirtualMachine
         const contract = this.getContract(umid, "read"); if (!contract) return reject("VM Error : Contract not found"); const read = await this.sandboxed(umid, () => (contract as any)[readMethod]?.());
         resolve(read ? read : false);
       } catch (error) {
+        // What contract code threw or rejected with: a JSON log line takes no code from it
+        JsonLog.fromContract(error);
         ActiveLogger.debug(error, `VM Contract Read - Error`);
         if (error instanceof Error) {
           // Exception
@@ -950,6 +954,8 @@ export class VirtualMachine
         const contract = this.getContract(umid, "verify"); if (!contract) return reject("VM Error : Contract not found"); const verify = await this.sandboxed(umid, () => contract.verify?.(sigless));
         resolve(verify ? verify : true);
       } catch (error) {
+        // What contract code threw or rejected with: a JSON log line takes no code from it
+        JsonLog.fromContract(error);
         ActiveLogger.debug(error, `VM Contract Verify - Error`);
         if (error instanceof Error) {
           // Exception
@@ -993,6 +999,8 @@ export class VirtualMachine
         // Run Vote Phase
         const contract = this.getContract(umid, "vote"); if (!contract) return reject("VM Error : Contract not found"); resolve(await this.sandboxed(umid, () => contract.vote()));
       } catch (error) {
+        // What contract code threw or rejected with: a JSON log line takes no code from it
+        JsonLog.fromContract(error);
         ActiveLogger.debug(error, `VM Contract Vote - Error`);
         if (error instanceof Error) {
           // Exception
@@ -1045,6 +1053,8 @@ export class VirtualMachine
         // Or just manipulate / check the outputs
         resolve(true);
       } catch (error) {
+        // What contract code threw or rejected with: a JSON log line takes no code from it
+        JsonLog.fromContract(error);
         ActiveLogger.debug(error, `VM Contract Commit - Error`);
         if (error instanceof Error) {
           // Exception
@@ -1098,6 +1108,8 @@ export class VirtualMachine
         // Or just manipulate / check the outputs
         resolve(await result);
       } catch (error) {
+        // What contract code threw or rejected with: a JSON log line takes no code from it
+        JsonLog.fromContract(error);
         ActiveLogger.debug(error, `VM Contract Reconcile - Error`);
         if (error instanceof Error) {
           // Exception
@@ -1173,6 +1185,8 @@ export class VirtualMachine
         }
         resolve(await result);
       } catch (error) {
+        // What contract code threw or rejected with: a JSON log line takes no code from it
+        JsonLog.fromContract(error);
         if (error instanceof Error) {
           // Exception
           reject(await this.catchException(error, umid));
@@ -1507,11 +1521,12 @@ export class VirtualMachine
           ).trim();
         }
 
-        return {
+        // Built from what contract code threw: a JSON log line of it is the contract's
+        return JsonLog.fromContract({
           error: e.message,
           at: contractErrorInfo,
           line,
-        };
+        });
       } else {
         // Degrade to first line from the trace
         // Get file with line numbers
@@ -1525,10 +1540,10 @@ export class VirtualMachine
         msg = contract + ":" + msg.substr(msg.indexOf(".js") + 4);
 
         //return reject(e.message + "@" + msg);
-        return {
+        return JsonLog.fromContract({
           error: e.message,
           at: msg,
-        };
+        });
       }
     } else {
       return e.message;

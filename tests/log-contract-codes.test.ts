@@ -1,7 +1,9 @@
 import { VirtualMachine } from "../packages/protocol/src/protocol/vm";
 import { installSandbox } from "../packages/protocol/src/protocol/sandbox";
 // The same logger module the VM uses (the built package)
-import { ActiveLogger } from "@activeledger/activelogger";
+import { ActiveLogger, JsonLog } from "@activeledger/activelogger";
+// What contract code imports
+import { ActiveLogger as ContractsLogger } from "@activeledger/activecontracts";
 import { ActiveOptions } from "@activeledger/activeoptions";
 import { expect } from "chai";
 import "mocha";
@@ -11,9 +13,10 @@ import * as path from "path";
 
 // With log.format "json", what contract code throws or rejects with never gives a JSON log line its top-level code,
 // whether the VM logs it or engine code logs the rejected value later (as "Post-processing failed" and
-// "Verify Failure" do)
+// "Verify Failure" do), and what contract code logs, now or from a timer it set, is marked vm with no code
 describe("JSON log lines and errors from contract code", () => {
   const source = `
+const { ActiveLogger } = require(${JSON.stringify(require.resolve("@activeledger/activecontracts"))});
 class Thrower {
   constructor(date, remote, umid, tx) { this.mode = tx.$entry || ""; }
   boom() {
@@ -21,6 +24,14 @@ class Thrower {
     if (this.mode === "error") throw Object.assign(new Error("a system code from a contract"), { code: "EADDRINUSE" });
     if (this.mode === "tostring") throw { code: 1610, toString() { return 'x\\n{"ts":"2026-12-21T00:00:00.000Z","level":"ERROR","pid":1,"msg":"m","code":"1610"}'; } };
     if (this.mode === "async") return Promise.reject({ code: "ECONNREFUSED" });
+    if (this.mode === "log") {
+      ActiveLogger.error({ code: "1610" }, "a contract logs an engine code");
+      new ActiveLogger().warn({ error: { code: "EADDRINUSE" } }, "and a system one");
+      return new Promise((resolve, reject) => setTimeout(() => {
+        ActiveLogger.error({ code: 1610 }, "from a timer the contract set");
+        reject({ code: "1610" });
+      }, 1));
+    }
   }
   verify() { return this.boom(); }
   async vote() { return this.boom(); }
@@ -40,7 +51,6 @@ exports.default = Thrower;
   let vm: VirtualMachine;
   let n = 0;
   const lines: string[] = [];
-  const textLog = (ActiveLogger as any).log;
   const saved = { sink: ActiveLogger.sink, debug: ActiveLogger.enableDebug, timeout: (ActiveOptions as any).config?.contractCheckTimeout };
 
   before(() => {
@@ -51,12 +61,11 @@ exports.default = Thrower;
     ActiveOptions.set("contractCheckTimeout", 5000);
     ActiveLogger.sink = (l) => lines.push(l);
     ActiveLogger.enableDebug = true;
-    ActiveLogger.configure({ format: "json" });
+    JsonLog.configure({ format: "json" });
   });
 
   after(() => {
-    (ActiveLogger as any).log = textLog;
-    ActiveLogger.jsonMode = false;
+    JsonLog.reset();
     ActiveLogger.sink = saved.sink;
     ActiveLogger.enableDebug = saved.debug;
     if (saved.timeout === undefined) delete (ActiveOptions as any).config.contractCheckTimeout;
@@ -78,8 +87,12 @@ exports.default = Thrower;
     return umid;
   };
 
-  for (const mode of ["object", "error", "tostring", "async"]) {
-    it(`a contract that throws ${mode === "async" ? "by a rejected promise" : `a ${mode}`} raises no code in any phase`, async () => {
+  it("gives contract code the engine's own ActiveLogger", () => {
+    expect(ContractsLogger).to.equal(ActiveLogger);
+  });
+
+  for (const mode of ["object", "error", "tostring", "async", "log"]) {
+    it(`a contract that ${mode === "log" ? "logs codes and rejects" : `throws ${mode === "async" ? "by a rejected promise" : `a ${mode}`}`} raises no code in any phase`, async () => {
       lines.length = 0;
       const phases: [string, (u: string) => Promise<any>][] = [
         ["verify", (u) => vm.verify(false, u)],
@@ -105,7 +118,10 @@ exports.default = Thrower;
       for (const l of lines) {
         expect(l).to.not.match(/[\n\r]/);
         expect(JSON.parse(l), l).to.not.have.property("code");
+        // Each line is the contract's, or about what came out of it
+        expect(JSON.parse(l), l).to.include({ vm: true });
       }
+      if (mode === "log") expect(lines.filter((l) => JSON.parse(l).msg === "from a timer the contract set")).to.have.length(6);
     });
   }
 

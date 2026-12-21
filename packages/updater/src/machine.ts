@@ -130,7 +130,7 @@ export interface UpdaterOptions {
   access?: UpdaterAccess;
 }
 
-/** A line of the engine's JSON log (log.format "json"): ts (ISO), level, pid and msg, as ActiveLogger.jsonLine writes them */
+/** A line of the engine's JSON log (log.format "json"): ts (ISO), level, pid and msg, as JsonLog.line writes them */
 export const engineLogLine = (j: any): boolean =>
   !!j &&
   typeof j === "object" &&

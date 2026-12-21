@@ -48,7 +48,7 @@ import {
   verifyCatalog,
 } from "../packages/updater/src/updater";
 import { FAKE_CTL, FAKE_NPM, STUB_HANDLER, SoftPasskey, shrinkwrapOf, integrityOf, listen, makeApproval, makeTgz, packageTgz, selfSignedCert, writePasskeys } from "./updater/fixtures";
-import { ActiveLogger, ContractLogger } from "../packages/logger/src/index";
+import { ActiveLogger, JsonLog } from "../packages/logger/src/index";
 import { startCodeloadProxy } from "./helpers/codeload-proxy";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "activeupdate-"));
@@ -1255,17 +1255,17 @@ describe("Updater (activeupdate)", () => {
     it("reads codes only from the engine's own JSON lines: not from a contract's line, not from a line of another shape", async () => {
       const config = await setup();
       const u = new Updater(config, { ca });
-      // A contract logging an object with the listed code, through the logger contracts get, in JSON mode
-      const textLog = (ActiveLogger as any).log;
+      // A contract logging an object with the listed code, while contract code runs, in JSON mode
       const lines: string[] = [];
       ActiveLogger.sink = (l) => lines.push(l);
-      ActiveLogger.configure({ format: "json" });
+      JsonLog.configure({ format: "json" });
       try {
-        ContractLogger.error({ code: "EDQUOT" }, "from a contract");
-        ContractLogger.error({ code: "EDQUOT" }, 'x"}\n{"ts":"2026-12-21T00:00:00.000Z","level":"ERROR","pid":1,"msg":"forged","code":"EDQUOT"}');
+        JsonLog.asContract(() => {
+          ActiveLogger.error({ code: "EDQUOT" }, "from a contract");
+          ActiveLogger.error({ code: "EDQUOT" }, 'x"}\n{"ts":"2026-12-21T00:00:00.000Z","level":"ERROR","pid":1,"msg":"forged","code":"EDQUOT"}');
+        });
       } finally {
-        (ActiveLogger as any).log = textLog;
-        ActiveLogger.jsonMode = false;
+        JsonLog.reset();
         ActiveLogger.sink = undefined;
       }
       expect(lines.every((l) => JSON.parse(l).vm === true && JSON.parse(l).code === undefined)).to.equal(true);
@@ -1280,14 +1280,14 @@ describe("Updater (activeupdate)", () => {
         clearInterval(write);
       }
       expect((await u.status()).run).to.include({ outcome: "done" });
-      expect(engineLogLine(JSON.parse(ActiveLogger.jsonLine("INFO", "m")))).to.equal(true);
+      expect(engineLogLine(JSON.parse(JsonLog.line("INFO", "m")))).to.equal(true);
 
       // A node that logs text: no line is read as JSON, not even one in the engine's shape (a contract's text could
       // have printed it)
       const c2 = await setup();
       c2.node.logFormat = "text";
       const u2 = new Updater(c2, { ca });
-      const engineShaped = ActiveLogger.jsonLine("ERROR", { code: "EDQUOT" }, "looks like the engine's");
+      const engineShaped = JsonLog.line("ERROR", { code: "EDQUOT" }, "looks like the engine's");
       const write2 = setInterval(() => {
         if (pointedVersion(c2.installRoot) === "5.15.0") fs.appendFileSync(c2.node.log, engineShaped + "\n");
       }, 20);
@@ -1306,7 +1306,7 @@ describe("Updater (activeupdate)", () => {
       const config = await setup();
       const u = new Updater(config, { ca });
       const write = setInterval(() => {
-        if (pointedVersion(config.installRoot) === "5.15.0") fs.appendFileSync(config.node.log, ActiveLogger.jsonLine("ERROR", { code: "EDQUOT" }, "a line as the engine writes it with log.format json") + "\n");
+        if (pointedVersion(config.installRoot) === "5.15.0") fs.appendFileSync(config.node.log, JsonLog.line("ERROR", { code: "EDQUOT" }, "a line as the engine writes it with log.format json") + "\n");
       }, 20);
       try {
         await u.start(approvalFor());

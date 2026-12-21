@@ -60,7 +60,7 @@ const LEVELS = new Set(["TRACE", "DEBUG", "INFO", "WARN", "ERROR", "FATAL"]);
 const CODE_SHAPE = /^(\d{3,5}|E[A-Z0-9_]{1,30})$/;
 /** At most this many distinct codes are counted; later new ones are dropped */
 export const MAX_CODES = 100;
-/** A line of the engine's JSON log (log.format "json"): ts, level, pid, msg, as ActiveLogger.jsonLine writes them */
+/** A line of the engine's JSON log (log.format "json"): ts, level, pid, msg, as JsonLog.line writes them */
 const engineJson = (j: any): boolean =>
   !!j && typeof j === "object" && typeof j.ts === "string" && Number.isFinite(Date.parse(j.ts)) && LEVELS.has(j.level) && Number.isSafeInteger(j.pid) && typeof j.msg === "string";
 // An error code field in a logged object: "code":1510 or code: 1510

@@ -22,7 +22,7 @@
  */
 
 import { ActiveDefinitions } from "@activeledger/activedefinitions";
-import { ActiveLogger, ContractLogger } from "@activeledger/activelogger";
+import { ActiveLogger } from "@activeledger/activelogger";
 import { ActiveCrypto } from "@activeledger/activecrypto";
 import { ActiveClone } from "@activeledger/activeutilities";
 import { EventEmitter } from "events";
@@ -153,8 +153,8 @@ export class Stream {
    */
   private adoptCandidateDeclarations: IAdoptDeclaration[] = [];
 
-  // Backwards Compatible; the logger that marks contract lines (see ContractLogger)
-  public ActiveLogger = ContractLogger;
+  // Backwards Compatible
+  public ActiveLogger = ActiveLogger;
   public ActiveCrypto = ActiveCrypto;
 
   /**
