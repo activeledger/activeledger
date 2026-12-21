@@ -40,6 +40,17 @@ describe("Node agent (activeagent)", () => {
       expect(loadAgentConfig(path.join(dir, "c.json")).enabled).to.equal(true);
     });
 
+    it("refuses allowHosts that is not an array of strings", () => {
+      const dir = tmp();
+      const file = path.join(dir, "c.json");
+      for (const allowHosts of ["localhost:9443", [1], { a: "b" }, null]) {
+        fs.writeFileSync(file, JSON.stringify({ enabled: true, allowHosts }));
+        expect(() => loadAgentConfig(file), JSON.stringify(allowHosts)).to.throw("allowHosts");
+      }
+      fs.writeFileSync(file, JSON.stringify({ enabled: true, allowHosts: ["nodea.localhost:5265"] }));
+      expect(loadAgentConfig(file).allowHosts).to.deep.equal(["nodea.localhost:5265"]);
+    });
+
     it("loads the agent package only inside writeOwnerConfig, so the node starts without it", () => {
       const cli = fs.readFileSync(path.join(__dirname, "../packages/activeledger/src/cli/cli.ts"), "utf8");
       expect(cli).to.not.match(/^import .*@activeledger\/activeagent/m);
