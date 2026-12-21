@@ -41,6 +41,7 @@
     "test:network:storage-guard": "tsx tests/network/storage-guard.ts",
     "test:network:volatile-upsert": "tsx tests/network/volatile-upsert.ts",
     "test:network:expiry": "tsx tests/network/authority-expiry.ts",
+    "test:network:dashboard-agent": "tsx tests/network/dashboard-agent.ts",
     "profile:tx": "tsx tests/network/profile.ts",
     "profile:stages": "tsx tests/network/profile-stages.ts",
     "stress:throughput": "tsx tests/stress/throughput.ts",

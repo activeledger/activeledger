@@ -1,0 +1,117 @@
+/**
+ * Live check of the node agent (packages/agent) on a real 4-node network: each node writes its public config
+ * (dashboard.enabled), an agent per node reads it, and the owner routes agree with the node itself.
+ *
+ *   npx tsx tests/network/dashboard-agent.ts
+ */
+
+import * as fs from "fs";
+import * as http from "http";
+import * as path from "path";
+import { ActiveCrypto } from "@activeledger/activecrypto";
+import { AGENT_DEFAULTS, AgentServer, AuditLog, addOwner } from "@activeledger/activeagent";
+import { onboard } from "./actions";
+import { withNetwork } from "../stress/lib/workload";
+
+let failures = 0;
+const check = (ok: boolean, what: string) => {
+  console.log(`${ok ? "ok  " : "FAIL"} ${what}`);
+  if (!ok) failures++;
+};
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+const pair = new ActiveCrypto.KeyPair("ed25519");
+const publicPem = pair.generate().pub.pkcs8pem.trim();
+const keyHash = ActiveCrypto.keyHash(publicPem);
+let lastTs = 0;
+
+const get = (port: number, urlPath: string, sign = true): Promise<{ status: number; body: any }> =>
+  new Promise((resolve, reject) => {
+    const host = `127.0.0.1:${port}`;
+    const headers: Record<string, string> = { host };
+    if (sign) {
+      const ts = Math.max(Date.now(), lastTs + 1);
+      lastTs = ts;
+      headers["x-owner-key"] = keyHash;
+      headers["x-owner-timestamp"] = String(ts);
+      headers["x-owner-request-signature"] = ActiveCrypto.signBoundRequest(pair, keyHash, ts, { method: "GET", host, path: urlPath, body: "" });
+    }
+    const req = http.request({ host: "127.0.0.1", port, path: urlPath, headers }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on("data", (c) => chunks.push(c));
+      res.on("end", () => resolve({ status: res.statusCode!, body: JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") }));
+    });
+    req.on("error", reject);
+    req.end();
+  });
+
+async function main(): Promise<number> {
+  await withNetwork({ nodeCount: 4, basePort: 5910, readyTimeoutMs: 60000, config: { dashboard: { enabled: true } } }, async (_h, nodes) => {
+    const agents: Array<{ agent: AgentServer; port: number }> = [];
+    for (const node of nodes) {
+      addOwner(path.join(node.dataDir, "agent", "owners.json"), { label: "owner", type: "ed25519", publicPem });
+      const agent = new AgentServer(
+        { ...AGENT_DEFAULTS, enabled: true, port: 0, nodeDir: node.dataDir, node: node.baseUrl, log: node.logPath },
+        path.join(__dirname, "../../packages/agent/lib")
+      );
+      const server = await agent.listen();
+      const address = server.address() as any;
+      check(address.address === "127.0.0.1", `node ${node.index}: agent listens on loopback`);
+      agents.push({ agent, port: address.port });
+    }
+
+    try {
+      const { port } = agents[0];
+      check((await get(port, "/o/status", false)).status === 401, "an unsigned request is refused");
+
+      const own = await new Promise<any>((resolve, reject) =>
+        http.get(`${nodes[0].baseUrl}/a/status`, (res) => {
+          const c: Buffer[] = [];
+          res.on("data", (d) => c.push(d));
+          res.on("end", () => resolve(JSON.parse(Buffer.concat(c).toString("utf8"))));
+        }).on("error", reject)
+      );
+      const status = (await get(port, "/o/status")).body;
+      check(
+        status.up && status.version === own.node.version && status.build === own.node.build && status.quorum?.home === own.quorum.home,
+        `/o/status matches /a/status (${status.version}, build ${status.build}, ${status.quorum?.home} home)`
+      );
+
+      const before = (await get(port, "/o/transactions")).body.counters?.sinceStart?.committed ?? 0;
+      for (let i = 0; i < 3; i++) await onboard(nodes[0].baseUrl);
+      await sleep(5500); // the agent reads the node at most every 5 s
+      const after = (await get(port, "/o/transactions")).body.counters?.sinceStart?.committed ?? 0;
+      check(after - before >= 3, `committed counter rose by the transactions sent (${before} -> ${after})`);
+
+      const config = JSON.parse(fs.readFileSync(path.join(nodes[0].dataDir, "config.json"), "utf8"));
+      const shown = JSON.stringify((await get(port, "/o/config")).body);
+      const hosts = (config.neighbourhood ?? []).map((n: any) => String(n.host)).filter((h: string) => h && h !== "127.0.0.1");
+      check(
+        /"fingerprint":"[0-9a-f]{8}"/.test(shown) && !shown.includes(String(config.db?.url)) && hosts.every((h: string) => !shown.includes(h)),
+        "/o/config shows a fingerprint and no store URL or neighbour host"
+      );
+      const fingerprints = await Promise.all(agents.map(async (a) => (await get(a.port, "/o/config")).body.fingerprint));
+      check(new Set(fingerprints).size === 1, `the same config fingerprint on every node (${fingerprints.join(", ")})`);
+
+      const store = (await get(port, "/o/store")).body;
+      check(store.reachable === true && store.databases.some((d: any) => d.docCount > 0), "/o/store reads the store");
+
+      check((await get(port, "/o/status?id=a:volatile")).status === 403, "volatile paths are refused with the flag off");
+
+      const file = path.join(nodes[0].dataDir, "agent", "audit.jsonl");
+      check(AuditLog.verify(file).chain.ok, "the audit chain is intact");
+      const lines = fs.readFileSync(file, "utf8").split("\n").filter(Boolean);
+      const edited = JSON.parse(lines[1]);
+      edited.result = "changed";
+      lines[1] = JSON.stringify(edited);
+      fs.writeFileSync(file, lines.join("\n") + "\n");
+      check(!AuditLog.verify(file).chain.ok, "an edited audit line breaks the chain");
+    } finally {
+      for (const a of agents) await a.agent.close();
+    }
+  });
+  console.log(failures ? `${failures} FAILED` : "all ok");
+  return failures ? 1 : 0;
+}
+
+main().then((code) => process.exit(code), (error) => { console.error(error); process.exit(1); });
