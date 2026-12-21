@@ -351,6 +351,9 @@ export interface UpdaterAccess {
   uid: () => number | undefined;
   canWrite: (file: string) => boolean;
   exists: (file: string) => boolean;
+  /** Owner, mode and kind; leave out to check writability only */
+  stat?: (file: string) => { uid: number; mode: number; dir: boolean } | undefined;
+  realpath?: (file: string) => string;
 }
 
 const writable = (file: string): boolean => {
@@ -366,13 +369,36 @@ export const PROCESS_UPDATER_ACCESS: UpdaterAccess = {
   uid: () => process.getuid?.(),
   canWrite: writable,
   exists: (file) => fs.existsSync(file),
+  stat: (file) => {
+    try {
+      const st = fs.statSync(file);
+      return { uid: st.uid, mode: st.mode, dir: st.isDirectory() };
+    } catch {
+      return undefined;
+    }
+  },
+  realpath: (file) => fs.realpathSync(file),
 };
 
-/** The file itself or the first folder above it, up to /, that the updater's user can write; undefined when none */
+/**
+ * The file itself or the first folder above it, up to /, that is not safe:
+ * writable by the updater's user, or (where the host can stat) not owned by
+ * root or writable by group or others (a sticky folder may be). Symbolic
+ * links are resolved first. Undefined when every one is safe.
+ */
 export const writableInChain = (file: string, access: UpdaterAccess): string | undefined => {
   let p = path.resolve(file);
+  try {
+    if (access.realpath) p = access.realpath(p);
+  } catch {
+    // missing: checked as named
+  }
   for (;;) {
-    if (access.exists(p) && access.canWrite(p)) return p;
+    if (access.exists(p)) {
+      if (access.canWrite(p)) return p;
+      const st = access.stat?.(p);
+      if (st && (st.uid !== 0 || (st.mode & 0o022 && !(st.dir && st.mode & 0o1000)))) return p;
+    }
     const up = path.dirname(p);
     if (up === p) return undefined;
     p = up;

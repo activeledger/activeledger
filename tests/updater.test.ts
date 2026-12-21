@@ -30,6 +30,8 @@ import {
   releaseDir,
   runHandler,
   runCommand,
+  writableInChain,
+  PROCESS_UPDATER_ACCESS,
   entryHash,
   handlerTimeoutMs,
   lockfileRefusal,
@@ -695,6 +697,19 @@ describe("Updater (activeupdate)", () => {
       expect(updaterStartRefusal(c, host({ canWrite: (f: string) => f === "/etc" || f === "/opt/al" }))).to.include("a folder above it (/etc)");
       expect(updaterStartRefusal({ ...c, catalog: { ...c.catalog, file: "/srv/cat/catalog.json" } }, host({ canWrite: (f: string) => f === "/srv/cat" || f === "/opt/al" }))).to.include("the catalog file");
       expect(updaterStartRefusal({ ...c, registryCa: "/srv/ca/ca.pem" }, host({ canWrite: (f: string) => f === "/srv" || f === "/opt/al" }))).to.include("the registry CA");
+      // Read-only to the user but owned by it: refused on the real host check
+      const own = path.join(npmrcDir, "ro.json");
+      fs.writeFileSync(own, "{}", { mode: 0o444 });
+      expect(writableInChain(own, PROCESS_UPDATER_ACCESS)).to.equal(own);
+      // A symbolic link is followed to where it points
+      const statOf = (uid: number, mode: number, dir = true) => ({ uid, mode, dir });
+      const linked = { ...host({ canWrite: (f: string) => f === "/opt/al" }), realpath: (f: string) => (f === "/etc/al/profile.json" ? "/srv/w/profile.json" : f), stat: (f: string) => (f === "/srv/w" ? statOf(1001, 0o40755) : statOf(0, 0o40755)) };
+      expect(writableInChain("/etc/al/profile.json", linked)).to.equal("/srv/w");
+      // Group or other write is refused, except on a sticky folder; root-owned 0755 is fine
+      const modes = (m: number) => ({ ...host({ canWrite: () => false }), stat: (f: string) => (f === "/srv" ? statOf(0, m) : statOf(0, 0o40755)) });
+      expect(writableInChain("/srv/a.json", modes(0o40775))).to.equal("/srv");
+      expect(writableInChain("/srv/a.json", modes(0o41777))).to.equal(undefined);
+      expect(writableInChain("/srv/a.json", modes(0o40755))).to.equal(undefined);
       expect(updaterStartRefusal(c, host({ canWrite: (f: string) => f.endsWith("passkeys.json") || f === "/opt/al" }))).to.include("passkey copy");
       expect(updaterStartRefusal(c, host({ exists: (f: string) => !f.endsWith("passkeys.json") }))).to.include("was not found");
       expect(updaterStartRefusal(c, host({ canWrite: () => false }))).to.include("install folder");

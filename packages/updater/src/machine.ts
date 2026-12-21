@@ -233,8 +233,11 @@ export class Updater {
     if (!stored || profile.sequence > stored.sequence) writeJsonAtomic(file, { sequence: profile.sequence, hash });
     // A handler the updater's user could change, or in a folder it could write, is refused
     for (const [id, comp] of Object.entries(profile.components)) {
-      const w = writableInChain(comp.handler[0], this.opts.access ?? PROCESS_UPDATER_ACCESS);
-      if (w) throw new Error(`component ${id}: the handler ${comp.handler[0]} or a folder above it (${w}) is writable by the updater's user`);
+      // Every absolute argument: the executable, a script it runs, files it reads
+      for (const arg of comp.handler.filter((a) => a.startsWith("/"))) {
+        const w = writableInChain(arg, this.opts.access ?? PROCESS_UPDATER_ACCESS);
+        if (w) throw new Error(`component ${id}: the handler argument ${arg} or a folder above it (${w}) is writable by the updater's user or not owned by root`);
+      }
     }
     return profile;
   }
