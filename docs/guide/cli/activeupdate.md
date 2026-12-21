@@ -2,7 +2,7 @@
 
 `activeupdate` installs the node releases that the node's owners approved, and switches back if a new release does not come up. It runs as the node's user, never as root, from a config owned by root. See [Updates](../dashboard/updates.md) for how it works and every config key.
 
-It needs Node.js 24 or later. Install it as the node's user with `npm install -g @activeledger/activeupdate`.
+It needs Node.js 24 or later. Install it as root, with `npm install -g @activeledger/activeupdate`, so the updater cannot change its own program; it then runs as the node's user.
 
 !!! warning "Next release"
     `activeupdate` is not in 5.14.0.

@@ -96,16 +96,16 @@ tar -xzOf activeledger-5.14.1.tgz package/npm-shrinkwrap.json | sha256sum
 
 ## Install the updater
 
-As the node's user:
+As root, so the program is owned by root and the updater cannot change its own code:
 
 ```bash
-sudo -u activeledger npm install -g @activeledger/activeupdate
+sudo npm install -g @activeledger/activeupdate
 ```
 
-Its config is owned by root and readable by the node user. The updater refuses to start if it can write its config or the folder holding it:
+The updater runs as the node's user and only needs to read it. Its config is owned by root and readable by the node user. The updater refuses to start if it can write its config or the folder holding it. Keep `/etc/activeledger` itself `root:root` `0755`, as made for the agent in [Turn it on](enable.md#3-write-the-agents-config): the agent's `agent.json` is in it too, and `al-agent` must be able to read that. Only `update.json` is limited to the node user's group:
 
 ```bash
-sudo install -d -o root -g activeledger -m 0750 /etc/activeledger
+sudo install -d -o root -g root -m 0755 /etc/activeledger
 sudo install -o root -g activeledger -m 0640 update.json /etc/activeledger/update.json
 ```
 
@@ -174,8 +174,8 @@ User=activeledger
 Group=activeledger
 SupplementaryGroups=al-agent
 RuntimeDirectory=activeledger
-RuntimeDirectoryMode=0750
-ExecStart=/usr/bin/activeupdate start --config /etc/activeledger/update.json
+RuntimeDirectoryMode=0755
+ExecStart=<path to activeupdate> start --config /etc/activeledger/update.json
 NoNewPrivileges=yes
 ProtectSystem=strict
 ReadWritePaths=/opt/activeledger /var/lib/activeledger/update /run/activeledger
@@ -192,11 +192,19 @@ The node runs as a user unit of the same user, so the updater can stop and start
 # ~activeledger/.config/systemd/user/activeledger.service
 [Service]
 WorkingDirectory=/var/lib/activeledger/node
-ExecStart=/opt/activeledger/current/engine/node_modules/.bin/activeledger
+ExecStart=/usr/bin/node /opt/activeledger/current/engine/node_modules/@activeledger/activeledger/lib/index.js
 Restart=on-failure
 ```
 
-Set `XDG_RUNTIME_DIR=/run/user/<uid>` in the updater's `Environment=`, so `systemctl --user` can reach the user manager. These units are examples from the design and have not been run for this guide.
+The updater installs each release into its own folder with the package under `node_modules/@activeledger/<name>`, and the node's start file is the package's `lib/index.js`. Use the full path to `node` from `command -v node`.
+
+`systemctl --user` needs to find the user manager, so add this line to the `[Service]` section of the updater's unit:
+
+```ini
+Environment=XDG_RUNTIME_DIR=/run/user/<uid of the node user>
+```
+
+`<path to activeupdate>` is the result of `command -v activeupdate`. These units are examples from the design and have not been run for this guide.
 
 ## Pin who may approve
 
@@ -250,6 +258,15 @@ The update passes only if, within `health.timeoutSeconds`:
 - if configured, the stores agree on `health.storeAgreement.reads` reads, and an operator attestation arrives.
 
 An agent update passes when the agent's `/o/hello` answers with the new version.
+
+### Updating the agent
+
+An agent update switches the link `/opt/activeledger/current/agent` to the new release, then waits for the agent's `/o/hello` to answer with the new version, for up to `health.timeoutSeconds`. For that:
+
+- the agent's unit must start the agent from that link (see [Turn it on](enable.md#4-start-the-agent));
+- something must restart the agent. **The updater does not restart it itself.** Restart the unit yourself once the update is under way, or list the agent in `pauseComponents` with stop and start commands the node's user is allowed to run, so the updater stops it before the switch and starts it after.
+
+If the agent does not answer with the new version in time, the update fails the health gate and rolls back.
 
 ### Rolling back
 

@@ -14,7 +14,7 @@ The updater installs engine and agent releases, and runs the handlers of externa
 ## Install
 
 ```
-sudo -u <node user> npm install -g @activeledger/activeupdate
+sudo npm install -g @activeledger/activeupdate
 ```
 
 Or install it into the node's release folder with the engine. The config is owned by root and readable by the node user:
@@ -149,7 +149,7 @@ The node runs as a user unit of the same user (`loginctl enable-linger activeled
 # ~activeledger/.config/systemd/user/activeledger.service
 [Service]
 WorkingDirectory=/var/lib/activeledger/node
-ExecStart=/opt/activeledger/current/engine/node_modules/.bin/activeledger
+ExecStart=/usr/bin/node /opt/activeledger/current/engine/node_modules/@activeledger/activeledger/lib/index.js
 Restart=on-failure
 ```
 
