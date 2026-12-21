@@ -390,6 +390,23 @@ describe("Updater (activeupdate)", () => {
       expect(fs.readdirSync(path.join(root, "releases", "engine")).length).to.equal(2);
     });
 
+    it("runs the real npm ci with the pinned npmrc as its only config (npm 11 refuses one file as both user and global config)", async () => {
+      const dir = tmp();
+      const root = path.join(dir, "install");
+      fs.mkdirSync(root);
+      const npmrc = path.join(dir, "updater.npmrc");
+      fs.writeFileSync(npmrc, `registry=${REGISTRY}/\n`);
+      const t = path.join(dir, "r.tgz");
+      fs.writeFileSync(t, packageTgz(ENGINE, "5.15.0"));
+      let output: string[] = [];
+      const r = await installRelease({ npm: ["npm"], installRoot: root, component: "engine", packageName: ENGINE, version: "5.15.0", integrity: integrityOf(fs.readFileSync(t)), shrinkwrap: shrinkwrapOf(ENGINE, "5.15.0"), registry: REGISTRY, npmrc, tarball: t, timeoutMs: 60000 }).catch((e) => {
+        output = e.output ?? [];
+        throw new Error(`${e.message}: ${output.join(" | ")}`);
+      });
+      expect(r.already).to.equal(false);
+      expect(fs.existsSync(path.join(r.dir, "node_modules", ...ENGINE.split("/"), "package.json"))).to.equal(true);
+    });
+
     it("accepts only a lockfile whose every dependency comes from the registry over https with a sha512 integrity", () => {
       const sri = `sha512-${"A".repeat(86)}==`;
       const lock = (dep: any) => ({ lockfileVersion: 3, packages: { "": { name: "x" }, "node_modules/dep": dep } });

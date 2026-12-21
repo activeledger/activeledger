@@ -96,6 +96,9 @@ export const switchPointer = (installRoot: string, component: string, dir: strin
   }
 };
 
+/** The global npm config npm ci is given: always empty */
+const EMPTY_CONFIG = "/dev/null";
+
 /** Marker written last into a finished release folder */
 const MARKER = ".activeupdate.json";
 
@@ -183,11 +186,12 @@ export const installRelease = async (opts: {
     }
     const refused = lockfileRefusal(lock, opts.registry);
     if (refused) fail(`npm-shrinkwrap.json: ${refused}`);
-    // npm reads only the root-owned npmrc: no user or global config, no npm_config_* from the environment
+    // npm reads only the root-owned npmrc (as its user config): no other user or global config, no npm_config_* from the environment.
+    // The global config is the empty /dev/null: npm 11 refuses to load one file as both user and global config.
     const env: NodeJS.ProcessEnv = {};
     for (const [k, v] of Object.entries(process.env)) if (!/^npm_/i.test(k)) env[k] = v;
-    Object.assign(env, { npm_config_userconfig: opts.npmrc, npm_config_globalconfig: opts.npmrc, npm_config_cache: cache, npm_config_ignore_scripts: "true", npm_config_audit: "false", npm_config_fund: "false", npm_config_update_notifier: "false" });
-    const argv = [...opts.npm, "ci", "--ignore-scripts", "--omit=dev", "--no-audit", "--no-fund", "--userconfig", opts.npmrc, "--globalconfig", opts.npmrc, "--registry", opts.registry, "--replace-registry-host=always", "--cache", cache];
+    Object.assign(env, { npm_config_userconfig: opts.npmrc, npm_config_globalconfig: EMPTY_CONFIG, npm_config_cache: cache, npm_config_ignore_scripts: "true", npm_config_audit: "false", npm_config_fund: "false", npm_config_update_notifier: "false" });
+    const argv = [...opts.npm, "ci", "--ignore-scripts", "--omit=dev", "--no-audit", "--no-fund", "--userconfig", opts.npmrc, "--globalconfig", EMPTY_CONFIG, "--registry", opts.registry, "--replace-registry-host=always", "--cache", cache];
     const r = await runCommand(argv, { timeoutMs: opts.timeoutMs, env, cwd: pkgDir, maxOutputBytes: 4 * 1024 * 1024 });
     const output = tail(`${r.stdout}\n${r.stderr}`);
     if (r.code !== 0) fail(`npm ci ended with ${r.timedOut ? "a timeout" : `code ${r.code}`}`, output);
