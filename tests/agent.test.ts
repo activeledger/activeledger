@@ -1142,6 +1142,24 @@ describe("Node agent (activeagent)", () => {
       }
     });
 
+    it("ends a removed key's live session even when the audit log is busy", () => {
+      const nodeDir = tmp();
+      const ownersFile = path.join(nodeDir, "owner", "owners.json");
+      const a = addOwner(ownersFile, { label: "a", type: "ed25519", publicPem: ownerKey().publicPem });
+      const x = new AgentServer({ ...AGENT_DEFAULTS, enabled: true, nodeDir }, undefined, SEPARATE_USER, { liveUpstream: () => ({ close: () => {} }) }) as any;
+      x.currentOwners();
+      let ended = false;
+      x.live.join({ send: () => true, end: () => (ended = true) }, a.keyHash);
+      fs.writeFileSync(ownersFile, JSON.stringify({ owners: [] }));
+      x.audit.append = () => {
+        throw new Error("audit log is locked (test)");
+      };
+      x.ownersRead = 0;
+      expect(() => x.currentOwners()).to.throw("locked");
+      expect(ended).to.equal(true);
+      x.live.shutdown();
+    });
+
     it("is read only", async () => {
       expect((await request("/o/status", { method: "POST" })).status).to.equal(405);
     });

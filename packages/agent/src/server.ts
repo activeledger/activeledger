@@ -182,6 +182,8 @@ export class AgentServer {
       try {
         const ownersFile = nodePath(this.config, this.config.owners);
         this.owners = loadOwners(ownersFile);
+        // Ended before the owner changes are entered, so a busy audit log cannot keep a removed key's session open
+        this.endLiveSessions();
         // No owners file pins no one: written like an unusable one
         if (!fs.existsSync(ownersFile)) this.ownersUnreadable(now, "missing");
         this.recordOwnerChanges();
