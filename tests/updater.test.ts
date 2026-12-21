@@ -735,6 +735,19 @@ describe("Updater (activeupdate)", () => {
       // A root-owned link in root-owned folders, to a safe target: accepted; to a target under a writable folder: refused
       expect(writableInChain("/etc/al/profile.json", L({ "/etc/al/profile.json": 0 }, [], { "/etc/al/profile.json": "/etc/real/profile.json" }))).to.equal(undefined);
       expect(writableInChain("/etc/al/profile.json", L({ "/etc/al/profile.json": 0 }, ["/home/u"], { "/etc/al/profile.json": "/home/u/profile.json" }))).to.equal("/home/u");
+      // Fail closed: a dangling link or a loop (realpath fails), or a component that cannot be examined
+      const fail = (over: any) => ({ ...L({ "/etc/al/profile.json": 0 }, [], {}), ...over });
+      const thrower = (code: string) => () => {
+        throw Object.assign(new Error(code), { code });
+      };
+      expect(writableInChain("/etc/al/profile.json", fail({ realpath: thrower("ENOENT") }))).to.equal("/etc/al/profile.json");
+      expect(writableInChain("/etc/al/profile.json", fail({ realpath: thrower("ELOOP") }))).to.equal("/etc/al/profile.json");
+      const noAccess = fail({ lstat: (f: string) => (f === "/etc/al" ? thrower("EACCES")() : { ...statOf(0, 0o40755), link: false }) });
+      expect(writableInChain("/etc/al/profile.json", noAccess)).to.equal("/etc/al");
+      // A file not there yet is judged by the folders above it
+      const missing = (writable: string[]) => ({ ...L({}, writable, {}), lstat: (f: string) => (f.endsWith("new.json") ? undefined : { ...statOf(0, 0o40755), link: false }) });
+      expect(writableInChain("/etc/al/new.json", missing([]))).to.equal(undefined);
+      expect(writableInChain("/srv/w/new.json", missing(["/srv/w"]))).to.equal("/srv/w");
       expect(updaterStartRefusal(c, host({ canWrite: (f: string) => f.endsWith("passkeys.json") || f === "/opt/al" }))).to.include("passkey copy");
       expect(updaterStartRefusal(c, host({ exists: (f: string) => !f.endsWith("passkeys.json") }))).to.include("was not found");
       expect(updaterStartRefusal(c, host({ canWrite: () => false }))).to.include("install folder");

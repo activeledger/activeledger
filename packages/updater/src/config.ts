@@ -354,7 +354,7 @@ export interface UpdaterAccess {
   /** Owner, mode and kind; leave out to check writability only */
   stat?: (file: string) => { uid: number; mode: number; dir: boolean } | undefined;
   realpath?: (file: string) => string;
-  /** Like stat, without following a symbolic link */
+  /** Like stat, without following a symbolic link: undefined when missing, throws when it cannot be examined */
   lstat?: (file: string) => { uid: number; mode: number; dir: boolean; link: boolean } | undefined;
 }
 
@@ -381,22 +381,37 @@ export const PROCESS_UPDATER_ACCESS: UpdaterAccess = {
   },
   realpath: (file) => fs.realpathSync(file),
   lstat: (file) => {
+    let st: fs.Stats;
     try {
-      const st = fs.lstatSync(file);
-      return { uid: st.uid, mode: st.mode, dir: st.isDirectory(), link: st.isSymbolicLink() };
-    } catch {
-      return undefined;
+      st = fs.lstatSync(file);
+    } catch (e: any) {
+      // Missing is an answer; anything else (no permission, a loop) is thrown and refused by the caller
+      if (e?.code === "ENOENT") return undefined;
+      throw e;
     }
+    return { uid: st.uid, mode: st.mode, dir: st.isDirectory(), link: st.isSymbolicLink() };
   },
 };
 
-/** One chain from a path up to /: the first entry that is writable by the updater's user, not root-owned, or group/other writable (sticky folders allowed) */
+/** One chain from a path up to /: the first entry that is writable by the updater's user, not root-owned, or group/other writable (sticky folders allowed), or cannot be examined */
 const unsafeInChain = (start: string, access: UpdaterAccess, named: boolean): string | undefined => {
   let p = start;
   for (;;) {
-    if (access.exists(p)) {
+    let st: { uid: number; mode: number; dir: boolean; link?: boolean } | undefined;
+    let present: boolean;
+    try {
       // On the path as named a symbolic link is judged as itself (lstat): it must be root-owned, in folders checked the same way
-      const st: { uid: number; mode: number; dir: boolean; link?: boolean } | undefined = named && access.lstat ? access.lstat(p) : access.stat?.(p);
+      if (named && access.lstat) {
+        st = access.lstat(p);
+        present = st !== undefined;
+      } else {
+        present = access.exists(p);
+        st = present ? access.stat?.(p) : undefined;
+      }
+    } catch {
+      return p;
+    }
+    if (present) {
       if (!(st?.link && st.uid === 0) && access.canWrite(p)) return p;
       if (st && (st.uid !== 0 || (!st.link && st.mode & 0o022 && !(st.dir && st.mode & 0o1000)))) return p;
     }
@@ -412,18 +427,36 @@ const unsafeInChain = (start: string, access: UpdaterAccess, named: boolean): st
  * link root-owned) and every folder above the target the links resolve to.
  * Unsafe means writable by the updater's user, or (where the host can stat)
  * not owned by root or writable by group or others; a sticky folder may be.
+ * Anything that cannot be examined or resolved (a dangling link, a loop, no
+ * permission) is unsafe. A file that does not exist yet is judged by the
+ * deepest folder above it that does.
  */
 export const writableInChain = (file: string, access: UpdaterAccess): string | undefined => {
   const named = path.resolve(file);
   const bad = unsafeInChain(named, access, true);
   if (bad) return bad;
-  let real = named;
-  try {
-    if (access.realpath) real = access.realpath(named);
-  } catch {
-    return undefined;
+  if (!access.realpath) return undefined;
+  // The deepest entry that exists, as named
+  let existing = named;
+  for (;;) {
+    let here: boolean;
+    try {
+      here = access.lstat ? access.lstat(existing) !== undefined : access.exists(existing);
+    } catch {
+      return existing;
+    }
+    if (here) break;
+    const up = path.dirname(existing);
+    if (up === existing) return named;
+    existing = up;
   }
-  return real === named ? undefined : unsafeInChain(real, access, false);
+  let real: string;
+  try {
+    real = access.realpath(existing);
+  } catch {
+    return existing;
+  }
+  return real === existing ? undefined : unsafeInChain(real, access, false);
 };
 
 /**
