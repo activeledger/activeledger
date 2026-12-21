@@ -75,6 +75,8 @@ const GENESIS = "0".repeat(64);
 const MAX_BREAKS = 100;
 /** Entries kept in memory after the checkpoint, so `/o/audit` reads only what was added since */
 const RECENT = 500;
+/** A segment recorded as clean is read again once this long after it was checked */
+const CHECKPOINT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 /** The hash of an entry: sha256 of its canonical JSON without `hash` */
 export const entryHash = (entry: Omit<AuditEntry, "hash"> & { hash?: string }): string => {
@@ -492,8 +494,8 @@ export class AuditLog {
    * segment that matches is not read, so the work is the current file and
    * any segment that changed. The start check uses `verify`, which reads all.
    */
-  public verifyIncremental(checkpointFile: string): ChainCheck {
-    type Seen = { size: number; mtimeMs: number; fromSeq: number; fromHash: string; seq: number; hash: string; count: number; first?: string };
+  public verifyIncremental(checkpointFile: string, now: number = Date.now()): ChainCheck {
+    type Seen = { size: number; mtimeMs: number; ino: number; ctimeMs: number; checkedAt: number; fromSeq: number; fromHash: string; seq: number; hash: string; count: number; first?: string };
     let known: Record<string, Seen> = {};
     try {
       known = JSON.parse(readPlainFile(checkpointFile));
@@ -506,7 +508,7 @@ export class AuditLog {
       const name = path.basename(f);
       const st = fs.statSync(f);
       const c = known[name];
-      if (c && c.size === st.size && c.mtimeMs === st.mtimeMs && c.fromSeq === walker.seq && c.fromHash === walker.prev) {
+      if (c && c.size === st.size && c.mtimeMs === st.mtimeMs && c.ino === st.ino && c.ctimeMs === st.ctimeMs && now - c.checkedAt < CHECKPOINT_MAX_AGE_MS && c.fromSeq === walker.seq && c.fromHash === walker.prev) {
         walker.seq = c.seq;
         walker.prev = c.hash;
         walker.count += c.count;
@@ -520,6 +522,9 @@ export class AuditLog {
         kept[name] = {
           size: st.size,
           mtimeMs: st.mtimeMs,
+          ino: st.ino,
+          ctimeMs: st.ctimeMs,
+          checkedAt: now,
           fromSeq: from.seq,
           fromHash: from.hash,
           seq: walker.seq,

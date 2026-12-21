@@ -6,7 +6,7 @@ import * as http from "http";
 import * as os from "os";
 import * as path from "path";
 import { ActiveCrypto } from "../packages/crypto/src";
-import { AGENT_DEFAULTS, AgentConfig, HostAccess, PROCESS_ACCESS, bindRefusal, loadAgentConfig, nodeRefusal, parseCapEff, startRefusal } from "../packages/agent/src/config";
+import { AGENT_DEFAULTS, AgentConfig, HostAccess, PROCESS_ACCESS, bindRefusal, loadAgentConfig, nodeRefusal, parseCaps, startRefusal } from "../packages/agent/src/config";
 import { OwnerAuth, addOwner, loadOwners } from "../packages/agent/src/auth";
 import { AuditLog, auditSegments } from "../packages/agent/src/audit";
 import { Collectors } from "../packages/agent/src/collect";
@@ -20,7 +20,7 @@ import { TxCounters } from "../packages/network/src/network/txcounters";
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "agent-test-"));
 
 /** A host where the agent runs as its own user and cannot read the node's files */
-const SEPARATE_USER: HostAccess = { uid: () => 1001, exists: () => true, canRead: (f) => f.endsWith("config.public.json"), canWrite: () => false, groups: () => ["al-agent"], status: () => "Name:\tnode\nCapEff:\t0000000000000000\n" };
+const SEPARATE_USER: HostAccess = { uid: () => 1001, exists: () => true, canRead: (f) => f.endsWith("config.public.json"), canWrite: () => false, groups: () => ["al-agent"], platform: () => "linux", status: () => "Name:\tnode\nCapEff:\t0000000000000000\n" };
 
 const ownerKey = () => {
   const pair = new ActiveCrypto.KeyPair("ed25519");
@@ -91,7 +91,7 @@ describe("Node agent (activeagent)", () => {
       // With the real file checks: this test's user wrote config.json, so it can read it
       const dir = tmp();
       fs.writeFileSync(path.join(dir, "config.json"), "{}");
-      expect(startRefusal({ ...config, nodeDir: dir, identity: "" }, { ...PROCESS_ACCESS, uid: () => 1001, groups: () => ["al-agent"], status: () => undefined })).to.include("config");
+      expect(startRefusal({ ...config, nodeDir: dir, identity: "" }, { ...PROCESS_ACCESS, uid: () => 1001, groups: () => ["al-agent"], platform: () => "linux", status: () => "CapEff:\t0\n" })).to.include("config");
     });
   });
 
@@ -106,8 +106,8 @@ describe("Node agent (activeagent)", () => {
     });
 
     it("refuses when the node folder or its parent is writable, the group is missing, or the public config cannot be read", () => {
-      expect(startRefusal(config, { ...SEPARATE_USER, canWrite: (f) => f === "/node" })).to.include("node folder");
-      expect(startRefusal(config, { ...SEPARATE_USER, canWrite: (f) => f === "/" })).to.include("node folder");
+      expect(startRefusal(config, { ...SEPARATE_USER, canWrite: (f) => f === "/node" })).to.include("writable");
+      expect(startRefusal(config, { ...SEPARATE_USER, canWrite: (f) => f === "/" })).to.include("writable");
       expect(startRefusal(config, { ...SEPARATE_USER, groups: () => ["users"] })).to.include("al-agent");
       expect(startRefusal({ ...config, group: "" }, { ...SEPARATE_USER, groups: () => [] })).to.equal(undefined);
       const unreadable = { ...SEPARATE_USER, canRead: () => false };
@@ -599,16 +599,38 @@ describe("Node agent (activeagent)", () => {
       const segments = auditSegments(file);
       const names = Object.keys(JSON.parse(fs.readFileSync(checkpoint, "utf8")));
       expect(names).to.have.length(segments.length);
-      // A sealed segment with the size and time recorded is not read again
+      // A sealed segment whose size, times and inode are as recorded is not read again; any change to them is
       const stat = fs.statSync(segments[0]);
       const original = fs.readFileSync(segments[0], "utf8");
       fs.writeFileSync(segments[0], original.replace('"result":200', '"result":201'));
       fs.utimesSync(segments[0], stat.atimeMs / 1000, stat.mtimeMs / 1000);
-      expect(log.verifyIncremental(checkpoint)).to.include({ ok: true, count: 40 });
+      // The change time moved, so it is read, and the break found
+      expect(log.verifyIncremental(checkpoint).ok).to.equal(false);
       expect(AuditLog.verify(file).chain.ok).to.equal(false);
       // One that changed in size is read, and the break found
       fs.writeFileSync(segments[0], original.replace('"result":200', '"result":2000'));
       expect(log.verifyIncremental(checkpoint).ok).to.equal(false);
+      // A segment replaced by another file (new inode and change time) is read, and recorded again
+      fs.rmSync(segments[0]);
+      fs.writeFileSync(segments[0], original.replace('"result":200', '"result":201'));
+      fs.utimesSync(segments[0], stat.atimeMs / 1000, stat.mtimeMs / 1000);
+      expect(log.verifyIncremental(checkpoint).ok).to.equal(false);
+      fs.rmSync(segments[0]);
+      fs.writeFileSync(segments[0], original);
+      fs.utimesSync(segments[0], stat.atimeMs / 1000, stat.mtimeMs / 1000);
+      expect(log.verifyIncremental(checkpoint)).to.include({ ok: true, count: 40 });
+      // Every segment is read again a day after it was checked
+      fs.writeFileSync(segments[0], original.replace('"result":200', '"result":201'));
+      fs.utimesSync(segments[0], stat.atimeMs / 1000, stat.mtimeMs / 1000);
+      const kept = JSON.parse(fs.readFileSync(checkpoint, "utf8"));
+      const ctime = fs.statSync(segments[0]).ctimeMs;
+      kept[path.basename(segments[0])].ctimeMs = ctime;
+      kept[path.basename(segments[0])].ino = fs.statSync(segments[0]).ino;
+      fs.writeFileSync(checkpoint, JSON.stringify(kept));
+      expect(log.verifyIncremental(checkpoint)).to.include({ ok: true });
+      expect(log.verifyIncremental(checkpoint, Date.now() + 25 * 60 * 60 * 1000).ok).to.equal(false);
+      fs.writeFileSync(segments[0], original);
+      fs.utimesSync(segments[0], stat.atimeMs / 1000, stat.mtimeMs / 1000);
       // New entries are added to the count
       fs.writeFileSync(segments[0], original);
       fs.utimesSync(segments[0], stat.atimeMs / 1000, stat.mtimeMs / 1000);
@@ -620,21 +642,33 @@ describe("Node agent (activeagent)", () => {
   describe("capabilities and the config file at start", () => {
     const config = { ...AGENT_DEFAULTS, enabled: true, nodeDir: "/node" };
 
-    it("reads CapEff from the status text", () => {
-      expect(parseCapEff("Name:\tx\nCapEff:\t0000000000000000\nCapBnd:\tffff\n")).to.equal(0n);
-      expect(parseCapEff("CapEff:\t00000000a80425fb\n")).to.equal(0xa80425fbn);
-      expect(parseCapEff("no such line")).to.equal(undefined);
-      expect(parseCapEff(undefined)).to.equal(undefined);
+    it("reads CapPrm, CapEff and CapAmb from the status text, and not CapBnd", () => {
+      expect(parseCaps("Name:\tx\nCapPrm:\t0000000000000000\nCapEff:\t0000000000000000\nCapAmb:\t0000000000000000\nCapBnd:\tffff\n")).to.deep.equal({ CapPrm: 0n, CapEff: 0n, CapAmb: 0n });
+      expect(parseCaps("CapPrm:\t1\nCapEff:\t00000000a80425fb\nCapAmb:\t4\n")).to.deep.equal({ CapPrm: 1n, CapEff: 0xa80425fbn, CapAmb: 4n });
+      expect(parseCaps(undefined)).to.deep.equal({ CapPrm: 0n, CapEff: 0n, CapAmb: 0n });
+    });
+
+    it("refuses a non-zero CapPrm, CapEff or CapAmb, ignores CapBnd, and refuses an unreadable status on Linux only", () => {
+      const status = (line: string) => () => `CapPrm:\t0\nCapEff:\t0\nCapAmb:\t0\nCapBnd:\tffffffffff\n${line}\n`;
+      expect(startRefusal(config, { ...SEPARATE_USER, status: status("") })).to.equal(undefined);
+      for (const name of ["CapPrm", "CapEff", "CapAmb"]) {
+        expect(startRefusal(config, { ...SEPARATE_USER, status: () => `${name}:\t0000000000000400\n` }), name).to.include(name);
+      }
+      expect(startRefusal(config, { ...SEPARATE_USER, status: () => undefined })).to.include("cannot be read");
+      expect(startRefusal(config, { ...SEPARATE_USER, platform: () => "darwin", status: () => undefined })).to.equal(undefined);
     });
 
     it("refuses any capability, and a config file or an owner folder ancestor the agent can write", () => {
-      expect(startRefusal(config, { ...SEPARATE_USER, status: () => "CapEff:\t0000000000000400\n" })).to.include("capabilities");
-      expect(startRefusal(config, { ...SEPARATE_USER, status: () => undefined })).to.equal(undefined);
       expect(startRefusal({ ...config, configFile: "/node/agent.json" }, { ...SEPARATE_USER, canWrite: (f) => f === "/node/agent.json" })).to.include("config file");
       expect(startRefusal({ ...config, configFile: "/node/agent.json" }, SEPARATE_USER)).to.equal(undefined);
+      // The folder holding it, inside the node folder or not
+      expect(startRefusal({ ...config, configFile: "/node/agent.json" }, { ...SEPARATE_USER, canWrite: (f) => f === "/node" })).to.include("folder");
+      expect(startRefusal({ ...config, configFile: "/srv/conf/agent.json" }, { ...SEPARATE_USER, canWrite: (f) => f === "/srv/conf" })).to.include("folder");
       const deep = { ...config, owners: "owner/sub/owners.json" };
       expect(startRefusal(deep, { ...SEPARATE_USER, canWrite: (f) => f === "/node/owner/sub" })).to.include("writable");
       expect(startRefusal(deep, { ...SEPARATE_USER, canWrite: (f) => f === "/node/owner" })).to.include("writable");
+      // Every ancestor up to /
+      expect(startRefusal(deep, { ...SEPARATE_USER, canWrite: (f) => f === "/" })).to.include("writable");
     });
 
     it("refuses an identity or config path that resolves outside the node folder", () => {
@@ -644,6 +678,13 @@ describe("Node agent (activeagent)", () => {
         }
         expect(startRefusal({ ...config, [field]: "sub/name" }, SEPARATE_USER)).to.equal(undefined);
       }
+    });
+
+    it("does not count a sticky folder owned by another user as writable, with the real file checks", function () {
+      // /tmp is world writable and sticky; a folder this user owns is writable
+      if (!fs.existsSync("/tmp") || !(fs.statSync("/tmp").mode & 0o1000) || fs.statSync("/tmp").uid === process.getuid?.()) this.skip();
+      expect(PROCESS_ACCESS.canWrite("/tmp")).to.equal(false);
+      expect(PROCESS_ACCESS.canWrite(tmp())).to.equal(true);
     });
 
     it("fails when the owner folder is missing, and takes the identity and group skips only from flags", () => {
@@ -938,7 +979,7 @@ describe("Node agent (activeagent)", () => {
       const a = agent as any;
       const count = (detail: string) => agent.audit.read(undefined, 1000).entries.filter((e) => e.detail === detail).length;
       const minute = Math.floor(Date.now() / 60000);
-      a.refusals = { minute, count: 0, ownerCount: 0, pinnedCount: 0, dropped: 0, collapsed: new Map() };
+      a.refusals = { minute, count: 0, ownerCount: 0, pinnedCount: 0, pinnedKeys: new Map(), dropped: 0, collapsed: new Map() };
       for (let i = 0; i < 35; i++) a.refused({ keyHash: null }, "GET", "/o/x", 401, "budget-anon");
       for (let i = 0; i < 130; i++) a.refused({ keyHash: owner.keyHash }, "POST", "/o/x", 405, "budget-owner", "owner");
       expect(count("budget-anon")).to.equal(30);
@@ -956,21 +997,25 @@ describe("Node agent (activeagent)", () => {
     it("gives failed requests that name a pinned key a budget apart from the unauthenticated one", () => {
       const a = agent as any;
       const count = (detail: string) => agent.audit.read(undefined, 1000).entries.filter((e) => e.detail === detail).length;
-      a.refusals = { minute: Math.floor(Date.now() / 60000), count: 0, ownerCount: 0, pinnedCount: 0, dropped: 0, collapsed: new Map() };
+      a.refusals = { minute: Math.floor(Date.now() / 60000), count: 0, ownerCount: 0, pinnedCount: 0, pinnedKeys: new Map(), dropped: 0, collapsed: new Map() };
       for (let i = 0; i < 500; i++) a.refused({ keyHash: null, claimed: "unpinned" }, "GET", "/o/x", 401, "flood-anon");
-      for (let i = 0; i < 130; i++) a.refused({ keyHash: owner.keyHash }, "GET", "/o/x", 401, "login-failure", "pinned");
+      for (let i = 0; i < 100; i++) a.refused({ keyHash: owner.keyHash }, "GET", "/o/x", 401, "login-failure", "pinned");
       expect(count("flood-anon")).to.equal(30);
-      expect(count("login-failure")).to.equal(120);
+      // One key has its own limit, so it cannot use the whole pinned budget
+      expect(count("login-failure")).to.equal(30);
+      for (let k = 0; k < 6; k++) for (let i = 0; i < 30; i++) a.refused({ keyHash: `key-${k}` }, "GET", "/o/x", 401, "other-failure", "pinned");
+      expect(count("other-failure")).to.equal(90);
       a.refusals.minute -= 1;
       a.flushDropped();
-      expect(count("480 refusals not logged")).to.equal(1);
+      // 470 anonymous, 70 of the one key, and 90 of the others past the total
+      expect(count("630 refusals not logged")).to.equal(1);
     });
 
     it("collapses repeated volatile refusals to a bounded number of lines whose counts add up", () => {
       const a = agent as any;
       const lines = () => agent.audit.read(undefined, 1000).entries.filter((e) => String(e.request?.path).startsWith("/o/vol"));
       const minute = Math.floor(Date.now() / 60000);
-      a.refusals = { minute, count: 0, ownerCount: 0, pinnedCount: 0, dropped: 0, collapsed: new Map() };
+      a.refusals = { minute, count: 0, ownerCount: 0, pinnedCount: 0, pinnedKeys: new Map(), dropped: 0, collapsed: new Map() };
       const before = lines().length;
       // 10,000 refusals: two routes for the owner, one for another key
       for (let i = 0; i < 10000; i++) {
@@ -987,7 +1032,7 @@ describe("Node agent (activeagent)", () => {
       const repeats = written.map((e) => Number(/(\d+) more in the minute/.exec(String(e.detail))?.[1] ?? 0)).reduce((x, y) => x + y, 0);
       expect(3 + repeats).to.equal(10005);
       // Distinct routes past the cap are counted, not written
-      a.refusals = { minute: Math.floor(Date.now() / 60000), count: 0, ownerCount: 0, pinnedCount: 0, dropped: 0, collapsed: new Map() };
+      a.refusals = { minute: Math.floor(Date.now() / 60000), count: 0, ownerCount: 0, pinnedCount: 0, pinnedKeys: new Map(), dropped: 0, collapsed: new Map() };
       for (let i = 0; i < 200; i++) a.refused({ keyHash: owner.keyHash }, "GET", `/o/vol-${i}`, 403, "volatile data is not exposed", "collapse");
       expect(a.refusals.collapsed.size).to.equal(120);
       expect(a.refusals.dropped).to.equal(80);

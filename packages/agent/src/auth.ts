@@ -103,14 +103,6 @@ export const addOwner = (
   // 0640: the agent reads it through the al-agent group and never writes it
   const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o640);
   try {
-    if (existing) {
-      try {
-        // Run as root (sudo), keep the file's owner and group; on the open file, not the path
-        fs.fchownSync(fd, existing.uid, existing.gid);
-      } catch {
-        // Not root: the file is ours already
-      }
-    }
     fs.writeSync(fd, JSON.stringify({ owners }, null, 2));
     fs.fsyncSync(fd);
   } catch (e) {

@@ -61,6 +61,8 @@ const REFUSALS_PER_MINUTE = 30;
 const OWNER_REFUSALS_PER_MINUTE = 120;
 /** Failed requests naming a pinned key written per minute, apart from the unauthenticated ones */
 const PINNED_FAILURES_PER_MINUTE = 120;
+/** Of those, from one pinned key, so one key cannot use the whole budget */
+const PINNED_FAILURES_PER_KEY_PER_MINUTE = 30;
 /** Owner-file changes entered in the audit log per read of the owners file */
 const OWNER_CHANGES_PER_BATCH = 128;
 /** How often the owners file is read */
@@ -98,6 +100,7 @@ export class AgentServer {
     count: 0,
     ownerCount: 0,
     pinnedCount: 0,
+    pinnedKeys: new Map<string, number>(),
     dropped: 0,
     collapsed: new Map<string, { owner: AuditInput["owner"]; route: string; status: number; reason: string; repeats: number }>(),
   };
@@ -262,7 +265,9 @@ export class AgentServer {
       if (this.refusals.collapsed.size >= COLLAPSED_PER_MINUTE) return void this.refusals.dropped++;
       this.refusals.collapsed.set(key, { owner, route, status, reason, repeats: 0 });
     } else if (limit === "pinned") {
-      if (++this.refusals.pinnedCount > PINNED_FAILURES_PER_MINUTE) return void this.refusals.dropped++;
+      const perKey = (this.refusals.pinnedKeys.get(String(owner.keyHash)) ?? 0) + 1;
+      this.refusals.pinnedKeys.set(String(owner.keyHash), perKey);
+      if (perKey > PINNED_FAILURES_PER_KEY_PER_MINUTE || ++this.refusals.pinnedCount > PINNED_FAILURES_PER_MINUTE) return void this.refusals.dropped++;
     } else if (limit === "owner") {
       if (++this.refusals.ownerCount > OWNER_REFUSALS_PER_MINUTE) return void this.refusals.dropped++;
     } else if (++this.refusals.count > REFUSALS_PER_MINUTE) {
@@ -279,7 +284,7 @@ export class AgentServer {
     const minute = Math.floor(Date.now() / 60000);
     if (this.refusals.minute === minute) return;
     const { dropped, collapsed } = this.refusals;
-    this.refusals = { minute, count: 0, ownerCount: 0, pinnedCount: 0, dropped: 0, collapsed: new Map() };
+    this.refusals = { minute, count: 0, ownerCount: 0, pinnedCount: 0, pinnedKeys: new Map(), dropped: 0, collapsed: new Map() };
     for (const c of collapsed.values()) {
       if (c.repeats > 0) {
         this.audit.append({

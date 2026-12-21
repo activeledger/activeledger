@@ -179,17 +179,33 @@ export interface HostAccess {
   groups: () => string[];
   /** The text of /proc/self/status, or undefined when it cannot be read */
   status: () => string | undefined;
+  /** The platform name (`process.platform`): the capability check is made on "linux" only */
+  platform: () => string;
 }
 
-/** The effective capability set from the text of /proc/self/status; undefined when it has none */
-export const parseCapEff = (status: string | undefined): bigint | undefined => {
-  const m = /^CapEff:\s*([0-9a-fA-F]+)\s*$/m.exec(status ?? "");
-  return m ? BigInt(`0x${m[1]}`) : undefined;
+/**
+ * The permitted, effective and ambient capability sets from the text of
+ * /proc/self/status (the bounding set is not read). An absent line is 0.
+ */
+export const parseCaps = (status: string | undefined): { CapPrm: bigint; CapEff: bigint; CapAmb: bigint } => {
+  const get = (name: string): bigint => {
+    const m = new RegExp(`^${name}:\\s*([0-9a-fA-F]+)\\s*$`, "m").exec(status ?? "");
+    return m ? BigInt(`0x${m[1]}`) : 0n;
+  };
+  return { CapPrm: get("CapPrm"), CapEff: get("CapEff"), CapAmb: get("CapAmb") };
 };
 
+/**
+ * Writable by this process. A sticky folder owned by another user does not
+ * count: entries made by others there cannot be replaced or removed.
+ */
 const accessible = (file: string, mode: number): boolean => {
   try {
     fs.accessSync(file, mode);
+    if (mode & fs.constants.W_OK) {
+      const st = fs.statSync(file);
+      if (st.isDirectory() && st.mode & 0o1000 && st.uid !== process.getuid?.()) return false;
+    }
     return true;
   } catch {
     return false;
@@ -217,6 +233,7 @@ export const PROCESS_ACCESS: HostAccess = {
   canRead: (file) => accessible(file, fs.constants.R_OK),
   canWrite: (file) => accessible(file, fs.constants.W_OK),
   groups: processGroups,
+  platform: () => process.platform,
   status: () => {
     try {
       return fs.readFileSync("/proc/self/status", "utf8");
@@ -231,20 +248,24 @@ export const PROCESS_ACCESS: HostAccess = {
  * root, in the agent group, unable to read the node's identity or
  * config.json, unable to change the owners file, its folder or the node
  * folder, and able to read the public config when there is one. It also
- * holds no capabilities (CapEff in /proc/self/status, when readable), cannot
- * write its own config file, and finds the owner folder. An identity or
+ * holds no capabilities (CapPrm, CapEff and CapAmb in /proc/self/status; on
+ * Linux a status that cannot be read is a refusal, elsewhere the check is
+ * skipped), cannot write its own config file or its folder, and finds the owner folder. An identity or
  * config file that is not found is a refusal, so a wrong `nodeDir` does not
  * pass the check; the identity and group checks are skipped only by the
  * command-line flags. Returns the reason it may not start.
  */
 export const startRefusal = (config: AgentConfig, access: HostAccess = PROCESS_ACCESS): string | undefined => {
   if (access.uid() === 0) return "the agent must not run as root; run it as its own user (al-agent)";
-  const caps = parseCapEff(access.status());
-  if (caps !== undefined && caps !== 0n) {
-    return `the agent holds capabilities (CapEff ${caps.toString(16)}); it must hold none`;
+  if (access.platform() === "linux") {
+    const status = access.status();
+    if (status === undefined) return "the agent's capabilities cannot be read from /proc/self/status, so they cannot be checked";
+    for (const [name, value] of Object.entries(parseCaps(status))) {
+      if (value !== 0n) return `the agent holds capabilities (${name} ${value.toString(16)}); it must hold none`;
+    }
   }
-  if (config.configFile && access.canWrite(config.configFile)) {
-    return `the agent's config file (${config.configFile}) is writable by the agent's user; it must be read only to it`;
+  if (config.configFile && (access.canWrite(config.configFile) || access.canWrite(path.dirname(config.configFile)))) {
+    return `the agent's config file (${config.configFile}) or its folder is writable by the agent's user; they must be read only to it`;
   }
   if (config.group && !access.groups().includes(config.group)) {
     return `the agent's user is not in the ${config.group} group; the node's owner folder is read through it`;
@@ -270,15 +291,14 @@ export const startRefusal = (config: AgentConfig, access: HostAccess = PROCESS_A
   if (!access.exists(path.dirname(owners))) {
     return `the owner folder (${path.dirname(config.owners)}) was not found; check nodeDir`;
   }
-  // The owners file, and every folder from its own up to the node folder and the one above it
-  const nodeDir = nodePath(config, ".");
-  const folders = [path.dirname(nodeDir)];
+  // The owners file, and every folder from its own up to /
+  const folders: string[] = [];
   for (let dir = path.dirname(owners); ; dir = path.dirname(dir)) {
     folders.push(dir);
-    if (dir === nodeDir || dir === path.dirname(dir)) break;
+    if (dir === path.dirname(dir)) break;
   }
   if (access.canWrite(owners) || folders.some((dir) => access.canWrite(dir))) {
-    return `the owners file (${config.owners}), its folders or the node folder (${config.nodeDir}) or its parent is writable by the agent's user; they must be read only to it`;
+    return `the owners file (${config.owners}), or a folder above it (up to /) is writable by the agent's user; they must be read only to it`;
   }
   const publicConfig = nodePath(config, config.publicConfig);
   if (access.exists(publicConfig) && !access.canRead(publicConfig)) {
