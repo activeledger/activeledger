@@ -96,22 +96,26 @@ describe("Node agent (activeagent)", () => {
       expect(loadAgentConfig(file).port).to.equal(5266);
     });
 
-    it("listens on loopback by default and on a private address only when allowed", () => {
+    it("listens on loopback by default and on a private address only when allowed, and only over HTTPS", () => {
+      const tls = { ...AGENT_DEFAULTS.tls, mode: "self-signed" as const, hostnames: ["node.test"] };
       expect(AGENT_DEFAULTS.host).to.equal("127.0.0.1");
+      // Off loopback without tls: refused, allowPrivateBind or not
+      expect(bindRefusal({ host: "10.1.2.3", allowPrivateBind: true })).to.include("tls is off");
+      expect(bindRefusal({ host: "10.1.2.3", allowPrivateBind: true, tls: AGENT_DEFAULTS.tls })).to.include("tls is off");
       expect(bindRefusal({ host: "127.0.0.1", allowPrivateBind: false })).to.equal(undefined);
       expect(bindRefusal({ host: "::1", allowPrivateBind: false })).to.equal(undefined);
       expect(bindRefusal({ host: "localhost", allowPrivateBind: false })).to.equal(undefined);
       expect(bindRefusal({ host: "0.0.0.0", allowPrivateBind: false })).to.be.a("string");
-      expect(bindRefusal({ host: "0.0.0.0", allowPrivateBind: true })).to.be.a("string");
-      expect(bindRefusal({ host: "::", allowPrivateBind: true })).to.be.a("string");
-      expect(bindRefusal({ host: "10.1.2.3", allowPrivateBind: false })).to.be.a("string");
-      expect(bindRefusal({ host: "10.1.2.3", allowPrivateBind: true })).to.equal(undefined);
-      expect(bindRefusal({ host: "192.168.0.4", allowPrivateBind: true })).to.equal(undefined);
-      expect(bindRefusal({ host: "172.20.0.1", allowPrivateBind: true })).to.equal(undefined);
-      expect(bindRefusal({ host: "100.100.1.1", allowPrivateBind: true })).to.equal(undefined);
-      expect(bindRefusal({ host: "fd12:3456::1", allowPrivateBind: true })).to.equal(undefined);
-      expect(bindRefusal({ host: "172.32.0.1", allowPrivateBind: true })).to.be.a("string");
-      expect(bindRefusal({ host: "8.8.8.8", allowPrivateBind: true })).to.be.a("string");
+      expect(bindRefusal({ host: "0.0.0.0", allowPrivateBind: true, tls })).to.be.a("string");
+      expect(bindRefusal({ host: "::", allowPrivateBind: true, tls })).to.be.a("string");
+      expect(bindRefusal({ host: "10.1.2.3", allowPrivateBind: false, tls })).to.be.a("string");
+      expect(bindRefusal({ host: "10.1.2.3", allowPrivateBind: true, tls })).to.equal(undefined);
+      expect(bindRefusal({ host: "192.168.0.4", allowPrivateBind: true, tls })).to.equal(undefined);
+      expect(bindRefusal({ host: "172.20.0.1", allowPrivateBind: true, tls })).to.equal(undefined);
+      expect(bindRefusal({ host: "100.100.1.1", allowPrivateBind: true, tls })).to.equal(undefined);
+      expect(bindRefusal({ host: "fd12:3456::1", allowPrivateBind: true, tls })).to.equal(undefined);
+      expect(bindRefusal({ host: "172.32.0.1", allowPrivateBind: true, tls })).to.be.a("string");
+      expect(bindRefusal({ host: "8.8.8.8", allowPrivateBind: true, tls })).to.be.a("string");
     });
 
     it("reads the node on this machine only", () => {
@@ -1003,6 +1007,13 @@ describe("Node agent (activeagent)", () => {
       expect(s.firstAt).to.equal(Date.parse("2025-12-21T07:33:20.000Z"));
       expect(s.lastErrorAt).to.equal(Date.parse("2025-12-21T07:33:22.000Z"));
       expect(JSON.stringify(s)).to.not.include("body-not-for-output");
+    });
+
+    it("on a node that logs JSON, counts no code from a line that starts with { but is not the engine's", () => {
+      const text = ['{"note":"code: 1510","code":1610', '{"ts":"x","level":"ERROR","pid":1,"msg":"m","code":"1610","data":"code: 1510"}', "[1766300000000] ERROR [1] Failed code: 1510"].join("\n");
+      expect(summariseLog(text, undefined, false, true).byCode).to.deep.equal({ "1510": 1 });
+      // A text node still reads them as text
+      expect(summariseLog(text).byCode).to.deep.equal({ "1510": 3, "1610": 1 });
     });
 
     it("reads no line as JSON unless the node logs JSON (log.format in its public config)", () => {

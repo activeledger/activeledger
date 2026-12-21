@@ -127,7 +127,8 @@ export const summariseLog = (
     // A contract's line (vm: true) counts no code; an engine JSON line only its code field
     if (json) {
       if (json.vm !== true && typeof json.code === "string") count(json.code);
-    } else for (const c of line.matchAll(CODE)) count(c[1]);
+    } else if (!(jsonLines && line.startsWith("{"))) for (const c of line.matchAll(CODE)) count(c[1]);
+    // On a node that logs JSON, a line that starts with "{" but is not the engine's counts no code
     for (const p of patterns) if (line.includes(p)) out.patterns[p]++;
     if (/\bSPI\b/.test(line)) out.sync.spi++;
     if (/catch[- ]?up/i.test(line)) out.sync.catchUp++;

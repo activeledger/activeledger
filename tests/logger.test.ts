@@ -1,4 +1,4 @@
-import { ActiveLogger, ActiveTiming, ENGINE_CODES, JsonLog } from "../packages/logger/src/index";
+import { ActiveLogger, ActiveTiming, ENGINE_CODES, JSON_LINE_FIELD_CAP, JsonLog } from "../packages/logger/src/index";
 // The logger as it was before JSON log lines (git show 21176c99^:packages/logger/src/index.ts)
 import { ActiveLogger as OldLogger } from "./fixtures/logger-before-json/index";
 import { expect } from "chai";
@@ -775,6 +775,54 @@ exports.value = () => ({
     ActiveLogger.info("five");
     expect(fs.readFileSync(path.join(dir, "elsewhere"), "utf8")).to.equal("");
     expect(read(file + ".3")).to.deep.equal(["four", "five"]);
+  });
+
+  it("writes every byte when writes are short, and starts a fresh line after one fails part way", () => {
+    const file = path.join(dir, "node.jsonl");
+    // In a process of its own: the logger takes fs.writeSync when it loads
+    const script = `
+      const fs = require("fs");
+      const real = fs.writeSync;
+      let calls = 0;
+      fs.writeSync = (fd, buf, off, len) => {
+        calls++;
+        // At most 7 bytes a call; the 5th call writes 3 bytes and then fails
+        if (calls === 5) { real(fd, buf, off, 3); throw Object.assign(new Error("EIO"), { code: "EIO" }); }
+        return real(fd, buf, off, Math.min(len, 7));
+      };
+      const { ActiveLogger, JsonLog } = require("./packages/logger/src/index");
+      JsonLog.configure({ format: "json", file: ${JSON.stringify(file)} });
+      ActiveLogger.info("one");
+      ActiveLogger.info("two");
+      ActiveLogger.info("three");
+    `;
+    const r = spawnSync(process.execPath, ["--import", "tsx", "-e", script], { cwd: path.resolve(__dirname, ".."), encoding: "utf8" });
+    expect(r.status, r.stderr).to.equal(0);
+    const rows = fs.readFileSync(file, "utf8").split("\n").filter(Boolean);
+    const parsed = rows.map((l) => {
+      try {
+        return JSON.parse(l).msg;
+      } catch {
+        return "(cut)";
+      }
+    });
+    // "one" was cut by the failure and written again whole on a line of its own; nothing runs into the next line
+    expect(parsed.filter((m) => m !== "(cut)")).to.deep.equal(["one", "two", "three"]);
+    expect(parsed.filter((m) => m === "(cut)")).to.have.length(1);
+  });
+
+  it("cuts msg and data at 64 KiB characters each and names them in truncated, without parsing a large object", () => {
+    const lines: string[] = [];
+    JsonLog.configure({ format: "json" }, { write: (l) => lines.push(l) });
+    const big = "x".repeat(70_000);
+    ActiveLogger.error({ big }, big);
+    ActiveLogger.info({ a: 1 }, "small");
+    const j = lines.map((l) => JSON.parse(l));
+    expect(j[0].msg).to.have.length(JSON_LINE_FIELD_CAP);
+    expect(j[0].data).to.be.a("string").with.length(JSON_LINE_FIELD_CAP);
+    expect(j[0].truncated).to.deep.equal(["msg", "data"]);
+    expect(j[1]).to.not.have.property("truncated");
+    expect(j[1].data).to.deep.equal({ a: 1 });
   });
 
   it("checks for a rotation only every few seconds", () => {

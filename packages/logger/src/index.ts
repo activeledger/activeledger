@@ -431,6 +431,8 @@ const I = {
   fchmodSync: fs.fchmodSync,
   realpathSync: fs.realpathSync,
 };
+/** The most characters of msg, and of data, a JSON line carries; longer ones are cut and named in `truncated` */
+export const JSON_LINE_FIELD_CAP = 65536;
 /** How often (ms) the log file's path is checked for a rotation; also checked after a failed write */
 const ROTATE_CHECK_MS = 5000;
 /** The engine codes as this module was given them; the exported set can be changed, this copy cannot be reached */
@@ -586,10 +588,30 @@ const fileWriter = (file: string, first: number, checkMs: number): ((line: strin
     const old = fd;
     fd = next;
     jsonFd = next;
+    broken = false;
     try {
       I.closeSync(old);
     } catch {
       // already closed
+    }
+  };
+  // A write that stopped part way left a line without its end: the next one starts on a line of its own
+  let broken = false;
+  /** Every byte, however many calls it takes (a write can be short); false when one fails */
+  const writeAll = (text: string): boolean => {
+    const buf = I.bufferFrom(text);
+    let done = 0;
+    try {
+      while (done < buf.length) {
+        const n = I.writeSync(fd, buf, done, buf.length - done);
+        if (!(n > 0)) throw new Error("no bytes written");
+        done += n;
+      }
+      broken = false;
+      return true;
+    } catch {
+      if (done > 0) broken = true;
+      return false;
     }
   };
   return (line: string): void => {
@@ -598,19 +620,10 @@ const fileWriter = (file: string, first: number, checkMs: number): ((line: strin
       checkedAt = now;
       if (rotated()) reopen();
     }
-    try {
-      const buf = I.bufferFrom(line + "\n");
-      I.writeSync(fd, buf, 0, buf.length);
-    } catch {
-      checkedAt = now;
-      if (rotated()) reopen();
-      try {
-        const buf = I.bufferFrom(line + "\n");
-        I.writeSync(fd, buf, 0, buf.length);
-      } catch {
-        // nowhere to write
-      }
-    }
+    if (writeAll((broken ? "\n" : "") + line + "\n")) return;
+    checkedAt = now;
+    if (rotated()) reopen();
+    writeAll((broken ? "\n" : "") + line + "\n");
   };
 };
 
@@ -742,7 +755,13 @@ export const JsonLog = {
     const ts = I.toISOString(new I.Date(I.now()));
     const lvl = String(level).trim();
     try {
-      const out: Record<string, unknown> = { ts, level: lvl, pid: process.pid, msg };
+      const truncated: string[] = [];
+      const cap = (text: string, field: string): string => {
+        if (text.length <= JSON_LINE_FIELD_CAP) return text;
+        truncated.push(field);
+        return text.slice(0, JSON_LINE_FIELD_CAP);
+      };
+      const out: Record<string, unknown> = { ts, level: lvl, pid: process.pid, msg: cap(msg, "msg") };
       const error = ownValue(p1, "error");
       const vm = I.getStore(contractRun) === true || marked(p1) || marked(error) || contractOnStack();
       if (!vm) {
@@ -751,8 +770,10 @@ export const JsonLog = {
         const code = typeof raw === "number" || typeof raw === "string" ? String(raw) : "";
         if (I.setHas(engineCodes, code) || I.setHas(SYSTEM_CODES, code)) out.code = code;
       }
-      if (data !== undefined) out.data = I.parse(data);
-      else if (dataText !== undefined) out.data = dataText;
+      // A large object is kept as its cut text, not parsed into a second copy
+      if (data !== undefined) out.data = data.length > JSON_LINE_FIELD_CAP ? cap(data, "data") : I.parse(data);
+      else if (dataText !== undefined) out.data = cap(dataText, "data");
+      if (truncated.length) out.truncated = truncated;
       if (vm) out.vm = true;
       if (trace) out.stack = String(new Error().stack ?? "").split("\n").slice(3).join("\n");
       // JSON leaves U+2028 and U+2029 raw; some readers take them as line breaks
