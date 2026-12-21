@@ -13,6 +13,7 @@ import { AgentServer } from "../packages/agent/src/server";
 import { SESSION_IDLE_MS, clientAddress } from "../packages/agent/src/login";
 import { decodeCbor, verifyAssertion, verifyRegistration } from "../packages/agent/src/webauthn";
 import { nextOpening, parseActionWindows, windowOpen, windowRefusal } from "../packages/agent/src/windows";
+import { UPDATER_DEFAULTS, Updater, UpdaterServer, signCatalog, switchPointer } from "../packages/updater/src/updater";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "agent-passkeys-"));
 
@@ -581,6 +582,87 @@ describe("Node agent passkeys and approvals", () => {
       cookie1 = cookieOf(await call("/o/auth/login/finish", { body: { credential: owner1.get(l1.body.publicKey) } }));
       const l2 = await call("/o/auth/login/begin", { body: {} });
       cookie2 = cookieOf(await call("/o/auth/login/finish", { body: { credential: owner2.get(l2.body.publicKey) } }));
+    });
+
+    it("passes an update approval to the updater, which verifies every owner's assertion itself and refuses it a second time", async function () {
+      this.timeout(20000);
+      const ud = path.join(dir, "updater");
+      const root = path.join(ud, "install");
+      const release = path.join(root, "releases", "engine", "5.14.0-000000000000");
+      fs.mkdirSync(release, { recursive: true });
+      fs.writeFileSync(path.join(release, ".activeupdate.json"), JSON.stringify({ version: "5.14.0", integrity: null }));
+      switchPointer(root, "engine", release);
+      const integrity = `sha512-${"A".repeat(86)}==`;
+      const signer = generateKeyPairSync("ed25519");
+      const catalog = signCatalog(
+        {
+          schemaVersion: 0,
+          sequence: 1,
+          issuedAt: new Date(Date.now() - 60_000).toISOString(),
+          expiresAt: new Date(Date.now() + 86400_000).toISOString(),
+          revoked: [],
+          entries: [{ component: "engine", kind: "npm-package", version: "5.15.0", target: "linux-x64-node24", integrity, notes: "fixes" }],
+          signatures: [],
+        },
+        "r1",
+        signer.privateKey.export({ type: "pkcs8", format: "pem" }).toString()
+      );
+      fs.writeFileSync(path.join(ud, "catalog.json"), JSON.stringify(catalog));
+      const uconfig = {
+        ...UPDATER_DEFAULTS,
+        enabled: true,
+        socket: path.join(ud, "update.sock"),
+        socketGroup: "",
+        stateDir: path.join(ud, "state"),
+        installRoot: root,
+        nodeId: "unknown",
+        target: "linux-x64-node24",
+        registry: "https://127.0.0.1:1",
+        catalog: { file: path.join(ud, "catalog.json"), url: "", signers: [{ id: "r1", publicPem: signer.publicKey.export({ type: "spki", format: "pem" }).toString() }], threshold: 1, minVersions: {} },
+        approvals: { ...UPDATER_DEFAULTS.approvals, passkeys: path.join(dir, "agent-share", "passkeys.json"), rpId: "localhost", origins: config.origins, thresholds: {} },
+        node: { ...UPDATER_DEFAULTS.node, stop: ["/bin/true"], start: ["/bin/true"], status: "http://127.0.0.1:1/a/status" },
+        preflight: { minFreeBytes: 1 },
+      };
+      const updater = new Updater(uconfig);
+      const server = new UpdaterServer(uconfig, updater);
+      await server.listen();
+      config.updater = uconfig.socket;
+      try {
+        const offered = await call("/o/updates", { cookie: cookie1 });
+        expect(offered.body.catalog).to.include({ ok: true, sequence: 1 });
+        expect(offered.body.components[0].available).to.include({ version: "5.15.0" });
+        const proposal = await call("/o/updates/propose", { body: { component: "engine" }, cookie: cookie1 });
+        expect(proposal.body).to.include({ version: "5.15.0", integrity, from: "5.14.0" });
+        const r = await approve(cookie1, owner1, { action: "update", target: proposal.body.target, params: { component: "engine", version: "5.15.0", integrity } });
+        expect(r.body.approval.state).to.equal("approved");
+        expect(r.body.approval.grants[0]).to.include.keys("salt", "challenge", "assertion");
+        // The agent's own apply route does not run it
+        expect((await call("/o/approve/apply", { body: { id: r.body.approval.id }, cookie: cookie1 })).status).to.equal(409);
+        const started = await call("/o/updates/start", { body: { id: r.body.approval.id }, cookie: cookie1 });
+        expect(started.status).to.equal(202);
+        await updater.settled();
+        expect((await call("/o/updates/start", { body: { id: r.body.approval.id }, cookie: cookie1 })).status).to.equal(409);
+        // Straight to the updater, the same record is a replay
+        const copy = JSON.parse(JSON.stringify(agent.approvals.get(r.body.approval.id)));
+        let replay = "";
+        await updater.start(copy).catch((e: any) => (replay = e.code));
+        expect(replay).to.equal("REPLAY");
+        // A copy with one bound field changed has no owner whose assertion verifies
+        const changed = { ...copy, nonce: "other-nonce", version: "5.15.0", params: { ...copy.params, integrity } };
+        let forged = "";
+        await updater.start(changed).catch((e: any) => (forged = e.code));
+        expect(forged).to.equal("THRESHOLD");
+        const view = await call("/o/updates", { cookie: cookie1 });
+        expect(view.body.run).to.include({ approvalId: r.body.approval.id });
+        expect(view.body.logChain).to.include({ ok: true, mirrorBroken: false });
+        expect(audit().some((e) => e.action === "update.step" && String(e.detail).startsWith("update.approved"))).to.equal(true);
+        expect(audit().some((e) => e.action === "update" && String(e.detail).includes("updater run"))).to.equal(true);
+        const copyFile = JSON.parse(fs.readFileSync(path.join(dir, "agent-share", "passkeys.json"), "utf8"));
+        expect(copyFile.owners[0].credentials[0].signCount).to.equal(0);
+      } finally {
+        config.updater = "";
+        await server.close();
+      }
     });
 
     it("ends an owner's sessions when the owner is removed from the store", async function () {

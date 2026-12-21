@@ -1,0 +1,824 @@
+import { expect } from "chai";
+import "mocha";
+import * as fs from "fs";
+import * as http from "http";
+import * as https from "https";
+import * as os from "os";
+import * as path from "path";
+import { generateKeyPairSync, sign } from "crypto";
+import { parseActionWindows, AuditLog } from "../packages/agent/src/agent";
+import {
+  Catalog,
+  CatalogEntry,
+  UPDATER_DEFAULTS,
+  UpdaterConfig,
+  Updater,
+  UpdaterServer,
+  ApprovalError,
+  NonceStore,
+  attestPayload,
+  availableUpdate,
+  compareVersions,
+  entryRefusal,
+  fetchVerified,
+  installRelease,
+  listTarball,
+  loadProfile,
+  profilePayload,
+  readPointer,
+  releaseDir,
+  runHandler,
+  signCatalog,
+  switchPointer,
+  tarballUrl,
+  updaterStartRefusal,
+  verifyApproval,
+  verifyCatalog,
+} from "../packages/updater/src/updater";
+import { FAKE_CTL, FAKE_NPM, STUB_HANDLER, SoftPasskey, integrityOf, listen, makeApproval, makeTgz, packageTgz, selfSignedCert, writePasskeys } from "./updater/fixtures";
+
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "activeupdate-"));
+const ed = () => {
+  const p = generateKeyPairSync("ed25519");
+  return { priv: p.privateKey.export({ type: "pkcs8", format: "pem" }).toString(), pub: p.publicKey.export({ type: "spki", format: "pem" }).toString() };
+};
+const TARGET = "linux-x64-node24";
+const ENGINE = "@activeledger/activeledger";
+
+const r1 = ed();
+const r2 = ed();
+const r3 = ed();
+const SIGNERS = [
+  { id: "r1", publicPem: r1.pub },
+  { id: "r2", publicPem: r2.pub },
+];
+
+const baseCatalog = (entries: Partial<CatalogEntry>[], over: Partial<Catalog> = {}): Catalog => ({
+  schemaVersion: 0,
+  sequence: 5,
+  issuedAt: new Date(Date.now() - 60_000).toISOString(),
+  expiresAt: new Date(Date.now() + 7 * 86400_000).toISOString(),
+  revoked: [],
+  entries: entries.map((e) => ({ component: "engine", kind: "npm-package", version: "5.15.0", target: TARGET, integrity: `sha512-${"A".repeat(86)}==`, notes: "notes", ...e }) as CatalogEntry),
+  signatures: [],
+  ...over,
+});
+const signed = (c: Catalog, keys = [["r1", r1.priv], ["r2", r2.priv]]) => keys.reduce((acc, [id, k]) => signCatalog(acc, id, k), c);
+
+describe("Updater (activeupdate)", () => {
+  describe("versions and the catalog", () => {
+    it("orders versions, pre-releases below their release", () => {
+      expect(compareVersions("5.15.0", "5.14.9")).to.equal(1);
+      expect(compareVersions("5.15.0-rc.1", "5.15.0")).to.equal(-1);
+      expect(compareVersions("5.15.0-rc.2", "5.15.0-rc.10")).to.equal(-1);
+      expect(compareVersions("1.2.3", "1.2.3")).to.equal(0);
+      expect(() => compareVersions("1.2", "1.2.3")).to.throw("not a version");
+    });
+
+    const verify = (c: unknown, o: any = {}) => verifyCatalog(c, { signers: SIGNERS, threshold: 2, now: Date.now(), ...o });
+    const codeOf = (fn: () => unknown) => {
+      try {
+        fn();
+        return "OK";
+      } catch (e: any) {
+        return e.code;
+      }
+    };
+
+    it("accepts a catalog signed by the threshold, and refuses a bad signature, too few signers, unknown signers and a repeated signer", () => {
+      const c = signed(baseCatalog([{}]));
+      expect(verify(c).signers).to.have.members(["r1", "r2"]);
+      expect(codeOf(() => verify(signed(baseCatalog([{}]), [["r1", r1.priv]])))).to.equal("THRESHOLD");
+      const bad = { ...c, signatures: c.signatures.map((s) => ({ ...s, sig: Buffer.from(s.sig, "base64").map((b, i) => (i === 3 ? b ^ 1 : b)).toString("base64") })) };
+      expect(codeOf(() => verify(bad))).to.equal("SIGNATURE");
+      expect(codeOf(() => verify(signed(baseCatalog([{}]), [["r1", r3.priv], ["r2", r3.priv]])))).to.equal("SIGNATURE");
+      const twice = { ...c, signatures: [c.signatures[0], c.signatures[0]] };
+      expect(codeOf(() => verify(twice))).to.equal("THRESHOLD");
+      expect(codeOf(() => verify(signed(baseCatalog([{}]), [["r3", r3.priv], ["r1", r1.priv]])))).to.equal("THRESHOLD");
+    });
+
+    it("refuses a stale catalog, one from the future, and a sequence that goes back or repeats with other content", () => {
+      expect(codeOf(() => verify(signed(baseCatalog([{}], { expiresAt: new Date(Date.now() - 1000).toISOString() }))))).to.equal("EXPIRED");
+      expect(codeOf(() => verify(signed(baseCatalog([{}], { issuedAt: new Date(Date.now() + 3600_000).toISOString() }))))).to.equal("NOT_YET");
+      const c = signed(baseCatalog([{}]));
+      const v = verify(c);
+      expect(codeOf(() => verify(c, { stored: { sequence: 5, hash: v.hash } }))).to.equal("OK");
+      expect(codeOf(() => verify(c, { stored: { sequence: 6, hash: "x" } }))).to.equal("SEQUENCE");
+      expect(codeOf(() => verify(signed(baseCatalog([{ notes: "other" }])), { stored: { sequence: 5, hash: v.hash } }))).to.equal("SEQUENCE");
+    });
+
+    it("refuses any change to a signed entry's fields", () => {
+      const c = signed(baseCatalog([{}]));
+      for (const change of [{ version: "5.15.1" }, { target: "linux-arm64-node24" }, { integrity: `sha512-${"B".repeat(86)}==` }, { notes: "changed" }, { minBuild: 1 }]) {
+        const t = { ...c, entries: [{ ...c.entries[0], ...change }] };
+        expect(codeOf(() => verify(t)), JSON.stringify(change)).to.equal("SIGNATURE");
+      }
+      expect(codeOf(() => verify({ ...c, sequence: 6 }))).to.equal("SIGNATURE");
+      expect(codeOf(() => verify({ ...c, revoked: [] as any, entries: [] }))).to.equal("SIGNATURE");
+    });
+
+    it("refuses revoked, downgrade, same version, below the pinned minimum, another target, and a build the node does not run", () => {
+      const c = baseCatalog([{ version: "5.15.0" }], { revoked: [{ component: "engine", version: "5.15.1" }] });
+      const e = c.entries[0];
+      const check = { component: "engine", target: TARGET, installed: "5.14.0" };
+      expect(entryRefusal(c, e, check)).to.equal(undefined);
+      expect(entryRefusal(c, { ...e, version: "5.15.1" }, check)?.code).to.equal("REVOKED");
+      expect(entryRefusal(c, { ...e, version: "5.13.0" }, check)?.code).to.equal("DOWNGRADE");
+      expect(entryRefusal(c, { ...e, version: "5.14.0" }, check)?.code).to.equal("DOWNGRADE");
+      expect(entryRefusal(c, e, { ...check, installed: undefined, minVersion: "5.16.0" })?.code).to.equal("BELOW_MINIMUM");
+      expect(entryRefusal(c, { ...e, target: "linux-arm64-node24" }, check)?.code).to.equal("WRONG_TARGET");
+      expect(entryRefusal(c, { ...e, minBuild: 51500 }, { ...check, currentBuild: 51400 })?.code).to.equal("BUILD");
+      const many = baseCatalog([{ version: "5.15.0" }, { version: "5.16.0" }, { version: "5.17.0", target: "other" }]);
+      expect(availableUpdate(many, check).entry?.version).to.equal("5.16.0");
+      expect(availableUpdate(many, check).refused.map((r) => r.code)).to.deep.equal(["WRONG_TARGET"]);
+    });
+  });
+
+  describe("registry fetch (fake https registry)", function () {
+    this.timeout(20000);
+    let dir: string;
+    let port: number;
+    let server: https.Server;
+    let ca: string;
+    const tgz = packageTgz(ENGINE, "5.15.0");
+    const sockets = new Set<any>();
+
+    before(async () => {
+      dir = tmp();
+      const tls = selfSignedCert(dir);
+      ca = tls.cert;
+      server = https.createServer({ key: tls.key, cert: tls.cert }, (req, res) => {
+        const u = req.url ?? "";
+        if (u.endsWith("activeledger-5.15.0.tgz")) {
+          res.writeHead(200, { "content-type": "application/octet-stream", "content-length": tgz.length });
+          return res.end(tgz);
+        }
+        if (u === "/html") return res.writeHead(200, { "content-type": "text/html" }).end("<html>");
+        if (u === "/big") return res.writeHead(200, { "content-type": "application/octet-stream", "content-length": 10_000_000 }).end();
+        if (u === "/stream-big") {
+          res.writeHead(200, { "content-type": "application/octet-stream" });
+          res.write(Buffer.alloc(300_000));
+          return res.end(Buffer.alloc(300_000));
+        }
+        if (u === "/to-http") return res.writeHead(302, { location: `http://127.0.0.1:${port}/x.tgz` }).end();
+        if (u === "/to-other") return res.writeHead(302, { location: `https://localhost:${port}/@activeledger/activeledger/-/activeledger-5.15.0.tgz` }).end();
+        if (u === "/slow") {
+          res.writeHead(200, { "content-type": "application/octet-stream" });
+          return res.write("x");
+        }
+        res.writeHead(404).end();
+      });
+      server.on("connection", (s) => sockets.add(s));
+      port = await listen(server);
+    });
+    after(() => {
+      for (const s of sockets) s.destroy();
+      server.close();
+    });
+
+    const opts = (o: any = {}) => ({ maxBytes: 1_000_000, timeoutMs: 3000, allowHosts: [], contentTypes: ["application/octet-stream"], ca, integrity: integrityOf(tgz), ...o });
+    const code = async (url: string, o: any = {}) => {
+      try {
+        await fetchVerified(url, dir, opts(o));
+        return "OK";
+      } catch (e: any) {
+        return e.code;
+      }
+    };
+    const registry = () => `https://127.0.0.1:${port}`;
+
+    it("fetches the exact tarball and checks its sha512 against the signed integrity", async () => {
+      const r = await fetchVerified(tarballUrl(registry(), ENGINE, "5.15.0"), dir, opts());
+      expect(r.integrity).to.equal(integrityOf(tgz));
+      expect(fs.statSync(r.file).mode & 0o777).to.equal(0o600);
+      expect(await code(tarballUrl(registry(), ENGINE, "5.15.0"), { integrity: `sha512-${"A".repeat(86)}==` })).to.equal("INTEGRITY");
+      // A refused download leaves no file behind
+      expect(fs.readdirSync(dir).filter((f) => f.endsWith(".part")).length).to.equal(1);
+    });
+
+    it("refuses http, a wrong content type, an oversize answer (declared or streamed), a redirect to http or another host, and a timeout", async () => {
+      expect(await code(`http://127.0.0.1:${port}/x.tgz`)).to.equal("NOT_HTTPS");
+      expect(await code(`${registry()}/html`)).to.equal("CONTENT_TYPE");
+      expect(await code(`${registry()}/big`)).to.equal("TOO_LARGE");
+      expect(await code(`${registry()}/stream-big`, { maxBytes: 500_000 })).to.equal("TOO_LARGE");
+      expect(await code(`${registry()}/to-http`)).to.equal("NOT_HTTPS");
+      expect(await code(`${registry()}/to-other`)).to.equal("HOST");
+      expect(await code(`${registry()}/to-other`, { allowHosts: [`localhost:${port}`] })).to.equal("OK");
+      expect(await code(`${registry()}/slow`, { timeoutMs: 300 })).to.equal("TIMEOUT");
+      expect(() => tarballUrl(registry(), "../x", "1.0.0")).to.throw("not an npm package name");
+    });
+  });
+
+  describe("tarball members", () => {
+    let dir: string;
+    before(() => (dir = tmp()));
+    const check = (members: any[]) => {
+      const f = path.join(dir, `t${Math.random()}.tgz`);
+      fs.writeFileSync(f, makeTgz(members));
+      try {
+        return listTarball(f).length;
+      } catch (e: any) {
+        return e.message as string;
+      }
+    };
+    const pkg = { name: "package/package.json", data: "{}" };
+
+    it("lists an npm pack tarball and refuses names outside package/, absolute paths, .., links, devices, duplicates and a missing package.json", () => {
+      expect(check([pkg, { name: "package/lib", type: "5" }, { name: "package/lib/a.js", data: "1" }])).to.equal(3);
+      expect(check([pkg, { name: "other/a.js", data: "1" }])).to.include("outside package/");
+      expect(check([pkg, { name: "/etc/passwd", data: "1" }])).to.include("absolute");
+      expect(check([pkg, { name: "package/../../x", data: "1" }])).to.include("..");
+      expect(check([pkg, { name: "package/link", type: "2", link: "/etc/passwd" }])).to.include("link");
+      expect(check([pkg, { name: "package/hard", type: "1", link: "package/package.json" }])).to.include("link");
+      expect(check([pkg, { name: "package/dev", type: "3" }])).to.include("special");
+      expect(check([pkg, { name: "package/package.json", data: "{}" }])).to.include("duplicate");
+      expect(check([{ name: "package/a.js", data: "1" }])).to.include("no package/package.json");
+      fs.writeFileSync(path.join(dir, "plain.tgz"), "not gzip");
+      expect(() => listTarball(path.join(dir, "plain.tgz"))).to.throw("not gzip");
+      expect(() => {
+        fs.writeFileSync(path.join(dir, "cap.tgz"), makeTgz([pkg, { name: "package/big", data: Buffer.alloc(4096) }]));
+        listTarball(path.join(dir, "cap.tgz"), { maxUnpackedBytes: 1000, maxMembers: 10 });
+      }).to.throw("past the cap");
+    });
+  });
+
+  describe("side-by-side install and the pointer", function () {
+    this.timeout(20000);
+    it("installs into a new versioned folder with scripts off and offline, switches the pointer atomically, and switches back", async () => {
+      const dir = tmp();
+      const npm = path.join(dir, "npm.js");
+      fs.writeFileSync(npm, FAKE_NPM);
+      const root = path.join(dir, "install");
+      fs.mkdirSync(root);
+      const installed: string[] = [];
+      for (const v of ["5.14.0", "5.15.0"]) {
+        const t = path.join(dir, `${v}.tgz`);
+        fs.writeFileSync(t, packageTgz(ENGINE, v));
+        const r = await installRelease({ npm: [process.execPath, npm], installRoot: root, component: "engine", packageName: ENGINE, version: v, integrity: integrityOf(fs.readFileSync(t)), tarball: t, timeoutMs: 10000 });
+        expect(r.dir).to.equal(releaseDir(root, "engine", v, integrityOf(fs.readFileSync(t))));
+        expect(JSON.parse(fs.readFileSync(path.join(r.dir, "node_modules/@activeledger/activeledger/package.json"), "utf8")).version).to.equal(v);
+        installed.push(r.dir);
+        const again = await installRelease({ npm: [process.execPath, npm], installRoot: root, component: "engine", packageName: ENGINE, version: v, integrity: integrityOf(fs.readFileSync(t)), tarball: t, timeoutMs: 10000 });
+        expect(again.already).to.equal(true);
+      }
+      switchPointer(root, "engine", installed[0]);
+      expect(readPointer(root, "engine")).to.equal(installed[0]);
+      switchPointer(root, "engine", installed[1]);
+      expect(readPointer(root, "engine")).to.equal(installed[1]);
+      expect(fs.lstatSync(path.join(root, "current", "engine")).isSymbolicLink()).to.equal(true);
+      switchPointer(root, "engine", installed[0]);
+      expect(readPointer(root, "engine")).to.equal(installed[0]);
+      expect(() => switchPointer(root, "engine", dir)).to.throw("not a release folder");
+      // A package that is not the one named is refused and leaves no folder
+      const wrong = path.join(dir, "wrong.tgz");
+      fs.writeFileSync(wrong, packageTgz("other", "5.16.0"));
+      let err = "";
+      await installRelease({ npm: [process.execPath, npm], installRoot: root, component: "engine", packageName: ENGINE, version: "5.16.0", integrity: integrityOf(fs.readFileSync(wrong)), tarball: wrong, timeoutMs: 10000 }).catch((e) => (err = e.message));
+      expect(err).to.include("not @activeledger/activeledger@5.16.0");
+      expect(fs.readdirSync(path.join(root, "releases", "engine")).length).to.equal(2);
+    });
+  });
+
+  describe("approvals, verified by the updater itself", () => {
+    let dir: string;
+    let config: UpdaterConfig;
+    let nonces: NonceStore;
+    const a = new SoftPasskey("tablet");
+    const b = new SoftPasskey("phone");
+    const reader = new SoftPasskey("reader");
+    const expect1 = { action: "update" as const, component: "engine", version: "5.15.0", target: TARGET, integrity: `sha512-${"A".repeat(86)}==`, sha256: null };
+    const fields = { params: { component: "engine", integrity: expect1.integrity } };
+
+    beforeEach(() => {
+      dir = tmp();
+      const passkeys = path.join(dir, "passkeys.json");
+      writePasskeys(passkeys, [a, b]);
+      const data = JSON.parse(fs.readFileSync(passkeys, "utf8"));
+      data.owners.push(reader.owner(["read"]));
+      fs.writeFileSync(passkeys, JSON.stringify(data));
+      config = { ...UPDATER_DEFAULTS, nodeId: "node1", approvals: { ...UPDATER_DEFAULTS.approvals, passkeys, rpId: "node.example", origins: ["https://node.example"], thresholds: {} } };
+      nonces = new NonceStore(path.join(dir, "nonces.json"));
+    });
+    const code = (rec: any, ex: any = expect1, now = Date.now()) => {
+      try {
+        verifyApproval(rec, ex, config, nonces, now);
+        return "OK";
+      } catch (e: any) {
+        return e instanceof ApprovalError ? e.code : `other: ${e.message}`;
+      }
+    };
+
+    it("accepts an approval whose assertions verify, and refuses the same approval once its nonce is used", () => {
+      const rec = makeApproval([a], fields);
+      expect(code(rec)).to.equal("OK");
+      nonces.add(rec.nonce);
+      expect(code(rec)).to.equal("REPLAY");
+      expect(new NonceStore(path.join(dir, "nonces.json")).has(rec.nonce)).to.equal(true);
+    });
+
+    it("refuses another action, component, version, target, hash or node", () => {
+      const rec = makeApproval([a], fields);
+      expect(code(rec, { ...expect1, action: "rollback" })).to.equal("MISMATCH");
+      expect(code(rec, { ...expect1, target: "linux-arm64-node24" })).to.equal("MISMATCH");
+      expect(code(rec, { ...expect1, version: "5.16.0" })).to.equal("MISMATCH");
+      expect(code(rec, { ...expect1, component: "agent" })).to.equal("MISMATCH");
+      expect(code(rec, { ...expect1, integrity: `sha512-${"B".repeat(86)}==` })).to.equal("MISMATCH");
+      expect(code(makeApproval([a], { ...fields, node: "node2" }))).to.equal("MISMATCH");
+      // A field changed after the owner signed: the challenge no longer matches, so no owner counts
+      const changed = makeApproval([a], fields);
+      changed.params.integrity = `sha512-${"B".repeat(86)}==`;
+      expect(code(changed, { ...expect1, integrity: changed.params.integrity })).to.equal("THRESHOLD");
+    });
+
+    it("refuses an expired approval, one with too long a life, a bad signature, another origin, an unknown or read-only key, and a key not pinned here", () => {
+      const old = Date.now() - 10 * 60_000;
+      expect(code(makeApproval([a], fields, old))).to.equal("EXPIRED");
+      expect(code(makeApproval([a], { ...fields, expiresAt: new Date(Date.now() + 3600_000).toISOString() }))).to.equal("NOT_APPROVED");
+      expect(code(makeApproval([a], fields, Date.now(), { bad: true }))).to.equal("THRESHOLD");
+      expect(code(makeApproval([a], fields, Date.now(), { origin: "https://evil.example" }))).to.equal("THRESHOLD");
+      expect(code(makeApproval([new SoftPasskey("stranger")], fields))).to.equal("THRESHOLD");
+      expect(code(makeApproval([reader], fields))).to.equal("THRESHOLD");
+      config.approvals.owners = [b.keyHash];
+      expect(code(makeApproval([a], fields))).to.equal("THRESHOLD");
+      expect(code(makeApproval([b], fields))).to.equal("OK");
+    });
+
+    it("needs two distinct owners when the threshold says so; the same owner twice counts once", () => {
+      config.approvals.thresholds = { update: 2 };
+      expect(code(makeApproval([a], fields))).to.equal("THRESHOLD");
+      expect(code(makeApproval([a, a], fields))).to.equal("THRESHOLD");
+      expect(code(makeApproval([a, b], fields))).to.equal("OK");
+      // The agent's own count cannot lower the updater's
+      config.approvals.thresholds = {};
+      expect(code(makeApproval([a], { ...fields, needed: 2 }))).to.equal("THRESHOLD");
+    });
+
+    it("refuses outside the action window, with the next opening; two owners on a break-glass approval, or the host file, open it", () => {
+      const yesterday = ["Sat", "Sun", "Mon", "Tue", "Wed", "Thu", "Fri"][new Date().getUTCDay()];
+      config.approvals.actionWindows = parseActionWindows({ timezone: "UTC", windows: [{ days: [yesterday], hours: "00:00-00:01" }] });
+      let next: string | null = null;
+      try {
+        verifyApproval(makeApproval([a], fields), expect1, config, nonces, Date.now());
+      } catch (e: any) {
+        expect(e.code).to.equal("OUTSIDE_WINDOW");
+        next = e.next;
+      }
+      expect(next).to.be.a("string");
+      expect(code(makeApproval([a], { ...fields, breakGlass: true }))).to.equal("OUTSIDE_WINDOW");
+      expect(code(makeApproval([a, b], { ...fields, breakGlass: true }))).to.equal("OK");
+      config.configFile = path.join(dir, "update.json");
+      fs.writeFileSync(path.join(dir, "break-glass.json"), JSON.stringify({ until: new Date(Date.now() + 3600_000).toISOString(), reason: "incident" }));
+      fs.chmodSync(path.join(dir, "break-glass.json"), 0o444);
+      // The test runs as the file's owner: a read-only file is still writable by root only, so this holds unless the suite runs as root
+      if (process.getuid?.() !== 0) expect(code(makeApproval([a], fields))).to.equal("OK");
+    });
+  });
+
+  describe("start check", () => {
+    it("refuses root, a config or its folder the updater can write, a writable or missing passkey copy, and an install folder it cannot write", () => {
+      const c: UpdaterConfig = { ...UPDATER_DEFAULTS, configFile: "/etc/activeledger/update.json", installRoot: "/opt/al", approvals: { ...UPDATER_DEFAULTS.approvals, passkeys: "/srv/agent-share/passkeys.json" } };
+      const host = (o: any = {}) => ({ uid: () => 1001, canWrite: (f: string) => f === "/opt/al", exists: () => true, ...o });
+      expect(updaterStartRefusal(c, host())).to.equal(undefined);
+      expect(updaterStartRefusal(c, host({ uid: () => 0 }))).to.include("must not run as root");
+      expect(updaterStartRefusal(c, host({ canWrite: (f: string) => f === "/etc/activeledger" || f === "/opt/al" }))).to.include("config file");
+      expect(updaterStartRefusal(c, host({ canWrite: (f: string) => f.endsWith("passkeys.json") || f === "/opt/al" }))).to.include("passkey copy");
+      expect(updaterStartRefusal(c, host({ exists: (f: string) => !f.endsWith("passkeys.json") }))).to.include("was not found");
+      expect(updaterStartRefusal(c, host({ canWrite: () => false }))).to.include("install folder");
+    });
+  });
+
+  describe("external handler protocol v0 (stub handler)", function () {
+    this.timeout(20000);
+    let dir: string;
+    let handler: string[];
+    let mode: string;
+    let calls: string;
+    before(() => {
+      dir = tmp();
+      fs.writeFileSync(path.join(dir, "stub.js"), STUB_HANDLER);
+      mode = path.join(dir, "mode");
+      calls = path.join(dir, "calls.jsonl");
+      handler = [process.execPath, path.join(dir, "stub.js"), mode, calls];
+    });
+    const req = (phase: any) => ({
+      phase,
+      component: { id: "gateway", kind: "external" },
+      currentVersion: "2.3.0",
+      targetVersion: "2.4.0",
+      target: "example/gateway",
+      sha256: "a".repeat(64),
+      integrity: null,
+      entry: null,
+      approval: { id: "ap_1", action: "update", component: "gateway", version: "2.4.0", target: "example/gateway", sha256: "a".repeat(64) },
+      nonce: "n",
+      slot: null,
+      deadline: new Date().toISOString(),
+      artifact: null,
+    });
+    const run = async (m: string, phase = "apply", timeoutSeconds = 5, maxOutputBytes = 64 * 1024) => {
+      fs.writeFileSync(mode, m);
+      return runHandler(handler, req(phase), { timeoutSeconds, maxOutputBytes });
+    };
+
+    it("sends one JSON request on stdin and takes the matching response", async () => {
+      const r = await run("ok", "preflight");
+      expect(r).to.include({ ok: true, code: "OK", phase: "preflight" });
+      expect(r.output?.tail).to.deep.equal(["stub preflight"]);
+      const seen = fs.readFileSync(calls, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+      expect(seen.at(-1)).to.deep.include({ phase: "preflight", targetVersion: "2.4.0" });
+    });
+
+    it("answers TIMEOUT for a handler past its timeout, INTERNAL for bad JSON, a flood of output or a mismatched answer, and passes a failure code", async () => {
+      const t0 = Date.now();
+      expect((await run("slow", "apply", 0.5)).code).to.equal("TIMEOUT");
+      expect(Date.now() - t0).to.be.below(5000);
+      expect((await run("badjson")).code).to.equal("INTERNAL");
+      expect((await run("flood")).result?.reason).to.include("passed");
+      expect((await run("mismatch")).result?.reason).to.include("does not match");
+      expect(await run("fail-health", "health")).to.include({ ok: false, code: "HEALTH_FAILED" });
+    });
+
+    it("loads a profile only when signed by the pinned profile signers, at schemaVersion 0, with handlers as argument arrays", () => {
+      const file = path.join(dir, "profile.json");
+      const body: any = { schemaVersion: 0, sequence: 1, components: { gateway: { kind: "external", handler, order: 2 } } };
+      const sig = (b: any, k = r1.priv) => sign(null, profilePayload(b), k).toString("base64");
+      fs.writeFileSync(file, JSON.stringify({ ...body, signatures: [{ signer: "r1", sig: sig(body) }] }));
+      expect(Object.keys(loadProfile(file, SIGNERS, 1).components)).to.deep.equal(["gateway"]);
+      expect(() => loadProfile(file, SIGNERS, 2)).to.throw("2 are required");
+      fs.writeFileSync(file, JSON.stringify({ ...body, signatures: [{ signer: "r1", sig: sig(body, r3.priv) }] }));
+      expect(() => loadProfile(file, SIGNERS, 1)).to.throw("valid signatures");
+      const shell = { ...body, components: { gateway: { kind: "external", handler: ["sh -c 'x'"] } } };
+      fs.writeFileSync(file, JSON.stringify({ ...shell, signatures: [{ signer: "r1", sig: sig(shell) }] }));
+      expect(() => loadProfile(file, SIGNERS, 1)).to.throw("argument array");
+      const v1 = { ...body, schemaVersion: 1 };
+      fs.writeFileSync(file, JSON.stringify({ ...v1, signatures: [{ signer: "r1", sig: sig(v1) }] }));
+      expect(() => loadProfile(file, SIGNERS, 1)).to.throw("schemaVersion");
+    });
+  });
+
+  describe("the update state machine (fake registry, fake npm, fake node)", function () {
+    this.timeout(60000);
+    let dir: string;
+    let registry: https.Server;
+    let regPort: number;
+    let ca: string;
+    let nodeServer: http.Server;
+    let nodePort: number;
+    const node = { broken: "" as string, build: 51400, failed: 0 };
+    const tarballs = new Map<string, Buffer>();
+    const owner = new SoftPasskey("tablet");
+    let stopped: string;
+    let base: () => UpdaterConfig;
+
+    const pointedVersion = (root: string) => {
+      const d = readPointer(root, "engine");
+      return d ? JSON.parse(fs.readFileSync(path.join(d, ".activeupdate.json"), "utf8")).version : undefined;
+    };
+
+    before(async () => {
+      dir = tmp();
+      const tls = selfSignedCert(dir);
+      ca = tls.cert;
+      for (const v of ["5.14.0", "5.15.0"]) tarballs.set(v, packageTgz(ENGINE, v));
+      registry = https.createServer({ key: tls.key, cert: tls.cert }, (req, res) => {
+        const m = /activeledger-(\d+\.\d+\.\d+)\.tgz$/.exec(req.url ?? "");
+        const t = m && tarballs.get(m[1]);
+        if (!t) return res.writeHead(404).end();
+        res.writeHead(200, { "content-type": "application/octet-stream", "content-length": t.length });
+        res.end(t);
+      });
+      regPort = await listen(registry);
+      stopped = path.join(dir, "node.stopped");
+      nodeServer = http.createServer((req, res) => {
+        const root = path.join(currentDir, "install");
+        const version = fs.existsSync(stopped) ? undefined : pointedVersion(root);
+        if (!version || version === node.broken) return res.writeHead(503).end();
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ node: { version, build: node.build }, transactions: { sinceStart: { committed: 3, failed: node.failed } } }));
+      });
+      nodePort = await listen(nodeServer);
+      fs.writeFileSync(path.join(dir, "npm.js"), FAKE_NPM);
+      fs.writeFileSync(path.join(dir, "ctl.js"), FAKE_CTL);
+    });
+    after(() => {
+      registry.close();
+      nodeServer.close();
+    });
+
+    let currentDir = "";
+    /** A fresh node: 5.14.0 installed and pointed at, a signed catalog offering 5.15.0 */
+    const setup = async (catalogOver: Partial<CatalogEntry> = {}, configOver: Partial<UpdaterConfig> = {}) => {
+      currentDir = fs.mkdtempSync(path.join(dir, "n-"));
+      const root = path.join(currentDir, "install");
+      fs.mkdirSync(root);
+      const t = path.join(currentDir, "5.14.0.tgz");
+      fs.writeFileSync(t, tarballs.get("5.14.0")!);
+      const first = await installRelease({ npm: [process.execPath, path.join(dir, "npm.js")], installRoot: root, component: "engine", packageName: ENGINE, version: "5.14.0", integrity: integrityOf(tarballs.get("5.14.0")!), tarball: t, timeoutMs: 10000 });
+      switchPointer(root, "engine", first.dir);
+      const catalogFile = path.join(currentDir, "catalog.json");
+      fs.writeFileSync(catalogFile, JSON.stringify(signed(baseCatalog([{ version: "5.15.0", integrity: integrityOf(tarballs.get("5.15.0")!), ...catalogOver }]))));
+      const passkeys = path.join(currentDir, "share", "passkeys.json");
+      writePasskeys(passkeys, [owner]);
+      const ctl = (cmd: string) => [process.execPath, path.join(dir, "ctl.js"), cmd, stopped];
+      const config: UpdaterConfig = {
+        ...UPDATER_DEFAULTS,
+        enabled: true,
+        socket: path.join(currentDir, "update.sock"),
+        stateDir: path.join(currentDir, "state"),
+        installRoot: root,
+        nodeId: "node1",
+        target: TARGET,
+        registry: `https://127.0.0.1:${regPort}`,
+        npm: [process.execPath, path.join(dir, "npm.js")],
+        catalog: { file: catalogFile, url: "", signers: SIGNERS, threshold: 2, minVersions: {} },
+        approvals: { ...UPDATER_DEFAULTS.approvals, passkeys, rpId: "node.example", origins: ["https://node.example"], thresholds: {} },
+        node: { stop: ctl("stop"), start: ctl("start"), status: `http://127.0.0.1:${nodePort}/a/status`, commandTimeoutMs: 5000, log: path.join(currentDir, "node.log") },
+        health: { timeoutSeconds: 1.5, cleanLogSeconds: 0.2, logFailCodes: ["E_FATAL"], maxFailed: 0, pollMs: 50 },
+        preflight: { minFreeBytes: 1 },
+        backupsKeep: 3,
+        ...configOver,
+      };
+      fs.writeFileSync(config.node.log, "");
+      base = () => config;
+      return config;
+    };
+    const approvalFor = (fieldsOver: any = {}, keys = [owner]) =>
+      makeApproval(keys, { params: { component: "engine", integrity: integrityOf(tarballs.get("5.15.0")!) }, ...fieldsOver });
+
+    beforeEach(() => {
+      node.broken = "";
+      node.failed = 0;
+      node.build = 51400;
+      fs.rmSync(stopped, { force: true });
+    });
+
+    it("proposes the newest allowed release, runs approved -> preflight -> stage -> apply -> health -> done, and records the backup and the previous release", async () => {
+      const config = await setup();
+      const u = new Updater(config, { ca });
+      const status = await u.status();
+      expect(status.catalog).to.include({ ok: true, sequence: 5 });
+      expect(status.components[0]).to.deep.include({ id: "engine" });
+      expect(status.components[0].available.version).to.equal("5.15.0");
+      const proposal = await u.propose("engine", "update");
+      expect(proposal).to.include({ version: "5.15.0", target: TARGET, from: "5.14.0" });
+      const { runId } = await u.start(approvalFor());
+      await u.settled();
+      const s = await u.status();
+      expect(s.run).to.include({ id: runId, outcome: "done", phase: "done" });
+      expect(s.run.steps.map((x: any) => x.phase)).to.deep.equal(["approved", "window-check", "preflight", "stage", "apply", "health", "done"]);
+      expect(pointedVersion(config.installRoot)).to.equal("5.15.0");
+      expect(s.components[0].installed.version).to.equal("5.15.0");
+      expect(s.components[0].previous.version).to.equal("5.14.0");
+      expect(s.backups.at(-1)).to.include({ component: "engine", version: "5.14.0", action: "update" });
+      expect(fs.existsSync(stopped)).to.equal(false);
+      // Every step is in the updater's own hash-chained log
+      const log = AuditLog.verify(path.join(config.stateDir, "update-log.jsonl"));
+      expect(log.chain.ok).to.equal(true);
+      expect(log.entries.map((e) => e.action)).to.include.members(["catalog.accept", "update.approved", "update.stage", "update.backup", "update.apply", "update.health", "update.done", "update.end"]);
+      // The same approval again is a replay
+      let code = "";
+      await u.start(approvalFor()).catch((e) => (code = e.code));
+      expect(code).to.equal("DOWNGRADE");
+      // Nothing under the data folders: the release folders are side by side
+      expect(fs.readdirSync(path.join(config.installRoot, "releases", "engine")).length).to.equal(2);
+    });
+
+    it("refuses a replayed approval, an approval for another version, one entry not in the catalog, and a second run while one runs", async () => {
+      const config = await setup();
+      const u = new Updater(config, { ca });
+      const rec = approvalFor();
+      node.broken = "5.15.0";
+      await u.start(rec);
+      let busy = "";
+      await u.start(approvalFor()).catch((e) => (busy = e.code));
+      expect(busy).to.equal("BUSY");
+      await u.settled();
+      let replay = "";
+      await u.start(rec).catch((e) => (replay = e.code));
+      expect(replay).to.equal("REPLAY");
+      let other = "";
+      await u.start(approvalFor({ version: "5.16.0" })).catch((e) => (other = e.code));
+      expect(other).to.equal("NOT_IN_CATALOG");
+    });
+
+    it("rolls back automatically when the health gate fails: the pointer flips back, the node restarts on the previous release", async () => {
+      const config = await setup();
+      const u = new Updater(config, { ca });
+      node.broken = "5.15.0";
+      await u.start(approvalFor());
+      await u.settled();
+      const s = await u.status();
+      expect(s.run).to.include({ outcome: "rolled-back" });
+      expect(s.run.error.code).to.equal("HEALTH_FAILED");
+      expect(s.run.steps.map((x: any) => x.phase)).to.include.members(["health", "rolling-back", "rolled-back"]);
+      expect(pointedVersion(config.installRoot)).to.equal("5.14.0");
+      expect(s.components[0].installed.version).to.equal("5.14.0");
+      expect(fs.existsSync(stopped)).to.equal(false);
+    });
+
+    it("rolls back on a listed error code in the node's log and on failed transactions after the start", async () => {
+      const config = await setup();
+      const u = new Updater(config, { ca });
+      const write = setInterval(() => {
+        if (pointedVersion(config.installRoot) === "5.15.0") fs.appendFileSync(config.node.log, JSON.stringify({ level: "error", code: "E_FATAL" }) + "\n");
+      }, 20);
+      try {
+        await u.start(approvalFor());
+        await u.settled();
+      } finally {
+        clearInterval(write);
+      }
+      expect((await u.status()).run.error.message).to.include("E_FATAL");
+      expect(pointedVersion(config.installRoot)).to.equal("5.14.0");
+
+      const c2 = await setup();
+      const u2 = new Updater(c2, { ca });
+      node.failed = 4;
+      await u2.start(approvalFor());
+      await u2.settled();
+      expect((await u2.status()).run).to.deep.include({ outcome: "rolled-back" });
+      expect((await u2.status()).run.error.message).to.include("4 failed transactions");
+    });
+
+    it("refuses a release whose download does not match the signed integrity, before anything is changed", async () => {
+      const config = await setup({ integrity: integrityOf(Buffer.from("other bytes")) });
+      const u = new Updater(config, { ca });
+      await u.start(makeApproval([owner], { params: { component: "engine", integrity: integrityOf(Buffer.from("other bytes")) } }));
+      await u.settled();
+      const s = await u.status();
+      expect(s.run).to.include({ outcome: "refused" });
+      expect(s.run.error.code).to.equal("INTEGRITY");
+      expect(pointedVersion(config.installRoot)).to.equal("5.14.0");
+      expect(fs.readdirSync(path.join(config.installRoot, "releases", "engine")).length).to.equal(1);
+    });
+
+    it("resumes after a restart: a run in health is checked again and completes, a run before apply ends as interrupted", async () => {
+      const config = await setup();
+      const u = new Updater(config, { ca });
+      await u.start(approvalFor());
+      await u.settled();
+      // Rewind the saved state to the moment after the switch, as if the updater had stopped there
+      const stateFile = path.join(config.stateDir, "state.json");
+      const state = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+      state.run = { ...state.history.at(-1), phase: "health", outcome: "running", endedAt: null, steps: state.history.at(-1).steps.slice(0, 5) };
+      state.history = state.history.slice(0, -1);
+      fs.writeFileSync(stateFile, JSON.stringify(state));
+      fs.writeFileSync(stopped, "stopped");
+      const again = new Updater(config, { ca });
+      again.resume();
+      await again.settled();
+      const s = await again.status();
+      expect(s.run).to.include({ outcome: "done" });
+      expect(fs.existsSync(stopped)).to.equal(false);
+      expect(AuditLog.verify(path.join(config.stateDir, "update-log.jsonl")).entries.some((e) => e.action === "update.resume")).to.equal(true);
+
+      state.run = { ...state.run, phase: "stage", outcome: "running", steps: [] };
+      fs.writeFileSync(stateFile, JSON.stringify(state));
+      const third = new Updater(config, { ca });
+      third.resume();
+      expect((await third.status()).run).to.include({ outcome: "interrupted" });
+      expect(pointedVersion(config.installRoot)).to.equal("5.15.0");
+    });
+
+    it("resumes a run that stopped while rolling back by rolling back again", async () => {
+      const config = await setup();
+      const u = new Updater(config, { ca });
+      await u.start(approvalFor());
+      await u.settled();
+      const stateFile = path.join(config.stateDir, "state.json");
+      const state = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+      state.run = { ...state.history.at(-1), phase: "rolling-back", outcome: "running", switched: true, endedAt: null };
+      fs.writeFileSync(stateFile, JSON.stringify(state));
+      const again = new Updater(config, { ca });
+      again.resume();
+      await again.settled();
+      expect((await again.status()).run).to.include({ outcome: "rolled-back" });
+      expect(pointedVersion(config.installRoot)).to.equal("5.14.0");
+    });
+
+    it("returns to the previous release with a rollback approval, and refuses it when the previous release cannot run at the node's build", async () => {
+      const config = await setup({ maxBuild: 51400 });
+      const u = new Updater(config, { ca });
+      await u.start(approvalFor());
+      await u.settled();
+      const inst = u.installed("engine")!;
+      expect(inst.previous?.version).to.equal("5.14.0");
+      const back = await u.propose("engine", "rollback");
+      expect(back).to.include({ action: "rollback", version: "5.14.0" });
+      await u.start(makeApproval([owner], { action: "rollback", version: "5.14.0", params: { component: "engine", integrity: back.integrity } }));
+      await u.settled();
+      expect((await u.status()).run).to.include({ outcome: "done", action: "rollback" });
+      expect(pointedVersion(config.installRoot)).to.equal("5.14.0");
+
+      // 5.15.0 (now previous) runs up to 51400; at build 51500 going back to it is refused
+      node.build = 51500;
+      let code = "";
+      await u.propose("engine", "rollback").catch((e) => (code = e.code));
+      expect(code).to.equal("BUILD");
+      expect((await u.status()).components[0].previous.rollback).to.include("runs up to build 51400");
+    });
+
+    it("refuses outside this node's roll slot and never raises the build", async () => {
+      const now = new Date();
+      const later = `${String((now.getUTCHours() + 2) % 24).padStart(2, "0")}:00`;
+      const config = await setup({}, { roll: { start: later, timezone: "UTC", order: ["node1"], slotMinutes: 30 } });
+      const u = new Updater(config, { ca });
+      await u.start(approvalFor());
+      await u.settled();
+      const s = await u.status();
+      expect(s.run).to.include({ outcome: "refused" });
+      expect(s.run.error.code).to.equal("OUTSIDE_SLOT");
+      expect(pointedVersion(config.installRoot)).to.equal("5.14.0");
+      expect(() => u.buildRaise()).to.throw("its own approved action");
+      // A release that needs a higher build than the node runs is not offered
+      const c2 = await setup({ minBuild: 51500 });
+      const u2 = new Updater(c2, { ca });
+      expect((await u2.status()).components[0].refused[0].code).to.equal("BUILD");
+    });
+
+    it("waits for an operator attestation when configured, and rolls back without one", async () => {
+      const op = ed();
+      const config = await setup({}, {});
+      config.health = { ...config.health, attestation: { signers: [{ id: "op", publicPem: op.pub }], timeoutSeconds: 1 } };
+      const u = new Updater(config, { ca });
+      const { runId } = await u.start(approvalFor());
+      const sendAttest = setInterval(() => {
+        const run = (u as any).state.run;
+        if (run?.phase === "health" && !run.attested) {
+          clearInterval(sendAttest);
+          expect(() => u.attest({ runId, signer: "op", sig: sign(null, attestPayload(run, "node1"), ed().priv).toString("base64") })).to.throw("does not verify");
+          u.attest({ runId, signer: "op", sig: sign(null, attestPayload(run, "node1"), op.priv).toString("base64") });
+        }
+      }, 20);
+      await u.settled();
+      clearInterval(sendAttest);
+      expect((await u.status()).run).to.include({ outcome: "done", attested: "op" });
+
+      const c2 = await setup();
+      c2.health = { ...c2.health, attestation: { signers: [{ id: "op", publicPem: op.pub }], timeoutSeconds: 0.3 } };
+      const u2 = new Updater(c2, { ca });
+      await u2.start(approvalFor());
+      await u2.settled();
+      expect((await u2.status()).run.error.message).to.include("no operator attestation");
+    });
+
+    it("runs an external component through the handler phases and rolls it back when its health fails", async () => {
+      const config = await setup();
+      fs.writeFileSync(path.join(dir, "stub.js"), STUB_HANDLER);
+      const mode = path.join(currentDir, "mode");
+      const calls = path.join(currentDir, "calls.jsonl");
+      fs.writeFileSync(mode, "fail-health");
+      const profileFile = path.join(currentDir, "profile.json");
+      const body: any = { schemaVersion: 0, sequence: 1, components: { gateway: { kind: "external", handler: [process.execPath, path.join(dir, "stub.js"), mode, calls], order: 2, timeouts: { apply: 5 } } } };
+      fs.writeFileSync(profileFile, JSON.stringify({ ...body, signatures: [{ signer: "r1", sig: sign(null, profilePayload(body), r1.priv).toString("base64") }] }));
+      config.profile = { file: profileFile, signers: SIGNERS, threshold: 1 };
+      const sha = "c".repeat(64);
+      fs.writeFileSync(config.catalog.file, JSON.stringify(signed(baseCatalog([{ component: "gateway", kind: "external", version: "2.4.0", target: TARGET, integrity: undefined, sha256: sha }], { sequence: 6 }))));
+      const u = new Updater(config, { ca });
+      expect((await u.status()).components.map((c: any) => c.id)).to.deep.equal(["engine", "agent", "gateway"]);
+      await u.start(makeApproval([owner], { version: "2.4.0", sha256: sha, params: { component: "gateway", integrity: null } }));
+      await u.settled();
+      const run = (await u.status()).run;
+      expect(run).to.include({ outcome: "rolled-back", kind: "external" });
+      const phases = fs.readFileSync(calls, "utf8").trim().split("\n").map((l) => JSON.parse(l).phase);
+      expect(phases).to.deep.equal(["preflight", "apply", "health", "rollback"]);
+      expect(JSON.parse(fs.readFileSync(calls, "utf8").split("\n")[0]).approval).to.include({ version: "2.4.0", sha256: sha });
+    });
+
+    it("serves the agent over a Unix socket of mode 0660, and refuses a build raise there", async () => {
+      const config = await setup();
+      config.socketGroup = "no-such-group-here";
+      const u = new Updater(config, { ca });
+      const server = new UpdaterServer(config, u);
+      await server.listen();
+      try {
+        expect(fs.statSync(config.socket).mode & 0o777).to.equal(0o660);
+        const call = (method: string, p: string, body?: any): Promise<{ status: number; body: any }> =>
+          new Promise((resolve, reject) => {
+            const data = body ? JSON.stringify(body) : undefined;
+            const req = http.request({ socketPath: config.socket, method, path: p, headers: { "content-type": "application/json" } }, (res) => {
+              let t = "";
+              res.on("data", (c) => (t += c));
+              res.on("end", () => resolve({ status: res.statusCode!, body: JSON.parse(t) }));
+            });
+            req.on("error", reject);
+            req.end(data);
+          });
+        expect((await call("GET", "/status")).body.catalog.ok).to.equal(true);
+        expect((await call("POST", "/propose", { component: "engine" })).body.version).to.equal("5.15.0");
+        expect((await call("POST", "/build-raise", {})).status).to.equal(400);
+        const bad = await call("POST", "/start", { approval: makeApproval([new SoftPasskey("x")], { params: { component: "engine", integrity: integrityOf(tarballs.get("5.15.0")!) } }) });
+        expect(bad).to.deep.include({ status: 403 });
+        expect(bad.body.code).to.equal("THRESHOLD");
+        const ok = await call("POST", "/start", { approval: approvalFor() });
+        expect(ok.status).to.equal(202);
+        await u.settled();
+        const log = await call("GET", "/log?after=0");
+        expect(log.body.chain.ok).to.equal(true);
+        expect(log.body.entries.at(-1).action).to.equal("update.end");
+      } finally {
+        await server.close();
+      }
+    });
+  });
+});

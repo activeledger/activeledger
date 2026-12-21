@@ -1,0 +1,297 @@
+/*
+ * MIT License (MIT)
+ * Copyright (c) 2018 Activeledger
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+
+import * as fs from "fs";
+import * as path from "path";
+import { ActionWindows, parseActionWindows, readPlainFile } from "@activeledger/activeagent";
+
+/** An Ed25519 key that may sign a catalog or a profile */
+export interface Signer {
+  id: string;
+  publicPem: string;
+}
+
+export interface NpmComponent {
+  /** The npm package name, such as @activeledger/activeledger */
+  package: string;
+  /** The binary the node's start command runs from the release folder, relative to it */
+  bin?: string;
+}
+
+export interface StoreAgreement {
+  /** Loopback or neighbour URLs; `{stream}` is replaced by each stream id */
+  urls: string[];
+  streams: string[];
+  reads: number;
+  intervalSeconds: number;
+}
+
+/**
+ * The updater's config. It is owned by root and only readable by the node
+ * user: the start check refuses a config file (or its folder) the updater
+ * can write. Commands are argument arrays, never shell strings.
+ */
+export interface UpdaterConfig {
+  enabled: boolean;
+  /** A Unix socket (mode 0660, group `socketGroup`); "" listens on host:port instead */
+  socket: string;
+  socketGroup: string;
+  /** Loopback only, used when `socket` is "" */
+  host: string;
+  port: number;
+  /** The updater's own folder (state, used nonces, catalog sequence, backups, staging, its log), mode 0700 */
+  stateDir: string;
+  /** Releases go to `<installRoot>/releases/<component>/<version>-<hash>`; `<installRoot>/current/<component>` points at the running one */
+  installRoot: string;
+  /** Data folders the updater never writes; refused if they overlap installRoot or stateDir */
+  dataDirs: string[];
+  /** The node's identity hash, as the agent binds approvals to it */
+  nodeId: string;
+  /** The platform this node runs, as the catalog names it (such as linux-x64-node24) */
+  target: string;
+  /** npm registry base URL, https only */
+  registry: string;
+  /** A CA file for a private registry mirror */
+  registryCa: string;
+  /** Hosts a registry redirect may go to, apart from the registry's own */
+  allowHosts: string[];
+  maxDownloadBytes: number;
+  downloadTimeoutMs: number;
+  /** The npm command, as an argument array */
+  npm: string[];
+  components: Record<string, NpmComponent>;
+  catalog: {
+    /** A local file, or an https URL the updater fetches */
+    file: string;
+    url: string;
+    signers: Signer[];
+    threshold: number;
+    /** No release below these is ever installed */
+    minVersions: Record<string, string>;
+  };
+  /** The signed operator profile with external components; "" for none */
+  profile: { file: string; signers: Signer[]; threshold: number };
+  approvals: {
+    /** The read-only copy of the passkey owners the agent provides; the updater cannot write it */
+    passkeys: string;
+    rpId: string;
+    origins: string[];
+    /** When set, only these owner key hashes count */
+    owners: string[];
+    thresholds: Record<string, number>;
+    actionWindows?: ActionWindows;
+    /** A break-glass file next to this config: `{until, reason}`, at most 24 hours ahead */
+    breakGlass: string;
+  };
+  node: {
+    stop: string[];
+    start: string[];
+    /** The node's status URL on loopback */
+    status: string;
+    commandTimeoutMs: number;
+    /** The node's log file, read for error codes after a start */
+    log: string;
+  };
+  health: {
+    timeoutSeconds: number;
+    cleanLogSeconds: number;
+    logFailCodes: string[];
+    /** The highest failed-transaction count the node may report after its start */
+    maxFailed: number;
+    pollMs: number;
+    storeAgreement?: StoreAgreement;
+    /** Operator attestation: a message signed by one of these keys, bound to the run */
+    attestation?: { signers: Signer[]; timeoutSeconds: number };
+  };
+  preflight: { minFreeBytes: number };
+  roll?: { start: string; timezone: string; order: string[]; slotMinutes: number };
+  pauseComponents: { id: string; stop: string[]; start: string[] }[];
+  backupsKeep: number;
+  /** Refuse "return to previous" when the previous release cannot run at the node's current build */
+  refuseIfBuildIncompatible: boolean;
+  /** Handler limits for external components */
+  handler: { maxOutputBytes: number };
+  configFile?: string;
+}
+
+export const UPDATER_DEFAULTS: UpdaterConfig = {
+  enabled: false,
+  socket: "/run/activeledger/update.sock",
+  socketGroup: "al-agent",
+  host: "127.0.0.1",
+  port: 5266,
+  stateDir: "/var/lib/activeledger/update",
+  installRoot: "/opt/activeledger",
+  dataDirs: [],
+  nodeId: "",
+  target: "",
+  registry: "https://registry.npmjs.org",
+  registryCa: "",
+  allowHosts: [],
+  maxDownloadBytes: 64 * 1024 * 1024,
+  downloadTimeoutMs: 120_000,
+  npm: ["npm"],
+  components: {
+    engine: { package: "@activeledger/activeledger" },
+    agent: { package: "@activeledger/activeagent" },
+  },
+  catalog: { file: "", url: "", signers: [], threshold: 1, minVersions: {} },
+  profile: { file: "", signers: [], threshold: 1 },
+  approvals: { passkeys: "", rpId: "", origins: [], owners: [], thresholds: {}, breakGlass: "break-glass.json" },
+  node: { stop: [], start: [], status: "http://127.0.0.1:5260/a/status", commandTimeoutMs: 60_000, log: "" },
+  health: { timeoutSeconds: 120, cleanLogSeconds: 60, logFailCodes: [], maxFailed: 0, pollMs: 1000 },
+  preflight: { minFreeBytes: 512 * 1024 * 1024 },
+  pauseComponents: [],
+  backupsKeep: 10,
+  refuseIfBuildIncompatible: true,
+  handler: { maxOutputBytes: 256 * 1024 },
+};
+
+const isCommand = (v: unknown): v is string[] => Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === "string" && x.length > 0 && !x.includes("\0"));
+
+const inside = (child: string, parent: string): boolean => {
+  const rel = path.relative(parent, child);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+};
+
+/** Returns why the config cannot be used */
+export const configRefusal = (c: UpdaterConfig): string | undefined => {
+  let registry: URL;
+  try {
+    registry = new URL(c.registry);
+  } catch {
+    return "registry is not a URL";
+  }
+  if (registry.protocol !== "https:") return "registry must be https";
+  if (c.catalog.url && !c.catalog.url.startsWith("https://")) return "catalog.url must be https";
+  if (!c.catalog.file && !c.catalog.url) return "catalog.file or catalog.url is required";
+  if (!c.catalog.signers.length) return "catalog.signers must pin at least one key";
+  if (!Number.isInteger(c.catalog.threshold) || c.catalog.threshold < 1 || c.catalog.threshold > c.catalog.signers.length) {
+    return "catalog.threshold must be from 1 to the number of catalog signers";
+  }
+  if (c.profile.file && (!c.profile.signers.length || c.profile.threshold < 1 || c.profile.threshold > c.profile.signers.length)) {
+    return "profile.signers and profile.threshold are required with profile.file";
+  }
+  if (!c.target) return "target is required (the platform this node runs, as the catalog names it)";
+  if (!c.nodeId) return "nodeId is required (the node's identity hash)";
+  if (!c.approvals.passkeys) return "approvals.passkeys is required";
+  if (!c.approvals.rpId || !c.approvals.origins.length) return "approvals.rpId and approvals.origins are required";
+  if (!isCommand(c.npm)) return "npm must be an argument array";
+  for (const [name, cmd] of [["node.stop", c.node.stop], ["node.start", c.node.start]] as const) {
+    if (!isCommand(cmd)) return `${name} must be an argument array`;
+  }
+  for (const p of c.pauseComponents) {
+    if (!p.id || !isCommand(p.stop) || !isCommand(p.start)) return "each pauseComponents entry needs id, stop and start argument arrays";
+  }
+  let status: URL;
+  try {
+    status = new URL(c.node.status);
+  } catch {
+    return "node.status is not a URL";
+  }
+  if (!/^(127\.\d+\.\d+\.\d+|localhost|\[::1\])$/.test(status.hostname)) return "node.status must be on loopback";
+  if (!c.socket && c.host !== "127.0.0.1" && c.host !== "::1") return "host must be loopback when no socket is set";
+  for (const dir of c.dataDirs) {
+    const d = path.resolve(dir);
+    if (inside(d, path.resolve(c.installRoot)) || inside(path.resolve(c.installRoot), d) || inside(d, path.resolve(c.stateDir)) || inside(path.resolve(c.stateDir), d)) {
+      return `data folder ${dir} overlaps installRoot or stateDir; the updater never writes data folders`;
+    }
+  }
+  if (c.roll && (!c.roll.order.includes(c.nodeId) || !/^\d\d:\d\d$/.test(c.roll.start) || !(c.roll.slotMinutes > 0))) {
+    return "roll needs start (HH:MM), slotMinutes and an order that lists this node's id";
+  }
+  if (c.health.storeAgreement && !(c.health.storeAgreement.reads >= 1 && c.health.storeAgreement.urls.every((u) => /^https?:\/\//.test(u)))) {
+    return "health.storeAgreement needs reads of 1 or more and http(s) urls";
+  }
+  for (const [action, n] of Object.entries(c.approvals.thresholds)) {
+    if (!Number.isInteger(n) || n < 1 || n > 5) return `approvals.thresholds.${action} must be a whole number from 1 to 5`;
+  }
+  if (!Number.isInteger(c.backupsKeep) || c.backupsKeep < 2) return "backupsKeep must be 2 or more";
+  return undefined;
+};
+
+const merge = (base: any, raw: any): any => {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw === undefined ? base : raw;
+  const out: any = { ...base };
+  for (const [k, v] of Object.entries(raw)) {
+    out[k] = base && typeof base[k] === "object" && !Array.isArray(base[k]) && base[k] !== null ? merge(base[k], v) : v;
+  }
+  return out;
+};
+
+/** Reads the updater config; a missing file gives the defaults, which are off */
+export const loadUpdaterConfig = (file: string): UpdaterConfig => {
+  const raw = fs.existsSync(file) ? JSON.parse(readPlainFile(file)) : {};
+  const config: UpdaterConfig = merge(UPDATER_DEFAULTS, raw);
+  if (raw.components) config.components = raw.components;
+  config.enabled = raw.enabled === true;
+  config.configFile = path.resolve(file);
+  config.approvals.actionWindows = parseActionWindows(raw.approvals?.actionWindows);
+  const base = path.dirname(config.configFile);
+  for (const signer of [...config.catalog.signers, ...config.profile.signers, ...(config.health.attestation?.signers ?? [])]) {
+    // A signer may name a PEM file next to the config instead of holding the key
+    if (!signer.publicPem && (signer as any).pemFile) signer.publicPem = readPlainFile(path.resolve(base, (signer as any).pemFile), 16 * 1024);
+  }
+  const refusal = config.enabled ? configRefusal(config) : undefined;
+  if (refusal) throw new Error(`${refusal} in ${file}`);
+  return config;
+};
+
+/** What the start check needs from the host; a seam for tests */
+export interface UpdaterAccess {
+  uid: () => number | undefined;
+  canWrite: (file: string) => boolean;
+  exists: (file: string) => boolean;
+}
+
+const writable = (file: string): boolean => {
+  try {
+    fs.accessSync(file, fs.constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+export const PROCESS_UPDATER_ACCESS: UpdaterAccess = {
+  uid: () => process.getuid?.(),
+  canWrite: writable,
+  exists: (file) => fs.existsSync(file),
+};
+
+/**
+ * The updater runs as the node user, the owner of the install folder: not
+ * root, unable to write its own config or the folder holding it, or the
+ * passkey copy the agent provides, and able to write the install folder and
+ * its state folder. Returns the reason it may not start.
+ */
+export const updaterStartRefusal = (c: UpdaterConfig, access: UpdaterAccess = PROCESS_UPDATER_ACCESS): string | undefined => {
+  if (access.uid() === 0) return "the updater must not run as root; run it as the node user, the owner of the install folder";
+  if (c.configFile && (access.canWrite(c.configFile) || access.canWrite(path.dirname(c.configFile)))) {
+    return `the updater's config file (${c.configFile}) or its folder is writable by the updater's user; they must be owned by root and read only to it`;
+  }
+  if (!access.exists(c.approvals.passkeys)) return `the passkey copy (${c.approvals.passkeys}) was not found; the agent writes it`;
+  if (access.canWrite(c.approvals.passkeys)) return `the passkey copy (${c.approvals.passkeys}) is writable by the updater's user; it must be read only to it`;
+  if (!access.exists(c.installRoot) || !access.canWrite(c.installRoot)) return `the install folder (${c.installRoot}) must exist and be writable by the updater's user`;
+  return undefined;
+};
