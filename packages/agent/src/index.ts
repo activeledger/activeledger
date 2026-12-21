@@ -1,0 +1,112 @@
+#!/usr/bin/env node
+
+/*
+ * MIT License (MIT)
+ * Copyright (c) 2018 Activeledger
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+
+import * as fs from "fs";
+import { ActiveCrypto } from "@activeledger/activecrypto";
+import { loadAgentConfig, nodePath } from "./config";
+import { addOwner, normalisePem } from "./auth";
+import { AuditLog } from "./audit";
+import { AgentServer } from "./server";
+
+const USAGE = `activeagent: read-only node agent for the node owner
+
+  activeagent [start] [--config agent/config.json]
+  activeagent key-hash <public key PEM file>
+  activeagent owner-add --label <name> --pem <public key PEM file> [--type ed25519] [--config ...]
+  activeagent audit-verify [--config ...]
+
+The agent is off unless "enabled": true is set in its config file.`;
+
+const flag = (args: string[], name: string): string | undefined => {
+  const i = args.indexOf(`--${name}`);
+  return i >= 0 ? args[i + 1] : undefined;
+};
+
+const main = async (args: string[]): Promise<number> => {
+  const command = args[0] && !args[0].startsWith("--") ? args[0] : "start";
+  const config = loadAgentConfig(flag(args, "config") ?? "agent/config.json");
+
+  switch (command) {
+    case "help":
+      console.log(USAGE);
+      return 0;
+    case "key-hash": {
+      // A public key's hash, to compare with the one the page shows
+      console.log(ActiveCrypto.keyHash(normalisePem(fs.readFileSync(args[1], "utf8"))));
+      return 0;
+    }
+    case "owner-add": {
+      const label = flag(args, "label");
+      const pem = flag(args, "pem");
+      if (!label || !pem) {
+        console.error(USAGE);
+        return 2;
+      }
+      const owner = addOwner(nodePath(config, config.owners), {
+        label,
+        type: flag(args, "type") ?? "ed25519",
+        publicPem: fs.readFileSync(pem, "utf8"),
+      });
+      new AuditLog(nodePath(config, config.audit)).append({
+        owner: { label: "node", keyHash: null },
+        action: "owner.add",
+        result: "ok",
+        detail: `${owner.label} ${owner.keyHash}`,
+      });
+      console.log(`pinned ${owner.label}: ${owner.keyHash}`);
+      return 0;
+    }
+    case "audit-verify": {
+      const { chain } = AuditLog.verify(nodePath(config, config.audit));
+      console.log(JSON.stringify(chain));
+      return chain.ok ? 0 : 1;
+    }
+    case "start": {
+      if (!config.enabled) {
+        console.error('activeagent is off. Set "enabled": true in its config file to start it.');
+        return 2;
+      }
+      const agent = new AgentServer(config);
+      await agent.listen();
+      console.log(`activeagent listening on ${config.host}:${config.port}`);
+      const stop = () => agent.close().then(() => process.exit(0));
+      process.on("SIGINT", stop);
+      process.on("SIGTERM", stop);
+      return -1;
+    }
+    default:
+      console.error(USAGE);
+      return 2;
+  }
+};
+
+main(process.argv.slice(2))
+  .then((code) => {
+    if (code >= 0) process.exit(code);
+  })
+  .catch((e) => {
+    console.error(String(e?.message ?? e));
+    process.exit(1);
+  });

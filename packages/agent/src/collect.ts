@@ -1,0 +1,209 @@
+/*
+ * MIT License (MIT)
+ * Copyright (c) 2018 Activeledger
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+
+import * as fs from "fs";
+import * as http from "http";
+import * as https from "https";
+import * as os from "os";
+import { AgentConfig, nodePath } from "./config";
+import { PublicConfig } from "./publicconfig";
+import { LogSummary, readLogSummary } from "./logs";
+
+/** A value read at most once per `ttlMs`; callers inside that share one read */
+class Cached<T> {
+  private at = 0;
+  private value?: Promise<T>;
+  constructor(private ttlMs: number, private read: () => Promise<T>) {}
+  public get(now = Date.now()): Promise<T> {
+    if (!this.value || now - this.at >= this.ttlMs) {
+      this.at = now;
+      this.value = this.read().catch((e) => {
+        // A failed read is not kept for the whole ttl
+        this.at = 0;
+        throw e;
+      });
+    }
+    return this.value;
+  }
+}
+
+/** GET a JSON body from this machine, with a timeout and a size cap */
+export const getJson = (url: string, timeoutMs = 3000, maxBytes = 1024 * 1024): Promise<any> =>
+  new Promise((resolve, reject) => {
+    const lib = url.startsWith("https:") ? https : http;
+    const req = lib.get(url, { timeout: timeoutMs }, (res) => {
+      const chunks: Buffer[] = [];
+      let size = 0;
+      res.on("data", (c: Buffer) => {
+        size += c.length;
+        if (size > maxBytes) {
+          req.destroy(new Error("response too large"));
+          return;
+        }
+        chunks.push(c);
+      });
+      res.on("end", () => {
+        if ((res.statusCode ?? 500) >= 400) {
+          reject(new Error(`status ${res.statusCode}`));
+          return;
+        }
+        try {
+          resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+        } catch {
+          reject(new Error("not JSON"));
+        }
+      });
+    });
+    req.on("timeout", () => req.destroy(new Error("timeout")));
+    req.on("error", reject);
+  });
+
+const readJsonFile = (file: string): any => {
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    return undefined;
+  }
+};
+
+/** VmRSS of a process in bytes (Linux), or null */
+const rssOf = (pid: unknown): number | null => {
+  if (!Number(pid)) return null;
+  try {
+    const m = /VmRSS:\s+(\d+)\s+kB/.exec(fs.readFileSync(`/proc/${Number(pid)}/status`, "utf8"));
+    return m ? Number(m[1]) * 1024 : null;
+  } catch {
+    return null;
+  }
+};
+
+const memAvailable = (): number | null => {
+  try {
+    const m = /MemAvailable:\s+(\d+)\s+kB/.exec(fs.readFileSync("/proc/meminfo", "utf8"));
+    return m ? Number(m[1]) * 1024 : null;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Everything the agent shows, read cheaply:
+ * - node: `GET /a/status` on loopback, at most every 5 s;
+ * - locks: `GET /a/locks` on loopback, at most every 5 s (counts kept only);
+ * - store: `GET /<db>` on the store's loopback port, at most every 5 min
+ *   (its data_size walks the folder);
+ * - public config, .PID, .STATS: small files in the node folder;
+ * - host: os, /proc and statfs, which never touch the node;
+ * - log: the end of a log file, at most every 10 s.
+ */
+export class Collectors {
+  public readonly node: Cached<any>;
+  public readonly locks: Cached<any>;
+  public readonly store: Cached<StoreReport>;
+  public readonly log: Cached<LogSummary>;
+
+  constructor(private config: AgentConfig) {
+    const base = config.node.replace(/\/$/, "");
+    this.node = new Cached(5000, () => getJson(`${base}/a/status`));
+    this.locks = new Cached(5000, () => getJson(`${base}/a/locks`));
+    this.store = new Cached(5 * 60 * 1000, () => this.readStore());
+    this.log = new Cached(10000, async () => readLogSummary(this.config.log, this.config.logTailBytes));
+  }
+
+  public publicConfig(): PublicConfig | undefined {
+    return readJsonFile(nodePath(this.config, this.config.publicConfig));
+  }
+
+  public pids(): { activeledger?: number; activestorage?: number; activerestore?: number } {
+    return readJsonFile(nodePath(this.config, ".PID")) ?? {};
+  }
+
+  /** Restart counts the node's own CLI keeps */
+  public restarts(): { all: number; auto: number } | null {
+    const stats = readJsonFile(nodePath(this.config, ".STATS"));
+    const r = stats?.restarts;
+    return r ? { all: Number(r.all) || 0, auto: Number(r.auto) || 0 } : null;
+  }
+
+  public async resources(): Promise<ResourceReport> {
+    const pids = this.pids();
+    let disk: ResourceReport["disk"] = null;
+    try {
+      const s = await fs.promises.statfs(nodePath(this.config, "."));
+      disk = { freeBytes: s.bavail * s.bsize, totalBytes: s.blocks * s.bsize };
+    } catch {
+      disk = null;
+    }
+    return {
+      load: os.loadavg().map((l) => Math.round(l * 100) / 100),
+      cpus: os.cpus().length,
+      memory: { totalBytes: os.totalmem(), freeBytes: os.freemem(), availableBytes: memAvailable() },
+      disk,
+      rss: {
+        node: rssOf(pids.activeledger),
+        store: rssOf(pids.activestorage),
+        restore: rssOf(pids.activerestore),
+      },
+      restarts: this.restarts(),
+      uptimeSeconds: Math.floor(os.uptime()),
+    };
+  }
+
+  private async readStore(): Promise<StoreReport> {
+    const pub = this.publicConfig();
+    const port = pub?.store?.port;
+    if (!port) return { reachable: null, reason: "no self-hosted store in the public config", databases: [] };
+    const databases: StoreReport["databases"] = [];
+    let reachable = false;
+    for (const name of pub!.store.databases) {
+      try {
+        const info = await getJson(`http://127.0.0.1:${port}/${encodeURIComponent(name)}`, 10000);
+        reachable = true;
+        databases.push({
+          name,
+          docCount: Number(info.doc_count) || 0,
+          dataSize: Number(info.data_size) || 0,
+        });
+      } catch (e: any) {
+        databases.push({ name, error: String(e?.message ?? e) });
+      }
+    }
+    return { reachable, databases };
+  }
+}
+
+export interface ResourceReport {
+  load: number[];
+  cpus: number;
+  memory: { totalBytes: number; freeBytes: number; availableBytes: number | null };
+  disk: { freeBytes: number; totalBytes: number } | null;
+  rss: { node: number | null; store: number | null; restore: number | null };
+  restarts: { all: number; auto: number } | null;
+  uptimeSeconds: number;
+}
+
+export interface StoreReport {
+  reachable: boolean | null;
+  reason?: string;
+  databases: Array<{ name: string; docCount?: number; dataSize?: number; error?: string }>;
+}

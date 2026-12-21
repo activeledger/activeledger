@@ -1,0 +1,58 @@
+{
+  "name": "@activeledger/activeagent",
+  "description": "Activeledger node agent, a read-only status service for the node owner",
+  "version": "5.13.1",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "keywords": [
+    "blockchain",
+    "dlt",
+    "distributed ledger technology",
+    "ledger",
+    "activeledger",
+    "dashboard",
+    "agent"
+  ],
+  "homepage": "https://github.com/activeledger/activeledger",
+  "preferGlobal": true,
+  "bin": {
+    "activeagent": "./lib/index.js"
+  },
+  "scripts": {
+    "start": "node lib/index.js",
+    "build:commonjs": "tsc --outDir lib --module commonjs && copyfiles -u 1 ./src/ui/* ./lib/",
+    "build:es": "tsc --outDir es --module es2022 && copyfiles -u 1 ./src/ui/* ./es/",
+    "build": "npm run build:commonjs && npm run build:es",
+    "prepublishOnly": "npm run build"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/activeledger/activeledger.git"
+  },
+  "bugs": {
+    "url": "https://github.com/activeledger/activeledger/issues"
+  },
+  "author": "Activeledger",
+  "license": "MIT",
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "copyfiles": "2.4.1",
+    "typescript": "7.0.2"
+  },
+  "files": [
+    "es",
+    "lib"
+  ],
+  "types": "./lib/agent.d.ts",
+  "main": "./lib/agent.js",
+  "jsnext:main": "./es/agent.js",
+  "module": "./es/agent.js",
+  "dependencies": {
+    "@activeledger/activecrypto": "5.13.1",
+    "@activeledger/activeutilities": "5.13.1"
+  }
+}

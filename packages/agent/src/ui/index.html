@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<title>Activeledger Node</title>
+<link rel="stylesheet" href="app.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header>
+  <div class="brand"><span aria-hidden="true" class="logo"></span>Activeledger <span>Node</span></div>
+  <span id="pill" class="tag" role="status">Not signed in</span>
+  <div class="grow"></div>
+  <div class="seg" role="group" aria-label="Theme">
+    <button type="button" data-theme-choice="auto" aria-pressed="false">Auto</button>
+    <button type="button" data-theme-choice="light" aria-pressed="false">Light</button>
+    <button type="button" data-theme-choice="dark" aria-pressed="true">Dark</button>
+  </div>
+  <button type="button" class="btn" id="refresh">Refresh</button>
+</header>
+
+<main id="main" tabindex="-1">
+  <p id="sentence" class="strip" aria-live="polite">Loading…</p>
+
+  <section id="setup" class="card pad" hidden aria-labelledby="setup-h">
+    <h2 id="setup-h">Set up this browser</h2>
+    <p>This page signs every request with a key kept in this browser. The key cannot be copied out of the browser. Its public half must be pinned at the node before the page can read anything.</p>
+    <div class="row">
+      <button type="button" class="btn" id="make-key">Create a key for this browser</button>
+    </div>
+    <div id="key-out" hidden>
+      <p>1. Save this public key as a file at the node, for example <span class="mono">owner.pem</span>:</p>
+      <pre class="mono box" id="key-pem"></pre>
+      <div class="row"><button type="button" class="btn ghost" id="copy-pem">Copy public key</button></div>
+      <p>2. At the node, run:</p>
+      <pre class="mono box">activeagent owner-add --label <span id="key-label">my-tablet</span> --pem owner.pem</pre>
+      <p>3. Check that the node prints this key hash, then press Refresh:</p>
+      <p class="mono hash" id="key-hash"></p>
+    </div>
+    <p id="key-err" class="err" hidden></p>
+  </section>
+
+  <section id="dash" hidden aria-label="Node status">
+    <ul class="tiles" id="tiles"></ul>
+
+    <div class="grid2">
+      <section class="card" aria-labelledby="conn-h">
+        <h2 id="conn-h">Connections</h2>
+        <div class="scroll"><table><thead><tr><th scope="col">Node</th><th scope="col">State</th><th scope="col">Version</th><th scope="col">P2P</th></tr></thead><tbody id="conn"></tbody></table></div>
+      </section>
+      <section class="card" aria-labelledby="store-h">
+        <h2 id="store-h">Store</h2>
+        <div class="scroll"><table><thead><tr><th scope="col">Database</th><th scope="col">Documents</th><th scope="col">Size</th></tr></thead><tbody id="store"></tbody></table></div>
+      </section>
+      <section class="card pad" aria-labelledby="cfg-h">
+        <h2 id="cfg-h">Config <span class="mono muted" id="fp"></span></h2>
+        <dl class="kv" id="cfg"></dl>
+      </section>
+      <section class="card pad" aria-labelledby="log-h">
+        <h2 id="log-h">Logs</h2>
+        <dl class="kv" id="logs"></dl>
+      </section>
+    </div>
+
+    <section class="card" aria-labelledby="audit-h">
+      <h2 id="audit-h">Audit log <span class="tag" id="chain"></span></h2>
+      <div class="scroll"><table><thead><tr><th scope="col">Time</th><th scope="col">Owner key</th><th scope="col">Action</th><th scope="col">Path</th><th scope="col">Result</th></tr></thead><tbody id="audit"></tbody></table></div>
+    </section>
+  </section>
+</main>
+</body>
+</html>
