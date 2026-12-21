@@ -30,7 +30,7 @@ const OUTCOME = {
   interrupted: ["warn", "Interrupted before any change"],
 };
 
-const ago = (iso) => {
+const inTime = (iso) => {
   const ms = Date.parse(iso) - Date.now();
   const days = Math.round(Math.abs(ms) / 86400000);
   const hours = Math.round(Math.abs(ms) / 3600000);
@@ -45,7 +45,7 @@ const renderCatalog = (d) => {
   $("up-catalog").innerHTML = c.ok
     ? [
         check(true, "Signature", `${(c.signers || []).length} of ${c.threshold} required signers (${(c.signers || []).join(", ")})`),
-        check(true, "Fresh", `issued ${ago(c.issuedAt)}, expires ${ago(c.expiresAt)}`),
+        check(true, "Fresh", `issued ${inTime(c.issuedAt)}, expires ${inTime(c.expiresAt)}`),
         check(true, "Sequence", `${c.sequence}, never lower than the last one accepted`),
         check(true, "Hash", "each release's sha512 is in the signed entry and checked before install"),
       ].join("")
