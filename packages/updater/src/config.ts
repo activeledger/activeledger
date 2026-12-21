@@ -240,6 +240,9 @@ export const configRefusal = (c: UpdaterConfig): string | undefined => {
   if (c.health.storeAgreement && !(c.health.storeAgreement.reads >= 1 && c.health.storeAgreement.urls.every((u) => /^https?:\/\//.test(u)))) {
     return "health.storeAgreement needs reads of 1 or more and http(s) urls";
   }
+  for (const action of ["update", "rollback"]) {
+    if (c.approvals.thresholds[action] === undefined) return `approvals.thresholds.${action} is required (the owners an ${action} needs)`;
+  }
   for (const [action, n] of Object.entries(c.approvals.thresholds)) {
     if (!Number.isInteger(n) || n < 1 || n > 5) return `approvals.thresholds.${action} must be a whole number from 1 to 5`;
   }

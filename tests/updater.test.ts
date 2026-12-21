@@ -56,6 +56,12 @@ const SIGNERS = [
   { id: "r2", publicPem: r2.pub },
 ];
 
+/** Configs the updater refuses, each with the words of its refusal */
+const CONFIG_REFUSALS = (ok: any): [any, string][] => [
+  [{ ...ok, approvals: { ...ok.approvals, thresholds: { update: 1 } } }, "approvals.thresholds.rollback is required"],
+  [{ ...ok, approvals: { ...ok.approvals, thresholds: { rollback: 2 } } }, "approvals.thresholds.update is required"],
+];
+
 const baseCatalog = (entries: Partial<CatalogEntry>[], over: Partial<Catalog> = {}): Catalog => ({
   schemaVersion: 0,
   sequence: 5,
@@ -502,8 +508,13 @@ describe("Updater (activeupdate)", () => {
       const base: any = { enabled: true, nodeId: "n", target: TARGET, catalog: { file: "c.json", signers: SIGNERS, threshold: 1 }, node: { stop: ["/bin/true"], start: ["/bin/true"] }, approvals: { passkeys: "/p.json", rpId: "node.example", origins: ["https://node.example"] } };
       fs.writeFileSync(path.join(dir, "u.json"), JSON.stringify(base));
       expect(() => loadUpdaterConfig(path.join(dir, "u.json"))).to.throw("approvals.approvers");
-      fs.writeFileSync(path.join(dir, "u.json"), JSON.stringify({ ...base, approvals: { ...base.approvals, approvers: [{ label: "t", keyHash: "a".repeat(64), credentialId: "c".repeat(43), publicKeyHash: "b".repeat(64) }] } }));
+      const ok = { ...base, approvals: { ...base.approvals, thresholds: { update: 1, rollback: 1 }, approvers: [{ label: "t", keyHash: "a".repeat(64), credentialId: "c".repeat(43), publicKeyHash: "b".repeat(64) }] } };
+      fs.writeFileSync(path.join(dir, "u.json"), JSON.stringify(ok));
       expect(loadUpdaterConfig(path.join(dir, "u.json")).approvals.approvers).to.have.length(1);
+      for (const [change, why] of CONFIG_REFUSALS(ok)) {
+        fs.writeFileSync(path.join(dir, "u.json"), JSON.stringify(change));
+        expect(() => loadUpdaterConfig(path.join(dir, "u.json")), why).to.throw(why);
+      }
     });
 
     it("refuses root, a config or its folder the updater can write, a writable or missing passkey copy, and an install folder it cannot write", () => {
