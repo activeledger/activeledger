@@ -962,6 +962,14 @@ describe("Updater (activeupdate)", () => {
       const run = (await u.status()).run;
       expect(run).to.include({ outcome: "halted" });
       expect(run.error.code).to.equal("NO_PREVIOUS");
+      // halted.json is written before the state: a crash between them still leaves the host halted
+      const crashing = new Updater(config, { ca });
+      fs.rmSync(path.join(config.stateDir, "halted.json"));
+      (crashing as any).save = () => {
+        throw new Error("crash");
+      };
+      expect(() => (crashing as any).end({ ...run, outcome: "running", reachedApply: true }, "halted", { code: "ROLLBACK_FAILED", message: "x" })).to.throw("crash");
+      expect(fs.existsSync(path.join(config.stateDir, "halted.json"))).to.equal(true);
       // Halted stays halted: no new run until clear-halt on the host
       let again = "";
       await u.start(approvalFor()).catch((e: any) => (again = e.code));
@@ -1172,6 +1180,18 @@ describe("Updater (activeupdate)", () => {
       } finally {
         hello.close();
       }
+    });
+
+    it("ends an unexpected error before apply as refused, without halting the host", async () => {
+      const config = await setup();
+      const u = new Updater(config, { ca });
+      (u as any).preflight = async () => {
+        throw new TypeError("unexpected");
+      };
+      await u.start(approvalFor());
+      await u.settled();
+      expect((await u.status()).run).to.include({ outcome: "refused" });
+      expect(fs.existsSync(path.join(config.stateDir, "halted.json"))).to.equal(false);
     });
 
     it("checks the roll slot again before apply, gives handlers the slot, and refuses a slot outside every action window", async () => {

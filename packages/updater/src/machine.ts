@@ -75,6 +75,8 @@ export interface Run {
   to: { version: string; target: string; integrity: string | null; sha256: string | null; dir: string | null; maxBuild?: number; notes: string; entry: CatalogEntry | null; backup?: { sha256: string; id: string } };
   /** External components: the backup the handler answered at apply */
   handlerBackup?: { sha256: string; id: string };
+  /** Set when the run entered apply: from then on a failure halts the host */
+  reachedApply?: boolean;
   phase: Phase;
   outcome: Outcome;
   steps: Step[];
@@ -543,7 +545,8 @@ export class Updater {
       await this.phases(run);
     } catch (e: any) {
       // Anything not caught by a phase: end the run without changing more
-      if (run.outcome === "running") this.end(run, "halted", { code: "INTERNAL", message: String(e?.message ?? e) });
+      // Before apply nothing was changed: the run is refused; from apply on the host state is unknown
+      if (run.outcome === "running") this.end(run, run.reachedApply ? "halted" : "refused", { code: "INTERNAL", message: String(e?.message ?? e) });
     }
   }
 
@@ -736,6 +739,7 @@ export class Updater {
     const late = this.slotRefusal();
     if (late) throw new StepFailure("OUTSIDE_SLOT", late);
     run.phase = "apply";
+    run.reachedApply = true;
     this.save();
     const backup = this.releases.backup(run.component, run.from ?? undefined, run.action, run.approvalId);
     this.write("update.backup", "ok", `${backup.version ?? "none"} recorded (${backup.sha256.slice(0, 16)})`, run);
@@ -1013,6 +1017,8 @@ export class Updater {
   }
 
   private end(run: Run, outcome: Outcome, error: Run["error"]): void {
+    // Written before the state, so a crash in between still leaves the host halted
+    if (outcome === "halted" && run.reachedApply) writeJsonAtomic(this.p("halted.json"), { runId: run.id, at: new Date(this.now()).toISOString(), code: error?.code ?? "HALTED", message: error?.message ?? "" });
     run.outcome = outcome;
     run.endedAt = new Date(this.now()).toISOString();
     run.error = error;
@@ -1021,7 +1027,6 @@ export class Updater {
     this.save();
     this.write("update.end", outcome, error ? `${error.code}: ${error.message}` : "", run);
     // A halted host takes no new run until someone on the host clears it
-    if (outcome === "halted") writeJsonAtomic(this.p("halted.json"), { runId: run.id, at: run.endedAt, code: error?.code ?? "HALTED", message: error?.message ?? "" });
     fs.rmSync(this.p("run.lock"), { force: true });
   }
 
@@ -1077,7 +1082,8 @@ export class Updater {
         }
         await this.finish(run);
       } catch (e: any) {
-        if (run.outcome === "running") this.end(run, "halted", { code: "INTERNAL", message: String(e?.message ?? e) });
+        // Before apply nothing was changed: the run is refused; from apply on the host state is unknown
+      if (run.outcome === "running") this.end(run, run.reachedApply ? "halted" : "refused", { code: "INTERNAL", message: String(e?.message ?? e) });
       }
     })();
   }
