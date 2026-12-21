@@ -222,6 +222,8 @@ It prints one line:
 {"label":"alice","keyHash":"<64 hex>","credentialId":"<id>","publicKeyHash":"<64 hex>"}
 ```
 
+The agent writes the new credential into that copy when the passkey is registered.
+
 1. Compare `publicKeyHash` with the one the owner's dashboard shows for that passkey.
 2. Add the line to `approvals.approvers` in `/etc/activeledger/update.json`, as root.
 3. Restart the updater.
@@ -254,7 +256,7 @@ The update passes only if, within `health.timeoutSeconds`:
 
 - the node reports the new version, **from its own process**. Before and after each status read, `/proc` must show that one socket on the status address is held by the process in `node.pidFile`, so another process cannot answer for it;
 - the status has its `transactions.sinceStart` counters, and failed transactions stay at or below `health.maxFailed` (0 by default);
-- the node's log has none of the codes in `health.logFailCodes` (read as a `code` field of JSON log lines) for `health.cleanLogSeconds`;
+- the node's log has none of the codes in `health.logFailCodes` (read as a `code` field of JSON log lines) for `health.cleanLogSeconds`. The engine itself writes plain text lines, not JSON, so today this check only sees JSON lines something else writes into `node.log`; it does not catch the engine's own errors. The node does not write `node.log` either: its unit must send the node's output there (with systemd, `StandardOutput=append:<node.log>` and `StandardError=append:<node.log>`);
 - if configured, the stores agree on `health.storeAgreement.reads` reads, and an operator attestation arrives.
 
 An agent update passes when the agent's `/o/hello` answers with the new version.
@@ -329,6 +331,14 @@ The request and answer format is in the updater's README in the repository (`pac
 ## What the updater needs from the engine's package
 
 An **npm-shrinkwrap requirement**: every engine and agent release must ship an `npm-shrinkwrap.json` inside its tarball. Its sha256 is in the signed catalog entry (`shrinkwrap`). Every dependency in it must come from the configured `registry` over HTTPS with a sha512 integrity. A tarball without one, with an `.npmrc` or `.yarnrc` anywhere, or with a link or path outside `package/`, is refused. `npm ci` reads only a root-owned `npmrc` the updater cannot write, whose `registry=` equals the config's `registry`.
+
+What that means in practice, found by running the updater end to end on a scratch node (`npm run test:network:updater` in the repository):
+
+- **No published release can be installed by the updater yet.** None ships an `npm-shrinkwrap.json`. The release process makes one with `scripts/make-shrinkwrap.mjs` (see `docs/design/2026-12-21-release-shrinkwrap.md` in the repository); the publish workflow does not run it yet.
+- **The engine has a git dependency.** `uWebSockets.js` comes from GitHub, with no registry tarball and no sha512 integrity, so an engine shrinkwrap cannot meet the rule above until that package is on the registry. The agent is not affected.
+- **The node reports the version of its network package**, not of `@activeledger/activeledger`. The health gate compares that with the release's version, so every package of a release must carry the same version, as the release workflow sets them.
+- **A private registry with its own CA needs it twice.** `registryCa` is for the updater's own downloads (the catalog and the release tarball). `npm ci` reads only the `npmrc`, so that file needs `cafile=<the same CA file>` as well as `registry=`.
+- **The shrinkwrap names one registry.** Every `resolved` URL must start with the config's `registry`, so a release whose shrinkwrap names `https://registry.npmjs.org/` is refused by an updater pointed at a mirror.
 
 ## Trusted files
 

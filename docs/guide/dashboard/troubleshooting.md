@@ -94,7 +94,7 @@ The updater's refusals have a code. They show in the Updates tab, in the updater
 | `SEQUENCE` | The catalog's sequence is lower than one already seen, or the same sequence with other content. Publish a catalog with a higher sequence |
 | `SIGNATURE` | A catalog signature, or an operator attestation, does not verify. Check a catalog with `activeupdate catalog-verify` |
 | `THRESHOLD` | A catalog has fewer valid signatures from pinned signers than `catalog.threshold`, or an approval has fewer verified owners than `approvals.thresholds` needs. Only credentials pinned in `approvals.approvers` count |
-| `REPLAY`, `MISMATCH`, `CANCEL_WINDOW` | The approval was used already, differs from what the updater would run, or is still inside its cancel window |
+| `REPLAY`, `MISMATCH`, `CANCEL_WINDOW` | The approval was used already, differs from what the updater would run, or is still inside its cancel window. A used approval for a release that is now installed is refused as `DOWNGRADE` first: the catalog entry is checked before the approval |
 | `URL_CHECKSUM` | A release link's `#sha256=` is not the hash of an entry in the signed catalog. A link that is not in the catalog is never accepted |
 | `OUTSIDE_WINDOW`, `OUTSIDE_SLOT` | The action window, or this node's slot in the roll, is closed. Try in the window, or use break-glass (not for a slot) |
 | `NOT_APPROVED` | The approval is not in the approved state |
@@ -103,6 +103,8 @@ The updater's refusals have a code. They show in the Updates tab, in the updater
 | `ROLLBACK_FAILED` | The node could not be switched back. The run is `halted` |
 | `FULL` (503) | The updater's nonce store is full or the disk is. Free space, and check `stateDir` |
 | `UNAUTHORISED` | An updater on a port needs the secret as a bearer token: check `updaterSecretFile` |
+| `INTEGRITY` | The downloaded tarball's sha512 is not the catalog entry's `integrity`. The run ends `refused` at stage, with nothing changed. Check the entry against `npm view <package>@<version> dist.integrity`, and that `registry` is the registry the catalog was made for |
+| `INSTALL` | `npm ci` failed in the new folder; the updater's log has the end of npm's output. `no npm-shrinkwrap.json`: the release does not ship one and cannot be installed by the updater. `does not resolve to`: a dependency in the shrinkwrap names another registry than `registry`. `self-signed certificate` or `unable to get local issuer`: the `npmrc` needs `cafile=` for a private registry's CA (`registryCa` is not read by npm). `double-loading config`: an older updater gave npm the `npmrc` as both user and global config, which npm 11 refuses; update the updater |
 
 ### The updater will not start
 
@@ -111,7 +113,7 @@ It checks its config before it starts, and prints the reason:
 | Message | Fix |
 |---|---|
 | `the updater must not run as root` | Run it as the node's user |
-| `approvals.approvers must pin at least one credential ...` | Run `activeupdate approver-add` and add the line to the config |
+| `approvals.approvers must pin at least one credential ...` | Run `activeupdate approver-add` and add the line to the config. If it answers `no credential <id>`, the agent has not written the passkey copy since that passkey was registered: an older agent wrote it only when it started, so restart the agent once |
 | `catalog.minVersions.engine must be x.y.z` | Every npm component needs a pinned minimum |
 | `node.log and at least one health.logFailCodes entry are required` | The health gate reads the node's log |
 | `node.pidFile is required` | Set `node.pidFile`, or set `health.ownerCheck` to `false` and accept the weaker check |
