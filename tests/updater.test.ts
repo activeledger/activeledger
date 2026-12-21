@@ -747,6 +747,20 @@ describe("Updater (activeupdate)", () => {
       expect(fs.existsSync(stopped)).to.equal(false);
     });
 
+    it("halts with the node stopped when a first install fails its health gate, and never calls it rolled back", async () => {
+      const config = await setup();
+      // No installed release: remove the pointer and the record
+      fs.rmSync(path.join(config.installRoot, "current"), { recursive: true, force: true });
+      const u = new Updater(config, { ca });
+      node.broken = "5.15.0";
+      await u.start(approvalFor());
+      await u.settled();
+      const run = (await u.status()).run;
+      expect(run).to.include({ outcome: "halted" });
+      expect(run.error.code).to.equal("NO_PREVIOUS");
+      expect(fs.existsSync(stopped)).to.equal(true);
+    });
+
     it("rolls back on a listed error code in the node's log and on failed transactions after the start", async () => {
       const config = await setup();
       const u = new Updater(config, { ca });

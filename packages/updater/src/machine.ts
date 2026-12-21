@@ -513,7 +513,8 @@ export class Updater {
     const free = Number(st.bavail) * Number(st.bsize);
     if (free < this.config.preflight.minFreeBytes) throw new StepFailure("PRECONDITION", `${free} bytes free in the install folder; ${this.config.preflight.minFreeBytes} needed`);
     checks.push("disk space");
-    if (run.kind === "npm-package" && run.component === "engine") {
+    // A first install has no running node to check
+    if (run.kind === "npm-package" && run.component === "engine" && run.from) {
       const s = await this.nodeStatus().catch((e) => {
         throw new StepFailure("PRECONDITION", `the node status cannot be read: ${e.message}`);
       });
@@ -771,6 +772,15 @@ export class Updater {
     run.phase = "rolling-back";
     this.step(run, "rolling-back", true, `rolling back after ${run.error?.code ?? "a failure"}`);
     try {
+      if (run.kind === "npm-package" && !run.from && run.switched) {
+        // A first install has nothing to go back to: the node is stopped, never started on the failed release
+        if (run.component === "engine") await this.command(this.config.node.stop, "node stop").catch(() => undefined);
+        await this.resumePaused(run).catch(() => undefined);
+        const why = `there is no previous release; the failed release ${run.to.version} is not run (${run.error?.code ?? "failure"})`;
+        this.step(run, "halted", false, `${why}; the node is stopped`);
+        this.end(run, "halted", { code: "NO_PREVIOUS", message: why });
+        return;
+      }
       if (run.kind === "external") {
         const r = await this.handlerPhase(run, "rollback");
         if (!r.ok) throw new StepFailure("ROLLBACK_FAILED", `handler rollback: ${r.code}`);
