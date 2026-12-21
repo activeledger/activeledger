@@ -54,7 +54,34 @@ describe("Node agent (activeagent)", () => {
     it("loads the agent package only inside writeOwnerConfig, so the node starts without it", () => {
       const cli = fs.readFileSync(path.join(__dirname, "../packages/activeledger/src/cli/cli.ts"), "utf8");
       expect(cli).to.not.match(/^import .*@activeledger\/activeagent/m);
-      expect(cli).to.match(/try \{\s*const \{ syncPublicConfig \} = require\("@activeledger\/activeagent"\)/);
+      expect(cli).to.match(/try \{\s*const config = ActiveOptions\.fetch\(false\);/);
+      const body = cli.slice(cli.indexOf("private static writeOwnerConfig"), cli.indexOf("private static async boot"));
+      expect(body.indexOf("enabled !== true")).to.be.greaterThan(-1);
+      expect(body.indexOf("enabled !== true")).to.be.lessThan(body.indexOf('require("@activeledger/activeagent")'));
+      expect(body).to.include("fs.rmSync(");
+    });
+
+    it("stops a start on a bad agent id file before anything is written to the audit log", async () => {
+      const nodeDir = tmp();
+      fs.mkdirSync(path.join(nodeDir, "owner"));
+      fs.mkdirSync(path.join(nodeDir, "agent"));
+      fs.writeFileSync(path.join(nodeDir, "agent", AGENT_ID_FILE), "not-hex");
+      const agent = new AgentServer({ ...AGENT_DEFAULTS, enabled: true, nodeDir, port: 0 }, undefined, SEPARATE_USER);
+      let err: any;
+      try {
+        await agent.listen();
+      } catch (e) {
+        err = e;
+      }
+      expect(String(err?.message ?? err)).to.include("hex");
+      expect(fs.existsSync(path.join(nodeDir, "agent", "audit.jsonl"))).to.equal(false);
+    });
+
+    it("keeps the page from using an empty agent id for browser state", () => {
+      const app = fs.readFileSync(path.join(__dirname, "../packages/agent/src/ui/app.js"), "utf8");
+      expect(app).to.match(/const stateKey = \(name\) => \{\s*if \(!agentId\) throw/);
+      expect(app).to.match(/if \(!agentId\) throw new Error\([^)]*\);\s*await idb\("readwrite", \(s\) => s\.put\(record, stateKey\("owner"\)\)\)/);
+      expect(app).to.include("headCheck");
     });
 
     it("refuses a port of 0, a string port or one out of range in the config file", () => {

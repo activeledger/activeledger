@@ -223,7 +223,8 @@ On a network of more than one node the change needs more than half of the nodes 
 role, peers, sync, store, resources, a redacted config, a log summary, a live transaction feed grouped by transaction
 and a read-only database browser. It is off unless `dashboard.enabled` is set, listens on loopback only and is reached
 through an SSH tunnel. Requests are signed with the owner's key and every request is written to a hash-chained audit
-log. This is a preview: there is no TLS, passkey login or update support yet. See
+log. This is a preview: there is no TLS, passkey login or update support yet.
+Browser state saved by earlier unreleased builds under plain keys is not migrated, so those browsers see the setup screen again. See
 [packages/agent/README.md](https://github.com/activeledger/activeledger/blob/master/packages/agent/README.md).
 
 ### Pruning old data
