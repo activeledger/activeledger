@@ -151,6 +151,7 @@ Replace every value in angle brackets. Every key not listed has the default show
     "stop": ["/usr/bin/systemctl", "--user", "stop", "activeledger"],
     "start": ["/usr/bin/systemctl", "--user", "start", "activeledger"],
     "log": "/var/lib/activeledger/node/log/activeledger.jsonl",
+    "logFormat": "json",
     "pidFile": "/var/lib/activeledger/node/.PID"
   },
   "health": { "logFailCodes": ["<an error code that means the start failed>"] },
@@ -161,7 +162,7 @@ Replace every value in angle brackets. Every key not listed has the default show
 - A signer may name `pemFile`, a file next to the config, instead of holding `publicPem` in line.
 - Commands are argument arrays and run with no shell.
 - `approvers` is empty here, and the updater will not start with it empty. Fill it in with [the next step](#pin-who-may-approve).
-- `node.log` is the engine's JSON log file: the node's config needs `"log": { "format": "json", "file": "log/activeledger.jsonl" }` (see [JSON log lines](../operate/configuration.md#json-log-lines)).
+- `node.log` is the engine's JSON log file and `node.logFormat` must be `"json"`: the node's config needs `"log": { "format": "json", "file": "log/activeledger.jsonl" }` (see [JSON log lines](../operate/configuration.md#json-log-lines)).
 - `registryExtraHosts` lets the engine's shrinkwrap fetch uWebSockets.js from GitHub's archive of its pinned commit (see [below](#what-the-updater-needs-from-the-engines-package)). Leave it out if you update only the agent.
 
 The updater and the node's `systemd` units, as one working set:
@@ -259,7 +260,7 @@ The update passes only if, within `health.timeoutSeconds`:
 
 - the node reports the new version, **from its own process**. Before and after each status read, `/proc` must show that one socket on the status address is held by the process in `node.pidFile`, so another process cannot answer for it;
 - the status has its `transactions.sinceStart` counters, and failed transactions stay at or below `health.maxFailed` (0 by default);
-- the node's log has none of the codes in `health.logFailCodes` (read as a `code` field of JSON log lines) for `health.cleanLogSeconds`. Turn on the engine's [JSON log lines](../operate/configuration.md#json-log-lines) (`"log": { "format": "json", "file": "log/activeledger.jsonl" }` in the node's config) and set `node.log` to that file. The engine puts a `code` on a line when the object it logs carries one: its numeric error codes as strings (`"1610"`) and system errors (`"EADDRINUSE"`). Only lines in the engine's shape (`ts`, `level`, `pid`, `msg`) count, and never a contract's line (`vm: true`). Many errors are logged without a code, so this check catches only the codes you list, and only on lines that have them. With the node's default text log, the check sees only JSON lines something else writes into `node.log`;
+- the node's log has none of the codes in `health.logFailCodes` (read as a `code` field of JSON log lines) for `health.cleanLogSeconds`. Turn on the engine's [JSON log lines](../operate/configuration.md#json-log-lines) (`"log": { "format": "json", "file": "log/activeledger.jsonl" }` in the node's config) and set `node.log` to that file and `node.logFormat` to `"json"` (required; the updater never reads a text log). The engine puts a `code` on a line when the object it logs carries one: its numeric error codes as strings (`"1610"`) and system errors (`"EADDRINUSE"`). Only lines in the engine's shape (`ts`, `level`, `pid`, `msg`) count, and never a contract's line (`vm: true`). A code is only ever one of the engine's own codes or a system error name, and never one a contract threw, so list codes of those kinds. Many errors are logged without a code, so this check catches only the codes you list, and only on lines that have them. With the node's default text log, the check sees only JSON lines something else writes into `node.log`;
 - if configured, the stores agree on `health.storeAgreement.reads` reads, and an operator attestation arrives.
 
 An agent update passes when the agent's `/o/hello` answers with the new version.
@@ -412,6 +413,7 @@ The keys of `/etc/activeledger/update.json`. **Required** means the updater will
 | `node.status` | `http://127.0.0.1:5260/a/status` | The node's status, on loopback |
 | `node.commandTimeoutMs` | `60000` | How long a stop or start may take |
 | `node.log` | none, **required** | The node's log file, read for error codes after a start: the engine's JSON log (`log.format` `"json"`, `log.file`) |
+| `node.logFormat` | `"text"` | **Required** `"json"`: the node logs JSON lines. The updater refuses any other value |
 | `node.pidFile` | none | The node's `.PID`. Required unless `health.ownerCheck` is `false` |
 | `health.timeoutSeconds` | `120` | How long the node has to pass |
 | `health.cleanLogSeconds` | `60` | How long the log must stay free of the fail codes |

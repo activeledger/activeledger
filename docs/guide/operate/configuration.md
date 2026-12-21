@@ -188,17 +188,18 @@ Each line is one JSON object:
 | `level` | `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR` or `FATAL` |
 | `pid` | The process that wrote it: the node's main process or one of its workers, as the text line's `(Activeledger/<pid>)` |
 | `msg` | The message |
-| `code` | Only when the logged object has a `code` (or `error.code`), as a string: an engine error code such as `"1610"`, or a system error such as `"EADDRINUSE"`. Many errors are logged without one, so a missing `code` does not mean a line is harmless. Never on a contract's line |
+| `code` | Only when the logged object has a `code` (or `error.code`) that is one of the engine's own error codes (`950`, `1000` to `1800`, such as `"1610"`) or a system error name (such as `"EADDRINUSE"`), as a string. Never on a contract's line, and never from anything a contract threw or rejected with, even when engine code logs it. Many errors are logged without one, so a missing `code` does not mean a line is harmless |
 | `data` | The logged object, when there is one (an error's `name` and `message` included) |
 | `vm` | `true` when contract code wrote the line (through the `ActiveLogger` contracts get). Its object stays under `data`, so a contract cannot raise a code the updater's health gate or the dashboard counts |
 | `stack` | Trace lines only (`debug` on) |
 
+- A contract's text is kept to one line in both formats: line breaks (CR, LF, U+2028, U+2029) in what a contract logs become spaces.
 - The format is decided once, when each process starts. A change needs a restart; `activeledger reload` does not change it.
 - It covers the node's main process and its workers. The self-hosted database and the restore engine are separate programs and keep writing text to standard output.
 - Without `file`, the lines go to standard output (during start-up, above the progress display, as text lines do).
 - With `file` (a path relative to the node's folder, or absolute), the node opens it for appending when it starts. A new file is created mode 0640, owned by the node's user; an existing file keeps its mode. It is never opened through a symbolic link, and anything other than a regular file is refused: the node does not start, and says why.
 - The node does not rotate the file. Use `logrotate` with `copytruncate`, or rotate it and restart the node: the node keeps writing to the file it opened.
-- For the dashboard's agent to read it (`log` in `agent.json`), put the file in a folder the node's user owns with group `al-agent` and mode 2750 (setgid), as the `owner/` folder is in [Turn it on](../dashboard/enable.md). New files then take the group `al-agent`, and 0640 lets the agent read them. The updater's [health gate](../dashboard/updates.md#the-health-gate) reads the same file as `node.log`.
+- The agent reads the lines as JSON only when the node's public config (written with `dashboard.enabled`) says `log.format` is `"json"`; the updater only when its config has `node.logFormat: "json"`. For the dashboard's agent to read it (`log` in `agent.json`), put the file in a folder the node's user owns with group `al-agent` and mode 2750 (setgid), as the `owner/` folder is in [Turn it on](../dashboard/enable.md). New files then take the group `al-agent`, and 0640 lets the agent read them. The updater's [health gate](../dashboard/updates.md#the-health-gate) reads the same file as `node.log`.
 
 ## After the network is asserted
 

@@ -116,6 +116,7 @@ It checks its config before it starts, and prints the reason:
 | `approvals.approvers must pin at least one credential ...` | Run `activeupdate approver-add` and add the line to the config. If it answers `no credential <id>`, the agent has not written the passkey copy since that passkey was registered: an older agent wrote it only when it started, so restart the agent once |
 | `catalog.minVersions.engine must be x.y.z` | Every npm component needs a pinned minimum |
 | `node.log and at least one health.logFailCodes entry are required` | The health gate reads the node's log |
+| `node.logFormat must be "json" ...` | Set `log.format` `"json"` and `log.file` in the node's config, `node.log` to that file and `node.logFormat` to `"json"` |
 | `node.pidFile is required` | Set `node.pidFile`, or set `health.ownerCheck` to `false` and accept the weaker check |
 | `target is required`, `nodeId is required` | Both must be set |
 | `tcpSecret (32 characters or more) is required when no socket is set` | An updater on a port needs a secret. The Unix socket is recommended instead |
