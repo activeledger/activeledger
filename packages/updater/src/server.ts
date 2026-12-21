@@ -23,6 +23,7 @@
 
 import * as fs from "fs";
 import * as http from "http";
+import { timingSafeEqual } from "crypto";
 import { UpdaterConfig } from "./config";
 import { ApprovalError } from "./approval";
 import { UpdateError, Updater } from "./machine";
@@ -102,6 +103,12 @@ export class UpdaterServer {
   private async handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     const url = new URL(req.url ?? "/", "http://updater");
     const method = req.method ?? "GET";
+    if (!this.config.socket) {
+      // On a TCP port every request carries the shared secret from the root-owned config
+      const given = Buffer.from(String(req.headers.authorization ?? ""));
+      const want = Buffer.from(`Bearer ${this.config.tcpSecret ?? ""}`);
+      if (!this.config.tcpSecret || given.length !== want.length || !timingSafeEqual(given, want)) return send(res, 401, { error: "the updater's shared secret is required", code: "UNAUTHORISED" });
+    }
     if (method === "GET") {
       if (url.pathname === "/status") return send(res, 200, await this.updater.status());
       if (url.pathname === "/log") {

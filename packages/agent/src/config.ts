@@ -95,6 +95,8 @@ export interface AgentConfig {
   updaterPasskeys: string;
   /** How long a request to the updater may take */
   updaterTimeoutMs: number;
+  /** For an updater on a loopback port: a file holding its shared secret, sent with every request */
+  updaterSecretFile: string;
 }
 
 /** Skips the start check asks for; they come from command-line flags, never from the config file the agent can be given */
@@ -135,6 +137,7 @@ export const AGENT_DEFAULTS: AgentConfig = {
   updater: "",
   updaterPasskeys: "agent-share/passkeys.json",
   updaterTimeoutMs: 10_000,
+  updaterSecretFile: "",
 };
 
 const isLocalHostname = (h: string) => h === "localhost" || h === "127.0.0.1" || h === "[::1]";

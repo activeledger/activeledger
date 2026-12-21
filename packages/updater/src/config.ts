@@ -66,6 +66,8 @@ export interface UpdaterConfig {
   /** Loopback only, used when `socket` is "" */
   host: string;
   port: number;
+  /** Required when `socket` is "": every request carries it as `authorization: Bearer <secret>` (32 characters or more) */
+  tcpSecret?: string;
   /** The updater's own folder (state, used nonces, catalog sequence, backups, staging, its log), mode 0700 */
   stateDir: string;
   /** Releases go to `<installRoot>/releases/<component>/<version>-<hash>`; `<installRoot>/current/<component>` points at the running one */
@@ -236,6 +238,7 @@ export const configRefusal = (c: UpdaterConfig): string | undefined => {
   }
   if (!/^(127\.\d+\.\d+\.\d+|localhost|\[::1\])$/.test(status.hostname)) return "node.status must be on loopback";
   if (!c.socket && c.host !== "127.0.0.1" && c.host !== "::1") return "host must be loopback when no socket is set";
+  if (!c.socket && (typeof c.tcpSecret !== "string" || c.tcpSecret.length < 32)) return "tcpSecret (32 characters or more) is required when no socket is set";
   for (const dir of c.dataDirs) {
     const d = path.resolve(dir);
     if (inside(d, path.resolve(c.installRoot)) || inside(path.resolve(c.installRoot), d) || inside(d, path.resolve(c.stateDir)) || inside(path.resolve(c.stateDir), d)) {

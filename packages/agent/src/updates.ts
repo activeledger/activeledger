@@ -28,6 +28,7 @@ import { AgentConfig, nodePath } from "./config";
 import { AuditEntry, AuditLog, entryHash } from "./audit";
 import { Approvals, UPDATER_ACTIONS } from "./approve";
 import { OwnerLogin, PasskeyOwner, Reply } from "./login";
+import { readPlainFile } from "./safefile";
 
 const MAX_ANSWER = 1024 * 1024;
 
@@ -75,9 +76,17 @@ export class UpdatesClient {
       const u = new URL(target);
       return { host: u.hostname.replace(/^\[|\]$/g, ""), port: Number(u.port) };
     })() : { socketPath: target };
+    let secret = "";
+    if ("host" in where && this.config.updaterSecretFile) {
+      try {
+        secret = readPlainFile(nodePath(this.config, this.config.updaterSecretFile), 4096).trim();
+      } catch {
+        return Promise.reject(new Error("the updater's secret file cannot be read"));
+      }
+    }
     return new Promise((resolve, reject) => {
       const req = http.request(
-        { ...where, method, path: route, timeout: this.config.updaterTimeoutMs, agent: false, headers: { "content-type": "application/json", ...(data ? { "content-length": Buffer.byteLength(data) } : {}) } },
+        { ...where, method, path: route, timeout: this.config.updaterTimeoutMs, agent: false, headers: { "content-type": "application/json", ...(data ? { "content-length": Buffer.byteLength(data) } : {}), ...(secret ? { authorization: `Bearer ${secret}` } : {}) } },
         (res) => {
           const parts: Buffer[] = [];
           let size = 0;

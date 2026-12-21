@@ -96,6 +96,8 @@ const CONFIG_REFUSALS = (ok: any): [any, string][] => [
   [{ ...ok, health: { logFailCodes: [] } }, "logFailCodes"],
   [{ ...ok, node: { ...ok.node, pidFile: "" } }, "node.pidFile is required"],
   [{ ...ok, health: { ...ok.health, ownerCheck: "no" } }, "health.ownerCheck must be true or false"],
+  [{ ...ok, socket: "", host: "127.0.0.1", port: 7000 }, "tcpSecret (32 characters or more) is required"],
+  [{ ...ok, socket: "", host: "127.0.0.1", port: 7000, tcpSecret: "short" }, "tcpSecret (32 characters or more) is required"],
 ];
 
 const baseCatalog = (entries: Partial<CatalogEntry>[], over: Partial<Catalog> = {}): Catalog => ({
@@ -1154,6 +1156,38 @@ describe("Updater (activeupdate)", () => {
         const log = await call("GET", "/log?after=0");
         expect(log.body.chain.ok).to.equal(true);
         expect(log.body.entries.at(-1).action).to.equal("update.end");
+      } finally {
+        await server.close();
+      }
+    });
+
+    it("on a loopback port, answers only requests that carry the shared secret, and the agent sends it from its secret file", async () => {
+      const config = await setup();
+      config.socket = "";
+      config.host = "127.0.0.1";
+      config.port = 0;
+      config.tcpSecret = "s".repeat(40);
+      const u = new Updater(config, { ca });
+      const server = new UpdaterServer(config, u);
+      const where = await server.listen();
+      try {
+        const port = Number(where.split(":").pop());
+        const get = (auth?: string): Promise<number> =>
+          new Promise((resolve, reject) => {
+            const req = http.request({ host: "127.0.0.1", port, path: "/status", headers: auth ? { authorization: auth } : {} }, (res) => {
+              res.resume();
+              resolve(res.statusCode ?? 0);
+            });
+            req.on("error", reject);
+            req.end();
+          });
+        expect(await get()).to.equal(401);
+        expect(await get("Bearer wrong")).to.equal(401);
+        expect(await get(`Bearer ${config.tcpSecret}`)).to.equal(200);
+        const secretFile = path.join(dir, "updater-secret");
+        fs.writeFileSync(secretFile, config.tcpSecret, { mode: 0o600 });
+        const client = new UpdatesClient({ ...AGENT_DEFAULTS, nodeDir: dir, updater: `http://127.0.0.1:${port}`, updaterSecretFile: secretFile } as any, {} as any, {} as any, {} as any);
+        expect((await client.call("GET", "/status")).status).to.equal(200);
       } finally {
         await server.close();
       }
