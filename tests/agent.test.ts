@@ -987,6 +987,23 @@ describe("Node agent (activeagent)", () => {
       expect(out).to.not.include("body-not-for-output");
       expect(out).to.not.include("secret-body-text");
     });
+
+    it("reads JSON log lines (log.format json) by their level, ts and code fields", () => {
+      const text = [
+        JSON.stringify({ ts: "2025-12-21T07:33:20.000Z", level: "INFO", pid: 1, msg: "Started secret-body-text" }),
+        JSON.stringify({ ts: "2025-12-21T07:33:21.000Z", level: "ERROR", pid: 1, msg: "Failed to save", code: "1510", data: { code: 1510, tx: "body-not-for-output" } }),
+        JSON.stringify({ ts: "2025-12-21T07:33:22.000Z", level: "ERROR", pid: 1, msg: "P2P socket error", code: "EADDRINUSE" }),
+        "{not json",
+      ].join("\n");
+      const s = summariseLog(text);
+      expect(s.lines).to.equal(4);
+      expect(s.byLevel).to.deep.equal({ INFO: 1, ERROR: 2, OTHER: 1 });
+      expect(s.byCode).to.deep.equal({ "1510": 1, EADDRINUSE: 1 });
+      expect(s.patterns["Failed to save"]).to.equal(1);
+      expect(s.firstAt).to.equal(Date.parse("2025-12-21T07:33:20.000Z"));
+      expect(s.lastErrorAt).to.equal(Date.parse("2025-12-21T07:33:22.000Z"));
+      expect(JSON.stringify(s)).to.not.include("body-not-for-output");
+    });
   });
 
   describe("transaction counters", () => {

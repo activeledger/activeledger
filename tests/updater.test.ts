@@ -47,6 +47,7 @@ import {
   verifyCatalog,
 } from "../packages/updater/src/updater";
 import { FAKE_CTL, FAKE_NPM, STUB_HANDLER, SoftPasskey, shrinkwrapOf, integrityOf, listen, makeApproval, makeTgz, packageTgz, selfSignedCert, writePasskeys } from "./updater/fixtures";
+import { ActiveLogger } from "../packages/logger/src/index";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "activeupdate-"));
 const ed = () => {
@@ -1160,7 +1161,7 @@ describe("Updater (activeupdate)", () => {
       const config = await setup();
       const u = new Updater(config, { ca });
       const write = setInterval(() => {
-        if (pointedVersion(config.installRoot) === "5.15.0") fs.appendFileSync(config.node.log, JSON.stringify({ level: "error", code: "E_FATAL" }) + "\n");
+        if (pointedVersion(config.installRoot) === "5.15.0") fs.appendFileSync(config.node.log, ActiveLogger.jsonLine("ERROR", { code: "E_FATAL" }, "a line as the engine writes it with log.format json") + "\n");
       }, 20);
       try {
         await u.start(approvalFor());

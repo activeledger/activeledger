@@ -2,6 +2,8 @@ import { ActiveLogger, ActiveTiming } from "../packages/logger/src/index";
 import { expect } from "chai";
 import "mocha";
 import { spawnSync } from "child_process";
+import * as fs from "fs";
+import * as os from "os";
 import * as path from "path";
 
 // eslint-disable-next-line no-control-regex
@@ -198,6 +200,142 @@ describe("ActiveLogger", () => {
       logger.setVMRuntime(true);
       expect(ActiveLogger.isVMRuntime).to.equal(true);
     });
+  });
+});
+
+describe("ActiveLogger.configure (log.format, log.file)", () => {
+  const textLog = (ActiveLogger as any).log;
+  const savedSink = ActiveLogger.sink;
+  const savedNow = Date.now;
+  let dir = "";
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "logger-json-"));
+  });
+  afterEach(() => {
+    (ActiveLogger as any).log = textLog;
+    ActiveLogger.sink = savedSink;
+    ActiveLogger.isVMRuntime = false;
+    Date.now = savedNow;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("with the option off keeps the same handler and the same bytes", () => {
+    for (const off of [undefined, null, {}, { format: "text" }]) {
+      ActiveLogger.configure(off as any);
+      expect((ActiveLogger as any).log).to.equal(textLog);
+    }
+    const lines: string[] = [];
+    ActiveLogger.sink = (l) => lines.push(l);
+    Date.now = () => 1766300000000;
+    ActiveLogger.info("hello");
+    ActiveLogger.error({ code: 1610 }, "with object");
+    const pid = process.pid.toString().padStart(5, "0");
+    const head = (level: string, colour: number) => `\x1b[90m[1766300000000]\x1b[0m \x1b[${colour}m${level}\x1b[0m \x1b[90m(Activeledger/${pid})\x1b[0m `;
+    expect(lines[0]).to.equal(`${head("INFO ", 92)}\x1b[36mhello\x1b[0m`);
+    expect(lines[1]).to.equal(`${head("ERROR", 91)}\x1b[36mwith object\x1b[0m\r\n-------------\x1b[32m[ OBJECT ]\x1b[0m-------------{\n  "code": 1610\n}\r\n-------------\x1b[31m[ OBJECT ]\x1b[0m-------------`);
+  });
+
+  it("refuses values it does not know", () => {
+    expect(() => ActiveLogger.configure("json" as any)).to.throw(/must be an object/);
+    expect(() => ActiveLogger.configure({ format: "xml" })).to.throw(/"text" or "json"/);
+    expect(() => ActiveLogger.configure({ format: "text", file: path.join(dir, "x") })).to.throw(/only with log.format "json"/);
+    expect(() => ActiveLogger.configure({ format: "json", file: "" })).to.throw(/file path/);
+    expect((ActiveLogger as any).log).to.equal(textLog);
+  });
+
+  it("writes one JSON object per line, through the sink while one is set", () => {
+    const lines: string[] = [];
+    ActiveLogger.sink = (l) => lines.push(l);
+    ActiveLogger.configure({ format: "json" });
+    ActiveLogger.info("plain");
+    ActiveLogger.error({ code: 1610, umid: "u1" }, "Failed to rebroadcast");
+    ActiveLogger.error({ umid: "u2", error: { code: 950 } }, "Failed transaction record not written");
+    const sys = Object.assign(new Error("listen EADDRINUSE: address already in use"), { code: "EADDRINUSE" });
+    ActiveLogger.error(sys, "P2P socket error");
+    ActiveLogger.warn({}, "empty");
+    ActiveLogger.setVMRuntime(true);
+    ActiveLogger.info("from a contract");
+    const j = lines.map((l) => JSON.parse(l));
+    expect(lines.every((l) => !l.includes("\n"))).to.equal(true);
+    expect(j[0]).to.deep.equal({ ts: j[0].ts, level: "INFO", pid: process.pid, msg: "plain" });
+    expect(new Date(j[0].ts).toISOString()).to.equal(j[0].ts);
+    expect(j[1]).to.include({ level: "ERROR", code: "1610", msg: "Failed to rebroadcast" });
+    expect(j[1].data).to.deep.equal({ code: 1610, umid: "u1" });
+    expect(j[2].code).to.equal("950");
+    expect(j[3]).to.include({ code: "EADDRINUSE", msg: "P2P socket error" });
+    expect(j[3].data).to.include({ name: "Error", message: "listen EADDRINUSE: address already in use", code: "EADDRINUSE" });
+    expect(j[4]).to.not.have.property("data");
+    expect(j[4]).to.not.have.property("code");
+    expect(j[5].vm).to.equal(true);
+  });
+
+  it("keeps a circular object as its text form", () => {
+    const lines: string[] = [];
+    ActiveLogger.sink = (l) => lines.push(l);
+    ActiveLogger.configure({ format: "json" });
+    const c: any = { code: "LOOP" };
+    c.self = c;
+    c.toString = () => "CIRCULAR";
+    ActiveLogger.warn(c, "circular");
+    expect(JSON.parse(lines[0])).to.include({ code: "LOOP", data: "CIRCULAR" });
+  });
+
+  it("writes to stdout without a sink", () => {
+    ActiveLogger.sink = undefined;
+    ActiveLogger.configure({ format: "json" });
+    const saved = process.stdout.write;
+    const out: string[] = [];
+    (process.stdout as any).write = (s: string) => out.push(s);
+    try {
+      ActiveLogger.warn("to stdout");
+    } finally {
+      (process.stdout as any).write = saved;
+    }
+    expect(out).to.have.length(1);
+    expect(out[0].endsWith("\n")).to.equal(true);
+    expect(JSON.parse(out[0]).msg).to.equal("to stdout");
+  });
+
+  it("appends to log.file, created 0640, ignoring the sink", () => {
+    const file = path.join(dir, "node.jsonl");
+    const lines: string[] = [];
+    ActiveLogger.sink = (l) => lines.push(l);
+    const umask = process.umask(0o077);
+    try {
+      ActiveLogger.configure({ format: "json", file });
+    } finally {
+      process.umask(umask);
+    }
+    expect(fs.statSync(file).mode & 0o777).to.equal(0o640);
+    ActiveLogger.info("one");
+    ActiveLogger.info("two");
+    // A second process (a worker) opens the same file and appends after
+    (ActiveLogger as any).log = textLog;
+    ActiveLogger.configure({ format: "json", file });
+    ActiveLogger.info("three");
+    expect(lines).to.have.length(0);
+    expect(fs.readFileSync(file, "utf8").trim().split("\n").map((l) => JSON.parse(l).msg)).to.deep.equal(["one", "two", "three"]);
+  });
+
+  it("leaves the mode of a file that is already there", () => {
+    const file = path.join(dir, "node.jsonl");
+    fs.writeFileSync(file, "", { mode: 0o600 });
+    ActiveLogger.configure({ format: "json", file });
+    expect(fs.statSync(file).mode & 0o777).to.equal(0o600);
+  });
+
+  it("never follows a symlink and refuses what is not a regular file", () => {
+    const target = path.join(dir, "elsewhere");
+    fs.writeFileSync(target, "");
+    fs.symlinkSync(target, path.join(dir, "link"));
+    expect(() => ActiveLogger.configure({ format: "json", file: path.join(dir, "link") })).to.throw(/symlink/);
+    fs.symlinkSync(path.join(dir, "missing"), path.join(dir, "dangling"));
+    expect(() => ActiveLogger.configure({ format: "json", file: path.join(dir, "dangling") })).to.throw(/symlink/);
+    expect(fs.existsSync(path.join(dir, "missing"))).to.equal(false);
+    expect(() => ActiveLogger.configure({ format: "json", file: dir })).to.throw(/log.file/);
+    expect(() => ActiveLogger.configure({ format: "json", file: path.join(dir, "no", "such") })).to.throw(/log.file/);
+    expect((ActiveLogger as any).log).to.equal(textLog);
+    expect(fs.readFileSync(target, "utf8")).to.equal("");
   });
 });
 

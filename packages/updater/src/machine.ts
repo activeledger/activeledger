@@ -906,7 +906,9 @@ export class Updater {
       if (!line.startsWith("{")) continue;
       try {
         const j = JSON.parse(line);
-        const code = j?.code ?? j?.error?.code;
+        // The engine's JSON lines (log.format "json") carry code as a string; a number from another writer is read as one
+        const raw = j?.code ?? j?.error?.code;
+        const code = typeof raw === "number" ? String(raw) : raw;
         if (typeof code === "string" && codes.has(code)) return code;
       } catch {
         // not a JSON line

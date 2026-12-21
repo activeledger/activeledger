@@ -415,6 +415,9 @@ export class CLIHandler {
 
       // Now we can parse configuration
       ActiveOptions.parseConfig();
+
+      // JSON log lines when log.format is "json"; otherwise nothing changes
+      ActiveLogger.configure(ActiveOptions.get<any>("log", null));
     } catch (e: any) {
       Startup.fail(e.message, "config");
       throw e;

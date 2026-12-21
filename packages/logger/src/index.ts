@@ -21,7 +21,16 @@
  * SOFTWARE.
  */
 
+import * as fs from "fs";
 import * as process from "process";
+
+/** The node's `log` config section */
+export interface LogConfig {
+  /** "text" (the default) or "json": one JSON object per line */
+  format?: string;
+  /** With format "json": append the lines to this file instead of stdout */
+  file?: string;
+}
 
 /**
  * Simplified Logging
@@ -277,6 +286,98 @@ export class ActiveLogger {
   public fatal(msg: string, ...args: any[]): void;
   public fatal(p1: any, p2: any, args: any): void {
     ActiveLogger.fatal(p1, p2);
+  }
+
+  /**
+   * Applies the node's `log` config once at start-up. With no section, or
+   * format "text", nothing changes: the logger keeps the text path above
+   * and does no extra work per line. With format "json" the log handler is
+   * replaced by one that writes a JSON object per line, to `file` when set
+   * (opened here, appended to, never through a symlink) or to stdout.
+   * Throws on a value it does not know.
+   */
+  public static configure(config?: LogConfig | null): void {
+    if (config === undefined || config === null) return;
+    if (typeof config !== "object") throw new Error("log must be an object");
+    const format = config.format ?? "text";
+    if (format !== "text" && format !== "json") throw new Error(`log.format must be "text" or "json", not ${JSON.stringify(format)}`);
+    if (config.file !== undefined && (typeof config.file !== "string" || !config.file)) throw new Error("log.file must be a file path");
+    if (format === "text") {
+      if (config.file) throw new Error('log.file is used only with log.format "json"');
+      return;
+    }
+    let write: (line: string) => void;
+    if (config.file) {
+      const fd = ActiveLogger.openLogFile(config.file);
+      write = (line) => {
+        fs.writeSync(fd, line + "\n");
+      };
+    } else {
+      // Through the start-up display while it is drawn, as text lines are
+      write = (line) => {
+        if (ActiveLogger.sink) ActiveLogger.sink(line);
+        else process.stdout.write(line + "\n");
+      };
+    }
+    ActiveLogger.log = (level, _colour, _logFn, p1, p2, trace = false) => {
+      write(ActiveLogger.jsonLine(level, p1, p2, trace));
+    };
+  }
+
+  /**
+   * Opens the JSON log file for appending: created 0640 when new, never
+   * followed through a symlink, refused unless it is a regular file.
+   */
+  private static openLogFile(file: string): number {
+    const { O_WRONLY, O_APPEND, O_CREAT, O_EXCL, O_NOFOLLOW } = fs.constants;
+    let fd: number;
+    try {
+      fd = fs.openSync(file, O_WRONLY | O_APPEND | O_CREAT | O_EXCL | O_NOFOLLOW, 0o640);
+      // The mode given to open is reduced by the umask
+      fs.fchmodSync(fd, 0o640);
+    } catch (e: any) {
+      if (e?.code !== "EEXIST") throw new Error(`log.file ${file}: ${e?.message ?? e}`);
+      try {
+        fd = fs.openSync(file, O_WRONLY | O_APPEND | O_NOFOLLOW);
+      } catch (e2: any) {
+        throw new Error(`log.file ${file}: ${e2?.code === "ELOOP" ? "is a symlink" : e2?.message ?? e2}`);
+      }
+    }
+    if (!fs.fstatSync(fd).isFile()) {
+      fs.closeSync(fd);
+      throw new Error(`log.file ${file} is not a regular file`);
+    }
+    return fd;
+  }
+
+  /**
+   * One JSON log line: ts (ISO), level, pid, msg, and when there is one,
+   * code (the logged object's `code`, or its `error.code`, as a string),
+   * vm (the line came from contract code) and data (the logged object).
+   */
+  public static jsonLine(level: string, p1: any, p2?: any, trace = false): string {
+    const out: Record<string, unknown> = {
+      ts: new Date().toISOString(),
+      level: level.trim(),
+      pid: process.pid,
+      msg: String(p2 || (p1 instanceof Error ? p1.message : p1)),
+    };
+    if (p1 && typeof p1 === "object") {
+      const code = p1.code ?? p1.error?.code;
+      if (typeof code === "string" || typeof code === "number") out.code = String(code);
+      // An Error's message and name are not enumerable, so JSON would drop them
+      const data = p1 instanceof Error ? Object.assign({ name: p1.name, message: p1.message }, p1) : p1;
+      try {
+        const text = JSON.stringify(data);
+        if (text && text !== "{}") out.data = JSON.parse(text);
+      } catch {
+        // Circular or not serialisable: its text form, as the text line does
+        if (p1.toString) out.data = String(p1.toString());
+      }
+    }
+    if (ActiveLogger.isVMRuntime) out.vm = true;
+    if (trace) out.stack = String(new Error().stack ?? "").split("\n").slice(3).join("\n");
+    return JSON.stringify(out);
   }
 
   /**

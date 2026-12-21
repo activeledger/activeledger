@@ -166,6 +166,9 @@ class Processor {
     // Now we can parse configuration
     ActiveOptions.parseConfig();
 
+    // The same log format as the host (log.format, decided once here)
+    ActiveLogger.configure(ActiveOptions.get<any>("log", null));
+
     // Enable Extended Debugging
     ActiveLogger.enableDebug = ActiveOptions.get<boolean>("debug", false);
 

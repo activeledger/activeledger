@@ -55,6 +55,7 @@ export interface LogSummary {
 const ANSI = /\u001b\[[0-9;]*m/g;
 // ActiveLogger: "[<ms>] LEVEL [pid] message"
 const LINE = /^\[(\d{13})\]\s+(TRACE|DEBUG|INFO|WARN|ERROR|FATAL)\b/;
+const LEVELS = new Set(["TRACE", "DEBUG", "INFO", "WARN", "ERROR", "FATAL"]);
 // An error code field in a logged object: "code":1510 or code: 1510
 const CODE = /["']?\bcode["']?\s*[:=]\s*(\d{3,5})\b/g;
 
@@ -85,8 +86,20 @@ export const summariseLog = (
     if (!line.trim()) continue;
     out.lines++;
     const m = LINE.exec(line);
-    const level = m ? m[2] : "OTHER";
-    const at = m ? Number(m[1]) : null;
+    let level = m ? m[2] : "OTHER";
+    let at: number | null = m ? Number(m[1]) : null;
+    // A JSON log line (log.format "json"): its level, ts and code fields
+    let json: any;
+    if (!m && line.startsWith("{")) {
+      try {
+        json = JSON.parse(line);
+      } catch {
+        // not JSON
+      }
+      if (json && LEVELS.has(json.level)) level = json.level;
+      const t = typeof json?.ts === "string" ? Date.parse(json.ts) : NaN;
+      if (Number.isFinite(t)) at = t;
+    }
     out.byLevel[level] = (out.byLevel[level] ?? 0) + 1;
     if (at !== null) {
       out.firstAt = out.firstAt ?? at;
@@ -94,7 +107,8 @@ export const summariseLog = (
       if (level === "WARN") out.lastWarnAt = at;
       if (level === "ERROR" || level === "FATAL") out.lastErrorAt = at;
     }
-    for (const c of line.matchAll(CODE)) out.byCode[c[1]] = (out.byCode[c[1]] ?? 0) + 1;
+    if (json && typeof json.code === "string") out.byCode[json.code] = (out.byCode[json.code] ?? 0) + 1;
+    else if (!json) for (const c of line.matchAll(CODE)) out.byCode[c[1]] = (out.byCode[c[1]] ?? 0) + 1;
     for (const p of patterns) if (line.includes(p)) out.patterns[p]++;
     if (/\bSPI\b/.test(line)) out.sync.spi++;
     if (/catch[- ]?up/i.test(line)) out.sync.catchUp++;
