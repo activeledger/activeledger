@@ -88,6 +88,8 @@ const COLLAPSED_PER_MINUTE = 120;
 const ENTRY_COPIES_PER_MINUTE = 10;
 /** A live viewer that has this much unsent is skipped until it catches up */
 const LIVE_BACKLOG_BYTES = 256 * 1024;
+/** Live sessions one owner key may start in a minute (each one is written to the audit log) */
+const LIVE_WATCHES_PER_MINUTE = 10;
 /** A blank line to each live viewer this often, so a quiet feed is not taken for a dead one */
 const LIVE_HEARTBEAT_MS = 15000;
 
@@ -138,6 +140,7 @@ export class AgentServer {
   /** The live feed, shared by every viewer of the Live tab */
   public readonly live: LiveHub;
   private entryCopies = { minute: 0, keys: new Map<string, number>() };
+  private watchStarts = { minute: 0, keys: new Map<string, number>() };
   private volatileCache = { at: 0, value: false };
 
   constructor(
@@ -189,6 +192,8 @@ export class AgentServer {
         this.ownersUnreadable(now, String(e?.code ?? e?.message ?? e).slice(0, 120));
       }
       this.ownersRead = now;
+      // A key removed from the owners file loses its live sessions at once
+      this.endLiveSessions();
     }
     return this.owners;
   }
@@ -572,10 +577,11 @@ export class AgentServer {
    * The Live tab: one streamed response a viewer, a JSON message a line,
    * while the viewer stays. One audit entry per viewer session.
    */
-  private watch(req: http.IncomingMessage, res: http.ServerResponse, url: string, owner: AuditInput["owner"]): void {
-    if (this.live.full) {
-      this.refused(owner, "GET", url, 429, "live viewers at the limit", "owner");
-      return this.send(res, 429, { error: "too many live viewers; close one and try again" });
+  private watch(req: http.IncomingMessage, res: http.ServerResponse, url: string, owner: AuditInput["owner"] & { keyHash: string }): void {
+    const refusal = this.live.refusal(owner.keyHash) ?? (this.countPerMinute(this.watchStarts, owner.keyHash) > LIVE_WATCHES_PER_MINUTE ? "live sessions started too often" : undefined);
+    if (refusal) {
+      this.refused(owner, "GET", url, 429, refusal, "owner");
+      return this.send(res, 429, { error: `${refusal}; try again later` });
     }
     res.writeHead(200, { ...SECURITY_HEADERS, "Content-Type": "application/x-ndjson; charset=utf-8" });
     const viewer: Viewer = {
@@ -587,7 +593,7 @@ export class AgentServer {
       end: () => res.end(),
     };
     this.audit.append({ owner, action: "live.watch", request: { method: "GET", path: url.slice(0, 256) }, result: 200 });
-    this.live.join(viewer);
+    this.live.join(viewer, owner.keyHash);
     const beat = setInterval(() => res.writableLength <= LIVE_BACKLOG_BYTES && res.write("\n"), LIVE_HEARTBEAT_MS);
     beat.unref();
     const gone = () => {
@@ -598,17 +604,32 @@ export class AgentServer {
     res.on("close", gone);
   }
 
+  /** Counts one more for `key` in the current minute and returns the count */
+  private countPerMinute(counter: { minute: number; keys: Map<string, number> }, key: string): number {
+    const minute = Math.floor(Date.now() / 60000);
+    if (counter.minute !== minute) {
+      counter.minute = minute;
+      counter.keys.clear();
+    }
+    const n = (counter.keys.get(key) ?? 0) + 1;
+    counter.keys.set(key, n);
+    return n;
+  }
+
+  /** Ends live viewers whose key is no longer pinned or whose session has run its length */
+  private endLiveSessions(): void {
+    const pinned = new Set(this.owners.map((o) => o.keyHash));
+    const now = Date.now();
+    this.live.endWhere((key, until) => until <= now || !pinned.has(key));
+  }
+
   /**
    * "Copy our entry": this node's own neighbourhood entry, from the public
    * config. Asked for on a tap only; every copy is written to the audit log
    * as `entry.copy`, at most ENTRY_COPIES_PER_MINUTE an owner.
    */
   private entry(res: http.ServerResponse, url: string, owner: AuditInput["owner"] & { keyHash: string }): void {
-    const minute = Math.floor(Date.now() / 60000);
-    if (this.entryCopies.minute !== minute) this.entryCopies = { minute, keys: new Map() };
-    const n = (this.entryCopies.keys.get(owner.keyHash) ?? 0) + 1;
-    this.entryCopies.keys.set(owner.keyHash, n);
-    if (n > ENTRY_COPIES_PER_MINUTE) {
+    if (this.countPerMinute(this.entryCopies, owner.keyHash) > ENTRY_COPIES_PER_MINUTE) {
       this.refused(owner, "GET", url, 429, "entry copies at the limit", "owner");
       return this.send(res, 429, { error: "too many copies in a minute" });
     }

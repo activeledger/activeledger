@@ -125,7 +125,7 @@ describe("Node agent, slice 2 views", () => {
   });
 
   describe("one shared upstream while someone watches", () => {
-    const limits = { viewers: 2, rowsPerSecond: 3, idleCloseMs: 40, retryMs: 20 };
+    const limits = { viewers: 2, perKey: 8, sessionMs: 3600000, rowsPerSecond: 3, idleCloseMs: 40, retryMs: 20 };
 
     it("opens nothing until a viewer joins, shares one upstream, and closes it after the last viewer has been gone a while", async () => {
       const f = fakeUpstream();
@@ -173,6 +173,30 @@ describe("Node agent, slice 2 views", () => {
       expect(treeOf(b).tree.children.map((c: any) => c.kind)).to.deep.equal(["committed"]);
       hub.shutdown();
       expect(a.ended && b.ended).to.equal(true);
+    });
+
+    it("holds at most perKey viewers for one key, ends viewers the caller picks, and gives each session an end", () => {
+      const f = fakeUpstream();
+      let now = 0;
+      const hub = new LiveHub(f.opener, () => false, { ...limits, viewers: 8, perKey: 2, sessionMs: 1000 }, undefined, () => now);
+      const [a, b, c, d] = [viewer(), viewer(), viewer(), viewer()];
+      expect(hub.join(a, "k1")).to.equal(true);
+      expect(hub.join(b, "k1")).to.equal(true);
+      expect(hub.refusal("k1")).to.include("this key");
+      expect(hub.join(c, "k1")).to.equal(false);
+      now = 500;
+      expect(hub.join(d, "k2")).to.equal(true);
+      // k1 no longer pinned
+      expect(hub.endWhere((key) => key === "k1")).to.equal(2);
+      expect(a.ended && b.ended).to.equal(true);
+      expect(hub.viewerCount).to.equal(1);
+      // k2's session runs out at 1500
+      now = 1400;
+      expect(hub.endWhere((_k, until) => until <= now)).to.equal(0);
+      now = 1500;
+      expect(hub.endWhere((_k, until) => until <= now)).to.equal(1);
+      expect(d.ended).to.equal(true);
+      hub.shutdown();
     });
 
     it("handles at most rowsPerSecond rows a second and reports how many it dropped", async () => {
@@ -417,7 +441,7 @@ describe("Node agent, slice 2 views", () => {
       const config: AgentConfig = { ...AGENT_DEFAULTS, enabled: true, port: 0, nodeDir: dir, node: "http://127.0.0.1:1" };
       agent = new AgentServer(config, path.join(__dirname, "../packages/agent/src"), SEPARATE_USER, {
         liveUpstream: live.opener,
-        hubLimits: { viewers: 1, rowsPerSecond: 100, idleCloseMs: 50, retryMs: 1000 },
+        hubLimits: { viewers: 1, perKey: 2, sessionMs: 3600000, rowsPerSecond: 100, idleCloseMs: 50, retryMs: 1000 },
       });
       port = ((await agent.listen()).address() as any).port;
     });
@@ -500,6 +524,37 @@ describe("Node agent, slice 2 views", () => {
       const watches = AuditLog.verify(path.join(dir, "agent", "audit.jsonl")).entries.filter((e: any) => e.action === "live.watch");
       expect(watches).to.have.length(1);
       expect(watches[0].owner.keyHash).to.equal(keyHash);
+    });
+
+    it("ends a live session when its key is removed from the owners file, and refuses a key starting sessions too often", async () => {
+      const urlPath = "/o/live";
+      let ended = false;
+      const req = http.request({ host: "127.0.0.1", port, path: urlPath, headers: sign("GET", urlPath) });
+      req.on("response", (res) => {
+        res.on("data", () => {});
+        res.on("end", () => (ended = true));
+      });
+      req.on("error", () => {});
+      req.end();
+      await sleep(80);
+      expect(agent.live.viewerCount).to.equal(1);
+      const ownersFile = path.join(dir, "owner", "owners.json");
+      const kept = fs.readFileSync(ownersFile, "utf8");
+      fs.writeFileSync(ownersFile, JSON.stringify({ owners: [] }));
+      try {
+        (agent as any).ownersRead = 0;
+        (agent as any).currentOwners();
+        await sleep(50);
+        expect(ended).to.equal(true);
+        expect(agent.live.viewerCount).to.equal(0);
+      } finally {
+        fs.writeFileSync(ownersFile, kept);
+        (agent as any).ownersRead = 0;
+        (agent as any).currentOwners();
+      }
+      // Ten sessions a minute for one key are written; the next is refused
+      (agent as any).watchStarts = { minute: Math.floor(Date.now() / 60000), keys: new Map([[keyHash, 10]]) };
+      expect((await request("/o/live")).status).to.equal(429);
     });
 
     it("gives our own entry on request, writes entry.copy each time, and limits copies a minute", async () => {

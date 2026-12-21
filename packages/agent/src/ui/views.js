@@ -73,7 +73,7 @@ const when = (ms) => (ms ? new Date(ms).toLocaleTimeString() : "–");
 // ---- Live: a signed fetch read as a stream, one JSON message a line
 const KIND = { committed: ["Committed", "ok"], failed: ["Failed", "bad"], event: ["Event", ""], resent: ["Resent", "warn"], node: ["Node", ""], seen: ["Seen", ""] };
 const MAX_TREES = 100;
-const live = { ctl: null, paused: false, trees: new Map(), node: [], open: new Set(), dropped: 0, seen: 0, retry: null, drawn: false };
+const live = { ctl: null, paused: false, trees: new Map(), node: [], open: new Set(), dropped: 0, seen: 0, retry: null, drawn: false, wait: 0 };
 
 const chip = (state, text) => {
   const names = { live: "Live", reconnecting: "Reconnecting…", paused: "Paused", closed: "Paused" };
@@ -91,8 +91,12 @@ async function liveStart() {
     const res = await signedFetch("/o/live", ctl.signal);
     if (res.status !== 200) {
       const body = await res.json().catch(() => ({}));
+      // Refused (a limit, or the store is not there): wait longer each time, up to 2 minutes
+      live.wait = Math.min(live.wait ? live.wait * 2 : 5000, 120000);
       chip("reconnecting", body.error ? `Waiting: ${body.error}` : `Waiting (${res.status})`);
     } else {
+      // A session the agent ended (its length, or a key removed) is asked for again soon, newly signed
+      live.wait = 1000;
       const reader = res.body.getReader();
       const dec = new TextDecoder();
       let buf = "";
@@ -110,10 +114,11 @@ async function liveStart() {
       chip("reconnecting");
     }
   } catch {
-    // Aborted, or the connection dropped: retried below unless stopped
+    // Aborted, or the connection dropped: retried below unless stopped, waiting longer each time
+    live.wait = Math.min(live.wait ? live.wait * 2 : 5000, 120000);
   }
   if (live.ctl === ctl) live.ctl = null;
-  if (!ctl.signal.aborted && !live.paused && view === "live") live.retry = setTimeout(liveStart, 5000);
+  if (!ctl.signal.aborted && !live.paused && view === "live") live.retry = setTimeout(liveStart, live.wait || 5000);
 }
 function liveStop() {
   clearTimeout(live.retry);

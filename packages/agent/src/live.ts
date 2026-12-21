@@ -260,6 +260,10 @@ export interface Viewer {
 
 export interface HubLimits {
   viewers: number;
+  /** Viewers one owner key may hold at once */
+  perKey: number;
+  /** A viewer is ended this long after it joined; the page connects again with a newly signed request */
+  sessionMs: number;
   /** Rows handled per second; the rest are counted as dropped */
   rowsPerSecond: number;
   /** After the last viewer leaves, the upstream stays open this long */
@@ -268,7 +272,7 @@ export interface HubLimits {
   retryMs: number;
 }
 
-export const HUB_LIMITS: HubLimits = { viewers: 8, rowsPerSecond: 200, idleCloseMs: 20000, retryMs: 3000 };
+export const HUB_LIMITS: HubLimits = { viewers: 8, perKey: 2, sessionMs: 60 * 60 * 1000, rowsPerSecond: 200, idleCloseMs: 20000, retryMs: 3000 };
 
 /**
  * One upstream for every viewer. It is opened when the first viewer joins
@@ -276,7 +280,7 @@ export const HUB_LIMITS: HubLimits = { viewers: 8, rowsPerSecond: 200, idleClose
  * dropped too. A viewer gets only what arrived after it joined.
  */
 export class LiveHub {
-  private viewers = new Map<Viewer, number>();
+  private viewers = new Map<Viewer, { joined: number; key: string; until: number }>();
   private upstream?: Upstream;
   private idleTimer?: NodeJS.Timeout;
   private retryTimer?: NodeJS.Timeout;
@@ -304,18 +308,39 @@ export class LiveHub {
     return this.viewers.size >= this.limits.viewers;
   }
 
+  /** Why a viewer with this key cannot join now, or undefined */
+  public refusal(key: string): string | undefined {
+    if (this.full) return "live viewers at the limit";
+    let held = 0;
+    for (const v of this.viewers.values()) if (v.key === key) held++;
+    return held >= this.limits.perKey ? "live viewers for this key at the limit" : undefined;
+  }
+
+  /** Ends every viewer `pred` picks (by its key and when its session ends) */
+  public endWhere(pred: (key: string, until: number) => boolean): number {
+    let ended = 0;
+    for (const [v, info] of [...this.viewers]) {
+      if (!pred(info.key, info.until)) continue;
+      this.leave(v);
+      v.end();
+      ended++;
+    }
+    return ended;
+  }
+
   public get upstreamOpen(): boolean {
     return this.upstream !== undefined;
   }
 
-  /** Adds a viewer; false when the cap is reached */
-  public join(viewer: Viewer): boolean {
-    if (this.viewers.size >= this.limits.viewers) return false;
+  /** Adds a viewer for an owner key; false when a cap is reached */
+  public join(viewer: Viewer, key = ""): boolean {
+    if (this.refusal(key)) return false;
     if (this.idleTimer) {
       clearTimeout(this.idleTimer);
       this.idleTimer = undefined;
     }
-    this.viewers.set(viewer, this.now());
+    const now = this.now();
+    this.viewers.set(viewer, { joined: now, key, until: now + this.limits.sessionMs });
     if (!this.upstream && !this.retryTimer) this.connect();
     viewer.send({ type: "state", state: this.state === "closed" ? "reconnecting" : this.state, viewers: this.viewers.size });
     return true;
@@ -367,7 +392,7 @@ export class LiveHub {
   }
 
   private broadcast(make: (joined: number) => LiveMessage | undefined): void {
-    for (const [v, joined] of this.viewers) {
+    for (const [v, { joined }] of this.viewers) {
       const m = make(joined);
       if (m && !v.send(m)) this.dropped++;
     }
