@@ -735,7 +735,7 @@ export class CLIHandler {
   /**
    * With `dashboard.enabled`, the reduced public config the node agent reads
    * (never a host, key, token or credential), so the agent need not read
-   * config.json. Off by default.
+   * config.json. Written at boot and after each admin-reload. Off by default.
    */
   private static writeOwnerConfig(): void {
     if (ActiveOptions.get<any>("dashboard", {})?.enabled !== true) return;
@@ -751,6 +751,7 @@ export class CLIHandler {
       // Set Base Path
       ActiveOptions.set("__base", __dirname + "/..");
       CLIHandler.writeOwnerConfig();
+      ActiveNetwork.Host.onConfigReload = () => CLIHandler.writeOwnerConfig();
       Startup.begin("network");
       // Maintain Network Neighbourhood & Let Workers know
       const host = new ActiveNetwork.Host();

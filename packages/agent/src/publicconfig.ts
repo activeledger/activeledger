@@ -56,7 +56,7 @@ export const DEFAULT_DRIFT_FIELDS: DriftField[] = [
   { path: "security.contractEgress.storage", as: "value" },
   { path: "security.deploy.allowlist", as: "length+hash8" },
   { path: "consensus.reached", as: "value" },
-  { path: "neighbourhood", as: "length+hash8" },
+  { path: "neighbourhood", as: "length" },
   { path: "p2pStream", as: "value" },
   { path: "p2pStreamServer", as: "value" },
   { path: "remote", as: "value" },
@@ -67,11 +67,25 @@ export const DEFAULT_DRIFT_FIELDS: DriftField[] = [
 ];
 
 /**
- * Path segments whose value is never shown as `value` or `sorted-names`,
- * whatever a field list asks for: keys, tokens, credentials and addresses.
+ * Path segments named like a secret: shown as `present` only, whatever a
+ * field list asks for (no value, length or hash).
  */
-const NEVER_VALUE = /(token|secret|pass|pwd|key|pem|identity|credential|url|host|cert|seed|mnemonic|private)/i;
+const SECRET_NAME = /(token|secret|pass|pwd|key|pem|identity|credential|cert|seed|mnemonic|private|auth|signature)/i;
 
+/**
+ * Path segments named like an address: never a value or names, and never
+ * hashed (an 8-hex hash of an address list can be matched by trying
+ * addresses); a length, count, key names or booleans only.
+ */
+const ADDRESS_WORD = /^(urls?|uris?|hosts?|hostnames?|addr|address(es)?|endpoints?|neighbou?rs?|neighbou?rhood|peers?|ips?)$/;
+const addressNamed = (segment: string): boolean =>
+  segment.split(/(?=[A-Z])|[_-]/).some((word) => ADDRESS_WORD.test(word.toLowerCase()));
+
+/**
+ * The first 8 hex of a sha256. Shown to the node's owners only; if
+ * fingerprints are ever sent off the node (slice 3), they must be an HMAC
+ * keyed by the network profile instead.
+ */
 export const hash8 = (value: unknown): string =>
   createHash("sha256").update(ActiveCrypto.canonicalJson(value ?? null)).digest("hex").slice(0, 8);
 
@@ -92,17 +106,19 @@ const plainName = (n: unknown): n is string =>
 
 /**
  * One field reduced as asked. Returns undefined when the field is absent
- * (except `present`), and "[not shown]" when the path names a value that is
- * never shown.
+ * (except `present`), and "[not shown]" when the path is named like a
+ * secret (anything but `present`) or an address (a value or names).
  */
 export const reduceField = (config: any, field: DriftField): unknown => {
   const children = field.path.endsWith(".*");
   const dotted = children ? field.path.slice(0, -2) : field.path;
   const value = at(config, dotted);
-  const sensitive = dotted.split(".").some((seg) => NEVER_VALUE.test(seg));
+  const segments = dotted.split(".");
+  const secret = segments.some((seg) => SECRET_NAME.test(seg));
+  const sensitive = secret || segments.some(addressNamed);
+  if (field.as === "present") return value !== undefined && value !== null && value !== false;
+  if (secret) return value === undefined ? undefined : "[not shown]";
   switch (field.as) {
-    case "present":
-      return value !== undefined && value !== null && value !== false;
     case "value":
       if (value === undefined) return undefined;
       if (sensitive) return "[not shown]";
@@ -130,8 +146,11 @@ export const reduceField = (config: any, field: DriftField): unknown => {
     case "count":
       return value === undefined ? undefined : sizeOf(value);
     case "length+hash8":
-    case "count+hash8":
-      return value === undefined ? undefined : { [field.as.split("+")[0]]: sizeOf(value), hash8: hash8(value) };
+    case "count+hash8": {
+      if (value === undefined) return undefined;
+      const size = { [field.as.split("+")[0]]: sizeOf(value) };
+      return sensitive ? size : { ...size, hash8: hash8(value) };
+    }
     default:
       return undefined;
   }
@@ -151,7 +170,7 @@ export const reduceConfig = (config: any, fields: DriftField[] = DEFAULT_DRIFT_F
 export interface PublicConfig {
   schema: 1;
   writtenAt: string;
-  /** First 8 hex of sha256 over the canonical JSON of `fields` */
+  /** First 8 hex of sha256 over the canonical JSON of `fields` (owners only; see hash8) */
   fingerprint: string;
   fields: Record<string, unknown>;
   role: {
@@ -211,9 +230,9 @@ export const publicConfig = (config: any, fields: DriftField[] = DEFAULT_DRIFT_F
 export const PUBLIC_CONFIG_FILE = "owner/config.public.json";
 
 /**
- * Written by the node at start when `dashboard.enabled` is set: to a
- * temporary file, then renamed, so the agent never reads half of one.
- * Mode 0640, for an agent user in the node's group.
+ * Written by the node at start and on admin-reload when `dashboard.enabled`
+ * is set: to a temporary file, then renamed, so the agent never reads half
+ * of one. Mode 0640, for the agent user through the al-agent group.
  */
 export const writePublicConfig = (config: any, file: string = config?.dashboard?.publicConfig ?? PUBLIC_CONFIG_FILE): string => {
   fs.mkdirSync(path.dirname(file), { recursive: true });

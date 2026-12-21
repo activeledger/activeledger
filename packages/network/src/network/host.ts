@@ -314,6 +314,12 @@ export class Host extends Home {
   public static onListening?: () => void;
 
   /**
+   * Called after `/a/admin-reload` has read config.json again. Lets the CLI
+   * rewrite what it derives from the config.
+   */
+  public static onConfigReload?: () => void;
+
+  /**
    * p2pQuietReplies: do not answer a neighbour's message with our vote when
    * that vote was already handed to it. The resend timer (see armResend)
    * covers a neighbour that never answers.
@@ -3572,6 +3578,7 @@ export class Host extends Home {
               // 1. Reload the host/master's config.json
               ActiveOptions.parseConfig();
               ActiveLogger.enableDebug = ActiveOptions.get<boolean>("debug", false);
+              Host.onConfigReload?.();
 
               // 2. Broadcast the reload signal to all child processes
               this.reload();
