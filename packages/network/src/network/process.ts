@@ -166,8 +166,9 @@ class Processor {
     // Now we can parse configuration
     ActiveOptions.parseConfig();
 
-    // The same log format as the host (log.format, decided once here, from the config file only)
-    JsonLog.configure(ActiveOptions.fetch(false)?.log);
+    // The same log format as the host (log.format, decided once here, from the config file only); the host
+    // process has already warned about a value it does not use
+    JsonLog.configure(ActiveOptions.fetch(false)?.log, { warn: false });
 
     // Enable Extended Debugging
     ActiveLogger.enableDebug = ActiveOptions.get<boolean>("debug", false);

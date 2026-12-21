@@ -735,13 +735,14 @@ export const JsonLog = {
    * section or format "text", nothing changes. A value it does not
    * understand is ignored with one warning. Throws only for format "json"
    * whose file is not a path or cannot be opened. JSON lines go to the file,
-   * or to stdout (never through ActiveLogger.sink). options are for tests:
-   * write takes the lines, rotateCheckMs is how often the file's path is checked.
+   * or to stdout (never through ActiveLogger.sink). warn: false (the workers)
+   * leaves the warning to the main process. write and rotateCheckMs are for
+   * tests: write takes the lines, rotateCheckMs is how often the file's path is checked.
    */
-  configure(config: unknown, options: { write?: (line: string) => void; rotateCheckMs?: number } = {}): void {
+  configure(config: unknown, options: { warn?: boolean; write?: (line: string) => void; rotateCheckMs?: number } = {}): void {
     if (config === undefined || config === null) return;
     if (typeof config !== "object" || Array.isArray(config)) {
-      ActiveLogger.warn('Ignoring the "log" setting: it is an object such as {"format": "json", "file": "..."}; logging text');
+      if (options.warn !== false) ActiveLogger.warn('Ignoring the "log" setting: it is an object such as {"format": "json", "file": "..."}; logging text');
       return;
     }
     const { format, file } = config as LogConfig;
@@ -750,7 +751,7 @@ export const JsonLog = {
       if (format !== undefined && format !== "text")
         ignored.push(`log.format ${typeof format === "string" ? JSON.stringify(format) : typeof format} (it is "text" or "json")`);
       if (file !== undefined) ignored.push('log.file (it is used only with log.format "json")');
-      if (ignored.length) ActiveLogger.warn(`Ignoring ${ignored.join(" and ")}; logging text`);
+      if (ignored.length && options.warn !== false) ActiveLogger.warn(`Ignoring ${ignored.join(" and ")}; logging text`);
       return;
     }
     if (file !== undefined && (typeof file !== "string" || !file)) throw new Error("log.file must be a file path");

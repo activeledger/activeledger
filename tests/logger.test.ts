@@ -368,6 +368,14 @@ describe("ActiveLogger with JSON lines off: the logger as it was before them", (
     expect(runAll(ActiveLogger)).to.deep.equal(runAll(OldLogger));
   });
 
+  it("leaves the warning to the main process: a worker configures with warn false", () => {
+    const warned: string[] = [];
+    ActiveLogger.sink = (l) => warned.push(l);
+    for (const off of ["json", { format: "xml" }, { format: "text", file: "x" }]) JsonLog.configure(off, { warn: false });
+    expect(warned).to.have.length(0);
+    expect(JsonLog.enabled).to.equal(false);
+  });
+
   it("does nothing for contract code: asContract only runs it, fromContract only gives it back", () => {
     const value = { code: "1610" };
     expect(JsonLog.asContract(() => 7)).to.equal(7);
