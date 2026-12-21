@@ -240,6 +240,17 @@ export const configRefusal = (c: UpdaterConfig): string | undefined => {
   if (c.health.storeAgreement && !(c.health.storeAgreement.reads >= 1 && c.health.storeAgreement.urls.every((u) => /^https?:\/\//.test(u)))) {
     return "health.storeAgreement needs reads of 1 or more and http(s) urls";
   }
+  const dup = (values: string[]) => new Set(values).size !== values.length;
+  const pems = (list: Signer[]) => list.map((x) => String(x.publicPem ?? "").replace(/\s+/g, ""));
+  if (dup(c.catalog.signers.map((x) => x.id)) || dup(pems(c.catalog.signers))) return "catalog.signers must not repeat an id or a key";
+  if (dup(c.profile.signers.map((x) => x.id)) || dup(pems(c.profile.signers))) return "profile.signers must not repeat an id or a key";
+  if (dup(c.approvals.approvers.map((x) => x.credentialId)) || dup(c.approvals.approvers.map((x) => x.publicKeyHash))) {
+    return "approvals.approvers must not repeat a credential id or a public key hash";
+  }
+  const cancelMax = 240;
+  if (!Number.isInteger(c.approvals.cancelSeconds) || c.approvals.cancelSeconds < 0 || c.approvals.cancelSeconds > cancelMax) {
+    return `approvals.cancelSeconds must be a whole number from 0 to ${cancelMax} (an approval lives 300 seconds)`;
+  }
   for (const action of ["update", "rollback"]) {
     if (c.approvals.thresholds[action] === undefined) return `approvals.thresholds.${action} is required (the owners an ${action} needs)`;
   }

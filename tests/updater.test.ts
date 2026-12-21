@@ -60,6 +60,11 @@ const SIGNERS = [
 const CONFIG_REFUSALS = (ok: any): [any, string][] => [
   [{ ...ok, approvals: { ...ok.approvals, thresholds: { update: 1 } } }, "approvals.thresholds.rollback is required"],
   [{ ...ok, approvals: { ...ok.approvals, thresholds: { rollback: 2 } } }, "approvals.thresholds.update is required"],
+  [{ ...ok, catalog: { ...ok.catalog, signers: [SIGNERS[0], { id: "r9", publicPem: SIGNERS[0].publicPem }], threshold: 1 } }, "catalog.signers must not repeat"],
+  [{ ...ok, catalog: { ...ok.catalog, signers: [SIGNERS[0], { ...SIGNERS[1], id: "r1" }], threshold: 1 } }, "catalog.signers must not repeat"],
+  [{ ...ok, approvals: { ...ok.approvals, approvers: [ok.approvals.approvers[0], { ...ok.approvals.approvers[0], credentialId: "d".repeat(43) }] } }, "approvals.approvers must not repeat"],
+  [{ ...ok, approvals: { ...ok.approvals, approvers: [ok.approvals.approvers[0], { ...ok.approvals.approvers[0], publicKeyHash: "e".repeat(64) }] } }, "approvals.approvers must not repeat"],
+  [{ ...ok, approvals: { ...ok.approvals, cancelSeconds: 300 } }, "approvals.cancelSeconds must be"],
 ];
 
 const baseCatalog = (entries: Partial<CatalogEntry>[], over: Partial<Catalog> = {}): Catalog => ({
