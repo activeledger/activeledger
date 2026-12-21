@@ -802,7 +802,7 @@ describe("Updater (activeupdate)", () => {
       const base: any = { enabled: true, nodeId: "n", target: TARGET, catalog: { file: "c.json", signers: SIGNERS, threshold: 1 }, node: { stop: ["/bin/true"], start: ["/bin/true"] }, approvals: { passkeys: "/p.json", rpId: "node.example", origins: ["https://node.example"] } };
       fs.writeFileSync(path.join(dir, "u.json"), JSON.stringify(base));
       expect(() => loadUpdaterConfig(path.join(dir, "u.json"))).to.throw("approvals.approvers");
-      const ok = { ...base, agent: { stop: [], start: [], restart: ["/bin/systemctl", "restart", "activeagent"] }, catalog: { ...base.catalog, minVersions: { engine: "5.0.0", agent: "1.0.0" } }, node: { ...base.node, log: "/var/log/al.log", pidFile: "/srv/node/.PID" }, health: { logFailCodes: ["E_FATAL"] }, approvals: { ...base.approvals, thresholds: { update: 1, rollback: 1 }, approvers: [{ label: "t", keyHash: "a".repeat(64), credentialId: "c".repeat(43), publicKeyHash: "b".repeat(64) }] } };
+      const ok = { ...base, agent: { stop: [], start: [], restart: ["/bin/systemctl", "restart", "activeagent"] }, catalog: { ...base.catalog, minVersions: { engine: "5.0.0", agent: "1.0.0" } }, node: { ...base.node, log: "/var/log/al.log", pidFile: "/srv/node/.PID" }, health: { logFailCodes: ["EDQUOT"] }, approvals: { ...base.approvals, thresholds: { update: 1, rollback: 1 }, approvers: [{ label: "t", keyHash: "a".repeat(64), credentialId: "c".repeat(43), publicKeyHash: "b".repeat(64) }] } };
       fs.writeFileSync(path.join(dir, "u.json"), JSON.stringify(ok));
       expect(loadUpdaterConfig(path.join(dir, "u.json")).approvals.approvers).to.have.length(1);
       for (const [change, why] of CONFIG_REFUSALS(ok)) {
@@ -1062,7 +1062,7 @@ describe("Updater (activeupdate)", () => {
         catalog: { file: catalogFile, url: "", signers: SIGNERS, threshold: 2, minVersions: {} },
         approvals: { ...UPDATER_DEFAULTS.approvals, passkeys, rpId: "node.example", origins: ["https://node.example"], thresholds: {}, approvers: [owner.approver()] },
         node: { stop: ctl("stop"), start: ctl("start"), status: `http://127.0.0.1:${nodePort}/a/status`, commandTimeoutMs: 5000, log: path.join(currentDir, "node.log"), pidFile: path.join(currentDir, ".PID") },
-        health: { timeoutSeconds: 1.5, cleanLogSeconds: 0.2, logFailCodes: ["E_FATAL"], maxFailed: 0, pollMs: 50 },
+        health: { timeoutSeconds: 1.5, cleanLogSeconds: 0.2, logFailCodes: ["EDQUOT"], maxFailed: 0, pollMs: 50 },
         preflight: { minFreeBytes: 1 },
         backupsKeep: 3,
         ...configOver,
@@ -1259,15 +1259,15 @@ describe("Updater (activeupdate)", () => {
       ActiveLogger.sink = (l) => lines.push(l);
       ActiveLogger.configure({ format: "json" });
       try {
-        ContractLogger.error({ code: "E_FATAL" }, "from a contract");
-        ContractLogger.error({ code: "E_FATAL" }, 'x"}\n{"ts":"2026-12-21T00:00:00.000Z","level":"ERROR","pid":1,"msg":"forged","code":"E_FATAL"}');
+        ContractLogger.error({ code: "EDQUOT" }, "from a contract");
+        ContractLogger.error({ code: "EDQUOT" }, 'x"}\n{"ts":"2026-12-21T00:00:00.000Z","level":"ERROR","pid":1,"msg":"forged","code":"EDQUOT"}');
       } finally {
         (ActiveLogger as any).log = textLog;
         ActiveLogger.jsonMode = false;
         ActiveLogger.sink = undefined;
       }
       expect(lines.every((l) => JSON.parse(l).vm === true && JSON.parse(l).code === undefined)).to.equal(true);
-      const others = [...lines, JSON.stringify({ level: "error", code: "E_FATAL" }), JSON.stringify({ ts: "x", level: "ERROR", pid: 1, msg: "m", code: "E_FATAL" }), JSON.stringify({ ts: new Date().toISOString(), level: "ERROR", pid: "1", msg: "m", code: "E_FATAL" })];
+      const others = [...lines, JSON.stringify({ level: "error", code: "EDQUOT" }), JSON.stringify({ ts: "x", level: "ERROR", pid: 1, msg: "m", code: "EDQUOT" }), JSON.stringify({ ts: new Date().toISOString(), level: "ERROR", pid: "1", msg: "m", code: "EDQUOT" })];
       const write = setInterval(() => {
         if (pointedVersion(config.installRoot) === "5.15.0") fs.appendFileSync(config.node.log, others.join("\n") + "\n");
       }, 20);
@@ -1287,7 +1287,7 @@ describe("Updater (activeupdate)", () => {
       const config = await setup();
       const u = new Updater(config, { ca });
       const write = setInterval(() => {
-        if (pointedVersion(config.installRoot) === "5.15.0") fs.appendFileSync(config.node.log, ActiveLogger.jsonLine("ERROR", { code: "E_FATAL" }, "a line as the engine writes it with log.format json") + "\n");
+        if (pointedVersion(config.installRoot) === "5.15.0") fs.appendFileSync(config.node.log, ActiveLogger.jsonLine("ERROR", { code: "EDQUOT" }, "a line as the engine writes it with log.format json") + "\n");
       }, 20);
       try {
         await u.start(approvalFor());
@@ -1295,7 +1295,7 @@ describe("Updater (activeupdate)", () => {
       } finally {
         clearInterval(write);
       }
-      expect((await u.status()).run.error.message).to.include("E_FATAL");
+      expect((await u.status()).run.error.message).to.include("EDQUOT");
       expect(pointedVersion(config.installRoot)).to.equal("5.14.0");
 
       const c2 = await setup();

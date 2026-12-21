@@ -61,7 +61,8 @@ const vA = BASE_VERSION;
 const vB = `${major}.${minor}.${patch + 1}`;
 const vC = `${major}.${minor}.${patch + 2}`; // fails its health gate
 const vD = `${major}.${minor}.${patch + 3}`; // listed with the wrong integrity
-const FAIL_CODE = "E2E_INJECTED_FAILURE";
+// A system error name (disk quota exceeded): a top-level code the engine's JSON lines carry, and one no healthy run logs
+const FAIL_CODE = "EDQUOT";
 const NODE_PORT = 5960;
 const AGENT_PORT = 5965;
 
@@ -151,7 +152,7 @@ const buildRelease = async (v: string, bad: boolean): Promise<Release> => {
       // then, from the node's config) an error whose code the health gate is told to refuse
       const main = path.join(out, "package", "lib", "index.js");
       const src = fs.readFileSync(main, "utf8");
-      const line = `setInterval(() => require("@activeledger/activelogger").ActiveLogger.error({ code: "${FAIL_CODE}" }, "this release is built to fail its health gate"), 2000).unref();\n`;
+      const line = `setInterval(() => require("@activeledger/activelogger").ActiveLogger.error(Object.assign(new Error("injected by the end to end test"), { code: "${FAIL_CODE}" }), "this release is built to fail its health gate"), 2000).unref();\n`;
       fs.writeFileSync(main, src.startsWith("#!") ? src.replace(/\n/, `\n${line}`) : line + src);
     }
     if (name !== ENGINE && name !== AGENT) pack(path.join(out, "package"), packed);

@@ -685,6 +685,8 @@ class Processor {
     if (this.unhandledRejectionListening) return;
     this.unhandledRejectionListening = true;
     process.on("unhandledRejection", (reason: Error) => {
+      // Most often a contract's: never a code in a JSON log line
+      ActiveLogger.fromContract(reason);
       const handlers = Object.values(this.unhandledRejection);
       if (!handlers.length) {
         // Nothing is in flight to blame (a contract's late rejection after its

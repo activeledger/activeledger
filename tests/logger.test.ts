@@ -1,4 +1,4 @@
-import { ActiveLogger, ActiveTiming, ContractLogger } from "../packages/logger/src/index";
+import { ActiveLogger, ActiveTiming, ContractLogger, ENGINE_CODES } from "../packages/logger/src/index";
 import { expect } from "chai";
 import "mocha";
 import { spawnSync } from "child_process";
@@ -319,15 +319,53 @@ describe("ActiveLogger.configure (log.format, log.file)", () => {
     expect(JSON.parse(lines[0]).msg).to.equal(`"}\n${forged}\r\n${forged}\u2028`);
   });
 
+  it("takes a top-level code only from the engine's own code list or a system error name, and never from a value contract code threw", () => {
+    const lines: string[] = [];
+    ActiveLogger.sink = (l) => lines.push(l);
+    ActiveLogger.configure({ format: "json" });
+    ActiveLogger.error({ code: "1234" }, "not an engine code");
+    ActiveLogger.error({ code: "E_ANYTHING" }, "not a system error name");
+    ActiveLogger.error({ code: 1610 }, "engine code");
+    ActiveLogger.error({ code: "ECONNREFUSED" }, "system error");
+    const thrown = ActiveLogger.fromContract({ code: "1610" });
+    const err = ActiveLogger.fromContract(Object.assign(new Error("x"), { code: "EADDRINUSE" }));
+    ActiveLogger.error(thrown, "contract rejection");
+    ActiveLogger.error(err, "contract exception");
+    ActiveLogger.error({ umid: "u", error: thrown }, "carried as .error");
+    expect(ActiveLogger.fromContract("plain")).to.equal("plain");
+    const j = lines.map((l) => JSON.parse(l));
+    expect(j.map((x) => x.code)).to.deep.equal([undefined, undefined, "1610", "ECONNREFUSED", undefined, undefined, undefined]);
+    expect(j[4].data).to.deep.equal({ code: "1610" });
+  });
+
+  it("lists every numeric code the engine's sources set", () => {
+    const found = new Set<string>();
+    const walk = (d: string) => {
+      for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+        const f = path.join(d, e.name);
+        if (e.isDirectory()) walk(f);
+        else if (f.endsWith(".ts")) {
+          const src = fs.readFileSync(f, "utf8");
+          for (const m of src.matchAll(/\bcode\s*:\s*(\d{3,5})\b/g)) found.add(m[1]);
+          for (const m of src.matchAll(/Sent 500 Response \((\d{3,5})\)/g)) found.add(m[1]);
+        }
+      }
+    };
+    const pk = path.resolve(__dirname, "..", "packages");
+    for (const d of fs.readdirSync(pk)) if (fs.existsSync(path.join(pk, d, "src"))) walk(path.join(pk, d, "src"));
+    expect(found.size).to.be.greaterThan(5);
+    expect([...found].filter((c) => !ENGINE_CODES.has(c))).to.deep.equal([]);
+  });
+
   it("keeps a circular object as its text form", () => {
     const lines: string[] = [];
     ActiveLogger.sink = (l) => lines.push(l);
     ActiveLogger.configure({ format: "json" });
-    const c: any = { code: "LOOP" };
+    const c: any = { code: "1610" };
     c.self = c;
     c.toString = () => "CIRCULAR";
     ActiveLogger.warn(c, "circular");
-    expect(JSON.parse(lines[0])).to.include({ code: "LOOP", data: "CIRCULAR" });
+    expect(JSON.parse(lines[0])).to.include({ code: "1610", data: "CIRCULAR" });
   });
 
   it("writes to stdout without a sink", () => {

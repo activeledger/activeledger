@@ -22,7 +22,23 @@
  */
 
 import * as fs from "fs";
+import * as os from "os";
 import * as process from "process";
+
+/**
+ * The engine's own numeric error codes: the `code` of the error documents and
+ * answers it builds, and the codes of its 500 answers. tests/logger.test.ts
+ * checks this list against every `code: <number>` in the engine's sources.
+ */
+export const ENGINE_CODES: ReadonlySet<string> = new Set([
+  "950", "1000", "1100", "1200", "1220", "1225", "1230", "1300", "1400", "1401", "1500", "1510", "1600", "1610", "1700", "1710", "1800",
+]);
+
+/** System error names (EADDRINUSE and the rest), as Node reports them */
+const SYSTEM_CODES: ReadonlySet<string> = new Set(Object.keys(os.constants?.errno ?? {}));
+
+/** Values that came out of contract code (thrown or rejected); see ActiveLogger.fromContract */
+const fromContracts = new WeakSet<object>();
 
 /** The node's `log` config section */
 export interface LogConfig {
@@ -370,8 +386,13 @@ export class ActiveLogger {
       msg: String(p2 || (p1 instanceof Error ? p1.message : p1)),
     };
     if (p1 && typeof p1 === "object") {
-      const code = p1.code ?? p1.error?.code;
-      if (!ActiveLogger.isVMRuntime && (typeof code === "string" || typeof code === "number")) out.code = String(code);
+      // A top-level code only from the engine: not on a contract's line, not from a value contract code threw or
+      // rejected with (or one carried as .error), and only one of the engine's own codes or a system error name
+      if (!ActiveLogger.isVMRuntime && !fromContracts.has(p1) && !(p1.error && typeof p1.error === "object" && fromContracts.has(p1.error))) {
+        const raw = p1.code ?? p1.error?.code;
+        const code = typeof raw === "number" || typeof raw === "string" ? String(raw) : "";
+        if (ENGINE_CODES.has(code) || SYSTEM_CODES.has(code)) out.code = code;
+      }
       // An Error's message and name are not enumerable, so JSON would drop them
       const data = p1 instanceof Error ? Object.assign({ name: p1.name, message: p1.message }, p1) : p1;
       try {
@@ -385,6 +406,16 @@ export class ActiveLogger {
     if (ActiveLogger.isVMRuntime) out.vm = true;
     if (trace) out.stack = String(new Error().stack ?? "").split("\n").slice(3).join("\n");
     return JSON.stringify(out);
+  }
+
+  /**
+   * Marks a value that came out of contract code (an error it threw, a
+   * rejection), so a JSON log line never takes its `code`. Returns the value.
+   * Costs nothing in text mode beyond the WeakSet entry.
+   */
+  public static fromContract<T>(value: T): T {
+    if (value !== null && (typeof value === "object" || typeof value === "function")) fromContracts.add(value as any);
+    return value;
   }
 
   /**

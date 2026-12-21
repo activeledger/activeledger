@@ -277,6 +277,22 @@ export class VirtualMachine
    * @private
    */
   private sandboxed<T>(umid: string, fn: () => T): T {
+    // What contract code throws or rejects with is marked, so a JSON log line never takes its code
+    let out: any;
+    try {
+      out = this.runContract(umid, fn);
+    } catch (e) {
+      throw ActiveLogger.fromContract(e);
+    }
+    if (out instanceof Promise) {
+      return out.then(undefined, (e) => {
+        throw ActiveLogger.fromContract(e);
+      }) as any;
+    }
+    return out;
+  }
+
+  private runContract<T>(umid: string, fn: () => T): T {
     const execution = this.executions[umid];
     if (!execution || execution.supernode) {
       const tx = this.contractReferences?.[umid]?.tx;
