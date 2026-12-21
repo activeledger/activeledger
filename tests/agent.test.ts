@@ -566,6 +566,22 @@ describe("Node agent (activeagent)", () => {
       expect(new Collectors({ ...AGENT_DEFAULTS, nodeDir }).publicConfig()).to.equal(undefined);
     });
 
+    it("writes an owners file it cannot use to the audit log once for each reason, not at every read", () => {
+      const nodeDir = tmp();
+      fs.mkdirSync(path.join(nodeDir, "owner"));
+      const real = path.join(nodeDir, "real.json");
+      addOwner(real, { label: "a", type: "ed25519", publicPem: ownerKey().publicPem });
+      fs.symlinkSync(real, path.join(nodeDir, "owner", "owners.json"));
+      const agent: any = new AgentServer({ ...AGENT_DEFAULTS, enabled: true, nodeDir, port: 0 }, undefined, SEPARATE_USER);
+      for (let i = 0; i < 3; i++) {
+        agent.ownersRead = 0;
+        expect(agent.currentOwners()).to.deep.equal([]);
+      }
+      const entries = AuditLog.verify(path.join(nodeDir, "agent", "audit.jsonl")).entries.filter((e: any) => e.action === "owners.unreadable");
+      expect(entries).to.have.length(1);
+      expect(entries[0].result).to.equal("no owners pinned");
+    });
+
     it("limits owners to 64 and a label to 64 characters without control or bidirectional characters", () => {
       const dir = tmp();
       const file = path.join(dir, "owners.json");

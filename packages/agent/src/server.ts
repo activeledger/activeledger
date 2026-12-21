@@ -75,6 +75,8 @@ const PINNED_FAILURES_PER_MINUTE = 120;
 const PINNED_FAILURES_PER_KEY_PER_MINUTE = 30;
 /** Owner-file changes entered in the audit log per read of the owners file */
 const OWNER_CHANGES_PER_BATCH = 128;
+/** How often an owners file that cannot be used is written to the audit log again, for one reason */
+const OWNERS_UNREADABLE_REPEAT_MS = 10 * 60 * 1000;
 /** How often the owners file is read */
 const OWNERS_INTERVAL_MS = 2000;
 /** Distinct owner, route and reason combinations a minute's volatile refusals are collapsed under */
@@ -99,6 +101,7 @@ export class AgentServer {
   private server?: http.Server;
   private owners: Owner[] = [];
   private ownersRead = 0;
+  private ownersError = { at: 0, reason: "" };
   /** Pinned keys (hash to label) as the audit log last records them; read from the log on first use */
   private logged?: Map<string, string>;
   /** The last full check of the audit log, run at start and each hour */
@@ -142,10 +145,27 @@ export class AgentServer {
           throw e;
         }
         this.owners = [];
+        this.ownersUnreadable(now, String(e?.code ?? e?.message ?? e).slice(0, 120));
       }
       this.ownersRead = now;
     }
     return this.owners;
+  }
+
+  /**
+   * An owners file that cannot be used (a link, not a plain file, too large,
+   * not JSON) pins no one; that is written to the audit log once for each
+   * reason, and again at most every OWNERS_UNREADABLE_REPEAT_MS.
+   */
+  private ownersUnreadable(now: number, reason: string): void {
+    if (this.ownersError.reason === reason && now - this.ownersError.at < OWNERS_UNREADABLE_REPEAT_MS) return;
+    this.ownersError = { at: now, reason };
+    try {
+      this.audit.append({ owner: { label: "agent", keyHash: null }, action: "owners.unreadable", result: "no owners pinned", detail: reason });
+    } catch {
+      // Written at the next read
+      this.ownersError = { at: 0, reason: "" };
+    }
   }
 
   /**
