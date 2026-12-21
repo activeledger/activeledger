@@ -24,6 +24,16 @@
  * `main`, `types` and `module` point at must actually be inside the
  * tarball. Run it after a build - `npm pack` runs `prepack`, not
  * `prepublishOnly`, so it does not build for you.
+ *
+ * The updater installs engine and agent releases only from the
+ * npm-shrinkwrap.json inside the tarball (scripts/make-shrinkwrap.mjs makes
+ * it). A package that has one is always checked: npm must ship it, its name
+ * and version must be the package's, and every dependency must resolve over
+ * https with a sha512 integrity. Without one, an updater-managed package is
+ * only listed, so ordinary CI passes; a release run passes
+ * `--require-shrinkwrap`, and then a missing one fails the check.
+ *
+ *   node scripts/check-package-contents.mjs [--require-shrinkwrap]
  */
 import { execFileSync } from "child_process";
 import { readFileSync, readdirSync, existsSync } from "fs";
@@ -39,6 +49,7 @@ const notBuilt = [];
 // Packages the updater installs: without npm-shrinkwrap.json they cannot be updated by it
 const UPDATER_MANAGED = ["@activeledger/activeledger", "@activeledger/activeagent"];
 const noShrinkwrap = [];
+const requireShrinkwrap = process.argv.includes("--require-shrinkwrap");
 let checked = 0;
 
 for (const dir of readdirSync("packages")) {
@@ -80,6 +91,9 @@ for (const dir of readdirSync("packages")) {
   if (existsSync(wrap)) {
     if (!listed.has("npm-shrinkwrap.json")) problems.push(`${pkg.name}: npm-shrinkwrap.json exists but npm leaves it OUT of the tarball`);
     const lock = readJson(wrap);
+    if (lock.name !== pkg.name || lock.version !== pkg.version || lock.packages?.[""]?.version !== pkg.version) {
+      problems.push(`${pkg.name}: npm-shrinkwrap.json is for ${lock.name}@${lock.version}, not ${pkg.version}; make it again after the version is set`);
+    }
     for (const [where, entry] of Object.entries(lock.packages ?? {})) {
       if (where === "" || entry.inBundle) continue;
       if (entry.link || !String(entry.resolved ?? "").startsWith("https://") || !/^sha512-/.test(entry.integrity ?? "")) {
@@ -87,7 +101,8 @@ for (const dir of readdirSync("packages")) {
       }
     }
   } else if (UPDATER_MANAGED.includes(pkg.name)) {
-    noShrinkwrap.push(pkg.name);
+    if (requireShrinkwrap) problems.push(`${pkg.name}: no npm-shrinkwrap.json; the updater cannot install this release (make it with scripts/make-shrinkwrap.mjs)`);
+    else noShrinkwrap.push(pkg.name);
   }
   for (const [field, target] of entries) {
     // Only assert against what has actually been built. A package that is
@@ -130,7 +145,7 @@ if (notBuilt.length) {
 }
 
 if (noShrinkwrap.length) {
-  console.log(`No npm-shrinkwrap.json, so the updater will not install these releases:`);
+  console.log(`No npm-shrinkwrap.json, so the updater will not install these releases (a release run passes --require-shrinkwrap):`);
   for (const n of noShrinkwrap) console.log(`  - ${n}`);
 }
 

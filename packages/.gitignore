@@ -21,3 +21,6 @@ log.txt
 /storage/src/**/*.d.ts
 /storage/src/**/*.d.ts.map
 !/storage/src/types/*.d.ts
+
+# Made at release time by scripts/make-shrinkwrap.mjs, never committed
+npm-shrinkwrap.json
