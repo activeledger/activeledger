@@ -567,7 +567,14 @@ export class AgentServer {
       this.refused(owner, method, url, 404, target.refusal, "owner");
       return this.send(res, 404, { error: target.refusal });
     }
-    const port = this.collect.publicConfig()?.store?.port;
+    const store = this.collect.publicConfig()?.store;
+    const port = store?.port;
+    // Only the databases the node lists as its own (ledger, events, errors)
+    const listed = new Set(Array.isArray(store?.databases) ? store!.databases : []);
+    if (target.db !== undefined && !listed.has(target.db)) {
+      this.refused(owner, method, url, 404, "not one of this node's databases", "owner");
+      return this.send(res, 404, { error: "not one of this node's databases" });
+    }
     let status: number;
     let body: any;
     if (!port) {
@@ -583,6 +590,7 @@ export class AgentServer {
         } else {
           status = r.status;
           body = filterProxied(target.kind, r.body, this.volatileExposed());
+          if (target.kind === "dbs" && Array.isArray(body)) body = body.filter((n: unknown) => typeof n === "string" && listed.has(n));
         }
       } catch (e: any) {
         status = 502;

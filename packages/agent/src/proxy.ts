@@ -53,7 +53,8 @@ const RESERVED_IDS = new Set(["events", "umids", "transactions"]);
 const LIST_KEYS = new Set(["startkey", "endkey", "limit", "include_docs", "descending"]);
 const FLAG_KEYS = new Set(["include_docs", "descending"]);
 
-export type ProxyTarget = { kind: "dbs" | "info" | "list" | "doc"; path: string } | { refusal: string };
+/** `db` is the database a read names (none for `_all_dbs`) */
+export type ProxyTarget = { kind: "dbs" | "info" | "list" | "doc"; path: string; db?: string } | { refusal: string };
 
 /** Decodes one path segment once; refuses anything that could be read as more than one segment */
 const segment = (raw: string): string | undefined => {
@@ -93,7 +94,7 @@ export const proxyTarget = (url: string): ProxyTarget => {
   const db = segment(parts[0]);
   if (!db || !DB_NAME.test(db)) return { refusal: "not a database name" };
   const dbPath = `/${encodeURIComponent(db)}`;
-  if (parts.length === 1) return query ? { refusal: "no query is accepted here" } : { kind: "info", path: dbPath };
+  if (parts.length === 1) return query ? { refusal: "no query is accepted here" } : { kind: "info", path: dbPath, db };
   if (parts.length !== 2) return { refusal: "not found" };
   if (parts[1] === "_all_docs") {
     const given = new URLSearchParams(query);
@@ -105,11 +106,11 @@ export const proxyTarget = (url: string): ProxyTarget => {
     }
     const limit = Number(out.get("limit") ?? DEFAULT_LIST_ROWS);
     out.set("limit", String(Number.isInteger(limit) && limit > 0 ? Math.min(limit, MAX_LIST_ROWS) : DEFAULT_LIST_ROWS));
-    return { kind: "list", path: `${dbPath}/_all_docs?${out}` };
+    return { kind: "list", path: `${dbPath}/_all_docs?${out}`, db };
   }
   const id = segment(parts[1]);
   if (!id || id.startsWith("_") || RESERVED_IDS.has(id)) return { refusal: "not a document id" };
-  return query ? { refusal: "no query is accepted here" } : { kind: "doc", path: `${dbPath}/${encodeURIComponent(id)}` };
+  return query ? { refusal: "no query is accepted here" } : { kind: "doc", path: `${dbPath}/${encodeURIComponent(id)}`, db };
 };
 
 /**

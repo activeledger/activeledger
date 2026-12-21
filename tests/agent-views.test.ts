@@ -346,8 +346,8 @@ describe("Node agent, slice 2 views", () => {
   describe("explorer proxy allow-list", () => {
     it("mounts only the read routes", () => {
       expect(proxyTarget("/o/db/_all_dbs")).to.deep.equal({ kind: "dbs", path: "/_all_dbs" });
-      expect(proxyTarget("/o/db/activeledger")).to.deep.equal({ kind: "info", path: "/activeledger" });
-      expect(proxyTarget("/o/db/activeledger/abc%3Astream")).to.deep.equal({ kind: "doc", path: "/activeledger/abc%3Astream" });
+      expect(proxyTarget("/o/db/activeledger")).to.deep.equal({ kind: "info", path: "/activeledger", db: "activeledger" });
+      expect(proxyTarget("/o/db/activeledger/abc%3Astream")).to.deep.equal({ kind: "doc", path: "/activeledger/abc%3Astream", db: "activeledger" });
       const list = proxyTarget('/o/db/activeledger/_all_docs?include_docs=true&startkey=%22a%22&limit=50') as any;
       expect(list.kind).to.equal("list");
       expect(new URLSearchParams(list.path.split("?")[1]).get("startkey")).to.equal('"a"');
@@ -537,7 +537,7 @@ describe("Node agent, slice 2 views", () => {
       store = http.createServer((req, res) => {
         storeHits.push(`${req.method} ${req.url}`);
         res.setHeader("Content-Type", "application/json");
-        if (req.url === "/_all_dbs") return res.end(JSON.stringify(["activeledger", "activeledgerevents"]));
+        if (req.url === "/_all_dbs") return res.end(JSON.stringify(["activeledger", "activeledgerevents", "otherdb"]));
         if (req.url?.startsWith("/activeledger/_all_docs")) return res.end(JSON.stringify({ rows: [{ _id: "s1", _rev: "1-a" }, { _id: "s1:volatile", _rev: "1-b" }] }));
         if (req.url === "/activeledger/big") return res.end(JSON.stringify({ _id: "big", pad: "x".repeat(3 * 1024 * 1024) }));
         if (req.url === "/activeledger/s1") return res.end(JSON.stringify({ _id: "s1", _rev: "1-a" }));
@@ -563,6 +563,17 @@ describe("Node agent, slice 2 views", () => {
     after(async () => {
       await agent.close();
       await new Promise((r) => store.close(r));
+    });
+
+    it("explores only the databases the node lists as its own", async () => {
+      storeHits.length = 0;
+      expect((await request("/o/db/_all_dbs")).body).to.deep.equal(["activeledger", "activeledgerevents"]);
+      for (const u of ["/o/db/otherdb", "/o/db/otherdb/_all_docs", "/o/db/otherdb/s1"]) {
+        const r = await request(u);
+        expect(r.status, u).to.equal(404);
+        expect(r.body.error, u).to.equal("not one of this node's databases");
+      }
+      expect(storeHits).to.deep.equal(["GET /_all_dbs"]);
     });
 
     it("serves the views script with the page", async () => {
