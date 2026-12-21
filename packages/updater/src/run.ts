@@ -66,9 +66,22 @@ export const runCommand = (argv: string[], opts: RunOptions): Promise<RunResult>
         // already gone
       }
     };
+    // A grandchild holding the pipes open must not keep the run waiting: after the kill, or after
+    // the process exits, the answer comes within GRACE_MS whether or not the pipes close
+    const GRACE_MS = 1000;
+    let grace: NodeJS.Timeout | undefined;
+    const settleSoon = (code: number | null, signal: string | null) => {
+      if (grace) return;
+      grace = setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        done(code, signal);
+      }, GRACE_MS);
+    };
     const timer = setTimeout(() => {
       timedOut = true;
       killGroup();
+      settleSoon(null, "SIGKILL");
     }, opts.timeoutMs);
     child.stdout.on("data", (b: Buffer) => {
       outBytes += b.length;
@@ -90,6 +103,7 @@ export const runCommand = (argv: string[], opts: RunOptions): Promise<RunResult>
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (grace) clearTimeout(grace);
       resolve({
         code,
         signal,
@@ -101,6 +115,7 @@ export const runCommand = (argv: string[], opts: RunOptions): Promise<RunResult>
     };
     child.on("error", (e) => done(null, null, e));
     child.on("close", (code, signal) => done(code, signal));
+    child.on("exit", (code, signal) => settleSoon(code, signal));
     child.stdin.on("error", () => undefined);
     child.stdin.end(opts.input ?? "");
   });

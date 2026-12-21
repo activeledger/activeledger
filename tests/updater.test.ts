@@ -29,6 +29,7 @@ import {
   readPointer,
   releaseDir,
   runHandler,
+  runCommand,
   signCatalog,
   switchPointer,
   tarballUrl,
@@ -469,6 +470,20 @@ describe("Updater (activeupdate)", () => {
       const approver = { ...reader, roles: ["read", "approve"] };
       expect((await client.post("/o/updates/cancel", approver, { runId: "r" })).status).to.equal(200);
       expect(called).to.equal(1);
+    });
+  });
+
+  describe("commands", function () {
+    this.timeout(10000);
+    it("answer when the process exits even if a grandchild keeps the pipes open, and after a timeout kill", async () => {
+      const t0 = Date.now();
+      const r = await runCommand([process.execPath, "-e", "require('child_process').spawn(process.execPath, ['-e', 'setTimeout(()=>{}, 30000)'], { stdio: 'inherit', detached: true }).unref(); process.exit(3)"], { timeoutMs: 20000 });
+      expect(r.code).to.equal(3);
+      expect(Date.now() - t0).to.be.below(5000);
+      const t1 = Date.now();
+      const slow = await runCommand([process.execPath, "-e", "setTimeout(()=>{}, 30000)"], { timeoutMs: 300 });
+      expect(slow.timedOut).to.equal(true);
+      expect(Date.now() - t1).to.be.below(3000);
     });
   });
 
