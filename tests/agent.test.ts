@@ -953,6 +953,26 @@ describe("Node agent (activeagent)", () => {
       expect((await request("/o/status", { method: "POST" })).status).to.equal(405);
     });
 
+    it("says when each datum was read, and shows the node down once its last good status read is old", async () => {
+      const r = await request("/o/status");
+      expect(r.body.up).to.equal(true);
+      expect(Date.parse(r.body.readAt)).to.be.closeTo(Date.now(), 10000);
+      expect(r.body.ageSeconds).to.be.a("number");
+      const store = await request("/o/store");
+      expect(store.body).to.have.property("readAt");
+      expect(store.body).to.have.property("ageSeconds");
+      const node = agent.collect.node as any;
+      const kept = node.readAt;
+      node.readAt = Date.now() - 20000;
+      try {
+        const old = await request("/o/status");
+        expect(old.body.up).to.equal(false);
+        expect(old.body.ageSeconds).to.be.at.least(20);
+      } finally {
+        node.readAt = kept;
+      }
+    });
+
     it("reduces the node status and drops the node key", async () => {
       const r = await request("/o/status");
       expect(r.status).to.equal(200);

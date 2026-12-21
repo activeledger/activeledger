@@ -30,15 +30,20 @@ import { PublicConfig } from "./publicconfig";
 import { readPlainFile } from "./safefile";
 import { LogSummary, readLogSummary } from "./logs";
 
-/** A value read at most once per `ttlMs`; callers inside that share one read */
-class Cached<T> {
+/** A value read at most once per `ttlMs`; callers inside that share one read. `readAt` says when the value was read */
+export class Cached<T> {
   private at = 0;
   private value?: Promise<T>;
+  /** When the value held was read (ms), 0 before the first good read; a failed read leaves it */
+  public readAt = 0;
   constructor(private ttlMs: number, private read: () => Promise<T>) {}
   public get(now = Date.now()): Promise<T> {
     if (!this.value || now - this.at >= this.ttlMs) {
       this.at = now;
-      this.value = this.read().catch((e) => {
+      this.value = this.read().then((v) => {
+        this.readAt = Date.now();
+        return v;
+      }).catch((e) => {
         // A failed read is not kept for the whole ttl
         this.at = 0;
         throw e;

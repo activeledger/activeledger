@@ -28,9 +28,19 @@ import { ContractScope } from "@activeledger/activeutilities";
 import { AgentConfig, HostAccess, PROCESS_ACCESS, bindRefusal, nodePath, nodeRefusal, startRefusal } from "./config";
 import { Owner, OwnerAuth, cleanLabel, loadOwners } from "./auth";
 import { AuditInput, AuditLog, ChainCheck } from "./audit";
-import { Collectors } from "./collect";
+import { Cached, Collectors } from "./collect";
 
 const STATUS_NAMES = ["unrecognised", "pairing", "recognised", "unstable", "stable"];
+
+/** A node status read older than this is not shown as up */
+export const STATUS_STALE_MS = 15000;
+
+/**
+ * When a datum was read from its source and how old it is now. `asOf` on a
+ * response is the time of the answer; this is the time of the data.
+ */
+const readTime = (c: Cached<unknown>, now = Date.now()) =>
+  c.readAt ? { readAt: new Date(c.readAt).toISOString(), ageSeconds: Math.round((now - c.readAt) / 1000) } : { readAt: null, ageSeconds: null };
 
 /** Static files of the page, served without auth: they hold no node data */
 const UI_FILES: Record<string, string> = {
@@ -433,7 +443,11 @@ export class AgentServer {
     try {
       s = await this.collect.node.get();
     } catch (e: any) {
-      return { up: false, reason: String(e?.message ?? e), sentence: "The node is not answering on this machine." };
+      return { up: false, reason: String(e?.message ?? e), ...readTime(this.collect.node), sentence: "The node is not answering on this machine." };
+    }
+    const read = readTime(this.collect.node);
+    if (!this.collect.node.readAt || Date.now() - this.collect.node.readAt > STATUS_STALE_MS) {
+      return { up: false, reason: "no recent status read", ...read, sentence: "The node has not answered a status read recently." };
     }
     const pub = this.collect.publicConfig();
     const detail = !!s.node;
@@ -441,6 +455,7 @@ export class AgentServer {
     const statusName = STATUS_NAMES[s.status] ?? "unknown";
     return {
       up: true,
+      ...read,
       status: s.status,
       statusName,
       reference: s.reference,
@@ -509,6 +524,7 @@ const ROUTES: Record<string, Route> = {
       build: n.peer?.build ?? null,
     }));
     return {
+      ...readTime(agent.collect.node),
       left: s.left ?? null,
       right: s.right ?? null,
       home: neighbours.filter((n) => n.isHome).length,
@@ -543,13 +559,17 @@ const ROUTES: Record<string, Route> = {
     return { locks, logMentions: log.sync, logSource: log.source };
   },
 
-  "/o/store": async (agent) => agent.collect.store.get(),
+  "/o/store": async (agent) => {
+    const report = await agent.collect.store.get();
+    return { ...report, ...readTime(agent.collect.store) };
+  },
 
   "/o/resources": async (agent) => agent.collect.resources(),
 
   "/o/transactions": async (agent) => {
     const s = await agent.collect.node.get();
     return {
+      ...readTime(agent.collect.node),
       pending: s.pending ?? null,
       counters: s.transactions ?? null,
       reason: s.transactions ? undefined : "the node does not report transaction counters to this caller",

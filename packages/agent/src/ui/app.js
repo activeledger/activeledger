@@ -136,7 +136,7 @@ const render = (d) => {
   $("pill").className = `tag ${s.up ? (s.status === 4 ? "ok" : "warn") : "bad"}`;
 
   $("tiles").innerHTML = [
-    tile("Node", s.up ? "Up" : "Down", s.up ? `Status: ${s.statusName}` : "Not answering", s.up ? "ok" : "bad"),
+    tile("Node", s.up ? "Up" : "Down", `${s.up ? `Status: ${s.statusName}` : "Not answering"}${s.readAt ? `, read ${ago(Date.parse(s.readAt))}` : ""}`, s.up ? "ok" : "bad"),
     tile("Version", s.version || "–", `Build ${s.build ?? "–"}`),
     tile("Role", d.role?.known ? (d.role.supernode ? "Supernode" : "Node") : "–", d.role?.known ? (d.role.hybrid ? "Hybrids on" : "Hybrids off") : "No public config"),
     tile("Nodes home", q.configured ? `${q.home} of ${q.configured}` : "–", q.needed ? `${q.needed} needed for consensus` : "", q.reached === false ? "bad" : q.reached ? "ok" : ""),
@@ -156,6 +156,7 @@ const render = (d) => {
     : `<tr><td colspan="4" class="muted">No neighbours reported.</td></tr>`;
 
   const st = d.store || {};
+  $("store-age").textContent = st.readAt ? `read ${ago(Date.parse(st.readAt))}` : "";
   $("store").innerHTML = (st.databases || []).length
     ? st.databases.map((x) => `<tr>${td("Database", esc(x.name), "mono")}${td("Documents", x.error ? `<span class="bad">${esc(x.error)}</span>` : esc(x.docCount))}${td("Size", x.error ? "" : bytes(x.dataSize))}</tr>`).join("")
     : `<tr><td colspan="3" class="muted">${esc(st.reason || "No store information.")}</td></tr>`;

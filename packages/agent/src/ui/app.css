@@ -74,6 +74,7 @@ tr.event td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 .count { display: inline-block; font-size: 12px; padding: 0 7px; margin-left: 6px; border-radius: 99px; background: var(--soft); color: var(--ink); font-weight: 600; }
 pre.box { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; white-space: pre-wrap; word-break: break-all; }
 .hash { overflow-wrap: anywhere; }
+.small-h { font-size: 13px; font-weight: 400; }
 .row { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0; }
 .err { color: var(--bad); }
 @media (max-width: 900px) {
