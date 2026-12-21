@@ -105,6 +105,9 @@ const CONFIG_REFUSALS = (ok: any): [any, string][] => [
   [{ ...ok, approvals: { ...ok.approvals, cancelSeconds: 300 } }, "approvals.cancelSeconds must be"],
   [{ ...ok, health: { logFailCodes: [] } }, "logFailCodes"],
   [{ ...ok, node: { ...ok.node, pidFile: "" } }, "node.pidFile is required"],
+  [{ ...ok, preflight: { minFreeBytes: "1G" } }, "preflight.minFreeBytes must be a whole number"],
+  [{ ...ok, preflight: { minFreeBytes: 1, minFreeMemBytes: "1G" } }, "preflight.minFreeMemBytes must be a whole number"],
+  [{ ...ok, health: { ...ok.health, timeoutSeconds: "x" } }, "health.timeoutSeconds must be a number"],
   [{ ...ok, profile: { file: "/etc/activeledger/profile.json", signers: SIGNERS, threshold: "x" } }, "profile.signers and profile.threshold are required"],
   [{ ...ok, roll: { start: "02:00", timezone: "UTC", order: ["n"], slotMinutes: "x" } }, "roll.slotMinutes must be"],
   [{ ...ok, health: { ...ok.health, ownerCheck: "no" } }, "health.ownerCheck must be true or false"],
@@ -767,6 +770,11 @@ describe("Updater (activeupdate)", () => {
       fs.writeFileSync(file, JSON.stringify({ ...v1, signatures: [{ signer: "r1", sig: sig(v1) }] }));
       expect(() => loadProfile(file, SIGNERS, 1)).to.throw("schemaVersion");
       expect(() => loadProfile(file, SIGNERS, "x" as any)).to.throw("whole number");
+      for (const t of ["x", 0, 121]) {
+        const timed = { ...body, components: { gateway: { kind: "external", handler, timeouts: { preflight: t } } } };
+        fs.writeFileSync(file, JSON.stringify({ ...timed, signatures: [{ signer: "r1", sig: sig(timed) }] }));
+        expect(() => loadProfile(file, SIGNERS, 1)).to.throw("timeouts.preflight must be a whole number of seconds from 1 to 120");
+      }
     });
   });
 

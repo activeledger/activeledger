@@ -262,6 +262,22 @@ export const configRefusal = (c: UpdaterConfig): string | undefined => {
     return "agentHello must be an http URL on loopback";
   }
   if (!path.isAbsolute(c.npmrc)) return "npmrc must be an absolute path";
+  // Numbers are numbers: a string such as "1G" would make every comparison false
+  const whole: [string, unknown][] = [
+    ["port", c.port],
+    ["preflight.minFreeBytes", c.preflight.minFreeBytes],
+    ["preflight.minFreeMemBytes", c.preflight.minFreeMemBytes ?? 0],
+    ["health.maxFailed", c.health.maxFailed],
+    ["health.pollMs", c.health.pollMs],
+    ["node.commandTimeoutMs", c.node.commandTimeoutMs],
+    ["backupsKeep", c.backupsKeep],
+    ["handler.maxOutputBytes", c.handler.maxOutputBytes],
+    ["catalog.threshold", c.catalog.threshold],
+  ];
+  for (const [key, v] of whole) if (!Number.isSafeInteger(v) || (v as number) < 0) return `${key} must be a whole number, 0 or more`;
+  for (const [key, v] of [["health.timeoutSeconds", c.health.timeoutSeconds], ["health.cleanLogSeconds", c.health.cleanLogSeconds]] as const) {
+    if (typeof v !== "number" || !Number.isFinite(v) || v < 0) return `${key} must be a number, 0 or more`;
+  }
   for (const id of Object.keys(c.components)) {
     if (!/^\d+\.\d+\.\d+$/.test(String(c.catalog.minVersions?.[id] ?? ""))) return `catalog.minVersions.${id} must be x.y.z`;
   }

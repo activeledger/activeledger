@@ -625,7 +625,8 @@ export class Updater {
     const st = fs.statfsSync(this.config.installRoot);
     const free = Number(st.bavail) * Number(st.bsize);
     if (free < this.config.preflight.minFreeBytes) throw new StepFailure("PRECONDITION", `${free} bytes free in the install folder; ${this.config.preflight.minFreeBytes} needed`);
-    const mem = os.freemem();
+    // Memory the host can give (cgroup-aware where node offers it)
+    const mem = typeof (process as any).availableMemory === "function" ? Number((process as any).availableMemory()) : os.freemem();
     if (mem < (this.config.preflight.minFreeMemBytes ?? 0)) throw new StepFailure("PRECONDITION", `${mem} bytes of memory free; ${this.config.preflight.minFreeMemBytes} needed`);
     checks.push("disk space");
     // A first install has no running node to check

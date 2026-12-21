@@ -135,6 +135,10 @@ export const loadProfile = (file: string, signers: Signer[], threshold: number):
       throw new Error(`component ${id}: handler must be an argument array starting with an absolute path`);
     }
     c.timeouts = c.timeouts ?? {};
+    for (const [phase, sec] of Object.entries<any>(c.timeouts)) {
+      const cap = PHASE_CAPS_MS[phase as HandlerPhase];
+      if (!cap || !Number.isInteger(sec) || sec < 1 || sec * 1000 > cap) throw new Error(`component ${id}: timeouts.${phase} must be a whole number of seconds from 1 to ${cap ? cap / 1000 : "the phase cap"}`);
+    }
     c.allowHosts = Array.isArray(c.allowHosts) ? c.allowHosts : [];
     c.maxBytes = Number.isSafeInteger(c.maxBytes) && c.maxBytes > 0 ? c.maxBytes : 256 * 1024 * 1024;
     c.signers = Array.isArray(c.signers) ? c.signers.filter((x: unknown) => typeof x === "string") : [];
