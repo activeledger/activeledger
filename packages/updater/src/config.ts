@@ -350,6 +350,17 @@ export const PROCESS_UPDATER_ACCESS: UpdaterAccess = {
   exists: (file) => fs.existsSync(file),
 };
 
+/** The file itself or the first folder above it, up to /, that the updater's user can write; undefined when none */
+export const writableInChain = (file: string, access: UpdaterAccess): string | undefined => {
+  let p = path.resolve(file);
+  for (;;) {
+    if (access.exists(p) && access.canWrite(p)) return p;
+    const up = path.dirname(p);
+    if (up === p) return undefined;
+    p = up;
+  }
+};
+
 /**
  * The updater runs as the node user, the owner of the install folder: not
  * root, unable to write its own config or the folder holding it, or the
@@ -358,18 +369,24 @@ export const PROCESS_UPDATER_ACCESS: UpdaterAccess = {
  */
 export const updaterStartRefusal = (c: UpdaterConfig, access: UpdaterAccess = PROCESS_UPDATER_ACCESS): string | undefined => {
   if (access.uid() === 0) return "the updater must not run as root; run it as the node user, the owner of the install folder";
-  if (c.configFile && (access.canWrite(c.configFile) || access.canWrite(path.dirname(c.configFile)))) {
-    return `the updater's config file (${c.configFile}) or its folder is writable by the updater's user; they must be owned by root and read only to it`;
+  if (c.configFile && writableInChain(c.configFile, access)) {
+    return `the updater's config file (${c.configFile}) or a folder above it (${writableInChain(c.configFile, access)}) is writable by the updater's user; they must be owned by root and read only to it`;
+  }
+  // Every other file the updater trusts, and every folder above it
+  for (const [what, file] of [
+    ["the profile", c.profile.file],
+    ["the catalog file", c.catalog.file],
+    ["the registry CA", c.registryCa],
+  ] as const) {
+    const w = file ? writableInChain(file, access) : undefined;
+    if (w) return `${what} (${file}) or a folder above it (${w}) is writable by the updater's user; they must be owned by root`;
   }
   if (!access.exists(c.approvals.passkeys)) return `the passkey copy (${c.approvals.passkeys}) was not found; the agent writes it`;
   if (access.canWrite(c.approvals.passkeys)) return `the passkey copy (${c.approvals.passkeys}) is writable by the updater's user; it must be read only to it`;
   if (!access.exists(c.installRoot) || !access.canWrite(c.installRoot)) return `the install folder (${c.installRoot}) must exist and be writable by the updater's user`;
-  if (c.profile.file && (access.canWrite(c.profile.file) || access.canWrite(path.dirname(c.profile.file)))) {
-    return `the profile (${c.profile.file}) or its folder is writable by the updater's user; they must be owned by root`;
-  }
   if (Object.keys(c.components).length) {
     if (!access.exists(c.npmrc)) return `the npmrc (${c.npmrc}) was not found; it pins the registry for npm ci`;
-    if (access.canWrite(c.npmrc) || access.canWrite(path.dirname(c.npmrc))) return `the npmrc (${c.npmrc}) or its folder is writable by the updater's user; they must be owned by root`;
+    if (writableInChain(c.npmrc, access)) return `the npmrc (${c.npmrc}) or a folder above it (${writableInChain(c.npmrc, access)}) is writable by the updater's user; they must be owned by root`;
     let lines: string[] = [];
     try {
       lines = fs.readFileSync(c.npmrc, "utf8").split(/\r?\n/).map((l) => l.trim());

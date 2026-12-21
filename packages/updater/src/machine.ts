@@ -28,7 +28,7 @@ import * as path from "path";
 import { createHash, createPublicKey, randomBytes, verify } from "crypto";
 import { ActiveCrypto } from "@activeledger/activecrypto";
 import { ApprovalRecord, AuditEntry, AuditLog, localTime, windowRefusal } from "@activeledger/activeagent";
-import { UpdaterConfig } from "./config";
+import { UpdaterConfig, PROCESS_UPDATER_ACCESS, UpdaterAccess, writableInChain } from "./config";
 import { Catalog, CatalogEntry, CatalogError, StoredSequence, availableUpdate, compareVersions, entryRefusal, findEntry, verifyCatalog } from "./catalog";
 import { FetchError, TARBALL_TYPES, fetchJson, fetchVerified, tarballUrl } from "./fetch";
 import { listTarball } from "./tarball";
@@ -123,6 +123,8 @@ export interface UpdaterOptions {
   ca?: string;
   /** How the status ownership check reads /proc (tests) */
   proc?: ProcReader;
+  /** How the handler executables are checked for writability (tests) */
+  access?: UpdaterAccess;
 }
 
 export class Updater {
@@ -226,6 +228,11 @@ export class Updater {
     if (stored && profile.sequence < stored.sequence) throw new Error(`the profile's sequence ${profile.sequence} is lower than ${stored.sequence}, already seen`);
     if (stored && profile.sequence === stored.sequence && hash !== stored.hash) throw new Error(`the profile's sequence ${profile.sequence} was seen with other content`);
     if (!stored || profile.sequence > stored.sequence) writeJsonAtomic(file, { sequence: profile.sequence, hash });
+    // A handler the updater's user could change, or in a folder it could write, is refused
+    for (const [id, comp] of Object.entries(profile.components)) {
+      const w = writableInChain(comp.handler[0], this.opts.access ?? PROCESS_UPDATER_ACCESS);
+      if (w) throw new Error(`component ${id}: the handler ${comp.handler[0]} or a folder above it (${w}) is writable by the updater's user`);
+    }
     return profile;
   }
 

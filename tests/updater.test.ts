@@ -88,6 +88,9 @@ const fakeProc = (v4: string, v6: string, procs: Record<string, { sockets: strin
   },
 });
 
+/** A host where the updater can write nothing above its handlers */
+const SEALED = { uid: () => 1000, canWrite: () => false, exists: () => true };
+
 /** Configs the updater refuses, each with the words of its refusal */
 const CONFIG_REFUSALS = (ok: any): [any, string][] => [
   [{ ...ok, approvals: { ...ok.approvals, thresholds: { update: 1 } } }, "approvals.thresholds.rollback is required"],
@@ -665,6 +668,10 @@ describe("Updater (activeupdate)", () => {
       expect(updaterStartRefusal(c, host())).to.equal(undefined);
       expect(updaterStartRefusal(c, host({ uid: () => 0 }))).to.include("must not run as root");
       expect(updaterStartRefusal(c, host({ canWrite: (f: string) => f === "/etc/activeledger" || f === "/opt/al" }))).to.include("config file");
+      // Every folder above counts, and the catalog file and registry CA too
+      expect(updaterStartRefusal(c, host({ canWrite: (f: string) => f === "/etc" || f === "/opt/al" }))).to.include("a folder above it (/etc)");
+      expect(updaterStartRefusal({ ...c, catalog: { ...c.catalog, file: "/srv/cat/catalog.json" } }, host({ canWrite: (f: string) => f === "/srv/cat" || f === "/opt/al" }))).to.include("the catalog file");
+      expect(updaterStartRefusal({ ...c, registryCa: "/srv/ca/ca.pem" }, host({ canWrite: (f: string) => f === "/srv" || f === "/opt/al" }))).to.include("the registry CA");
       expect(updaterStartRefusal(c, host({ canWrite: (f: string) => f.endsWith("passkeys.json") || f === "/opt/al" }))).to.include("passkey copy");
       expect(updaterStartRefusal(c, host({ exists: (f: string) => !f.endsWith("passkeys.json") }))).to.include("was not found");
       expect(updaterStartRefusal(c, host({ canWrite: () => false }))).to.include("install folder");
@@ -1209,7 +1216,7 @@ describe("Updater (activeupdate)", () => {
       config.firstInstall = ["gateway"];
       const sha = "c".repeat(64);
       fs.writeFileSync(config.catalog.file, JSON.stringify(signed(baseCatalog([{ component: "gateway", kind: "external", version: "2.4.0", target: TARGET, integrity: undefined, sha256: sha }], { sequence: 6 }))));
-      const u = new Updater(config, { ca });
+      const u = new Updater(config, { ca, access: SEALED });
       const gatewayApproval = () => makeApproval([owner], { version: "2.4.0", sha256: sha, params: { component: "gateway", integrity: null } });
       // No signers pinned for the component, or signers that did not sign the catalog: refused
       for (const [gateway, why] of [[{}, "pins no signers"], [{ signers: ["r3"] }, "the catalog has 0"], [{ signers: ["r1", "r2", "r3"], threshold: 3 }, "needs 3"]] as const) {
@@ -1246,7 +1253,7 @@ describe("Updater (activeupdate)", () => {
         fs.writeFileSync(calls, "");
         state.run = { ...state.history.at(-1), phase: "health", outcome: "running", endedAt: null, error: null };
         fs.writeFileSync(stateFile, JSON.stringify(state));
-        const again = new Updater(config, { ca });
+        const again = new Updater(config, { ca, access: SEALED });
         again.resume();
         await again.settled();
         expect((await again.status()).run.outcome).to.equal(outcome);
@@ -1256,7 +1263,7 @@ describe("Updater (activeupdate)", () => {
       fs.writeFileSync(mode, "ok");
       const sha25 = "d".repeat(64);
       fs.writeFileSync(config.catalog.file, JSON.stringify(signed(baseCatalog([{ component: "gateway", kind: "external", version: "2.5.0", target: TARGET, integrity: undefined, sha256: sha25 }], { sequence: 7 }))));
-      const u2 = new Updater(config, { ca });
+      const u2 = new Updater(config, { ca, access: SEALED });
       await u2.start(makeApproval([owner], { version: "2.5.0", sha256: sha25, params: { component: "gateway", integrity: null } }));
       await u2.settled();
       expect((await u2.status()).run).to.include({ outcome: "done" });
@@ -1269,6 +1276,8 @@ describe("Updater (activeupdate)", () => {
       const applied = fs.readFileSync(calls, "utf8").trim().split("\n").map((l) => JSON.parse(l)).find((r) => r.phase === "apply");
       expect(applied.approval.action).to.equal("rollback");
       expect(applied.backup).to.deep.equal({ sha256: "b".repeat(64), id: "before-2.5.0" });
+      // A handler in a folder the updater's user can write is refused
+      expect(() => (new Updater(config, { ca }) as any).profile()).to.throw("is writable by the updater's user");
       // An older signed profile, or the same sequence with other content, is refused
       writeProfile({}, 1);
       expect(() => (u as any).profile()).to.throw("lower than");
