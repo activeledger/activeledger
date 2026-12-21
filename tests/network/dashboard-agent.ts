@@ -102,7 +102,8 @@ async function main(): Promise<number> {
       check(new Set(fingerprints).size === 1, `the same config fingerprint on every node (${fingerprints.join(", ")})`);
 
       const store = (await get(port, "/o/store")).body;
-      check(store.reachable === true && store.databases.some((d: any) => d.docCount > 0), "/o/store reads the store");
+      // The self-hosted store reports no document count: shown as unknown (null), never 0
+      check(store.reachable === true && store.databases.length > 0 && store.databases.every((d: any) => d.docCount === null && typeof d.dataSize === "number"), "/o/store reads the store");
 
       check((await get(port, "/o/status?id=a:volatile")).status === 403, "volatile paths are refused with the flag off");
 

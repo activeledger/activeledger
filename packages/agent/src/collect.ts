@@ -253,7 +253,8 @@ export class Collectors {
         reachable = true;
         databases.push({
           name,
-          docCount: Number(info.doc_count) || 0,
+          // The self-hosted store does not report a count; null is shown as unknown, never as 0
+          docCount: typeof info.doc_count === "number" ? info.doc_count : null,
           dataSize: Number(info.data_size) || 0,
         });
       } catch (e: any) {
@@ -277,5 +278,5 @@ export interface ResourceReport {
 export interface StoreReport {
   reachable: boolean | null;
   reason?: string;
-  databases: Array<{ name: string; docCount?: number; dataSize?: number; error?: string }>;
+  databases: Array<{ name: string; docCount?: number | null; dataSize?: number; error?: string }>;
 }

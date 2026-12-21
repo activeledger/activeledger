@@ -164,7 +164,7 @@ const render = (d) => {
   const st = d.store || {};
   $("store-age").textContent = st.readAt ? `read ${ago(Date.parse(st.readAt))}` : "";
   $("store").innerHTML = (st.databases || []).length
-    ? st.databases.map((x) => `<tr>${td("Database", esc(x.name), "mono")}${td("Documents", x.error ? `<span class="bad">${esc(x.error)}</span>` : esc(x.docCount))}${td("Size", x.error ? "" : bytes(x.dataSize))}</tr>`).join("")
+    ? st.databases.map((x) => `<tr>${td("Database", esc(x.name), "mono")}${td("Documents", x.error ? `<span class="bad">${esc(x.error)}</span>` : (x.docCount === null || x.docCount === undefined ? `<span class="muted">unknown</span>` : esc(x.docCount)))}${td("Size", x.error ? "" : bytes(x.dataSize))}</tr>`).join("")
     : `<tr><td colspan="3" class="muted">${esc(st.reason || "No store information.")}</td></tr>`;
 
   const cfg = d.config || {};

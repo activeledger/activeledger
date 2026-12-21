@@ -12,6 +12,7 @@ import { LiveHub, LiveMessage, LiveTrees, UpstreamOpener, Viewer, reduceRow, sto
 import { MAX_LIST_ROWS, filterProxied, proxyTarget } from "../packages/agent/src/proxy";
 import { publicConfig, selfEntry, writePublicConfig } from "../packages/agent/src/publicconfig";
 import { AgentServer } from "../packages/agent/src/server";
+import { Collectors } from "../packages/agent/src/collect";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "agent-views-"));
 const SEPARATE_USER: HostAccess = { uid: () => 1001, exists: () => true, canRead: (f) => f.endsWith("config.public.json"), canWrite: () => false, groups: () => ["al-agent"], platform: () => "linux", status: () => "Name:\tnode\nCapEff:\t0000000000000000\n" };
@@ -240,6 +241,21 @@ describe("Node agent, slice 2 views", () => {
       expect(rows).to.deep.equal([
         ["umid:1795000000001,u1", { revsOut: {} }],
         ["1795000000000-1,u1", { name: "e" }],
+      ]);
+    });
+  });
+
+  describe("store report", () => {
+    it("shows the document count as unknown when the store does not report one, never as 0", async () => {
+      const srv = http.createServer((req, res) => res.end(JSON.stringify(req.url === "/counted" ? { doc_count: 7, data_size: 10 } : { db_name: "x", data_size: 99 })));
+      await new Promise<void>((r) => srv.listen(0, "127.0.0.1", () => r()));
+      const dir = tmp();
+      writePublicConfig({ db: { selfhost: { port: (srv.address() as any).port }, database: "activeledger", event: "counted" }, dashboard: { enabled: true } }, path.join(dir, "owner", "config.public.json"));
+      const report = await new Collectors({ ...AGENT_DEFAULTS, nodeDir: dir }).store.get();
+      await new Promise((r) => srv.close(r));
+      expect(report.databases).to.deep.equal([
+        { name: "activeledger", docCount: null, dataSize: 99 },
+        { name: "counted", docCount: 7, dataSize: 10 },
       ]);
     });
   });

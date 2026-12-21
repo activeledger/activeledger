@@ -134,7 +134,7 @@ All routes return `asOf`, the time of the answer. Routes that read through a cac
 | `/o/connections` | node `GET /a/status`: neighbour reference, home, state, reason, P2P, version and build from their hello | 5 s cache |
 | `/o/transactions` | node `GET /a/status`: pending, and committed and failed per minute over the last hour | 5 s cache |
 | `/o/sync` | node `GET /a/locks` (counts and oldest queue age only) and SPI and catch-up mentions in the log | 5 s and 10 s caches |
-| `/o/store` | store `GET /<db>` on its loopback port for the node's three databases: document count and size | 5 min cache (size walks the folder) |
+| `/o/store` | store `GET /<db>` on its loopback port for the node's three databases: size, and the document count when the store reports one (the self-hosted store does not: shown as unknown) | 5 min cache (size walks the folder) |
 | `/o/resources` | `os`, `/proc/meminfo`, `/proc/<pid>/status` for the pids in `.PID`, `statfs` of the node folder, restarts from `.STATS` | per request; never touches the node |
 | `/o/config` | the public config: fingerprint and reduced fields | per request |
 | `/o/logs/summary` | the last `logTailBytes` of the log file: counts by level, error code and known message; never line text | 10 s cache |
