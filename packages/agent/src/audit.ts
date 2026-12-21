@@ -27,7 +27,8 @@ import { createHash } from "crypto";
 import { ActiveCrypto } from "@activeledger/activecrypto";
 
 export interface AuditInput {
-  owner: { label?: string; keyHash: string | null };
+  /** keyHash is set only for a key pinned on this node; `claimed` marks a request naming a key that is not */
+  owner: { label?: string; keyHash: string | null; claimed?: "unpinned" };
   action: string;
   request?: { method: string; path: string };
   result: string | number;
@@ -41,7 +42,34 @@ export interface AuditEntry extends AuditInput {
   hash: string;
 }
 
+export interface ChainBreak {
+  /** The segment file name and line (from 1) */
+  file: string;
+  line: number;
+  seq?: number;
+  reason: string;
+}
+
+export interface ChainCheck {
+  ok: boolean;
+  count: number;
+  /** The last entry: the page keeps it to notice the log going backwards */
+  head?: { seq: number; hash: string };
+  /** Every link that does not hold (the first 100); the entries are still returned */
+  breaks: ChainBreak[];
+}
+
+export interface AuditOptions {
+  /** The current file is rotated to a numbered segment once it reaches this size */
+  maxBytes?: number;
+  /** How long an append waits for another writer's lock */
+  lockTimeoutMs?: number;
+}
+
 const GENESIS = "0".repeat(64);
+const MAX_BREAKS = 100;
+/** Entries kept in memory after the checkpoint, so `/o/audit` reads only what was added since */
+const RECENT = 500;
 
 /** The hash of an entry: sha256 of its canonical JSON without `hash` */
 export const entryHash = (entry: Omit<AuditEntry, "hash"> & { hash?: string }): string => {
@@ -49,8 +77,27 @@ export const entryHash = (entry: Omit<AuditEntry, "hash"> & { hash?: string }): 
   return createHash("sha256").update(ActiveCrypto.canonicalJson(rest)).digest("hex");
 };
 
-/** Reads the last complete line of a file without reading all of it */
-const lastLine = (file: string): string | undefined => {
+const sleep = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+const parse = (line: string): AuditEntry | undefined => {
+  try {
+    const e = JSON.parse(line);
+    return e && typeof e === "object" && typeof e.hash === "string" && Number.isInteger(e.seq) ? e : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+const sizeOf = (file: string): number => {
+  try {
+    return fs.statSync(file).size;
+  } catch {
+    return 0;
+  }
+};
+
+/** The last entry that parses in the final 64 KiB of a file */
+const lastEntry = (file: string): AuditEntry | undefined => {
   let fd: number;
   try {
     fd = fs.openSync(file, "r");
@@ -59,101 +106,344 @@ const lastLine = (file: string): string | undefined => {
   }
   try {
     const size = fs.fstatSync(fd).size;
-    if (!size) return undefined;
     const length = Math.min(size, 64 * 1024);
     const buffer = Buffer.alloc(length);
     fs.readSync(fd, buffer, 0, length, size - length);
-    const lines = buffer.toString("utf8").split("\n").filter((l) => l.trim());
-    return lines[lines.length - 1];
+    const lines = buffer.toString("utf8").split("\n");
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const e = lines[i].trim() ? parse(lines[i]) : undefined;
+      if (e) return e;
+    }
+    return undefined;
   } finally {
     fs.closeSync(fd);
   }
 };
 
-/**
- * The audit log: one JSON object per line, opened for append only, each
- * entry carrying the hash of the one before. A changed, removed or
- * reordered line breaks the chain, which `verify` reports.
- */
-export class AuditLog {
-  private seq = 0;
-  private prev = GENESIS;
+/** Rotated segments of `file`, oldest first: `<file>.<12-digit last seq>` */
+export const auditSegments = (file: string): string[] => {
+  const dir = path.dirname(file);
+  const base = path.basename(file);
+  let names: string[];
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return [];
+  }
+  return names
+    .filter((n) => n.startsWith(base + ".") && /^\d{12}$/.test(n.slice(base.length + 1)))
+    .sort()
+    .map((n) => path.join(dir, n));
+};
 
-  constructor(private file: string) {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    const last = lastLine(file);
-    if (last) {
-      const entry = JSON.parse(last) as AuditEntry;
-      this.seq = entry.seq;
+/** Walks lines of one file and checks each link, from a starting seq and hash */
+class Walker {
+  public count = 0;
+  public breaks: ChainBreak[] = [];
+  public broken = 0;
+  constructor(public seq = 0, public prev = GENESIS, private keep = Infinity, public entries: AuditEntry[] = []) {}
+
+  public lines(file: string, text: string, firstLine = 1): void {
+    const lines = text.split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      if (!lines[i].trim()) continue;
+      const entry = parse(lines[i]);
+      const at = { file: path.basename(file), line: firstLine + i };
+      if (!entry) {
+        this.fault({ ...at, reason: "not an audit entry" });
+        continue;
+      }
+      const reason =
+        entry.prev !== this.prev
+          ? "prev does not match the entry before"
+          : entry.seq !== this.seq + 1
+            ? "seq out of order"
+            : entry.hash !== entryHash(entry)
+              ? "hash does not match the entry"
+              : undefined;
+      if (reason) this.fault({ ...at, seq: entry.seq, reason });
+      // Carry on from this entry, so one break does not hide what follows
       this.prev = entry.hash;
+      this.seq = entry.seq;
+      this.count++;
+      this.entries.push(entry);
+      if (this.entries.length > this.keep) this.entries.splice(0, this.entries.length - this.keep);
     }
   }
 
-  public append(input: AuditInput, now: Date = new Date()): AuditEntry {
-    const base = { seq: this.seq + 1, time: now.toISOString(), ...input, prev: this.prev };
+  private fault(b: ChainBreak): void {
+    this.broken++;
+    if (this.breaks.length < MAX_BREAKS) this.breaks.push(b);
+  }
+
+  public check(): ChainCheck {
+    return {
+      ok: this.broken === 0,
+      count: this.count,
+      ...(this.count ? { head: { seq: this.seq, hash: this.prev } } : {}),
+      breaks: this.breaks,
+    };
+  }
+}
+
+/**
+ * The audit log: one JSON object per line, each entry carrying the hash of
+ * the one before. A changed, removed or reordered line breaks the chain,
+ * which `verify` reports. The current file is rotated to a numbered segment
+ * at `maxBytes`; the chain runs on across segments, so the first entry of a
+ * segment carries the head hash of the one before.
+ *
+ * Every append takes `<file>.lock` and reads the last entry from the file
+ * under it, so the agent and `activeagent owner-add` can both write.
+ */
+export class AuditLog {
+  private readonly maxBytes: number;
+  private readonly lockTimeoutMs: number;
+  /** How far `/o/audit` has checked: the current file's inode and offset, and the chain state there */
+  private checkpoint?: { ino: number; offset: number; line: number; walker: Walker };
+
+  constructor(private file: string, options: AuditOptions = {}) {
+    this.maxBytes = options.maxBytes ?? 4 * 1024 * 1024;
+    this.lockTimeoutMs = options.lockTimeoutMs ?? 5000;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+  }
+
+  /** Runs `fn` holding the lock file; a lock left by a process that has gone is removed */
+  private locked<T>(fn: () => T): T {
+    const lock = `${this.file}.lock`;
+    const deadline = Date.now() + this.lockTimeoutMs;
+    for (;;) {
+      try {
+        const fd = fs.openSync(lock, "wx", 0o600);
+        fs.writeSync(fd, String(process.pid));
+        fs.closeSync(fd);
+        break;
+      } catch (e: any) {
+        if (e?.code !== "EEXIST") throw e;
+      }
+      if (this.lockIsStale(lock)) {
+        try {
+          fs.unlinkSync(lock);
+        } catch {
+          // Another writer removed it first
+        }
+        continue;
+      }
+      if (Date.now() > deadline) throw new Error(`audit log is locked (${lock})`);
+      sleep(5);
+    }
+    try {
+      return fn();
+    } finally {
+      try {
+        fs.unlinkSync(lock);
+      } catch {
+        // Already gone
+      }
+    }
+  }
+
+  private lockIsStale(lock: string): boolean {
+    try {
+      const pid = Number(fs.readFileSync(lock, "utf8"));
+      if (pid > 0) {
+        try {
+          process.kill(pid, 0);
+        } catch (e: any) {
+          if (e?.code === "ESRCH") return true;
+        }
+      }
+      return Date.now() - fs.statSync(lock).mtimeMs > 30000;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Cuts an incomplete last line (a write that did not finish) back to the
+   * last whole line. Returns the bytes removed. Call holding the lock.
+   */
+  private cutTornLine(): number {
+    let fd: number;
+    try {
+      fd = fs.openSync(this.file, "r+");
+    } catch {
+      return 0;
+    }
+    try {
+      const size = fs.fstatSync(fd).size;
+      if (!size) return 0;
+      const last = Buffer.alloc(1);
+      fs.readSync(fd, last, 0, 1, size - 1);
+      if (last[0] === 0x0a) return 0;
+      // Find the last newline, reading back in blocks
+      let end = 0;
+      for (let pos = size; pos > 0 && !end; ) {
+        const length = Math.min(pos, 64 * 1024);
+        pos -= length;
+        const buffer = Buffer.alloc(length);
+        fs.readSync(fd, buffer, 0, length, pos);
+        const nl = buffer.lastIndexOf(0x0a);
+        if (nl >= 0) end = pos + nl + 1;
+      }
+      fs.ftruncateSync(fd, end);
+      fs.fsyncSync(fd);
+      return size - end;
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+
+  /** The last entry written: in the current file, or the newest segment after a rotation */
+  private tail(): AuditEntry | undefined {
+    const current = lastEntry(this.file);
+    if (current) return current;
+    const segments = auditSegments(this.file);
+    return segments.length ? lastEntry(segments[segments.length - 1]) : undefined;
+  }
+
+  private write(input: AuditInput, now: Date): AuditEntry {
+    const last = this.tail();
+    if (last && sizeOf(this.file) >= this.maxBytes) {
+      fs.renameSync(this.file, `${this.file}.${String(last.seq).padStart(12, "0")}`);
+    }
+    const base = {
+      seq: (last?.seq ?? 0) + 1,
+      time: now.toISOString(),
+      ...input,
+      ...(input.detail !== undefined ? { detail: String(input.detail).slice(0, 256) } : {}),
+      prev: last?.hash ?? GENESIS,
+    };
     const entry: AuditEntry = { ...base, hash: entryHash(base) };
-    // "a" is O_APPEND: every write goes to the end, whatever else has the file open
+    const created = !fs.existsSync(this.file);
+    // "a" is O_APPEND: every write goes to the end
     const fd = fs.openSync(this.file, "a", 0o600);
     try {
+      if (created && process.getuid?.() === 0) {
+        // Written by root (owner-add under sudo): give a new file to the folder's owner, the agent user
+        const dir = fs.statSync(path.dirname(this.file));
+        fs.fchownSync(fd, dir.uid, dir.gid);
+      }
       fs.writeSync(fd, JSON.stringify(entry) + "\n");
       fs.fsyncSync(fd);
     } finally {
       fs.closeSync(fd);
     }
-    this.seq = entry.seq;
-    this.prev = entry.hash;
     return entry;
+  }
+
+  public append(input: AuditInput, now: Date = new Date()): AuditEntry {
+    return this.locked(() => {
+      const cut = this.cutTornLine();
+      if (cut) this.write(recoveredEntry(cut), now);
+      return this.write(input, now);
+    });
+  }
+
+  /**
+   * At start: cut an incomplete last line (writing a `recovered` entry),
+   * check the whole chain, and write the result as a `start` entry.
+   */
+  public start(now: Date = new Date()): ChainCheck {
+    return this.locked(() => {
+      const cut = this.cutTornLine();
+      if (cut) this.write(recoveredEntry(cut), now);
+      const chain = AuditLog.verify(this.file, 0).chain;
+      this.write(
+        {
+          owner: { label: "agent", keyHash: null },
+          action: "start",
+          result: chain.ok ? "chain intact" : "chain broken",
+          detail: `${chain.count} entries checked, ${chain.breaks.length} breaks`,
+        },
+        now
+      );
+      return chain;
+    });
+  }
+
+  /** Checks what was added since the checkpoint; the whole chain the first time, or when the file was replaced */
+  private advance(): Walker {
+    let stat: fs.Stats | undefined;
+    try {
+      stat = fs.statSync(this.file);
+    } catch {
+      stat = undefined;
+    }
+    const cp = this.checkpoint;
+    if (cp && stat && stat.ino === cp.ino && stat.size >= cp.offset) {
+      Object.assign(cp, this.readFrom(this.file, cp.offset, cp.line, cp.walker));
+      return cp.walker;
+    }
+    if (cp) {
+      // Rotated since: finish the old file (now a segment), then any later segments and the new file
+      const segments = auditSegments(this.file);
+      const i = segments.findIndex((s) => fs.statSync(s).ino === cp.ino);
+      if (i >= 0 && fs.statSync(segments[i]).size >= cp.offset) {
+        this.readFrom(segments[i], cp.offset, cp.line, cp.walker);
+        for (const later of segments.slice(i + 1)) this.readFrom(later, 0, 1, cp.walker);
+        const at = stat ? this.readFrom(this.file, 0, 1, cp.walker) : { offset: 0, line: 1 };
+        this.checkpoint = { ino: stat?.ino ?? -1, ...at, walker: cp.walker };
+        return cp.walker;
+      }
+    }
+    const walker = new Walker(0, GENESIS, RECENT);
+    for (const segment of auditSegments(this.file)) this.readFrom(segment, 0, 1, walker);
+    const at = stat ? this.readFrom(this.file, 0, 1, walker) : { offset: 0, line: 1 };
+    this.checkpoint = { ino: stat?.ino ?? -1, ...at, walker };
+    return walker;
+  }
+
+  /** Reads whole lines from `offset` (line number `line`); returns where the next read starts */
+  private readFrom(file: string, offset: number, line: number, walker: Walker): { offset: number; line: number } {
+    const size = sizeOf(file);
+    if (size <= offset) return { offset, line };
+    const fd = fs.openSync(file, "r");
+    try {
+      const buffer = Buffer.alloc(size - offset);
+      fs.readSync(fd, buffer, 0, buffer.length, offset);
+      const end = buffer.lastIndexOf(0x0a) + 1;
+      if (!end) return { offset, line };
+      const text = buffer.subarray(0, end).toString("utf8");
+      walker.lines(file, text, line);
+      return { offset: offset + end, line: line + text.split("\n").length - 1 };
+    } finally {
+      fs.closeSync(fd);
+    }
   }
 
   /**
    * At most `limit` entries after `after` (by seq), or the latest `limit`
-   * when `after` is not given, and the chain check over the whole file
+   * when `after` is not given, and the chain check. Reads only what was
+   * added since the last call.
    */
   public read(after: number | undefined, limit = 200): { entries: AuditEntry[]; chain: ChainCheck } {
-    const { entries, chain } = AuditLog.verify(this.file);
-    return {
-      entries: after === undefined ? entries.slice(-limit) : entries.filter((e) => e.seq > after).slice(0, limit),
-      chain,
-    };
-  }
-
-  /** Walks the file and checks every link */
-  public static verify(file: string): { entries: AuditEntry[]; chain: ChainCheck } {
-    const entries: AuditEntry[] = [];
-    if (!fs.existsSync(file)) return { entries, chain: { ok: true, count: 0 } };
-    const lines = fs.readFileSync(file, "utf8").split("\n").filter((l) => l.trim());
-    let prev = GENESIS;
-    let seq = 0;
-    for (let i = 0; i < lines.length; i++) {
-      let entry: AuditEntry;
-      try {
-        entry = JSON.parse(lines[i]);
-      } catch {
-        return { entries, chain: { ok: false, count: entries.length, brokenAtLine: i + 1, reason: "not JSON" } };
-      }
-      const reason =
-        entry.prev !== prev
-          ? "prev does not match the entry before"
-          : entry.seq !== seq + 1
-            ? "seq out of order"
-            : entry.hash !== entryHash(entry)
-              ? "hash does not match the entry"
-              : undefined;
-      if (reason) {
-        return { entries, chain: { ok: false, count: entries.length, brokenAtLine: i + 1, reason } };
-      }
-      entries.push(entry);
-      prev = entry.hash;
-      seq = entry.seq;
+    const walker = this.advance();
+    const chain = walker.check();
+    const recent = walker.entries;
+    if (after === undefined) return { entries: recent.slice(-limit), chain };
+    if (!recent.length || after >= recent[0].seq - 1) {
+      return { entries: recent.filter((e) => e.seq > after).slice(0, limit), chain };
     }
-    return { entries, chain: { ok: true, count: entries.length, head: prev.slice(0, 8) } };
+    // Older than the entries held: walk the files again
+    const all = AuditLog.verify(this.file);
+    return { entries: all.entries.filter((e) => e.seq > after).slice(0, limit), chain };
+  }
+
+  /** Walks every segment and the current file and checks every link; keeps the last `keep` entries */
+  public static verify(file: string, keep = Infinity): { entries: AuditEntry[]; chain: ChainCheck } {
+    const walker = new Walker(0, GENESIS, keep);
+    for (const f of [...auditSegments(file), file]) {
+      if (!fs.existsSync(f)) continue;
+      walker.lines(f, fs.readFileSync(f, "utf8"));
+    }
+    return { entries: walker.entries, chain: walker.check() };
   }
 }
 
-export interface ChainCheck {
-  ok: boolean;
-  count: number;
-  head?: string;
-  brokenAtLine?: number;
-  reason?: string;
-}
+const recoveredEntry = (bytes: number): AuditInput => ({
+  owner: { label: "agent", keyHash: null },
+  action: "recovered",
+  result: "incomplete last line removed",
+  detail: `${bytes} bytes`,
+});
