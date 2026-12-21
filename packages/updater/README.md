@@ -31,7 +31,8 @@ The agent writes a copy of the passkey owners' public keys (no counters, no sess
 | Key | Meaning |
 |---|---|
 | `enabled` | Off unless `true` |
-| `socket` | Unix socket path (default `/run/activeledger/update.sock`), mode 0660; `""` listens on `host`:`port` (loopback only) |
+| `socket` | Unix socket path (default `/run/activeledger/update.sock`), mode 0660; `""` listens on `host`:`port` (loopback only) and then requires `tcpSecret` (32 characters or more) as `authorization: Bearer` on every request; the agent reads it from its `updaterSecretFile` |
+| `agentHello` | The agent's `/o/hello` on loopback (default `http://127.0.0.1:5265/o/hello`); an agent update passes health when it answers with the new version |
 | `socketGroup` | The socket's group: a group both the node user and the agent's user are in (default `al-agent`) |
 | `stateDir` | The updater's own folder, mode 0700: run state, used and revoked nonces, the catalog sequence, backups, staging and its log `update-log.jsonl` |
 | `installRoot` | Releases go to `<installRoot>/releases/<component>/<version>-<hash>`; `<installRoot>/current/<component>` links to the running one |
@@ -39,13 +40,14 @@ The agent writes a copy of the passkey owners' public keys (no counters, no sess
 | `nodeId` | The node's identity hash, as the agent binds approvals to it |
 | `target` | The platform as the catalog names it, such as `linux-x64-node24` |
 | `registry`, `registryCa`, `allowHosts` | The npm registry (https only), a CA file for a private mirror, and hosts a redirect may reach |
+| `npmrc` | A root-owned npmrc the updater cannot write, with `registry=` equal to `registry` (default `/etc/activeledger/updater.npmrc`); `npm ci` reads only this file |
 | `maxDownloadBytes`, `downloadTimeoutMs` | Download cap (64 MiB) and timeout (120 s) |
 | `npm` | The npm command as an argument array (default `["npm"]`) |
 | `components` | npm components: `{"engine": {"package": "@activeledger/activeledger"}, "agent": {"package": "@activeledger/activeagent"}}` |
 | `catalog` | `file` or `url` (https), `signers` (`[{id, publicPem}]` or `pemFile` next to the config), `threshold`, `minVersions` |
 | `profile` | The signed operator profile with external components: `file`, `signers`, `threshold` |
-| `approvals` | `passkeys` (the agent's copy), `rpId`, `origins`, `approvers` (required: the credentials whose approvals count, `[{label, keyHash, credentialId, publicKeyHash}]`; roles in the agent's copy are not read), `thresholds` per action, `cancelSeconds` (60), `actionWindows`, `breakGlass` (a file next to this config) |
-| `node` | `stop` and `start` argument arrays, `status` (the node's `/a/status` on loopback), `commandTimeoutMs`, `log` (the node's log file) |
+| `approvals` | `passkeys` (the agent's copy), `rpId`, `origins`, `approvers` (required: the credentials whose approvals count, `[{label, keyHash, credentialId, publicKeyHash}]`; roles in the agent's copy are not read), `thresholds` (required: `update` and `rollback`), `cancelSeconds` (60, at most 240; the window also runs from when the updater first saw the approval), no repeated credential ids or public key hashes, `actionWindows`, `breakGlass` (a file next to this config) |
+| `node` | `stop` and `start` argument arrays, `status` (the node's `/a/status` on loopback), `commandTimeoutMs`, `log` (the node's log file, required), `pidFile` (the node's `.PID`, required unless `health.ownerCheck` is `false`) |
 | `health` | `timeoutSeconds` (120), `cleanLogSeconds` (60), `logFailCodes` (at least one), `maxFailed` (0), `pollMs`, `ownerCheck` (true; `false` drops the check that the node's own process serves the status), `storeAgreement` (`urls` with `{stream}`, `streams`, `reads`, `intervalSeconds`), `attestation` (`signers`, `timeoutSeconds`) |
 | `preflight.minFreeBytes` | Free space the install folder needs (512 MiB) |
 | `roll` | `start` (`HH:MM`), `timezone`, `order` (node ids), `slotMinutes`: this node runs only in its slot |
@@ -65,7 +67,8 @@ The agent is the only client. Reads answer the state; every change carries an ap
 | `GET /log?after=<seq>` | the updater's own hash-chained log; the agent checks its chain and mirrors each entry into its audit log as `update.step` |
 | `POST /propose {component, action}` | the exact component, version, target and hash an owner approves (`update`: the newest allowed entry; `rollback`: the previous release) |
 | `POST /start {approval}` | verifies the approval and starts the run (202) |
-| `POST /revoke {approvalId, nonce}` | an owner cancelled the approval; it is refused from then on |
+| `POST /seen {nonce}` | the agent shows a completed update or rollback approval; the updater's cancel window also runs from its first sight |
+| `POST /revoke {approvalId, nonce}` | an owner cancelled the approval; it is refused from then on. The answer says whether the nonce was already used (`used`, `runId`) and whether that run was stopped before apply (`runCancelled`) |
 | `POST /cancel {runId}` | stops a run before apply |
 | `POST /attest {runId, signer, sig}` | an operator attestation for the health gate |
 | `POST /build-raise` | always refused |
@@ -75,7 +78,7 @@ The agent is the only client. Reads answer the state; every change carries an ap
 `approved -> window-check -> preflight -> stage -> apply -> health -> done`. A failure in apply or health rolls back: the link is switched back, the node restarted and checked on the previous release (`rolled-back`), or the run stops at `halted` when that check fails. The state is written before each step; after a restart a run before apply ends as `interrupted` with nothing changed, a run in apply or health is checked again from the health gate, and one rolling back rolls back again.
 
 - **Preflight:** free space, the node reports the installed version, one store agreement read, and the run lock (one run at a time).
-- **Stage:** the tarball is fetched from the registry by exact version, its sha512 compared with the signed integrity before anything else, its members listed (only `package/`, no links, absolute paths, `..` or duplicates), then `npm install --ignore-scripts --offline` into a new folder.
+- **Stage:** the tarball is fetched from the registry by exact version, its sha512 compared with the signed integrity before anything else, its members listed (only `package/`, no links, absolute paths, `..` or duplicates), then its `npm-shrinkwrap.json` (sha256 equal to the catalog entry's signed `shrinkwrap`; every dependency from `registry` over https with a sha512 integrity) and `npm ci --ignore-scripts --omit=dev` in a new folder, reading only the root-owned `npmrc` (as user and global config, `npm_*` environment removed) with a fresh cache per run. Engine and agent releases must ship an `npm-shrinkwrap.json`.
 - **Apply:** a backup record of what runs, the paused components stopped, the node stopped, the link switched, the node started.
 - **Health gate:** the node reports the new version from its own process (before and after each status read, /proc must show exactly one socket listening on the status address or a wildcard covering it, held by the pid in `node.pidFile` or its children, the same socket both times; when /proc cannot be read the gate refuses unless `health.ownerCheck` is `false`), its `transactions.sinceStart` counters are present and whole numbers and failed transactions stay at most `maxFailed`, its log has none of `logFailCodes` (as a `code` field of JSON lines) for `cleanLogSeconds`, store agreement `reads` times, and an operator attestation when configured.
 
@@ -98,7 +101,7 @@ activeupdate catalog-sign --catalog catalog.json --key signer.pem --signer r1
 activeupdate catalog-verify --catalog catalog.json --config /etc/activeledger/update.json
 ```
 
-The private key is read from the file named; it is neither stored nor printed. One Ed25519 signature covers the whole catalog without its `signatures` field.
+The private key is read from the file named; it is neither stored nor printed. One Ed25519 signature covers the whole catalog without its `signatures` field. Each `npm-package` entry carries `shrinkwrap`, the sha256 (hex) of the `npm-shrinkwrap.json` inside its tarball (`sha256sum npm-shrinkwrap.json` in the packed package).
 
 ## systemd units
 
