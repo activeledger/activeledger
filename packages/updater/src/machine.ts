@@ -619,9 +619,10 @@ export class Updater {
       return;
     }
     for (const p of this.config.pauseComponents) {
-      await this.command(p.stop, `pause ${p.id}`);
+      // Recorded before the stop, so a restart in between starts it again
       run.paused.push(p.id);
       this.save();
+      await this.command(p.stop, `pause ${p.id}`);
     }
     const isEngine = run.component === "engine";
     if (isEngine) await this.command(this.config.node.stop, "node stop");
@@ -862,6 +863,7 @@ export class Updater {
     }
     this.write("update.resume", "ok", `resuming in ${run.phase}`, run);
     if (["approved", "window-check", "preflight", "stage"].includes(run.phase)) {
+      void this.resumePaused(run).catch(() => undefined);
       this.step(run, run.phase, false, "the updater restarted before apply; nothing was changed");
       this.end(run, "interrupted", { code: "INTERRUPTED", message: "the updater restarted before apply" });
       return;

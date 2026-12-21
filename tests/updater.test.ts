@@ -825,6 +825,21 @@ describe("Updater (activeupdate)", () => {
       expect(pointedVersion(config.installRoot)).to.equal("5.15.0");
     });
 
+    it("starts a paused component again after a restart that came between recording it and stopping it", async () => {
+      const marker = path.join(currentDir || dir, "paused-started");
+      const config = await setup({}, {});
+      config.pauseComponents = [{ id: "gateway", stop: ["/bin/true"], start: [process.execPath, "-e", `require("fs").writeFileSync(${JSON.stringify(marker)}, "1")`] }];
+      const stateFile = path.join(config.stateDir, "state.json");
+      fs.mkdirSync(config.stateDir, { recursive: true });
+      const run = { id: "run_x", action: "update", component: "engine", kind: "npm-package", approvalId: "ap", nonce: "n", owners: [], breakGlass: null, from: null, to: { version: "5.15.0", target: TARGET, integrity: null, sha256: null, dir: null, notes: "", entry: null }, phase: "stage", outcome: "running", steps: [], startedAt: new Date().toISOString(), endedAt: null, error: null, switched: false, artifact: null, logOffset: 0, paused: ["gateway"], cancelRequested: false, attested: null };
+      fs.writeFileSync(stateFile, JSON.stringify({ run, history: [] }));
+      const u = new Updater(config, { ca });
+      u.resume();
+      for (let i = 0; i < 40 && !fs.existsSync(marker); i++) await new Promise((r) => setTimeout(r, 50));
+      expect(fs.existsSync(marker)).to.equal(true);
+      expect((await u.status()).run.outcome).to.equal("interrupted");
+    });
+
     it("resumes a run that stopped while rolling back by rolling back again", async () => {
       const config = await setup();
       const u = new Updater(config, { ca });
