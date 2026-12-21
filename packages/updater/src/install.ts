@@ -26,6 +26,7 @@ import * as path from "path";
 import { createHash, randomBytes } from "crypto";
 import { readJson, writeJsonAtomic } from "./store";
 import { runCommand, tail } from "./run";
+import { TAR_LIMITS, listTarball } from "./tarball";
 
 /**
  * Side-by-side releases. Each version is installed into a new folder,
@@ -111,6 +112,24 @@ export const releaseComplete = (dir: string): { version: string; integrity: stri
  * renamed when complete; an existing complete folder for the same version
  * and integrity is reused.
  */
+/**
+ * Why a lockfile is refused: every dependency must come from the configured
+ * registry over HTTPS with a sha512 integrity, so npm ci verifies each fetch.
+ */
+export const lockfileRefusal = (lock: any, registry: string): string | undefined => {
+  if (!lock || typeof lock !== "object" || !lock.packages || typeof lock.packages !== "object") return "the lockfile has no packages (lockfileVersion 2 or later is required)";
+  const base = registry.replace(/\/+$/, "") + "/";
+  if (!base.startsWith("https://")) return "the registry must be https";
+  for (const [where, entry] of Object.entries<any>(lock.packages)) {
+    if (where === "") continue;
+    if (entry?.link) return `${where.slice(0, 200)} is a link, not a registry package`;
+    if (entry?.inBundle) continue;
+    if (typeof entry?.resolved !== "string" || !entry.resolved.startsWith(base)) return `${where.slice(0, 200)} does not resolve to ${base}`;
+    if (typeof entry?.integrity !== "string" || !/^sha512-[A-Za-z0-9+/]{86}==$/.test(entry.integrity)) return `${where.slice(0, 200)} has no sha512 integrity`;
+  }
+  return undefined;
+};
+
 export const installRelease = async (opts: {
   npm: string[];
   installRoot: string;
@@ -118,6 +137,11 @@ export const installRelease = async (opts: {
   packageName: string;
   version: string;
   integrity: string;
+  /** sha256 (hex) of the package's npm-shrinkwrap.json, from the signed catalog entry */
+  shrinkwrap: string;
+  /** The registry dependencies come from, and the root-owned npmrc that pins it */
+  registry: string;
+  npmrc: string;
   tarball: string;
   timeoutMs: number;
 }): Promise<{ dir: string; already: boolean; output: string[] }> => {
@@ -127,24 +151,50 @@ export const installRelease = async (opts: {
   fs.mkdirSync(path.dirname(dir), { recursive: true, mode: 0o755 });
   if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
   const tmp = `${dir}.partial-${randomBytes(6).toString("hex")}`;
-  fs.mkdirSync(tmp, { mode: 0o755 });
-  const env: NodeJS.ProcessEnv = { ...process.env, npm_config_ignore_scripts: "true", npm_config_offline: "true", npm_config_audit: "false", npm_config_fund: "false", npm_config_update_notifier: "false" };
-  const argv = [...opts.npm, "install", "--ignore-scripts", "--offline", "--no-audit", "--no-fund", "--no-save", "--prefix", tmp, opts.tarball];
-  const r = await runCommand(argv, { timeoutMs: opts.timeoutMs, env, cwd: tmp, maxOutputBytes: 4 * 1024 * 1024 });
-  const output = tail(`${r.stdout}\n${r.stderr}`);
-  if (r.code !== 0) {
+  // A fresh npm cache for this run alone, removed afterwards
+  const cache = `${dir}.cache-${randomBytes(6).toString("hex")}`;
+  const fail = (message: string, output: string[] = []): never => {
     fs.rmSync(tmp, { recursive: true, force: true });
-    throw Object.assign(new Error(`npm install ended with ${r.timedOut ? "a timeout" : `code ${r.code}`}`), { output });
+    throw Object.assign(new Error(message), { output });
+  };
+  try {
+    fs.mkdirSync(tmp, { mode: 0o755 });
+    fs.mkdirSync(cache, { mode: 0o700 });
+    const pkgDir = path.join(tmp, "node_modules", ...opts.packageName.split("/"));
+    try {
+      listTarball(opts.tarball, TAR_LIMITS, pkgDir);
+    } catch (e: any) {
+      fs.rmSync(tmp, { recursive: true, force: true });
+      throw e;
+    }
+    const installed = readJson<any>(path.join(pkgDir, "package.json"), {});
+    if (installed.name !== opts.packageName || installed.version !== opts.version) fail(`the package is ${installed.name}@${installed.version}, not ${opts.packageName}@${opts.version}`);
+    const lockFile = path.join(pkgDir, "npm-shrinkwrap.json");
+    if (!fs.existsSync(lockFile)) fail("the package has no npm-shrinkwrap.json; a release must ship one");
+    const lockBytes = fs.readFileSync(lockFile);
+    if (createHash("sha256").update(lockBytes).digest("hex") !== opts.shrinkwrap) fail("the package's npm-shrinkwrap.json does not match the signed catalog entry");
+    let lock: any;
+    try {
+      lock = JSON.parse(lockBytes.toString("utf8"));
+    } catch {
+      fail("the package's npm-shrinkwrap.json is not JSON");
+    }
+    const refused = lockfileRefusal(lock, opts.registry);
+    if (refused) fail(`npm-shrinkwrap.json: ${refused}`);
+    // npm reads only the root-owned npmrc: no user or global config, no npm_config_* from the environment
+    const env: NodeJS.ProcessEnv = {};
+    for (const [k, v] of Object.entries(process.env)) if (!/^npm_/i.test(k)) env[k] = v;
+    Object.assign(env, { npm_config_userconfig: opts.npmrc, npm_config_globalconfig: opts.npmrc, npm_config_cache: cache, npm_config_ignore_scripts: "true", npm_config_audit: "false", npm_config_fund: "false", npm_config_update_notifier: "false" });
+    const argv = [...opts.npm, "ci", "--ignore-scripts", "--omit=dev", "--no-audit", "--no-fund", "--userconfig", opts.npmrc, "--globalconfig", opts.npmrc, "--registry", opts.registry, "--cache", cache];
+    const r = await runCommand(argv, { timeoutMs: opts.timeoutMs, env, cwd: pkgDir, maxOutputBytes: 4 * 1024 * 1024 });
+    const output = tail(`${r.stdout}\n${r.stderr}`);
+    if (r.code !== 0) fail(`npm ci ended with ${r.timedOut ? "a timeout" : `code ${r.code}`}`, output);
+    writeJsonAtomic(path.join(tmp, MARKER), { version: opts.version, integrity: opts.integrity, shrinkwrap: opts.shrinkwrap, installedAt: new Date().toISOString() });
+    fs.renameSync(tmp, dir);
+    return { dir, already: false, output };
+  } finally {
+    fs.rmSync(cache, { recursive: true, force: true });
   }
-  const pkg = path.join(tmp, "node_modules", ...opts.packageName.split("/"), "package.json");
-  const installed = readJson<any>(pkg, {});
-  if (installed.name !== opts.packageName || installed.version !== opts.version) {
-    fs.rmSync(tmp, { recursive: true, force: true });
-    throw Object.assign(new Error(`the installed package is ${installed.name}@${installed.version}, not ${opts.packageName}@${opts.version}`), { output });
-  }
-  writeJsonAtomic(path.join(tmp, MARKER), { version: opts.version, integrity: opts.integrity, installedAt: new Date().toISOString() });
-  fs.renameSync(tmp, dir);
-  return { dir, already: false, output };
 };
 
 /** The installed releases and the last backups, in the updater's state folder */

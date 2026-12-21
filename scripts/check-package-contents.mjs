@@ -36,6 +36,9 @@ const ENTRY_FIELDS = ["main", "types", "typings", "module"];
 
 const problems = [];
 const notBuilt = [];
+// Packages the updater installs: without npm-shrinkwrap.json they cannot be updated by it
+const UPDATER_MANAGED = ["@activeledger/activeledger", "@activeledger/activeagent"];
+const noShrinkwrap = [];
 let checked = 0;
 
 for (const dir of readdirSync("packages")) {
@@ -69,6 +72,23 @@ for (const dir of readdirSync("packages")) {
   }
 
   checked++;
+  // The updater (activeupdate) installs an engine or agent release only from
+  // the npm-shrinkwrap.json inside its tarball, whose sha256 the signed
+  // catalog entry carries. A package that has one must ship it, and every
+  // dependency in it must resolve over https with a sha512 integrity.
+  const wrap = join("packages", dir, "npm-shrinkwrap.json");
+  if (existsSync(wrap)) {
+    if (!listed.has("npm-shrinkwrap.json")) problems.push(`${pkg.name}: npm-shrinkwrap.json exists but npm leaves it OUT of the tarball`);
+    const lock = readJson(wrap);
+    for (const [where, entry] of Object.entries(lock.packages ?? {})) {
+      if (where === "" || entry.inBundle) continue;
+      if (entry.link || !String(entry.resolved ?? "").startsWith("https://") || !/^sha512-/.test(entry.integrity ?? "")) {
+        problems.push(`${pkg.name}: npm-shrinkwrap.json entry ${where} must resolve over https with a sha512 integrity`);
+      }
+    }
+  } else if (UPDATER_MANAGED.includes(pkg.name)) {
+    noShrinkwrap.push(pkg.name);
+  }
   for (const [field, target] of entries) {
     // Only assert against what has actually been built. A package that is
     // not built yet has nothing to exclude, and failing on it would report
@@ -107,6 +127,11 @@ if (notBuilt.length) {
   // empty pass is never mistaken for full coverage.
   console.log(`Not built here, so not checked (built at publish time):`);
   for (const n of notBuilt) console.log(`  - ${n}`);
+}
+
+if (noShrinkwrap.length) {
+  console.log(`No npm-shrinkwrap.json, so the updater will not install these releases:`);
+  for (const n of noShrinkwrap) console.log(`  - ${n}`);
 }
 
 console.log(`All ${checked} publishable packages ship the entry points they have built.`);

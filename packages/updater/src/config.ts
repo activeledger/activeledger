@@ -82,6 +82,11 @@ export interface UpdaterConfig {
   target: string;
   /** npm registry base URL, https only */
   registry: string;
+  /**
+   * A root-owned npmrc the updater cannot write, with a `registry=` line equal
+   * to `registry`. npm ci reads it as both its user and global config.
+   */
+  npmrc: string;
   /** A CA file for a private registry mirror */
   registryCa: string;
   /** Hosts a registry redirect may go to, apart from the registry's own */
@@ -163,6 +168,7 @@ export const UPDATER_DEFAULTS: UpdaterConfig = {
   enabled: false,
   socket: "/run/activeledger/update.sock",
   agentHello: "http://127.0.0.1:5265/o/hello",
+  npmrc: "/etc/activeledger/updater.npmrc",
   socketGroup: "al-agent",
   host: "127.0.0.1",
   port: 5266,
@@ -247,6 +253,7 @@ export const configRefusal = (c: UpdaterConfig): string | undefined => {
   } catch {
     return "agentHello must be an http URL on loopback";
   }
+  if (!path.isAbsolute(c.npmrc)) return "npmrc must be an absolute path";
   if (!c.socket && (typeof c.tcpSecret !== "string" || c.tcpSecret.length < 32)) return "tcpSecret (32 characters or more) is required when no socket is set";
   for (const dir of c.dataDirs) {
     const d = path.resolve(dir);
@@ -347,5 +354,17 @@ export const updaterStartRefusal = (c: UpdaterConfig, access: UpdaterAccess = PR
   if (!access.exists(c.approvals.passkeys)) return `the passkey copy (${c.approvals.passkeys}) was not found; the agent writes it`;
   if (access.canWrite(c.approvals.passkeys)) return `the passkey copy (${c.approvals.passkeys}) is writable by the updater's user; it must be read only to it`;
   if (!access.exists(c.installRoot) || !access.canWrite(c.installRoot)) return `the install folder (${c.installRoot}) must exist and be writable by the updater's user`;
+  if (Object.keys(c.components).length) {
+    if (!access.exists(c.npmrc)) return `the npmrc (${c.npmrc}) was not found; it pins the registry for npm ci`;
+    if (access.canWrite(c.npmrc) || access.canWrite(path.dirname(c.npmrc))) return `the npmrc (${c.npmrc}) or its folder is writable by the updater's user; they must be owned by root`;
+    let lines: string[] = [];
+    try {
+      lines = fs.readFileSync(c.npmrc, "utf8").split(/\r?\n/).map((l) => l.trim());
+    } catch {
+      return `the npmrc (${c.npmrc}) cannot be read`;
+    }
+    const want = c.registry.replace(/\/+$/, "");
+    if (!lines.some((l) => /^registry\s*=/.test(l) && l.replace(/^registry\s*=\s*/, "").replace(/\/+$/, "") === want)) return `the npmrc (${c.npmrc}) must set registry=${c.registry}`;
+  }
   return undefined;
 };

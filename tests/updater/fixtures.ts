@@ -54,9 +54,15 @@ export const makeTgz = (members: Member[]): Buffer => {
   return gzipSync(Buffer.concat(parts));
 };
 
-export const packageTgz = (name: string, version: string): Buffer =>
+/** The npm-shrinkwrap.json a test release ships (no dependencies) and its sha256 for the catalog */
+export const shrinkwrapJson = (name: string, version: string): string =>
+  JSON.stringify({ name, version, lockfileVersion: 3, requires: true, packages: { "": { name, version } } });
+export const shrinkwrapOf = (name: string, version: string): string => createHash("sha256").update(shrinkwrapJson(name, version)).digest("hex");
+
+export const packageTgz = (name: string, version: string, withShrinkwrap = true): Buffer =>
   makeTgz([
     { name: "package/package.json", data: JSON.stringify({ name, version }) },
+    ...(withShrinkwrap ? [{ name: "package/npm-shrinkwrap.json", data: shrinkwrapJson(name, version) }] : []),
     { name: "package/lib/index.js", data: `module.exports = ${JSON.stringify(version)};\n` },
   ]);
 
@@ -143,28 +149,15 @@ export const makeApproval = (keys: SoftPasskey[], fields: Record<string, any>, n
 
 /** Extracts package/ of the tarball into <prefix>/node_modules/<name>, as npm would; checks the flags it is given */
 export const FAKE_NPM = `
-const fs = require("fs"), path = require("path"), zlib = require("zlib");
+const fs = require("fs"), path = require("path");
 const a = process.argv.slice(2);
-if (a[0] !== "install" || !a.includes("--ignore-scripts") || !a.includes("--offline")) { console.error("unexpected arguments"); process.exit(3); }
-const prefix = a[a.indexOf("--prefix") + 1];
-const tar = zlib.gunzipSync(fs.readFileSync(a[a.length - 1]));
-const files = {};
-let o = 0;
-while (o + 512 <= tar.length) {
-  const h = tar.subarray(o, o + 512);
-  if (h.every((b) => !b)) break;
-  const name = h.subarray(0, 100).toString().split("\\0")[0];
-  const size = parseInt(h.subarray(124, 136).toString().split("\\0")[0].trim() || "0", 8);
-  if (String.fromCharCode(h[156] || 48) === "0") files[name] = tar.subarray(o + 512, o + 512 + size);
-  o += 512 + Math.ceil(size / 512) * 512;
-}
-const pkg = JSON.parse(files["package/package.json"]);
-const dest = path.join(prefix, "node_modules", ...pkg.name.split("/"));
-for (const [n, d] of Object.entries(files)) {
-  const f = path.join(dest, n.slice(8));
-  fs.mkdirSync(path.dirname(f), { recursive: true });
-  fs.writeFileSync(f, d);
-}
+const need = ["ci", "--ignore-scripts", "--omit=dev", "--userconfig", "--globalconfig", "--registry", "--cache"];
+if (a[0] !== "ci" || need.some((x) => !a.includes(x)) || a.includes("--offline")) { console.error("unexpected arguments"); process.exit(3); }
+const stray = Object.keys(process.env).filter((k) => /^npm_/i.test(k) && !["npm_config_userconfig", "npm_config_globalconfig", "npm_config_cache", "npm_config_ignore_scripts", "npm_config_audit", "npm_config_fund", "npm_config_update_notifier"].includes(k));
+if (stray.length) { console.error("stray npm environment " + stray.join(",")); process.exit(4); }
+if (!fs.existsSync("npm-shrinkwrap.json") || !fs.existsSync(a[a.indexOf("--cache") + 1])) { console.error("no lockfile or cache"); process.exit(5); }
+fs.mkdirSync("node_modules", { recursive: true });
+fs.writeFileSync(path.join("node_modules", ".ci"), JSON.stringify({ userconfig: a[a.indexOf("--userconfig") + 1], registry: a[a.indexOf("--registry") + 1] }));
 `;
 
 /** node ctl.js <stop|start> <flag file> */

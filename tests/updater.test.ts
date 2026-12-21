@@ -30,6 +30,7 @@ import {
   releaseDir,
   runHandler,
   runCommand,
+  lockfileRefusal,
   checkStatusOwner,
   signCatalog,
   switchPointer,
@@ -39,7 +40,7 @@ import {
   verifyApproval,
   verifyCatalog,
 } from "../packages/updater/src/updater";
-import { FAKE_CTL, FAKE_NPM, STUB_HANDLER, SoftPasskey, integrityOf, listen, makeApproval, makeTgz, packageTgz, selfSignedCert, writePasskeys } from "./updater/fixtures";
+import { FAKE_CTL, FAKE_NPM, STUB_HANDLER, SoftPasskey, shrinkwrapOf, integrityOf, listen, makeApproval, makeTgz, packageTgz, selfSignedCert, writePasskeys } from "./updater/fixtures";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "activeupdate-"));
 const ed = () => {
@@ -48,6 +49,8 @@ const ed = () => {
 };
 const TARGET = "linux-x64-node24";
 const ENGINE = "@activeledger/activeledger";
+const REGISTRY = "https://registry.example";
+const NPMRC = "/etc/activeledger/updater.npmrc";
 
 const r1 = ed();
 const r2 = ed();
@@ -106,7 +109,7 @@ const baseCatalog = (entries: Partial<CatalogEntry>[], over: Partial<Catalog> = 
   issuedAt: new Date(Date.now() - 60_000).toISOString(),
   expiresAt: new Date(Date.now() + 7 * 86400_000).toISOString(),
   revoked: [],
-  entries: entries.map((e) => ({ component: "engine", kind: "npm-package", version: "5.15.0", target: TARGET, integrity: `sha512-${"A".repeat(86)}==`, notes: "notes", ...e }) as CatalogEntry),
+  entries: entries.map((e) => ({ component: "engine", kind: "npm-package", version: "5.15.0", target: TARGET, integrity: `sha512-${"A".repeat(86)}==`, notes: "notes", ...(e.kind === "external" ? {} : { shrinkwrap: shrinkwrapOf(ENGINE, e.version ?? "5.15.0") }), ...e }) as CatalogEntry),
   signatures: [],
   ...over,
 });
@@ -131,6 +134,17 @@ describe("Updater (activeupdate)", () => {
         return e.code;
       }
     };
+
+    it("refuses an npm-package entry without the sha256 of its npm-shrinkwrap.json", () => {
+      let why = "";
+      try {
+        verify(signed(baseCatalog([{ shrinkwrap: undefined }])));
+      } catch (e: any) {
+        why = e.message;
+      }
+      expect(why).to.include("shrinkwrap must be the sha256");
+      expect(codeOf(() => verify(signed(baseCatalog([{ shrinkwrap: "ab".repeat(32) }]))))).to.equal("OK");
+    });
 
     it("accepts a catalog signed by the threshold, and refuses a bad signature, too few signers, unknown signers and a repeated signer", () => {
       const c = signed(baseCatalog([{}]));
@@ -301,11 +315,11 @@ describe("Updater (activeupdate)", () => {
       for (const v of ["5.14.0", "5.15.0"]) {
         const t = path.join(dir, `${v}.tgz`);
         fs.writeFileSync(t, packageTgz(ENGINE, v));
-        const r = await installRelease({ npm: [process.execPath, npm], installRoot: root, component: "engine", packageName: ENGINE, version: v, integrity: integrityOf(fs.readFileSync(t)), tarball: t, timeoutMs: 10000 });
+        const r = await installRelease({ npm: [process.execPath, npm], installRoot: root, component: "engine", packageName: ENGINE, version: v, integrity: integrityOf(fs.readFileSync(t)), shrinkwrap: shrinkwrapOf(ENGINE, v), registry: REGISTRY, npmrc: NPMRC, tarball: t, timeoutMs: 10000 });
         expect(r.dir).to.equal(releaseDir(root, "engine", v, integrityOf(fs.readFileSync(t))));
         expect(JSON.parse(fs.readFileSync(path.join(r.dir, "node_modules/@activeledger/activeledger/package.json"), "utf8")).version).to.equal(v);
         installed.push(r.dir);
-        const again = await installRelease({ npm: [process.execPath, npm], installRoot: root, component: "engine", packageName: ENGINE, version: v, integrity: integrityOf(fs.readFileSync(t)), tarball: t, timeoutMs: 10000 });
+        const again = await installRelease({ npm: [process.execPath, npm], installRoot: root, component: "engine", packageName: ENGINE, version: v, integrity: integrityOf(fs.readFileSync(t)), shrinkwrap: shrinkwrapOf(ENGINE, v), registry: REGISTRY, npmrc: NPMRC, tarball: t, timeoutMs: 10000 });
         expect(again.already).to.equal(true);
       }
       switchPointer(root, "engine", installed[0]);
@@ -320,9 +334,35 @@ describe("Updater (activeupdate)", () => {
       const wrong = path.join(dir, "wrong.tgz");
       fs.writeFileSync(wrong, packageTgz("other", "5.16.0"));
       let err = "";
-      await installRelease({ npm: [process.execPath, npm], installRoot: root, component: "engine", packageName: ENGINE, version: "5.16.0", integrity: integrityOf(fs.readFileSync(wrong)), tarball: wrong, timeoutMs: 10000 }).catch((e) => (err = e.message));
+      await installRelease({ npm: [process.execPath, npm], installRoot: root, component: "engine", packageName: ENGINE, version: "5.16.0", integrity: integrityOf(fs.readFileSync(wrong)), shrinkwrap: shrinkwrapOf("other", "5.16.0"), registry: REGISTRY, npmrc: NPMRC, tarball: wrong, timeoutMs: 10000 }).catch((e) => (err = e.message));
       expect(err).to.include("not @activeledger/activeledger@5.16.0");
       expect(fs.readdirSync(path.join(root, "releases", "engine")).length).to.equal(2);
+      // npm ci ran in the package with the pinned npmrc
+      expect(JSON.parse(fs.readFileSync(path.join(installed[0], "node_modules", ...ENGINE.split("/"), "node_modules", ".ci"), "utf8"))).to.deep.equal({ userconfig: NPMRC, registry: REGISTRY });
+      // No shrinkwrap, or one that is not the signed one: refused, no folder left
+      const refusedWith = async (tgz: Buffer, shrinkwrap: string) => {
+        const f = path.join(dir, "r.tgz");
+        fs.writeFileSync(f, tgz);
+        let m = "";
+        await installRelease({ npm: [process.execPath, npm], installRoot: root, component: "engine", packageName: ENGINE, version: "5.16.0", integrity: integrityOf(tgz), shrinkwrap, registry: REGISTRY, npmrc: NPMRC, tarball: f, timeoutMs: 10000 }).catch((e) => (m = e.message));
+        return m;
+      };
+      expect(await refusedWith(packageTgz(ENGINE, "5.16.0", false), shrinkwrapOf(ENGINE, "5.16.0"))).to.include("has no npm-shrinkwrap.json");
+      expect(await refusedWith(packageTgz(ENGINE, "5.16.0"), "0".repeat(64))).to.include("does not match the signed catalog entry");
+      expect(fs.readdirSync(path.join(root, "releases", "engine")).length).to.equal(2);
+    });
+
+    it("accepts only a lockfile whose every dependency comes from the registry over https with a sha512 integrity", () => {
+      const sri = `sha512-${"A".repeat(86)}==`;
+      const lock = (dep: any) => ({ lockfileVersion: 3, packages: { "": { name: "x" }, "node_modules/dep": dep } });
+      expect(lockfileRefusal(lock({ resolved: `${REGISTRY}/dep/-/dep-1.0.0.tgz`, integrity: sri }), REGISTRY)).to.equal(undefined);
+      expect(lockfileRefusal(lock({ resolved: "https://elsewhere.example/dep.tgz", integrity: sri }), REGISTRY)).to.include("does not resolve to");
+      expect(lockfileRefusal(lock({ resolved: `${REGISTRY}/dep/-/dep-1.0.0.tgz` }), REGISTRY)).to.include("no sha512 integrity");
+      expect(lockfileRefusal(lock({ resolved: `${REGISTRY}/dep/-/dep-1.0.0.tgz`, integrity: "sha1-abc" }), REGISTRY)).to.include("no sha512 integrity");
+      expect(lockfileRefusal(lock({ link: true, resolved: "../dep" }), REGISTRY)).to.include("is a link");
+      expect(lockfileRefusal(lock({ resolved: "git+ssh://git@example/dep.git", integrity: sri }), REGISTRY)).to.include("does not resolve to");
+      expect(lockfileRefusal({ lockfileVersion: 1, dependencies: {} }, REGISTRY)).to.include("lockfileVersion 2 or later");
+      expect(lockfileRefusal(lock({}), "http://registry.example")).to.equal("the registry must be https");
     });
   });
 
@@ -586,7 +626,10 @@ describe("Updater (activeupdate)", () => {
     });
 
     it("refuses root, a config or its folder the updater can write, a writable or missing passkey copy, and an install folder it cannot write", () => {
-      const c: UpdaterConfig = { ...UPDATER_DEFAULTS, configFile: "/etc/activeledger/update.json", installRoot: "/opt/al", approvals: { ...UPDATER_DEFAULTS.approvals, passkeys: "/srv/agent-share/passkeys.json" } };
+      const npmrcDir = tmp();
+      const npmrc = path.join(npmrcDir, "updater.npmrc");
+      fs.writeFileSync(npmrc, "registry=https://registry.npmjs.org/\n");
+      const c: UpdaterConfig = { ...UPDATER_DEFAULTS, npmrc, configFile: "/etc/activeledger/update.json", installRoot: "/opt/al", approvals: { ...UPDATER_DEFAULTS.approvals, passkeys: "/srv/agent-share/passkeys.json" } };
       const host = (o: any = {}) => ({ uid: () => 1001, canWrite: (f: string) => f === "/opt/al", exists: () => true, ...o });
       expect(updaterStartRefusal(c, host())).to.equal(undefined);
       expect(updaterStartRefusal(c, host({ uid: () => 0 }))).to.include("must not run as root");
@@ -594,6 +637,10 @@ describe("Updater (activeupdate)", () => {
       expect(updaterStartRefusal(c, host({ canWrite: (f: string) => f.endsWith("passkeys.json") || f === "/opt/al" }))).to.include("passkey copy");
       expect(updaterStartRefusal(c, host({ exists: (f: string) => !f.endsWith("passkeys.json") }))).to.include("was not found");
       expect(updaterStartRefusal(c, host({ canWrite: () => false }))).to.include("install folder");
+      // The npmrc pins the registry and is not the updater's to change
+      expect(updaterStartRefusal(c, host({ exists: (f: string) => f !== npmrc }))).to.include("was not found; it pins the registry");
+      expect(updaterStartRefusal(c, host({ canWrite: (f: string) => f === "/opt/al" || f === npmrcDir }))).to.include("must be owned by root");
+      expect(updaterStartRefusal({ ...c, registry: "https://mirror.example" }, host())).to.include("must set registry=https://mirror.example");
     });
   });
 
@@ -723,7 +770,7 @@ describe("Updater (activeupdate)", () => {
       fs.mkdirSync(root);
       const t = path.join(currentDir, "5.14.0.tgz");
       fs.writeFileSync(t, tarballs.get("5.14.0")!);
-      const first = await installRelease({ npm: [process.execPath, path.join(dir, "npm.js")], installRoot: root, component: "engine", packageName: ENGINE, version: "5.14.0", integrity: integrityOf(tarballs.get("5.14.0")!), tarball: t, timeoutMs: 10000 });
+      const first = await installRelease({ npm: [process.execPath, path.join(dir, "npm.js")], installRoot: root, component: "engine", packageName: ENGINE, version: "5.14.0", integrity: integrityOf(tarballs.get("5.14.0")!), shrinkwrap: shrinkwrapOf(ENGINE, "5.14.0"), registry: REGISTRY, npmrc: NPMRC, tarball: t, timeoutMs: 10000 });
       switchPointer(root, "engine", first.dir);
       const catalogFile = path.join(currentDir, "catalog.json");
       fs.writeFileSync(catalogFile, JSON.stringify(signed(baseCatalog([{ version: "5.15.0", integrity: integrityOf(tarballs.get("5.15.0")!), ...catalogOver }]))));

@@ -653,6 +653,9 @@ export class Updater {
         packageName: pkg,
         version: run.to.version,
         integrity: run.to.integrity!,
+        shrinkwrap: String(run.to.entry?.shrinkwrap ?? ""),
+        registry: this.config.registry,
+        npmrc: this.config.npmrc,
         tarball: got.file,
         timeoutMs: 10 * 60_000,
       });

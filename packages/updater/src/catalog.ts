@@ -40,6 +40,8 @@ export interface CatalogEntry {
   target: string;
   /** npm integrity of the tarball: sha512-<base64> */
   integrity?: string;
+  /** npm-package: sha256 (hex) of the npm-shrinkwrap.json inside the tarball; dependencies install from it alone */
+  shrinkwrap?: string;
   /** For an external component: the https link and the sha256 of its bytes */
   url?: string;
   sha256?: string;
@@ -138,6 +140,7 @@ const shapeRefusal = (c: any): string | undefined => {
     if (!isVersion(e.version)) return `entry ${e.component}: version is not x.y.z`;
     if (typeof e.target !== "string" || !e.target || e.target.length > 128) return `entry ${e.component}: target is required`;
     if (e.kind === "npm-package" && !(typeof e.integrity === "string" && /^sha512-[A-Za-z0-9+/]{86}==$/.test(e.integrity))) return `entry ${e.component}: integrity must be sha512-<base64>`;
+    if (e.kind === "npm-package" && !(typeof e.shrinkwrap === "string" && /^[0-9a-f]{64}$/.test(e.shrinkwrap))) return `entry ${e.component}: shrinkwrap must be the sha256 (hex) of the package's npm-shrinkwrap.json`;
     if (e.kind === "external" && !(typeof e.sha256 === "string" && /^[0-9a-f]{64}$/.test(e.sha256))) return `entry ${e.component}: sha256 must be 64 hex characters`;
     if (e.url !== undefined && !(typeof e.url === "string" && e.url.startsWith("https://"))) return `entry ${e.component}: url must be https`;
     for (const b of ["minBuild", "maxBuild"]) if (e[b] !== undefined && !Number.isSafeInteger(e[b])) return `entry ${e.component}: ${b} must be a whole number`;

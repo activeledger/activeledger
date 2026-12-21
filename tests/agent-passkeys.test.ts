@@ -602,7 +602,7 @@ describe("Node agent passkeys and approvals", () => {
           issuedAt: new Date(Date.now() - 60_000).toISOString(),
           expiresAt: new Date(Date.now() + 86400_000).toISOString(),
           revoked: [],
-          entries: [{ component: "engine", kind: "npm-package", version: "5.15.0", target: "linux-x64-node24", integrity, notes: "fixes" }],
+          entries: [{ component: "engine", kind: "npm-package", version: "5.15.0", target: "linux-x64-node24", integrity, shrinkwrap: "ab".repeat(32), notes: "fixes" }],
           signatures: [],
         },
         "r1",

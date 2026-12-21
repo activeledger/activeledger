@@ -22,6 +22,7 @@
  */
 
 import * as fs from "fs";
+import * as path from "path";
 import * as zlib from "zlib";
 
 /**
@@ -81,7 +82,7 @@ const checkName = (name: string): void => {
   if (parts.some((p, i) => p === ".." || p === "." || (p === "" && i !== parts.length - 1))) throw new TarballError(`member path with . or .. or an empty part (${name.slice(0, 200)})`);
 };
 
-export const listTarball = (file: string, limits: TarLimits = TAR_LIMITS): TarMember[] => {
+export const listTarball = (file: string, limits: TarLimits = TAR_LIMITS, extractTo?: string): TarMember[] => {
   let tar: Buffer;
   try {
     tar = zlib.gunzipSync(fs.readFileSync(file), { maxOutputLength: limits.maxUnpackedBytes + 1024 * 1024 });
@@ -126,6 +127,15 @@ export const listTarball = (file: string, limits: TarLimits = TAR_LIMITS): TarMe
     total += size;
     if (total > limits.maxUnpackedBytes) throw new TarballError("the tarball unpacks past the cap");
     members.push({ name: key, type: flag === "5" ? "dir" : "file", size });
+    // Written under extractTo with package/ taken off; the caller removes the folder when a later member is refused
+    if (extractTo) {
+      const out = path.join(extractTo, key.slice("package/".length));
+      if (flag === "5") fs.mkdirSync(out, { recursive: true, mode: 0o755 });
+      else {
+        fs.mkdirSync(path.dirname(out), { recursive: true, mode: 0o755 });
+        fs.writeFileSync(out, tar.subarray(dataStart, dataStart + size), { mode: 0o644, flag: "wx" });
+      }
+    }
     if (members.length > limits.maxMembers) throw new TarballError(`more than ${limits.maxMembers} members`);
     offset = next;
   }
