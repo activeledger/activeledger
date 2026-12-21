@@ -293,6 +293,9 @@ describe("Updater (activeupdate)", () => {
       expect(check([pkg, { name: "package/link", type: "2", link: "/etc/passwd" }])).to.include("link");
       expect(check([pkg, { name: "package/hard", type: "1", link: "package/package.json" }])).to.include("link");
       expect(check([pkg, { name: "package/dev", type: "3" }])).to.include("special");
+      expect(check([pkg, { name: "package/.npmrc", data: "registry=http://x" }])).to.include("npm or yarn config");
+      expect(check([pkg, { name: "package/lib/.npmrc", data: "x" }])).to.include("npm or yarn config");
+      expect(check([pkg, { name: "package/.yarnrc.yml", data: "x" }])).to.include("npm or yarn config");
       expect(check([pkg, { name: "package/package.json", data: "{}" }])).to.include("duplicate");
       expect(check([{ name: "package/a.js", data: "1" }])).to.include("no package/package.json");
       fs.writeFileSync(path.join(dir, "plain.tgz"), "not gzip");

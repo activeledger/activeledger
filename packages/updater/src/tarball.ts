@@ -79,6 +79,8 @@ const checkName = (name: string): void => {
   if (!name.startsWith("package/")) throw new TarballError(`member outside package/ (${name.slice(0, 200)})`);
   if (name.includes("\\") || name.includes("\0")) throw new TarballError(`member name with a backslash or NUL (${name.slice(0, 200)})`);
   const parts = name.split("/");
+  // npm ci runs in the package folder and would read a project config shipped in it
+  if (parts.some((p) => p === ".npmrc" || p.startsWith(".yarnrc"))) throw new TarballError(`member is an npm or yarn config file (${name.slice(0, 200)})`);
   if (parts.some((p, i) => p === ".." || p === "." || (p === "" && i !== parts.length - 1))) throw new TarballError(`member path with . or .. or an empty part (${name.slice(0, 200)})`);
 };
 

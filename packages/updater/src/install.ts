@@ -185,7 +185,7 @@ export const installRelease = async (opts: {
     const env: NodeJS.ProcessEnv = {};
     for (const [k, v] of Object.entries(process.env)) if (!/^npm_/i.test(k)) env[k] = v;
     Object.assign(env, { npm_config_userconfig: opts.npmrc, npm_config_globalconfig: opts.npmrc, npm_config_cache: cache, npm_config_ignore_scripts: "true", npm_config_audit: "false", npm_config_fund: "false", npm_config_update_notifier: "false" });
-    const argv = [...opts.npm, "ci", "--ignore-scripts", "--omit=dev", "--no-audit", "--no-fund", "--userconfig", opts.npmrc, "--globalconfig", opts.npmrc, "--registry", opts.registry, "--cache", cache];
+    const argv = [...opts.npm, "ci", "--ignore-scripts", "--omit=dev", "--no-audit", "--no-fund", "--userconfig", opts.npmrc, "--globalconfig", opts.npmrc, "--registry", opts.registry, "--replace-registry-host=always", "--cache", cache];
     const r = await runCommand(argv, { timeoutMs: opts.timeoutMs, env, cwd: pkgDir, maxOutputBytes: 4 * 1024 * 1024 });
     const output = tail(`${r.stdout}\n${r.stderr}`);
     if (r.code !== 0) fail(`npm ci ended with ${r.timedOut ? "a timeout" : `code ${r.code}`}`, output);
