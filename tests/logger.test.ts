@@ -1,4 +1,4 @@
-import { ActiveLogger, ActiveTiming } from "../packages/logger/src/index";
+import { ActiveLogger, ActiveTiming, ContractLogger } from "../packages/logger/src/index";
 import { expect } from "chai";
 import "mocha";
 import { spawnSync } from "child_process";
@@ -213,6 +213,7 @@ describe("ActiveLogger.configure (log.format, log.file)", () => {
   });
   afterEach(() => {
     (ActiveLogger as any).log = textLog;
+    ActiveLogger.jsonMode = false;
     ActiveLogger.sink = savedSink;
     ActiveLogger.isVMRuntime = false;
     Date.now = savedNow;
@@ -267,6 +268,55 @@ describe("ActiveLogger.configure (log.format, log.file)", () => {
     expect(j[4]).to.not.have.property("data");
     expect(j[4]).to.not.have.property("code");
     expect(j[5].vm).to.equal(true);
+  });
+
+  it("marks a contract's lines vm and gives them no top-level code; text lines from contracts are unchanged", () => {
+    const lines: string[] = [];
+    ActiveLogger.sink = (l) => lines.push(l);
+    Date.now = () => 1766300000000;
+    // Text mode: the contract logger's line is the engine logger's, byte for byte
+    ActiveLogger.error({ code: 1610 }, "same");
+    ContractLogger.error({ code: 1610 }, "same");
+    new ContractLogger().info("inst");
+    ActiveLogger.info("inst");
+    expect(lines[1]).to.equal(lines[0]);
+    expect(lines[2]).to.equal(lines[3]);
+    lines.length = 0;
+    ActiveLogger.configure({ format: "json" });
+    ContractLogger.error({ code: "1610", umid: "u" }, "from a contract");
+    ContractLogger.warn({ error: { code: "EADDRINUSE" } }, "nested");
+    const e = ContractLogger.fatal("fatal from a contract");
+    ActiveLogger.error({ code: "1610" }, "from the engine");
+    const j = lines.map((l) => JSON.parse(l));
+    expect(j[0]).to.include({ vm: true, msg: "from a contract" });
+    expect(j[0]).to.not.have.property("code");
+    expect(j[0].data).to.deep.equal({ code: "1610", umid: "u" });
+    expect(j[1]).to.not.have.property("code");
+    expect(j[2]).to.include({ vm: true, level: "FATAL" });
+    expect(e.message).to.equal("fatal from a contract");
+    // The flag is back as it was for engine lines
+    expect(ActiveLogger.isVMRuntime).to.equal(false);
+    expect(j[3]).to.include({ code: "1610" });
+    expect(j[3]).to.not.have.property("vm");
+    // The contract logger offers no way to the format, the sink or the handler
+    for (const k of ["configure", "sink", "log", "jsonLine", "setVMRuntime"]) expect((ContractLogger as any)[k], k).to.equal(undefined);
+  });
+
+  it("cannot be made to write a second line: newlines and quotes in a contract's message stay inside its one line", () => {
+    const lines: string[] = [];
+    ActiveLogger.sink = (l) => lines.push(l);
+    ActiveLogger.configure({ format: "json" });
+    const forged = JSON.stringify({ ts: "2026-12-21T00:00:00.000Z", level: "ERROR", pid: 1, msg: "forged", code: "1610" });
+    ContractLogger.error({ code: "x", "\n": "\r\n" + forged }, `"}\n${forged}\r\n${forged}\u2028`);
+    ContractLogger.info(`\n${forged}`);
+    expect(lines).to.have.length(2);
+    for (const l of lines) {
+      expect(l).to.not.match(/[\n\r]/);
+      const j = JSON.parse(l);
+      expect(j.vm).to.equal(true);
+      expect(j).to.not.have.property("code");
+    }
+    expect(JSON.parse(lines[0]).msg).to.equal(`"}\n${forged}\r\n${forged}\u2028`);
   });
 
   it("keeps a circular object as its text form", () => {

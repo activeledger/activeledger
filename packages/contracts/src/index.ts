@@ -27,7 +27,8 @@ import Event from "./event";
 import PostProcess from "./postprocess";
 import PostProcessEvent from "./postprocessevent";
 import { ActiveCrypto } from "@activeledger/activecrypto";
-import { ActiveLogger } from "@activeledger/activelogger";
+// Contract code gets the logger that marks its lines (vm: true, no top-level code) when the node logs JSON
+import { ContractLogger as ActiveLogger } from "@activeledger/activelogger";
 export * from "./adopt";
 export {
   Activity,

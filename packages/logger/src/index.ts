@@ -62,6 +62,9 @@ export class ActiveLogger {
    */
   public static sink?: (line: string) => void;
 
+  /** True once configure() has turned on JSON lines; read by ContractLogger only, never per line here */
+  public static jsonMode: boolean = false;
+
   /**
    * Cached process string for performance
    *
@@ -319,6 +322,7 @@ export class ActiveLogger {
         else process.stdout.write(line + "\n");
       };
     }
+    ActiveLogger.jsonMode = true;
     ActiveLogger.log = (level, _colour, _logFn, p1, p2, trace = false) => {
       write(ActiveLogger.jsonLine(level, p1, p2, trace));
     };
@@ -354,6 +358,9 @@ export class ActiveLogger {
    * One JSON log line: ts (ISO), level, pid, msg, and when there is one,
    * code (the logged object's `code`, or its `error.code`, as a string),
    * vm (the line came from contract code) and data (the logged object).
+   * A contract's line gets no top-level code: its object stays under data,
+   * so contract code cannot raise a code the updater's health gate reads.
+   * The whole line is one JSON.stringify, so no message can start a line.
    */
   public static jsonLine(level: string, p1: any, p2?: any, trace = false): string {
     const out: Record<string, unknown> = {
@@ -364,7 +371,7 @@ export class ActiveLogger {
     };
     if (p1 && typeof p1 === "object") {
       const code = p1.code ?? p1.error?.code;
-      if (typeof code === "string" || typeof code === "number") out.code = String(code);
+      if (!ActiveLogger.isVMRuntime && (typeof code === "string" || typeof code === "number")) out.code = String(code);
       // An Error's message and name are not enumerable, so JSON would drop them
       const data = p1 instanceof Error ? Object.assign({ name: p1.name, message: p1.message }, p1) : p1;
       try {
@@ -478,6 +485,91 @@ export class ActiveLogger {
       return `\x1b[${colour}m${text}\x1b[0m`;
     }
     return text;
+  }
+}
+
+/**
+ * The logger contract code is given (as ActiveLogger, through
+ * @activeledger/activecontracts). In text mode each call is the engine
+ * logger's own, so text lines are unchanged. With JSON lines on, each call
+ * is made with isVMRuntime set, so the line is marked `vm: true` and carries
+ * no top-level `code`. It offers the log calls only, not the sink, the
+ * format or the handler.
+ */
+export class ContractLogger {
+  private static call(fn: (p1: any, p2?: any) => any, p1: any, p2?: any): any {
+    if (!ActiveLogger.jsonMode) return fn.call(ActiveLogger, p1, p2);
+    const was = ActiveLogger.isVMRuntime;
+    ActiveLogger.isVMRuntime = true;
+    try {
+      return fn.call(ActiveLogger, p1, p2);
+    } finally {
+      ActiveLogger.isVMRuntime = was;
+    }
+  }
+
+  public static get enableDebug(): boolean {
+    return ActiveLogger.enableDebug;
+  }
+
+  public static trace(obj: object, msg?: string): void;
+  public static trace(msg: string): void;
+  public static trace(p1: any, p2?: any): void {
+    ContractLogger.call(ActiveLogger.trace, p1, p2);
+  }
+
+  public static debug(obj: object, msg?: string): void;
+  public static debug(msg: string): void;
+  public static debug(p1: any, p2?: any): void {
+    ContractLogger.call(ActiveLogger.debug, p1, p2);
+  }
+
+  public static info(obj: object, msg?: string): void;
+  public static info(msg: string): void;
+  public static info(p1: any, p2?: any): void {
+    ContractLogger.call(ActiveLogger.info, p1, p2);
+  }
+
+  public static warn(obj: object, msg?: string): void;
+  public static warn(msg: string): void;
+  public static warn(p1: any, p2?: any): void {
+    ContractLogger.call(ActiveLogger.warn, p1, p2);
+  }
+
+  public static error(obj: object, msg?: string): void;
+  public static error(msg: string): void;
+  public static error(p1: any, p2?: any): void {
+    ContractLogger.call(ActiveLogger.error, p1, p2);
+  }
+
+  public static fatal(obj: object, msg?: string): Error;
+  public static fatal(msg: string): Error;
+  public static fatal(p1: any, p2?: any): Error {
+    return ContractLogger.call(ActiveLogger.fatal, p1, p2);
+  }
+
+  public trace(p1: any, p2?: any): void {
+    ContractLogger.trace(p1, p2);
+  }
+
+  public debug(p1: any, p2?: any): void {
+    ContractLogger.debug(p1, p2);
+  }
+
+  public info(p1: any, p2?: any): void {
+    ContractLogger.info(p1, p2);
+  }
+
+  public warn(p1: any, p2?: any): void {
+    ContractLogger.warn(p1, p2);
+  }
+
+  public error(p1: any, p2?: any): void {
+    ContractLogger.error(p1, p2);
+  }
+
+  public fatal(p1: any, p2?: any): Error {
+    return ContractLogger.fatal(p1, p2);
   }
 }
 
