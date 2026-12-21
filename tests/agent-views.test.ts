@@ -10,7 +10,7 @@ import { AGENT_DEFAULTS, AgentConfig, HostAccess } from "../packages/agent/src/c
 import { addOwner } from "../packages/agent/src/auth";
 import { AuditLog } from "../packages/agent/src/audit";
 import { LiveHub, LiveMessage, LiveTrees, UpstreamOpener, Viewer, reduceRow, storageUpstream } from "../packages/agent/src/live";
-import { MAX_LIST_ROWS, filterProxied, proxyTarget } from "../packages/agent/src/proxy";
+import { MAX_LIST_ROWS, filterProxied, proxyTarget, redact } from "../packages/agent/src/proxy";
 import { publicConfig, selfEntry, writePublicConfig } from "../packages/agent/src/publicconfig";
 import { AgentServer } from "../packages/agent/src/server";
 import { Collectors } from "../packages/agent/src/collect";
@@ -397,6 +397,17 @@ describe("Node agent, slice 2 views", () => {
       const named = { remoteAddress: "a", CLIENTIP: "b", xForwardedFor: "c", "X-Forwarded-For": "d", deep: [{ x: { remoteaddr: "e" } }] };
       expect(JSON.stringify(filterProxied("doc", named, true))).to.not.match(/"[a-e]"/);
       expect(filterProxied("doc", { a: { secretish: 1 } }, false, ["secretish"]).a.secretish).to.equal("[not shown]");
+    });
+
+    it("keeps a key named __proto__ as a field, never as the prototype", () => {
+      const doc = JSON.parse('{"_id":"d","__proto__":{"polluted":true,"ip":"198.51.100.1"},"n":[{"__proto__":{"x":1}}]}');
+      for (const out of [redact(doc, new Set(["ip"])), filterProxied("doc", doc, false), filterProxied("list", { rows: [doc] }, true).rows[0]]) {
+        expect(Object.getPrototypeOf(out)).to.equal(Object.prototype);
+        expect((out as any).polluted).to.equal(undefined);
+        expect(Object.prototype.hasOwnProperty.call(out, "__proto__")).to.equal(true);
+        expect(JSON.stringify(out)).to.include('"__proto__":{"polluted":true,"ip":"[not shown]"}');
+        expect(Object.prototype.hasOwnProperty.call(out.n[0], "__proto__")).to.equal(true);
+      }
     });
 
     it("takes volatile rows and database names out unless the node shows them", () => {

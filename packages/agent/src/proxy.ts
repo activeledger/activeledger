@@ -127,9 +127,8 @@ export const redact = (value: any, names: Set<string>, depth = 0): any => {
   if (value === null || typeof value !== "object") return value;
   if (depth > MAX_DEPTH) return NOT_SHOWN;
   if (Array.isArray(value)) return value.map((v) => redact(v, names, depth + 1));
-  const out: Record<string, any> = {};
-  for (const [k, v] of Object.entries(value)) out[k] = names.has(k.toLowerCase()) ? NOT_SHOWN : redact(v, names, depth + 1);
-  return out;
+  // Defined as own fields, so a key named `__proto__` stays a field and sets no prototype
+  return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, names.has(k.toLowerCase()) ? NOT_SHOWN : redact(v, names, depth + 1)]));
 };
 
 /**
