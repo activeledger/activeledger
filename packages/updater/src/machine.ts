@@ -34,7 +34,7 @@ import { FetchError, TARBALL_TYPES, fetchJson, fetchVerified, tarballUrl } from 
 import { listTarball } from "./tarball";
 import { Installed, Releases, installRelease, readPointer, releaseComplete, switchPointer } from "./install";
 import { ApprovalError, verifyApproval } from "./approval";
-import { HandlerPhase, Profile, loadProfile, runHandler } from "./handler";
+import { HandlerPhase, Profile, loadProfile, runHandler, handlerTimeoutMs } from "./handler";
 import { NonceStore, ensurePrivateDir, readJson, takeLock, writeJsonAtomic } from "./store";
 import { runCommand, tail } from "./run";
 import { ProcReader, checkStatusOwner } from "./owner";
@@ -864,7 +864,7 @@ export class Updater {
         approval: { id: run.approvalId, action: run.action, component: run.component, version: run.to.version, target: run.to.target, sha256: run.to.sha256 },
         nonce: run.nonce,
         slot: this.slot(),
-        deadline: new Date(this.now() + (comp.timeouts[phase] ?? 600) * 1000).toISOString(),
+        deadline: new Date(this.now() + handlerTimeoutMs(phase, comp.timeouts[phase])).toISOString(),
         artifact: run.artifact ? { path: run.artifact, size: fs.statSync(run.artifact).size } : null,
       },
       { timeoutSeconds: comp.timeouts[phase], maxOutputBytes: this.config.handler.maxOutputBytes }

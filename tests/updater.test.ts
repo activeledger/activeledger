@@ -30,6 +30,7 @@ import {
   releaseDir,
   runHandler,
   runCommand,
+  handlerTimeoutMs,
   lockfileRefusal,
   checkStatusOwner,
   signCatalog,
@@ -1174,6 +1175,12 @@ describe("Updater (activeupdate)", () => {
       expect(run).to.include({ outcome: "rolled-back", kind: "external" });
       const phases = fs.readFileSync(calls, "utf8").trim().split("\n").map((l) => JSON.parse(l).phase);
       expect(phases).to.deep.equal(["preflight", "apply", "health", "rollback"]);
+      // The deadline each request names is the timeout the runner enforces: apply 5 s, preflight the 120 s cap
+      const reqs = fs.readFileSync(calls, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+      const span = (r: any) => Date.parse(r.deadline) - Date.now();
+      expect(span(reqs[1])).to.be.below(5_000);
+      expect(span(reqs[0])).to.be.within(100_000, 120_000);
+      expect(handlerTimeoutMs("preflight")).to.equal(120_000);
       expect(JSON.parse(fs.readFileSync(calls, "utf8").split("\n")[0]).approval).to.include({ version: "2.4.0", sha256: sha });
 
       // After a restart in health: health is sent again, then rollback when it fails; with a passing handler the run completes

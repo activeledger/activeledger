@@ -142,6 +142,12 @@ export const loadProfile = (file: string, signers: Signer[], threshold: number):
   return raw as Profile;
 };
 
+/** The one timeout of a phase: the profile's seconds, capped by PHASE_CAPS_MS; the request's deadline and the kill both use it */
+export const handlerTimeoutMs = (phase: HandlerPhase, seconds?: number): number => {
+  const cap = PHASE_CAPS_MS[phase];
+  return Math.min(cap, Math.max(1, (seconds ?? cap / 1000) * 1000));
+};
+
 /** Runs one phase of a handler and returns its checked response; a failure to answer is a response with a code too */
 export const runHandler = async (
   handler: string[],
@@ -150,8 +156,7 @@ export const runHandler = async (
 ): Promise<HandlerResponse> => {
   const requestId = randomBytes(12).toString("hex");
   const full: HandlerRequest = { schemaVersion: 0, requestId, ...request };
-  const cap = PHASE_CAPS_MS[request.phase];
-  const timeoutMs = Math.min(cap, Math.max(1, (opts.timeoutSeconds ?? cap / 1000) * 1000));
+  const timeoutMs = handlerTimeoutMs(request.phase, opts.timeoutSeconds);
   const fail = (code: HandlerCode, why: string, lines: string[] = []): HandlerResponse => ({
     schemaVersion: 0,
     requestId,

@@ -179,7 +179,7 @@ let input = "";
 process.stdin.on("data", (b) => (input += b));
 process.stdin.on("end", () => {
   const req = JSON.parse(input);
-  fs.appendFileSync(process.argv[3], JSON.stringify({ phase: req.phase, approval: req.approval, targetVersion: req.targetVersion }) + "\\n");
+  fs.appendFileSync(process.argv[3], JSON.stringify({ phase: req.phase, approval: req.approval, targetVersion: req.targetVersion, deadline: req.deadline, backup: req.backup }) + "\\n");
   if (mode === "slow") return setTimeout(() => {}, 60000);
   if (mode === "badjson") return process.stdout.write("not json\\n");
   if (mode === "flood") return process.stdout.write("x".repeat(2 * 1024 * 1024));
