@@ -31,7 +31,7 @@ The agent writes a copy of the passkey owners' public keys (no counters, no sess
 | Key | Meaning |
 |---|---|
 | `enabled` | Off unless `true` |
-| `socket` | Unix socket path (default `/run/activeledger/update.sock`), mode 0660; `""` listens on `host`:`port` (loopback only) and then requires `tcpSecret` (32 characters or more) as `authorization: Bearer` on every request; the agent reads it from its `updaterSecretFile` |
+| `socket` | Unix socket path (default `/run/activeledger/update.sock`), mode 0660; `""` listens on `host`:`port` (loopback only) and then requires `tcpSecret` (32 characters or more) as `authorization: Bearer` on every request; the agent reads it from its `updaterSecretFile`. The agent does not authenticate the updater on a port, so the Unix socket is recommended |
 | `agentHello` | The agent's `/o/hello` on loopback (default `http://127.0.0.1:5265/o/hello`); an agent update passes health when it answers with the new version |
 | `socketGroup` | The socket's group: a group both the node user and the agent's user are in (default `al-agent`) |
 | `stateDir` | The updater's own folder, mode 0700: run state, used and revoked nonces, the catalog sequence, backups, staging and its log `update-log.jsonl` |
@@ -40,16 +40,17 @@ The agent writes a copy of the passkey owners' public keys (no counters, no sess
 | `nodeId` | The node's identity hash, as the agent binds approvals to it |
 | `target` | The platform as the catalog names it, such as `linux-x64-node24` |
 | `registry`, `registryCa`, `allowHosts` | The npm registry (https only), a CA file for a private mirror, and hosts a redirect may reach |
+| `firstInstall` | Component ids that may be installed with no installed version recorded (a fresh host); remove them after the first install |
 | `npmrc` | A root-owned npmrc the updater cannot write, with `registry=` equal to `registry` (default `/etc/activeledger/updater.npmrc`); `npm ci` reads only this file |
 | `maxDownloadBytes`, `downloadTimeoutMs` | Download cap (64 MiB) and timeout (120 s) |
 | `npm` | The npm command as an argument array (default `["npm"]`) |
 | `components` | npm components: `{"engine": {"package": "@activeledger/activeledger"}, "agent": {"package": "@activeledger/activeagent"}}` |
-| `catalog` | `file` or `url` (https), `signers` (`[{id, publicPem}]` or `pemFile` next to the config), `threshold`, `minVersions` |
+| `catalog` | `file` or `url` (https), `signers` (`[{id, publicPem}]` or `pemFile` next to the config), `threshold`, `minVersions` (required, x.y.z, for every npm component) |
 | `profile` | The signed operator profile with external components: `file`, `signers`, `threshold` |
 | `approvals` | `passkeys` (the agent's copy), `rpId`, `origins`, `approvers` (required: the credentials whose approvals count, `[{label, keyHash, credentialId, publicKeyHash}]`; roles in the agent's copy are not read), `thresholds` (required: `update` and `rollback`), `cancelSeconds` (60, at most 240; the window also runs from when the updater first saw the approval), no repeated credential ids or public key hashes, `actionWindows`, `breakGlass` (a file next to this config) |
 | `node` | `stop` and `start` argument arrays, `status` (the node's `/a/status` on loopback), `commandTimeoutMs`, `log` (the node's log file, required), `pidFile` (the node's `.PID`, required unless `health.ownerCheck` is `false`) |
-| `health` | `timeoutSeconds` (120), `cleanLogSeconds` (60), `logFailCodes` (at least one), `maxFailed` (0), `pollMs`, `ownerCheck` (true; `false` drops the check that the node's own process serves the status), `storeAgreement` (`urls` with `{stream}`, `streams`, `reads`, `intervalSeconds`), `attestation` (`signers`, `timeoutSeconds`) |
-| `preflight.minFreeBytes` | Free space the install folder needs (512 MiB) |
+| `health` | `timeoutSeconds` (120), `cleanLogSeconds` (60), `logFailCodes` (at least one), `maxFailed` (0), `pollMs`, `ownerCheck` (true; `false` drops the check that the node's own process serves the status), `requireCommitted` (false; true needs a transaction committed since the start), `storeAgreement` (`urls` with `{stream}`, `streams`, `reads`, `intervalSeconds`), `attestation` (`signers`, `timeoutSeconds`) |
+| `preflight.minFreeBytes`, `preflight.minFreeMemBytes` | Free space the install folder needs (512 MiB), and free memory on the host (0) |
 | `roll` | `start` (`HH:MM`), `timezone`, `order` (node ids), `slotMinutes`: this node runs only in its slot |
 | `pauseComponents` | `[{id, stop, start}]` stopped before apply and started after |
 | `backupsKeep` | Backup records and release folders kept (10) |
@@ -82,7 +83,7 @@ The agent is the only client. Reads answer the state; every change carries an ap
 - **Apply:** a backup record of what runs, the paused components stopped, the node stopped, the link switched, the node started.
 - **Health gate:** the node reports the new version from its own process (before and after each status read, /proc must show exactly one socket listening on the status address or a wildcard covering it, held by the pid in `node.pidFile` or its children, the same socket both times; when /proc cannot be read the gate refuses unless `health.ownerCheck` is `false`), its `transactions.sinceStart` counters are present and whole numbers and failed transactions stay at most `maxFailed`, its log has none of `logFailCodes` (as a `code` field of JSON lines) for `cleanLogSeconds`, store agreement `reads` times, and an operator attestation when configured.
 
-External components run the handler of their signed profile entry through the handler interface v0 (`preflight`, `apply`, `health`, `rollback`, one JSON request on stdin and one response on stdout, per-phase timeouts and an output cap). A release of an external component needs the catalog signed by the threshold of the signers its profile entry pins.
+External components run the handler of their signed profile entry through the handler interface v0 (`preflight`, `apply`, `health`, `rollback`, one JSON request on stdin and one response on stdout, per-phase timeouts and an output cap). A release of an external component needs the catalog signed by the threshold of the signers its profile entry pins. The profile's `sequence` never goes down. Return to previous runs the handler's `apply` with `approval.action: "rollback"` and the `backup` the handler answered when it applied the release being replaced. The handler executable, and every folder above it, must not be writable by the updater's user.
 
 ## Pinning approvers
 
@@ -94,6 +95,14 @@ activeupdate approver-add --passkeys /var/lib/activeledger/node/agent-share/pass
 
 It prints `{label, keyHash, credentialId, publicKeyHash}`. Compare the public key hash with the one the owner's dashboard shows, then add the line to `approvals.approvers` in the root-owned config and restart the updater. Nothing the agent writes adds an approver.
 
+## After a halted run
+
+A run that cannot finish or roll back ends `halted` and the updater takes no new run. Check the node, then on the host:
+
+```
+sudo -u <node user> activeupdate clear-halt --config /etc/activeledger/update.json
+```
+
 ## Catalog commands (for the release holder)
 
 ```
@@ -101,7 +110,7 @@ activeupdate catalog-sign --catalog catalog.json --key signer.pem --signer r1
 activeupdate catalog-verify --catalog catalog.json --config /etc/activeledger/update.json
 ```
 
-The private key is read from the file named; it is neither stored nor printed. One Ed25519 signature covers the whole catalog without its `signatures` field. Each `npm-package` entry carries `shrinkwrap`, the sha256 (hex) of the `npm-shrinkwrap.json` inside its tarball (`sha256sum npm-shrinkwrap.json` in the packed package).
+The private key is read from the file named; it is neither stored nor printed. One Ed25519 signature covers the whole catalog without its `signatures` field. An entry may carry `validFrom` and `validUntil` (ISO times). Each `npm-package` entry carries `shrinkwrap`, the sha256 (hex) of the `npm-shrinkwrap.json` inside its tarball (`sha256sum npm-shrinkwrap.json` in the packed package).
 
 ## systemd units
 

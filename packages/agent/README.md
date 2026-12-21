@@ -238,6 +238,7 @@ With `"updater"` set in the agent config, the Updates tab shows the running and 
 
 - Config: `updater` (the updater's socket path, or `http://127.0.0.1:<port>`; "" turns updates off), `updaterPasskeys` (default `agent-share/passkeys.json`: the passkey owners' public keys, written by the agent for the updater, without counters), `updaterTimeoutMs` (10000), `updaterSecretFile` (for an updater on a loopback port: a file holding its `tcpSecret`, sent as a bearer token).
 - `GET /o/updates`: the updater's status and its log; each new log entry is checked against the chain and written to this audit log as `update.step`.
+- `POST /o/updates/link {url}`: a release link `?component=<id>#sha256=<hex>`; refused `URL_CHECKSUM` unless the hash is the one of the release the signed catalog offers. The answer is the proposal with `linkSha256`, which the approval then binds.
 - `POST /o/updates/propose {component, action}`, `/o/updates/start {id}`, `/o/updates/cancel {runId}`: for a passkey session of an owner with the approve role, as every `/o/approve/*` route.
 - `update` and `rollback` approvals keep each owner's grant (salt, grant time and assertion); the updater verifies them again and counts only credentials pinned in its own config. `/o/approve/apply` does not run them; the Updates tab passes them to the updater. Cancelling one tells the updater, which refuses it from then on.
 - Login and approval challenges carry their own prefix (`al-login-v1`, `al-approve-v1`), so an assertion made for one is not accepted as the other.
