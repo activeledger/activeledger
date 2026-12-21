@@ -107,18 +107,41 @@ export const proxyTarget = (url: string): ProxyTarget => {
 };
 
 /**
+ * Field names whose values are left out of every document the explorer view
+ * passes on, at any depth, case ignored: the client address a transaction
+ * arrived from. A profile can add names later (`explorer.redactFields`).
+ */
+export const REDACT_FIELDS = ["$remoteAddr", "remoteAddr", "ip"];
+
+const NOT_SHOWN = "[not shown]";
+const MAX_DEPTH = 64;
+
+/** A copy of `value` with the named fields' values replaced; deeper than MAX_DEPTH is replaced whole */
+export const redact = (value: any, names: Set<string>, depth = 0): any => {
+  if (value === null || typeof value !== "object") return value;
+  if (depth > MAX_DEPTH) return NOT_SHOWN;
+  if (Array.isArray(value)) return value.map((v) => redact(v, names, depth + 1));
+  const out: Record<string, any> = {};
+  for (const [k, v] of Object.entries(value)) out[k] = names.has(k.toLowerCase()) ? NOT_SHOWN : redact(v, names, depth + 1);
+  return out;
+};
+
+/**
  * A store answer made safe to pass on. With volatile data hidden, rows and
  * database names that name volatile data are taken out (volatile documents
- * are `<stream>:volatile`; the request path was checked before the read).
+ * are `<stream>:volatile`; the request path was checked before the read),
+ * and the `redactFields` values are left out of documents.
  */
-export const filterProxied = (kind: "dbs" | "info" | "list" | "doc", body: any, volatile: boolean): any => {
+export const filterProxied = (kind: "dbs" | "info" | "list" | "doc", body: any, volatile: boolean, redactFields: string[] = REDACT_FIELDS): any => {
   if (volatile) return body;
   const named = (v: unknown) => typeof v === "string" && ContractScope.mentionsVolatileSquashed(v);
+  const names = new Set(redactFields.map((n) => n.toLowerCase()));
   if (kind === "dbs" && Array.isArray(body)) return body.filter((n) => !named(n));
   if (kind === "list" && body && Array.isArray(body.rows)) {
     const rows = body.rows.filter((r: any) => !(named(r?._id) || named(r?.id) || named(r?.key)));
-    return { ...body, rows, hiddenVolatile: body.rows.length - rows.length };
+    return { ...body, rows: redact(rows, names), hiddenVolatile: body.rows.length - rows.length };
   }
+  if (kind === "doc") return redact(body, names);
   return body;
 };
 

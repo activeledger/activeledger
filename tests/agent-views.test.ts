@@ -342,6 +342,16 @@ describe("Node agent, slice 2 views", () => {
       }
     });
 
+    it("leaves the client address out of documents at any depth unless the node shows volatile data, and takes more names", () => {
+      const doc = { _id: "u:umid", umid: { $tx: { $i: {} }, $remoteAddr: "198.51.100.9", nested: [{ IP: "198.51.100.10" }] } };
+      const out = filterProxied("doc", doc, false);
+      expect(JSON.stringify(out)).to.not.include("198.51.100");
+      expect(out.umid.$remoteAddr).to.equal("[not shown]");
+      expect(filterProxied("list", { rows: [doc] }, false).rows[0].umid.nested[0].IP).to.equal("[not shown]");
+      expect(filterProxied("doc", doc, true)).to.equal(doc);
+      expect(filterProxied("doc", { a: { secretish: 1 } }, false, ["secretish"]).a.secretish).to.equal("[not shown]");
+    });
+
     it("takes volatile rows and database names out unless the node shows them", () => {
       const body = { rows: [{ _id: "s1" }, { _id: "s1:volatile" }, { id: "s2", key: "s2" }] };
       expect(filterProxied("list", body, false)).to.deep.equal({ rows: [{ _id: "s1" }, { id: "s2", key: "s2" }], hiddenVolatile: 1 });
