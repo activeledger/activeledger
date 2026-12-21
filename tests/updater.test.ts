@@ -776,7 +776,7 @@ describe("Updater (activeupdate)", () => {
     let ca: string;
     let nodeServer: http.Server;
     let nodePort: number;
-    const node = { broken: "" as string, build: 51400, failed: 0 };
+    const node = { broken: "" as string, build: 51400, failed: 0, committed: 3 };
     const tarballs = new Map<string, Buffer>();
     const owner = new SoftPasskey("tablet");
     let stopped: string;
@@ -806,7 +806,7 @@ describe("Updater (activeupdate)", () => {
         const version = fs.existsSync(stopped) ? undefined : pointedVersion(root);
         if (!version || version === node.broken) return res.writeHead(503).end();
         res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ node: { version, build: node.build }, transactions: { sinceStart: { committed: 3, failed: node.failed } } }));
+        res.end(JSON.stringify({ node: { version, build: node.build }, transactions: { sinceStart: { committed: node.committed, failed: node.failed } } }));
       });
       nodePort = await listen(nodeServer);
       fs.writeFileSync(path.join(dir, "npm.js"), FAKE_NPM);
@@ -862,6 +862,7 @@ describe("Updater (activeupdate)", () => {
     beforeEach(() => {
       node.broken = "";
       node.failed = 0;
+      node.committed = 3;
       node.build = 51400;
       fs.rmSync(stopped, { force: true });
     });
@@ -1015,6 +1016,21 @@ describe("Updater (activeupdate)", () => {
       await u2.settled();
       expect((await u2.status()).run).to.deep.include({ outcome: "rolled-back" });
       expect((await u2.status()).run.error.message).to.include("4 failed transactions");
+
+      // When required, a transaction must have committed since the start
+      node.failed = 0;
+      node.committed = 0;
+      const c3 = await setup({}, { health: { ...c2.health, requireCommitted: true } });
+      const u3 = new Updater(c3, { ca });
+      await u3.start(approvalFor());
+      await u3.settled();
+      expect((await u3.status()).run.error.message).to.include("no transaction has committed");
+      // Preflight refuses a host short of memory
+      const c4 = await setup({}, { preflight: { minFreeBytes: 1, minFreeMemBytes: Number.MAX_SAFE_INTEGER } });
+      const u4 = new Updater(c4, { ca });
+      await u4.start(approvalFor());
+      await u4.settled();
+      expect((await u4.status()).run.error.message).to.include("bytes of memory free");
     });
 
     it("refuses a release whose download does not match the signed integrity, before anything is changed", async () => {

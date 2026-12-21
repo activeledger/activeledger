@@ -22,6 +22,7 @@
  */
 
 import * as fs from "fs";
+import * as os from "os";
 import * as http from "http";
 import * as https from "https";
 import * as path from "path";
@@ -624,6 +625,8 @@ export class Updater {
     const st = fs.statfsSync(this.config.installRoot);
     const free = Number(st.bavail) * Number(st.bsize);
     if (free < this.config.preflight.minFreeBytes) throw new StepFailure("PRECONDITION", `${free} bytes free in the install folder; ${this.config.preflight.minFreeBytes} needed`);
+    const mem = os.freemem();
+    if (mem < (this.config.preflight.minFreeMemBytes ?? 0)) throw new StepFailure("PRECONDITION", `${mem} bytes of memory free; ${this.config.preflight.minFreeMemBytes} needed`);
     checks.push("disk space");
     // A first install has no running node to check
     if (run.kind === "npm-package" && run.component === "engine" && run.from) {
@@ -826,6 +829,13 @@ export class Updater {
       await sleep(Math.min(h.pollMs, Math.max(10, clean - this.now())));
     }
     checks.push(`log clean for ${h.cleanLogSeconds} s`);
+    // A committed transaction since the start (an operator's test transaction on a quiet network), when required
+    if (h.requireCommitted) {
+      const after = await this.nodeStatus().catch(() => undefined);
+      const committed = after?.transactions?.sinceStart?.committed;
+      if (!Number.isSafeInteger(committed) || committed < 1) throw new StepFailure("HEALTH_FAILED", "no transaction has committed since the start (health.requireCommitted)");
+      checks.push(`${committed} committed since start`);
+    }
     if (h.storeAgreement) {
       await this.storeAgreement(h.storeAgreement.reads);
       checks.push(`store agreement (${h.storeAgreement.reads} reads)`);
@@ -951,7 +961,13 @@ export class Updater {
           const deadline = this.now() + this.config.health.timeoutSeconds * 1000;
           for (;;) {
             const s = await this.nodeStatus().catch(() => undefined);
-            if (s?.node?.version === run.from.version) break;
+            if (s?.node?.version === run.from.version) {
+              // The same ownership check as the health gate: the answer comes from the node's own process
+              if (this.config.health.ownerCheck === false) break;
+              const owner = checkStatusOwner(this.config.node.status, this.config.node.pidFile, this.opts.proc);
+              if (owner.ok) break;
+              if (this.now() >= deadline) throw new StepFailure("ROLLBACK_FAILED", `after rollback: ${owner.reason}`);
+            }
             if (this.now() >= deadline) throw new StepFailure("ROLLBACK_FAILED", `after rollback the node does not report ${run.from.version}`);
             await sleep(this.config.health.pollMs);
           }

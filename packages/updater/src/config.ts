@@ -152,11 +152,13 @@ export interface UpdaterConfig {
      * gate then trusts whatever answers on the status port.
      */
     ownerCheck?: boolean;
+    /** Require a transaction committed since the start, after the clean-log wait (an operator's test transaction on a quiet network) */
+    requireCommitted?: boolean;
     storeAgreement?: StoreAgreement;
     /** Operator attestation: a message signed by one of these keys, bound to the run */
     attestation?: { signers: Signer[]; timeoutSeconds: number };
   };
-  preflight: { minFreeBytes: number };
+  preflight: { minFreeBytes: number; minFreeMemBytes?: number };
   roll?: { start: string; timezone: string; order: string[]; slotMinutes: number };
   pauseComponents: { id: string; stop: string[]; start: string[] }[];
   backupsKeep: number;
