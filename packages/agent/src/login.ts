@@ -37,6 +37,7 @@ import {
   WebAuthnError,
   b64url,
   clientDataChallenge,
+  loginChallenge,
   verifyAssertion,
   verifyRegistration,
 } from "./webauthn";
@@ -644,7 +645,7 @@ export class OwnerLogin {
     if (!this.enabled()) return error(404, "passkeys are not set up in the agent config");
     const limit = this.limited(address);
     if (limit) return error(429, limit);
-    const issued = this.issue("login", {});
+    const issued = this.issue("login", {}, loginChallenge());
     if (!issued) return error(503, "too many sign-ins in progress; try again in a minute");
     return {
       status: 200,

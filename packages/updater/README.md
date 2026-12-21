@@ -1,0 +1,137 @@
+# @activeledger/activeupdate
+
+The node updater (preview). It installs engine and agent releases, and runs the handlers of external components, after the node's owners approve each one with a passkey in the dashboard. It requires Node.js 24 or later.
+
+- It runs as the **node user**, the owner of the install folder, never as root. It refuses to start as root, with a config file (or its folder) it can write, or with a passkey copy it can write.
+- It verifies every approval **itself**: the agent passes the approval as granted, with each owner's salt, grant time and WebAuthn assertion; the updater checks each assertion again against the owners' public keys, counts only owners pinned in its own config, and checks the node, action, component, version, target and hash, the expiry, the cancel window, single use, the action window and the owner threshold.
+- It installs only what a **signed catalog** lists, by exact version and integrity, into a new folder next to the running one, and switches with a symbolic link, so going back is switching the link back.
+- It never changes `build`. A build raise is its own approved action, performed by the node's own mechanism.
+
+## Install
+
+```
+sudo -u <node user> npm install -g @activeledger/activeupdate
+```
+
+Or install it into the node's release folder with the engine. The config is owned by root and readable by the node user:
+
+```
+sudo install -d -o root -g <node user> -m 0750 /etc/activeledger
+sudo install -o root -g <node user> -m 0640 update.json /etc/activeledger/update.json
+```
+
+The agent writes a copy of the passkey owners' public keys (no counters, no sessions) to its `updaterPasskeys` path (default `agent-share/passkeys.json` in the node folder, mode 0644 in a 0755 folder owned by the agent's user). The updater reads that file and cannot write it.
+
+## Config (`/etc/activeledger/update.json`)
+
+| Key | Meaning |
+|---|---|
+| `enabled` | Off unless `true` |
+| `socket` | Unix socket path (default `/run/activeledger/update.sock`), mode 0660; `""` listens on `host`:`port` (loopback only) |
+| `socketGroup` | The socket's group: a group both the node user and the agent's user are in (default `al-agent`) |
+| `stateDir` | The updater's own folder, mode 0700: run state, used and revoked nonces, the catalog sequence, backups, staging and its log `update-log.jsonl` |
+| `installRoot` | Releases go to `<installRoot>/releases/<component>/<version>-<hash>`; `<installRoot>/current/<component>` links to the running one |
+| `dataDirs` | Data folders; refused when they overlap `installRoot` or `stateDir`, and never written |
+| `nodeId` | The node's identity hash, as the agent binds approvals to it |
+| `target` | The platform as the catalog names it, such as `linux-x64-node24` |
+| `registry`, `registryCa`, `allowHosts` | The npm registry (https only), a CA file for a private mirror, and hosts a redirect may reach |
+| `maxDownloadBytes`, `downloadTimeoutMs` | Download cap (64 MiB) and timeout (120 s) |
+| `npm` | The npm command as an argument array (default `["npm"]`) |
+| `components` | npm components: `{"engine": {"package": "@activeledger/activeledger"}, "agent": {"package": "@activeledger/activeagent"}}` |
+| `catalog` | `file` or `url` (https), `signers` (`[{id, publicPem}]` or `pemFile` next to the config), `threshold`, `minVersions` |
+| `profile` | The signed operator profile with external components: `file`, `signers`, `threshold` |
+| `approvals` | `passkeys` (the agent's copy), `rpId`, `origins`, `owners` (required: the owner key hashes whose approvals count), `thresholds` per action, `cancelSeconds` (60), `actionWindows`, `breakGlass` (a file next to this config) |
+| `node` | `stop` and `start` argument arrays, `status` (the node's `/a/status` on loopback), `commandTimeoutMs`, `log` (the node's log file) |
+| `health` | `timeoutSeconds` (120), `cleanLogSeconds` (60), `logFailCodes`, `maxFailed` (0), `pollMs`, `storeAgreement` (`urls` with `{stream}`, `streams`, `reads`, `intervalSeconds`), `attestation` (`signers`, `timeoutSeconds`) |
+| `preflight.minFreeBytes` | Free space the install folder needs (512 MiB) |
+| `roll` | `start` (`HH:MM`), `timezone`, `order` (node ids), `slotMinutes`: this node runs only in its slot |
+| `pauseComponents` | `[{id, stop, start}]` stopped before apply and started after |
+| `backupsKeep` | Backup records and release folders kept (10) |
+| `refuseIfBuildIncompatible` | Refuse "return to previous" when the previous release cannot run at the node's build (default on) |
+
+Commands are argument arrays and run with no shell. On the agent side set `"updater": "/run/activeledger/update.sock"` in the agent config.
+
+## The socket
+
+The agent is the only client. Reads answer the state; every change carries an approval the updater verifies, so the socket holds no secret.
+
+| Route | |
+|---|---|
+| `GET /status` | installed and previous releases, what the catalog offers and why other entries are not offered, the catalog's verification, the run, the last backups |
+| `GET /log?after=<seq>` | the updater's own hash-chained log; the agent checks its chain and mirrors each entry into its audit log as `update.step` |
+| `POST /propose {component, action}` | the exact component, version, target and hash an owner approves (`update`: the newest allowed entry; `rollback`: the previous release) |
+| `POST /start {approval}` | verifies the approval and starts the run (202) |
+| `POST /revoke {approvalId, nonce}` | an owner cancelled the approval; it is refused from then on |
+| `POST /cancel {runId}` | stops a run before apply |
+| `POST /attest {runId, signer, sig}` | an operator attestation for the health gate |
+| `POST /build-raise` | always refused |
+
+## A run
+
+`approved -> window-check -> preflight -> stage -> apply -> health -> done`. A failure in apply or health rolls back: the link is switched back, the node restarted and checked on the previous release (`rolled-back`), or the run stops at `halted` when that check fails. The state is written before each step; after a restart a run before apply ends as `interrupted` with nothing changed, a run in apply or health is checked again from the health gate, and one rolling back rolls back again.
+
+- **Preflight:** free space, the node reports the installed version, one store agreement read, and the run lock (one run at a time).
+- **Stage:** the tarball is fetched from the registry by exact version, its sha512 compared with the signed integrity before anything else, its members listed (only `package/`, no links, absolute paths, `..` or duplicates), then `npm install --ignore-scripts --offline` into a new folder.
+- **Apply:** a backup record of what runs, the paused components stopped, the node stopped, the link switched, the node started.
+- **Health gate:** the node reports the new version, its counters are whole numbers and failed transactions stay at most `maxFailed`, its log has none of `logFailCodes` (as a `code` field of JSON lines) for `cleanLogSeconds`, store agreement `reads` times, and an operator attestation when configured.
+
+External components run the handler of their signed profile entry through the handler interface v0 (`preflight`, `apply`, `health`, `rollback`, one JSON request on stdin and one response on stdout, per-phase timeouts and an output cap). A release of an external component needs the catalog signed by the threshold of the signers its profile entry pins.
+
+## Catalog commands (for the release holder)
+
+```
+activeupdate catalog-sign --catalog catalog.json --key signer.pem --signer r1
+activeupdate catalog-verify --catalog catalog.json --config /etc/activeledger/update.json
+```
+
+The private key is read from the file named; it is neither stored nor printed. One Ed25519 signature covers the whole catalog without its `signatures` field.
+
+## systemd units
+
+The updater runs as the node user; it restarts the node through commands the node user may run on its own user unit, so no sudoers entry is needed.
+
+```ini
+# /etc/systemd/system/activeupdate.service
+[Unit]
+Description=Activeledger updater
+After=network-online.target
+
+[Service]
+User=activeledger
+Group=activeledger
+SupplementaryGroups=al-agent
+RuntimeDirectory=activeledger
+RuntimeDirectoryMode=0750
+ExecStart=/usr/bin/activeupdate start --config /etc/activeledger/update.json
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/activeledger /var/lib/activeledger/update /run/activeledger
+PrivateTmp=yes
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+
+The node runs as a user unit of the same user (`loginctl enable-linger activeledger`), from the release link:
+
+```ini
+# ~activeledger/.config/systemd/user/activeledger.service
+[Service]
+WorkingDirectory=/var/lib/activeledger/node
+ExecStart=/opt/activeledger/current/engine/node_modules/.bin/activeledger
+Restart=on-failure
+```
+
+with, in `update.json`:
+
+```json
+"node": {
+  "stop": ["/usr/bin/systemctl", "--user", "stop", "activeledger"],
+  "start": ["/usr/bin/systemctl", "--user", "start", "activeledger"],
+  "status": "http://127.0.0.1:5260/a/status",
+  "log": "/var/lib/activeledger/node/activeledger.log"
+}
+```
+
+(`XDG_RUNTIME_DIR=/run/user/<uid>` in the updater's `Environment=` lets `systemctl --user` reach the user manager.)

@@ -27,7 +27,7 @@ import { AgentConfig } from "./config";
 import { AuditLog } from "./audit";
 import { OwnerRole, cleanLabel } from "./auth";
 import { OwnerLogin, PasskeyOwner, Reply, Session } from "./login";
-import { b64url, clientDataChallenge } from "./webauthn";
+import { CHALLENGE_APPROVE, b64url, clientDataChallenge } from "./webauthn";
 import { windowRefusal } from "./windows";
 
 /**
@@ -99,9 +99,13 @@ export interface ApprovalGrant {
 export const UPDATER_ACTIONS = ["update", "rollback"];
 
 /**
- * What the challenge commits to: every field the updater acts on. The
- * challenge is the sha256 of the canonical JSON of {binding, salt, at}.
+ * An approval's challenge: the approval prefix and the sha256 of the
+ * canonical JSON of {binding, salt, at}.
  */
+export const approvalChallenge = (binding: ReturnType<typeof bindingOf>, salt: string, at: string): string =>
+  b64url(Buffer.concat([Buffer.from(CHALLENGE_APPROVE), createHash("sha256").update(ActiveCrypto.canonicalJson({ binding, salt, at })).digest()]));
+
+/** What the challenge commits to: every field the updater acts on */
 export const bindingOf = (
   r: Pick<ApprovalRecord, "id" | "action" | "node" | "target" | "version" | "sha256" | "params" | "nonce" | "issuedAt" | "expiresAt" | "needed" | "breakGlass" | "cancelSeconds">
 ) => ({
@@ -295,7 +299,7 @@ export class Approvals {
     }
     const salt = b64url(randomBytes(16));
     const at = new Date(this.now()).toISOString();
-    const challenge = b64url(createHash("sha256").update(ActiveCrypto.canonicalJson({ binding: bindingOf(record), salt, at })).digest());
+    const challenge = approvalChallenge(bindingOf(record), salt, at);
     const issued = this.login.issue("approve", { record: joining ? undefined : record, id: record.id, sessionHash: session.idHash, ownerKeyHash: owner.keyHash, binding: bindingOf(record), salt, at }, challenge);
     if (!issued) return error(503, "too many approvals in progress; try again in a minute");
     const ownCredentials = owner.credentials.map((c) => ({ type: "public-key", id: c.id }));

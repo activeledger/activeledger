@@ -23,9 +23,7 @@
 
 import * as fs from "fs";
 import * as path from "path";
-import { createHash } from "crypto";
-import { ActiveCrypto } from "@activeledger/activecrypto";
-import { APPROVAL_TTL_MS, ApprovalRecord, PasskeyStore, WebAuthnError, b64url, bindingOf, readPlainFile, verifyAssertion, windowRefusal } from "@activeledger/activeagent";
+import { APPROVAL_TTL_MS, ApprovalRecord, PasskeyStore, WebAuthnError, approvalChallenge, bindingOf, readPlainFile, verifyAssertion, windowRefusal } from "@activeledger/activeagent";
 import { UpdaterConfig } from "./config";
 import { NonceStore } from "./store";
 
@@ -103,7 +101,7 @@ export const verifyApproval = (
     // The grant's time is signed with it and must fall inside the approval's signed life
     const at = Date.parse(String(g.at));
     if (!Number.isFinite(at) || at < issued - SKEW_MS || at > expires) continue;
-    const challenge = b64url(createHash("sha256").update(ActiveCrypto.canonicalJson({ binding, salt: g.salt, at: g.at })).digest());
+    const challenge = approvalChallenge(binding, String(g.salt), String(g.at));
     if (challenge !== g.challenge) continue;
     try {
       // The counter was raised by the agent when it checked the same assertion; the nonce store stops a replay here

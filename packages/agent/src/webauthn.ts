@@ -21,7 +21,7 @@
  * SOFTWARE.
  */
 
-import { KeyObject, createHash, createPublicKey, verify as verifySignature } from "crypto";
+import { KeyObject, createHash, createPublicKey, verify as verifySignature, randomBytes } from "crypto";
 
 /**
  * WebAuthn (passkey) registration and assertion checks with node's own
@@ -40,6 +40,26 @@ export const fromB64url = (text: unknown, max = 64 * 1024): Buffer => {
 };
 
 export class WebAuthnError extends Error {}
+
+/**
+ * Challenge kinds are told apart by a fixed prefix inside the challenge
+ * bytes: a login challenge is the login prefix and 32 random bytes, an
+ * approval challenge the approval prefix and the sha256 of its binding, so
+ * an assertion made for one kind is never accepted as the other.
+ */
+export const CHALLENGE_LOGIN = "al-login-v1\n";
+export const CHALLENGE_APPROVE = "al-approve-v1\n";
+
+export const loginChallenge = (): string => b64url(Buffer.concat([Buffer.from(CHALLENGE_LOGIN), randomBytes(32)]));
+
+/** The kind a challenge's prefix names, or undefined */
+export const challengeKind = (challenge: unknown): "login" | "approve" | undefined => {
+  if (typeof challenge !== "string" || challenge.length > 128) return undefined;
+  const b = Buffer.from(challenge, "base64url");
+  if (b.subarray(0, CHALLENGE_LOGIN.length).toString() === CHALLENGE_LOGIN) return "login";
+  if (b.subarray(0, CHALLENGE_APPROVE.length).toString() === CHALLENGE_APPROVE) return "approve";
+  return undefined;
+};
 
 const fail = (reason: string): never => {
   throw new WebAuthnError(reason);

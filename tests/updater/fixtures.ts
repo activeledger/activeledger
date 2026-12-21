@@ -11,7 +11,7 @@ import { execFileSync } from "child_process";
 import { KeyObject, createHash, generateKeyPairSync, randomBytes, sign } from "crypto";
 import { gzipSync } from "zlib";
 import { ActiveCrypto } from "@activeledger/activecrypto";
-import { bindingOf } from "../../packages/agent/src/approve";
+import { approvalChallenge, bindingOf } from "../../packages/agent/src/approve";
 
 export const b64u = (b: Buffer) => b.toString("base64url");
 
@@ -103,7 +103,7 @@ export const writePasskeys = (file: string, keys: SoftPasskey[], roles?: string[
 };
 
 /** An approval record as the agent passes it, granted by `keys` */
-export const makeApproval = (keys: SoftPasskey[], fields: Record<string, any>, now = Date.now(), o: { bad?: boolean; origin?: string; at?: string } = {}) => {
+export const makeApproval = (keys: SoftPasskey[], fields: Record<string, any>, now = Date.now(), o: { bad?: boolean; origin?: string; at?: string; challenge?: string } = {}) => {
   const rec: any = {
     id: `ap_${b64u(randomBytes(9))}`,
     action: "update",
@@ -128,7 +128,7 @@ export const makeApproval = (keys: SoftPasskey[], fields: Record<string, any>, n
   for (const k of keys) {
     const salt = b64u(randomBytes(16));
     const at = o.at ?? rec.issuedAt;
-    const challenge = b64u(createHash("sha256").update(ActiveCrypto.canonicalJson({ binding: bindingOf(rec), salt, at })).digest());
+    const challenge = o.challenge ?? approvalChallenge(bindingOf(rec), salt, at);
     rec.grants.push({ keyHash: k.keyHash, credentialId: k.id, salt, at, challenge, assertion: k.assert(challenge, o) });
     rec.owners.push({ keyHash: k.keyHash, label: k.label, at: rec.issuedAt });
   }

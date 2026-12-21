@@ -674,6 +674,18 @@ describe("Node agent passkeys and approvals", () => {
       }
     });
 
+    it("keeps login and approval challenges apart: each kind has its own prefix, and an approval assertion does not sign in", async () => {
+      const login = await call("/o/auth/login/begin", { body: {} });
+      expect(Buffer.from(login.body.publicKey.challenge, "base64url").subarray(0, 12).toString()).to.equal("al-login-v1\n");
+      const begin = await call("/o/approve/begin", { body: { action: "test-noop", target: "node" }, cookie: cookie1 });
+      expect(Buffer.from(begin.body.publicKey.challenge, "base64url").subarray(0, 14).toString()).to.equal("al-approve-v1\n");
+      const asApproval = owner1.get(begin.body.publicKey);
+      expect((await call("/o/auth/login/finish", { body: { credential: asApproval } })).status).to.be.oneOf([400, 401]);
+      // A login assertion is not an approval
+      const asLogin = owner1.get(login.body.publicKey);
+      expect((await call("/o/approve/finish", { body: { credential: asLogin }, cookie: cookie1 })).status).to.be.oneOf([400, 401, 403]);
+    });
+
     it("refuses every approval and update route to an owner without the approve role, through one gate, and writes the refusal", async () => {
       const store = path.join(dir, "agent", "passkeys.json");
       const before = fs.readFileSync(store, "utf8");

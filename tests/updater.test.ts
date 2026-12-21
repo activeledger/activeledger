@@ -6,7 +6,7 @@ import * as https from "https";
 import * as os from "os";
 import * as path from "path";
 import { generateKeyPairSync, sign } from "crypto";
-import { parseActionWindows, AuditLog, AGENT_DEFAULTS, UpdatesClient } from "../packages/agent/src/agent";
+import { parseActionWindows, AuditLog, AGENT_DEFAULTS, UpdatesClient, loginChallenge } from "../packages/agent/src/agent";
 import {
   Catalog,
   CatalogEntry,
@@ -315,6 +315,11 @@ describe("Updater (activeupdate)", () => {
       nonces.add(rec.nonce);
       expect(code(rec)).to.equal("REPLAY");
       expect(new NonceStore(path.join(dir, "nonces.json")).has(rec.nonce)).to.equal(true);
+    });
+
+    it("refuses an assertion made for a login challenge: approval challenges carry their own prefix", () => {
+      expect(Buffer.from(makeApproval([a], fields).grants[0].challenge, "base64url").subarray(0, 14).toString()).to.equal("al-approve-v1\n");
+      expect(code(makeApproval([a], fields, Date.now(), { challenge: loginChallenge() }))).to.equal("THRESHOLD");
     });
 
     it("refuses an approval the agent does not hold as approved, and one an owner revoked", () => {
