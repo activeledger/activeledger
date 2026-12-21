@@ -130,17 +130,35 @@ function updatesSchedule(ms) {
 }
 function updatesOpen() {
   updatesRefresh().catch((e) => ($("up-msg").textContent = String(e.message || e)));
+  // Opened from a release link: check its checksum before anything is approved, once
+  if (!up.linkTried && linkHash(location.href)) {
+    up.linkTried = true;
+    const component = new URL(location.href).searchParams.get("component") || "engine";
+    updateFlow(component, "update", location.href).catch((x) => ($("up-msg").textContent = String(x.message || x)));
+  }
 }
 function updatesClose() {
   clearTimeout(up.timer);
   up.timer = null;
 }
 
-/** Proposes, approves with a passkey, then passes the approval to the updater */
-const updateFlow = async (component, action) => {
+/** The sha256 a release link carries (#sha256= or ?sha256=), lower-cased; null when none */
+const linkHash = (href) => {
+  const u = new URL(href);
+  const h = new URLSearchParams(u.hash.replace(/^#/, "")).get("sha256") || u.searchParams.get("sha256");
+  return h ? h.toLowerCase() : null;
+};
+
+/** Proposes (or checks a release link), approves with a passkey, then passes the approval to the updater */
+const updateFlow = async (component, action, link) => {
   $("up-msg").className = "muted";
-  $("up-msg").textContent = "Asking the updater what to approve…";
-  const p = await postJson("/o/updates/propose", { component, action });
+  $("up-msg").textContent = link ? "Checking the release link against the signed catalog…" : "Asking the updater what to approve…";
+  const p = link ? await postJson("/o/updates/link", { url: link }) : await postJson("/o/updates/propose", { component, action });
+  if (p.status === 409 && p.body.code === "URL_CHECKSUM") {
+    $("up-msg").className = "err";
+    $("up-msg").textContent = "Refused: the link's checksum is not the release the signed catalog offers. Nothing was approved.";
+    return;
+  }
   if (p.status !== 200) {
     $("up-msg").className = "err";
     $("up-msg").textContent = p.body.error || `refused (${p.status})`;
@@ -151,7 +169,7 @@ const updateFlow = async (component, action) => {
   const approval = await approveDialog({
     action,
     target: b.target,
-    params: { component, version: b.version, integrity: b.integrity || undefined, sha256: b.sha256 || undefined },
+    params: { component, version: b.version, integrity: b.integrity || undefined, sha256: b.sha256 || undefined, linkSha256: b.linkSha256 || undefined },
     title: action === "rollback" ? `Return ${component} to ${b.version}` : `Update ${component} to ${b.version}`,
     notes: b.notes,
     verified: b.verification ? `${b.verification.signature}; catalog ${b.verification.sequence}, expires ${new Date(b.verification.expiresAt).toLocaleString()}` : "Recorded at the last install",

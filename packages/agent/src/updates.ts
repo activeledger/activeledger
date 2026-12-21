@@ -221,7 +221,7 @@ export class UpdatesClient {
         } catch {
           return { status: 400, body: { error: "the link is not a URL", code: "URL_CHECKSUM" } };
         }
-        const sha = new URLSearchParams(link.hash.replace(/^#/, "")).get("sha256") ?? link.searchParams.get("sha256") ?? "";
+        const sha = (new URLSearchParams(link.hash.replace(/^#/, "")).get("sha256") ?? link.searchParams.get("sha256") ?? "").toLowerCase();
         if (!/^([0-9a-f]{64}|[0-9a-f]{128})$/.test(sha)) return { status: 400, body: { error: "the link carries no sha256", code: "URL_CHECKSUM" } };
         const component = link.searchParams.get("component") ?? "engine";
         const r = await this.call("POST", "/propose", { component, action: "update" });
