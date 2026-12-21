@@ -28,7 +28,7 @@ import * as https from "https";
 import * as path from "path";
 import { createHash, createPublicKey, randomBytes, verify } from "crypto";
 import { ActiveCrypto } from "@activeledger/activecrypto";
-import { ApprovalRecord, AuditEntry, AuditLog, localTime, windowRefusal } from "@activeledger/activeagent";
+import { ApprovalRecord, AuditEntry, AuditLog, localTime, readPlainFile, windowRefusal } from "@activeledger/activeagent";
 import { UpdaterConfig, PROCESS_UPDATER_ACCESS, UpdaterAccess, writableInChain } from "./config";
 import { Catalog, CatalogEntry, CatalogError, StoredSequence, availableUpdate, compareVersions, entryRefusal, findEntry, verifyCatalog, entryHash } from "./catalog";
 import { FetchError, TARBALL_TYPES, fetchJson, fetchVerified, tarballUrl } from "./fetch";
@@ -199,7 +199,7 @@ export class Updater {
     try {
       raw = this.config.catalog.url
         ? await fetchJson(this.config.catalog.url, this.p("staging"), { maxBytes: 1024 * 1024, timeoutMs: 15_000, allowHosts: [], ca: this.opts.ca ?? this.ca() })
-        : JSON.parse(fs.readFileSync(this.config.catalog.file, "utf8"));
+        : JSON.parse(readPlainFile(this.config.catalog.file, 1024 * 1024));
     } catch (e: any) {
       this.catalogCache = { at: this.now(), error: { code: e instanceof FetchError ? e.code : "READ", message: String(e?.message ?? e).slice(0, 300) } };
       return this.catalogCache;
@@ -223,7 +223,7 @@ export class Updater {
   }
 
   private ca(): string | undefined {
-    return this.config.registryCa ? fs.readFileSync(this.config.registryCa, "utf8") : undefined;
+    return this.config.registryCa ? readPlainFile(this.config.registryCa, 1024 * 1024) : undefined;
   }
 
   private profile(): Profile | undefined {

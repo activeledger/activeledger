@@ -31,6 +31,7 @@ import { Updater } from "./machine";
 import { PasskeyStore } from "@activeledger/activeagent";
 import { ActiveCrypto } from "@activeledger/activecrypto";
 import { UpdaterServer } from "./server";
+import { readJson, writeJsonAtomic } from "./store";
 
 const USAGE = `activeupdate: installs signed releases the node's owners approved
 
@@ -47,6 +48,20 @@ catalog-sign reads the private key from the file named and neither stores nor pr
 const flag = (args: string[], name: string): string | undefined => {
   const i = args.indexOf(`--${name}`);
   return i >= 0 ? args[i + 1] : undefined;
+};
+
+/** The state folder commands may change: a real folder owned by this user, and never as root */
+const stateDirRefusal = (dir: string): string | undefined => {
+  if (process.getuid?.() === 0) return "this command must not run as root; run it as the node user, the owner of the updater's state folder";
+  let st: fs.Stats;
+  try {
+    st = fs.lstatSync(dir);
+  } catch {
+    return `the state folder (${dir}) was not found`;
+  }
+  if (!st.isDirectory() || st.isSymbolicLink()) return `the state folder (${dir}) must be a folder, not a link`;
+  if (st.uid !== process.geteuid?.()) return `the state folder (${dir}) is not owned by this user; run the command as its owner`;
+  return undefined;
 };
 
 const main = async (args: string[]): Promise<number> => {
@@ -96,26 +111,46 @@ const main = async (args: string[]): Promise<number> => {
     }
     case "clear-halt": {
       const config = loadUpdaterConfig(flag(args, "config") ?? "/etc/activeledger/update.json");
+      const refused = stateDirRefusal(config.stateDir);
+      if (refused) {
+        console.error(refused);
+        return 2;
+      }
       const file = path.join(config.stateDir, "halted.json");
-      if (!fs.existsSync(file)) {
+      let halted: any;
+      try {
+        halted = readJson<any>(file, undefined);
+      } catch (e: any) {
+        console.error(`halted.json cannot be read safely: ${e?.message ?? e}`);
+        return 2;
+      }
+      if (!halted) {
         console.log("the updater is not halted");
         return 0;
       }
-      const halted = JSON.parse(fs.readFileSync(file, "utf8"));
       fs.rmSync(file);
       console.log(`cleared: run ${halted.runId} halted at ${halted.at} (${halted.code})`);
       return 0;
     }
     case "clear-clock": {
       const config = loadUpdaterConfig(flag(args, "config") ?? "/etc/activeledger/update.json");
+      const refused = stateDirRefusal(config.stateDir);
+      if (refused) {
+        console.error(refused);
+        return 2;
+      }
       for (const name of ["nonces.json", "revoked.json", "first-seen.json"]) {
         const file = path.join(config.stateDir, name);
-        if (!fs.existsSync(file)) continue;
-        const raw = JSON.parse(fs.readFileSync(file, "utf8"));
+        let raw: any;
+        try {
+          raw = readJson<any>(file, undefined);
+        } catch (e: any) {
+          console.error(`${name} cannot be read safely: ${e?.message ?? e}`);
+          return 2;
+        }
+        if (!raw) continue;
         raw.wallHwm = Date.now();
-        const tmp = `${file}.tmp`;
-        fs.writeFileSync(tmp, JSON.stringify(raw), { mode: 0o600 });
-        fs.renameSync(tmp, file);
+        writeJsonAtomic(file, raw);
       }
       console.log("the stored clock marks are now the current time; nonces are kept as before");
       return 0;

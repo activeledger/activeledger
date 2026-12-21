@@ -1024,6 +1024,37 @@ describe("Updater (activeupdate)", () => {
       const out = execFileSync(process.execPath, ["--import", "tsx", path.join(__dirname, "../packages/updater/src/index.ts"), "clear-halt", "--config", cfgFile], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
       expect(out).to.include("cleared: run");
       expect(fs.existsSync(path.join(config.stateDir, "halted.json"))).to.equal(false);
+      const cli = (cmd: string, cfg: string) => {
+        try {
+          return { code: 0, out: execFileSync(process.execPath, ["--import", "tsx", path.join(__dirname, "../packages/updater/src/index.ts"), cmd, "--config", cfg], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }) };
+        } catch (e: any) {
+          return { code: e.status, out: String(e.stderr) };
+        }
+      };
+      // A halted.json that is a link is not read or followed
+      const elsewhere = path.join(path.dirname(config.stateDir), "elsewhere.json");
+      fs.writeFileSync(elsewhere, JSON.stringify({ runId: "x" }));
+      fs.symlinkSync(elsewhere, path.join(config.stateDir, "halted.json"));
+      expect(cli("clear-halt", cfgFile)).to.deep.include({ code: 2 });
+      fs.rmSync(path.join(config.stateDir, "halted.json"));
+      // clear-clock writes through a random name, never a planted predictable one
+      const planted = path.join(path.dirname(config.stateDir), "planted.json");
+      fs.writeFileSync(planted, "keep");
+      fs.symlinkSync(planted, path.join(config.stateDir, "nonces.json.tmp"));
+      fs.writeFileSync(path.join(config.stateDir, "nonces.json"), JSON.stringify({ hwm: 1, wallHwm: Date.now() + 86400_000, entries: {} }));
+      expect(cli("clear-clock", cfgFile).code).to.equal(0);
+      expect(fs.readFileSync(planted, "utf8")).to.equal("keep");
+      expect(JSON.parse(fs.readFileSync(path.join(config.stateDir, "nonces.json"), "utf8")).wallHwm).to.be.below(Date.now() + 1000);
+      // A state folder that is a link, or not owned by this user, is refused
+      const linkDir = path.join(path.dirname(config.stateDir), "state-link");
+      fs.symlinkSync(config.stateDir, linkDir);
+      for (const stateDir of [linkDir, "/"]) {
+        const other = path.join(path.dirname(config.stateDir), `u-${path.basename(stateDir) || "root"}.json`);
+        fs.writeFileSync(other, JSON.stringify({ ...JSON.parse(fs.readFileSync(cfgFile, "utf8")), stateDir }));
+        const r = cli("clear-halt", other);
+        expect(r.code).to.equal(2);
+        expect(r.out).to.match(stateDir === "/" ? /not owned by this user/ : /not a link/);
+      }
       expect(fs.existsSync(stopped)).to.equal(true);
     });
 
