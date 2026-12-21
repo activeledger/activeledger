@@ -400,10 +400,19 @@ export class AgentServer {
 
   /**
    * True while the audit log's chain is broken, by the full check (start and
-   * hourly) or the last `/o/audit` check. Volatile reads are refused while
+   * hourly) or the last check, made again whenever the file changed in a way
+   * this agent did not record. Volatile reads are refused while
    * it is, and so is any approval route a later slice adds.
    */
   public chainBroken(): boolean {
+    // Changed since this agent last read or wrote it (an edit in place keeps the inode and size): check again now
+    if (this.audit.changedOutside()) {
+      try {
+        this.lastChain = this.audit.check();
+      } catch {
+        return true;
+      }
+    }
     return this.fullVerify?.chain.ok === false || this.lastChain?.ok === false;
   }
 

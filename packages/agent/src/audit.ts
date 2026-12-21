@@ -244,7 +244,7 @@ export class AuditLog {
   private readonly maxBytes: number;
   private readonly lockTimeoutMs: number;
   /** How far `/o/audit` has checked: the current file's inode and offset, and the chain state there */
-  private checkpoint?: { ino: number; offset: number; line: number; walker: Walker };
+  private checkpoint?: { ino: number; offset: number; line: number; walker: Walker; mtimeMs?: number; ctimeMs?: number };
 
   constructor(private file: string, options: AuditOptions = {}) {
     this.maxBytes = options.maxBytes ?? 4 * 1024 * 1024;
@@ -408,11 +408,19 @@ export class AuditLog {
       prev: last?.hash ?? GENESIS,
     };
     const entry: AuditEntry = { ...base, hash: entryHash(base) };
+    // A change this handle did not make: check the whole chain at the next read, before this write can hide it
+    if (this.changedOutside()) this.checkpoint = undefined;
     // O_APPEND: every write goes to the end
     const fd = openPlain(this.file, O_WRONLY | O_APPEND | O_CREAT);
     try {
       fs.writeSync(fd, JSON.stringify(entry) + "\n");
       fs.fsyncSync(fd);
+      const st = fs.fstatSync(fd);
+      const cp = this.checkpoint;
+      if (cp && cp.ino === st.ino) {
+        cp.mtimeMs = st.mtimeMs;
+        cp.ctimeMs = st.ctimeMs;
+      }
     } finally {
       fs.closeSync(fd);
     }
@@ -449,7 +457,29 @@ export class AuditLog {
     });
   }
 
-  /** Checks what was added since the checkpoint; the whole chain the first time, or when the file was replaced */
+  /**
+   * True when the current file was changed since this handle last read or
+   * wrote it: another inode, or a modified or change time other than the one
+   * recorded (an edit in place keeps the inode and size). Also true before
+   * the first read.
+   */
+  public changedOutside(): boolean {
+    const cp = this.checkpoint;
+    if (!cp || cp.mtimeMs === undefined) return true;
+    try {
+      const st = fs.statSync(this.file);
+      return st.ino !== cp.ino || st.mtimeMs !== cp.mtimeMs || st.ctimeMs !== cp.ctimeMs;
+    } catch {
+      return cp.ino !== -1;
+    }
+  }
+
+  /** The chain check from the checkpoint, as `/o/audit` makes it */
+  public check(): ChainCheck {
+    return this.advance().check();
+  }
+
+  /** Checks what was added since the checkpoint; the whole chain the first time, when the file was replaced, or when it changed in a way this handle did not record */
   private advance(): Walker {
     let stat: fs.Stats | undefined;
     try {
@@ -457,7 +487,9 @@ export class AuditLog {
     } catch {
       stat = undefined;
     }
-    const cp = this.checkpoint;
+    let cp = this.checkpoint;
+    // Changed in place since the last read or own write: walk everything again
+    if (cp && stat && stat.ino === cp.ino && (stat.mtimeMs !== cp.mtimeMs || stat.ctimeMs !== cp.ctimeMs)) cp = this.checkpoint = undefined;
     if (cp && stat && stat.ino === cp.ino && stat.size >= cp.offset) {
       Object.assign(cp, this.readFrom(this.file, cp.offset, cp.line, cp.walker));
       return cp.walker;
@@ -470,14 +502,14 @@ export class AuditLog {
         this.readFrom(segments[i], cp.offset, cp.line, cp.walker);
         for (const later of segments.slice(i + 1)) this.readFrom(later, 0, 1, cp.walker);
         const at = stat ? this.readFrom(this.file, 0, 1, cp.walker) : { offset: 0, line: 1 };
-        this.checkpoint = { ino: stat?.ino ?? -1, ...at, walker: cp.walker };
+        this.checkpoint = { ino: stat?.ino ?? -1, ...at, walker: cp.walker, mtimeMs: stat?.mtimeMs, ctimeMs: stat?.ctimeMs };
         return cp.walker;
       }
     }
     const walker = new Walker(0, GENESIS, RECENT);
     for (const segment of auditSegments(this.file)) this.readFrom(segment, 0, 1, walker);
     const at = stat ? this.readFrom(this.file, 0, 1, walker) : { offset: 0, line: 1 };
-    this.checkpoint = { ino: stat?.ino ?? -1, ...at, walker };
+    this.checkpoint = { ino: stat?.ino ?? -1, ...at, walker, mtimeMs: stat?.mtimeMs, ctimeMs: stat?.ctimeMs };
     return walker;
   }
 

@@ -412,6 +412,29 @@ describe("Node agent (activeagent)", () => {
       expect(entries[3].result).to.equal("chain intact");
     });
 
+    it("checks the whole chain again after an edit in place of the same size, and sees it broken before the next write hides it", async () => {
+      const nodeDir = tmp();
+      fs.mkdirSync(path.join(nodeDir, "owner"));
+      const agent = new AgentServer({ ...AGENT_DEFAULTS, enabled: true, nodeDir, port: 0 }, undefined, SEPARATE_USER);
+      const file = path.join(nodeDir, "agent", "audit.jsonl");
+      for (let i = 0; i < 3; i++) agent.audit.append({ owner: { keyHash: null }, action: "read", result: 200, detail: "abc" });
+      expect(agent.chainBroken()).to.equal(false);
+      expect(agent.audit.changedOutside()).to.equal(false);
+      agent.audit.append({ owner: { keyHash: null }, action: "read", result: 200, detail: "abc" });
+      expect(agent.audit.changedOutside()).to.equal(false);
+      await new Promise((r) => setTimeout(r, 20));
+      const text = fs.readFileSync(file, "utf8");
+      const edited = text.replace('"detail":"abc"', '"detail":"abd"');
+      expect(edited.length).to.equal(text.length);
+      const ino = fs.statSync(file).ino;
+      fs.writeFileSync(file, edited);
+      expect(fs.statSync(file).ino).to.equal(ino);
+      expect(agent.audit.changedOutside()).to.equal(true);
+      agent.audit.append({ owner: { keyHash: null }, action: "read", result: 200 });
+      expect(agent.chainBroken()).to.equal(true);
+      expect(agent.audit.check().ok).to.equal(false);
+    });
+
     it("lines cut from the end still verify; the head the page keeps goes backwards", () => {
       const file = path.join(tmp(), "audit.jsonl");
       const log = new AuditLog(file);
@@ -436,12 +459,12 @@ describe("Node agent (activeagent)", () => {
       expect(AuditLog.verify(file).chain).to.include({ ok: true, count: 30 });
 
       expect(log.read(undefined, 5).chain.count).to.equal(30);
-      // An edit to an older line is not re-read by /o/audit; audit-verify and the start check find it
+      // An edit to an older segment is found by audit-verify, the start check, and the whole walk a rotation starts
       const old = fs.readFileSync(segments[0], "utf8").replace('"result":200', '"result":201');
       fs.writeFileSync(segments[0], old);
       for (let i = 0; i < 30; i++) log.append({ owner: { keyHash: null }, action: "read", result: 200 });
       const r = log.read(undefined, 5);
-      expect(r.chain).to.include({ ok: true, count: 60 });
+      expect(r.chain).to.include({ ok: false, count: 60 });
       expect(r.entries.map((e) => e.seq)).to.deep.equal([56, 57, 58, 59, 60]);
       expect(log.read(40, 2).entries.map((e) => e.seq)).to.deep.equal([41, 42]);
       expect(AuditLog.verify(file).chain.ok).to.equal(false);
