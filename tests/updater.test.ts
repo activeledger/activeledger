@@ -849,14 +849,29 @@ describe("Updater (activeupdate)", () => {
       const calls = path.join(currentDir, "calls.jsonl");
       fs.writeFileSync(mode, "fail-health");
       const profileFile = path.join(currentDir, "profile.json");
-      const body: any = { schemaVersion: 0, sequence: 1, components: { gateway: { kind: "external", handler: [process.execPath, path.join(dir, "stub.js"), mode, calls], order: 2, timeouts: { apply: 5 } } } };
-      fs.writeFileSync(profileFile, JSON.stringify({ ...body, signatures: [{ signer: "r1", sig: sign(null, profilePayload(body), r1.priv).toString("base64") }] }));
+      const writeProfile = (gateway: any) => {
+        const body: any = { schemaVersion: 0, sequence: 1, components: { gateway: { kind: "external", handler: [process.execPath, path.join(dir, "stub.js"), mode, calls], order: 2, timeouts: { apply: 5 }, ...gateway } } };
+        fs.writeFileSync(profileFile, JSON.stringify({ ...body, signatures: [{ signer: "r1", sig: sign(null, profilePayload(body), r1.priv).toString("base64") }] }));
+      };
       config.profile = { file: profileFile, signers: SIGNERS, threshold: 1 };
       const sha = "c".repeat(64);
       fs.writeFileSync(config.catalog.file, JSON.stringify(signed(baseCatalog([{ component: "gateway", kind: "external", version: "2.4.0", target: TARGET, integrity: undefined, sha256: sha }], { sequence: 6 }))));
       const u = new Updater(config, { ca });
+      const gatewayApproval = () => makeApproval([owner], { version: "2.4.0", sha256: sha, params: { component: "gateway", integrity: null } });
+      // No signers pinned for the component, or signers that did not sign the catalog: refused
+      for (const [gateway, why] of [[{}, "pins no signers"], [{ signers: ["r3"] }, "the catalog has 0"], [{ signers: ["r1", "r2", "r3"], threshold: 3 }, "needs 3"]] as const) {
+        writeProfile(gateway);
+        let refused = "";
+        await u.propose("gateway", "update").catch((e: any) => (refused = `${e.code} ${e.message}`));
+        expect(refused).to.include("SIGNERS").and.include(why);
+        refused = "";
+        await u.start(gatewayApproval()).catch((e: any) => (refused = `${e.code} ${e.message}`));
+        expect(refused).to.include("SIGNERS");
+      }
+      writeProfile({ signers: ["r1", "r2"], threshold: 2 });
+      expect((await u.propose("gateway", "update")).version).to.equal("2.4.0");
       expect((await u.status()).components.map((c: any) => c.id)).to.deep.equal(["engine", "agent", "gateway"]);
-      await u.start(makeApproval([owner], { version: "2.4.0", sha256: sha, params: { component: "gateway", integrity: null } }));
+      await u.start(gatewayApproval());
       await u.settled();
       const run = (await u.status()).run;
       expect(run).to.include({ outcome: "rolled-back", kind: "external" });

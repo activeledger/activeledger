@@ -226,6 +226,20 @@ export class Updater {
     return [...npm, ...external];
   }
 
+  /**
+   * An external component's release needs the catalog signed by at least
+   * the profile's threshold of that component's own signers. A component
+   * that pins no signers is refused.
+   */
+  private externalSignerRefusal(component: string, catalogSigners: string[]): string | undefined {
+    const comp = this.profile()?.components[component];
+    if (!comp) return `${component} is not in the signed profile`;
+    if (!comp.signers.length) return `the profile pins no signers for ${component}; its releases are refused`;
+    const have = catalogSigners.filter((s) => comp.signers.includes(s)).length;
+    if (have < comp.threshold) return `${component} needs ${comp.threshold} of its signers (${comp.signers.join(", ")}); the catalog has ${have}`;
+    return undefined;
+  }
+
   public installed(component: string): (Installed & { previous?: Installed }) | undefined {
     const pkg = this.config.components[component]?.package ?? component;
     return this.releases.current(component, pkg);
@@ -299,6 +313,8 @@ export class Updater {
     const avail = availableUpdate(c.catalog, { component, target: this.config.target, installed: inst?.version, minVersion: this.config.catalog.minVersions[component], currentBuild: build });
     if (!avail.entry) throw new UpdateError("NONE", "no newer release is available for this node", 404);
     const e = avail.entry;
+    const signerRefusal = kind === "external" ? this.externalSignerRefusal(component, c.signers ?? []) : undefined;
+    if (signerRefusal) throw new UpdateError("SIGNERS", signerRefusal);
     return {
       action,
       component,
@@ -335,6 +351,8 @@ export class Updater {
       const params = (approval.params ?? {}) as any;
       const entry = findEntry(c.catalog, { component, version: String(approval.version), target: approval.target, integrity: params.integrity ?? null, sha256: approval.sha256 ?? null });
       if (!entry) throw new UpdateError("NOT_IN_CATALOG", "the approved component, version, target and hash are not an entry of the signed catalog");
+      const signerRefusal = kind === "external" ? this.externalSignerRefusal(component, c.signers ?? []) : undefined;
+      if (signerRefusal) throw new UpdateError("SIGNERS", signerRefusal);
       const build = (await this.nodeStatus().catch(() => undefined))?.node?.build;
       const refusal = entryRefusal(c.catalog, entry, { component, target: this.config.target, installed: inst?.version, minVersion: this.config.catalog.minVersions[component], currentBuild: build });
       if (refusal) throw new UpdateError(refusal.code, refusal.reason);

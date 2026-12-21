@@ -96,8 +96,10 @@ export interface ProfileComponent {
   /** Hosts an approved link for this component may be fetched from */
   allowHosts: string[];
   maxBytes: number;
-  /** Signer ids (of the profile's own list) whose key may sign this component's releases */
+  /** Catalog signer ids (pinned in the updater's config) whose signatures a release of this component needs */
   signers: string[];
+  /** How many of `signers` must have signed the catalog; 1 when not given */
+  threshold: number;
 }
 
 export interface Profile {
@@ -132,7 +134,9 @@ export const loadProfile = (file: string, signers: Signer[], threshold: number):
     c.timeouts = c.timeouts ?? {};
     c.allowHosts = Array.isArray(c.allowHosts) ? c.allowHosts : [];
     c.maxBytes = Number.isSafeInteger(c.maxBytes) && c.maxBytes > 0 ? c.maxBytes : 256 * 1024 * 1024;
-    c.signers = Array.isArray(c.signers) ? c.signers : [];
+    c.signers = Array.isArray(c.signers) ? c.signers.filter((x: unknown) => typeof x === "string") : [];
+    c.threshold = c.threshold === undefined ? 1 : c.threshold;
+    if (!Number.isInteger(c.threshold) || c.threshold < 1) throw new Error(`component ${id}: threshold must be a whole number from 1`);
     c.order = Number(c.order) || 0;
   }
   return raw as Profile;
