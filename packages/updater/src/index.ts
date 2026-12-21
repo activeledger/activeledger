@@ -27,11 +27,14 @@ import * as fs from "fs";
 import { Catalog, signCatalog, verifyCatalog, availableUpdate } from "./catalog";
 import { loadUpdaterConfig, updaterStartRefusal } from "./config";
 import { Updater } from "./machine";
+import { PasskeyStore } from "@activeledger/activeagent";
+import { ActiveCrypto } from "@activeledger/activecrypto";
 import { UpdaterServer } from "./server";
 
 const USAGE = `activeupdate: installs signed releases the node's owners approved
 
   activeupdate [start] [--config /etc/activeledger/update.json]
+  activeupdate approver-add --passkeys <the agent's passkey copy> --credential <credential id> [--label <name>]
   activeupdate catalog-sign --catalog <catalog.json> --key <ed25519 private key PEM file> --signer <id> [--out <file>]
   activeupdate catalog-verify --catalog <catalog.json> [--config ...] [--signers <signers.json>] [--threshold n]
 
@@ -49,6 +52,30 @@ const main = async (args: string[]): Promise<number> => {
     case "help":
       console.log(USAGE);
       return 0;
+    case "approver-add": {
+      // Prints the pin for one credential; the host operator adds it to approvals.approvers in the root-owned config
+      if (process.geteuid?.() === 0) {
+        console.error("approver-add must not run as root; run it as the node user");
+        return 2;
+      }
+      const file = flag(args, "passkeys");
+      const id = flag(args, "credential");
+      if (!file || !id) {
+        console.error(USAGE);
+        return 2;
+      }
+      const store = new PasskeyStore(file);
+      store.reload();
+      const found = store.find(id);
+      if (!found) {
+        console.error(`no credential ${id} in ${file}`);
+        return 1;
+      }
+      const pin = { label: flag(args, "label") ?? found.owner.label, keyHash: found.owner.keyHash, credentialId: found.credential.id, publicKeyHash: ActiveCrypto.keyHash(found.credential.publicPem) };
+      console.log(JSON.stringify(pin));
+      console.error(`Check the public key hash ${pin.publicKeyHash} against the owner's device, then add this line to approvals.approvers in the updater config.`);
+      return 0;
+    }
     case "catalog-sign": {
       const file = flag(args, "catalog");
       const key = flag(args, "key");

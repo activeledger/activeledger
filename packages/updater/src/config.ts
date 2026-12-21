@@ -31,6 +31,13 @@ export interface Signer {
   publicPem: string;
 }
 
+export interface Approver {
+  label: string;
+  keyHash: string;
+  credentialId: string;
+  publicKeyHash: string;
+}
+
 export interface NpmComponent {
   /** The npm package name, such as @activeledger/activeledger */
   package: string;
@@ -96,8 +103,12 @@ export interface UpdaterConfig {
     passkeys: string;
     rpId: string;
     origins: string[];
-    /** The owner key hashes whose approvals count; required, and only these are read from the passkey copy */
-    owners: string[];
+    /**
+     * The credentials whose approvals count, pinned on the host (activeupdate
+     * approver-add): the owner's key hash, the credential id and the hash of
+     * its public key. Required. Roles in the agent's copy are not read.
+     */
+    approvers: Approver[];
     thresholds: Record<string, number>;
     /** The least cancel window after the last owner's grant when more than one owner is needed */
     cancelSeconds: number;
@@ -159,7 +170,7 @@ export const UPDATER_DEFAULTS: UpdaterConfig = {
   },
   catalog: { file: "", url: "", signers: [], threshold: 1, minVersions: {} },
   profile: { file: "", signers: [], threshold: 1 },
-  approvals: { passkeys: "", rpId: "", origins: [], owners: [], thresholds: {}, cancelSeconds: 60, breakGlass: "break-glass.json" },
+  approvals: { passkeys: "", rpId: "", origins: [], approvers: [], thresholds: {}, cancelSeconds: 60, breakGlass: "break-glass.json" },
   node: { stop: [], start: [], status: "http://127.0.0.1:5260/a/status", commandTimeoutMs: 60_000, log: "" },
   health: { timeoutSeconds: 120, cleanLogSeconds: 60, logFailCodes: [], maxFailed: 0, pollMs: 1000 },
   preflight: { minFreeBytes: 512 * 1024 * 1024 },
@@ -198,8 +209,9 @@ export const configRefusal = (c: UpdaterConfig): string | undefined => {
   if (!c.nodeId) return "nodeId is required (the node's identity hash)";
   if (!c.approvals.passkeys) return "approvals.passkeys is required";
   if (!c.approvals.rpId || !c.approvals.origins.length) return "approvals.rpId and approvals.origins are required";
-  if (!Array.isArray(c.approvals.owners) || !c.approvals.owners.length || !c.approvals.owners.every((h) => typeof h === "string" && /^[0-9a-f]{64}$/.test(h))) {
-    return "approvals.owners must list the key hashes of the owners whose approvals count (sha256 hex)";
+  const hex = (h: unknown) => typeof h === "string" && /^[0-9a-f]{64}$/.test(h);
+  if (!Array.isArray(c.approvals.approvers) || !c.approvals.approvers.length || !c.approvals.approvers.every((p) => hex(p?.keyHash) && hex(p?.publicKeyHash) && typeof p?.credentialId === "string" && /^[A-Za-z0-9_-]{16,1400}$/.test(p.credentialId))) {
+    return "approvals.approvers must pin at least one credential ({label, keyHash, credentialId, publicKeyHash}; see activeupdate approver-add)";
   }
   if (!isCommand(c.npm)) return "npm must be an argument array";
   for (const [name, cmd] of [["node.stop", c.node.stop], ["node.start", c.node.start]] as const) {

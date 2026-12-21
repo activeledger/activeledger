@@ -13,6 +13,7 @@ import { AgentServer } from "../packages/agent/src/server";
 import { SESSION_IDLE_MS, clientAddress } from "../packages/agent/src/login";
 import { decodeCbor, verifyAssertion, verifyRegistration } from "../packages/agent/src/webauthn";
 import { nextOpening, parseActionWindows, windowOpen, windowRefusal } from "../packages/agent/src/windows";
+import { ActiveCrypto } from "@activeledger/activecrypto";
 import { UPDATER_DEFAULTS, Updater, UpdaterServer, signCatalog, switchPointer } from "../packages/updater/src/updater";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "agent-passkeys-"));
@@ -619,7 +620,7 @@ describe("Node agent passkeys and approvals", () => {
         target: "linux-x64-node24",
         registry: "https://127.0.0.1:1",
         catalog: { file: path.join(ud, "catalog.json"), url: "", signers: [{ id: "r1", publicPem: signer.publicKey.export({ type: "spki", format: "pem" }).toString() }], threshold: 1, minVersions: {} },
-        approvals: { ...UPDATER_DEFAULTS.approvals, passkeys: path.join(dir, "agent-share", "passkeys.json"), rpId: "localhost", origins: config.origins, thresholds: {}, owners: agent.login.owners().map((o) => o.keyHash) },
+        approvals: { ...UPDATER_DEFAULTS.approvals, passkeys: path.join(dir, "agent-share", "passkeys.json"), rpId: "localhost", origins: config.origins, thresholds: {}, approvers: agent.login.owners().flatMap((o) => o.credentials.map((c) => ({ label: o.label, keyHash: o.keyHash, credentialId: c.id, publicKeyHash: ActiveCrypto.keyHash(c.publicPem) }))) },
         node: { ...UPDATER_DEFAULTS.node, stop: ["/bin/true"], start: ["/bin/true"], status: "http://127.0.0.1:1/a/status" },
         preflight: { minFreeBytes: 1 },
       };

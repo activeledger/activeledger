@@ -24,6 +24,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import { APPROVAL_TTL_MS, ApprovalRecord, PasskeyStore, WebAuthnError, approvalChallenge, bindingOf, readPlainFile, verifyAssertion, windowRefusal } from "@activeledger/activeagent";
+import { ActiveCrypto } from "@activeledger/activecrypto";
 import { UpdaterConfig } from "./config";
 import { NonceStore } from "./store";
 
@@ -55,7 +56,7 @@ const BREAK_GLASS_MAX_MS = 24 * 3600_000;
 /**
  * Checks an approval the agent passes, without trusting the agent: each
  * owner's WebAuthn assertion is verified again against the passkey public
- * keys (the read-only copy, filtered by the owners pinned in this config
+ * keys (the read-only copy, used only for credentials pinned in this config
  * when it lists any), the challenge is derived again from the approval's
  * binding and the salt, and the approval must be for this node, this
  * action, component, version, target and hash, unexpired, unused, inside
@@ -88,16 +89,17 @@ export const verifyApproval = (
 
   const store = new PasskeyStore(config.approvals.passkeys);
   store.reload();
-  const pinned = new Set(config.approvals.owners);
-  // Only owners pinned in this root-owned config count; the copy the agent writes supplies their public keys
-  const owners = store.owners().filter((o) => o.roles.includes("approve") && pinned.has(o.keyHash));
+  // Only credentials pinned in this root-owned config count, whatever roles or credentials the agent's copy lists
+  const pins = config.approvals.approvers;
   const binding = bindingOf(record);
   const counted = new Map<string, string>();
   let lastGrant = 0;
   for (const g of record.grants) {
-    const owner = owners.find((o) => o.keyHash === g?.keyHash);
-    const credential = owner?.credentials.find((c) => c.id === g?.credentialId);
-    if (!owner || !credential || counted.has(owner.keyHash)) continue;
+    const pin = pins.find((p) => p.keyHash === g?.keyHash && p.credentialId === g?.credentialId);
+    const owner = pin && store.owners().find((o) => o.keyHash === pin.keyHash);
+    const credential = owner?.credentials.find((c) => c.id === pin!.credentialId);
+    if (!pin || !owner || !credential || counted.has(owner.keyHash)) continue;
+    if (ActiveCrypto.keyHash(credential.publicPem) !== pin.publicKeyHash) continue;
     // The grant's time is signed with it and must fall inside the approval's signed life
     const at = Date.parse(String(g.at));
     if (!Number.isFinite(at) || at < issued - SKEW_MS || at > expires) continue;

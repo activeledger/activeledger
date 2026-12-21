@@ -6,6 +6,7 @@ import * as https from "https";
 import * as os from "os";
 import * as path from "path";
 import { generateKeyPairSync, sign } from "crypto";
+import { execFileSync } from "child_process";
 import { parseActionWindows, AuditLog, AGENT_DEFAULTS, UpdatesClient, loginChallenge } from "../packages/agent/src/agent";
 import {
   Catalog,
@@ -297,7 +298,7 @@ describe("Updater (activeupdate)", () => {
       const data = JSON.parse(fs.readFileSync(passkeys, "utf8"));
       data.owners.push(reader.owner(["read"]));
       fs.writeFileSync(passkeys, JSON.stringify(data));
-      config = { ...UPDATER_DEFAULTS, nodeId: "node1", approvals: { ...UPDATER_DEFAULTS.approvals, passkeys, rpId: "node.example", origins: ["https://node.example"], thresholds: {}, cancelSeconds: 0, owners: [a.keyHash, b.keyHash, reader.keyHash] } };
+      config = { ...UPDATER_DEFAULTS, nodeId: "node1", approvals: { ...UPDATER_DEFAULTS.approvals, passkeys, rpId: "node.example", origins: ["https://node.example"], thresholds: {}, cancelSeconds: 0, approvers: [a.approver(), b.approver()] } };
       nonces = new NonceStore(path.join(dir, "nonces.json"));
     });
     const code = (rec: any, ex: any = expect1, now = Date.now()) => {
@@ -358,11 +359,11 @@ describe("Updater (activeupdate)", () => {
       expect(code(makeApproval([a], fields, Date.now(), { origin: "https://evil.example" }))).to.equal("THRESHOLD");
       expect(code(makeApproval([new SoftPasskey("stranger")], fields))).to.equal("THRESHOLD");
       expect(code(makeApproval([reader], fields))).to.equal("THRESHOLD");
-      config.approvals.owners = [b.keyHash];
+      config.approvals.approvers = [b.approver()];
       expect(code(makeApproval([a], fields))).to.equal("THRESHOLD");
       expect(code(makeApproval([b], fields))).to.equal("OK");
-      // No owner pinned: no approval counts, whatever the passkey copy holds
-      config.approvals.owners = [];
+      // No credential pinned: no approval counts, whatever the passkey copy holds
+      config.approvals.approvers = [];
       expect(code(makeApproval([a, b], fields))).to.equal("THRESHOLD");
     });
 
@@ -395,6 +396,27 @@ describe("Updater (activeupdate)", () => {
       expect(code(makeApproval([a, b], { ...fields, needed: 2 }, older))).to.equal("OK");
       // The longer of the signed window and the updater's own applies
       expect(code(makeApproval([a, b], { ...fields, needed: 2, cancelSeconds: 600 }, older))).to.equal("CANCEL_WINDOW");
+    });
+
+    it("counts only credentials pinned on the host: a credential or key added to the agent's copy, and an approve role given there, count for nothing", () => {
+      const passkeys = config.approvals.passkeys;
+      const data = JSON.parse(fs.readFileSync(passkeys, "utf8"));
+      // A second credential injected under owner a
+      const injected = new SoftPasskey("injected");
+      data.owners[0].credentials.push(injected.owner().credentials[0]);
+      // The reader given approve in the copy
+      data.owners.find((o: any) => o.label === "reader").roles = ["read", "approve"];
+      fs.writeFileSync(passkeys, JSON.stringify(data));
+      const viaInjected = makeApproval([injected], fields);
+      viaInjected.grants[0].keyHash = a.keyHash;
+      expect(code(viaInjected)).to.equal("THRESHOLD");
+      expect(code(makeApproval([reader], fields))).to.equal("THRESHOLD");
+      // The pinned credential id with another public key in the copy
+      const swapped = JSON.parse(fs.readFileSync(passkeys, "utf8"));
+      swapped.owners[1].credentials[0].publicPem = injected.publicPem;
+      fs.writeFileSync(passkeys, JSON.stringify(swapped));
+      expect(code(makeApproval([b], fields))).to.equal("THRESHOLD");
+      expect(code(makeApproval([a], fields))).to.equal("OK");
     });
 
     it("needs two distinct owners when the threshold says so; the same owner twice counts once", () => {
@@ -451,13 +473,22 @@ describe("Updater (activeupdate)", () => {
   });
 
   describe("start check", () => {
-    it("refuses an enabled config that pins no owners", () => {
+    it("approver-add prints the pin for one credential of the passkey copy, for the host operator to add", function () {
+      this.timeout(20000);
+      const dir = tmp();
+      const k = new SoftPasskey("tablet");
+      writePasskeys(path.join(dir, "passkeys.json"), [k]);
+      const out = execFileSync(process.execPath, ["--import", "tsx", path.join(__dirname, "../packages/updater/src/index.ts"), "approver-add", "--passkeys", path.join(dir, "passkeys.json"), "--credential", k.id], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+      expect(JSON.parse(out)).to.deep.equal(k.approver());
+    });
+
+    it("refuses an enabled config that pins no approvers", () => {
       const dir = tmp();
       const base: any = { enabled: true, nodeId: "n", target: TARGET, catalog: { file: "c.json", signers: SIGNERS, threshold: 1 }, node: { stop: ["/bin/true"], start: ["/bin/true"] }, approvals: { passkeys: "/p.json", rpId: "node.example", origins: ["https://node.example"] } };
       fs.writeFileSync(path.join(dir, "u.json"), JSON.stringify(base));
-      expect(() => loadUpdaterConfig(path.join(dir, "u.json"))).to.throw("approvals.owners");
-      fs.writeFileSync(path.join(dir, "u.json"), JSON.stringify({ ...base, approvals: { ...base.approvals, owners: ["a".repeat(64)] } }));
-      expect(loadUpdaterConfig(path.join(dir, "u.json")).approvals.owners).to.have.length(1);
+      expect(() => loadUpdaterConfig(path.join(dir, "u.json"))).to.throw("approvals.approvers");
+      fs.writeFileSync(path.join(dir, "u.json"), JSON.stringify({ ...base, approvals: { ...base.approvals, approvers: [{ label: "t", keyHash: "a".repeat(64), credentialId: "c".repeat(43), publicKeyHash: "b".repeat(64) }] } }));
+      expect(loadUpdaterConfig(path.join(dir, "u.json")).approvals.approvers).to.have.length(1);
     });
 
     it("refuses root, a config or its folder the updater can write, a writable or missing passkey copy, and an install folder it cannot write", () => {
@@ -616,7 +647,7 @@ describe("Updater (activeupdate)", () => {
         registry: `https://127.0.0.1:${regPort}`,
         npm: [process.execPath, path.join(dir, "npm.js")],
         catalog: { file: catalogFile, url: "", signers: SIGNERS, threshold: 2, minVersions: {} },
-        approvals: { ...UPDATER_DEFAULTS.approvals, passkeys, rpId: "node.example", origins: ["https://node.example"], thresholds: {}, owners: [owner.keyHash] },
+        approvals: { ...UPDATER_DEFAULTS.approvals, passkeys, rpId: "node.example", origins: ["https://node.example"], thresholds: {}, approvers: [owner.approver()] },
         node: { stop: ctl("stop"), start: ctl("start"), status: `http://127.0.0.1:${nodePort}/a/status`, commandTimeoutMs: 5000, log: path.join(currentDir, "node.log") },
         health: { timeoutSeconds: 1.5, cleanLogSeconds: 0.2, logFailCodes: ["E_FATAL"], maxFailed: 0, pollMs: 50 },
         preflight: { minFreeBytes: 1 },

@@ -85,6 +85,10 @@ export class SoftPasskey {
   owner(roles = ["read", "approve"]) {
     return { label: this.label, keyHash: this.keyHash, userId: this.userId, roles, created: "", credentials: [{ id: this.id, publicPem: this.publicPem, alg: -8, signCount: 0, label: "", created: "", lastUsed: null, backupEligible: false, backedUp: false }] };
   }
+  /** The pin `activeupdate approver-add` prints for this credential */
+  approver() {
+    return { label: this.label, keyHash: this.keyHash, credentialId: this.id, publicKeyHash: this.keyHash };
+  }
   assert(challenge: string, o: { origin?: string; bad?: boolean } = {}) {
     this.count++;
     const count = Buffer.alloc(4);
