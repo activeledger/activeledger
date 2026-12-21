@@ -665,6 +665,9 @@ describe("Node agent passkeys and approvals", () => {
         // The updater started on it before the owner's cancel reached the agent: the cancel says so, and the record stays cancelled
         const third = await approve(cookie1, owner1, { action: "update", target: proposal.body.target, params: { component: "engine", version: "5.15.0", integrity } });
         const raced = agent.approvals.get(third.body.approval.id)!;
+        // The agent showed the completed approval to the updater, which recorded when it first saw it
+        const seenFile = JSON.parse(fs.readFileSync(path.join((updater as any).config.stateDir, "first-seen.json"), "utf8"));
+        expect(seenFile[raced.nonce]).to.be.a("number");
         await updater.start(JSON.parse(JSON.stringify(raced))).catch(() => undefined);
         const late = await call("/o/approve/cancel", { body: { id: third.body.approval.id }, cookie: cookie1 });
         expect(late.body.updater).to.include({ used: true });

@@ -69,7 +69,9 @@ export const verifyApproval = (
   config: UpdaterConfig,
   nonces: NonceStore,
   now: number,
-  revoked?: NonceStore
+  revoked?: NonceStore,
+  /** When this updater first saw the approval: the cancel window also runs from then */
+  firstSeen?: number
 ): { owners: { keyHash: string; label: string }[]; breakGlass: string | null } => {
   if (!record || typeof record !== "object" || typeof record.nonce !== "string" || !Array.isArray(record.grants)) throw new ApprovalError("NOT_APPROVED", "not an approval");
   if (record.node !== config.nodeId) throw new ApprovalError("MISMATCH", "the approval is for another node");
@@ -134,7 +136,8 @@ export const verifyApproval = (
   // The cancel window, from the signed grant times and the signed cancelSeconds
   const needs = Math.max(needed, breakGlass === "two owners" ? 2 : 1);
   const cancelMs = needs > 1 ? Math.max(Number(record.cancelSeconds) || 0, config.approvals.cancelSeconds ?? 0) * 1000 : 0;
-  if (now < lastGrant + cancelMs) throw new ApprovalError("CANCEL_WINDOW", `owners can cancel until ${new Date(lastGrant + cancelMs).toISOString()}`);
+  const from = Math.max(lastGrant, firstSeen ?? 0);
+  if (now < from + cancelMs) throw new ApprovalError("CANCEL_WINDOW", `owners can cancel until ${new Date(from + cancelMs).toISOString()}`);
   return { owners: [...counted].map(([keyHash, label]) => ({ keyHash, label })), breakGlass };
 };
 

@@ -363,7 +363,7 @@ export class Updater {
     }
     let verified: ReturnType<typeof verifyApproval>;
     try {
-      verified = verifyApproval(approval, { action, component, version: to.version, target: to.target, integrity: to.integrity, sha256: to.sha256 }, this.config, this.nonces, this.now(), this.revoked);
+      verified = verifyApproval(approval, { action, component, version: to.version, target: to.target, integrity: to.integrity, sha256: to.sha256 }, this.config, this.nonces, this.now(), this.revoked, this.firstSeen(approval?.nonce));
     } catch (e: any) {
       this.write("update.refuse", e instanceof ApprovalError ? e.code : "INTERNAL", `${approval?.id ?? "?"}: ${e?.message ?? e}`);
       throw e;
@@ -456,6 +456,24 @@ export class Updater {
     }
     this.write("approval.revoke", "ok", `approval ${String(approvalId).slice(0, 40)}${used ? `, already used${runId ? ` by run ${runId}${runCancelled ? ", cancelled" : ", past apply"}` : ""}` : ""}`);
     return { used, runId, runCancelled };
+  }
+
+  /**
+   * When this updater first saw an approval's nonce, recorded on first sight
+   * (the agent reports each update or rollback approval when it completes,
+   * and every start attempt counts). Kept for a day.
+   */
+  public firstSeen(nonce: unknown): number | undefined {
+    if (typeof nonce !== "string" || !/^[A-Za-z0-9_-]{8,64}$/.test(nonce)) return undefined;
+    const file = this.p("first-seen.json");
+    const now = this.now();
+    const seen: Record<string, number> = readJson(file, {});
+    if (seen[nonce] === undefined) {
+      for (const [k, at] of Object.entries(seen)) if (now - at > 86_400_000) delete seen[k];
+      seen[nonce] = now;
+      writeJsonAtomic(file, seen);
+    }
+    return seen[nonce];
   }
 
   /** A build raise is never part of an update */

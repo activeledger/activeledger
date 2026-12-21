@@ -123,6 +123,11 @@ export class UpdaterServer {
           return send(res, 200, await this.updater.propose(String(body?.component ?? ""), body?.action === "rollback" ? "rollback" : "update"));
         case "/start":
           return send(res, 202, await this.updater.start(body?.approval));
+        case "/seen": {
+          const at = this.updater.firstSeen(body?.nonce);
+          if (at === undefined) return send(res, 400, { error: "nonce is required", code: "BAD_REQUEST" });
+          return send(res, 200, { firstSeen: new Date(at).toISOString() });
+        }
         case "/revoke":
           return send(res, 200, { ok: true, ...this.updater.revoke(String(body?.approvalId ?? ""), body?.nonce) });
         case "/cancel":

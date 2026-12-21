@@ -344,9 +344,9 @@ describe("Updater (activeupdate)", () => {
       config = { ...UPDATER_DEFAULTS, nodeId: "node1", approvals: { ...UPDATER_DEFAULTS.approvals, passkeys, rpId: "node.example", origins: ["https://node.example"], thresholds: {}, cancelSeconds: 0, approvers: [a.approver(), b.approver()] } };
       nonces = new NonceStore(path.join(dir, "nonces.json"));
     });
-    const code = (rec: any, ex: any = expect1, now = Date.now()) => {
+    const code = (rec: any, ex: any = expect1, now = Date.now(), firstSeen?: number) => {
       try {
-        verifyApproval(rec, ex, config, nonces, now);
+        verifyApproval(rec, ex, config, nonces, now, undefined, firstSeen);
         return "OK";
       } catch (e: any) {
         return e instanceof ApprovalError ? e.code : `other: ${e.message}`;
@@ -439,6 +439,10 @@ describe("Updater (activeupdate)", () => {
       expect(code(makeApproval([a, b], { ...fields, needed: 2 }, older))).to.equal("OK");
       // The longer of the signed window and the updater's own applies
       expect(code(makeApproval([a, b], { ...fields, needed: 2, cancelSeconds: 600 }, older))).to.equal("CANCEL_WINDOW");
+
+      // The window also runs from when the updater first saw it, whatever the signed times say
+      expect(code(makeApproval([a, b], { ...fields, needed: 2 }, older), expect1, Date.now(), Date.now() - 1000)).to.equal("CANCEL_WINDOW");
+      expect(code(makeApproval([a, b], { ...fields, needed: 2 }, older), expect1, Date.now(), older)).to.equal("OK");
     });
 
     it("counts only credentials pinned on the host: a credential or key added to the agent's copy, and an approve role given there, count for nothing", () => {

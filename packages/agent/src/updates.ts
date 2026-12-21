@@ -160,6 +160,12 @@ export class UpdatesClient {
     }
   }
 
+  /** Shows the updater a completed update or rollback approval, so its cancel window starts now */
+  public async seen(record: { nonce: string; action: string }): Promise<void> {
+    if (!this.enabled() || !UPDATER_ACTIONS.includes(record.action)) return;
+    await this.call("POST", "/seen", { nonce: record.nonce }).catch(() => undefined);
+  }
+
   /** Tells the updater that an owner cancelled an update or rollback approval */
   public async revoke(record: { id: string; nonce: string; action: string }, owner: PasskeyOwner): Promise<boolean | { notified: true; used: boolean; runId: string | null; runCancelled: boolean }> {
     if (!this.enabled() || !UPDATER_ACTIONS.includes(record.action)) return true;
