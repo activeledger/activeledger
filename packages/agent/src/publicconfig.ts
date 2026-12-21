@@ -23,7 +23,7 @@
 
 import * as fs from "fs";
 import * as path from "path";
-import { createHash } from "crypto";
+import { createHash, createPublicKey } from "crypto";
 import { ActiveCrypto } from "@activeledger/activecrypto";
 
 /**
@@ -197,10 +197,25 @@ export interface NeighbourEntry {
   port: string;
 }
 
-const publicKey = (k: any): { type: string; public: string } | undefined =>
-  k && typeof k.type === "string" && typeof k.public === "string" && /^-----BEGIN PUBLIC KEY-----[\s\S]+-----END PUBLIC KEY-----\s*$/.test(k.public.trim())
-    ? { type: k.type, public: k.public.trim() }
-    : undefined;
+/**
+ * A public key as the entry lists it, parsed and written again as SPKI PEM.
+ * Anything naming a private key, not a PEM public key block, not parsing as
+ * a public key, or of another type than it says (rsa, ed25519) is refused.
+ */
+const publicKey = (k: any): { type: string; public: string } | undefined => {
+  if (!k || typeof k.type !== "string" || typeof k.public !== "string") return undefined;
+  const pem = k.public.trim();
+  if (/PRIVATE/i.test(pem) || !/^-----BEGIN PUBLIC KEY-----[\s\S]+-----END PUBLIC KEY-----$/.test(pem)) return undefined;
+  try {
+    const key = createPublicKey({ key: pem, format: "pem" });
+    if (key.type !== "public") return undefined;
+    const expected: Record<string, string> = { rsa: "rsa", ed25519: "ed25519" };
+    if (expected[k.type] && key.asymmetricKeyType !== expected[k.type]) return undefined;
+    return { type: k.type, public: String(key.export({ type: "spki", format: "pem" })).trim() };
+  } catch {
+    return undefined;
+  }
+};
 
 /**
  * This node's own entry in its neighbourhood: the one whose `host:port` is

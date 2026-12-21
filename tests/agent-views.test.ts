@@ -1,6 +1,7 @@
 import { expect } from "chai";
 import "mocha";
 import * as fs from "fs";
+import { generateKeyPairSync } from "crypto";
 import * as http from "http";
 import * as os from "os";
 import * as path from "path";
@@ -18,7 +19,15 @@ const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "agent-views-"));
 const SEPARATE_USER: HostAccess = { uid: () => 1001, exists: () => true, canRead: (f) => f.endsWith("config.public.json"), canWrite: () => false, groups: () => ["al-agent"], platform: () => "linux", status: () => "Name:\tnode\nCapEff:\t0000000000000000\n" };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-const PEM = (tag: string) => `-----BEGIN PUBLIC KEY-----\n${tag}\n-----END PUBLIC KEY-----`;
+/** Real public keys, one per tag, so the entry check can parse them */
+const KEYS = new Map<string, string>();
+const PEM = (tag: string, type: "rsa" | "ed25519" = tag.includes("attest") ? "ed25519" : "rsa") => {
+  if (!KEYS.has(tag)) {
+    const pair = type === "rsa" ? generateKeyPairSync("rsa", { modulusLength: 1024 }) : generateKeyPairSync("ed25519");
+    KEYS.set(tag, String(pair.publicKey.export({ type: "spki", format: "pem" })).trim());
+  }
+  return KEYS.get(tag)!;
+};
 
 /** A fake events stream: records opens and closes, and pushes rows on demand */
 const fakeUpstream = () => {
@@ -359,6 +368,15 @@ describe("Node agent, slice 2 views", () => {
 
     it("is null when the node's host is not in its neighbourhood or the key is not a public key", () => {
       expect(selfEntry({ ...config, host: "10.0.0.99:5260" })).to.equal(null);
+      const pair = generateKeyPairSync("rsa", { modulusLength: 1024 });
+      const priv = String(pair.privateKey.export({ type: "pkcs8", format: "pem" }));
+      // A private key between public markers, a private key block, junk, and a key of another type than it says
+      const wrapped = priv.replace("-----BEGIN PRIVATE KEY-----", "-----BEGIN PUBLIC KEY-----").replace("-----END PRIVATE KEY-----", "-----END PUBLIC KEY-----");
+      for (const pub of [wrapped, priv, "-----BEGIN PUBLIC KEY-----\nnot a key\n-----END PUBLIC KEY-----", PEM("self-attest")]) {
+        expect(selfEntry({ host: "h:1", neighbourhood: [{ identity: { type: "rsa", public: pub }, host: "h", port: 1 }] }), pub.slice(0, 40)).to.equal(null);
+      }
+      // A bad attest key is left out, the identity kept
+      expect(selfEntry({ host: "h:1", neighbourhood: [{ identity: { type: "rsa", public: PEM("self-key") }, attest: { type: "ed25519", public: wrapped }, host: "h", port: 1 }] })).to.not.have.property("attest");
       expect(selfEntry({ host: "h:1", neighbourhood: [{ identity: { type: "rsa", public: "-----BEGIN PRIVATE KEY-----x" }, host: "h", port: 1 }] })).to.equal(null);
     });
   });
