@@ -22,8 +22,10 @@ sudo install -d -o activeledger -g al-agent -m 2750 owner
 sudo install -d -o al-agent -g al-agent -m 0700 agent
 
 # With the updater: the folder the agent writes the passkey copy in. Made as root and
-# owned by the agent, so the node's user (and the updater) can read it but not write it
-sudo install -d -o al-agent -g al-agent -m 0755 agent-share
+# owned by the agent, outside the node's folder (which the node's user owns), so the
+# node's user (and the updater) can read it but cannot write or replace it.
+# /var/lib/activeledger must be owned by root and not writable by group or others.
+sudo install -d -o al-agent -g al-agent -m 0755 /var/lib/activeledger/agent-share
 
 
 # The agent must be able to pass through the node's folder to its files (search only)
@@ -52,7 +54,7 @@ In the node's `config.json`:
 "dashboard": { "enabled": true }
 ```
 
-Do this after step 1, so the folder and its group are already in place. Then restart the node, or run `activeledger reload` if the node has `"remote": true`. The node checks `agent-share/` (from step 1) without changing it, and logs a warning when it is missing, owned by the node's user, or writable by group or others; the agent then writes no passkey copy and its audit log says why. The node writes `owner/config.public.json`: a reduced copy of its config that holds no private key, token, password or address list. The node writes it at start and after each reload only, so a change to the neighbourhood shows there after the next one of those.
+Do this after step 1, so the folder and its group are already in place. Then restart the node, or run `activeledger reload` if the node has `"remote": true`. The node checks the folder from step 1, named by `dashboard.agentShare` (set it to `/var/lib/activeledger/agent-share`), without changing it, and logs a warning when it is missing, owned by the node's user, or writable by group or others; the agent then writes no passkey copy and its audit log says why. The node writes `owner/config.public.json`: a reduced copy of its config that holds no private key, token, password or address list. The node writes it at start and after each reload only, so a change to the neighbourhood shows there after the next one of those.
 
 | Key | Default | What it does |
 |---|---|---|
@@ -126,7 +128,7 @@ ExecStart=<path to activeagent> start --config /etc/activeledger/agent.json
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 ProtectSystem=strict
-ReadWritePaths=/var/lib/activeledger/node/agent /var/lib/activeledger/node/agent-share
+ReadWritePaths=/var/lib/activeledger/node/agent /var/lib/activeledger/agent-share
 PrivateTmp=yes
 Restart=on-failure
 

@@ -118,7 +118,7 @@ The agent writes a copy of the passkey owners' public keys for the updater at it
 | Agent key | Default | What it does |
 |---|---|---|
 | `updater` | `""` | The updater's Unix socket path, or `http://127.0.0.1:<port>`. Empty turns updates off |
-| `updaterPasskeys` | `agent-share/passkeys.json` | The copy of the owners' public keys, with no counters. The updater reads it and cannot write it |
+| `updaterPasskeys` | `agent-share/passkeys.json` | The copy of the owners' public keys, with no counters. The updater reads it and cannot write it. Set it to `/var/lib/activeledger/agent-share/passkeys.json`: the updater refuses a copy in a folder its own user could replace, and the node's folder is owned by the node's user |
 | `updaterTimeoutMs` | `10000` | How long a request to the updater may take |
 | `updaterSecretFile` | `""` | For an updater on a port: a file holding its `tcpSecret`, sent as a bearer token |
 
@@ -141,7 +141,7 @@ Replace every value in angle brackets. Every key not listed has the default show
     "minVersions": { "engine": "5.14.0", "agent": "5.14.0" }
   },
   "approvals": {
-    "passkeys": "/var/lib/activeledger/node/agent-share/passkeys.json",
+    "passkeys": "/var/lib/activeledger/agent-share/passkeys.json",
     "rpId": "node.example",
     "origins": ["https://node.example"],
     "approvers": [],
@@ -212,7 +212,7 @@ A passkey counts for approvals only once it is **pinned in the updater's own con
 
 ```bash
 sudo -u activeledger activeupdate approver-add \
-  --passkeys /var/lib/activeledger/node/agent-share/passkeys.json \
+  --passkeys /var/lib/activeledger/agent-share/passkeys.json \
   --credential <credential id>
 ```
 
