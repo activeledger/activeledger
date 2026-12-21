@@ -333,9 +333,21 @@ export class AgentServer {
     }
   }
 
-  /** Volatile data is shown only when the node's own config says so in a public config written since the node started */
+  /** The last chain check `/o/audit` made, apart from the full check */
+  public lastChain?: ChainCheck;
+
+  /**
+   * True while the audit log's chain is broken, by the full check (start and
+   * hourly) or the last `/o/audit` check. Volatile reads are refused while
+   * it is, and so is any approval route a later slice adds.
+   */
+  public chainBroken(): boolean {
+    return this.fullVerify?.chain.ok === false || this.lastChain?.ok === false;
+  }
+
+  /** Volatile data is shown only when the node's own config says so in a public config written since the node started, and the audit chain is intact */
   public volatileExposed(): boolean {
-    return this.collect.publicConfig()?.dashboard?.exposeVolatile === true && !this.collect.publicConfigStale();
+    return this.collect.publicConfig()?.dashboard?.exposeVolatile === true && !this.collect.publicConfigStale() && !this.chainBroken();
   }
 
   private async handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
@@ -408,6 +420,10 @@ export class AgentServer {
     }
 
     if (ContractScope.mentionsVolatileSquashed(url)) {
+      if (this.chainBroken()) {
+        this.refused(owner, method, url, 403, "audit chain broken", "collapse");
+        return this.send(res, 403, { error: "volatile data is not shown while the audit log's chain is broken" });
+      }
       if (!this.volatileExposed()) {
         this.refused(owner, method, url, 403, "volatile data is not exposed", "collapse");
         return this.send(res, 403, { error: "volatile data is not exposed on this node" });
@@ -490,6 +506,7 @@ const ROUTES: Record<string, Route> = {
     roles: owner.roles,
     serverTime: Date.now(),
     volatileExposed: agent.volatileExposed(),
+    chainBroken: agent.chainBroken(),
   }),
 
   "/o/status": async (agent) => agent.status(),
@@ -596,7 +613,9 @@ const ROUTES: Record<string, Route> = {
   "/o/audit": async (agent, q) => {
     const after = q.has("after") ? Math.max(0, Number(q.get("after")) || 0) : undefined;
     const limit = Math.min(500, Math.max(1, Number(q.get("limit")) || 100));
-    return { ...agent.audit.read(after, limit), fullVerify: agent.fullVerify };
+    const read = agent.audit.read(after, limit);
+    agent.lastChain = read.chain;
+    return { ...read, fullVerify: agent.fullVerify, chainBroken: agent.chainBroken() };
   },
 };
 

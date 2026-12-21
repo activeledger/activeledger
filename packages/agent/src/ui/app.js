@@ -181,6 +181,8 @@ const render = (d) => {
     : kv([["Logs", "No log file is set in the agent config."]]);
 
   const a = d.audit || {};
+  // Broken by the full check (start and hourly) or by this read's check
+  $("chain-warn").hidden = !(a.chainBroken || a.chain?.ok === false || a.fullVerify?.chain?.ok === false);
   const breaks = a.chain?.breaks || [];
   $("chain").textContent = a.chain ? (a.chain.ok ? `chain intact · ${a.chain.count}` : `chain broken · ${breaks.length} ${breaks.length === 1 ? "break" : "breaks"}, first at ${breaks[0]?.file} line ${breaks[0]?.line}`) : "";
   $("chain").className = `tag ${a.chain?.ok ? "ok" : "bad"}`;

@@ -1151,6 +1151,22 @@ describe("Node agent (activeagent)", () => {
       }
     });
 
+    it("refuses volatile reads while the audit chain is broken, and says so", async () => {
+      setVolatile(true);
+      try {
+        expect((await request("/o/status?id=a:volatile")).status).to.equal(200);
+        agent.lastChain = { ok: false, count: 1, breaks: [{ file: "audit.jsonl", line: 1, reason: "edited" }] } as any;
+        const r = await request("/o/status?id=a:volatile");
+        expect(r.status).to.equal(403);
+        expect(r.body.error).to.include("chain is broken");
+        expect((await request("/o/whoami")).body.chainBroken).to.equal(true);
+      } finally {
+        agent.lastChain = undefined;
+        setVolatile(false);
+      }
+      expect((await request("/o/whoami")).body.chainBroken).to.equal(false);
+    });
+
     it("removes the public config when the dashboard is turned off", () => {
       const file = path.join(dir, "owner", "removable.public.json");
       writePublicConfig({ dashboard: { enabled: true, exposeVolatile: true } }, file);
