@@ -223,6 +223,25 @@ describe("Node agent, slice 2 views", () => {
       hub.shutdown();
     });
 
+    it("parses a row only once it is within the rate, and skips one that is not JSON", async () => {
+      const f = fakeUpstream();
+      const hub = new LiveHub(f.opener, () => false, limits, undefined, () => 9000);
+      hub.join(viewer());
+      await sleep(5);
+      const parse = JSON.parse;
+      let parsed = 0;
+      (JSON as any).parse = (...a: any[]) => (parsed++, (parse as any)(...a));
+      try {
+        f.row!("x", "not json");
+        for (let i = 0; i < 5; i++) f.row!(`fail:1795000000000,u${i}`, "{}");
+      } finally {
+        (JSON as any).parse = parse;
+      }
+      expect(parsed).to.equal(3);
+      expect(hub.trees.size).to.equal(2);
+      hub.shutdown();
+    });
+
     it("tells viewers when the upstream fails and opens it again after retryMs", async () => {
       const f = fakeUpstream();
       const hub = new LiveHub(f.opener, () => false, limits);
@@ -252,7 +271,7 @@ describe("Node agent, slice 2 views", () => {
   });
 
   describe("the store's event stream", () => {
-    it("asks for events, transactions, failures and resends on loopback, parses lines split across chunks and skips what is not JSON", async () => {
+    it("asks for events, transactions, failures and resends on loopback, joins lines split across chunks and passes the data unparsed", async () => {
       let asked = "";
       const sse = http.createServer((req, res) => {
         asked = String(req.url);
@@ -272,8 +291,9 @@ describe("Node agent, slice 2 views", () => {
       expect(asked).to.equal("/activeledgerevents/events?also=umid,fail,resent");
       expect(states).to.deep.equal(["open"]);
       expect(rows).to.deep.equal([
-        ["umid:1795000000001,u1", { revsOut: {} }],
-        ["1795000000000-1,u1", { name: "e" }],
+        ["umid:1795000000001,u1", '{"revsOut":{}}'],
+        ["x", "not json"],
+        ["1795000000000-1,u1", '{"name":"e"}'],
       ]);
     });
   });

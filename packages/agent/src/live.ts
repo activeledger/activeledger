@@ -248,8 +248,12 @@ export interface Upstream {
   close(): void;
 }
 
-/** Opens the upstream feed, calling `row` for each row and `state` when it opens or fails */
-export type UpstreamOpener = (row: (id: string, doc: any) => void, state: (s: "open" | "error") => void) => Upstream;
+/**
+ * Opens the upstream feed, calling `row` for each row (its data as the JSON
+ * text, parsed only once the row is within the rate) and `state` when it
+ * opens or fails
+ */
+export type UpstreamOpener = (row: (id: string, data: string | object) => void, state: (s: "open" | "error") => void) => Upstream;
 
 export interface Viewer {
   /** Sends one message; false when the viewer cannot take more now */
@@ -398,8 +402,8 @@ export class LiveHub {
     }
   }
 
-  /** One upstream row: counted against the rate, reduced, grouped and sent */
-  public row(id: string, doc: any): void {
+  /** One upstream row: counted against the rate, then parsed, reduced, grouped and sent */
+  public row(id: string, data: string | object): void {
     if (!this.viewers.size) return;
     const now = this.now();
     const second = Math.floor(now / 1000);
@@ -415,6 +419,15 @@ export class LiveHub {
     if (++this.inSecond > this.limits.rowsPerSecond) {
       this.dropped++;
       return;
+    }
+    let doc: any = data;
+    if (typeof data === "string") {
+      try {
+        doc = JSON.parse(data);
+      } catch {
+        // Not JSON: skipped
+        return;
+      }
     }
     const item = reduceRow(id, doc, this.volatile(), now);
     const changed = this.trees.add(item, now);
@@ -437,7 +450,7 @@ const MAX_EVENT_BYTES = 256 * 1024;
 
 /**
  * The storage service's event stream on loopback, parsed as server-sent
- * events (`id:`, `data:`, blank line). Only the id and the parsed data reach
+ * events (`id:`, `data:`, blank line). Only the id and the data text reach
  * `row`; the data is reduced there and never kept.
  */
 export const storageUpstream = (port: number, database: string): UpstreamOpener => (row, state) => {
@@ -462,13 +475,8 @@ export const storageUpstream = (port: number, database: string): UpstreamOpener 
           const line = buffer.slice(0, nl).replace(/\r$/, "");
           buffer = buffer.slice(nl + 1);
           if (line === "") {
-            if (data && !skipping) {
-              try {
-                row(id, JSON.parse(data));
-              } catch {
-                // Not JSON: skipped
-              }
-            }
+            // Parsed by the hub, after its rate check
+            if (data && !skipping) row(id, data);
             id = data = "";
             skipping = false;
           } else if (line.startsWith("id:")) id = line.slice(3).trim().slice(0, 512);
