@@ -6,8 +6,14 @@
  *   agent given an npm-shrinkwrap.json by scripts/make-shrinkwrap.mjs that points at the registry below;
  * - a local https registry (self-signed certificate from openssl) serving those tarballs, and every third-party
  *   tarball from this machine's npm cache (~/.npm/_cacache, content-addressed by the same sha512 the lockfile pins).
- *   uWebSockets.js is a git dependency with no registry tarball: its `npm pack` is served as uWebSockets.js@20.71.0
- *   and the shrinkwrap pins it (make-shrinkwrap --packed), as a release holder would have to publish it;
+ *   uWebSockets.js is a git dependency pinned to a commit: the shrinkwrap names GitHub's archive of that commit,
+ *   https://codeload.github.com/uNetworking/uWebSockets.js/tar.gz/<commit>, by sha512, as a release does. The archive
+ *   is made here from node_modules/uWebSockets.js (top folder uWebSockets.js-<commit>/, as GitHub names it) and given
+ *   to make-shrinkwrap with --git-tarball. npm reaches codeload.github.com through tests/helpers/codeload-proxy.ts:
+ *   npm's https-proxy accepts only CONNECT codeload.github.com:443 and tunnels it to the local registry server, whose
+ *   certificate names codeload.github.com and is trusted only by the test npmrc's cafile. npm uses and checks the real
+ *   URL and host name; nothing leaves the machine. The updater has registryExtraHosts ["codeload.github.com"];
+ * - the node runs with log.format "json" and log.file: the updater's health gate and the agent read that file;
  * - one real node (loopback, temp folders) run from the release link by a small service-control script
  *   (bin/ctl.js: start, stop, restart by pid file), which the updater's argument-array commands call;
  * - the real agent and updater as processes of this (non-root) user, with generated configs and a signed catalog
@@ -20,7 +26,9 @@
  * read-only (0444 in 0555 folders, the temp root too while it runs), and the identity, node-config and group checks
  * are skipped by its own command-line flags.
  *
- * Scenarios: (2) a release that fails its health gate rolls back to vA; (1) vA -> vB, data kept; (3) refused: wrong
+ * Scenarios: (2) a release that fails its health gate rolls back to vA (its engine is changed to log, through the
+ * engine's own logger in JSON mode, an error whose code the gate is told to refuse: the line is engine-made, the fault
+ * is injected); (1) vA -> vB, data kept; (3) refused: wrong
  * integrity, replayed approval, outside the action window, revoked entry; (4) return to previous; (5) agent update
  * with the restart command.
  *
@@ -39,6 +47,7 @@ import { ActiveCrypto } from "@activeledger/activecrypto";
 import { AuditLog } from "../../packages/agent/src/audit";
 import { TEST_HOST_CHECKS_OFF, installRelease, signCatalog, switchPointer, readPointer } from "../../packages/updater/src/updater";
 import { SoftAuthenticator } from "../helpers/soft-authenticator";
+import { CODELOAD, startCodeloadProxy } from "../helpers/codeload-proxy";
 import { onboard } from "./actions";
 import { storageGet } from "./http";
 
@@ -62,6 +71,11 @@ const INSTALL = P("install");
 const SOCK = P("run", "update.sock");
 const NODE_DIR = P("node");
 const NODE_LOG = P("node", "node.log");
+/** The engine's JSON log (log.format "json", log.file); node.log keeps what goes to stdout and stderr */
+const NODE_JSONL = P("node", "node.jsonl");
+const UWS_COMMIT = "9ec36de7709996c58dce03d63796216c90a17136";
+const UWS_ARCHIVE = P("base", `uWebSockets.js-${UWS_COMMIT}.tar.gz`);
+const UWS_PATH = `/uNetworking/uWebSockets.js/tar.gz/${UWS_COMMIT}`;
 const ORIGIN = `http://localhost:${AGENT_PORT}`;
 
 const results: { name: string; ok: boolean; notes: string[] }[] = [];
@@ -114,7 +128,7 @@ let REGISTRY = "";
 const shrinkwrapIntegrity = new Map<string, string>(); // registry path -> sha512 integrity
 
 /** Packs every workspace package at `v` (a copy of the built tree), with shrinkwraps for the agent and the engine */
-const buildRelease = (v: string, bad: boolean): Release => {
+const buildRelease = async (v: string, bad: boolean): Promise<Release> => {
   const ws = P(`ws-${v}`);
   const x = P(`x-${v}`);
   const packed = P(`packed-${v}`);
@@ -133,18 +147,27 @@ const buildRelease = (v: string, bad: boolean): Release => {
     const pj = path.join(out, "package", "package.json");
     fs.writeFileSync(pj, JSON.stringify(bump(readJson(pj), v), null, 2) + "\n");
     if (bad && name === ENGINE) {
-      // A release built to fail: it starts and serves, and logs an error code the health gate is told to refuse
+      // A release built to fail: it starts and serves, and every 2 s logs through the engine's own logger (JSON mode by
+      // then, from the node's config) an error whose code the health gate is told to refuse
       const main = path.join(out, "package", "lib", "index.js");
       const src = fs.readFileSync(main, "utf8");
-      const line = `process.stdout.write(JSON.stringify({ code: "${FAIL_CODE}", message: "this release is built to fail its health gate" }) + "\\n");\n`;
+      const line = `setInterval(() => require("@activeledger/activelogger").ActiveLogger.error({ code: "${FAIL_CODE}" }, "this release is built to fail its health gate"), 2000).unref();\n`;
       fs.writeFileSync(main, src.startsWith("#!") ? src.replace(/\n/, `\n${line}`) : line + src);
     }
     if (name !== ENGINE && name !== AGENT) pack(path.join(out, "package"), packed);
   }
-  fs.copyFileSync(P("base", "uWebSockets.js-20.71.0.tgz"), path.join(packed, "uWebSockets.js-20.71.0.tgz"));
   const made: any = {};
   for (const [name, dir, key] of [[AGENT, "agent", "agent"], [ENGINE, "activeledger", "engine"]]) {
-    const r = mk.makeShrinkwrap({ root: ws, packageDir: path.join(ws, "packages", dir), packed, registry: REGISTRY });
+    const r = await mk.makeShrinkwrapFetching({
+      root: ws,
+      packageDir: path.join(ws, "packages", dir),
+      packed,
+      registry: REGISTRY,
+      gitTarballs: [{ pin: `uNetworking/uWebSockets.js#${UWS_COMMIT}`, file: UWS_ARCHIVE }],
+      fetchBytes: async (u: string) => {
+        throw new Error(`no download in this test (${u})`);
+      },
+    });
     fs.writeFileSync(path.join(x, dir, "package", "npm-shrinkwrap.json"), r.json);
     for (const [at, e] of Object.entries<any>(JSON.parse(r.json).packages)) if (at && !e.dev) shrinkwrapIntegrity.set(new URL(e.resolved).pathname, e.integrity);
     pack(path.join(x, dir, "package"), packed);
@@ -165,14 +188,15 @@ const registryLog: string[] = [];
 /** Registry paths served from another file than their own (the wrong-integrity case) */
 const servedAs = new Map<string, string>();
 
-const registryFile = (pathname: string): string | undefined => {
+const registryFile = (pathname: string, host: string): string | undefined => {
+  // GitHub's archive, asked of codeload.github.com through the proxy; the registry's own host does not serve it
+  if (pathname === UWS_PATH) return host === CODELOAD ? UWS_ARCHIVE : undefined;
   if (servedAs.has(pathname)) return servedAs.get(pathname);
   const m = /^\/((?:@[^/]+\/)?[^/]+)\/-\/[^/]+-(\d+\.\d+\.\d+(?:-[\w.]+)?)\.tgz$/.exec(pathname);
   if (!m) return undefined;
   const [, name, version] = m;
-  if (WORKSPACE.has(name) || name === "uWebSockets.js") {
-    const dir = name === "uWebSockets.js" ? P("base") : P(`packed-${version}`);
-    const f = path.join(dir, mk.packedName(name, version));
+  if (WORKSPACE.has(name)) {
+    const f = path.join(P(`packed-${version}`), mk.packedName(name, version));
     return fs.existsSync(f) ? f : undefined;
   }
   const integrity = shrinkwrapIntegrity.get(pathname);
@@ -182,11 +206,12 @@ const registryFile = (pathname: string): string | undefined => {
 const startRegistry = async (): Promise<https.Server> => {
   const key = P("etc", "registry-key.pem");
   const cert = P("etc", "registry-ca.pem");
-  execFileSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", key, "-out", cert, "-days", "2", "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1,DNS:localhost"], { stdio: "ignore" });
+  execFileSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", key, "-out", cert, "-days", "2", "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1,DNS:localhost,DNS:" + CODELOAD], { stdio: "ignore" });
   const server = https.createServer({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) }, (req, res) => {
     const pathname = decodeURIComponent(new URL(req.url ?? "/", "https://registry").pathname);
-    const file = req.method === "GET" ? registryFile(pathname) : undefined;
-    registryLog.push(`${req.method} ${pathname} ${file ? 200 : 404}`);
+    const host = String(req.headers.host ?? "");
+    const file = req.method === "GET" ? registryFile(pathname, host) : undefined;
+    registryLog.push(`${req.method} ${host === CODELOAD ? CODELOAD : ""}${pathname} ${file ? 200 : 404}`);
     if (!file) {
       res.writeHead(404, { "content-type": "application/json" });
       return res.end('{"error":"not found"}');
@@ -440,17 +465,22 @@ async function setup(): Promise<{ streamId: string }> {
   }
   mk = await import(path.join(REPO, "scripts", "make-shrinkwrap.mjs"));
 
-  console.log("packing the workspace and uWebSockets.js");
+  console.log("packing the workspace, and GitHub's archive form of uWebSockets.js");
   execFileSync("npm", ["pack", "--workspaces", "--pack-destination", P("base"), "--ignore-scripts"], { cwd: REPO, stdio: ["ignore", "ignore", "pipe"] });
-  execFileSync("npm", ["pack", path.join(REPO, "node_modules", "uWebSockets.js"), "--pack-destination", P("base"), "--ignore-scripts"], { cwd: T, stdio: ["ignore", "ignore", "pipe"] });
+  execFileSync("tar", ["czf", UWS_ARCHIVE, "-C", path.join(REPO, "node_modules"), "--transform", `s,^uWebSockets.js,uWebSockets.js-${UWS_COMMIT},`, "uWebSockets.js"]);
   const server = await startRegistry();
   registryServer = server;
+  const proxy = await startCodeloadProxy((server.address() as net.AddressInfo).port);
+  codeloadProxy = proxy;
   for (const [v, bad] of [[vA, false], [vB, false], [vC, true]] as const) {
     console.log(`building release ${v}${bad ? " (fails its health gate)" : ""}`);
-    releases[v] = buildRelease(v, bad);
+    releases[v] = await buildRelease(v, bad);
   }
+  const uws = JSON.parse(fs.readFileSync(path.join(P(`x-${vA}`), "activeledger", "package", "npm-shrinkwrap.json"), "utf8")).packages["node_modules/uWebSockets.js"];
+  if (uws?.resolved !== `https://${CODELOAD}${UWS_PATH}`) throw new Error(`the engine's shrinkwrap does not pin GitHub's archive of uWebSockets.js (${uws?.resolved})`);
+  console.log(`the engine's shrinkwrap pins ${uws.resolved} ${uws.integrity.slice(0, 24)}...`);
   // Every third-party package npm ci will fetch on this platform must be in the local npm cache
-  const missing = [...shrinkwrapIntegrity].filter(([p, i]) => !p.includes("/@activeledger/") && !p.startsWith("/uWebSockets.js/") && !fs.existsSync(fromCache(i)));
+  const missing = [...shrinkwrapIntegrity].filter(([p, i]) => !p.includes("/@activeledger/") && p !== UWS_PATH && !fs.existsSync(fromCache(i)));
   const lockEntries = Object.values<any>(readJson(path.join(REPO, "package-lock.json")).packages);
   const platformMissing = missing.filter(([, i]) => {
     const e = lockEntries.find((x) => x.integrity === i);
@@ -460,13 +490,14 @@ async function setup(): Promise<{ streamId: string }> {
   // The wrong-integrity release: the registry serves vB's bytes where vD should be
   servedAs.set(`/${ENGINE}/-/activeledger-${vD}.tgz`, releases[vB].engine.file);
 
-  // npm ci reads only this npmrc: the registry and its CA (registryCa in update.json is for the updater's own fetches)
-  fs.writeFileSync(P("etc", "updater.npmrc"), `registry=${REGISTRY}/\ncafile=${P("etc", "registry-ca.pem")}\n`);
+  // npm ci reads only this npmrc: the registry and its CA (registryCa in update.json is for the updater's own fetches).
+  // TEST ONLY: https-proxy routes codeload.github.com to the local server (see the top); the registry is reached directly.
+  fs.writeFileSync(P("etc", "updater.npmrc"), `registry=${REGISTRY}/\ncafile=${P("etc", "registry-ca.pem")}\nhttps-proxy=${proxy.url}\nnoproxy=127.0.0.1,localhost\n`);
 
   console.log("installing vA of the engine and the agent from the local registry");
   for (const [component, pkg] of [["engine", ENGINE], ["agent", AGENT]] as const) {
     const rel = releases[vA][component];
-    const r = await installRelease({ npm: ["npm"], installRoot: INSTALL, component, packageName: pkg, version: vA, integrity: rel.integrity, shrinkwrap: rel.shrinkwrap, registry: REGISTRY, npmrc: P("etc", "updater.npmrc"), tarball: rel.file, timeoutMs: 10 * 60_000 });
+    const r = await installRelease({ npm: ["npm"], installRoot: INSTALL, component, packageName: pkg, version: vA, integrity: rel.integrity, shrinkwrap: rel.shrinkwrap, registry: REGISTRY, npmrc: P("etc", "updater.npmrc"), registryExtraHosts: [CODELOAD], tarball: rel.file, timeoutMs: 10 * 60_000 });
     switchPointer(INSTALL, component, r.dir);
   }
 
@@ -487,9 +518,25 @@ async function setup(): Promise<{ streamId: string }> {
   execFileSync(process.execPath, [engineMain, "--setup-only", "--port", String(NODE_PORT), "--data-dir", ".ds"], { cwd: NODE_DIR, stdio: "ignore", env, timeout: 60_000 });
   const config = readJson(P("node", "config.json"));
   config.dashboard = { ...(config.dashboard ?? {}), enabled: true };
+  config.log = { format: "json", file: NODE_JSONL };
   fs.writeFileSync(P("node", "config.json"), JSON.stringify(config, null, 2));
   ctl("node", "start");
   await until("the node to be stable", async () => (await nodeStatus()).status === 4, 90_000);
+  {
+    // The engine writes its log as JSON lines to log.file, created 0640
+    const lines = fs.readFileSync(NODE_JSONL, "utf8").trim().split("\n");
+    const parsed = lines.map((l) => {
+      try {
+        return JSON.parse(l);
+      } catch {
+        return undefined;
+      }
+    });
+    const pids = new Set(parsed.map((j) => j?.pid));
+    if (parsed.some((j) => !j || !/^\d{4}-\d\d-\d\dT/.test(j.ts) || !["INFO", "WARN", "ERROR", "DEBUG", "TRACE", "FATAL"].includes(j.level) || typeof j.msg !== "string")) throw new Error(`${NODE_JSONL} has a line that is not an engine JSON line`);
+    if ((fs.statSync(NODE_JSONL).mode & 0o777) !== 0o640) throw new Error(`${NODE_JSONL} is not 0640`);
+    console.log(`node log: ${lines.length} JSON lines from ${pids.size} process(es) in ${NODE_JSONL} (0640)`);
+  }
   const identity = await onboard(`http://127.0.0.1:${NODE_PORT}`);
   console.log(`node up at ${vA}, stream ${identity.streamId} written`);
 
@@ -497,7 +544,7 @@ async function setup(): Promise<{ streamId: string }> {
   const secret = randomBytes(24).toString("base64url");
   fs.writeFileSync(
     P("agent-etc", "agent.json"),
-    JSON.stringify({ enabled: true, port: AGENT_PORT, nodeDir: NODE_DIR, node: `http://127.0.0.1:${NODE_PORT}`, owners: P("ro", "owner", "owners.json"), log: NODE_LOG, rpId: "localhost", origins: [ORIGIN], trustedProxies: ["127.0.0.1"], claimHash: sha256(secret), updater: SOCK }, null, 2)
+    JSON.stringify({ enabled: true, port: AGENT_PORT, nodeDir: NODE_DIR, node: `http://127.0.0.1:${NODE_PORT}`, owners: P("ro", "owner", "owners.json"), log: NODE_JSONL, rpId: "localhost", origins: [ORIGIN], trustedProxies: ["127.0.0.1"], claimHash: sha256(secret), updater: SOCK }, null, 2)
   );
   fs.chmodSync(P("agent-etc", "agent.json"), 0o444);
   for (const d of [P("agent-etc"), P("ro", "owner"), P("ro"), T]) fs.chmodSync(d, 0o555);
@@ -531,6 +578,7 @@ async function setup(): Promise<{ streamId: string }> {
     target: TARGET,
     registry: REGISTRY,
     registryCa: P("etc", "registry-ca.pem"),
+    registryExtraHosts: [CODELOAD],
     npmrc: P("etc", "updater.npmrc"),
     npm: ["npm"],
     components: { engine: { package: ENGINE }, agent: { package: AGENT } },
@@ -538,7 +586,7 @@ async function setup(): Promise<{ streamId: string }> {
     approvals: { passkeys: copyFile, rpId: "localhost", origins: [ORIGIN], approvers: [pin], agentUser: String(os.userInfo().uid), thresholds: { update: 1, rollback: 1 }, cancelSeconds: 0 },
     agent: { restart: [process.execPath, P("bin", "ctl.js"), "agent", "restart"] },
     agentHello: `http://127.0.0.1:${AGENT_PORT}/o/hello`,
-    node: { stop: [process.execPath, P("bin", "ctl.js"), "node", "stop"], start: [process.execPath, P("bin", "ctl.js"), "node", "start"], status: `http://127.0.0.1:${NODE_PORT}/a/status`, commandTimeoutMs: 60_000, log: NODE_LOG, pidFile: P("node", ".PID") },
+    node: { stop: [process.execPath, P("bin", "ctl.js"), "node", "stop"], start: [process.execPath, P("bin", "ctl.js"), "node", "start"], status: `http://127.0.0.1:${NODE_PORT}/a/status`, commandTimeoutMs: 60_000, log: NODE_JSONL, pidFile: P("node", ".PID") },
     health: { timeoutSeconds: 120, cleanLogSeconds: 8, logFailCodes: [FAIL_CODE], maxFailed: 0, pollMs: 500 },
     preflight: { minFreeBytes: 1 },
     backupsKeep: 10,
@@ -550,6 +598,7 @@ async function setup(): Promise<{ streamId: string }> {
 }
 
 let registryServer: https.Server | undefined;
+let codeloadProxy: { server: http.Server; log: string[] } | undefined;
 
 async function cleanup() {
   await stopUpdater().catch(() => undefined);
@@ -561,6 +610,7 @@ async function cleanup() {
     }
   }
   registryServer?.close();
+  codeloadProxy?.server.close();
   for (const d of [T, P("ro"), P("ro", "owner"), P("agent-etc")]) {
     try {
       fs.chmodSync(d, 0o755);
@@ -581,7 +631,7 @@ async function main(): Promise<number> {
       ({ streamId } = await setup());
     } catch (e: any) {
       console.error(`setup failed: ${e?.stack ?? e}`);
-      console.error(`node log:\n${tail(NODE_LOG)}\nagent log:\n${tail(P("logs", "agent.log"))}\nupdater log:\n${tail(P("logs", "updater.log"))}\nregistry:\n${registryLog.slice(-10).join("\n")}`);
+      console.error(`node log:\n${tail(NODE_LOG)}\n${tail(NODE_JSONL)}\nagent log:\n${tail(P("logs", "agent.log"))}\nupdater log:\n${tail(P("logs", "updater.log"))}\nregistry:\n${registryLog.slice(-10).join("\n")}`);
       return 1;
     }
     const dataKept = async () => {
@@ -600,6 +650,9 @@ async function main(): Promise<number> {
       for (const s of runSteps(run)) console.log(`     ${s}`);
       check(run.outcome === "rolled-back", `the run ends rolled-back (${run.outcome}, ${run.error?.code}: ${String(run.error?.message).slice(0, 120)})`);
       check(run.error?.code === "HEALTH_FAILED" && String(run.error?.message).includes(FAIL_CODE), "the health gate refused the release for the logged error code");
+      const failLine = fs.readFileSync(NODE_JSONL, "utf8").split("\n").find((l) => l.includes(FAIL_CODE));
+      const j = failLine ? JSON.parse(failLine) : undefined;
+      check(j?.level === "ERROR" && j?.code === FAIL_CODE && Number.isInteger(j?.pid) && !Number.isNaN(Date.parse(j?.ts)), `the line is the engine logger's JSON form (${String(failLine).slice(0, 160)})`);
       const st = await nodeStatus();
       check(st.node?.version === vA, `the node reports ${vA} again (${st.node?.version})`);
       check(engineDir(vA), "current/engine points at the vA release again");
@@ -723,10 +776,10 @@ async function main(): Promise<number> {
       check(c.ok, `audit chains intact: agent ${c.agent.count}, updater ${c.upd.count}`);
     });
   } finally {
-    console.log(`\nregistry: ${registryLog.length} requests, ${registryLog.filter((l) => l.endsWith(" 404")).length} not found`);
+    console.log(`\nregistry: ${registryLog.length} requests, ${registryLog.filter((l) => l.endsWith(" 404")).length} not found; ${registryLog.filter((l) => l.includes(`${CODELOAD}/`)).length} archive fetches from ${CODELOAD} through the proxy (${codeloadProxy?.log.length ?? 0} tunnels)`);
     for (const l of registryLog.filter((l) => l.endsWith(" 404")).slice(0, 10)) console.log(`  ${l}`);
     if (results.some((r) => !r.ok)) {
-      console.log(`\nnode log (end):\n${tail(NODE_LOG, 20)}\n\nagent log (end):\n${tail(P("logs", "agent.log"), 20)}\n\nupdater log (end):\n${tail(P("logs", "updater.log"), 20)}`);
+      console.log(`\nnode log (end):\n${tail(NODE_LOG, 10)}\n${tail(NODE_JSONL, 20)}\n\nagent log (end):\n${tail(P("logs", "agent.log"), 20)}\n\nupdater log (end):\n${tail(P("logs", "updater.log"), 20)}`);
     }
     await cleanup();
   }
