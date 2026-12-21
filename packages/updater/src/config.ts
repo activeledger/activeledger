@@ -490,6 +490,12 @@ export const updaterStartRefusal = (c: UpdaterConfig, access: UpdaterAccess = PR
   }
   if (!access.exists(c.approvals.passkeys)) return `the passkey copy (${c.approvals.passkeys}) was not found; the agent writes it`;
   if (access.canWrite(c.approvals.passkeys)) return `the passkey copy (${c.approvals.passkeys}) is writable by the updater's user; it must be read only to it`;
+  // The folder the agent writes it in is the agent's: the updater's user neither owns nor can write it
+  const share = path.dirname(c.approvals.passkeys);
+  const shareStat = access.stat?.(share);
+  if (access.canWrite(share) || (shareStat && (shareStat.uid === access.uid() || shareStat.mode & 0o022))) {
+    return `the passkey copy's folder (${share}) must be owned by the agent's user (or root), mode 0755, not writable by the updater's user`;
+  }
   if (!access.exists(c.installRoot) || !access.canWrite(c.installRoot)) return `the install folder (${c.installRoot}) must exist and be writable by the updater's user`;
   if (Object.keys(c.components).length) {
     if (!access.exists(c.npmrc)) return `the npmrc (${c.npmrc}) was not found; it pins the registry for npm ci`;

@@ -753,6 +753,9 @@ describe("Updater (activeupdate)", () => {
       expect(writableInChain("/srv/w/new.json", missing(["/srv/w"]))).to.equal("/srv/w");
       expect(updaterStartRefusal(c, host({ canWrite: (f: string) => f.endsWith("passkeys.json") || f === "/opt/al" }))).to.include("passkey copy");
       expect(updaterStartRefusal(c, host({ exists: (f: string) => !f.endsWith("passkeys.json") }))).to.include("was not found");
+      expect(updaterStartRefusal(c, host({ canWrite: (f: string) => f === "/srv/agent-share" || f === "/opt/al" }))).to.include("the passkey copy's folder");
+      expect(updaterStartRefusal(c, host({ stat: (f: string) => (f === "/srv/agent-share" ? { uid: 1001, mode: 0o40755, dir: true } : undefined) }))).to.include("the passkey copy's folder");
+      expect(updaterStartRefusal(c, host({ stat: (f: string) => (f === "/srv/agent-share" ? { uid: 1002, mode: 0o40755, dir: true } : undefined) }))).to.equal(undefined);
       expect(updaterStartRefusal(c, host({ canWrite: () => false }))).to.include("install folder");
       // The npmrc pins the registry and is not the updater's to change
       expect(updaterStartRefusal(c, host({ exists: (f: string) => f !== npmrc }))).to.include("was not found; it pins the registry");
