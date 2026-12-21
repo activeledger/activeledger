@@ -1045,6 +1045,53 @@ describe("Node agent (activeagent)", () => {
       expect((await request("/o/whoami", { ts, signature })).status).to.equal(401);
     });
 
+    it("answers an error before the head is written, and closes the connection after it, without ending the process", async () => {
+      const rejections: unknown[] = [];
+      const onRejection = (e: unknown) => rejections.push(e);
+      process.on("unhandledRejection", onRejection);
+      try {
+        // A page file that cannot be read
+        const missing = new AgentServer({ ...AGENT_DEFAULTS, enabled: true, port: 0, nodeDir: dir, audit: "agent/audit-ui.jsonl", node: "http://127.0.0.1:1" }, tmp(), SEPARATE_USER);
+        const missingPort = ((await missing.listen()).address() as any).port;
+        try {
+          const page = await request("/app.js", { sign: false, port: missingPort });
+          expect(page.status).to.equal(500);
+        } finally {
+          await missing.close();
+        }
+        // A busy audit log at the start of a live session: 503, as the entry is written before the head
+        const append = agent.audit.append.bind(agent.audit);
+        agent.audit.append = ((input: any, now?: Date) => {
+          if (input.action === "live.watch") throw new Error("audit log is locked (test)");
+          return append(input, now);
+        }) as any;
+        try {
+          expect((await request("/o/live")).status).to.equal(503);
+        } finally {
+          agent.audit.append = append as any;
+        }
+        // A failure after the head: the connection is closed, never answered twice
+        const join = agent.live.join.bind(agent.live);
+        (agent.live as any).join = () => {
+          throw new Error("after the head");
+        };
+        try {
+          const outcome = await request("/o/live").then(
+            () => "answered",
+            () => "closed"
+          );
+          expect(outcome).to.equal("closed");
+        } finally {
+          (agent.live as any).join = join;
+        }
+        expect((await request("/o/whoami")).status).to.equal(200);
+        await new Promise((r) => setTimeout(r, 20));
+        expect(rejections).to.deep.equal([]);
+      } finally {
+        process.off("unhandledRejection", onRejection);
+      }
+    });
+
     it("is read only", async () => {
       expect((await request("/o/status", { method: "POST" })).status).to.equal(405);
     });

@@ -275,10 +275,17 @@ export class AgentServer {
     this.ownersRead = 0;
     this.currentOwners();
     this.server = http.createServer((req, res) => {
-      this.handle(req, res).catch((e) =>
-        // The audit log is held by a writer that is not this process: answer at once, wait for none
-        /audit log is locked/.test(String(e?.message)) ? this.send(res, 503, { error: "audit log is busy" }) : this.send(res, 500, { error: "internal error" })
-      );
+      this.handle(req, res).catch((e) => {
+        // An answer already started cannot be replaced: the connection is closed
+        if (res.headersSent) return void res.destroy();
+        try {
+          // The audit log is held by a writer that is not this process: answer at once, wait for none
+          if (/audit log is locked/.test(String(e?.message))) this.send(res, 503, { error: "audit log is busy" });
+          else this.send(res, 500, { error: "internal error" });
+        } catch {
+          res.destroy();
+        }
+      });
     });
     // A slow or idle client cannot hold a connection open
     this.server.headersTimeout = 5000;
@@ -448,8 +455,10 @@ export class AgentServer {
     const ui = UI_FILES[pathname];
     if (ui && method === "GET") {
       const file = path.join(this.uiDir, "ui", ui);
+      // Read before the head is written, so a read error can still be answered
+      const content = fs.readFileSync(file);
       res.writeHead(200, { ...SECURITY_HEADERS, "Content-Type": UI_TYPES[path.extname(file)] });
-      res.end(fs.readFileSync(file));
+      res.end(content);
       return;
     }
     if (!pathname.startsWith("/o/")) {
@@ -592,6 +601,8 @@ export class AgentServer {
       this.refused(owner, "GET", url, 429, refusal, "owner");
       return this.send(res, 429, { error: `${refusal}; try again later` });
     }
+    // Entered before the head is written, so a busy audit log is still answered with 503
+    this.audit.append({ owner, action: "live.watch", request: { method: "GET", path: url.slice(0, 256) }, result: 200 });
     res.writeHead(200, { ...SECURITY_HEADERS, "Content-Type": "application/x-ndjson; charset=utf-8" });
     const viewer: Viewer = {
       send: (m) => {
@@ -601,7 +612,6 @@ export class AgentServer {
       },
       end: () => res.end(),
     };
-    this.audit.append({ owner, action: "live.watch", request: { method: "GET", path: url.slice(0, 256) }, result: 200 });
     this.live.join(viewer, owner.keyHash);
     const beat = setInterval(() => res.writableLength <= LIVE_BACKLOG_BYTES && res.write("\n"), LIVE_HEARTBEAT_MS);
     beat.unref();

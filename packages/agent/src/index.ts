@@ -100,6 +100,8 @@ const main = async (args: string[]): Promise<number> => {
         return 2;
       }
       const agent = new AgentServer(config);
+      // A rejection no handler took (inside a request) is reported; the agent keeps serving
+      process.on("unhandledRejection", (e: any) => console.error(`unhandled rejection: ${String(e?.message ?? e).slice(0, 200)}`));
       await agent.listen();
       const chain = agent.startChain!;
       console.log(`audit chain ${chain.ok ? "intact" : `broken (${chain.breaks.length} breaks)`}, ${chain.count} entries`);
