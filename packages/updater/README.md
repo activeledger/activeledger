@@ -32,6 +32,7 @@ The agent writes a copy of the passkey owners' public keys (no counters, no sess
 |---|---|
 | `enabled` | Off unless `true` |
 | `socket` | Unix socket path (default `/run/activeledger/update.sock`), mode 0660; `""` listens on `host`:`port` (loopback only) and then requires `tcpSecret` (32 characters or more) as `authorization: Bearer` on every request; the agent reads it from its `updaterSecretFile`. The agent does not authenticate the updater on a port, so the Unix socket is recommended |
+| `agent` | `restart`, or `stop` and `start` (argument arrays, absolute path first): the updater restarts the agent with them after an agent update and after its rollback. Required when `components.agent` is listed |
 | `agentHello` | The agent's `/o/hello` on loopback (default `http://127.0.0.1:5265/o/hello`); an agent update passes health when it answers with the new version |
 | `socketGroup` | The socket's group: a group both the node user and the agent's user are in (default `al-agent`) |
 | `stateDir` | The updater's own folder, mode 0700: run state, used and revoked nonces, the catalog sequence, backups, staging and its log `update-log.jsonl` |

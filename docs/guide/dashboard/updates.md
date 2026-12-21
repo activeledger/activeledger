@@ -264,7 +264,7 @@ An agent update passes when the agent's `/o/hello` answers with the new version.
 An agent update switches the link `/opt/activeledger/current/agent` to the new release, then waits for the agent's `/o/hello` to answer with the new version, for up to `health.timeoutSeconds`. For that:
 
 - the agent's unit must start the agent from that link (see [Turn it on](enable.md#4-start-the-agent));
-- something must restart the agent. **The updater does not restart it itself.** Restart the unit yourself once the update is under way, or list the agent in `pauseComponents` with stop and start commands the node's user is allowed to run, so the updater stops it before the switch and starts it after.
+- the updater restarts the agent itself after the switch, and again after a rollback switches the link back, with `agent.restart` (or `agent.stop` then `agent.start`) from its root-owned config: argument arrays starting with an absolute path, run without a shell and with the node commands' timeout, for example `["/usr/bin/sudo", "-n", "/usr/bin/systemctl", "restart", "activeagent"]` with a sudoers rule that allows only that. A config that lists `components.agent` without them is refused.
 
 If the agent does not answer with the new version in time, the update fails the health gate and rolls back.
 
@@ -348,6 +348,7 @@ The keys of `/etc/activeledger/update.json`. **Required** means the updater will
 | `host`, `port` | `127.0.0.1`, `5266` | Used only when `socket` is `""`. Loopback only |
 | `tcpSecret` | none | 32 characters or more. Required when `socket` is `""`. Sent as `authorization: Bearer` on every request |
 | `agentHello` | `http://127.0.0.1:5265/o/hello` | The agent's hello, on loopback |
+| `agent` | none | `restart`, or `stop` and `start`: argument arrays that restart the agent's unit. Required when `components.agent` is listed |
 | `stateDir` | `/var/lib/activeledger/update` | The updater's folder, mode 0700: run state, nonces, the catalog sequence, backups, staging and its log |
 | `installRoot` | `/opt/activeledger` | Releases go to `<installRoot>/releases/<component>/<version>-<hash>`; `<installRoot>/current/<component>` links to the running one |
 | `dataDirs` | `[]` | Data folders. Never written, and refused if they overlap `installRoot` or `stateDir` |
