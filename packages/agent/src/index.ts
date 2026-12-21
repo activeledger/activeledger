@@ -30,6 +30,7 @@ import { AgentConfig, loadAgentConfig, nodePath } from "./config";
 import { addOwner, normalisePem } from "./auth";
 import { AuditLog } from "./audit";
 import { AgentServer } from "./server";
+import { tlsInfo } from "./tls";
 
 const USAGE = `activeagent: read-only node agent for the node owner
 
@@ -37,6 +38,7 @@ const USAGE = `activeagent: read-only node agent for the node owner
   activeagent key-hash <public key PEM file>
   activeagent owner-add --label <name> --pem <public key PEM file> [--type ed25519] [--node-dir <dir> | --owners <path>/owners.json]
   activeagent audit-verify [--config ...]
+  activeagent tls-info [--config ...]
 
 The agent is off unless "enabled": true is set in its config file.
 owner-add runs as the node user (sudo -u <node user>), never as root, and does not read the agent config.`;
@@ -94,6 +96,11 @@ const main = async (args: string[]): Promise<number> => {
       console.log(JSON.stringify(chain));
       return chain.ok ? 0 : 1;
     }
+    case "tls-info": {
+      // The certificate only, never the key; nothing is made or changed
+      for (const line of tlsInfo(config.tls, nodePath(config, config.tls.dir), config.port)) console.log(line);
+      return 0;
+    }
     case "start": {
       if (!config.enabled) {
         console.error('activeagent is off. Set "enabled": true in its config file to start it.');
@@ -106,10 +113,14 @@ const main = async (args: string[]): Promise<number> => {
       const chain = agent.startChain!;
       console.log(`audit chain ${chain.ok ? "intact" : `broken (${chain.breaks.length} breaks)`}, ${chain.count} entries`);
       if (config.acceptSignatureV1) console.error("warning: acceptSignatureV1 is on; version 1 signatures are not bound to this agent and could be replayed to another");
-      console.log(`activeagent listening on ${config.host}:${config.port}`);
+      const tls = agent.tlsMaterial;
+      if (tls) console.log(`tls ${tls.mode} certificate sha256 ${tls.fingerprint}, valid until ${tls.notAfter}`);
+      console.log(`activeagent listening on ${tls ? `https://${agent.listenAddress()}, passkeys for ${config.origins.join(" ") || "none"}` : agent.listenAddress()}`);
       const stop = () => agent.close().then(() => process.exit(0));
       process.on("SIGINT", stop);
       process.on("SIGTERM", stop);
+      // The owner's certificate files are read again (renewed by certbot or another tool)
+      process.on("SIGHUP", () => agent.checkTls(true));
       return -1;
     }
     default:

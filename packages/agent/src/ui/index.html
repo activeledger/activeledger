@@ -68,6 +68,7 @@
       <p class="muted small">Over an SSH tunnel to this machine, the page can sign each request with a key kept in this browser and pinned at the node.</p>
       <div class="row"><button type="button" class="btn ghost" id="use-key">Use a browser key</button></div>
     </details>
+    <p class="muted small hash tls-fp" hidden>This node's certificate fingerprint (SHA-256): <span class="mono"></span></p>
   </section>
 
   <section id="setup" class="card pad" hidden aria-labelledby="setup-h">
@@ -124,6 +125,7 @@
       <button type="button" class="btn" id="audit-ack" hidden>Acknowledge</button>
       <div class="scroll"><table class="stack compact wrap"><thead><tr><th scope="col">Last time</th><th scope="col">Owner key</th><th scope="col">Action</th><th scope="col">Path</th><th scope="col">Result</th></tr></thead><tbody id="audit"></tbody></table></div>
     </section>
+    <p class="muted small hash tls-fp" hidden>This node's certificate fingerprint (SHA-256): <span class="mono"></span></p>
   </section>
 
   <section id="live" hidden aria-labelledby="live-h">

@@ -23,6 +23,7 @@
 
 import * as fs from "fs";
 import * as http from "http";
+import * as https from "https";
 import * as path from "path";
 import { randomBytes } from "crypto";
 import { ContractScope } from "@activeledger/activeutilities";
@@ -39,6 +40,7 @@ import { HUB_LIMITS, HubLimits, LiveHub, UpstreamOpener, Viewer, storageUpstream
 import { PROXY_PREFIX, filterProxied, proxyTarget, storeGet } from "./proxy";
 import { readPlainFile } from "./safefile";
 import { nextOpening, windowOpen } from "./windows";
+import { TLS_CHECK_MS, TlsMaterial, loadTls, ownerFiles, selfSigned, systemdListenFd, tlsFilesChanged, tlsHosts, tlsLogin, tlsOn } from "./tls";
 
 const STATUS_NAMES = ["unrecognised", "pairing", "recognised", "unstable", "stable"];
 
@@ -86,6 +88,9 @@ const SECURITY_HEADERS = {
   "Content-Security-Policy":
     "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
 };
+
+/** Sent in "files" mode only: a self-signed certificate that changes would lock browsers out */
+const HSTS = "max-age=31536000";
 
 /** Refusals of unauthenticated requests written to the audit log per minute, so a flood cannot fill the disk */
 const REFUSALS_PER_MINUTE = 30;
@@ -171,6 +176,8 @@ export interface AgentOptions {
   liveUpstream?: UpstreamOpener;
   hubLimits?: HubLimits;
   now?: () => number;
+  /** The environment socket activation is read from (LISTEN_PID, LISTEN_FDS); process.env by default */
+  env?: NodeJS.ProcessEnv;
 }
 
 /**
@@ -189,7 +196,11 @@ export class AgentServer {
   public readonly auth: OwnerAuth;
   public readonly audit: AuditLog;
   public readonly collect: Collectors;
-  private server?: http.Server;
+  private server?: http.Server | https.Server;
+  /** The certificate served when tls is on: never the key outside the TLS context */
+  public tlsMaterial?: TlsMaterial;
+  private tlsTimer?: NodeJS.Timeout;
+  private env: NodeJS.ProcessEnv;
   private owners: Owner[] = [];
   private ownersRead = 0;
   private ownersError = { at: 0, reason: "" };
@@ -232,6 +243,7 @@ export class AgentServer {
     private access: HostAccess = PROCESS_ACCESS,
     options: AgentOptions = {}
   ) {
+    this.env = options.env ?? process.env;
     this.auth = new OwnerAuth(() => this.currentOwners(), config.windowSeconds, Date.now, config.acceptSignatureV1 === true);
     this.audit = new AuditLog(nodePath(config, config.audit), { lockTimeoutMs: 0 });
     this.collect = new Collectors(config);
@@ -410,7 +422,14 @@ export class AgentServer {
     // Keys pinned while the agent was off are entered now
     this.ownersRead = 0;
     this.currentOwners();
-    this.server = http.createServer((req, res) => {
+    // The certificate is read or made before the port opens: one that cannot be used stops the start
+    if (tlsOn(this.config.tls)) {
+      const { material, made } = loadTls(this.config.tls, nodePath(this.config, this.config.tls.dir));
+      this.tlsMaterial = material;
+      if (made) this.tlsAudit("made", made);
+    }
+    const fd = systemdListenFd(this.env);
+    const handler = (req: http.IncomingMessage, res: http.ServerResponse) => {
       this.handle(req, res).catch((e) => {
         // An answer already started cannot be replaced: the connection is closed
         if (res.headersSent) return void res.destroy();
@@ -422,14 +441,116 @@ export class AgentServer {
           res.destroy();
         }
       });
-    });
+    };
+    this.server = this.tlsMaterial
+      ? https.createServer({ cert: this.tlsMaterial.certPem, key: this.tlsMaterial.keyPem, minVersion: "TLSv1.2", handshakeTimeout: 10000 }, handler)
+      : http.createServer(handler);
     // A slow or idle client cannot hold a connection open
     this.server.headersTimeout = 5000;
     this.server.requestTimeout = 10000;
+    if (this.tlsMaterial) {
+      this.tlsTimer = setInterval(() => this.checkTls(false), TLS_CHECK_MS);
+      this.tlsTimer.unref();
+    }
     return new Promise((resolve, reject) => {
-      this.server!.once("error", reject);
-      this.server!.listen(this.config.port, this.config.host, () => resolve(this.server!));
+      const server = this.server!;
+      server.once("error", reject);
+      const listening = () => {
+        const addr = server.address();
+        // A socket systemd passed is judged by where it listens, as the config's host is
+        const refusal =
+          addr === null || typeof addr === "string"
+            ? "the socket systemd passed is not a TCP socket"
+            : fd !== undefined
+              ? bindRefusal({ host: addr.address, allowPrivateBind: this.config.allowPrivateBind, tls: this.config.tls })
+              : undefined;
+        if (refusal || addr === null || typeof addr === "string") {
+          this.close().finally(() => reject(new Error(refusal)));
+          return;
+        }
+        // Passkeys follow the name and port the page is reached on, unless the config names them
+        if (this.tlsMaterial && !this.config.rpId) Object.assign(this.config, tlsLogin(this.config.tls, addr.port));
+        resolve(server);
+      };
+      if (fd === undefined) return void server.listen(this.config.port, this.config.host, listening);
+      try {
+        if (!fs.fstatSync(fd).isSocket()) throw new Error(`fd ${fd} from systemd is not a socket`);
+      } catch (e: any) {
+        return reject(new Error(`socket activation: ${e.message}`));
+      }
+      // Not passed on to anything this process starts (sd_listen_fds with unset_environment)
+      delete this.env.LISTEN_PID;
+      delete this.env.LISTEN_FDS;
+      delete this.env.LISTEN_FDNAMES;
+      server.listen({ fd }, listening);
     });
+  }
+
+  /** The port the agent listens on: from the socket when it is open */
+  public port(): number {
+    return (this.server?.address() as net.AddressInfo | null)?.port ?? this.config.port;
+  }
+
+  /** Where the agent listens, `host:port` (IPv6 in brackets), from the socket when it is open */
+  public listenAddress(): string {
+    const a = this.server?.address() as net.AddressInfo | null;
+    const host = a?.address ?? this.config.host;
+    return `${host.includes(":") ? `[${host}]` : host}:${a?.port ?? this.config.port}`;
+  }
+
+  /** A certificate made, reloaded or refused, in the audit log with its fingerprint; never the key */
+  private tlsAudit(result: string, reason: string): void {
+    const m = this.tlsMaterial!;
+    const detail = `${reason}; sha256 ${m.fingerprint}; valid until ${m.notAfter}`;
+    try {
+      this.audit.append({ owner: { label: "agent", keyHash: null }, action: "tls.certificate", result, detail: detail.slice(0, 400) });
+    } catch {
+      // The log line below still says it
+    }
+    console.log(`tls certificate ${result}: ${detail}`);
+  }
+
+  /**
+   * Checks the certificate while the agent runs (each hour, and on SIGHUP with
+   * `force`): a self-signed one is made again within 30 days of its expiry or
+   * when the names changed; the owner's files are read again when they
+   * changed (or on `force`). A new one is used for new connections at once. Files
+   * that cannot be used are refused, written to the audit log, and the
+   * certificate in use is kept.
+   */
+  public checkTls(force: boolean): void {
+    const m = this.tlsMaterial;
+    const server = this.server as https.Server | undefined;
+    if (!m || !server) return;
+    if (m.mode === "self-signed") {
+      try {
+        const { material, made } = selfSigned(this.config.tls, nodePath(this.config, this.config.tls.dir));
+        if (!made && material.fingerprint === m.fingerprint) return;
+        server.setSecureContext({ cert: material.certPem, key: material.keyPem });
+        this.tlsMaterial = material;
+        this.tlsAudit("made", made ?? "changed on disk");
+      } catch (e: any) {
+        console.error(`tls certificate not renewed: ${String(e?.message ?? e).slice(0, 300)}`);
+      }
+      return;
+    }
+    if (!force && !tlsFilesChanged(m)) return;
+    try {
+      const material = ownerFiles(this.config.tls);
+      server.setSecureContext({ cert: material.certPem, key: material.keyPem });
+      this.tlsMaterial = material;
+      this.tlsAudit("reloaded", force ? "reload asked for (SIGHUP)" : "the files changed");
+    } catch (e: any) {
+      const reason = String(e?.message ?? e).slice(0, 300);
+      // Not read again until the files change again
+      m.stamp = "";
+      try {
+        this.audit.append({ owner: { label: "agent", keyHash: null }, action: "tls.certificate", result: "refused", detail: `${reason}; still serving sha256 ${m.fingerprint}` });
+      } catch {
+        // The log line below still says it
+      }
+      console.error(`tls certificate refused, the one in use is kept: ${reason}`);
+    }
   }
 
   /** Checks every link of the audit log, reading only the current file and any segment that changed; `/o/audit` reports the result */
@@ -446,6 +567,7 @@ export class AgentServer {
   }
 
   public close(): Promise<void> {
+    if (this.tlsTimer) clearInterval(this.tlsTimer);
     if (this.verifyTimer) clearInterval(this.verifyTimer);
     if (this.ownersTimer) clearInterval(this.ownersTimer);
     this.live.shutdown();
@@ -454,12 +576,18 @@ export class AgentServer {
 
   /** Host header values this agent answers (DNS names that resolve here are not enough) */
   private allowedHosts(): Set<string> {
-    const port = (this.server?.address() as any)?.port ?? this.config.port;
+    const port = this.port();
     const host = this.config.host.includes(":") ? `[${this.config.host}]` : this.config.host;
     return new Set(
-      [`${host}:${port}`, `localhost:${port}`, `127.0.0.1:${port}`, `[::1]:${port}`, ...this.config.allowHosts, ...this.config.origins.map((o) => new URL(o).host)].map((h) =>
-        h.toLowerCase()
-      )
+      [
+        `${host}:${port}`,
+        `localhost:${port}`,
+        `127.0.0.1:${port}`,
+        `[::1]:${port}`,
+        ...this.config.allowHosts,
+        ...this.config.origins.map((o) => new URL(o).host),
+        ...(this.tlsMaterial ? tlsHosts(this.config.tls, port) : []),
+      ].map((h) => h.toLowerCase())
     );
   }
 
@@ -540,13 +668,14 @@ export class AgentServer {
     return true;
   }
 
-  /** An Origin header, when sent, must be this agent as the browser reached it */
+  /** An Origin header, when sent, must be this agent as the browser reached it: over https when the agent serves it */
   private originRefused(req: http.IncomingMessage, host: string): boolean {
     const origin = header(req, "origin");
     if (origin === undefined) return false;
     try {
       const u = new URL(origin);
-      return !((u.protocol === "http:" || u.protocol === "https:") && u.host.toLowerCase() === host);
+      const schemeOk = this.tlsMaterial ? u.protocol === "https:" : u.protocol === "http:" || u.protocol === "https:";
+      return !(schemeOk && u.host.toLowerCase() === host);
     } catch {
       return true;
     }
@@ -611,6 +740,7 @@ export class AgentServer {
     const url = String(req.url ?? "/");
     const host = String(req.headers.host ?? "").toLowerCase();
     const address = this.address(req);
+    if (this.tlsMaterial?.mode === "files") res.setHeader("Strict-Transport-Security", HSTS);
     // Not on the host's allowFrom list: closed before anything is read or answered
     if (this.allowFrom && !(net.isIP(address) && this.allowFrom.check(address, net.isIPv4(address) ? "ipv4" : "ipv6"))) {
       req.socket.destroy();
@@ -646,7 +776,12 @@ export class AgentServer {
       return this.send(res, 403, { error: "forbidden" });
     }
     // The page's sign-in state: needs no session, and says only whether one is open
-    if (pathname === "/o/auth/state" && method === "GET") return this.reply(res, this.login.state(header(req, "cookie")));
+    if (pathname === "/o/auth/state" && method === "GET") {
+      const r = this.login.state(header(req, "cookie"));
+      // Public: a browser is shown the same certificate in the handshake
+      (r.body as any).certificateFingerprint = this.tlsMaterial?.fingerprint ?? null;
+      return this.reply(res, r);
+    }
     if (POST_ROUTES.has(pathname)) return this.post(req, res, method, pathname, host, address);
     // Every other route is a GET: a request body is refused unread
     if ((req.headers["content-length"] ?? "0") !== "0" || req.headers["transfer-encoding"] !== undefined) {
@@ -1043,7 +1178,7 @@ const ROUTES: Record<string, Route> = {
     chainBroken: agent.chainBroken(),
   }),
 
-  "/o/status": async (agent) => agent.status(),
+  "/o/status": async (agent) => ({ ...(await agent.status()), certificateFingerprint: agent.tlsMaterial?.fingerprint ?? null }),
 
   "/o/version": async (agent) => {
     const s = await agent.status();

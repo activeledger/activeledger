@@ -26,6 +26,7 @@ import * as net from "net";
 import * as path from "path";
 import { readPlainFile } from "./safefile";
 import { ActionWindows, parseActionWindows } from "./windows";
+import { TLS_DEFAULTS, TlsConfig, parseTls, tlsOn } from "./tls";
 
 /**
  * The agent's own settings, from `agent/config.json` next to the node. The
@@ -97,6 +98,8 @@ export interface AgentConfig {
   updaterTimeoutMs: number;
   /** For an updater on a loopback port: a file holding its shared secret, sent with every request */
   updaterSecretFile: string;
+  /** HTTPS served by the agent itself (see tls.ts); off by default */
+  tls: TlsConfig;
 }
 
 /** Skips the start check asks for; they come from command-line flags, never from the config file the agent can be given */
@@ -138,6 +141,7 @@ export const AGENT_DEFAULTS: AgentConfig = {
   updaterPasskeys: "agent-share/passkeys.json",
   updaterTimeoutMs: 10_000,
   updaterSecretFile: "",
+  tls: TLS_DEFAULTS,
 };
 
 const isLocalHostname = (h: string) => h === "localhost" || h === "127.0.0.1" || h === "[::1]";
@@ -231,6 +235,11 @@ export const loadAgentConfig = (file: string, skips: ConfigSkips = {}): AgentCon
   config.acceptSignatureV1 = raw.acceptSignatureV1 === true;
   config.enableTestNoop = raw.enableTestNoop === true;
   config.actionWindows = parseActionWindows(raw.actionWindows);
+  try {
+    config.tls = parseTls(raw.tls);
+  } catch (e: any) {
+    throw new Error(`${e.message} in ${file}`);
+  }
   const refusal = loginConfigRefusal(config);
   if (refusal) throw new Error(`${refusal} in ${file}`);
   return config;
@@ -262,11 +271,15 @@ export const isPrivateAddress = (host: string): boolean => {
 
 /**
  * Where the agent may listen: loopback, or a private address when the
- * config says so. Never every interface. Returns the reason it may not.
+ * config says so and the agent serves HTTPS itself. Never every interface.
+ * Returns the reason it may not.
  */
-export const bindRefusal = (config: Pick<AgentConfig, "host" | "allowPrivateBind">): string | undefined => {
+export const bindRefusal = (config: Pick<AgentConfig, "host" | "allowPrivateBind"> & { tls?: TlsConfig }): string | undefined => {
   const host = String(config.host ?? "");
   if (isLoopbackAddress(host)) return undefined;
+  if (!tlsOn(config.tls)) {
+    return `host ${host} is not loopback and tls is off; the agent listens off loopback only over HTTPS (set tls.mode)`;
+  }
   if (!config.allowPrivateBind) {
     return `host ${host} is not loopback; set allowPrivateBind to listen on a private address`;
   }

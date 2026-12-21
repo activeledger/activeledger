@@ -305,9 +305,18 @@ document.addEventListener("click", async (e) => {
 
 const ROUTES = ["status", "role", "connections", "transactions", "store", "resources", "config", "logs/summary"];
 
+/** The certificate's fingerprint the agent reports, at the foot of the sign-in page and the Status page; text only */
+const showFingerprint = (fp) => {
+  for (const el of document.querySelectorAll(".tls-fp")) {
+    el.hidden = !fp;
+    el.querySelector("span").textContent = fp || "";
+  }
+};
+
 const refresh = async () => {
   $("agent-ack").hidden = true;
   const state = await authState().catch(() => null);
+  showFingerprint(typeof state?.certificateFingerprint === "string" ? state.certificateFingerprint : "");
   sessionMode = !!state?.signedIn;
   if (!sessionMode) {
     // Without a session: this browser's pinned key, or the sign-in screen when passkeys are on
