@@ -126,8 +126,8 @@ activeupdate  own user or host unit
 ## Volatile data
 
 - **Hidden by default.** The proxy refuses any path, id, `_find` selector or field list that contains `volatile` in any case or encoding, using the rule the contract storage guard uses. Reports show `:volatile` only as counts.
-- **Opt-in flag.** `"exposeVolatile": false` lives in the agent's local `agent/config.json` and is documented in the operate guide.
-  - It can be set only at the node (`activeagent config set exposeVolatile true`), never through the API or the profile.
+- **Opt-in flag.** `"dashboard": {"exposeVolatile": false}` lives in the node's own `config.json` and reaches the agent through the public config file the node writes. It is documented in the operate guide.
+  - It can be set only at the node, never through the API or the profile.
   - When it is on, each read is audited and every screen shows a banner.
 - **Profile `volatile.forbid`.** The profile may set `volatile.forbid: true` for a whole network. The agent then refuses volatile reads even when the local flag is on. The profile can forbid volatile reads but can never turn them on.
 
@@ -531,6 +531,23 @@ Decision: the release signer rule. Choose a flat n-of-m threshold or one signatu
 | 4 | Install, tablet-first dashboard, enrolment, WCAG | 2-3 weeks | Medium: installing across distributions; certificates and keys on tablets |
 
 Slice 3 needs the operator's profile inputs: signers, catalog host, components, window and texts.
+
+## Slice 1 as built
+
+`packages/agent` (`@activeledger/activeagent`) holds the agent, its auth, audit log, collectors and page. The node writes `owner/config.public.json` when `dashboard.enabled` is set, and reports committed and failed transactions per minute in the detailed `/a/status`. Each route and its source is listed in `packages/agent/README.md`.
+
+- Decision: the agent's default port is 5265 (the node's port plus 5; the P2P port is the node's plus 1).
+- Decision: `security.readToken` is not in slice 1. On a node that sets `security.adminToken` the agent gets the reduced `/a/status`, so version, quorum, pending and transaction counts are not shown. Adding the read token is the next node change.
+- Decision: every signed request is written to the audit log. The page reads about ten routes every 30 seconds while it is visible, roughly 29,000 lines a day per open page. Choose between rotation and logging only each owner's first read of a route per hour.
+- Decision: `/o/audit` checks the whole chain on each call. Fine for a prototype; a rotated, chained file set needs a stored checkpoint.
+- Decision: the public config is written at boot only, not on `admin-reload`.
+- Decision: `dashboard` is not added to `default.config.json`; absent means off.
+- Decision: the log summary returns counts only (by level, error code and known message, and SPI and catch-up mentions). No message text, so `/o/logs/tail`, `/o/reports` and `/o/profile` are deferred.
+- Decision: transaction counters count committed and failed only, not failures by code.
+- Decision: SPI and catch-up activity comes from log mentions until the node reports counters (open question 6).
+- Decision: owners are pinned at the node with `activeagent owner-add` in slice 1. Enrolment from the page, with the install-time code, is slice 4.
+- Decision: slice 1 has no TLS. WebCrypto needs a secure context, which loopback (and an SSH-forwarded port on loopback) gives; a private bind needs HTTPS in front until the agent serves it.
+- Decision: the page uses the explorer's colours, with `--muted` in the light theme darkened to `#5d6679` so muted text keeps 4.5:1 on the page background. The shared `ui-kit` file is still open (Design language).
 
 ## Open questions
 
