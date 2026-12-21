@@ -21,6 +21,10 @@ sudo install -d -o activeledger -g al-agent -m 2750 owner
 # The agent's own folder: audit log (and, next release, passkeys)
 sudo install -d -o al-agent -g al-agent -m 0700 agent
 
+# With the updater: the folder the agent writes the passkey copy in. Made as root and
+# owned by the agent, so the node's user (and the updater) can read it but not write it
+sudo install -d -o al-agent -g al-agent -m 0755 agent-share
+
 
 # The agent must be able to pass through the node's folder to its files (search only)
 sudo chmod o+x /var/lib/activeledger/node
@@ -48,7 +52,7 @@ In the node's `config.json`:
 "dashboard": { "enabled": true }
 ```
 
-Do this after step 1, so the folder and its group are already in place. Then restart the node, or run `activeledger reload` if the node has `"remote": true`. The node also makes `agent-share/` (owned by the node's user, group `al-agent`, mode 2770; change the names with `dashboard.agentShare` and `dashboard.agentGroup`), where the agent writes the passkey copy the updater reads. If the group does not exist the folder is made 0755, the agent does not write there, and its audit log says why. The node writes `owner/config.public.json`: a reduced copy of its config that holds no private key, token, password or address list. The node writes it at start and after each reload only, so a change to the neighbourhood shows there after the next one of those.
+Do this after step 1, so the folder and its group are already in place. Then restart the node, or run `activeledger reload` if the node has `"remote": true`. The node checks `agent-share/` (from step 1) without changing it, and logs a warning when it is missing, owned by the node's user, or writable by group or others; the agent then writes no passkey copy and its audit log says why. The node writes `owner/config.public.json`: a reduced copy of its config that holds no private key, token, password or address list. The node writes it at start and after each reload only, so a change to the neighbourhood shows there after the next one of those.
 
 | Key | Default | What it does |
 |---|---|---|
