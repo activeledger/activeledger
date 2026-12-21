@@ -581,7 +581,7 @@ export class AuditLog {
    * sealed segment that checked clean is recorded (its size and modified
    * time, and the chain state before and after) in `checkpointFile`; a
    * segment that matches is not read, so the work is the current file and
-   * any segment that changed. The start check uses `verify`, which reads all.
+   * any segment that changed. The start check uses this too, with the same checkpoint; `verify` reads every segment.
    */
   public verifyIncremental(checkpointFile: string, now: number = Date.now()): ChainCheck {
     type Seen = { size: number; mtimeMs: number; ino: number; ctimeMs: number; checkedAt: number; fromSeq: number; fromHash: string; seq: number; hash: string; count: number; first?: string };
