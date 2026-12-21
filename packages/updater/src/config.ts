@@ -66,6 +66,8 @@ export interface UpdaterConfig {
   /** Loopback only, used when `socket` is "" */
   host: string;
   port: number;
+  /** Components that may be installed with no installed version recorded (a fresh host); remove them after the first install */
+  firstInstall: string[];
   /** The agent's /o/hello on loopback: after an agent update it must answer with the new version */
   agentHello: string;
   /** Required when `socket` is "": every request carries it as `authorization: Bearer <secret>` (32 characters or more) */
@@ -103,6 +105,7 @@ export interface UpdaterConfig {
     signers: Signer[];
     threshold: number;
     /** No release below these is ever installed */
+    /** Required, x.y.z, for every npm component: no entry below it is installed */
     minVersions: Record<string, string>;
   };
   /** The signed operator profile with external components; "" for none */
@@ -168,6 +171,7 @@ export const UPDATER_DEFAULTS: UpdaterConfig = {
   enabled: false,
   socket: "/run/activeledger/update.sock",
   agentHello: "http://127.0.0.1:5265/o/hello",
+  firstInstall: [],
   npmrc: "/etc/activeledger/updater.npmrc",
   socketGroup: "al-agent",
   host: "127.0.0.1",
@@ -256,6 +260,10 @@ export const configRefusal = (c: UpdaterConfig): string | undefined => {
     return "agentHello must be an http URL on loopback";
   }
   if (!path.isAbsolute(c.npmrc)) return "npmrc must be an absolute path";
+  for (const id of Object.keys(c.components)) {
+    if (!/^\d+\.\d+\.\d+$/.test(String(c.catalog.minVersions?.[id] ?? ""))) return `catalog.minVersions.${id} must be x.y.z`;
+  }
+  if (!Array.isArray(c.firstInstall) || !c.firstInstall.every((x) => typeof x === "string")) return "firstInstall must be a list of component ids";
   if (!c.socket && (typeof c.tcpSecret !== "string" || c.tcpSecret.length < 32)) return "tcpSecret (32 characters or more) is required when no socket is set";
   for (const dir of c.dataDirs) {
     const d = path.resolve(dir);

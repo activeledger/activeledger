@@ -204,6 +204,8 @@ export interface EntryCheck {
   installed?: string;
   minVersion?: string;
   currentBuild?: number;
+  /** The host allows installing this component with no installed version recorded */
+  firstInstall?: boolean;
 }
 
 /** Why an entry may not be installed here, or undefined */
@@ -211,7 +213,9 @@ export const entryRefusal = (catalog: Catalog, entry: CatalogEntry, check: Entry
   if (entry.component !== check.component) return { code: "NOT_IN_CATALOG", reason: `the entry is for ${entry.component}, not ${check.component}` };
   if (entry.target !== check.target) return { code: "WRONG_TARGET", reason: `the entry is for ${entry.target}; this node runs ${check.target}` };
   if (catalog.revoked.some((r) => r.component === entry.component && r.version === entry.version)) return { code: "REVOKED", reason: `${entry.component} ${entry.version} is revoked` };
-  if (check.installed && isVersion(check.installed) && compareVersions(entry.version, check.installed) <= 0) {
+  if (check.installed !== undefined && !isVersion(check.installed)) return { code: "DOWNGRADE", reason: `the installed version (${String(check.installed).slice(0, 40)}) cannot be read as x.y.z` };
+  if (check.installed === undefined && !check.firstInstall) return { code: "DOWNGRADE", reason: "no installed version is recorded; list the component in firstInstall on the host for a first install" };
+  if (check.installed && compareVersions(entry.version, check.installed) <= 0) {
     return { code: "DOWNGRADE", reason: `${entry.version} is not newer than the installed ${check.installed}` };
   }
   if (check.minVersion && compareVersions(entry.version, check.minVersion) < 0) return { code: "BELOW_MINIMUM", reason: `${entry.version} is below the pinned minimum ${check.minVersion}` };

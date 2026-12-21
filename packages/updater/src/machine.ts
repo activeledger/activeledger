@@ -266,7 +266,7 @@ export class Updater {
     const components = this.components().map(({ id, kind }) => {
       const inst = this.installed(id);
       const avail = c.catalog
-        ? availableUpdate(c.catalog, { component: id, target: this.config.target, installed: inst?.version, minVersion: this.config.catalog.minVersions[id], currentBuild: build })
+        ? availableUpdate(c.catalog, { component: id, target: this.config.target, installed: inst?.version, minVersion: this.config.catalog.minVersions[id], firstInstall: this.config.firstInstall.includes(id), currentBuild: build })
         : { refused: [] };
       return {
         id,
@@ -333,7 +333,7 @@ export class Updater {
     if (!kind) throw new UpdateError("UNKNOWN", `${component} is not a component this updater manages`, 404);
     const inst = this.installed(component);
     const build = (await this.nodeStatus().catch(() => undefined))?.node?.build;
-    const avail = availableUpdate(c.catalog, { component, target: this.config.target, installed: inst?.version, minVersion: this.config.catalog.minVersions[component], currentBuild: build });
+    const avail = availableUpdate(c.catalog, { component, target: this.config.target, installed: inst?.version, minVersion: this.config.catalog.minVersions[component], firstInstall: this.config.firstInstall.includes(component), currentBuild: build });
     if (!avail.entry) throw new UpdateError("NONE", "no newer release is available for this node", 404);
     const e = avail.entry;
     const signerRefusal = kind === "external" ? this.externalSignerRefusal(component, c.signers ?? []) : undefined;
@@ -379,7 +379,7 @@ export class Updater {
       const signerRefusal = kind === "external" ? this.externalSignerRefusal(component, c.signers ?? []) : undefined;
       if (signerRefusal) throw new UpdateError("SIGNERS", signerRefusal);
       const build = (await this.nodeStatus().catch(() => undefined))?.node?.build;
-      const refusal = entryRefusal(c.catalog, entry, { component, target: this.config.target, installed: inst?.version, minVersion: this.config.catalog.minVersions[component], currentBuild: build });
+      const refusal = entryRefusal(c.catalog, entry, { component, target: this.config.target, installed: inst?.version, minVersion: this.config.catalog.minVersions[component], firstInstall: this.config.firstInstall.includes(component), currentBuild: build });
       if (refusal) throw new UpdateError(refusal.code, refusal.reason);
       to = { version: entry.version, target: entry.target, integrity: entry.integrity ?? null, sha256: entry.sha256 ?? null, dir: null, maxBuild: entry.maxBuild, notes: entry.notes, entry };
     }

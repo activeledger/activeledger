@@ -91,6 +91,8 @@ const fakeProc = (v4: string, v6: string, procs: Record<string, { sockets: strin
 /** Configs the updater refuses, each with the words of its refusal */
 const CONFIG_REFUSALS = (ok: any): [any, string][] => [
   [{ ...ok, approvals: { ...ok.approvals, thresholds: { update: 1 } } }, "approvals.thresholds.rollback is required"],
+  [{ ...ok, catalog: { ...ok.catalog, minVersions: { engine: "5.13", agent: "1.0.0" } } }, "catalog.minVersions.engine must be x.y.z"],
+  [{ ...ok, catalog: { ...ok.catalog, minVersions: { engine: "5.0.0" } } }, "catalog.minVersions.agent must be x.y.z"],
   [{ ...ok, approvals: { ...ok.approvals, thresholds: { rollback: 2 } } }, "approvals.thresholds.update is required"],
   [{ ...ok, catalog: { ...ok.catalog, signers: [SIGNERS[0], { id: "r9", publicPem: SIGNERS[0].publicPem }], threshold: 1 } }, "catalog.signers must not repeat"],
   [{ ...ok, catalog: { ...ok.catalog, signers: [SIGNERS[0], { ...SIGNERS[1], id: "r1" }], threshold: 1 } }, "catalog.signers must not repeat"],
@@ -189,7 +191,11 @@ describe("Updater (activeupdate)", () => {
       expect(entryRefusal(c, { ...e, version: "5.15.1" }, check)?.code).to.equal("REVOKED");
       expect(entryRefusal(c, { ...e, version: "5.13.0" }, check)?.code).to.equal("DOWNGRADE");
       expect(entryRefusal(c, { ...e, version: "5.14.0" }, check)?.code).to.equal("DOWNGRADE");
-      expect(entryRefusal(c, e, { ...check, installed: undefined, minVersion: "5.16.0" })?.code).to.equal("BELOW_MINIMUM");
+      expect(entryRefusal(c, e, { ...check, installed: undefined, firstInstall: true, minVersion: "5.16.0" })?.code).to.equal("BELOW_MINIMUM");
+      // No installed version recorded, or one that is not x.y.z: refused unless the host allows a first install
+      expect(entryRefusal(c, e, { ...check, installed: undefined })?.code).to.equal("DOWNGRADE");
+      expect(entryRefusal(c, e, { ...check, installed: "garbage" })?.code).to.equal("DOWNGRADE");
+      expect(entryRefusal(c, e, { ...check, installed: undefined, firstInstall: true })).to.equal(undefined);
       expect(entryRefusal(c, { ...e, target: "linux-arm64-node24" }, check)?.code).to.equal("WRONG_TARGET");
       expect(entryRefusal(c, { ...e, minBuild: 51500 }, { ...check, currentBuild: 51400 })?.code).to.equal("BUILD");
       const many = baseCatalog([{ version: "5.15.0" }, { version: "5.16.0" }, { version: "5.17.0", target: "other" }]);
@@ -641,7 +647,7 @@ describe("Updater (activeupdate)", () => {
       const base: any = { enabled: true, nodeId: "n", target: TARGET, catalog: { file: "c.json", signers: SIGNERS, threshold: 1 }, node: { stop: ["/bin/true"], start: ["/bin/true"] }, approvals: { passkeys: "/p.json", rpId: "node.example", origins: ["https://node.example"] } };
       fs.writeFileSync(path.join(dir, "u.json"), JSON.stringify(base));
       expect(() => loadUpdaterConfig(path.join(dir, "u.json"))).to.throw("approvals.approvers");
-      const ok = { ...base, node: { ...base.node, log: "/var/log/al.log", pidFile: "/srv/node/.PID" }, health: { logFailCodes: ["E_FATAL"] }, approvals: { ...base.approvals, thresholds: { update: 1, rollback: 1 }, approvers: [{ label: "t", keyHash: "a".repeat(64), credentialId: "c".repeat(43), publicKeyHash: "b".repeat(64) }] } };
+      const ok = { ...base, catalog: { ...base.catalog, minVersions: { engine: "5.0.0", agent: "1.0.0" } }, node: { ...base.node, log: "/var/log/al.log", pidFile: "/srv/node/.PID" }, health: { logFailCodes: ["E_FATAL"] }, approvals: { ...base.approvals, thresholds: { update: 1, rollback: 1 }, approvers: [{ label: "t", keyHash: "a".repeat(64), credentialId: "c".repeat(43), publicKeyHash: "b".repeat(64) }] } };
       fs.writeFileSync(path.join(dir, "u.json"), JSON.stringify(ok));
       expect(loadUpdaterConfig(path.join(dir, "u.json")).approvals.approvers).to.have.length(1);
       for (const [change, why] of CONFIG_REFUSALS(ok)) {
@@ -906,6 +912,11 @@ describe("Updater (activeupdate)", () => {
       const config = await setup();
       // No installed release: remove the pointer and the record
       fs.rmSync(path.join(config.installRoot, "current"), { recursive: true, force: true });
+      // With no installed version recorded the run is refused until the host allows a first install
+      let first = "";
+      await new Updater(config, { ca }).start(approvalFor()).catch((e: any) => (first = e.code));
+      expect(first).to.equal("DOWNGRADE");
+      config.firstInstall = ["engine"];
       const u = new Updater(config, { ca });
       node.broken = "5.15.0";
       await u.start(approvalFor());
@@ -918,7 +929,7 @@ describe("Updater (activeupdate)", () => {
       await u.start(approvalFor()).catch((e: any) => (again = e.code));
       expect(again).to.equal("HALTED");
       const cfgFile = path.join(path.dirname(config.stateDir), "update.json");
-      fs.writeFileSync(cfgFile, JSON.stringify({ ...config, approvals: { ...config.approvals, thresholds: { update: 1, rollback: 1 } } }));
+      fs.writeFileSync(cfgFile, JSON.stringify({ ...config, catalog: { ...config.catalog, minVersions: { engine: "5.0.0", agent: "1.0.0" } }, approvals: { ...config.approvals, thresholds: { update: 1, rollback: 1 } } }));
       const out = execFileSync(process.execPath, ["--import", "tsx", path.join(__dirname, "../packages/updater/src/index.ts"), "clear-halt", "--config", cfgFile], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
       expect(out).to.include("cleared: run");
       expect(fs.existsSync(path.join(config.stateDir, "halted.json"))).to.equal(false);
@@ -1195,6 +1206,7 @@ describe("Updater (activeupdate)", () => {
         fs.writeFileSync(profileFile, JSON.stringify({ ...body, signatures: [{ signer: "r1", sig: sign(null, profilePayload(body), r1.priv).toString("base64") }] }));
       };
       config.profile = { file: profileFile, signers: SIGNERS, threshold: 1 };
+      config.firstInstall = ["gateway"];
       const sha = "c".repeat(64);
       fs.writeFileSync(config.catalog.file, JSON.stringify(signed(baseCatalog([{ component: "gateway", kind: "external", version: "2.4.0", target: TARGET, integrity: undefined, sha256: sha }], { sequence: 6 }))));
       const u = new Updater(config, { ca });
