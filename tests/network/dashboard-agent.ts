@@ -27,6 +27,8 @@ const pair = new ActiveCrypto.KeyPair("ed25519");
 const publicPem = pair.generate().pub.pkcs8pem.trim();
 const keyHash = ActiveCrypto.keyHash(publicPem);
 let lastTs = 0;
+/** Each agent's id by port: a version 2 signature covers it */
+const agentIds = new Map<number, string>();
 
 const get = (port: number, urlPath: string, sign = true): Promise<{ status: number; body: any }> =>
   new Promise((resolve, reject) => {
@@ -38,7 +40,7 @@ const get = (port: number, urlPath: string, sign = true): Promise<{ status: numb
       headers["x-owner-key"] = keyHash;
       headers["x-owner-timestamp"] = String(ts);
       headers["x-owner-signature-version"] = "2";
-      headers["x-owner-request-signature"] = ActiveCrypto.signBoundRequest(pair, keyHash, ts, { method: "GET", host, path: urlPath, body: "" }, 2);
+      headers["x-owner-request-signature"] = ActiveCrypto.signBoundRequest(pair, keyHash, ts, { method: "GET", host, path: urlPath, body: "", audience: agentIds.get(port) }, 2);
     }
     const req = http.request({ host: "127.0.0.1", port, path: urlPath, headers }, (res) => {
       const chunks: Buffer[] = [];
@@ -64,6 +66,7 @@ async function main(): Promise<number> {
       const address = server.address() as any;
       check(address.address === "127.0.0.1", `node ${node.index}: agent listens on loopback`);
       agents.push({ agent, port: address.port });
+      agentIds.set(address.port, agent.agentId);
     }
 
     try {

@@ -2,7 +2,10 @@
 // but this agent. Every /o/ request is signed with a key held in this
 // browser (WebCrypto Ed25519, not extractable), as ActiveCrypto.signBoundRequest
 // version 2 signs: key hash, timestamp, method, Host, path with query, body
-// sha256, each as its byte length, ":" and the field, one per line.
+// sha256 and the agent id (from GET /o/hello), each as its byte length, ":"
+// and the field, one per line. The key and the audit head are kept under the
+// agent id, so two agents served from one origin do not share them; the
+// browser still holds them for the page's origin.
 "use strict";
 
 const $ = (id) => document.getElementById(id);
@@ -65,15 +68,27 @@ const toPem = (spki) => {
   return `-----BEGIN PUBLIC KEY-----\n${body}\n-----END PUBLIC KEY-----`;
 };
 let owner = null;
+// This agent's id, read unsigned from /o/hello
+let agentId = "";
+const hello = async () => {
+  const res = await fetch("/o/hello", { cache: "no-store" });
+  const id = res.headers.get("x-agent-id") || "";
+  if (!/^[0-9a-f]{32,128}$/.test(id)) throw new Error("The agent did not give its id.");
+  agentId = id;
+  return id;
+};
+const stateKey = (name) => `${name}:${agentId}`;
 const loadKey = async () => {
-  owner = (await idb("readonly", (s) => s.get("owner"))) || null;
+  if (!agentId) await hello();
+  owner = (await idb("readonly", (s) => s.get(stateKey("owner")))) || null;
   return owner;
 };
 const makeKey = async () => {
   const pair = await crypto.subtle.generateKey({ name: "Ed25519" }, false, ["sign", "verify"]);
   const pem = toPem(await crypto.subtle.exportKey("spki", pair.publicKey));
   const record = { privateKey: pair.privateKey, pem, hash: await sha256hex(pem) };
-  await idb("readwrite", (s) => s.put(record, "owner"));
+  if (!agentId) await hello();
+  await idb("readwrite", (s) => s.put(record, stateKey("owner")));
   owner = record;
   return record;
 };
@@ -86,7 +101,7 @@ const signedFetch = async (path, signal, retry = true) => {
   // One timestamp per request: the agent accepts each key:timestamp once
   const ts = Math.max(Date.now() + skew, lastTs + 1);
   lastTs = ts;
-  const fields = [owner.hash, String(ts), "GET", location.host.toLowerCase(), path, await sha256hex("")];
+  const fields = [owner.hash, String(ts), "GET", location.host.toLowerCase(), path, await sha256hex(""), agentId];
   const text = ["bound-request-v2", ...fields.map((f) => `${enc.encode(f).length}:${f}`)].join("\n");
   const sig = b64(await crypto.subtle.sign({ name: "Ed25519" }, owner.privateKey, enc.encode(text)));
   const res = await fetch(path, {
@@ -99,6 +114,13 @@ const signedFetch = async (path, signal, retry = true) => {
     cache: "no-store",
     signal,
   });
+  const id = res.headers.get("x-agent-id");
+  if (res.status === 401 && id && id !== agentId) {
+    // Another agent answers here now: its own key and audit head are loaded at the next refresh
+    agentId = id;
+    owner = null;
+    return res;
+  }
   if (res.status === 401 && retry && res.headers.get("x-agent-time")) {
     // Clock skew, or the agent restarted after the timestamp: try once on its clock
     skew = Number(res.headers.get("x-agent-time")) - Date.now();
@@ -228,20 +250,20 @@ const checkAuditHead = async (audit) => {
   const head = audit?.chain?.head;
   pendingHead = undefined;
   if (!head) return "";
-  const seen = await idb("readonly", (s) => s.get("auditHead")).catch(() => undefined);
+  const seen = await idb("readonly", (s) => s.get(stateKey("auditHead"))).catch(() => undefined);
   const now = { first: audit.chain.first, seq: head.seq, hash: head.hash };
   const warning = await auditHeadWarning(seen, audit.chain, async (seq) => {
     const held = (audit.entries || []).find((e) => e.seq === seq);
     return held || (await signedGet(`/o/audit?after=${seq - 1}&limit=1`)).body?.entries?.[0];
   });
   if (warning) pendingHead = now;
-  else await idb("readwrite", (s) => s.put(now, "auditHead"));
+  else await idb("readwrite", (s) => s.put(now, stateKey("auditHead")));
   return warning;
 };
 
 document.addEventListener("click", async (e) => {
   if (!e.target.closest("#audit-ack") || !pendingHead) return;
-  await idb("readwrite", (s) => s.put(pendingHead, "auditHead"));
+  await idb("readwrite", (s) => s.put(pendingHead, stateKey("auditHead")));
   pendingHead = undefined;
   $("audit-note").textContent = "";
   $("audit-ack").hidden = true;

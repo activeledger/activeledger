@@ -495,7 +495,7 @@ describe("Node agent, slice 2 views", () => {
         "x-owner-key": keyHash,
         "x-owner-timestamp": String(ts),
         "x-owner-signature-version": "2",
-        "x-owner-request-signature": ActiveCrypto.signBoundRequest(pair, keyHash, ts, { method, host, path: urlPath, body: "" }, 2),
+        "x-owner-request-signature": ActiveCrypto.signBoundRequest(pair, keyHash, ts, { method, host, path: urlPath, body: "", audience: agent.agentId }, 2),
       };
     };
     const request = (urlPath: string, method = "GET"): Promise<{ status: number; body: any }> =>

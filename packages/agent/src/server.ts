@@ -24,11 +24,13 @@
 import * as fs from "fs";
 import * as http from "http";
 import * as path from "path";
+import { randomBytes } from "crypto";
 import { ContractScope } from "@activeledger/activeutilities";
 import { AgentConfig, HostAccess, PROCESS_ACCESS, bindRefusal, nodePath, nodeRefusal, startRefusal } from "./config";
 import { Owner, OwnerAuth, cleanLabel, loadOwners } from "./auth";
 import { AuditInput, AuditLog, ChainCheck } from "./audit";
 import { Cached, Collectors } from "./collect";
+import { readPlainFile } from "./safefile";
 import { HUB_LIMITS, HubLimits, LiveHub, UpstreamOpener, Viewer, storageUpstream } from "./live";
 import { PROXY_PREFIX, filterProxied, proxyTarget, storeGet } from "./proxy";
 
@@ -93,6 +95,32 @@ const LIVE_WATCHES_PER_MINUTE = 10;
 /** A blank line to each live viewer this often, so a quiet feed is not taken for a dead one */
 const LIVE_HEARTBEAT_MS = 15000;
 
+/** Name of the file holding the agent id, in the audit log's folder */
+export const AGENT_ID_FILE = "agent-id";
+const AGENT_ID = /^[0-9a-f]{32,128}$/;
+
+/**
+ * This agent's id: 16 random bytes as hex, made at the first start and kept
+ * in `file`. Not secret: it is sent to anyone who asks (`/o/hello`), and a
+ * version 2 signature covers it, so a request signed for one agent is
+ * refused by another.
+ */
+export const agentIdAt = (file: string): string => {
+  if (!fs.existsSync(file)) {
+    const { O_WRONLY, O_CREAT, O_EXCL, O_NOFOLLOW } = fs.constants;
+    const fd = fs.openSync(file, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600);
+    try {
+      fs.writeSync(fd, `${randomBytes(16).toString("hex")}\n`);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+  const id = readPlainFile(file, 1024).trim();
+  if (!AGENT_ID.test(id)) throw new Error(`the agent id in ${file} must be 32 to 128 lower-case hex characters`);
+  return id;
+};
+
 /** Test seams: the live upstream and its limits */
 export interface AgentOptions {
   liveUpstream?: UpstreamOpener;
@@ -142,6 +170,8 @@ export class AgentServer {
   private entryCopies = { minute: 0, keys: new Map<string, number>() };
   private watchStarts = { minute: 0, keys: new Map<string, number>() };
   private volatileCache = { at: 0, value: false };
+  /** Set by listen(): see agentIdAt */
+  public agentId = "";
 
   constructor(
     private config: AgentConfig,
@@ -261,6 +291,7 @@ export class AgentServer {
     if (refusal) return Promise.reject(new Error(refusal));
     const auditFile = nodePath(this.config, this.config.audit);
     this.startChain = this.audit.start(new Date(), `${auditFile}.verified`);
+    this.agentId = agentIdAt(path.join(path.dirname(auditFile), AGENT_ID_FILE));
     this.fullVerify = { time: new Date().toISOString(), chain: this.startChain };
     this.verifyTimer = setInterval(() => this.runFullVerify(), 60 * 60 * 1000);
     this.verifyTimer.unref();
@@ -485,6 +516,15 @@ export class AgentServer {
       return this.send(res, 413, { error: "request bodies are not accepted" });
     }
 
+    // Unsigned and not written to the audit log: only what a page needs before it signs
+    res.setHeader("x-agent-id", this.agentId);
+    if (pathname === "/o/hello") {
+      if (method !== "GET") return this.send(res, 405, { error: "read only" });
+      const time = Date.now();
+      res.setHeader("x-agent-time", String(time));
+      return this.send(res, 200, { agentId: this.agentId, time });
+    }
+
     this.flushDropped();
     // Authenticate before anything else, so an unsigned caller learns nothing
     const result = this.auth.check(
@@ -494,7 +534,8 @@ export class AgentServer {
         signature: header(req, "x-owner-request-signature"),
         version: header(req, "x-owner-signature-version"),
       },
-      { method, host, path: url, body: "" }
+      // Version 2 covers this agent's id: a request signed for another agent is refused
+      { method, host, path: url, body: "", audience: this.agentId }
     );
     if (!result.ok) {
       // The key hash only when it is pinned here; never a value the caller chose

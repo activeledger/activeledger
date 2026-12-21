@@ -14,7 +14,7 @@ import { readPlainFile } from "../packages/agent/src/safefile";
 import { execFile, execFileSync } from "child_process";
 import { hash8, publicConfig, reduceConfig, reduceField, removePublicConfig, syncPublicConfig, writePublicConfig } from "../packages/agent/src/publicconfig";
 import { summariseLog } from "../packages/agent/src/logs";
-import { AgentServer } from "../packages/agent/src/server";
+import { AGENT_ID_FILE, AgentServer, agentIdAt } from "../packages/agent/src/server";
 import { TxCounters } from "../packages/network/src/network/txcounters";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "agent-test-"));
@@ -1002,7 +1002,7 @@ describe("Node agent (activeagent)", () => {
           headers["x-owner-timestamp"] = String(ts);
           headers["x-owner-signature-version"] = "2";
           headers["x-owner-request-signature"] =
-            opts.signature ?? ActiveCrypto.signBoundRequest(k.pair, k.keyHash, ts, { method, host, path: urlPath, body: "" }, 2);
+            opts.signature ?? ActiveCrypto.signBoundRequest(k.pair, k.keyHash, ts, { method, host, path: urlPath, body: "", audience: agent.agentId }, 2);
         }
         const req = http.request({ host: "127.0.0.1", port: to, path: urlPath, method, headers }, (res) => {
           const chunks: Buffer[] = [];
@@ -1107,9 +1107,41 @@ describe("Node agent (activeagent)", () => {
       const ts = Math.max(Date.now(), lastTs + 1);
       lastTs = ts;
       const host = `127.0.0.1:${port}`;
-      const signature = ActiveCrypto.signBoundRequest(owner.pair, owner.keyHash, ts, { method: "GET", host, path: "/o/whoami", body: "" }, 2);
+      const signature = ActiveCrypto.signBoundRequest(owner.pair, owner.keyHash, ts, { method: "GET", host, path: "/o/whoami", body: "", audience: agent.agentId }, 2);
       expect((await request("/o/whoami", { ts, signature })).status).to.equal(200);
       expect((await request("/o/whoami", { ts, signature })).status).to.equal(401);
+    });
+
+    it("answers /o/hello unsigned with its id only, unlogged, and refuses a request signed for another agent", async () => {
+      expect(agent.agentId).to.match(/^[0-9a-f]{32}$/);
+      const before = auditTail(1)[0].seq;
+      const hello = await request("/o/hello", { sign: false });
+      expect(hello.status).to.equal(200);
+      expect(Object.keys(hello.body).sort()).to.deep.equal(["agentId", "time"]);
+      expect(hello.body.agentId).to.equal(agent.agentId);
+      expect(hello.headers["x-agent-id"]).to.equal(agent.agentId);
+      expect(auditTail(1)[0].seq).to.equal(before);
+      const ts = Math.max(Date.now(), lastTs + 1);
+      lastTs = ts;
+      const host = `127.0.0.1:${port}`;
+      const other = ActiveCrypto.signBoundRequest(owner.pair, owner.keyHash, ts, { method: "GET", host, path: "/o/whoami", body: "", audience: "0".repeat(32) }, 2);
+      const r = await request("/o/whoami", { ts, signature: other });
+      expect(r.status).to.equal(401);
+      expect(r.headers["x-agent-id"]).to.equal(agent.agentId);
+      const unbound = ActiveCrypto.signBoundRequest(owner.pair, owner.keyHash, ts + 1, { method: "GET", host, path: "/o/whoami", body: "" }, 2);
+      expect((await request("/o/whoami", { ts: ts + 1, signature: unbound })).status).to.equal(401);
+      lastTs = ts + 1;
+    });
+
+    it("keeps its agent id in its data folder across restarts, and refuses one that is not hex", () => {
+      const file = path.join(dir, "agent", AGENT_ID_FILE);
+      expect(agentIdAt(file)).to.equal(agent.agentId);
+      const fresh = path.join(tmp(), AGENT_ID_FILE);
+      const id = agentIdAt(fresh);
+      expect(agentIdAt(fresh)).to.equal(id);
+      expect(id).to.not.equal(agent.agentId);
+      fs.writeFileSync(fresh, "not-hex");
+      expect(() => agentIdAt(fresh)).to.throw("hex");
     });
 
     it("answers an error before the head is written, and closes the connection after it, without ending the process", async () => {
@@ -1446,7 +1478,7 @@ describe("Node agent (activeagent)", () => {
 
     it("refuses the version 1 signature by default, records the version of a signature it accepts, and refuses an unknown version", async () => {
       const host = `127.0.0.1:${port}`;
-      const binding = { method: "GET", host, path: "/o/whoami", body: "" };
+      const binding = { method: "GET", host, path: "/o/whoami", body: "", audience: agent.agentId };
       const get = (ts: number, signature: string, version?: string, to = port, hostHeader = host) =>
         new Promise<number>((resolve, reject) => {
           const headers: Record<string, string> = { host: hostHeader, "x-owner-key": owner.keyHash, "x-owner-timestamp": String(ts), "x-owner-request-signature": signature };
@@ -1533,7 +1565,7 @@ describe("Node agent (activeagent)", () => {
       lastTs = ts;
       const host = `127.0.0.1:${port}`;
       const empty = ActiveCrypto.Hash.getHash("");
-      const fields = [entry.keyHash, String(ts), "GET", host, "/o/whoami", empty];
+      const fields = [entry.keyHash, String(ts), "GET", host, "/o/whoami", empty, agent.agentId];
       const text = ["bound-request-v2", ...fields.map((f) => `${f.length}:${f}`)].join("\n");
       const sig = Buffer.from(await subtle.sign({ name: "Ed25519" } as any, pair.privateKey, new TextEncoder().encode(text))).toString("base64");
       const r = await new Promise<number>((resolve, reject) => {
