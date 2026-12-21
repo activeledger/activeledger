@@ -731,10 +731,39 @@ export class CLIHandler {
   /** How long start-up waits for enough neighbours for consensus before reporting ready anyway */
   public static QUORUM_WAIT_MS = 30000;
 
+  /**
+   * With `dashboard.enabled`, the reduced public config the node agent reads
+   * (never a host, key, token or credential), so the agent need not read
+   * config.json. Written at boot and after each admin-reload only: a config
+   * change made another way (such as a neighbourhood change) shows in it at
+   * the next of those. Off by default. The agent package is loaded here only
+   * when `dashboard.enabled` is true, so the node starts without it otherwise.
+   */
+  private static writeOwnerConfig(): void {
+    try {
+      const config = ActiveOptions.fetch(false);
+      if (config?.dashboard?.enabled !== true) {
+        // Off: the agent package is not loaded, and a file from before is removed
+        try {
+          fs.rmSync(config?.dashboard?.publicConfig ?? "owner/config.public.json", { force: true });
+        } catch (e: any) {
+          ActiveLogger.warn(`Stale public config for the node agent not removed: ${e?.message ?? e}`);
+        }
+        return;
+      }
+      const { syncPublicConfig } = require("@activeledger/activeagent");
+      syncPublicConfig(config);
+    } catch (e: any) {
+      ActiveLogger.warn(`Public config for the node agent not written: ${e?.message ?? e}`);
+    }
+  }
+
   private static async boot(datastore?: ActiveDataStore): Promise<void> {
     try {
       // Set Base Path
       ActiveOptions.set("__base", __dirname + "/..");
+      CLIHandler.writeOwnerConfig();
+      ActiveNetwork.Host.onConfigReload = () => CLIHandler.writeOwnerConfig();
       Startup.begin("network");
       // Maintain Network Neighbourhood & Let Workers know
       const host = new ActiveNetwork.Host();

@@ -1,0 +1,315 @@
+/*
+ * MIT License (MIT)
+ * Copyright (c) 2018 Activeledger
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+
+import * as fs from "fs";
+import * as net from "net";
+import * as path from "path";
+import { readPlainFile } from "./safefile";
+
+/**
+ * The agent's own settings, from `agent/config.json` next to the node. The
+ * agent never reads the node's config.json: what it needs from there comes
+ * through the public config file the node writes (see publicconfig.ts).
+ */
+export interface AgentConfig {
+  /** Off unless set: the agent refuses to start without it */
+  enabled: boolean;
+  /** Address to listen on. Loopback unless allowPrivateBind is set */
+  host: string;
+  port: number;
+  /** Allow `host` to be a private (RFC 1918, CGNAT or ULA) address */
+  allowPrivateBind: boolean;
+  /** Extra Host header values to answer, such as a tunnel's name */
+  allowHosts: string[];
+  /** The node's working folder: .PID, .STATS and the public config are read from here */
+  nodeDir: string;
+  /** The node API, on loopback */
+  node: string;
+  /** Written by the node when `dashboard.enabled` is set */
+  publicConfig: string;
+  /** Pinned owner keys. In a folder the agent user can read but not write */
+  owners: string;
+  /** The node's identity file and config: the agent user must not be able to read either. "" says the node has none */
+  identity: string;
+  nodeConfig: string;
+  /** Append-only, hash-chained */
+  audit: string;
+  /** A log file the supervisor writes the node's output to (optional) */
+  log?: string;
+  /** How much of the end of the log file a summary reads */
+  logTailBytes: number;
+  /** How long a signed request stays valid, seconds */
+  windowSeconds: number;
+  /** Accept the version 1 request signature (sent without `x-owner-signature-version`) */
+  acceptSignatureV1: boolean;
+  /** The group the agent's user must belong to; "" skips the check (set by a command-line flag only) */
+  group: string;
+  /** The file this config was read from; the agent's user must not be able to write it */
+  configFile?: string;
+}
+
+/** Skips the start check asks for; they come from command-line flags, never from the config file the agent can be given */
+export interface ConfigSkips {
+  identity?: boolean;
+  group?: boolean;
+  /** The node has no config.json to check */
+  config?: boolean;
+}
+
+export const AGENT_DEFAULTS: AgentConfig = {
+  enabled: false,
+  host: "127.0.0.1",
+  port: 5265,
+  allowPrivateBind: false,
+  allowHosts: [],
+  nodeDir: ".",
+  node: "http://127.0.0.1:5260",
+  publicConfig: "owner/config.public.json",
+  owners: "owner/owners.json",
+  identity: ".identity",
+  nodeConfig: "config.json",
+  audit: "agent/audit.jsonl",
+  logTailBytes: 256 * 1024,
+  windowSeconds: 60,
+  acceptSignatureV1: false,
+  group: "al-agent",
+};
+
+/**
+ * Reads the agent config. A missing file gives the defaults, which are off.
+ * An empty `identity`, `nodeConfig` or `group` in the file is ignored: those
+ * checks are skipped only by `skips`.
+ */
+export const loadAgentConfig = (file: string, skips: ConfigSkips = {}): AgentConfig => {
+  let raw: any = {};
+  if (fs.existsSync(file)) {
+    raw = JSON.parse(readPlainFile(file));
+  }
+  // A number from 1 to 65535: not 0 (any free port), not a string
+  if (raw.port !== undefined && !(typeof raw.port === "number" && Number.isInteger(raw.port) && raw.port >= 1 && raw.port <= 65535)) {
+    throw new Error(`port in ${file} must be a number from 1 to 65535`);
+  }
+  if (raw.allowHosts !== undefined && !(Array.isArray(raw.allowHosts) && raw.allowHosts.every((h: unknown) => typeof h === "string"))) {
+    throw new Error(`allowHosts in ${file} must be an array of strings`);
+  }
+  const config: AgentConfig = { ...AGENT_DEFAULTS, ...raw };
+  config.identity = skips.identity ? "" : raw.identity || AGENT_DEFAULTS.identity;
+  config.nodeConfig = skips.config ? "" : raw.nodeConfig || AGENT_DEFAULTS.nodeConfig;
+  config.group = skips.group ? "" : raw.group || AGENT_DEFAULTS.group;
+  config.configFile = path.resolve(file);
+  config.enabled = raw.enabled === true;
+  config.allowPrivateBind = raw.allowPrivateBind === true;
+  config.acceptSignatureV1 = raw.acceptSignatureV1 === true;
+  return config;
+};
+
+/** A path in the config, relative to the node folder */
+export const nodePath = (config: AgentConfig, file: string): string =>
+  path.resolve(config.nodeDir, file);
+
+export const isLoopbackAddress = (host: string): boolean => {
+  const h = host.replace(/^\[|\]$/g, "").toLowerCase();
+  return h === "localhost" || h === "::1" || h === "::ffff:127.0.0.1" || (net.isIPv4(h) && h.startsWith("127."));
+};
+
+/** RFC 1918, CGNAT (100.64/10, used by VPNs) and IPv6 unique local addresses */
+export const isPrivateAddress = (host: string): boolean => {
+  const h = host.replace(/^\[|\]$/g, "").toLowerCase();
+  if (net.isIPv4(h)) {
+    const [a, b] = h.split(".").map(Number);
+    return (
+      a === 10 ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 100 && b >= 64 && b <= 127)
+    );
+  }
+  return net.isIPv6(h) && /^f[cd][0-9a-f]{2}:/.test(h);
+};
+
+/**
+ * Where the agent may listen: loopback, or a private address when the
+ * config says so. Never every interface. Returns the reason it may not.
+ */
+export const bindRefusal = (config: Pick<AgentConfig, "host" | "allowPrivateBind">): string | undefined => {
+  const host = String(config.host ?? "");
+  if (isLoopbackAddress(host)) return undefined;
+  if (!config.allowPrivateBind) {
+    return `host ${host} is not loopback; set allowPrivateBind to listen on a private address`;
+  }
+  if (!isPrivateAddress(host)) {
+    return `host ${host} is not a private address`;
+  }
+  return undefined;
+};
+
+/** The node API must be on this machine */
+export const nodeRefusal = (config: Pick<AgentConfig, "node">): string | undefined => {
+  try {
+    const url = new URL(config.node);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return "node must be http or https";
+    if (!isLoopbackAddress(url.hostname)) return "node must be a loopback address";
+    if (url.username || url.password) return "node must not carry credentials";
+    return undefined;
+  } catch {
+    return "node is not a URL";
+  }
+};
+
+/** What the start check asks of the host; injectable so it can be tested */
+export interface HostAccess {
+  uid: () => number | undefined;
+  exists: (file: string) => boolean;
+  canRead: (file: string) => boolean;
+  canWrite: (file: string) => boolean;
+  /** Names of the groups the process belongs to */
+  groups: () => string[];
+  /** The text of /proc/self/status, or undefined when it cannot be read */
+  status: () => string | undefined;
+  /** The platform name (`process.platform`): the capability check is made on "linux" only */
+  platform: () => string;
+}
+
+/**
+ * The permitted, effective and ambient capability sets from the text of
+ * /proc/self/status (the bounding set is not read). An absent line is 0.
+ */
+export const parseCaps = (status: string | undefined): { CapPrm: bigint; CapEff: bigint; CapAmb: bigint } => {
+  const get = (name: string): bigint => {
+    const m = new RegExp(`^${name}:\\s*([0-9a-fA-F]+)\\s*$`, "m").exec(status ?? "");
+    return m ? BigInt(`0x${m[1]}`) : 0n;
+  };
+  return { CapPrm: get("CapPrm"), CapEff: get("CapEff"), CapAmb: get("CapAmb") };
+};
+
+/**
+ * Writable by this process. A sticky folder owned by another user does not
+ * count: entries made by others there cannot be replaced or removed.
+ */
+const accessible = (file: string, mode: number): boolean => {
+  try {
+    fs.accessSync(file, mode);
+    if (mode & fs.constants.W_OK) {
+      const st = fs.statSync(file);
+      if (st.isDirectory() && st.mode & 0o1000 && st.uid !== process.getuid?.()) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** Group names for the process's group ids, from /etc/group */
+const processGroups = (): string[] => {
+  const ids = new Set([process.getgid?.(), process.getegid?.(), ...(process.getgroups?.() ?? [])]);
+  try {
+    return fs
+      .readFileSync("/etc/group", "utf8")
+      .split("\n")
+      .map((l) => l.split(":"))
+      .filter((f) => f.length > 2 && ids.has(Number(f[2])))
+      .map((f) => f[0]);
+  } catch {
+    return [];
+  }
+};
+
+export const PROCESS_ACCESS: HostAccess = {
+  uid: () => process.getuid?.(),
+  exists: (file) => fs.existsSync(file),
+  canRead: (file) => accessible(file, fs.constants.R_OK),
+  canWrite: (file) => accessible(file, fs.constants.W_OK),
+  groups: processGroups,
+  platform: () => process.platform,
+  status: () => {
+    try {
+      return fs.readFileSync("/proc/self/status", "utf8");
+    } catch {
+      return undefined;
+    }
+  },
+};
+
+/**
+ * The agent runs as its own user (al-agent), apart from the node's: not
+ * root, in the agent group, unable to read the node's identity or
+ * config.json, unable to change the owners file, its folder or the node
+ * folder, and able to read the public config when there is one. It also
+ * holds no capabilities (CapPrm, CapEff and CapAmb in /proc/self/status; on
+ * Linux a status that cannot be read is a refusal, elsewhere the check is
+ * skipped), cannot write its own config file or its folder, and finds the owner folder. An identity or
+ * config file that is not found is a refusal, so a wrong `nodeDir` does not
+ * pass the check; the identity and group checks are skipped only by the
+ * command-line flags. Returns the reason it may not start.
+ */
+export const startRefusal = (config: AgentConfig, access: HostAccess = PROCESS_ACCESS): string | undefined => {
+  if (access.uid() === 0) return "the agent must not run as root; run it as its own user (al-agent)";
+  if (access.platform() === "linux") {
+    const status = access.status();
+    if (status === undefined) return "the agent's capabilities cannot be read from /proc/self/status, so they cannot be checked";
+    for (const [name, value] of Object.entries(parseCaps(status))) {
+      if (value !== 0n) return `the agent holds capabilities (${name} ${value.toString(16)}); it must hold none`;
+    }
+  }
+  if (config.configFile && (access.canWrite(config.configFile) || access.canWrite(path.dirname(config.configFile)))) {
+    return `the agent's config file (${config.configFile}) or its folder is writable by the agent's user; they must be read only to it`;
+  }
+  if (config.group && !access.groups().includes(config.group)) {
+    return `the agent's user is not in the ${config.group} group; the node's owner folder is read through it`;
+  }
+  for (const [name, file] of [
+    ["identity", config.identity],
+    ["config", config.nodeConfig],
+  ]) {
+    if (!file) continue;
+    const full = nodePath(config, file);
+    const inside = path.relative(nodePath(config, "."), full);
+    if (!inside || inside.startsWith("..") || path.isAbsolute(inside)) {
+      return `the node's ${name} path (${file}) is outside the node folder (${config.nodeDir}); it must name a file inside it`;
+    }
+    if (!access.exists(full)) {
+      return `the node's ${name} file (${file}) was not found, so it cannot be checked; check nodeDir`;
+    }
+    if (access.canRead(full)) {
+      return `the node's ${name} file (${file}) is readable by the agent's user; it must not be`;
+    }
+  }
+  const owners = nodePath(config, config.owners);
+  if (!access.exists(path.dirname(owners))) {
+    return `the owner folder (${path.dirname(config.owners)}) was not found; check nodeDir`;
+  }
+  // The owners file, and every folder from its own up to /
+  const folders: string[] = [];
+  for (let dir = path.dirname(owners); ; dir = path.dirname(dir)) {
+    folders.push(dir);
+    if (dir === path.dirname(dir)) break;
+  }
+  if (access.canWrite(owners) || folders.some((dir) => access.canWrite(dir))) {
+    return `the owners file (${config.owners}), or a folder above it (up to /) is writable by the agent's user; they must be read only to it`;
+  }
+  const publicConfig = nodePath(config, config.publicConfig);
+  if (access.exists(publicConfig) && !access.canRead(publicConfig)) {
+    return `the public config (${config.publicConfig}) is not readable by the agent's user; check the owner folder's group and mode`;
+  }
+  return undefined;
+};

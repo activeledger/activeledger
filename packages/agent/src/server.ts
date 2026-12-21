@@ -1,0 +1,897 @@
+/*
+ * MIT License (MIT)
+ * Copyright (c) 2018 Activeledger
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+
+import * as fs from "fs";
+import * as http from "http";
+import * as path from "path";
+import { randomBytes } from "crypto";
+import { ContractScope } from "@activeledger/activeutilities";
+import { AgentConfig, HostAccess, PROCESS_ACCESS, bindRefusal, nodePath, nodeRefusal, startRefusal } from "./config";
+import { Owner, OwnerAuth, cleanLabel, loadOwners } from "./auth";
+import { AuditInput, AuditLog, ChainCheck } from "./audit";
+import { Cached, Collectors } from "./collect";
+import { readPlainFile } from "./safefile";
+import { HUB_LIMITS, HubLimits, LiveHub, UpstreamOpener, Viewer, storageUpstream } from "./live";
+import { PROXY_PREFIX, filterProxied, proxyTarget, storeGet } from "./proxy";
+
+const STATUS_NAMES = ["unrecognised", "pairing", "recognised", "unstable", "stable"];
+
+/** A node status read older than this is not shown as up */
+export const STATUS_STALE_MS = 15000;
+
+/**
+ * When a datum was read from its source and how old it is now. `asOf` on a
+ * response is the time of the answer; this is the time of the data.
+ */
+const readTime = (c: Cached<unknown>, now = Date.now()) =>
+  c.readAt ? { readAt: new Date(c.readAt).toISOString(), ageSeconds: Math.round((now - c.readAt) / 1000) } : { readAt: null, ageSeconds: null };
+
+/** Static files of the page, served without auth: they hold no node data */
+const UI_FILES: Record<string, string> = {
+  "/": "index.html",
+  "/index.html": "index.html",
+  "/app.js": "app.js",
+  "/views.js": "views.js",
+  "/audithead.js": "audithead.js",
+  "/app.css": "app.css",
+};
+const UI_TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+};
+
+const SECURITY_HEADERS = {
+  "Cache-Control": "no-store",
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "no-referrer",
+  "X-Frame-Options": "DENY",
+  "Content-Security-Policy":
+    "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+};
+
+/** Refusals of unauthenticated requests written to the audit log per minute, so a flood cannot fill the disk */
+const REFUSALS_PER_MINUTE = 30;
+/** Refusals of authenticated owners written per minute, counted apart from the unauthenticated ones */
+const OWNER_REFUSALS_PER_MINUTE = 120;
+/** Failed requests naming a pinned key written per minute, apart from the unauthenticated ones */
+const PINNED_FAILURES_PER_MINUTE = 120;
+/** Of those, from one pinned key, so one key cannot use the whole budget */
+const PINNED_FAILURES_PER_KEY_PER_MINUTE = 30;
+/** Owner-file changes entered in the audit log per read of the owners file */
+const OWNER_CHANGES_PER_BATCH = 128;
+/** How often an owners file that cannot be used is written to the audit log again, for one reason */
+const OWNERS_UNREADABLE_REPEAT_MS = 10 * 60 * 1000;
+/** How often the owners file is read */
+const OWNERS_INTERVAL_MS = 2000;
+/** Distinct owner, route and reason combinations a minute's volatile refusals are collapsed under */
+const COLLAPSED_PER_MINUTE = 120;
+/** Entry copies one owner may make in a minute (each one is written to the audit log) */
+const ENTRY_COPIES_PER_MINUTE = 10;
+/** A live viewer that has this much unsent is skipped until it catches up */
+const LIVE_BACKLOG_BYTES = 256 * 1024;
+/** Live sessions one owner key may start in a minute (each one is written to the audit log) */
+const LIVE_WATCHES_PER_MINUTE = 10;
+/** A blank line to each live viewer this often, so a quiet feed is not taken for a dead one */
+const LIVE_HEARTBEAT_MS = 15000;
+
+/** Name of the file holding the agent id, in the audit log's folder */
+export const AGENT_ID_FILE = "agent-id";
+const AGENT_ID = /^[0-9a-f]{32,128}$/;
+
+/**
+ * This agent's id: 16 random bytes as hex, made at the first start and kept
+ * in `file`. Not secret: it is sent to anyone who asks (`/o/hello`), and a
+ * version 2 signature covers it, so a request signed for one agent is
+ * refused by another.
+ */
+export const agentIdAt = (file: string): string => {
+  if (!fs.existsSync(file)) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const { O_WRONLY, O_CREAT, O_EXCL, O_NOFOLLOW } = fs.constants;
+    const fd = fs.openSync(file, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600);
+    try {
+      fs.writeSync(fd, `${randomBytes(16).toString("hex")}\n`);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+  const id = readPlainFile(file, 1024).trim();
+  if (!AGENT_ID.test(id)) throw new Error(`the agent id in ${file} must be 32 to 128 lower-case hex characters`);
+  return id;
+};
+
+/** Test seams: the live upstream and its limits */
+export interface AgentOptions {
+  liveUpstream?: UpstreamOpener;
+  hubLimits?: HubLimits;
+}
+
+/**
+ * The read-only agent. Every `/o/*` route needs an owner-signed request
+ * (OwnerAuth) and answers GET only. The audit log gets each owner's first
+ * read of a route (and result) in each hour, every volatile read, and
+ * refusals up to REFUSALS_PER_MINUTE (unauthenticated) and
+ * OWNER_REFUSALS_PER_MINUTE (authenticated owners) and
+ * PINNED_FAILURES_PER_MINUTE (a failed request that names a pinned key). Volatile refusals are
+ * collapsed: the first of each owner, route and reason in a minute is
+ * written, and a later entry carries the count of the repeats (at most
+ * COLLAPSED_PER_MINUTE combinations a minute). A minute that dropped
+ * refusals gets one "refusals not logged" entry with the count.
+ */
+export class AgentServer {
+  public readonly auth: OwnerAuth;
+  public readonly audit: AuditLog;
+  public readonly collect: Collectors;
+  private server?: http.Server;
+  private owners: Owner[] = [];
+  private ownersRead = 0;
+  private ownersError = { at: 0, reason: "" };
+  /** Pinned keys (hash to label) as the audit log last records them; read from the log on first use */
+  private logged?: Map<string, string>;
+  /** The last full check of the audit log, run at start and each hour */
+  public fullVerify?: { time: string; chain: ChainCheck };
+  private verifyTimer?: NodeJS.Timeout;
+  private ownersTimer?: NodeJS.Timeout;
+  private refusals = {
+    minute: 0,
+    count: 0,
+    ownerCount: 0,
+    pinnedCount: 0,
+    pinnedKeys: new Map<string, number>(),
+    dropped: 0,
+    collapsed: new Map<string, { owner: AuditInput["owner"]; route: string; status: number; reason: string; repeats: number }>(),
+  };
+  private readsLogged = { hour: 0, keys: new Set<string>() };
+  /** The chain check made at start */
+  public startChain?: ChainCheck;
+  /** The live feed, shared by every viewer of the Live tab */
+  public readonly live: LiveHub;
+  private entryCopies = { minute: 0, keys: new Map<string, number>() };
+  private watchStarts = { minute: 0, keys: new Map<string, number>() };
+  private volatileCache = { at: 0, value: false };
+  /** Set by listen(): see agentIdAt */
+  public agentId = "";
+
+  constructor(
+    private config: AgentConfig,
+    private uiDir: string = __dirname,
+    private access: HostAccess = PROCESS_ACCESS,
+    options: AgentOptions = {}
+  ) {
+    this.auth = new OwnerAuth(() => this.currentOwners(), config.windowSeconds, Date.now, config.acceptSignatureV1 === true);
+    this.audit = new AuditLog(nodePath(config, config.audit), { lockTimeoutMs: 0 });
+    this.collect = new Collectors(config);
+    this.live = new LiveHub(options.liveUpstream ?? this.storeEvents(), () => this.volatileForLive(), options.hubLimits ?? HUB_LIMITS);
+  }
+
+  /** The events database's live stream on the store's loopback port, both read from the public config when it opens */
+  private storeEvents(): UpstreamOpener {
+    return (row, state) => {
+      const store = this.collect.publicConfig()?.store;
+      const events = store?.events ?? store?.databases?.[1];
+      if (!store?.port || !events) {
+        setImmediate(() => state("error"));
+        return { close: () => {} };
+      }
+      return storageUpstream(store.port, events)(row, state);
+    };
+  }
+
+  /** The volatile setting for the live feed, read at most once a second */
+  private volatileForLive(): boolean {
+    const now = Date.now();
+    if (now - this.volatileCache.at > 1000) this.volatileCache = { at: now, value: this.volatileExposed() };
+    return this.volatileCache.value;
+  }
+
+  /** The owners file, read again at most every 2 s so a change at the node applies without a restart */
+  private currentOwners(): Owner[] {
+    const now = Date.now();
+    if (now - this.ownersRead > 2000) {
+      try {
+        const ownersFile = nodePath(this.config, this.config.owners);
+        this.owners = loadOwners(ownersFile);
+        // Ended before the owner changes are entered, so a busy audit log cannot keep a removed key's session open
+        this.endLiveSessions();
+        // No owners file pins no one: written like an unusable one
+        if (!fs.existsSync(ownersFile)) this.ownersUnreadable(now, "missing");
+        this.recordOwnerChanges();
+      } catch (e: any) {
+        // A busy audit log is retried at the next read; a file that cannot be read pins no one
+        if (/audit log is locked/.test(String(e?.message))) {
+          this.ownersRead = 0;
+          throw e;
+        }
+        this.owners = [];
+        this.ownersUnreadable(now, String(e?.code ?? e?.message ?? e).slice(0, 120));
+      }
+      this.ownersRead = now;
+      // A key removed from the owners file loses its live sessions at once
+      this.endLiveSessions();
+    }
+    return this.owners;
+  }
+
+  /**
+   * An owners file that is missing or cannot be used (a link, not a plain
+   * file, too large, not JSON) pins no one; that is written to the audit log once for each
+   * reason, and again at most every OWNERS_UNREADABLE_REPEAT_MS.
+   */
+  private ownersUnreadable(now: number, reason: string): void {
+    if (this.ownersError.reason === reason && now - this.ownersError.at < OWNERS_UNREADABLE_REPEAT_MS) return;
+    this.ownersError = { at: now, reason };
+    try {
+      this.audit.append({ owner: { label: "agent", keyHash: null }, action: "owners.unreadable", result: "no owners pinned", detail: reason });
+    } catch {
+      // Written at the next read
+      this.ownersError = { at: 0, reason: "" };
+    }
+  }
+
+  /**
+   * The audit log is written by the agent alone, so a key pinned or removed
+   * at the node (which writes only the owners file) is entered here, from
+   * the difference between the pinned keys and those the log last records
+   * (each entry's `subject`). At most OWNER_CHANGES_PER_BATCH entries are
+   * written per read; the rest follow at the next.
+   */
+  private recordOwnerChanges(): void {
+    if (!this.logged) {
+      const logged = new Map<string, string>();
+      // Only owner entries are kept: nothing else of the log is held in memory
+      AuditLog.verify(nodePath(this.config, this.config.audit), 0, (e) => {
+        if (!e.subject || typeof e.subject.keyHash !== "string") return;
+        if (e.action === "owner.add") logged.set(e.subject.keyHash, String(e.subject.label));
+        else if (e.action === "owner.remove") logged.delete(e.subject.keyHash);
+      });
+      this.logged = logged;
+    }
+    const logged = this.logged;
+    const pinned = new Map(this.owners.map((o) => [o.keyHash, o.label]));
+    let written = 0;
+    const write = (action: string, keyHash: string, label: string): boolean => {
+      if (written >= OWNER_CHANGES_PER_BATCH) return false;
+      this.audit.append({ owner: { label: "agent", keyHash: null }, action, result: "ok", subject: { label: cleanLabel(label), keyHash } });
+      written++;
+      return true;
+    };
+    for (const [hash, label] of pinned) {
+      if (logged.get(hash) !== label && write("owner.add", hash, label)) logged.set(hash, label);
+    }
+    for (const [hash, label] of [...logged]) {
+      if (!pinned.has(hash) && write("owner.remove", hash, label)) logged.delete(hash);
+    }
+  }
+
+  public listen(): Promise<http.Server> {
+    const refusal = !this.config.enabled
+      ? 'the agent is off; set "enabled": true in its config file'
+      : (bindRefusal(this.config) ?? nodeRefusal(this.config) ?? startRefusal(this.config, this.access));
+    if (refusal) return Promise.reject(new Error(refusal));
+    const auditFile = nodePath(this.config, this.config.audit);
+    // The agent id is read first: a bad id file stops the start before anything is logged
+    this.agentId = agentIdAt(path.join(path.dirname(auditFile), AGENT_ID_FILE));
+    this.startChain = this.audit.start(new Date(), `${auditFile}.verified`);
+    this.fullVerify = { time: new Date().toISOString(), chain: this.startChain };
+    this.verifyTimer = setInterval(() => this.runFullVerify(), 60 * 60 * 1000);
+    this.verifyTimer.unref();
+    // The owners file is read here as well as on requests, so a key pinned or removed between requests is entered at once
+    this.ownersTimer = setInterval(() => {
+      try {
+        this.ownersRead = 0;
+        this.currentOwners();
+      } catch {
+        // Retried at the next tick
+      }
+    }, OWNERS_INTERVAL_MS);
+    this.ownersTimer.unref();
+    // Keys pinned while the agent was off are entered now
+    this.ownersRead = 0;
+    this.currentOwners();
+    this.server = http.createServer((req, res) => {
+      this.handle(req, res).catch((e) => {
+        // An answer already started cannot be replaced: the connection is closed
+        if (res.headersSent) return void res.destroy();
+        try {
+          // The audit log is held by a writer that is not this process: answer at once, wait for none
+          if (/audit log is locked/.test(String(e?.message))) this.send(res, 503, { error: "audit log is busy" });
+          else this.send(res, 500, { error: "internal error" });
+        } catch {
+          res.destroy();
+        }
+      });
+    });
+    // A slow or idle client cannot hold a connection open
+    this.server.headersTimeout = 5000;
+    this.server.requestTimeout = 10000;
+    return new Promise((resolve, reject) => {
+      this.server!.once("error", reject);
+      this.server!.listen(this.config.port, this.config.host, () => resolve(this.server!));
+    });
+  }
+
+  /** Checks every link of the audit log, reading only the current file and any segment that changed; `/o/audit` reports the result */
+  public runFullVerify(): ChainCheck {
+    let chain: ChainCheck;
+    try {
+      chain = this.audit.verifyIncremental(`${nodePath(this.config, this.config.audit)}.verified`);
+    } catch (e: any) {
+      // A segment that cannot be read as a plain file with one link is a broken chain
+      chain = { ok: false, count: 0, breaks: [{ file: path.basename(this.config.audit), line: 0, reason: `not checked: ${String(e?.message ?? e).slice(0, 120)}` }] };
+    }
+    this.fullVerify = { time: new Date().toISOString(), chain };
+    return chain;
+  }
+
+  public close(): Promise<void> {
+    if (this.verifyTimer) clearInterval(this.verifyTimer);
+    if (this.ownersTimer) clearInterval(this.ownersTimer);
+    this.live.shutdown();
+    return new Promise((resolve) => (this.server ? this.server.close(() => resolve()) : resolve()));
+  }
+
+  /** Host header values this agent answers (DNS names that resolve here are not enough) */
+  private allowedHosts(): Set<string> {
+    const port = (this.server?.address() as any)?.port ?? this.config.port;
+    const host = this.config.host.includes(":") ? `[${this.config.host}]` : this.config.host;
+    return new Set(
+      [`${host}:${port}`, `localhost:${port}`, `127.0.0.1:${port}`, `[::1]:${port}`, ...this.config.allowHosts].map((h) =>
+        h.toLowerCase()
+      )
+    );
+  }
+
+  private send(res: http.ServerResponse, status: number, body: unknown): void {
+    res.writeHead(status, { ...SECURITY_HEADERS, "Content-Type": "application/json; charset=utf-8" });
+    res.end(JSON.stringify(body));
+  }
+
+  /**
+   * Refusals are written up to REFUSALS_PER_MINUTE, or OWNER_REFUSALS_PER_MINUTE
+   * when `limit` is "owner"; `limit` "collapse" writes the first of an owner,
+   * route and reason in the minute and counts the repeats. Refusals past a
+   * limit are counted and summarised once the minute has passed.
+   */
+  private refused(
+    owner: AuditInput["owner"],
+    method: string,
+    url: string,
+    status: number,
+    reason: string,
+    limit: "anonymous" | "owner" | "pinned" | "collapse" = "anonymous"
+  ): void {
+    this.flushDropped();
+    if (limit === "collapse") {
+      const route = url.split("?")[0].slice(0, 256);
+      const key = `${owner.keyHash}|${route}|${reason}`;
+      const seen = this.refusals.collapsed.get(key);
+      if (seen) {
+        seen.repeats++;
+        return;
+      }
+      if (this.refusals.collapsed.size >= COLLAPSED_PER_MINUTE) return void this.refusals.dropped++;
+      this.refusals.collapsed.set(key, { owner, route, status, reason, repeats: 0 });
+    } else if (limit === "pinned") {
+      const perKey = (this.refusals.pinnedKeys.get(String(owner.keyHash)) ?? 0) + 1;
+      this.refusals.pinnedKeys.set(String(owner.keyHash), perKey);
+      if (perKey > PINNED_FAILURES_PER_KEY_PER_MINUTE || ++this.refusals.pinnedCount > PINNED_FAILURES_PER_MINUTE) return void this.refusals.dropped++;
+    } else if (limit === "owner") {
+      if (++this.refusals.ownerCount > OWNER_REFUSALS_PER_MINUTE) return void this.refusals.dropped++;
+    } else if (++this.refusals.count > REFUSALS_PER_MINUTE) {
+      return void this.refusals.dropped++;
+    }
+    this.audit.append({ owner, action: "refused", request: { method, path: url.slice(0, 256) }, result: status, detail: reason });
+  }
+
+  /**
+   * Starts a new minute's budgets. Writes the count of collapsed repeats and
+   * the summary for refusals the last minute dropped.
+   */
+  private flushDropped(): void {
+    const minute = Math.floor(Date.now() / 60000);
+    if (this.refusals.minute === minute) return;
+    const { dropped, collapsed } = this.refusals;
+    this.refusals = { minute, count: 0, ownerCount: 0, pinnedCount: 0, pinnedKeys: new Map(), dropped: 0, collapsed: new Map() };
+    for (const c of collapsed.values()) {
+      if (c.repeats > 0) {
+        this.audit.append({
+          owner: c.owner,
+          action: "refused",
+          request: { method: "GET", path: c.route },
+          result: c.status,
+          detail: `${c.reason}, ${c.repeats} more in the minute`,
+        });
+      }
+    }
+    if (dropped > 0) {
+      this.audit.append({ owner: { keyHash: null }, action: "refused", result: dropped, detail: `${dropped} refusals not logged` });
+    }
+  }
+
+  /** True the first time in this hour that an owner reads a route with this result */
+  private firstReadThisHour(keyHash: string, route: string, status: number): boolean {
+    const hour = Math.floor(Date.now() / 3600000);
+    if (this.readsLogged.hour !== hour) this.readsLogged = { hour, keys: new Set() };
+    const key = `${keyHash} ${route} ${status}`;
+    if (this.readsLogged.keys.has(key)) return false;
+    this.readsLogged.keys.add(key);
+    return true;
+  }
+
+  /** An Origin header, when sent, must be this agent as the browser reached it */
+  private originRefused(req: http.IncomingMessage, host: string): boolean {
+    const origin = header(req, "origin");
+    if (origin === undefined) return false;
+    try {
+      const u = new URL(origin);
+      return !((u.protocol === "http:" || u.protocol === "https:") && u.host.toLowerCase() === host);
+    } catch {
+      return true;
+    }
+  }
+
+  /** The last chain check `/o/audit` made, apart from the full check */
+  public lastChain?: ChainCheck;
+
+  /**
+   * True while the audit log's chain is broken, by the full check (start and
+   * hourly) or the last check, made again whenever the file changed in a way
+   * this agent did not record. Volatile reads are refused while
+   * it is, and so is any approval route a later slice adds.
+   */
+  public chainBroken(): boolean {
+    // Changed since this agent last read or wrote it (an edit in place keeps the inode and size): check again now
+    if (this.audit.changedOutside()) {
+      try {
+        this.lastChain = this.audit.check();
+      } catch {
+        return true;
+      }
+    }
+    return this.fullVerify?.chain.ok === false || this.lastChain?.ok === false;
+  }
+
+  /** Volatile data is shown only when the node's own config says so in a public config written since the node started, and the audit chain is intact */
+  public volatileExposed(): boolean {
+    return this.collect.publicConfig()?.dashboard?.exposeVolatile === true && !this.collect.publicConfigStale() && !this.chainBroken();
+  }
+
+  private async handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    const method = String(req.method ?? "GET").toUpperCase();
+    const url = String(req.url ?? "/");
+    const host = String(req.headers.host ?? "").toLowerCase();
+    if (!this.allowedHosts().has(host)) {
+      return this.send(res, 421, { error: "unknown host" });
+    }
+
+    if (method === "OPTIONS") {
+      // No CORS: nothing is allowed cross-origin, and nothing here is written to the audit log
+      res.writeHead(204, SECURITY_HEADERS);
+      res.end();
+      return;
+    }
+
+    const pathname = url.split("?")[0];
+    const ui = UI_FILES[pathname];
+    if (ui && method === "GET") {
+      const file = path.join(this.uiDir, "ui", ui);
+      // Read before the head is written, so a read error can still be answered
+      const content = fs.readFileSync(file);
+      res.writeHead(200, { ...SECURITY_HEADERS, "Content-Type": UI_TYPES[path.extname(file)] });
+      res.end(content);
+      return;
+    }
+    if (!pathname.startsWith("/o/")) {
+      return this.send(res, 404, { error: "not found" });
+    }
+
+    // A page from another origin gets nothing, and is not written to the audit log
+    if (this.originRefused(req, host)) {
+      return this.send(res, 403, { error: "forbidden" });
+    }
+    // Every route is a GET: a request body is refused unread
+    if ((req.headers["content-length"] ?? "0") !== "0" || req.headers["transfer-encoding"] !== undefined) {
+      this.refused({ keyHash: null }, method, url, 413, "request body");
+      res.setHeader("Connection", "close");
+      return this.send(res, 413, { error: "request bodies are not accepted" });
+    }
+
+    // Unsigned and not written to the audit log: only what a page needs before it signs
+    res.setHeader("x-agent-id", this.agentId);
+    if (pathname === "/o/hello") {
+      if (method !== "GET") return this.send(res, 405, { error: "read only" });
+      const time = Date.now();
+      res.setHeader("x-agent-time", String(time));
+      return this.send(res, 200, { agentId: this.agentId, time });
+    }
+
+    this.flushDropped();
+    // Authenticate before anything else, so an unsigned caller learns nothing
+    const result = this.auth.check(
+      {
+        key: header(req, "x-owner-key"),
+        timestamp: header(req, "x-owner-timestamp"),
+        signature: header(req, "x-owner-request-signature"),
+        version: header(req, "x-owner-signature-version"),
+      },
+      // Version 2 covers this agent's id: a request signed for another agent is refused
+      { method, host, path: url, body: "", audience: this.agentId }
+    );
+    if (!result.ok) {
+      // The key hash only when it is pinned here; never a value the caller chose
+      this.refused(
+        result.unpinned ? { keyHash: null, claimed: "unpinned" } : { keyHash: result.keyHash ?? null },
+        method,
+        url,
+        result.status,
+        result.reason,
+        result.keyHash && !result.unpinned ? "pinned" : "anonymous"
+      );
+      res.setHeader("x-agent-time", String(Date.now()));
+      return this.send(res, result.status, { error: result.status === 403 ? "forbidden" : "unauthorised" });
+    }
+    const owner = { label: result.owner.label, keyHash: result.owner.keyHash, sigVersion: result.sigVersion };
+
+    const proxied = pathname.startsWith(PROXY_PREFIX);
+    if (method !== "GET" && !(method === "HEAD" && proxied)) {
+      this.refused(owner, method, url, 405, "read only", "owner");
+      return this.send(res, 405, { error: "read only" });
+    }
+
+    if (ContractScope.mentionsVolatileSquashed(url)) {
+      if (this.chainBroken()) {
+        this.refused(owner, method, url, 403, "audit chain broken", "collapse");
+        return this.send(res, 403, { error: "volatile data is not shown while the audit log's chain is broken" });
+      }
+      if (!this.volatileExposed()) {
+        this.refused(owner, method, url, 403, "volatile data is not exposed", "collapse");
+        return this.send(res, 403, { error: "volatile data is not exposed on this node" });
+      }
+      this.audit.append({ owner, action: "volatile.read", request: { method, path: url.slice(0, 256) }, result: "allowed" });
+    }
+
+    if (proxied) return this.proxy(res, method, url, owner);
+    if (pathname === "/o/live") return this.watch(req, res, url, owner);
+    if (pathname === "/o/entry") return this.entry(res, url, owner);
+
+    const query = new URL(url, "http://agent").searchParams;
+    const route = ROUTES[pathname];
+    if (!route) {
+      if (this.firstReadThisHour(owner.keyHash, pathname, 404)) {
+        this.audit.append({ owner, action: "read", request: { method, path: url.slice(0, 256) }, result: 404 });
+      }
+      return this.send(res, 404, { error: "not found" });
+    }
+    let status = 200;
+    let content: any;
+    try {
+      content = await route(this, query, result.owner);
+    } catch (e: any) {
+      status = 502;
+      content = { error: "source not readable", detail: String(e?.message ?? e).slice(0, 120) };
+    }
+    if (this.firstReadThisHour(owner.keyHash, pathname, status)) {
+      this.audit.append({ owner, action: "read", request: { method, path: url.slice(0, 256) }, result: status });
+    }
+    this.send(res, status, { asOf: new Date().toISOString(), ...content });
+  }
+
+  /**
+   * The explorer view's reads: only the routes proxyTarget mounts, to the
+   * store on loopback, answers capped at MAX_RESPONSE_BYTES, volatile rows
+   * taken out unless the node shows them. Written to the audit log as the
+   * owner's first read of each kind in the hour.
+   */
+  private async proxy(res: http.ServerResponse, method: string, url: string, owner: AuditInput["owner"] & { keyHash: string }): Promise<void> {
+    const target = proxyTarget(url);
+    if ("refusal" in target) {
+      this.refused(owner, method, url, 404, target.refusal, "owner");
+      return this.send(res, 404, { error: target.refusal });
+    }
+    const store = this.collect.publicConfig()?.store;
+    const port = store?.port;
+    // Only the databases the node lists as its own (ledger, events, errors)
+    const listed = new Set(Array.isArray(store?.databases) ? store!.databases : []);
+    if (target.db !== undefined && !listed.has(target.db)) {
+      this.refused(owner, method, url, 404, "not one of this node's databases", "owner");
+      return this.send(res, 404, { error: "not one of this node's databases" });
+    }
+    let status: number;
+    let body: any;
+    if (!port) {
+      status = 503;
+      body = { error: "no self-hosted store in the public config" };
+    } else {
+      try {
+        const r = await storeGet(port, target.path);
+        if (r.status >= 500) {
+          // The store's own failure is not passed on as this agent's
+          status = 502;
+          body = { error: "store not readable", detail: `status ${r.status}` };
+        } else {
+          status = r.status;
+          body = filterProxied(target.kind, r.body, this.volatileExposed());
+          if (target.kind === "dbs" && Array.isArray(body)) body = body.filter((n: unknown) => typeof n === "string" && listed.has(n));
+        }
+      } catch (e: any) {
+        status = 502;
+        body = { error: "store not readable", detail: String(e?.message ?? e).slice(0, 120) };
+      }
+    }
+    const route = `${PROXY_PREFIX}${target.kind}`;
+    if (this.firstReadThisHour(owner.keyHash, route, status)) {
+      this.audit.append({ owner, action: "read", request: { method, path: url.slice(0, 256) }, result: status });
+    }
+    if (method === "HEAD") {
+      res.writeHead(status, { ...SECURITY_HEADERS, "Content-Type": "application/json; charset=utf-8" });
+      return void res.end();
+    }
+    this.send(res, status, body);
+  }
+
+  /**
+   * The Live tab: one streamed response a viewer, a JSON message a line,
+   * while the viewer stays. One audit entry per viewer session.
+   */
+  private watch(req: http.IncomingMessage, res: http.ServerResponse, url: string, owner: AuditInput["owner"] & { keyHash: string }): void {
+    const refusal = this.live.refusal(owner.keyHash) ?? (this.countPerMinute(this.watchStarts, owner.keyHash) > LIVE_WATCHES_PER_MINUTE ? "live sessions started too often" : undefined);
+    if (refusal) {
+      this.refused(owner, "GET", url, 429, refusal, "owner");
+      return this.send(res, 429, { error: `${refusal}; try again later` });
+    }
+    // Entered before the head is written, so a busy audit log is still answered with 503
+    this.audit.append({ owner, action: "live.watch", request: { method: "GET", path: url.slice(0, 256) }, result: 200 });
+    res.writeHead(200, { ...SECURITY_HEADERS, "Content-Type": "application/x-ndjson; charset=utf-8" });
+    const viewer: Viewer = {
+      send: (m) => {
+        if (res.writableLength > LIVE_BACKLOG_BYTES) return false;
+        res.write(`${JSON.stringify(m)}\n`);
+        return true;
+      },
+      end: () => res.end(),
+    };
+    this.live.join(viewer, owner.keyHash);
+    const beat = setInterval(() => res.writableLength <= LIVE_BACKLOG_BYTES && res.write("\n"), LIVE_HEARTBEAT_MS);
+    beat.unref();
+    const gone = () => {
+      clearInterval(beat);
+      this.live.leave(viewer);
+    };
+    req.on("close", gone);
+    res.on("close", gone);
+  }
+
+  /** Counts one more for `key` in the current minute and returns the count */
+  private countPerMinute(counter: { minute: number; keys: Map<string, number> }, key: string): number {
+    const minute = Math.floor(Date.now() / 60000);
+    if (counter.minute !== minute) {
+      counter.minute = minute;
+      counter.keys.clear();
+    }
+    const n = (counter.keys.get(key) ?? 0) + 1;
+    counter.keys.set(key, n);
+    return n;
+  }
+
+  /** Ends live viewers whose key is no longer pinned or whose session has run its length */
+  private endLiveSessions(): void {
+    const pinned = new Set(this.owners.map((o) => o.keyHash));
+    const now = Date.now();
+    this.live.endWhere((key, until) => until <= now || !pinned.has(key));
+  }
+
+  /**
+   * "Copy our entry": this node's own neighbourhood entry, from the public
+   * config. Asked for on a tap only; every copy is written to the audit log
+   * as `entry.copy`, at most ENTRY_COPIES_PER_MINUTE an owner.
+   */
+  private entry(res: http.ServerResponse, url: string, owner: AuditInput["owner"] & { keyHash: string }): void {
+    if (this.countPerMinute(this.entryCopies, owner.keyHash) > ENTRY_COPIES_PER_MINUTE) {
+      this.refused(owner, "GET", url, 429, "entry copies at the limit", "owner");
+      return this.send(res, 429, { error: "too many copies in a minute" });
+    }
+    const pub = this.collect.publicConfig();
+    if (pub && this.collect.publicConfigStale()) {
+      this.audit.append({ owner, action: "entry.copy", request: { method: "GET", path: url.slice(0, 256) }, result: 409 });
+      return this.send(res, 409, { asOf: new Date().toISOString(), error: "the public config is from before the node's last start, or the node is not running; start the node and try again" });
+    }
+    const self = pub?.self ?? null;
+    this.audit.append({ owner, action: "entry.copy", request: { method: "GET", path: url.slice(0, 256) }, result: self ? 200 : 404 });
+    if (!self) {
+      return this.send(res, 404, {
+        asOf: new Date().toISOString(),
+        error: pub ? "this node's own entry was not found in its neighbourhood" : "no public config; set dashboard.enabled in the node config",
+      });
+    }
+    this.send(res, 200, { asOf: new Date().toISOString(), writtenAt: pub!.writtenAt, entry: self });
+  }
+
+  /** `/a/status` reduced: never the node's key, only what the page shows */
+  public async status(): Promise<any> {
+    let s: any;
+    try {
+      s = await this.collect.node.get();
+    } catch (e: any) {
+      return { up: false, reason: String(e?.message ?? e), ...readTime(this.collect.node), sentence: "The node is not answering on this machine." };
+    }
+    const read = readTime(this.collect.node);
+    if (!this.collect.node.readAt || Date.now() - this.collect.node.readAt > STATUS_STALE_MS) {
+      return { up: false, reason: "no recent status read", ...read, sentence: "The node has not answered a status read recently." };
+    }
+    const pub = this.collect.publicConfig();
+    const detail = !!s.node;
+    const quorum = s.quorum ?? null;
+    const statusName = STATUS_NAMES[s.status] ?? "unknown";
+    return {
+      up: true,
+      ...read,
+      status: s.status,
+      statusName,
+      reference: s.reference,
+      version: s.node?.version ?? null,
+      build: s.node?.build ?? pub?.node?.build ?? null,
+      chain: s.node?.chain ?? pub?.node?.chain ?? null,
+      uptimeSeconds: s.node?.uptimeSeconds ?? null,
+      quorum,
+      pending: s.pending ?? null,
+      detail,
+      sentence: !detail
+        ? "The node is up. Details need the node to allow local status reads."
+        : quorum?.reached
+          ? `The node is up and ${quorum.home} of ${quorum.configured} nodes are home, enough for consensus.`
+          : `The node is up but only ${quorum?.home ?? 0} of ${quorum?.configured ?? 0} nodes are home; ${quorum?.needed ?? "?"} are needed. Transactions wait until more are found.`,
+    };
+  }
+}
+
+const header = (req: http.IncomingMessage, name: string): string | undefined => {
+  const v = req.headers[name];
+  return typeof v === "string" ? v : undefined;
+};
+
+type Route = (agent: AgentServer, query: URLSearchParams, owner: Owner) => Promise<any>;
+
+/** What each route reads is documented on Collectors and in the package README */
+const ROUTES: Record<string, Route> = {
+  "/o/whoami": async (agent, _q, owner) => ({
+    label: owner.label,
+    keyHash: owner.keyHash,
+    roles: owner.roles,
+    serverTime: Date.now(),
+    volatileExposed: agent.volatileExposed(),
+    chainBroken: agent.chainBroken(),
+  }),
+
+  "/o/status": async (agent) => agent.status(),
+
+  "/o/version": async (agent) => {
+    const s = await agent.status();
+    const pub = agent.collect.publicConfig();
+    return {
+      version: s.version ?? null,
+      build: s.build ?? null,
+      configBuild: pub?.node?.build ?? null,
+      chain: s.chain ?? null,
+    };
+  },
+
+  "/o/role": async (agent) => {
+    const pub = agent.collect.publicConfig();
+    if (!pub) return { known: false, reason: "no public config; set dashboard.enabled in the node config" };
+    return { known: true, ...pub.role, consensusReached: pub.fields["consensus.reached"] ?? null };
+  },
+
+  "/o/connections": async (agent) => {
+    const s = await agent.collect.node.get();
+    const neighbours = Object.entries(s.neighbourhood?.neighbours ?? {}).map(([reference, n]: [string, any]) => ({
+      reference,
+      isHome: !!n.isHome,
+      state: n.state ?? null,
+      reason: n.reason ?? null,
+      since: n.since ?? null,
+      p2p: n.p2p ?? null,
+      version: n.peer?.version ?? null,
+      build: n.peer?.build ?? null,
+    }));
+    return {
+      ...readTime(agent.collect.node),
+      left: s.left ?? null,
+      right: s.right ?? null,
+      home: neighbours.filter((n) => n.isHome).length,
+      configured: neighbours.length,
+      neighbours,
+      knocks: s.neighbourhood?.knocks ?? null,
+    };
+  },
+
+  "/o/sync": async (agent) => {
+    let locks: any = null;
+    try {
+      const l = await agent.collect.locks.get();
+      const queue = (q: any) => (Array.isArray(q) ? q : []);
+      const internal = queue(l.Q?.internal);
+      const external = queue(l.Q?.external);
+      const now = Date.now();
+      const oldest = [...internal, ...external]
+        .map((e: any) => Number(e.queuedAt))
+        .filter((n) => Number.isFinite(n) && n > 0)
+        .reduce((a, b) => Math.min(a, b), Infinity);
+      locks = {
+        held: l.L && typeof l.L === "object" ? Object.keys(l.L).length : 0,
+        queued: { internal: internal.length, external: external.length },
+        running: [...internal, ...external].filter((e: any) => e.running).length,
+        oldestQueuedSeconds: Number.isFinite(oldest) ? Math.round((now - oldest) / 1000) : null,
+      };
+    } catch (e: any) {
+      locks = { error: String(e?.message ?? e) };
+    }
+    const log = await agent.collect.log.get();
+    return { locks, logMentions: log.sync, logSource: log.source };
+  },
+
+  "/o/store": async (agent) => {
+    const report = await agent.collect.store.get();
+    return { ...report, ...readTime(agent.collect.store) };
+  },
+
+  "/o/resources": async (agent) => agent.collect.resources(),
+
+  "/o/transactions": async (agent) => {
+    const s = await agent.collect.node.get();
+    return {
+      ...readTime(agent.collect.node),
+      pending: s.pending ?? null,
+      counters: s.transactions ?? null,
+      reason: s.transactions ? undefined : "the node does not report transaction counters to this caller",
+    };
+  },
+
+  "/o/config": async (agent) => {
+    const pub = agent.collect.publicConfig();
+    if (!pub) return { known: false, reason: "no public config; set dashboard.enabled in the node config" };
+    return {
+      known: true,
+      writtenAt: pub.writtenAt,
+      fingerprint: pub.fingerprint,
+      fields: pub.fields,
+      role: pub.role,
+      node: pub.node,
+      store: pub.store,
+      volatileExposed: pub.dashboard?.exposeVolatile === true,
+    };
+  },
+
+  "/o/logs/summary": async (agent) => agent.collect.log.get(),
+
+  "/o/audit": async (agent, q) => {
+    const after = q.has("after") ? Math.max(0, Number(q.get("after")) || 0) : undefined;
+    const limit = Math.min(500, Math.max(1, Number(q.get("limit")) || 100));
+    const read = agent.audit.read(after, limit);
+    agent.lastChain = read.chain;
+    return { ...read, fullVerify: agent.fullVerify, chainBroken: agent.chainBroken() };
+  },
+};
+
+export const ROUTE_NAMES = Object.keys(ROUTES);

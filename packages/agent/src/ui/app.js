@@ -1,0 +1,363 @@
+// Activeledger node agent page. No framework and no requests to anywhere
+// but this agent. Every /o/ request is signed with a key held in this
+// browser (WebCrypto Ed25519, not extractable), as ActiveCrypto.signBoundRequest
+// version 2 signs: key hash, timestamp, method, Host, path with query, body
+// sha256 and the agent id (from GET /o/hello), each as its byte length, ":"
+// and the field, one per line. The key and the audit head are kept under the
+// agent id, so two agents served from one origin do not share them; the
+// browser still holds them for the page's origin.
+"use strict";
+
+const $ = (id) => document.getElementById(id);
+const enc = new TextEncoder();
+
+// ---- theme: dark on first visit, then the owner's choice
+const applyTheme = (choice) => {
+  if (choice === "auto") document.documentElement.removeAttribute("data-theme");
+  else document.documentElement.setAttribute("data-theme", choice);
+  for (const b of document.querySelectorAll("[data-theme-choice]")) {
+    b.setAttribute("aria-pressed", String(b.dataset.themeChoice === choice));
+  }
+};
+applyTheme(localStorage.getItem("agent-theme") || "dark");
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-theme-choice]");
+  if (!b) return;
+  localStorage.setItem("agent-theme", b.dataset.themeChoice);
+  applyTheme(b.dataset.themeChoice);
+});
+
+// ---- small helpers
+const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
+const sha256hex = async (text) => hex(await crypto.subtle.digest("SHA-256", enc.encode(text)));
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const short = (h) => (h && h.length > 16 ? `${h.slice(0, 8)}…${h.slice(-6)}` : h || "");
+const bytes = (n) => {
+  if (n === null || n === undefined) return "–";
+  const u = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let i = 0;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return `${n.toFixed(i ? 1 : 0)} ${u[i]}`;
+};
+const ago = (ms) => {
+  if (!ms) return "–";
+  const s = Math.round((Date.now() - ms) / 1000);
+  return s < 90 ? `${s} s ago` : s < 5400 ? `${Math.round(s / 60)} min ago` : `${Math.round(s / 3600)} h ago`;
+};
+const duration = (s) => (s === null || s === undefined ? "–" : s < 3600 ? `${Math.round(s / 60)} min` : s < 172800 ? `${Math.round(s / 3600)} h` : `${Math.round(s / 86400)} days`);
+
+// ---- the key, in IndexedDB
+const db = () => new Promise((resolve, reject) => {
+  const r = indexedDB.open("activeagent", 1);
+  r.onupgradeneeded = () => r.result.createObjectStore("keys");
+  r.onsuccess = () => resolve(r.result);
+  r.onerror = () => reject(r.error);
+});
+const idb = async (mode, fn) => {
+  const d = await db();
+  return new Promise((resolve, reject) => {
+    const tx = d.transaction("keys", mode);
+    const req = fn(tx.objectStore("keys"));
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+};
+const toPem = (spki) => {
+  const body = b64(spki).match(/.{1,64}/g).join("\n");
+  return `-----BEGIN PUBLIC KEY-----\n${body}\n-----END PUBLIC KEY-----`;
+};
+let owner = null;
+// This agent's id, read unsigned from /o/hello
+let agentId = "";
+// Set while another agent id answers than the one this browser kept state for; the scope does not change until it is acknowledged
+let agentWarning = "";
+let pendingAgentId = "";
+const hello = async () => {
+  const res = await fetch("/o/hello", { cache: "no-store" });
+  const id = res.headers.get("x-agent-id") || "";
+  if (!/^[0-9a-f]{32,128}$/.test(id)) throw new Error("The agent did not give its id.");
+  const last = await idb("readonly", (s) => s.get("lastAgentId")).catch(() => undefined);
+  const held = last ? await idb("readonly", (s) => s.get(`owner:${last}`)).catch(() => undefined) : undefined;
+  agentWarning = agentIdChange(last, id, !!held);
+  if (agentWarning) {
+    pendingAgentId = id;
+    return id;
+  }
+  agentId = id;
+  await idb("readwrite", (s) => s.put(id, "lastAgentId"));
+  return id;
+};
+const stateKey = (name) => {
+  if (!agentId) throw new Error("No agent id yet, so there is no state key.");
+  return `${name}:${agentId}`;
+};
+const loadKey = async () => {
+  if (!agentId) await hello();
+  if (agentWarning) return null;
+  owner = (await idb("readonly", (s) => s.get(stateKey("owner")))) || null;
+  return owner;
+};
+const makeKey = async () => {
+  const pair = await crypto.subtle.generateKey({ name: "Ed25519" }, false, ["sign", "verify"]);
+  const pem = toPem(await crypto.subtle.exportKey("spki", pair.publicKey));
+  const record = { privateKey: pair.privateKey, pem, hash: await sha256hex(pem) };
+  if (!agentId) await hello();
+  if (!agentId) throw new Error("The agent id is not acknowledged, so the key is not saved.");
+  await idb("readwrite", (s) => s.put(record, stateKey("owner")));
+  owner = record;
+  return record;
+};
+
+// ---- signed GET
+let lastTs = 0;
+let skew = 0;
+// The response itself, so a caller can read a stream (EventSource cannot send these headers)
+const signedFetch = async (path, signal, retry = true) => {
+  // One timestamp per request: the agent accepts each key:timestamp once
+  const ts = Math.max(Date.now() + skew, lastTs + 1);
+  lastTs = ts;
+  const fields = [owner.hash, String(ts), "GET", location.host.toLowerCase(), path, await sha256hex(""), agentId];
+  const text = ["bound-request-v2", ...fields.map((f) => `${enc.encode(f).length}:${f}`)].join("\n");
+  const sig = b64(await crypto.subtle.sign({ name: "Ed25519" }, owner.privateKey, enc.encode(text)));
+  const res = await fetch(path, {
+    headers: {
+      "x-owner-key": owner.hash,
+      "x-owner-timestamp": String(ts),
+      "x-owner-request-signature": sig,
+      "x-owner-signature-version": "2",
+    },
+    cache: "no-store",
+    signal,
+  });
+  const id = res.headers.get("x-agent-id");
+  if (res.status === 401 && id && id !== agentId) {
+    // Another agent answers here now: /o/hello is read again at the next refresh, which asks before the scope changes
+    agentId = "";
+    owner = null;
+    return res;
+  }
+  if (res.status === 401 && retry && res.headers.get("x-agent-time")) {
+    // Clock skew, or the agent restarted after the timestamp: try once on its clock
+    skew = Number(res.headers.get("x-agent-time")) - Date.now();
+    return signedFetch(path, signal, false);
+  }
+  return res;
+};
+const signedGet = async (path) => {
+  const res = await signedFetch(path);
+  const body = await res.json().catch(() => ({}));
+  return { status: res.status, body };
+};
+
+// ---- rendering
+const tile = (label, value, note, tone) =>
+  `<li class="tile ${tone || ""}"><div class="label">${esc(label)}</div><div class="value">${esc(value)}</div><div class="note">${esc(note || "")}</div></li>`;
+// One wrapper per cell, so a narrow layout that labels each cell keeps its content together
+const td = (label, html, cls) => `<td data-label="${esc(label)}"${cls ? ` class="${cls}"` : ""}><span>${html}</span></td>`;
+const kv = (rows) => rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("");
+const fieldText = (v) => {
+  if (v === null || v === undefined) return "–";
+  if (Array.isArray(v)) return v.length ? v.join(", ") : "none";
+  if (typeof v === "object") return Object.entries(v).map(([k, x]) => `${k}: ${x}`).join(", ");
+  return String(v);
+};
+
+const render = (d) => {
+  const s = d.status || {};
+  const q = s.quorum || {};
+  const r = d.resources || {};
+  const t = d.transactions || {};
+  const c = t.counters || null;
+  const logs = d.logs || {};
+  const err = (logs.byLevel?.ERROR || 0) + (logs.byLevel?.FATAL || 0);
+  const diskFree = r.disk ? r.disk.freeBytes / r.disk.totalBytes : null;
+  const memAvail = r.memory ? (r.memory.availableBytes ?? r.memory.freeBytes) : null;
+
+  $("sentence").textContent = s.sentence || "No status.";
+  $("sentence").className = `strip ${!s.up ? "bad" : q.reached === false ? "warn" : ""}`;
+  $("pill").textContent = s.up ? `Up · ${s.statusName}` : "Down";
+  $("pill").className = `tag ${s.up ? (s.status === 4 ? "ok" : "warn") : "bad"}`;
+
+  $("tiles").innerHTML = [
+    tile("Node", s.up ? "Up" : "Down", `${s.up ? `Status: ${s.statusName}` : "Not answering"}${s.readAt ? `, read ${ago(Date.parse(s.readAt))}` : ""}`, s.up ? "ok" : "bad"),
+    tile("Version", s.version || "–", `Build ${s.build ?? "–"}`),
+    tile("Role", d.role?.known ? (d.role.supernode ? "Supernode" : "Node") : "–", d.role?.known ? (d.role.hybrid ? "Hybrids on" : "Hybrids off") : "No public config"),
+    tile("Nodes home", q.configured ? `${q.home} of ${q.configured}` : "–", q.needed ? `${q.needed} needed for consensus` : "", q.reached === false ? "bad" : q.reached ? "ok" : ""),
+    tile("Pending", t.pending ?? "–", "Transactions in flight on this node"),
+    tile("Last hour", c ? `${c.lastHour.committed} ok` : "–", c ? `${c.lastHour.failed} failed, as seen by this node` : "No counters from the node", c && c.lastHour.failed ? "warn" : ""),
+    tile("Disk free", r.disk ? bytes(r.disk.freeBytes) : "–", r.disk ? `of ${bytes(r.disk.totalBytes)}` : "", diskFree !== null && diskFree < 0.1 ? "bad" : ""),
+    tile("Memory available", bytes(memAvail), `Node uses ${bytes(r.rss?.node)}`),
+    tile("Load", r.load ? r.load[0] : "–", r.cpus ? `${r.cpus} CPUs` : ""),
+    tile("Restarts", r.restarts ? r.restarts.all : "–", r.restarts ? `${r.restarts.auto} automatic` : "No stats file", r.restarts && r.restarts.auto ? "warn" : ""),
+    tile("Log errors", logs.source === "file" ? err : "–", logs.source === "file" ? `${logs.byLevel?.WARN || 0} warnings` : "No log file set", err ? "bad" : ""),
+    tile("Uptime", duration(s.uptimeSeconds), "Node process"),
+  ].join("");
+
+  const conn = d.connections?.neighbours || [];
+  $("conn").innerHTML = conn.length
+    ? conn.map((n) => `<tr>${td("Node", `<span title="${esc(n.reference)}">${esc(short(n.reference))}</span>`, "mono")}${td("State", `<span class="${n.isHome ? "ok" : "bad"}">${n.isHome ? "Home" : esc(n.state || "Away")}</span>${n.reason ? ` <span class="muted">(${esc(n.reason)})</span>` : ""}`)}${td("Version", `${esc(n.version || "–")}${n.build ? ` <span class="muted">${esc(n.build)}</span>` : ""}`)}${td("P2P", esc(n.p2p || "–"))}</tr>`).join("")
+    : `<tr><td colspan="4" class="muted">No neighbours reported.</td></tr>`;
+
+  const st = d.store || {};
+  $("store-age").textContent = st.readAt ? `read ${ago(Date.parse(st.readAt))}` : "";
+  $("store").innerHTML = (st.databases || []).length
+    ? st.databases.map((x) => `<tr>${td("Database", esc(x.name), "mono")}${td("Documents", x.error ? `<span class="bad">${esc(x.error)}</span>` : (x.docCount === null || x.docCount === undefined ? `<span class="muted">unknown</span>` : esc(x.docCount)))}${td("Size", x.error ? "" : bytes(x.dataSize))}</tr>`).join("")
+    : `<tr><td colspan="3" class="muted">${esc(st.reason || "No store information.")}</td></tr>`;
+
+  const cfg = d.config || {};
+  // Written by the node at start and on admin-reload: the value as of then
+  $("fp").textContent = cfg.fingerprint ? `fingerprint ${cfg.fingerprint} as of ${new Date(cfg.writtenAt).toLocaleString()}` : "";
+  $("cfg").innerHTML = cfg.known
+    ? kv([["Written", new Date(cfg.writtenAt).toLocaleString()], ["Volatile data", cfg.volatileExposed ? "Shown (node setting)" : "Hidden"], ...Object.entries(cfg.fields || {}).map(([k, v]) => [k, fieldText(v)])])
+    : kv([["Config", cfg.reason || "Not available"]]);
+
+  $("logs").innerHTML = logs.source === "file"
+    ? kv([
+        ["Lines read", logs.lines],
+        ...Object.entries(logs.byLevel || {}).map(([k, v]) => [k, v]),
+        ["Error codes", fieldText(logs.byCode)],
+        ["Watched messages", fieldText(Object.fromEntries(Object.entries(logs.patterns || {}).filter(([, v]) => v)))],
+        ["SPI / catch-up", `${logs.sync?.spi ?? 0} / ${logs.sync?.catchUp ?? 0}`],
+        ["Last warning", ago(logs.lastWarnAt)],
+        ["Last error", ago(logs.lastErrorAt)],
+      ])
+    : kv([["Logs", "No log file is set in the agent config."]]);
+
+  const a = d.audit || {};
+  // Broken by the full check (start and hourly) or by this read's check
+  $("chain-warn").hidden = !(a.chainBroken || a.chain?.ok === false || a.fullVerify?.chain?.ok === false);
+  const breaks = a.chain?.breaks || [];
+  $("chain").textContent = a.chain ? (a.chain.ok ? `chain intact · ${a.chain.count}` : `chain broken · ${breaks.length} ${breaks.length === 1 ? "break" : "breaks"}, first at ${breaks[0]?.file} line ${breaks[0]?.line}`) : "";
+  $("chain").className = `tag ${a.chain?.ok ? "ok" : "bad"}`;
+  $("audit-note").textContent = d.auditWarning || "";
+  $("audit-note").className = `muted note-line ${d.auditWarning ? "bad" : ""}`;
+  $("audit-ack").hidden = !d.auditWarning;
+  $("audit").innerHTML = groupAudit(a.entries || [])
+    .map(({ e, count }) => {
+      const who = e.owner?.keyHash ? `${e.owner?.label || ""} ${short(e.owner.keyHash)}` : e.owner?.claimed ? `key not pinned` : e.owner?.label || "–";
+      const path = e.request?.path ? e.request.path.split("?")[0] : e.detail || "";
+      return `<tr class="${e.action === "read" ? "" : "event"}">${td("Last time", esc(new Date(e.time).toLocaleTimeString()))}${td("Owner key", `<span title="${esc(e.owner?.keyHash || "")}">${esc(who)}</span>`, "mono")}${td("Action", `${esc(e.action)}${count > 1 ? `<span class="count" aria-label="${count} times">×${count}</span>` : ""}`)}${td("Path", esc(path), "mono")}${td("Result", esc(e.result))}</tr>`;
+    }).join("");
+};
+
+// Repeated reads of one route by one owner with one result fold into one
+// row with a count, so starts, refusals, volatile reads and owner changes stand out
+const groupAudit = (entries) => {
+  const rows = [];
+  const reads = new Map();
+  for (const e of entries.slice().reverse()) {
+    if (e.action !== "read") { rows.push({ e, count: 1 }); continue; }
+    const key = `${e.owner?.keyHash} ${String(e.request?.path || "").split("?")[0]} ${e.result}`;
+    const row = reads.get(key);
+    if (row) row.count++;
+    else { const r = { e, count: 1 }; reads.set(key, r); rows.push(r); }
+  }
+  return rows;
+};
+
+// The audit head this browser saw last ({first, seq, hash}), kept in IndexedDB.
+// The chain cannot show lines cut from its end; a head that goes backwards
+// can, and `first` (the hash of entry 1) shows a log that started again. A
+// warning stays until it is acknowledged, which keeps the head now seen. An
+// anchor kept off this machine is slice 3.
+let pendingHead;
+// A check already running is shared, so two refreshes do not race on pendingHead
+let headCheck;
+const checkAuditHead = (audit) => {
+  if (!headCheck) headCheck = checkAuditHeadOnce(audit).finally(() => (headCheck = undefined));
+  return headCheck;
+};
+const checkAuditHeadOnce = async (audit) => {
+  const head = audit?.chain?.head;
+  pendingHead = undefined;
+  if (!head) return "";
+  const seen = await idb("readonly", (s) => s.get(stateKey("auditHead"))).catch(() => undefined);
+  const now = { first: audit.chain.first, seq: head.seq, hash: head.hash };
+  const warning = await auditHeadWarning(seen, audit.chain, async (seq) => {
+    const held = (audit.entries || []).find((e) => e.seq === seq);
+    return held || (await signedGet(`/o/audit?after=${seq - 1}&limit=1`)).body?.entries?.[0];
+  });
+  if (warning) pendingHead = now;
+  else await idb("readwrite", (s) => s.put(now, stateKey("auditHead")));
+  return warning;
+};
+
+document.addEventListener("click", async (e) => {
+  if (e.target.closest("#agent-ack") && agentWarning) {
+    agentId = pendingAgentId;
+    await idb("readwrite", (s) => s.put(agentId, "lastAgentId"));
+    agentWarning = "";
+    $("agent-ack").hidden = true;
+    return refresh().catch((err) => ($("sentence").textContent = String(err.message || err)));
+  }
+  if (!e.target.closest("#audit-ack") || !pendingHead) return;
+  await idb("readwrite", (s) => s.put(pendingHead, stateKey("auditHead")));
+  pendingHead = undefined;
+  $("audit-note").textContent = "";
+  $("audit-ack").hidden = true;
+});
+
+const ROUTES = ["status", "role", "connections", "transactions", "store", "resources", "config", "logs/summary"];
+
+const refresh = async () => {
+  $("agent-ack").hidden = true;
+  if (!owner && !(await loadKey())) return agentWarning ? showAgentWarning() : showSetup();
+  const who = await signedGet("/o/whoami");
+  if (who.status !== 200) return showSetup();
+  $("setup").hidden = true;
+  signedIn();
+  const d = {};
+  await Promise.all(ROUTES.map(async (r) => {
+    const res = await signedGet(`/o/${r}`);
+    d[r === "logs/summary" ? "logs" : r] = res.status === 200 ? res.body : { error: res.body?.error };
+  }));
+  const audit = await signedGet("/o/audit?limit=100");
+  d.audit = audit.body;
+  d.auditWarning = await checkAuditHead(audit.body);
+  render(d);
+};
+
+const showAgentWarning = () => {
+  $("dash").hidden = true;
+  $("setup").hidden = true;
+  signedOut();
+  $("pill").textContent = "Not signed in";
+  $("pill").className = "tag";
+  $("sentence").textContent = agentWarning;
+  $("sentence").className = "strip bad";
+  $("agent-ack").hidden = false;
+};
+
+const showSetup = () => {
+  $("dash").hidden = true;
+  signedOut();
+  $("setup").hidden = false;
+  $("pill").textContent = "Not signed in";
+  $("pill").className = "tag";
+  $("sentence").textContent = owner ? "This browser's key is not pinned at the node yet." : "This browser has no key yet.";
+  $("sentence").className = "strip warn";
+  if (owner) showKey();
+};
+const showKey = () => {
+  $("key-out").hidden = false;
+  $("key-pem").textContent = owner.pem;
+  $("key-hash").textContent = owner.hash;
+};
+
+$("make-key").addEventListener("click", async () => {
+  try {
+    $("key-err").hidden = true;
+    await makeKey();
+    showKey();
+  } catch (e) {
+    $("key-err").hidden = false;
+    $("key-err").textContent = `This browser cannot make an Ed25519 key (${e.message || e}). Use a current browser over https or on this machine.`;
+  }
+});
+$("copy-pem").addEventListener("click", () => navigator.clipboard?.writeText(owner.pem));
+$("refresh").addEventListener("click", () => refresh().catch((e) => ($("sentence").textContent = String(e.message || e))));
+
+refresh().catch((e) => ($("sentence").textContent = String(e.message || e)));
+// Refresh every 30 s while the page is visible
+setInterval(() => { if (document.visibilityState === "visible" && !$("dash").hidden) refresh().catch(() => {}); }, 30000);

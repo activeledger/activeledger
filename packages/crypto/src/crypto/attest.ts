@@ -121,18 +121,42 @@ export interface RequestBinding {
   host: string;
   path: string;
   body?: string | Buffer;
+  /**
+   * Who the request is for (the node agent sends its agent id). Version 2
+   * only: when set it is a seventh field, so a signature made for one
+   * receiver does not verify at another. Unset, the text is as before.
+   */
+  audience?: string;
 }
 
-/** What a bound request signature covers */
-const boundRequestText = (key: string, timestamp: number, binding: RequestBinding): string =>
-  [
+/**
+ * What a bound request signature covers. Version 1 joins the fields with
+ * ":"; version 2 starts with `bound-request-v2` and gives each field as its
+ * UTF-8 byte length, ":", and the field, one per line, so no field can run
+ * into the next. With `audience` set, version 2 gives it as a last field;
+ * version 1 never carries it.
+ */
+export type BoundRequestVersion = 1 | 2;
+
+const boundRequestText = (
+  key: string,
+  timestamp: number,
+  binding: RequestBinding,
+  version: BoundRequestVersion = 1
+): string => {
+  const fields = [
     key,
-    timestamp,
+    String(timestamp),
     String(binding.method).toUpperCase(),
     String(binding.host).toLowerCase(),
     binding.path,
     createHash("sha256").update(binding.body ?? "").digest("hex"),
-  ].join(":");
+  ];
+  if (version === 2 && binding.audience !== undefined) fields.push(String(binding.audience));
+  return version === 2
+    ? ["bound-request-v2", ...fields.map((f) => `${Buffer.byteLength(f, "utf8")}:${f}`)].join("\n")
+    : fields.join(":");
+};
 
 /**
  * A signature over `${key}:${timestamp}` and the request it is sent with
@@ -142,8 +166,9 @@ export const signBoundRequest = (
   pair: KeyPair,
   key: string,
   timestamp: number,
-  binding: RequestBinding
-): string => pair.sign(boundRequestText(key, timestamp, binding));
+  binding: RequestBinding,
+  version: BoundRequestVersion = 1
+): string => pair.sign(boundRequestText(key, timestamp, binding, version));
 
 /**
  * True when the signature verifies for this request and the timestamp is
@@ -155,7 +180,8 @@ export const verifyBoundRequest = (
   request: SignedRequest,
   binding: RequestBinding,
   windowSeconds: number,
-  now: number = Date.now()
+  now: number = Date.now(),
+  version: BoundRequestVersion = 1
 ): boolean => {
   const ts = Number(request.timestamp);
   if (!Number.isFinite(ts) || Math.abs(now - ts) > windowSeconds * 1000) {
@@ -163,7 +189,7 @@ export const verifyBoundRequest = (
   }
   try {
     return new KeyPair(type, publicPem).verify(
-      boundRequestText(request.key, ts, binding),
+      boundRequestText(request.key, ts, binding, version),
       request.signature
     );
   } catch {

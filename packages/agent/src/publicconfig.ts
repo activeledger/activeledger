@@ -1,0 +1,318 @@
+/*
+ * MIT License (MIT)
+ * Copyright (c) 2018 Activeledger
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+
+import * as fs from "fs";
+import * as path from "path";
+import { createHash, createPublicKey } from "crypto";
+import { ActiveCrypto } from "@activeledger/activecrypto";
+
+/**
+ * How a config field is shown. Never the raw list or object: a scalar value,
+ * names, a number, or the first 8 hex characters of a sha256.
+ */
+export type DriftAs =
+  | "value"
+  | "present"
+  | "booleans"
+  | "keys"
+  | "sorted-names"
+  | "length"
+  | "count"
+  | "length+hash8"
+  | "count+hash8";
+
+export interface DriftField {
+  path: string;
+  as: DriftAs;
+}
+
+/** The fields shown when no profile names its own */
+export const DEFAULT_DRIFT_FIELDS: DriftField[] = [
+  { path: "build", as: "value" },
+  { path: "chain.id", as: "value" },
+  { path: "security", as: "keys" },
+  { path: "security.*", as: "booleans" },
+  { path: "security.contractIsolation", as: "value" },
+  { path: "security.contractEgress.storage", as: "value" },
+  { path: "security.deploy.allowlist", as: "length+hash8" },
+  { path: "consensus.reached", as: "value" },
+  { path: "neighbourhood", as: "length" },
+  { path: "p2pStream", as: "value" },
+  { path: "p2pStreamServer", as: "value" },
+  { path: "remote", as: "value" },
+  { path: "debug", as: "value" },
+  { path: "hybrid", as: "present" },
+  { path: "network", as: "present" },
+  { path: "autostart.restore", as: "value" },
+];
+
+/**
+ * Path segments named like a secret: shown as `present` only, whatever a
+ * field list asks for (no value, length or hash).
+ */
+const SECRET_NAME = /(token|secret|pass|pwd|key|pem|identity|credential|cert|seed|mnemonic|private|auth|signature)/i;
+
+/**
+ * Path segments named like an address: never a value or names, and never
+ * hashed (an 8-hex hash of an address list can be matched by trying
+ * addresses); a length, count, key names or booleans only.
+ */
+const ADDRESS_WORD = /^(urls?|uris?|hosts?|hostnames?|addr|address(es)?|endpoints?|neighbou?rs?|neighbou?rhood|peers?|ips?)$/;
+const addressNamed = (segment: string): boolean =>
+  segment.split(/(?=[A-Z])|[_-]/).some((word) => ADDRESS_WORD.test(word.toLowerCase()));
+
+/**
+ * The first 8 hex of a sha256. Shown to the node's owners only; if
+ * fingerprints are ever sent off the node (slice 3), they must be an HMAC
+ * keyed by the network profile instead.
+ */
+export const hash8 = (value: unknown): string =>
+  createHash("sha256").update(ActiveCrypto.canonicalJson(value ?? null)).digest("hex").slice(0, 8);
+
+const at = (config: any, dotted: string): unknown =>
+  dotted.split(".").reduce((v: any, k) => (v !== null && typeof v === "object" ? v[k] : undefined), config);
+
+const sizeOf = (v: unknown): number =>
+  Array.isArray(v) ? v.length : v && typeof v === "object" ? Object.keys(v).length : typeof v === "string" ? v.length : 0;
+
+/** A name that is not an address, a URL or anything long */
+const plainName = (n: unknown): n is string =>
+  typeof n === "string" &&
+  n.length <= 64 &&
+  !/[\/@\s]/.test(n) &&
+  !/^[\d.]+(:\d+)?$/.test(n) &&
+  !/:\d+$/.test(n) &&
+  !n.includes("://");
+
+/**
+ * One field reduced as asked. Returns undefined when the field is absent
+ * (except `present`), and "[not shown]" when the path is named like a
+ * secret (anything but `present`) or an address (a value or names).
+ */
+export const reduceField = (config: any, field: DriftField): unknown => {
+  const children = field.path.endsWith(".*");
+  const dotted = children ? field.path.slice(0, -2) : field.path;
+  const value = at(config, dotted);
+  const segments = dotted.split(".");
+  const secret = segments.some((seg) => SECRET_NAME.test(seg));
+  const sensitive = secret || segments.some(addressNamed);
+  if (field.as === "present") return value !== undefined && value !== null && value !== false;
+  if (secret) return value === undefined ? undefined : "[not shown]";
+  switch (field.as) {
+    case "value":
+      if (value === undefined) return undefined;
+      if (sensitive) return "[not shown]";
+      if (typeof value === "number" || typeof value === "boolean" || value === null) return value;
+      if (typeof value === "string" && plainName(value)) return value;
+      return "[not shown]";
+    case "booleans": {
+      if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+      const out: Record<string, boolean> = {};
+      for (const k of Object.keys(value).sort()) {
+        if (typeof (value as any)[k] === "boolean") out[k] = (value as any)[k];
+      }
+      return out;
+    }
+    case "keys":
+      // Key names under an address-named path can be addresses
+      if (value !== undefined && segments.some(addressNamed)) return "[not shown]";
+      if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+      return Object.keys(value).filter(plainName).sort();
+    case "sorted-names": {
+      if (value === undefined) return undefined;
+      if (sensitive) return "[not shown]";
+      const names = Array.isArray(value) ? value : value && typeof value === "object" ? Object.keys(value) : [];
+      return names.filter(plainName).sort();
+    }
+    case "length":
+    case "count":
+      return value === undefined ? undefined : sizeOf(value);
+    case "length+hash8":
+    case "count+hash8": {
+      if (value === undefined) return undefined;
+      const size = { [field.as.split("+")[0]]: sizeOf(value) };
+      return sensitive ? size : { ...size, hash8: hash8(value) };
+    }
+    default:
+      return undefined;
+  }
+};
+
+/** The fields reduced, keyed by `path` (with `:as` when one path is shown two ways) */
+export const reduceConfig = (config: any, fields: DriftField[] = DEFAULT_DRIFT_FIELDS): Record<string, unknown> => {
+  const out: Record<string, unknown> = {};
+  for (const field of fields) {
+    const key = out[field.path] === undefined ? field.path : `${field.path}:${field.as}`;
+    const reduced = reduceField(config, field);
+    if (reduced !== undefined) out[key] = reduced;
+  }
+  return out;
+};
+
+export interface PublicConfig {
+  schema: 1;
+  writtenAt: string;
+  /** First 8 hex of sha256 over the canonical JSON of `fields` (owners only; see hash8) */
+  fingerprint: string;
+  fields: Record<string, unknown>;
+  role: {
+    supernode: boolean;
+    hybrid: boolean;
+    territorial: boolean;
+    remote: boolean;
+    p2pStream: boolean;
+  };
+  node: { build: number; chain: number | string | null; port: number | null };
+  store: { port: number | null; databases: string[]; events?: string | null };
+  dashboard: { exposeVolatile: boolean };
+  /** This node's own neighbourhood entry: what another node needs to add it */
+  self?: NeighbourEntry | null;
+}
+
+/** A neighbourhood entry as the node reads one: public keys and its own address only */
+export interface NeighbourEntry {
+  identity: { type: string; public: string };
+  attest?: { type: string; public: string };
+  host: string;
+  port: string;
+}
+
+/**
+ * A public key as the entry lists it, parsed and written again as SPKI PEM.
+ * Anything naming a private key, not a PEM public key block, not parsing as
+ * a public key, of a type other than rsa or ed25519 (the node identity
+ * types), or of another type than it says is refused.
+ */
+const publicKey = (k: any): { type: string; public: string } | undefined => {
+  if (!k || typeof k.type !== "string" || typeof k.public !== "string") return undefined;
+  const pem = k.public.trim();
+  if (/PRIVATE/i.test(pem) || !/^-----BEGIN PUBLIC KEY-----[\s\S]+-----END PUBLIC KEY-----$/.test(pem)) return undefined;
+  try {
+    const key = createPublicKey({ key: pem, format: "pem" });
+    if (key.type !== "public") return undefined;
+    const expected: Record<string, string> = { rsa: "rsa", ed25519: "ed25519" };
+    if (!Object.prototype.hasOwnProperty.call(expected, k.type) || key.asymmetricKeyType !== expected[k.type]) return undefined;
+    return { type: k.type, public: String(key.export({ type: "spki", format: "pem" })).trim() };
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * This node's own entry in its neighbourhood: the one whose `host:port` is
+ * the node's `host` setting. Public keys only (a private key in the entry is
+ * never copied), and nothing of any other entry. Null when it is not found.
+ */
+export const selfEntry = (config: any): NeighbourEntry | null => {
+  const list: any[] = Array.isArray(config?.neighbourhood) ? config.neighbourhood : [];
+  const own = list.find((n) => n && `${n.host}:${n.port}` === String(config?.host ?? ""));
+  const identity = publicKey(own?.identity);
+  if (!own || !identity) return null;
+  const attest = publicKey(own.attest);
+  return { identity, ...(attest ? { attest } : {}), host: String(own.host), port: String(own.port) };
+};
+
+const portOf = (hostPort: unknown): number | null => {
+  const m = /:(\d+)$/.exec(String(hostPort ?? ""));
+  return m ? Number(m[1]) : null;
+};
+
+/**
+ * What the node publishes for the agent: role, ports on this machine,
+ * database names and the reduced fields. Never a token, URL, credential or
+ * private key, and no neighbour's host. The one address and the public keys
+ * it carries are this node's own neighbourhood entry (`self`), which the
+ * owner hands to other nodes so they can add this one.
+ */
+export const publicConfig = (config: any, fields: DriftField[] = DEFAULT_DRIFT_FIELDS, now = new Date()): PublicConfig => {
+  const reduced = reduceConfig(config, fields);
+  const db = config?.db ?? {};
+  const selfhost = db.selfhost && typeof db.selfhost === "object" ? db.selfhost : undefined;
+  const hybrid = !!config?.hybrid && config.hybrid.enabled !== false;
+  const chain = config?.chain?.id;
+  return {
+    schema: 1,
+    writtenAt: now.toISOString(),
+    fingerprint: hash8(reduced),
+    fields: reduced,
+    role: {
+      supernode: hybrid,
+      hybrid,
+      territorial: config?.security?.territorial !== false,
+      remote: config?.remote === true,
+      p2pStream: config?.p2pStream !== false,
+    },
+    node: {
+      build: Number(config?.build) || 0,
+      chain: typeof chain === "number" || (typeof chain === "string" && plainName(chain)) ? chain : null,
+      port: portOf(config?.host),
+    },
+    store: {
+      port: selfhost && Number(selfhost.port) ? Number(selfhost.port) : null,
+      databases: [db.database, db.event, db.error].filter(plainName),
+      events: plainName(db.event) ? db.event : null,
+    },
+    dashboard: { exposeVolatile: config?.dashboard?.exposeVolatile === true },
+    self: selfEntry(config),
+  };
+};
+
+/** Where the node writes the public config, relative to its folder */
+export const PUBLIC_CONFIG_FILE = "owner/config.public.json";
+
+/**
+ * Written by the node at start and on admin-reload when `dashboard.enabled`
+ * is set: to a temporary file, then renamed, so the agent never reads half
+ * of one. Mode 0640, for the agent user through the al-agent group.
+ */
+export const writePublicConfig = (config: any, file: string = config?.dashboard?.publicConfig ?? PUBLIC_CONFIG_FILE): string => {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(publicConfig(config), null, 2), { mode: 0o640 });
+  fs.renameSync(tmp, file);
+  return file;
+};
+
+/** Removes the public config (a missing file is fine), so a stale one is not read after the dashboard is turned off */
+export const removePublicConfig = (config: any, file: string = config?.dashboard?.publicConfig ?? PUBLIC_CONFIG_FILE): void => {
+  fs.rmSync(file, { force: true });
+};
+
+/**
+ * What the node does at start and at each reload: removes the public config
+ * when the dashboard is off, writes it when on, and removes it when the
+ * write fails (then throws), so a file from before is never left to be trusted.
+ */
+export const syncPublicConfig = (config: any, file?: string): void => {
+  if (config?.dashboard?.enabled !== true) return removePublicConfig(config, file);
+  try {
+    writePublicConfig(config, file);
+  } catch (e) {
+    try {
+      removePublicConfig(config, file);
+    } catch {
+      // The write error is the one to report
+    }
+    throw e;
+  }
+};
