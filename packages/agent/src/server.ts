@@ -634,6 +634,10 @@ export class AgentServer {
       return this.send(res, 429, { error: "too many copies in a minute" });
     }
     const pub = this.collect.publicConfig();
+    if (pub && this.collect.publicConfigStale()) {
+      this.audit.append({ owner, action: "entry.copy", request: { method: "GET", path: url.slice(0, 256) }, result: 409 });
+      return this.send(res, 409, { asOf: new Date().toISOString(), error: "the public config is from before the node's last start, or the node is not running; start the node and try again" });
+    }
     const self = pub?.self ?? null;
     this.audit.append({ owner, action: "entry.copy", request: { method: "GET", path: url.slice(0, 256) }, result: self ? 200 : 404 });
     if (!self) {

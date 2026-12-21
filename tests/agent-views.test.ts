@@ -581,8 +581,19 @@ describe("Node agent, slice 2 views", () => {
       expect(r.body.entry).to.deep.equal({ identity: { type: "rsa", public: PEM("self-key") }, host: "10.0.0.11", port: "5260" });
       expect(JSON.stringify(r.body)).to.not.include("10.0.0.12");
       expect(auditTail(1)[0]).to.include({ action: "entry.copy", result: 200 });
+      // A public config from before the node's last start (here: no node pid) is not used
+      const pid = path.join(dir, ".PID");
+      fs.writeFileSync(pid, "{}");
+      try {
+        const stale = await request("/o/entry");
+        expect(stale.status).to.equal(409);
+        expect(stale.body).to.not.have.property("entry");
+        expect(auditTail(1)[0]).to.include({ action: "entry.copy", result: 409 });
+      } finally {
+        fs.writeFileSync(pid, JSON.stringify({ activeledger: process.pid }));
+      }
       let status = 200;
-      for (let i = 0; i < 10; i++) status = (await request("/o/entry")).status;
+      for (let i = 0; i < 9; i++) status = (await request("/o/entry")).status;
       expect(status).to.equal(429);
     });
   });
