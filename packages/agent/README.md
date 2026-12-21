@@ -6,6 +6,11 @@ A read-only status service for the owner of an Activeledger node, and a small st
 
 The agent is **off** unless its own config says `"enabled": true`. It changes nothing on the node: every route is a signed `GET`.
 
+## Requirements
+
+- Node.js 24 or later.
+- On Linux, glibc 2.38 or later: the node and its storage service use uWebSockets.js, whose binaries need it (Debian 13, Ubuntu 24.04, RHEL 10 or later; an older distribution needs a container).
+
 ## Running it
 
 At the node, in the node's folder:
@@ -40,6 +45,7 @@ activeagent audit-verify
 ```
 
 - The agent listens on loopback. A private address (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7) needs `allowPrivateBind: true`. It never listens on every interface.
+- `port` must be a number from 1 to 65535.
 - `node` must be a loopback URL.
 - It answers only requests whose `Host` is its own address, `localhost`, `127.0.0.1` or `[::1]` on its port, or one listed in `allowHosts`.
 - `listen()` refuses to start unless `enabled` is true, whoever calls it.
@@ -112,9 +118,13 @@ The page makes an Ed25519 key in the browser (WebCrypto, not extractable) and sh
 - `activeagent audit-verify` checks every segment. `GET /o/audit` checks only what was added since its last call and returns `chain: {ok, count, head: {seq, hash}, first, breaks: [...]}` with the entries, broken or not, and `fullVerify: {time, chain}`, the whole-chain check run at start (every segment) and each hour (the current file and any segment whose size, times or inode changed since `agent/audit.jsonl.verified` recorded it clean; every segment is read again a day after it was checked).
 - The chain cannot show lines removed from its end. The page keeps the last `{first, seq, hash}` it saw in the browser (`first` is the hash of entry 1) and warns when the head goes backwards or changes, or the log starts from another first entry; the warning stays until the Acknowledge button is used.
 
+- While the chain is broken (by the check at start, the hourly check, or the last `/o/audit` check) the page shows a warning at the top, `/o/whoami` and `/o/audit` return `chainBroken: true`, and volatile reads are refused. Approval routes added later are refused the same way.
+- An owners file that cannot be used (a link, not a plain file, too large, not JSON) pins no one and is written as `owners.unreadable`, once for each reason and again at most every 10 minutes.
+- The audit lock: one older than 30 s is stale; an empty or unreadable one after 2 s; one held by another user's process (the pid answers EPERM) after 5 s.
+
 ## Routes and where each reads from
 
-All routes return `asOf`. Nothing is read more often than shown, whatever the number of callers.
+All routes return `asOf`, the time of the answer. Routes that read through a cache also return `readAt` and `ageSeconds`, when the data itself was read: `/o/status`, `/o/connections` and `/o/transactions` (the node status) and `/o/store`. `/o/status` says `up: false` when the read fails or the last good read is over 15 s old. Nothing is read more often than shown, whatever the number of callers.
 
 | Route | Reads | How often |
 |---|---|---|
@@ -143,4 +153,4 @@ The fingerprint is the first 8 hex characters of the sha256 of the reduced field
 
 ## Volatile data
 
-Any request whose path or query names volatile data, in any case or encoding, is refused with 403 unless the node config sets `dashboard.exposeVolatile: true`. When it is set, each such request is written to the audit log as `volatile.read`. In this slice no route returns ledger documents.
+Any request whose path or query names volatile data, in any case or encoding, is refused with 403 unless the node config sets `dashboard.exposeVolatile: true`, the public config was written since the node last started, the node pid in `.PID` is a running process that started before `.PID` was written (on Linux from `/proc/<pid>/stat`; a pid that is gone or cannot be checked counts as not running), and the audit log's chain is intact. When it is set, each such request is written to the audit log as `volatile.read`. In this slice no route returns ledger documents.
