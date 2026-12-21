@@ -105,6 +105,7 @@ const main = async (args: string[]): Promise<number> => {
       await agent.listen();
       const chain = agent.startChain!;
       console.log(`audit chain ${chain.ok ? "intact" : `broken (${chain.breaks.length} breaks)`}, ${chain.count} entries`);
+      if (config.acceptSignatureV1) console.error("warning: acceptSignatureV1 is on; version 1 signatures are not bound to this agent and could be replayed to another");
       console.log(`activeagent listening on ${config.host}:${config.port}`);
       const stop = () => agent.close().then(() => process.exit(0));
       process.on("SIGINT", stop);
