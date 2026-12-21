@@ -124,8 +124,7 @@ export class UpdaterServer {
         case "/start":
           return send(res, 202, await this.updater.start(body?.approval));
         case "/revoke":
-          this.updater.revoke(String(body?.approvalId ?? ""), body?.nonce);
-          return send(res, 200, { ok: true });
+          return send(res, 200, { ok: true, ...this.updater.revoke(String(body?.approvalId ?? ""), body?.nonce) });
         case "/cancel":
           return send(res, 200, { run: this.updater.cancel(String(body?.runId ?? "")) });
         case "/attest":

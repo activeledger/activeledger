@@ -161,12 +161,15 @@ export class UpdatesClient {
   }
 
   /** Tells the updater that an owner cancelled an update or rollback approval */
-  public async revoke(record: { id: string; nonce: string; action: string }, owner: PasskeyOwner): Promise<boolean> {
+  public async revoke(record: { id: string; nonce: string; action: string }, owner: PasskeyOwner): Promise<boolean | { notified: true; used: boolean; runId: string | null; runCancelled: boolean }> {
     if (!this.enabled() || !UPDATER_ACTIONS.includes(record.action)) return true;
     try {
       const r = await this.call("POST", "/revoke", { approvalId: record.id, nonce: record.nonce });
-      this.audit.append({ owner: { label: owner.label, keyHash: owner.keyHash, via: "session" }, action: "update.revoke", result: r.status, detail: record.id });
-      return r.status === 200;
+      const b = (r.body ?? {}) as any;
+      const detail = `${record.id}${b.used ? `, already used${b.runId ? ` by run ${b.runId}${b.runCancelled ? ", cancelled" : ", past apply"}` : ""}` : ""}`;
+      this.audit.append({ owner: { label: owner.label, keyHash: owner.keyHash, via: "session" }, action: "update.revoke", result: r.status, detail });
+      if (r.status !== 200) return false;
+      return { notified: true, used: b.used === true, runId: typeof b.runId === "string" ? b.runId : null, runCancelled: b.runCancelled === true };
     } catch (e: any) {
       this.audit.append({ owner: { label: owner.label, keyHash: owner.keyHash, via: "session" }, action: "update.revoke", result: "unreachable", detail: `${record.id}: ${String(e?.message ?? e)}`.slice(0, 240) });
       return false;

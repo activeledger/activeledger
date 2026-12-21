@@ -254,7 +254,9 @@ document.addEventListener("click", async (e) => {
     const viaUpdater = apply && (apply.dataset.applyAction === "update" || apply.dataset.applyAction === "rollback");
     const r = await postJson(viaUpdater ? "/o/updates/start" : apply ? "/o/approve/apply" : "/o/approve/cancel", { id: (apply || cancel).dataset[apply ? "applyId" : "cancelId"] });
     const ok = r.status === 200 || (viaUpdater && r.status === 202);
-    $("approvals-msg").textContent = ok ? (r.body.inviteCode ? `Invite code (shown once, valid 24 hours): ${r.body.inviteCode}` : viaUpdater ? "Started: see the Updates tab." : apply ? "Done." : "Cancelled.") : r.body.error;
+    const u = r.body && r.body.updater;
+    const cancelled = !u || !u.used ? "Cancelled." : u.runCancelled ? `Cancelled. The updater had started run ${u.runId}; it stops before apply.` : u.runId ? `Cancelled, but the updater's run ${u.runId} has reached apply: it finishes or rolls back on its own.` : "Cancelled, but the updater had already used this approval: see the Updates tab.";
+    $("approvals-msg").textContent = ok ? (r.body.inviteCode ? `Invite code (shown once, valid 24 hours): ${r.body.inviteCode}` : viaUpdater ? "Started: see the Updates tab." : apply ? "Done." : cancelled) : r.body.error;
   }
   refreshApprovals().catch(() => {});
 });

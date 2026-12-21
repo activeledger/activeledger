@@ -426,6 +426,8 @@ export class Approvals {
 
   /** Marks an approval used and writes it to the audit log */
   public markUsed(owner: PasskeyOwner, record: ApprovalRecord, detail = `approval ${record.id}, target ${record.target}`): void {
+    // An owner's cancel stands: the record stays cancelled
+    if (record.state === "cancelled") return;
     record.state = "used";
     record.usedAt = new Date(this.now()).toISOString();
     record.endedBy = { keyHash: owner.keyHash, label: owner.label };

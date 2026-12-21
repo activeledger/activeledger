@@ -662,8 +662,17 @@ describe("Node agent passkeys and approvals", () => {
         let revoked = "";
         await updater.start(revived).catch((e: any) => (revoked = e.code));
         expect(revoked).to.equal("REVOKED");
+        // The updater started on it before the owner's cancel reached the agent: the cancel says so, and the record stays cancelled
+        const third = await approve(cookie1, owner1, { action: "update", target: proposal.body.target, params: { component: "engine", version: "5.15.0", integrity } });
+        const raced = agent.approvals.get(third.body.approval.id)!;
+        await updater.start(JSON.parse(JSON.stringify(raced))).catch(() => undefined);
+        const late = await call("/o/approve/cancel", { body: { id: third.body.approval.id }, cookie: cookie1 });
+        expect(late.body.updater).to.include({ used: true });
+        agent.approvals.markUsed({ label: "t", keyHash: "k", roles: ["approve"] } as any, raced);
+        expect(agent.approvals.get(third.body.approval.id)!.state).to.equal("cancelled");
+        await updater.settled();
         const view = await call("/o/updates", { cookie: cookie1 });
-        expect(view.body.run).to.include({ approvalId: r.body.approval.id });
+        expect(view.body.run).to.include({ approvalId: third.body.approval.id });
         expect(view.body.logChain).to.include({ ok: true, mirrorBroken: false });
         expect(audit().some((e) => e.action === "update.step" && String(e.detail).startsWith("update.approved"))).to.equal(true);
         expect(audit().some((e) => e.action === "update" && String(e.detail).includes("updater run"))).to.equal(true);

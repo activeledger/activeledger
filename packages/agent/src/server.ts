@@ -800,7 +800,12 @@ export class AgentServer {
         const r = this.approvals.cancel(s.owner, body);
         const record = r.status === 200 ? this.approvals.get(body?.id) : undefined;
         // The updater refuses a cancelled update or rollback approval from now on
-        if (record) (r.body as any).updaterNotified = await this.updates.revoke(record, s.owner);
+        if (record) {
+          const told = await this.updates.revoke(record, s.owner);
+          (r.body as any).updaterNotified = told !== false;
+          // Whether the updater had already started a run on it, and whether that run was stopped
+          if (typeof told === "object") (r.body as any).updater = { used: told.used, runId: told.runId, runCancelled: told.runCancelled };
+        }
         return this.reply(res, r);
       }
       case "/o/updates/propose":

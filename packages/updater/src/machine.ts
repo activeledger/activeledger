@@ -435,10 +435,24 @@ export class Updater {
    * revocation can only refuse, so it needs no signature; the agent's audit
    * entry names the owner.
    */
-  public revoke(approvalId: string, nonce: string): void {
+  public revoke(approvalId: string, nonce: string): { used: boolean; runId: string | null; runCancelled: boolean } {
     if (typeof nonce !== "string" || !/^[A-Za-z0-9_-]{8,64}$/.test(nonce)) throw new UpdateError("BAD_REQUEST", "nonce is required", 400);
     this.revoked.add(nonce);
-    this.write("approval.revoke", "ok", `approval ${String(approvalId).slice(0, 40)}`);
+    // A run already started on this approval is cancelled when it has not reached apply
+    const used = this.nonces.has(nonce);
+    const run = this.state.run;
+    let runId: string | null = null;
+    let runCancelled = false;
+    if (run && run.nonce === nonce && run.outcome === "running") {
+      runId = run.id;
+      if (!["apply", "health", "rolling-back"].includes(run.phase)) {
+        run.cancelRequested = true;
+        runCancelled = true;
+        this.save();
+      }
+    }
+    this.write("approval.revoke", "ok", `approval ${String(approvalId).slice(0, 40)}${used ? `, already used${runId ? ` by run ${runId}${runCancelled ? ", cancelled" : ", past apply"}` : ""}` : ""}`);
+    return { used, runId, runCancelled };
   }
 
   /** A build raise is never part of an update */
