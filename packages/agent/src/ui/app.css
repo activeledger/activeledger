@@ -139,6 +139,9 @@ button.link { background: none; border: 0; padding: 0; color: var(--accent); cur
 .drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(480px, 100%); background: var(--panel); border-left: 1px solid var(--line); z-index: 31; padding: 14px 18px calc(18px + env(safe-area-inset-bottom)); overflow-y: auto; box-shadow: -8px 0 24px #0004; }
 .drawer[hidden], .scrim[hidden] { display: none; }
 .drawer .kv dd { overflow-wrap: anywhere; }
+.drawer .bar { flex-wrap: nowrap; align-items: flex-start; }
+.drawer .bar h2 { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 16px; padding-top: 10px; }
+.drawer .bar .grow { display: none; }
 @media (max-width: 900px) {
   .tabs { position: fixed; top: auto; bottom: 0; left: 0; right: 0; border-top: 1px solid var(--line); border-bottom: 0; justify-content: space-around; padding: 4px 4px calc(4px + env(safe-area-inset-bottom)); z-index: 6; }
   .tabs button { flex-direction: column; gap: 0; font-size: 12px; min-width: 0; flex: 1; padding: 4px 0; }

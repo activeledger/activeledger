@@ -141,7 +141,7 @@ const onLive = (m) => {
 
 const childLine = (c) => {
   const [label, tone] = KIND[c.kind] || [c.kind, ""];
-  const what = c.kind === "event" ? [c.name, c.phase].filter(Boolean).join(" · ") : c.kind === "resent" ? `sent again as ${short(c.to)}` : c.kind === "committed" ? (c.votes ? `${c.votes.yes} yes, ${c.votes.no} no` : "") : "";
+  const what = c.kind === "event" ? [c.name, c.phase].filter(Boolean).join(" · ") : c.kind === "resent" ? `sent again as ${short(c.to)}` : c.kind === "committed" ? (c.votes ? `${c.votes.yes} yes, ${c.votes.no} no` : "") : c.kind === "node" ? c.name || short(c.id) : "";
   return `<span class="tag ${tone}">${esc(label)}</span> <span>${esc(what)}</span>${c.note ? ` <span class="muted">${esc(c.note)}</span>` : ""}<span class="muted when">${esc(when(c.seen || c.time))}</span>`;
 };
 const details = (key) => `<button type="button" class="btn ghost small" data-detail="${esc(key)}">Details</button>`;
@@ -212,7 +212,7 @@ $("live-clear").addEventListener("click", () => {
 });
 
 // ---- Explorer: read only, through the agent's allow-listed proxy
-const ex = { dbs: null, db: "", mode: "docs", cursor: [null], page: 0, rows: [], roles: {} };
+const ex = { dbs: null, db: "", mode: "", cursor: [null], page: 0, rows: [], roles: {} };
 const MODES = { ledger: [["streams", "Streams"], ["docs", "All documents"]], events: [["umid", "Transactions"], ["fail", "Failed"], ["docs", "All documents"]], other: [["docs", "Documents"]] };
 const PAGE = 50;
 
