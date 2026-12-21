@@ -25,9 +25,9 @@ import * as fs from "fs";
 import * as http from "http";
 import * as path from "path";
 import { ContractScope } from "@activeledger/activeutilities";
-import { AgentConfig, bindRefusal, nodePath, nodeRefusal } from "./config";
+import { AgentConfig, HostAccess, PROCESS_ACCESS, bindRefusal, nodePath, nodeRefusal, startRefusal } from "./config";
 import { Owner, OwnerAuth, loadOwners } from "./auth";
-import { AuditLog } from "./audit";
+import { AuditInput, AuditLog, ChainCheck } from "./audit";
 import { Collectors } from "./collect";
 
 const STATUS_NAMES = ["unrecognised", "pairing", "recognised", "unstable", "stable"];
@@ -59,8 +59,9 @@ const REFUSALS_PER_MINUTE = 30;
 
 /**
  * The read-only agent. Every `/o/*` route needs an owner-signed request
- * (OwnerAuth), answers GET only, and is written to the audit log with the
- * owner's key hash.
+ * (OwnerAuth) and answers GET only. The audit log gets each owner's first
+ * read of a route (and result) in each hour, every volatile read, and
+ * refusals up to REFUSALS_PER_MINUTE.
  */
 export class AgentServer {
   public readonly auth: OwnerAuth;
@@ -70,8 +71,15 @@ export class AgentServer {
   private owners: Owner[] = [];
   private ownersRead = 0;
   private refusals = { minute: 0, count: 0 };
+  private readsLogged = { hour: 0, keys: new Set<string>() };
+  /** The chain check made at start */
+  public startChain?: ChainCheck;
 
-  constructor(private config: AgentConfig, private uiDir: string = __dirname) {
+  constructor(
+    private config: AgentConfig,
+    private uiDir: string = __dirname,
+    private access: HostAccess = PROCESS_ACCESS
+  ) {
     this.auth = new OwnerAuth(() => this.currentOwners(), config.windowSeconds);
     this.audit = new AuditLog(nodePath(config, config.audit));
     this.collect = new Collectors(config);
@@ -92,11 +100,17 @@ export class AgentServer {
   }
 
   public listen(): Promise<http.Server> {
-    const refusal = bindRefusal(this.config) ?? nodeRefusal(this.config);
+    const refusal = !this.config.enabled
+      ? 'the agent is off; set "enabled": true in its config file'
+      : (bindRefusal(this.config) ?? nodeRefusal(this.config) ?? startRefusal(this.config, this.access));
     if (refusal) return Promise.reject(new Error(refusal));
+    this.startChain = this.audit.start();
     this.server = http.createServer((req, res) => {
       this.handle(req, res).catch(() => this.send(res, 500, { error: "internal error" }));
     });
+    // A slow or idle client cannot hold a connection open
+    this.server.headersTimeout = 5000;
+    this.server.requestTimeout = 10000;
     return new Promise((resolve, reject) => {
       this.server!.once("error", reject);
       this.server!.listen(this.config.port, this.config.host, () => resolve(this.server!));
@@ -123,17 +137,34 @@ export class AgentServer {
     res.end(JSON.stringify(body));
   }
 
-  private refused(keyHash: string | undefined, method: string, url: string, status: number, reason: string): void {
+  /** Refusals are written up to REFUSALS_PER_MINUTE */
+  private refused(owner: AuditInput["owner"], method: string, url: string, status: number, reason: string): void {
     const minute = Math.floor(Date.now() / 60000);
     if (this.refusals.minute !== minute) this.refusals = { minute, count: 0 };
     if (++this.refusals.count > REFUSALS_PER_MINUTE) return;
-    this.audit.append({
-      owner: { keyHash: typeof keyHash === "string" ? keyHash.slice(0, 64) : null },
-      action: "refused",
-      request: { method, path: url.slice(0, 256) },
-      result: status,
-      detail: reason,
-    });
+    this.audit.append({ owner, action: "refused", request: { method, path: url.slice(0, 256) }, result: status, detail: reason });
+  }
+
+  /** True the first time in this hour that an owner reads a route with this result */
+  private firstReadThisHour(keyHash: string, route: string, status: number): boolean {
+    const hour = Math.floor(Date.now() / 3600000);
+    if (this.readsLogged.hour !== hour) this.readsLogged = { hour, keys: new Set() };
+    const key = `${keyHash} ${route} ${status}`;
+    if (this.readsLogged.keys.has(key)) return false;
+    this.readsLogged.keys.add(key);
+    return true;
+  }
+
+  /** An Origin header, when sent, must be this agent as the browser reached it */
+  private originRefused(req: http.IncomingMessage, host: string): boolean {
+    const origin = header(req, "origin");
+    if (origin === undefined) return false;
+    try {
+      const u = new URL(origin);
+      return !((u.protocol === "http:" || u.protocol === "https:") && u.host.toLowerCase() === host);
+    } catch {
+      return true;
+    }
   }
 
   /** Volatile data is shown only when the node's own config says so */
@@ -149,6 +180,13 @@ export class AgentServer {
       return this.send(res, 421, { error: "unknown host" });
     }
 
+    if (method === "OPTIONS") {
+      // No CORS: nothing is allowed cross-origin, and nothing here is written to the audit log
+      res.writeHead(204, SECURITY_HEADERS);
+      res.end();
+      return;
+    }
+
     const pathname = url.split("?")[0];
     const ui = UI_FILES[pathname];
     if (ui && method === "GET") {
@@ -161,40 +199,60 @@ export class AgentServer {
       return this.send(res, 404, { error: "not found" });
     }
 
+    // A page from another origin gets nothing, and is not written to the audit log
+    if (this.originRefused(req, host)) {
+      return this.send(res, 403, { error: "forbidden" });
+    }
+    // Every route is a GET: a request body is refused unread
+    if ((req.headers["content-length"] ?? "0") !== "0" || req.headers["transfer-encoding"] !== undefined) {
+      this.refused({ keyHash: null }, method, url, 413, "request body");
+      res.setHeader("Connection", "close");
+      return this.send(res, 413, { error: "request bodies are not accepted" });
+    }
+
     // Authenticate before anything else, so an unsigned caller learns nothing
-    const body = await readBody(req);
     const result = this.auth.check(
       {
         key: header(req, "x-owner-key"),
         timestamp: header(req, "x-owner-timestamp"),
         signature: header(req, "x-owner-request-signature"),
+        version: header(req, "x-owner-signature-version"),
       },
-      { method, host, path: url, body }
+      { method, host, path: url, body: "" }
     );
     if (!result.ok) {
-      this.refused(result.keyHash, method, url, result.status, result.reason);
+      // The key hash only when it is pinned here; never a value the caller chose
+      this.refused(
+        result.unpinned ? { keyHash: null, claimed: "unpinned" } : { keyHash: result.keyHash ?? null },
+        method,
+        url,
+        result.status,
+        result.reason
+      );
       res.setHeader("x-agent-time", String(Date.now()));
       return this.send(res, result.status, { error: result.status === 403 ? "forbidden" : "unauthorised" });
     }
     const owner = { label: result.owner.label, keyHash: result.owner.keyHash };
 
     if (method !== "GET") {
-      this.audit.append({ owner, action: "refused", request: { method, path: url }, result: 405, detail: "read only" });
+      this.refused(owner, method, url, 405, "read only");
       return this.send(res, 405, { error: "read only" });
     }
 
     if (ContractScope.mentionsVolatileSquashed(url)) {
       if (!this.volatileExposed()) {
-        this.audit.append({ owner, action: "refused", request: { method, path: url }, result: 403, detail: "volatile data is not exposed" });
+        this.refused(owner, method, url, 403, "volatile data is not exposed");
         return this.send(res, 403, { error: "volatile data is not exposed on this node" });
       }
-      this.audit.append({ owner, action: "volatile.read", request: { method, path: url }, result: "allowed" });
+      this.audit.append({ owner, action: "volatile.read", request: { method, path: url.slice(0, 256) }, result: "allowed" });
     }
 
     const query = new URL(url, "http://agent").searchParams;
     const route = ROUTES[pathname];
     if (!route) {
-      this.audit.append({ owner, action: "read", request: { method, path: url }, result: 404 });
+      if (this.firstReadThisHour(owner.keyHash, pathname, 404)) {
+        this.audit.append({ owner, action: "read", request: { method, path: url.slice(0, 256) }, result: 404 });
+      }
       return this.send(res, 404, { error: "not found" });
     }
     let status = 200;
@@ -205,7 +263,9 @@ export class AgentServer {
       status = 502;
       content = { error: "source not readable", detail: String(e?.message ?? e).slice(0, 120) };
     }
-    this.audit.append({ owner, action: "read", request: { method, path: url }, result: status });
+    if (this.firstReadThisHour(owner.keyHash, pathname, status)) {
+      this.audit.append({ owner, action: "read", request: { method, path: url.slice(0, 256) }, result: status });
+    }
     this.send(res, status, { asOf: new Date().toISOString(), ...content });
   }
 
@@ -246,24 +306,6 @@ const header = (req: http.IncomingMessage, name: string): string | undefined => 
   const v = req.headers[name];
   return typeof v === "string" ? v : undefined;
 };
-
-/** Reads a small body (signed requests bind its hash); GET routes expect none */
-const readBody = (req: http.IncomingMessage, max = 64 * 1024): Promise<string> =>
-  new Promise((resolve, reject) => {
-    let size = 0;
-    const chunks: Buffer[] = [];
-    req.on("data", (c: Buffer) => {
-      size += c.length;
-      if (size > max) {
-        req.destroy();
-        reject(new Error("body too large"));
-        return;
-      }
-      chunks.push(c);
-    });
-    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
-    req.on("error", reject);
-  });
 
 type Route = (agent: AgentServer, query: URLSearchParams, owner: Owner) => Promise<any>;
 

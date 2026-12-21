@@ -77,14 +77,24 @@ export const addOwner = (
     publicPem,
     roles: owner.roles ?? ["read"],
   };
-  const current = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : { owners: [] };
+  const existing = fs.existsSync(file) ? fs.statSync(file) : undefined;
+  const current = existing ? JSON.parse(fs.readFileSync(file, "utf8")) : { owners: [] };
   const owners = (Array.isArray(current.owners) ? current.owners : []).filter(
     (o: any) => o?.keyHash !== entry.keyHash
   );
   owners.push(entry);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify({ owners }, null, 2), { mode: 0o600 });
+  // 0640: the agent reads it through the al-agent group and never writes it
+  fs.writeFileSync(tmp, JSON.stringify({ owners }, null, 2), { mode: 0o640 });
+  if (existing) {
+    try {
+      // Run as root (sudo), keep the file's owner and group
+      fs.chownSync(tmp, existing.uid, existing.gid);
+    } catch {
+      // Not root: the file is ours already
+    }
+  }
   fs.renameSync(tmp, file);
   return entry;
 };
@@ -93,15 +103,19 @@ export interface AuthHeaders {
   key?: string;
   timestamp?: string;
   signature?: string;
+  /** `x-owner-signature-version`: "2" for the length-prefixed text; absent for version 1 */
+  version?: string;
 }
 
+/** `keyHash` is set only when the request names a pinned key; `unpinned` when it names any other */
 export type AuthResult =
   | { ok: true; owner: Owner }
-  | { ok: false; status: number; reason: string; keyHash?: string };
+  | { ok: false; status: number; reason: string; keyHash?: string; unpinned?: boolean };
 
 /**
  * Owner-signed requests. The headers carry the key hash, a timestamp and a
- * signature over the request (ActiveCrypto.signBoundRequest): its method,
+ * signature over the request (ActiveCrypto.signBoundRequest, version 2 when
+ * `x-owner-signature-version: 2` is sent, else version 1): its method,
  * Host, path with query, and body hash, with the key and timestamp. As in
  * HybridApi.authenticate, a signature is valid inside the window and is
  * accepted once.
@@ -128,7 +142,11 @@ export class OwnerAuth {
     }
     const owner = this.owners().find((o) => o.keyHash === key);
     if (!owner) {
-      return { ok: false, status: 401, reason: "key is not pinned on this node", keyHash: key };
+      return { ok: false, status: 401, reason: "key is not pinned on this node", unpinned: true };
+    }
+    const version = headers.version === undefined ? 1 : headers.version === "2" ? 2 : undefined;
+    if (!version) {
+      return { ok: false, status: 401, reason: "unknown signature version", keyHash: key };
     }
     const ts = Number(timestamp);
     if (!Number.isFinite(ts) || ts < this.startedAt) {
@@ -141,7 +159,8 @@ export class OwnerAuth {
       { key, timestamp: ts, signature },
       binding,
       this.windowSeconds,
-      now
+      now,
+      version
     );
     if (!verified) {
       return { ok: false, status: 401, reason: "bad signature or timestamp", keyHash: key };

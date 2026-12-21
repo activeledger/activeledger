@@ -90,6 +90,8 @@ const main = async (args: string[]): Promise<number> => {
       }
       const agent = new AgentServer(config);
       await agent.listen();
+      const chain = agent.startChain!;
+      console.log(`audit chain ${chain.ok ? "intact" : `broken (${chain.breaks.length} breaks)`}, ${chain.count} entries`);
       console.log(`activeagent listening on ${config.host}:${config.port}`);
       const stop = () => agent.close().then(() => process.exit(0));
       process.on("SIGINT", stop);

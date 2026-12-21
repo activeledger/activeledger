@@ -46,8 +46,11 @@ export interface AgentConfig {
   node: string;
   /** Written by the node when `dashboard.enabled` is set */
   publicConfig: string;
-  /** Pinned owner keys */
+  /** Pinned owner keys. In a folder the agent user can read but not write */
   owners: string;
+  /** The node's identity file and config: the agent user must not be able to read either */
+  identity: string;
+  nodeConfig: string;
   /** Append-only, hash-chained */
   audit: string;
   /** A log file the supervisor writes the node's output to (optional) */
@@ -67,7 +70,9 @@ export const AGENT_DEFAULTS: AgentConfig = {
   nodeDir: ".",
   node: "http://127.0.0.1:5260",
   publicConfig: "owner/config.public.json",
-  owners: "agent/owners.json",
+  owners: "owner/owners.json",
+  identity: ".identity",
+  nodeConfig: "config.json",
   audit: "agent/audit.jsonl",
   logTailBytes: 256 * 1024,
   windowSeconds: 60,
@@ -136,4 +141,48 @@ export const nodeRefusal = (config: Pick<AgentConfig, "node">): string | undefin
   } catch {
     return "node is not a URL";
   }
+};
+
+/** What the start check asks of the host; injectable so it can be tested */
+export interface HostAccess {
+  uid: () => number | undefined;
+  canRead: (file: string) => boolean;
+  canWrite: (file: string) => boolean;
+}
+
+const accessible = (file: string, mode: number): boolean => {
+  try {
+    fs.accessSync(file, mode);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+export const PROCESS_ACCESS: HostAccess = {
+  uid: () => process.getuid?.(),
+  canRead: (file) => accessible(file, fs.constants.R_OK),
+  canWrite: (file) => accessible(file, fs.constants.W_OK),
+};
+
+/**
+ * The agent runs as its own user (al-agent), apart from the node's: not
+ * root, unable to read the node's identity or config.json, and unable to
+ * change the owners file or its folder. Returns the reason it may not start.
+ */
+export const startRefusal = (config: AgentConfig, access: HostAccess = PROCESS_ACCESS): string | undefined => {
+  if (access.uid() === 0) return "the agent must not run as root; run it as its own user (al-agent)";
+  for (const [name, file] of [
+    ["identity", config.identity],
+    ["config", config.nodeConfig],
+  ]) {
+    if (access.canRead(nodePath(config, file))) {
+      return `the node's ${name} file (${file}) is readable by the agent's user; it must not be`;
+    }
+  }
+  const owners = nodePath(config, config.owners);
+  if (access.canWrite(owners) || access.canWrite(path.dirname(owners))) {
+    return `the owners file (${config.owners}) or its folder is writable by the agent's user; it must be read only to the agent`;
+  }
+  return undefined;
 };
