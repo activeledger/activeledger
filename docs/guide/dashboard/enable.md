@@ -83,7 +83,8 @@ Every other key has a default. The ones you might change:
 | Key | Default | What it does |
 |---|---|---|
 | `enabled` | `false` | The agent does not start unless this is `true` |
-| `host`, `port` | `127.0.0.1`, `5265` | Where it listens. Loopback only; a private address needs `allowPrivateBind: true`. It never listens on every interface |
+| `host`, `port` | `127.0.0.1`, `5265` | Where it listens. Loopback only; a private address needs `allowPrivateBind: true` and `tls` on (next release). It never listens on every interface |
+| `tls` | off | Next release: HTTPS served by the agent, with a self-signed certificate it makes or one you supply. See [HTTPS from the agent](remote.md#https-from-the-agent) |
 | `allowHosts` | `[]` | Extra `Host` names it answers, such as a tunnel's name (see [the tunnel](#5-reach-the-page-with-an-ssh-tunnel)) |
 | `nodeDir` | `.` | The node's folder. Every other relative path is read from here |
 | `node` | `http://127.0.0.1:5260` | The node's API. Must be on loopback |
@@ -168,7 +169,7 @@ ssh -L 9443:127.0.0.1:5265 <node host>
 
 The key the page makes and the audit head it remembers belong to the page's origin (scheme, host and port) in that browser. If you run more than one node, give each its own name, such as `nodea.localhost:9443` and `nodeb.localhost:9444` (browsers resolve `*.localhost` to your own machine), and list each in its own node's `allowHosts`. A different host name or port is a different origin, so a different key to pin.
 
-For access from other devices, see [Reaching it from another device](remote.md) (next release).
+For access from other devices, see [Reaching it from another device](remote.md) (next release): the agent can serve HTTPS itself with a certificate it makes, so a tablet on your network can reach it with no domain and no other program.
 
 ## 6. Pin your first owner key
 
@@ -206,7 +207,8 @@ The agent checks the machine before it opens a port, and refuses to start if any
 | it can write the owners file, or any folder from the owners file up to `/` | Remove its write access. A sticky folder owned by someone else does not count as writable. |
 | the owner folder is missing | Create it, or fix `nodeDir`. |
 | the public config exists and it cannot read it | Check the group and mode of `owner/`. |
-| `host` is not loopback | Set `host` to `127.0.0.1`, or a private address with `allowPrivateBind: true`. |
+| `host` is not loopback | Set `host` to `127.0.0.1`, or a private address with `allowPrivateBind: true` and (next release) `tls` on. |
+| next release: the `tls` section cannot be used, or its certificate is refused | See [HTTPS from the agent](remote.md#https-from-the-agent) and [Troubleshooting](troubleshooting.md#https-next-release). |
 | `node` is not a loopback URL | The node's API must be on the same machine. |
 
 `--skip-group-check` skips the group check. Use none of the skip flags unless you know why.

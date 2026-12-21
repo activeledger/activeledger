@@ -14,6 +14,7 @@ activeagent [start] [--config agent.json] [--skip-identity-check] [--skip-config
 activeagent owner-add --label <name> --pem <public key PEM file> [--type ed25519] [--node-dir <dir> | --owners <path>/owners.json]
 activeagent key-hash <public key PEM file>
 activeagent audit-verify [--config agent.json]
+activeagent tls-info [--config agent.json]
 activeagent help
 ```
 
@@ -64,3 +65,21 @@ Checks every segment of the audit log and prints the result as JSON. Exit 0 when
 ```
 
 See [The audit log](../dashboard/security.md#the-audit-log).
+
+### tls-info
+
+*Next release.* Prints what the agent serves over HTTPS: the mode, the configured names and addresses, the certificate's names, its validity and days left, its SHA-256 fingerprint, the page's URL (on the config's `port`; with a systemd socket, the socket's port instead), and how to compare the fingerprint in a browser. It reads the certificate only, never the key, and makes nothing: before the agent's first start with `tls` on there is no certificate yet. With `tls` off it says so. Run it as `al-agent`:
+
+```text
+mode: self-signed
+hostnames: node.lan
+addresses: 192.168.1.10
+certificate: /var/lib/activeledger/node/agent/tls/cert.pem
+names in it: DNS:node.lan, IP Address:192.168.1.10
+valid from: 2026-12-21T21:40:14.000Z
+valid until: 2027-12-21T21:40:14.000Z (364 days)
+SHA-256 fingerprint: 8F:C2:15:EB:...:51:03
+url: https://node.lan:5265/
+```
+
+At start, with `tls` on, the agent also prints `tls self-signed certificate sha256 <fingerprint>, valid until <time>`, and `activeagent listening on https://<address>:<port>, passkeys for <origins>`. `SIGHUP` reads the certificate files again (`"files"` mode).

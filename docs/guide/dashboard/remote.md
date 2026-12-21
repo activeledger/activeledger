@@ -1,11 +1,150 @@
 # Reaching it from another device
 
-How to open the dashboard from a tablet or phone without an SSH tunnel: put a reverse proxy with TLS in front of the agent.
+How to open the dashboard from a tablet or phone without an SSH tunnel. There are two ways:
+
+- **The agent serves HTTPS itself** (next release). The quick start: the agent makes its own self-signed certificate, so you need no domain and no other program. Browsers warn about it; you check its fingerprint once. See [HTTPS from the agent](#https-from-the-agent).
+- **A reverse proxy with TLS** in front of the agent, which stays on loopback. See [The shape](#the-shape) below.
 
 !!! warning "Next release, and not yet for the open internet"
     The proxy settings (`trustedProxies`, `allowFrom`) and passkeys arrive with the next release. 5.14.0 is reached through an SSH tunnel only: see [Turn it on](enable.md#5-reach-the-page-with-an-ssh-tunnel).
 
     The sign-in code has not had its own independent security review yet. Until it has, keep the proxy on a private network (a VPN or a company network), restrict it with `allowFrom`, or keep using the tunnel. The setup below is the one that review will cover.
+
+## HTTPS from the agent
+
+*Next release.* Passkeys and the page's own key need a secure page: HTTPS, or `localhost`. The agent can serve HTTPS itself, with a certificate from one of these sources (`tls.mode`):
+
+| `tls.mode` | Certificate | For |
+|---|---|---|
+| `"off"` (default) | none: plain HTTP, loopback only | the SSH tunnel |
+| `"self-signed"` | made by the agent, kept in `agent/tls/` | the quick start: no domain, no other tool |
+| `"files"` | a certificate and key you supply | certbot, Caddy, or your own private CA |
+
+An existing config with no `tls` section is `"off"`: nothing changes until you add one. The agent has no ACME client: to get a public certificate, run certbot (or another tool) yourself and use `"files"`.
+
+### Turn it on (self-signed)
+
+1. Pick the name you will type on the tablet, such as `node.lan`, and make it resolve to the node's host on your network: an entry in your router's DNS, or in the device's hosts file where it has one. Passkeys need a name; an IP address alone gives HTTPS but no passkeys.
+2. Add to `/etc/activeledger/agent.json`, with the node host's private address:
+
+    ```json
+    "host": "192.168.1.10",
+    "allowPrivateBind": true,
+    "tls": {
+      "mode": "self-signed",
+      "hostnames": ["node.lan"],
+      "addresses": ["192.168.1.10"]
+    }
+    ```
+
+3. Restart the agent and print the certificate's fingerprint:
+
+    ```bash
+    sudo systemctl restart activeagent
+    sudo -u al-agent activeagent tls-info --config /etc/activeledger/agent.json
+    ```
+
+4. Open `https://node.lan:5265/` on the tablet. The browser warns that the connection is not private. Before you go on, open the certificate's details from the warning (or the address bar) and compare its SHA-256 fingerprint with the one `tls-info` printed, all of it. If they match, go on (in Chrome, **Advanced**, then **Proceed**). The sign-in page shows the fingerprint again at its foot.
+5. Claim the node with your passkey, as in [Claim the node](signin.md#claim-the-node-the-first-owner).
+
+The agent then listens on `192.168.1.10:5265` only. With `rpId` empty, the passkey settings follow `tls`: the first hostname is the rp id, and the origins are `https://<name>:<port>` for it and the names under it. Set `rpId` and `origins` yourself only when the page is reached on another port, for example through a port forward.
+
+| Key in `tls` | Default | What it does |
+|---|---|---|
+| `mode` | `"off"` | `"off"`, `"self-signed"` or `"files"` |
+| `hostnames` | `[]` | The DNS names the page is reached on, lower case. At least one when `mode` is not `"off"`. They go in the certificate, are answered as `Host` values, and the first is the passkey rp id |
+| `addresses` | `[]` | IP addresses the page is reached on; they go in the self-signed certificate and are answered as `Host` values |
+| `dir` | `agent/tls` | Where the self-signed certificate and key are kept, relative to the node folder |
+| `certFile`, `keyFile` | `""` | `"files"` mode only: absolute paths of the certificate (a full chain is fine) and its key, PEM |
+
+Any other key in `tls`, a wrong type, or a name that is not a lower-case DNS name stops the agent with the reason.
+
+### What "self-signed" means here
+
+Be clear about what the quick start gives you:
+
+- **Browsers warn.** No browser trusts the certificate, so every new device shows a warning first. The connection is encrypted, but only checking the fingerprint tells you it is this node and not someone in between. Check it on the first visit from each device. If you skip that, someone on your network could show you their own page.
+- **What we tested.** In headless Chromium, after clicking through the warning, the page counted as secure and a passkey was created and used against the real claim flow; the same held when the certificate was trusted on the command line. Passkeys after a click-through are a browser's choice, not a standard.
+- **iPad and iPhone Safari have not been tested.** Safari may refuse passkeys on a page whose certificate it does not trust, even after you go on past the warning. If it does, use `"files"` with a certificate the iPad trusts: a public one (certbot), or one from your own private CA installed on the iPad as a profile and trusted in **Settings > General > About > Certificate Trust Settings**.
+- **No HSTS.** The agent does not send `Strict-Transport-Security` with a self-signed certificate, so a browser is never locked out when the certificate changes.
+- **The certificate's key** is in `agent/tls/key.pem` (mode 0600, in a 0700 folder owned by `al-agent`). Anyone who can read it can pretend to be this page.
+
+### Renewal and a new fingerprint
+
+The agent makes the certificate at its first start with `tls` on (valid 365 days: Safari refuses longer), keeps it across restarts, and makes a new one, with a new key, when:
+
+- it has less than 30 days left (checked at start and every hour), or
+- `hostnames` or `addresses` changed, or
+- the stored key does not match, is readable by others, or the files cannot be read.
+
+Each new certificate is written to the audit log as `tls.certificate` with its fingerprint, and to the agent's output. Browsers then warn again. **When a browser warns about a certificate it did not warn about before**, run `activeagent tls-info` on the host and compare the fingerprint. If it matches, the agent renewed it: check the audit log for the `tls.certificate` entry. If it does not match, do not sign in: something between you and the node is answering in its place.
+
+### Your own certificate (files)
+
+```json
+"tls": {
+  "mode": "files",
+  "hostnames": ["node.example"],
+  "certFile": "/etc/activeledger/tls/fullchain.pem",
+  "keyFile": "/etc/activeledger/tls/privkey.pem"
+}
+```
+
+The agent reads both as plain files (never through a link), and refuses to start when the key is readable by group or others (it must be 0600 or 0400, owned by `al-agent` so it can read it), when a file or any folder above it up to `/` is owned by another user than root or `al-agent` or is writable by group or others, when the key does not match the certificate, when the certificate has expired or is not valid yet, or when it does not cover every name in `hostnames` and `addresses`. It reads them again on `SIGHUP` (`systemctl kill -s HUP activeagent`) and on its own within an hour of a change. New files that fail a check are refused and written to the audit log; the certificate in use is kept. In this mode the agent sends `Strict-Transport-Security: max-age=31536000`: before you go back to `"self-signed"` on the same name, browsers that visited will refuse the warning page for a year.
+
+With **certbot**, copy the files in a deploy hook, because certbot's `live/` files are links and its key is root's:
+
+```bash
+sudo install -d -o root -g root -m 0755 /etc/activeledger/tls
+sudo certbot certonly --standalone -d node.example \
+  --deploy-hook 'install -o al-agent -g al-agent -m 0600 "$RENEWED_LINEAGE/fullchain.pem" "$RENEWED_LINEAGE/privkey.pem" /etc/activeledger/tls/ && systemctl kill -s HUP activeagent'
+```
+
+`--standalone` needs port 80 free for a moment; use the method your host allows. With **Caddy** managing the certificate, copy its files from Caddy's data folder the same way. With **your own private CA**, issue a server certificate for the hostnames (and addresses), install it as above, and install the CA certificate on each owner device. None of these was run for this guide.
+
+### Port 443 without root (systemd socket)
+
+The agent refuses to run as root or with capabilities, so it cannot open a port below 1024 itself. Let systemd open 443 and hand the socket over (socket activation). The agent takes the socket systemd passes when `LISTEN_PID` is its own and `LISTEN_FDS` is 1; `host` and `port` are then not used. A socket that listens on every interface, or off loopback without `tls`, is refused just as `host` would be: name the address.
+
+```ini
+# /etc/systemd/system/activeagent.socket
+[Unit]
+Description=Activeledger node agent, HTTPS socket
+
+[Socket]
+ListenStream=192.168.1.10:443
+FreeBind=yes
+
+[Install]
+WantedBy=sockets.target
+```
+
+```ini
+# /etc/systemd/system/activeagent.service
+[Unit]
+Description=Activeledger node agent
+Requires=activeagent.socket
+After=network-online.target activeagent.socket
+
+[Service]
+User=al-agent
+Group=al-agent
+ExecStart=<path to activeagent> start --config /etc/activeledger/agent.json
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ReadWritePaths=/var/lib/activeledger/node/agent /var/lib/activeledger/agent-share
+PrivateTmp=yes
+Restart=on-failure
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now activeagent.socket
+sudo systemctl restart activeagent.service
+```
+
+The page is then `https://node.lan/`, and the passkey origin follows the socket's port (`https://node.lan`). These units are an example to adapt: the socket handover is tested with a socket passed as fd 3, not under systemd itself.
 
 ## The shape
 
@@ -77,7 +216,7 @@ server {
 
 The dashboard reaches a node directly: your device, then your own proxy, then the agent. No VPN provider, tunnel service or relay sits between the owner and the node, and the dashboard has no setting for one. This is a deliberate choice.
 
-- The only outside party left is the one that issues your TLS certificate. With an ACME service such as Let's Encrypt, the authority sees your host name. A certificate you supply, or a private authority installed on each owner's device, avoids that.
+- The only outside party left is the one that issues your TLS certificate, if any: with the agent's self-signed certificate there is none. With an ACME service such as Let's Encrypt, the authority sees your host name. A certificate you supply, or a private authority installed on each owner's device, avoids that.
 - A relay run by the network's own operators remains a possible later option. It is not part of this version.
 - If you need to be reachable from outside a company network, a VPN you run yourself is a good place to start, with `allowFrom` set to its range.
 
@@ -85,7 +224,7 @@ The dashboard reaches a node directly: your device, then your own proxy, then th
 
 | Expose | Never expose |
 |---|---|
-| The reverse proxy on 443, in front of the agent | The agent's own port 5265, directly |
+| The reverse proxy on 443, in front of the agent, or the agent's own HTTPS port on your private network | The agent's port without `tls`, directly |
 | | The node's API port, 5260 (apart from the way you already expose the network's own endpoints) |
 | | The store's port, 5259, and its explorer. It has no login |
 | | The updater's socket or port 5266 |

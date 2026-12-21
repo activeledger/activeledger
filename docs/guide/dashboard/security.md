@@ -107,6 +107,8 @@ Other changes the design describes (editing the node's config, pause, restart, a
 These are things the dashboard does not do, or does only in part.
 
 - **5.14.0 has no TLS and no passkeys.** It is reached by an SSH tunnel and an owner key. A key kept in a browser is as safe as that browser's profile on that device.
+- **A self-signed certificate is only as good as your fingerprint check** (next release). Browsers warn, and only comparing the fingerprint with `activeagent tls-info` on first visit, and after each change, shows the page is this node. Passkeys on iPad and iPhone Safari with a self-signed certificate have not been tested. See [What "self-signed" means here](remote.md#what-self-signed-means-here).
+- **The agent's TLS key is on the host**, in `agent/tls/` (self-signed) or the key file you supply. Root, and the `al-agent` user, can read it.
 - **The sign-in code has not been independently reviewed.** Until it has, do not put the dashboard on an open public address. See [Reaching it from another device](remote.md).
 - **The host operator is trusted.** Anyone who is root on the host can read everything, change any file, and stop any of these programs. File permissions and separate users protect the node from the agent, not from root.
 - **Volatile data.** `exposeVolatile` lets owners see it. A contract's developer decides what is volatile.

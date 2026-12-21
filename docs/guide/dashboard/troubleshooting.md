@@ -21,6 +21,7 @@ The agent checks the machine at start and refuses on any failure. The full list,
 | `the owners file (...), or a folder above it (up to /) is writable by the agent's user` | Something above the owners file, as far up as `/`, is writable by `al-agent`. Fix its owner or mode |
 | `the owner folder (owner) was not found; check nodeDir` | Create `owner/`, or fix `nodeDir`. It is made by you in [step 1](enable.md#1-give-the-agent-its-own-user-and-folders) |
 | `host ... is not loopback; set allowPrivateBind to listen on a private address` | The agent listens on loopback only. A private address needs `allowPrivateBind: true`. A public address, or every interface, is never allowed |
+| `host ... is not loopback and tls is off` (next release) | Off loopback the agent listens only over HTTPS. Turn on `tls`: see [HTTPS from the agent](remote.md#https-from-the-agent) |
 | `port in ... must be a number from 1 to 65535`, `allowHosts in ... must be an array of strings` | Fix the type in the config. A string for a list is refused |
 | `rpId must be a lower-case host name...`, `origin must be https`, `rpId is set but origins is empty` (next release) | The passkey settings do not agree. See [Passkeys](signin.md#passkeys) |
 
@@ -59,6 +60,25 @@ It names the file, line and sequence of each break. A break can mean a line was 
 ### The page warns about the head going backwards
 
 The page remembers the last head of the log it saw. A warning means the head went backwards, or the log starts from a different first entry: lines were removed from the end, or the agent's folder was restored from an older copy. Find out why, then press **Acknowledge**.
+
+## HTTPS (next release)
+
+| What you see | Cause and fix |
+|---|---|
+| `tls.hostnames must name at least one host name when tls is on`, `tls has unknown keys (...)`, `tls.hostnames entries must be lower-case DNS names...` | Fix the `tls` section. Names have no scheme, port or wildcard; IP addresses go in `addresses` |
+| `the tls folder (...) is open to group or others` or `does not belong to the agent's user` | `agent/tls` must be a folder of `al-agent`, mode 0700. Remove it to let the agent make it again |
+| `the key file (...) is readable or writable by group or others` | `"files"` mode: `chmod 600` the key, owned by `al-agent` |
+| `tls file refused: ... is writable by group or others` or `belongs to another user` | A certificate file, or a folder above it up to `/`, is not root's or `al-agent`'s, or others can write it. Fix its owner or mode |
+| `the key (...) does not match the certificate (...)`, `does not cover node.example`, `expired on ...` | The files do not belong together, or the certificate lacks a name in `hostnames` or `addresses`, or has expired. Install the right pair |
+| `tls certificate refused, the one in use is kept` | New files failed a check after `SIGHUP` or a change. The agent keeps serving the previous certificate; the audit log has a `tls.certificate` entry with the reason |
+| `systemd passed 2 sockets; the agent takes exactly one` | Give the `.socket` unit one `ListenStream=` |
+| `the socket systemd passed is not a TCP socket`, or the socket's address is refused | Use `ListenStream=<private address>:443`, not a bare port (that listens on every interface) |
+| The browser warns that the connection is not private | Expected with `"self-signed"`. Compare the certificate's SHA-256 fingerprint with `activeagent tls-info` before you go on |
+| The browser warns again on a device that used to open the page | The certificate changed: renewed (30 days before expiry), or `hostnames` or `addresses` changed. Compare with `tls-info` and look for a `tls.certificate` entry in the audit log. If the fingerprints differ, do not sign in |
+| `421 unknown host` over HTTPS | The name or port in the address bar is not in `tls.hostnames` or `tls.addresses` on the port the agent listens on |
+| `403 forbidden` on sign-in over HTTPS | The page's origin is not `https://` on a configured name and port. Open the page by a name in `tls.hostnames` |
+| Passkeys are not offered on an IP address | Passkeys need a host name. Open the page by its name |
+| A browser refuses `https://...` for a year after you left `"files"` | `"files"` mode sends HSTS. Keep a trusted certificate on that name, or use another name |
 
 ## Sign-in and approvals (next release)
 

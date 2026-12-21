@@ -19,6 +19,7 @@ activeagent [start] [--config agent.json] [--skip-identity-check] [--skip-config
 activeagent owner-add --label <name> --pem <public key PEM file> [--type ed25519] [--node-dir <dir> | --owners <path>/owners.json]
 activeagent key-hash <public key PEM file>
 activeagent audit-verify
+activeagent tls-info
 ```
 
 `agent.json` in the node folder, owned by root with group `al-agent`, mode 0640 (the agent refuses to start if its user can write it; every field optional; these are the defaults):
@@ -50,13 +51,14 @@ activeagent audit-verify
   "approvalCancelSeconds": 60,
   "enableTestNoop": false,
   "claimHash": "",
-  "passkeys": "agent/passkeys.json"
+  "passkeys": "agent/passkeys.json",
+  "tls": { "mode": "off", "hostnames": [], "addresses": [], "certFile": "", "keyFile": "", "dir": "agent/tls" }
 }
 ```
 
 The passkey, proxy and window keys are described under "Passkeys, sessions and approvals". The agent refuses to start when any of them cannot be read.
 
-- The agent listens on loopback. A private address (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7) needs `allowPrivateBind: true`. It never listens on every interface.
+- The agent listens on loopback. A private address (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7) needs `allowPrivateBind: true` and `tls` on. It never listens on every interface.
 - `port` must be a number from 1 to 65535.
 - `allowHosts` must be an array of strings (a single string is refused).
 - `node` must be a loopback URL.
@@ -190,6 +192,19 @@ Every state-changing action needs a fresh passkey assertion with user verificati
 - Outside every window, begin and apply are refused with `409` and `next`, the time the next window opens; the refusal is written as `approval.refused`.
 - Break-glass: a file next to the agent config (`actionWindowsBreakGlass`, default `break-glass.json`) holding `{"until": "<ISO time>", "reason": "..."}` opens the windows until `until`, when that is at most 24 hours ahead and the agent's user cannot write the file. Or an approval begun with `breakGlass: true` outside a window needs two different owners, whatever its threshold. Each use is written as `window.break-glass`.
 - `GET /o/windows` shows the windows, whether one is open now, and the next opening.
+
+### HTTPS from the agent
+
+The agent can serve HTTPS itself (`tls`), so a tablet reaches it with no proxy, no domain and no other program. Off by default; a config without `tls` is unchanged.
+
+- `tls.mode`: `"off"`, `"self-signed"` (the agent makes an ECDSA P-256 key and a certificate with node's crypto, valid 365 days, in `tls.dir`, default `agent/tls`, folder 0700 and files 0600) or `"files"` (`certFile` and `keyFile`, absolute paths, from certbot, Caddy or a private CA). The agent has no ACME client.
+- `tls.hostnames` (at least one when on; lower-case DNS names) and `tls.addresses` (IPs) go in the certificate and are answered as `Host` values. With `rpId` empty, the first hostname is the passkey rp id and the origins are `https://<name>:<port>` on the port listened on.
+- Self-signed: kept across restarts; made again (and written to the audit log as `tls.certificate` with its SHA-256 fingerprint) within 30 days of expiry, when the names change, or when the stored pair cannot be used; checked at start and hourly. No HSTS.
+- Files: read through the safe reader; the key 0600 or 0400; each file and every folder above it owned by root or the agent's user and not writable by group or others; the key must match and the certificate must be valid and cover every name. Read again on `SIGHUP` and within an hour of a change; a pair that fails is refused and audited and the one in use stays. HSTS `max-age=31536000`.
+- Origin checks accept only `https` on a configured name and port. The session cookie stays `Secure`; `trustedProxies` is unchanged.
+- Port 443 without root: systemd socket activation (`LISTEN_PID`, `LISTEN_FDS=1`, fd 3); the socket's address is judged as `host` would be.
+- `activeagent tls-info` prints the names, validity, fingerprint and URL; the fingerprint is printed at start, and `/o/auth/state` and `/o/status` carry `certificateFingerprint`, shown at the foot of the sign-in and Status pages. `/o/hello` is unchanged.
+- A self-signed certificate makes browsers warn: check the fingerprint on first visit. Chromium created and used a passkey after a click-through in a headless test; iPad and iPhone Safari are not tested.
 
 ### Behind a TLS proxy
 
