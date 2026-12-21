@@ -121,7 +121,7 @@ The page makes an Ed25519 key in the browser (WebCrypto, not extractable) and sh
 
 ## Passkeys, sessions and approvals
 
-Passkey sign-in is on when the agent config sets `rpId` (the public host name the page is reached on) and `origins` (the page's origins, such as `"https://node.example"`). Each origin must be `https` (`http` only on `localhost`), on the `rpId` or a name under it, and its host is answered as a `Host` value. Without them the `/o/auth/*` routes answer 404 and the page offers the browser key only.
+Passkey sign-in is on when the agent config sets `rpId` (the public host name the page is reached on) and `origins` (the page's origins, such as `"https://node.example"`). Each origin must be `https` (`http` only on `localhost`), on the `rpId` or a name under it, and its host is answered as a `Host` value. Over an SSH tunnel, `"rpId": "localhost"` with `"origins": ["http://localhost:5265"]` works without a certificate, as browsers treat `localhost` as secure. Without them the `/o/auth/*` routes answer 404 and the page offers the browser key only.
 
 > **Not for a public address until the login code has had its own security review.** Until then keep the proxy on a private network, or reach the agent through an SSH tunnel. The proxy setup below is what that review covers.
 
