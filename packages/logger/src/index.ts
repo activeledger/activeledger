@@ -430,7 +430,38 @@ const I = {
   closeSync: fs.closeSync,
   fchmodSync: fs.fchmodSync,
   realpathSync: fs.realpathSync,
+  apply: Reflect.apply,
+  create: Object.create,
+  defineProperty: Object.defineProperty,
+  hasOwn: Object.hasOwn,
+  slice: uncurry(String.prototype.slice),
+  trim: uncurry(String.prototype.trim),
+  indexOf: uncurry(String.prototype.indexOf),
+  charCodeAt: uncurry(String.prototype.charCodeAt),
+  typedLength: uncurry(Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), "length")!.get!) as (a: Uint8Array) => number,
+  dirname: path.dirname,
+  resolve: path.resolve,
+  sep: path.sep,
+  ObjectPrototype: Object.prototype,
+  ArrayPrototype: Array.prototype,
+  Error,
+  pid: process.pid,
 };
+/** CallSite.prototype.getFileName, taken from a stack read while this module loads */
+const siteFileName: ((site: unknown) => unknown) | undefined = (() => {
+  const E: any = Error;
+  const prepare = E.prepareStackTrace;
+  try {
+    E.prepareStackTrace = (_e: unknown, sites: any[]) => sites;
+    const holder: any = {};
+    I.captureStackTrace(holder);
+    return uncurry(Object.getPrototypeOf(holder.stack[0]).getFileName);
+  } catch {
+    return undefined;
+  } finally {
+    E.prepareStackTrace = prepare;
+  }
+})();
 /** The most characters of msg, and of data, a JSON line carries; longer ones are cut and named in `truncated` */
 export const JSON_LINE_FIELD_CAP = 65536;
 /** How often (ms) the log file's path is checked for a rotation; also checked after a failed write */
@@ -462,11 +493,38 @@ let jsonOn = false;
 let jsonFd: number | undefined;
 /** Folders contract files are loaded from (JsonLog.contractFile): a line with one of their frames on the stack is the contract's */
 const contractDirs: string[] = [];
+/** How many of contractDirs are in use (entries are defined with defineProperty, never through Array.prototype) */
+let dirCount = 0;
+
+/** Something added to Object.prototype or Array.prototype that JSON or a code read could pick up: the line is not trusted */
+const prototypesTampered = (): boolean =>
+  !!(
+    I.getOwnPropertyDescriptor(I.ObjectPrototype, "toJSON") ||
+    I.getOwnPropertyDescriptor(I.ObjectPrototype, "vm") ||
+    I.getOwnPropertyDescriptor(I.ObjectPrototype, "code") ||
+    I.getOwnPropertyDescriptor(I.ObjectPrototype, "error") ||
+    I.getOwnPropertyDescriptor(I.ArrayPrototype, "toJSON")
+  );
+
+/** U+2028 and U+2029 written as escapes (JSON leaves them raw; some readers take them as line breaks), by hand */
+const separatorsEscaped = (line: string): string => {
+  if (I.indexOf(line, "\u2028") < 0 && I.indexOf(line, "\u2029") < 0) return line;
+  let out = "";
+  let from = 0;
+  for (let i = 0; i < line.length; i++) {
+    const c = I.charCodeAt(line, i);
+    if (c === 0x2028 || c === 0x2029) {
+      out += I.slice(line, from, i) + (c === 0x2028 ? "\\u2028" : "\\u2029");
+      from = i + 1;
+    }
+  }
+  return out + I.slice(line, from);
+};
 
 /** A plain data property that can be assigned (or none, on an object that can take one) */
 const assignable = (o: object, key: string): boolean => {
   const d: any = I.getOwnPropertyDescriptor(o, key);
-  return d ? "value" in d && d.writable === true : I.isExtensible(o);
+  return d ? I.hasOwn(d, "value") && d.writable === true : I.isExtensible(o);
 };
 
 /**
@@ -476,7 +534,8 @@ const assignable = (o: object, key: string): boolean => {
  * stack is empty or cannot be read): true, so the line gets no code.
  */
 const contractOnStack = (): boolean => {
-  if (!contractDirs.length) return false;
+  if (!dirCount) return false;
+  if (!siteFileName) return true;
   const E: any = Error;
   let prepare: any;
   let limit: any;
@@ -499,9 +558,9 @@ const contractOnStack = (): boolean => {
     if (I.isArray(sites) && sites.length) {
       onStack = false;
       for (let i = 0; i < sites.length && !onStack; i++) {
-        const file = sites[i]?.getFileName?.();
+        const file = siteFileName(sites[i]);
         if (typeof file !== "string") continue;
-        for (let d = 0; d < contractDirs.length; d++) if (I.startsWith(file, contractDirs[d])) onStack = true;
+        for (let d = 0; d < dirCount; d++) if (I.startsWith(file, contractDirs[d])) onStack = true;
       }
     }
   } catch {
@@ -523,7 +582,7 @@ const ownValue = (o: any, key: string): any => {
   if (!o || (typeof o !== "object" && typeof o !== "function") || I.isProxy(o)) return undefined;
   try {
     const d: any = I.getOwnPropertyDescriptor(o, key);
-    return d && "value" in d ? d.value : undefined;
+    return d && I.hasOwn(d, "value") ? d.value : undefined;
   } catch {
     return undefined;
   }
@@ -602,8 +661,9 @@ const fileWriter = (file: string, first: number, checkMs: number): ((line: strin
     const buf = I.bufferFrom(text);
     let done = 0;
     try {
-      while (done < buf.length) {
-        const n = I.writeSync(fd, buf, done, buf.length - done);
+      const length = I.typedLength(buf);
+      while (done < length) {
+        const n = I.writeSync(fd, buf, done, length - done);
         if (!(n > 0)) throw new Error("no bytes written");
         done += n;
       }
@@ -629,7 +689,7 @@ const fileWriter = (file: string, first: number, checkMs: number): ((line: strin
 
 /** The handler contract code gets when it reads ActiveLogger.log: it always writes as the contract's */
 const contractHandler = (...args: any[]): void => {
-  I.run(contractRun, true, () => (jsonHandler ? jsonHandler(...args) : Reflect.apply(textLog, ActiveLogger, args)));
+  I.run(contractRun, true, () => (jsonHandler ? I.apply(jsonHandler, undefined, args) : I.apply(textLog, ActiveLogger, args)));
 };
 
 /**
@@ -707,7 +767,7 @@ export const JsonLog = {
         ? fileWriter(file!, fd, options.rotateCheckMs ?? ROTATE_CHECK_MS)
         : (line: string): void => {
             try {
-              toStdout.call(stdout, line + "\n");
+              I.apply(toStdout, stdout, [line + "\n"]);
             } catch {
               // nowhere to write
             }
@@ -753,34 +813,56 @@ export const JsonLog = {
       }
     }
     const ts = I.toISOString(new I.Date(I.now()));
-    const lvl = String(level).trim();
+    const lvl = typeof level === "string" ? I.trim(level) : "";
     try {
-      const truncated: string[] = [];
-      const cap = (text: string, field: string): string => {
-        if (text.length <= JSON_LINE_FIELD_CAP) return text;
-        truncated.push(field);
-        return text.slice(0, JSON_LINE_FIELD_CAP);
-      };
-      const out: Record<string, unknown> = { ts, level: lvl, pid: process.pid, msg: cap(msg, "msg") };
+      let cutMsg = false;
+      let cutData = false;
+      // A null-prototype object, serialised with the JSON.stringify taken at load: nothing added to
+      // Object.prototype (a toJSON, a vm, a code) can change what is written
+      const out: Record<string, unknown> = I.create(null);
+      out.ts = ts;
+      out.level = lvl;
+      out.pid = I.pid;
+      if (msg.length > JSON_LINE_FIELD_CAP) {
+        out.msg = I.slice(msg, 0, JSON_LINE_FIELD_CAP);
+        cutMsg = true;
+      } else out.msg = msg;
       const error = ownValue(p1, "error");
-      const vm = I.getStore(contractRun) === true || marked(p1) || marked(error) || contractOnStack();
+      const vm = I.getStore(contractRun) === true || marked(p1) || marked(error) || prototypesTampered() || contractOnStack();
       if (!vm) {
         let raw = ownValue(p1, "code");
         if (raw === undefined) raw = ownValue(error, "code");
-        const code = typeof raw === "number" || typeof raw === "string" ? String(raw) : "";
+        const code = typeof raw === "string" ? raw : typeof raw === "number" ? "" + raw : "";
         if (I.setHas(engineCodes, code) || I.setHas(SYSTEM_CODES, code)) out.code = code;
       }
       // A large object is kept as its cut text, not parsed into a second copy
-      if (data !== undefined) out.data = data.length > JSON_LINE_FIELD_CAP ? cap(data, "data") : I.parse(data);
-      else if (dataText !== undefined) out.data = cap(dataText, "data");
-      if (truncated.length) out.truncated = truncated;
+      const text = data !== undefined ? data : dataText;
+      if (typeof text === "string") {
+        if (text.length > JSON_LINE_FIELD_CAP) {
+          out.data = I.slice(text, 0, JSON_LINE_FIELD_CAP);
+          cutData = true;
+        } else out.data = data !== undefined ? I.parse(text) : text;
+      }
+      if (cutMsg || cutData) out.truncated = cutMsg && cutData ? ["msg", "data"] : cutMsg ? ["msg"] : ["data"];
       if (vm) out.vm = true;
-      if (trace) out.stack = String(new Error().stack ?? "").split("\n").slice(3).join("\n");
-      // JSON leaves U+2028 and U+2029 raw; some readers take them as line breaks
-      return I.stringify(out).replace(/[\u2028\u2029]/g, (c) => (c === "\u2028" ? "\\u2028" : "\\u2029"));
+      if (trace) {
+        const stack = new I.Error().stack;
+        if (typeof stack === "string") {
+          // Without its first three lines: "Error", this function and the handler
+          let at = 0;
+          for (let n = 0; n < 3 && at >= 0; n++) at = I.indexOf(stack, "\n", at) < 0 ? -1 : I.indexOf(stack, "\n", at) + 1;
+          out.stack = at < 0 ? "" : I.slice(stack, at);
+        }
+      }
+      return separatorsEscaped(I.stringify(out));
     } catch {
       // Attribution or formatting failed: never a code
-      return I.stringify({ ts, level: lvl, pid: process.pid, msg: "(log line could not be written as JSON)" });
+      const out: Record<string, unknown> = I.create(null);
+      out.ts = ts;
+      out.level = lvl;
+      out.pid = I.pid;
+      out.msg = "(log line could not be written as JSON)";
+      return I.stringify(out);
     }
   },
 
@@ -802,7 +884,7 @@ export const JsonLog = {
   /** A callback contract code hands the host (a listener): with JSON lines on, it runs as the contract's when called */
   bind<F extends (...args: any[]) => any>(fn: F): F {
     if (!jsonOn || I.getStore(contractRun) !== true) return fn;
-    return ((...args: any[]) => I.run(contractRun, true, () => fn(...args))) as F;
+    return ((...args: any[]) => I.run(contractRun, true, () => I.apply(fn, undefined, args))) as F;
   },
 
   /** The VM loads a contract from this file: lines with code from its folder on the stack are the contract's */
@@ -810,11 +892,13 @@ export const JsonLog = {
     if (!jsonOn) return;
     let dir: string;
     try {
-      dir = path.dirname(I.realpathSync(file)) + path.sep;
+      dir = I.dirname(I.realpathSync(file)) + I.sep;
     } catch {
-      dir = path.dirname(path.resolve(file)) + path.sep;
+      dir = I.dirname(I.resolve(file)) + I.sep;
     }
-    if (!contractDirs.includes(dir)) contractDirs.push(dir);
+    for (let d = 0; d < dirCount; d++) if (contractDirs[d] === dir) return;
+    I.defineProperty(contractDirs, dirCount, { value: dir, writable: true, enumerable: true, configurable: true });
+    dirCount++;
   },
 
   /** Back to text lines (tests) */
@@ -823,7 +907,7 @@ export const JsonLog = {
     jsonHandler = undefined;
     assignedLog = undefined;
     hasAssignedLog = false;
-    contractDirs.length = 0;
+    dirCount = 0;
     jsonOn = false;
     if (jsonFd !== undefined) {
       try {

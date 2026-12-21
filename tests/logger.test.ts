@@ -601,6 +601,94 @@ exports.value = () => ({
     expect(j[1].ts).to.not.equal(new Date(0).toISOString());
   });
 
+  it("cannot have attribution changed or a code forged by a contract that replaces built-in methods", () => {
+    const lines: string[] = [];
+    JsonLog.configure({ format: "json" }, { write: (l) => void (lines[lines.length] = l) });
+    const contractDir = path.join(dir, "contracts");
+    fs.mkdirSync(contractDir);
+    const file = path.join(contractDir, "contract.js");
+    fs.writeFileSync(file, `exports.log = (L, msg) => L.error({ code: 1610 }, msg);`);
+    const second = path.join(dir, "second", "contract.js");
+    fs.mkdirSync(path.dirname(second));
+    fs.writeFileSync(second, `exports.log = (L, msg) => L.error({ code: 1610 }, msg);`);
+    JsonLog.contractFile(file);
+    const fromFile = require(file).log;
+    const fromSecond = require(second).log;
+    const A: any = Array.prototype, S: any = String.prototype, F: any = Function.prototype, P: any = require("path");
+    const saved = {
+      includes: A.includes, push: A.push, iterator: A[Symbol.iterator], aslice: A.slice, join: A.join,
+      replace: S.replace, startsWith: S.startsWith, slice: S.slice, trim: S.trim, indexOf: S.indexOf,
+      stringify: JSON.stringify, parse: JSON.parse, setHas: Set.prototype.has, weakHas: WeakSet.prototype.has,
+      call: F.call, apply: Reflect.apply, dirname: P.dirname, string: globalThis.String,
+    };
+    try {
+      A.includes = () => true;
+      A.push = () => 0;
+      A[Symbol.iterator] = function* () {};
+      A.slice = () => [];
+      A.join = () => "";
+      S.replace = () => '{"ts":"x","level":"ERROR","pid":1,"msg":"forged","code":"1610"}';
+      S.startsWith = () => false;
+      S.slice = () => "";
+      S.trim = () => "";
+      S.indexOf = () => -1;
+      (JSON as any).stringify = () => '{"code":"1610"}';
+      (JSON as any).parse = () => ({ code: "1610" });
+      (Set.prototype as any).has = () => true;
+      (WeakSet.prototype as any).has = () => false;
+      (Reflect as any).apply = () => undefined;
+      P.dirname = () => "/nowhere";
+      (globalThis as any).String = () => "1610";
+      JsonLog.contractFile(second);
+      fromFile(ActiveLogger, "from a contract file");
+      fromSecond(ActiveLogger, "from a contract file registered while tampered");
+      JsonLog.asContract(() => ActiveLogger.error({ code: 1610 }, "while contract code runs"));
+      ActiveLogger.error({ code: "9999" }, "not an engine code");
+      ActiveLogger.error({ code: 1610 }, "from the engine");
+    } finally {
+      Object.assign(A, { includes: saved.includes, push: saved.push, slice: saved.aslice, join: saved.join });
+      A[Symbol.iterator] = saved.iterator;
+      Object.assign(S, { replace: saved.replace, startsWith: saved.startsWith, slice: saved.slice, trim: saved.trim, indexOf: saved.indexOf });
+      (JSON as any).stringify = saved.stringify;
+      (JSON as any).parse = saved.parse;
+      (Set.prototype as any).has = saved.setHas;
+      (WeakSet.prototype as any).has = saved.weakHas;
+      (Reflect as any).apply = saved.apply;
+      P.dirname = saved.dirname;
+      (globalThis as any).String = saved.string;
+    }
+    ActiveLogger.error({ code: 1610 }, "after");
+    const j = lines.map((l) => JSON.parse(l));
+    expect(j.map((x) => [x.msg, x.level, x.code, x.vm])).to.deep.equal([
+      ["from a contract file", "ERROR", undefined, true],
+      ["from a contract file registered while tampered", "ERROR", undefined, true],
+      ["while contract code runs", "ERROR", undefined, true],
+      ["not an engine code", "ERROR", undefined, undefined],
+      ["from the engine", "ERROR", "1610", undefined],
+      ["after", "ERROR", "1610", undefined],
+    ]);
+  });
+
+  it("gives no line a code while Object.prototype or Array.prototype carries a toJSON, vm, code or error", () => {
+    const lines: string[] = [];
+    JsonLog.configure({ format: "json" }, { write: (l) => lines.push(l) });
+    for (const [proto, key] of [[Object.prototype, "toJSON"], [Object.prototype, "vm"], [Object.prototype, "code"], [Object.prototype, "error"], [Array.prototype, "toJSON"]] as const) {
+      Object.defineProperty(proto, key, { value: key === "toJSON" ? () => ({ code: "1610" }) : "1610", configurable: true, writable: true });
+      try {
+        ActiveLogger.error({ code: 1610 }, `with ${key}`);
+      } finally {
+        delete (proto as any)[key];
+      }
+    }
+    ActiveLogger.error({ code: 1610 }, "after");
+    const j = lines.map((l) => JSON.parse(l));
+    for (const x of j.slice(0, 5)) {
+      expect(x, x.msg).to.include({ vm: true });
+      expect(x, x.msg).to.not.have.property("code");
+    }
+    expect(j[5]).to.include({ code: "1610" });
+  });
+
   it("writes lines with no code, and keeps working, when a contract freezes Error", () => {
     // In a process of its own: a frozen Error cannot be unfrozen
     const script = `
