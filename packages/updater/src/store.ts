@@ -59,41 +59,75 @@ export const readJson = <T>(file: string, fallback: T, maxBytes = 4 * 1024 * 102
 export class NonceStore {
   /** An approval lives 5 minutes; a nonce is kept well past any approval that could carry it */
   public static KEEP_MS = 30 * 60_000;
+  /** Clock difference allowed between the agent and the updater */
+  public static SKEW_MS = 5 * 60_000;
+  /** How far the wall clock may fall below the highest time this store has seen before approvals are refused */
+  public static BACKWARD_TOLERANCE_MS = 60_000;
   public static MAX = 10_000;
-  /** nonce -> the store time after which it may be pruned */
-  private expires: Map<string, number>;
+  /** nonce -> store-time expiry (e), the approval's wall-clock expiry (a), and an optional value (v) */
+  private entries: Map<string, { e: number; a: number; v?: number }>;
   /**
    * The store's own time: it starts from the stored high-water mark (or the
-   * wall clock for a new store) and moves only with the monotonic clock, so
-   * a wall clock that jumps forward and back never prunes a nonce early.
+   * wall clock for a new store) and moves only with the monotonic clock.
    */
   private hwm: number;
   private base: number;
+  /** The highest wall-clock time seen; never goes back */
+  private wallHwm: number;
   constructor(
     private file: string,
-    now: () => number = Date.now,
+    private now: () => number = Date.now,
     private mono: () => number = () => performance.now()
   ) {
-    const raw = readJson<{ used?: string[]; at?: Record<string, number>; expires?: Record<string, number>; hwm?: number }>(file, {});
-    this.hwm = Number.isFinite(raw.hwm) ? (raw.hwm as number) : now();
+    let raw: any = {};
+    try {
+      raw = readJson<any>(file, {});
+    } catch {
+      // unreadable or past the size cap: started again
+    }
+    const wall = this.now();
+    this.hwm = Number.isFinite(raw.hwm) ? raw.hwm : wall;
+    this.wallHwm = Math.max(Number.isFinite(raw.wallHwm) ? raw.wallHwm : 0, wall);
     this.base = this.mono();
-    this.expires = new Map(Object.entries(raw.expires ?? {}));
-    for (const n of [...(raw.used ?? []), ...Object.keys(raw.at ?? {})]) if (!this.expires.has(n)) this.expires.set(n, this.hwm + NonceStore.KEEP_MS);
+    this.entries = new Map();
+    if (raw.entries && typeof raw.entries === "object") {
+      for (const [n, x] of Object.entries<any>(raw.entries)) if (Number.isFinite(x?.e) && Number.isFinite(x?.a)) this.entries.set(n, { e: x.e, a: x.a, ...(Number.isFinite(x.v) ? { v: x.v } : {}) });
+    }
+    // Earlier formats: kept for the full time from now
+    for (const n of [...(Array.isArray(raw.used) ? raw.used : []), ...Object.keys(raw.at ?? {}), ...Object.keys(raw.expires ?? {})]) {
+      if (!this.entries.has(n)) this.entries.set(n, { e: this.hwm + NonceStore.KEEP_MS, a: wall + NonceStore.KEEP_MS });
+    }
   }
   private time(): number {
     return this.hwm + Math.max(0, this.mono() - this.base);
   }
   public has(nonce: string): boolean {
-    return this.expires.has(nonce);
+    return this.entries.has(nonce);
   }
-  /** Records a nonce; expired ones are pruned, and when the store is still full a new one is refused, never an old one evicted */
-  public add(nonce: string): void {
-    if (this.expires.has(nonce)) return;
+  public get(nonce: string): number | undefined {
+    return this.entries.get(nonce)?.v;
+  }
+  /** Why approvals are refused now: the wall clock is below the highest time this store has seen */
+  public clockRefusal(): string | undefined {
+    const wall = this.now();
+    if (wall < this.wallHwm - NonceStore.BACKWARD_TOLERANCE_MS) return `the clock reads ${new Date(wall).toISOString()}, before ${new Date(this.wallHwm).toISOString()} already seen; fix the clock first`;
+    return undefined;
+  }
+  /**
+   * Records a nonce. One is pruned only when it is past both its store-time
+   * keep and its approval's wall-clock expiry plus skew; a full store refuses
+   * a new one and never evicts an old one.
+   */
+  public add(nonce: string, approvalExpires?: number, value?: number): void {
+    if (this.entries.has(nonce)) return;
     const t = this.time();
-    for (const [n, e] of this.expires) if (e < t) this.expires.delete(n);
-    if (this.expires.size >= NonceStore.MAX) throw Object.assign(new Error("the nonce store is full; try again later"), { code: "FULL" });
-    this.expires.set(nonce, t + NonceStore.KEEP_MS);
-    writeJsonAtomic(this.file, { hwm: t, expires: Object.fromEntries(this.expires) });
+    const wall = this.now();
+    for (const [n, x] of this.entries) if (t > x.e && wall > x.a + NonceStore.SKEW_MS) this.entries.delete(n);
+    if (this.entries.size >= NonceStore.MAX) throw Object.assign(new Error("the nonce store is full; try again later"), { code: "FULL" });
+    const a = Number.isFinite(approvalExpires) ? Math.max(approvalExpires as number, wall) : wall + NonceStore.KEEP_MS;
+    this.entries.set(nonce, { e: t + NonceStore.KEEP_MS, a, ...(value !== undefined ? { v: value } : {}) });
+    this.wallHwm = Math.max(this.wallHwm, wall);
+    writeJsonAtomic(this.file, { hwm: t, wallHwm: this.wallHwm, entries: Object.fromEntries(this.entries) });
   }
 }
 

@@ -134,6 +134,11 @@ export class Updater {
   public readonly log: AuditLog;
   private nonces: NonceStore;
   private revoked: NonceStore;
+  private seen?: NonceStore;
+  /** First sight per nonce, kept by the same rules as used and revoked nonces */
+  private seenStore(): NonceStore {
+    return (this.seen = this.seen ?? new NonceStore(this.p("first-seen.json"), () => this.now()));
+  }
   private releases: Releases;
   private state: State;
   private driving?: Promise<void>;
@@ -405,6 +410,12 @@ export class Updater {
       this.write("update.refuse", "OUTSIDE_WINDOW", slotWindow);
       throw new UpdateError("OUTSIDE_WINDOW", slotWindow);
     }
+    // A wall clock below a time these stores have already seen could make a pruned nonce's approval valid again
+    const clock = this.nonces.clockRefusal() ?? this.revoked.clockRefusal() ?? this.seenStore().clockRefusal();
+    if (clock) {
+      this.write("update.refuse", "CLOCK", clock);
+      throw new UpdateError("CLOCK", clock);
+    }
     let verified: ReturnType<typeof verifyApproval>;
     try {
       verified = verifyApproval(approval, { action, component, version: to.version, target: to.target, integrity: to.integrity, sha256: to.sha256 }, this.config, this.nonces, this.now(), this.revoked, this.firstSeen(approval?.nonce));
@@ -415,7 +426,7 @@ export class Updater {
     if (!takeLock(this.p("run.lock"))) throw new UpdateError("BUSY", "another update holds the run lock", 409);
     // Used from here on, whatever happens next
     try {
-      this.nonces.add(approval.nonce);
+      this.nonces.add(approval.nonce, Date.parse(String(approval.expiresAt)));
     } catch (e: any) {
       fs.rmSync(this.p("run.lock"), { force: true });
       throw new UpdateError("FULL", String(e?.message ?? e), 503);
@@ -514,25 +525,19 @@ export class Updater {
   /**
    * When this updater first saw an approval's nonce, recorded on first sight
    * (the agent reports each update or rollback approval when it completes,
-   * and every start attempt counts). Kept for a day.
+   * and every start attempt counts). Kept by the same rules as used and revoked nonces.
    */
   public firstSeen(nonce: unknown): number | undefined {
     if (typeof nonce !== "string" || !/^[A-Za-z0-9_-]{8,64}$/.test(nonce)) return undefined;
-    const file = this.p("first-seen.json");
-    const now = this.now();
-    let seen: Record<string, number> = {};
+    const seen = this.seenStore();
+    const at = seen.get(nonce);
+    if (at !== undefined) return at;
     try {
-      seen = readJson(file, {});
-    } catch {
-      // unreadable: started again; first sight then counts from now
+      seen.add(nonce, undefined, this.now());
+    } catch (e: any) {
+      throw new UpdateError("FULL", String(e?.message ?? e), 503);
     }
-    if (seen[nonce] === undefined) {
-      for (const [k, at] of Object.entries(seen)) if (now - at > NonceStore.KEEP_MS) delete seen[k];
-      if (Object.keys(seen).length >= NonceStore.MAX) throw new UpdateError("FULL", "too many approvals seen; try again later", 503);
-      seen[nonce] = now;
-      writeJsonAtomic(file, seen);
-    }
-    return seen[nonce];
+    return seen.get(nonce);
   }
 
   /** A build raise is never part of an update */

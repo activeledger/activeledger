@@ -37,6 +37,7 @@ const USAGE = `activeupdate: installs signed releases the node's owners approved
   activeupdate [start] [--config /etc/activeledger/update.json]
   activeupdate approver-add --passkeys <the agent's passkey copy> --credential <credential id> [--label <name>]
   activeupdate clear-halt [--config ...]   (on the host, after checking the node: lets a halted updater take runs again)
+  activeupdate clear-clock [--config ...]  (on the host, after the clock was set right from a time ahead: lowers the stored clock marks to now)
   activeupdate catalog-sign --catalog <catalog.json> --key <ed25519 private key PEM file> --signer <id> [--out <file>]
   activeupdate catalog-verify --catalog <catalog.json> [--config ...] [--signers <signers.json>] [--threshold n]
 
@@ -103,6 +104,20 @@ const main = async (args: string[]): Promise<number> => {
       const halted = JSON.parse(fs.readFileSync(file, "utf8"));
       fs.rmSync(file);
       console.log(`cleared: run ${halted.runId} halted at ${halted.at} (${halted.code})`);
+      return 0;
+    }
+    case "clear-clock": {
+      const config = loadUpdaterConfig(flag(args, "config") ?? "/etc/activeledger/update.json");
+      for (const name of ["nonces.json", "revoked.json", "first-seen.json"]) {
+        const file = path.join(config.stateDir, name);
+        if (!fs.existsSync(file)) continue;
+        const raw = JSON.parse(fs.readFileSync(file, "utf8"));
+        raw.wallHwm = Date.now();
+        const tmp = `${file}.tmp`;
+        fs.writeFileSync(tmp, JSON.stringify(raw), { mode: 0o600 });
+        fs.renameSync(tmp, file);
+      }
+      console.log("the stored clock marks are now the current time; nonces are kept as before");
       return 0;
     }
     case "catalog-verify": {

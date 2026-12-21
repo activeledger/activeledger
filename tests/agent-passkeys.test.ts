@@ -675,7 +675,7 @@ describe("Node agent passkeys and approvals", () => {
         const raced = agent.approvals.get(third.body.approval.id)!;
         // The agent showed the completed approval to the updater, which recorded when it first saw it
         const seenFile = JSON.parse(fs.readFileSync(path.join((updater as any).config.stateDir, "first-seen.json"), "utf8"));
-        expect(seenFile[raced.nonce]).to.be.a("number");
+        expect(seenFile.entries[raced.nonce].v).to.be.a("number");
         await updater.start(JSON.parse(JSON.stringify(raced))).catch(() => undefined);
         // The updater's /revoke bucket is full at first: the agent tries again until the cancel gets through
         const over = (server as any).overRate.bind(server);

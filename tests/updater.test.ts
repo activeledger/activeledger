@@ -461,9 +461,20 @@ describe("Updater (activeupdate)", () => {
           t += 10 * NonceStore.KEEP_MS;
           expect(() => store.add("one-more-nonce")).to.throw("full");
           t -= 10 * NonceStore.KEEP_MS;
+          // Store time alone is not enough: the approval's wall-clock expiry plus skew must pass too
           mono += NonceStore.KEEP_MS + 1000;
+          expect(() => store.add("one-more-nonce")).to.throw("full");
+          t += NonceStore.KEEP_MS + NonceStore.SKEW_MS + 1000;
           store.add("one-more-nonce");
           expect(store.has("keep-this-nonce")).to.equal(false);
+          // The wall clock stepping below the highest time seen (here after the forward jump) refuses approvals, also after a restart
+          expect(store.clockRefusal()).to.equal(undefined);
+          const file = (store as any).file;
+          t -= 2 * NonceStore.BACKWARD_TOLERANCE_MS;
+          expect(store.clockRefusal()).to.include("fix the clock first");
+          expect(new NonceStore(file, () => t, () => mono).clockRefusal()).to.include("fix the clock first");
+          t += 2 * NonceStore.BACKWARD_TOLERANCE_MS;
+          expect(new NonceStore(file, () => t, () => mono).clockRefusal()).to.equal(undefined);
         } finally {
           NonceStore.MAX = max;
         }
