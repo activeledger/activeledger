@@ -7,25 +7,9 @@ How to enable the dashboard on a node, start the agent, and sign in for the firs
 
 The agent needs Node.js 24 or later. Folder names below assume a node in `/var/lib/activeledger/node`, run by a user called `activeledger`. Change them to yours.
 
-## 1. Switch it on in the node
+## 1. Give the agent its own user and folders
 
-In the node's `config.json`:
-
-```json
-"dashboard": { "enabled": true }
-```
-
-Then restart the node, or run `activeledger reload` if the node has `"remote": true`. The node writes `owner/config.public.json`: a reduced copy of its config that holds no key, token, password or address list. The node writes it at start and after each reload only, so a change to the neighbourhood shows there after the next one of those.
-
-| Key | Default | What it does |
-|---|---|---|
-| `dashboard.enabled` | `false` | Writes the public config. With it off the node removes the file and does not load the dashboard code at all. |
-| `dashboard.exposeVolatile` | `false` | Lets the dashboard show volatile data. Leave it off unless you have a reason. See [what is hidden](using.md#what-is-hidden-by-default). |
-| `dashboard.publicConfig` | `owner/config.public.json` | Where the file is written, relative to the node's folder. |
-
-## 2. Give the agent its own user and folders
-
-The agent runs as `al-agent`, not as the node's user and not as root. It must be able to read the owner folder and write only its own.
+Do this first, before you turn the dashboard on in the node. The agent runs as `al-agent`, not as the node's user and not as root. It must be able to read the owner folder and write only its own.
 
 ```bash
 sudo useradd --system --no-create-home --shell /usr/sbin/nologin al-agent
@@ -36,7 +20,16 @@ sudo install -d -o activeledger -g al-agent -m 2750 owner
 
 # The agent's own folder: audit log (and, next release, passkeys)
 sudo install -d -o al-agent -g al-agent -m 0700 agent
+
+# Next release, with the updater: the passkey copy it reads. The agent cannot create
+# folders in the node's folder, so make it here
+sudo install -d -o al-agent -g al-agent -m 0755 agent-share
+
+# The agent must be able to pass through the node's folder to its files (search only)
+sudo chmod o+x /var/lib/activeledger/node
 ```
+
+The folders above the node's folder must also allow search. `al-agent` reads `.PID` and `.STATS` in the node's folder (small files the node writes), so check that their mode lets it. If you set the `log` path, it must read the log file too.
 
 Make the node's public config and owners file readable by the group, and keep the node's key and config out of the agent's reach:
 
@@ -49,6 +42,22 @@ Make the node's public config and owners file readable by the group, and keep th
 | `.identity`, `config.json` | node user | node group | 0600 / 0640 | cannot read |
 
 `al-agent` must not be in the node user's group. If the agent's log summary should work, the node's log file must be readable by `al-agent`, and `log` in `agent.json` must name it.
+
+## 2. Switch it on in the node
+
+In the node's `config.json`:
+
+```json
+"dashboard": { "enabled": true }
+```
+
+Do this after step 1, so the folder and its group are already in place. Then restart the node, or run `activeledger reload` if the node has `"remote": true`. The node writes `owner/config.public.json`: a reduced copy of its config that holds no private key, token, password or address list. The node writes it at start and after each reload only, so a change to the neighbourhood shows there after the next one of those.
+
+| Key | Default | What it does |
+|---|---|---|
+| `dashboard.enabled` | `false` | Writes the public config. With it off the node removes the file and does not load the dashboard code at all. |
+| `dashboard.exposeVolatile` | `false` | Lets the dashboard show volatile data. Leave it off unless you have a reason. See [what is hidden](using.md#what-is-hidden-by-default). |
+| `dashboard.publicConfig` | `owner/config.public.json` | Where the file is written, relative to the node's folder. |
 
 ## 3. Write the agent's config
 
@@ -112,16 +121,24 @@ After=network-online.target
 [Service]
 User=al-agent
 Group=al-agent
-ExecStart=/usr/bin/activeagent start --config /etc/activeledger/agent.json
+ExecStart=<path to activeagent> start --config /etc/activeledger/agent.json
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 ProtectSystem=strict
-ReadWritePaths=/var/lib/activeledger/node/agent
+ReadWritePaths=/var/lib/activeledger/node/agent /var/lib/activeledger/node/agent-share
 PrivateTmp=yes
 Restart=on-failure
 
 [Install]
 WantedBy=multi-user.target
+```
+
+`<path to activeagent>` is the result of `command -v activeagent`. A systemd unit needs the full path, and `/usr/bin/activeagent` may not be where npm put it.
+
+**With the updater (next release),** the updater switches a link, `/opt/activeledger/current/agent`, to the new release and waits for the agent's `/o/hello` to answer with the new version. So the agent's own unit must start the agent from that link. The updater switches the link but does not restart the agent: see [Updating the agent](updates.md#updating-the-agent). The updater's release folder holds the program at `node_modules/@activeledger/activeagent/lib/index.js`:
+
+```ini
+ExecStart=/usr/bin/node /opt/activeledger/current/agent/node_modules/@activeledger/activeagent/lib/index.js start --config /etc/activeledger/agent.json
 ```
 
 If the agent exits at once, read its message and see [What the agent checks at start](#what-the-agent-checks-at-start).

@@ -17,7 +17,7 @@ The agent checks the machine at start and refuses on any failure. The full list,
 | `the agent's config file (...) or its folder is writable by the agent's user` | Own the config as root, mode 0640, in a folder `al-agent` cannot write |
 | `the agent's user is not in the al-agent group` | Add `al-agent` to the group; the owner folder is read through it |
 | `the node's identity file (.identity) is readable by the agent's user; it must not be` | `chmod 600 .identity` and keep `al-agent` out of the node's group. Same for `config.json` |
-| `the node's identity file (.identity) was not found, so it cannot be checked; check nodeDir` | `nodeDir` is wrong. For a node with no such file, `--skip-identity-check` |
+| `the node's identity file (.identity) was not found, so it cannot be checked; check nodeDir` | Check `nodeDir`, and that `al-agent` can pass through the node's folder (search permission on it and the folders above). Also check the file's own modes. Only for a node that really has no such file use `--skip-identity-check`. It is a weaker setup, because the agent can then no longer show you that it cannot read the key |
 | `the owners file (...), or a folder above it (up to /) is writable by the agent's user` | Something above the owners file, as far up as `/`, is writable by `al-agent`. Fix its owner or mode |
 | `the owner folder (owner) was not found; check nodeDir` | Create `owner/`, or fix `nodeDir`. It is made by you in [step 2](enable.md#2-give-the-agent-its-own-user-and-folders) |
 | `host ... is not loopback; set allowPrivateBind to listen on a private address` | The agent listens on loopback only. A private address needs `allowPrivateBind: true`. A public address, or every interface, is never allowed |
@@ -33,7 +33,7 @@ The agent checks the machine at start and refuses on any failure. The full list,
 | `401 {"error":"unauthorised"}` | The key is not pinned, or the request is stale. A signature is valid for 60 seconds. Check the clocks of the browser's device and the node, and that the key hash the page shows is in `owner/owners.json` |
 | `401`, with a signature for another agent | The page signed for a different agent id. You restored or copied the node folder. Delete `agent/agent-id` on the copy and press **Use this agent** |
 | A warning with **Use this agent** | The agent's id changed since this browser last saw it. Press it only if you know why |
-| `403 forbidden` | The request had an `Origin` other than the agent's own, or a body where none is allowed |
+| `403 forbidden` | The request had an `Origin` other than the agent's own, or a body where none is allowed. In the next release, also a request for which the owner's role is missing: for example, an update or approval route used by an owner without the `approve` role |
 | `403 volatile data is not exposed on this node` | The request names volatile data. See [what is hidden](using.md#what-is-hidden-by-default) |
 | `403 volatile data is not shown while the audit log's chain is broken` | The audit log's chain is broken. See below |
 | `404 not one of this node's databases` | The Explorer asked for a database that is not in the node's public config |
@@ -41,7 +41,7 @@ The agent checks the machine at start and refuses on any failure. The full list,
 | `404 this node's own entry was not found in its neighbourhood` | Copy our entry found no neighbourhood entry whose `host:port` is the node's `host`. See [Copy our entry](using.md#copy-our-entry) |
 | `404 no public config; set dashboard.enabled in the node config` | `dashboard.enabled` is not `true` in the node's `config.json`, or the node has not been restarted since |
 | `429 too many copies in a minute` | At most 10 copies of the entry a minute for each owner |
-| `429` on Live | At most 8 viewers; close another |
+| `429` on Live | At most 8 viewers in all, at most 2 for one owner key, and at most 10 Live sessions started a minute for one owner. Close another tab, or wait |
 | `503 audit log is busy` | Another process holds the audit lock. Only the agent should write that file; check that two agents are not running on it |
 | Status says the node is down | The node's status could not be read, or the last good read is over 15 seconds old. Check the node, and that `node` in the agent config points at its API on loopback |
 | Live says "reconnecting" | The store did not answer within 10 seconds. It asks again while someone is watching |
