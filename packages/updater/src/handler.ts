@@ -118,6 +118,7 @@ export const profilePayload = (p: Omit<Profile, "signatures"> & { signatures?: u
 
 /** Reads and verifies the signed profile: schemaVersion 0, the threshold of pinned profile signers, well-formed components */
 export const loadProfile = (file: string, signers: Signer[], threshold: number): Profile => {
+  if (!Number.isInteger(threshold) || threshold < 1) throw new Error("the profile threshold must be a whole number from 1");
   const raw = JSON.parse(readPlainFile(file, 256 * 1024));
   if (!raw || raw.schemaVersion !== 0) throw new Error("the profile's schemaVersion must be 0");
   if (!Number.isSafeInteger(raw.sequence) || raw.sequence < 1) throw new Error("the profile's sequence must be a whole number from 1");

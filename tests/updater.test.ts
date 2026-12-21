@@ -99,6 +99,8 @@ const CONFIG_REFUSALS = (ok: any): [any, string][] => [
   [{ ...ok, approvals: { ...ok.approvals, cancelSeconds: 300 } }, "approvals.cancelSeconds must be"],
   [{ ...ok, health: { logFailCodes: [] } }, "logFailCodes"],
   [{ ...ok, node: { ...ok.node, pidFile: "" } }, "node.pidFile is required"],
+  [{ ...ok, profile: { file: "/etc/activeledger/profile.json", signers: SIGNERS, threshold: "x" } }, "profile.signers and profile.threshold are required"],
+  [{ ...ok, roll: { start: "02:00", timezone: "UTC", order: ["n"], slotMinutes: "x" } }, "roll.slotMinutes must be"],
   [{ ...ok, health: { ...ok.health, ownerCheck: "no" } }, "health.ownerCheck must be true or false"],
   [{ ...ok, socket: "", host: "127.0.0.1", port: 7000 }, "tcpSecret (32 characters or more) is required"],
   [{ ...ok, socket: "", host: "127.0.0.1", port: 7000, tcpSecret: "short" }, "tcpSecret (32 characters or more) is required"],
@@ -645,6 +647,7 @@ describe("Updater (activeupdate)", () => {
       expect(updaterStartRefusal(c, host({ exists: (f: string) => f !== npmrc }))).to.include("was not found; it pins the registry");
       expect(updaterStartRefusal(c, host({ canWrite: (f: string) => f === "/opt/al" || f === npmrcDir }))).to.include("must be owned by root");
       expect(updaterStartRefusal({ ...c, registry: "https://mirror.example" }, host())).to.include("must set registry=https://mirror.example");
+      expect(updaterStartRefusal({ ...c, profile: { file: "/etc/al/profile.json", signers: SIGNERS, threshold: 1 } }, host({ canWrite: (f: string) => f === "/opt/al" || f === "/etc/al" }))).to.include("the profile");
     });
   });
 
@@ -714,6 +717,7 @@ describe("Updater (activeupdate)", () => {
       const v1 = { ...body, schemaVersion: 1 };
       fs.writeFileSync(file, JSON.stringify({ ...v1, signatures: [{ signer: "r1", sig: sig(v1) }] }));
       expect(() => loadProfile(file, SIGNERS, 1)).to.throw("schemaVersion");
+      expect(() => loadProfile(file, SIGNERS, "x" as any)).to.throw("whole number");
     });
   });
 
@@ -1150,8 +1154,9 @@ describe("Updater (activeupdate)", () => {
       const calls = path.join(currentDir, "calls.jsonl");
       fs.writeFileSync(mode, "fail-health");
       const profileFile = path.join(currentDir, "profile.json");
-      const writeProfile = (gateway: any) => {
-        const body: any = { schemaVersion: 0, sequence: 1, components: { gateway: { kind: "external", handler: [process.execPath, path.join(dir, "stub.js"), mode, calls], order: 2, timeouts: { apply: 5 }, ...gateway } } };
+      let profileSeq = 0;
+      const writeProfile = (gateway: any, sequence = ++profileSeq) => {
+        const body: any = { schemaVersion: 0, sequence, components: { gateway: { kind: "external", handler: [process.execPath, path.join(dir, "stub.js"), mode, calls], order: 2, timeouts: { apply: 5 }, ...gateway } } };
         fs.writeFileSync(profileFile, JSON.stringify({ ...body, signatures: [{ signer: "r1", sig: sign(null, profilePayload(body), r1.priv).toString("base64") }] }));
       };
       config.profile = { file: profileFile, signers: SIGNERS, threshold: 1 };
@@ -1200,6 +1205,11 @@ describe("Updater (activeupdate)", () => {
         expect((await again.status()).run.outcome).to.equal(outcome);
         expect(fs.readFileSync(calls, "utf8").trim().split("\n").map((l) => JSON.parse(l).phase)).to.deep.equal(tailPhases);
       }
+      // An older signed profile, or the same sequence with other content, is refused
+      writeProfile({}, 1);
+      expect(() => (u as any).profile()).to.throw("lower than");
+      writeProfile({ order: 9 }, profileSeq);
+      expect(() => (u as any).profile()).to.throw("seen with other content");
     });
 
     it("serves the agent over a Unix socket of mode 0660, and refuses a build raise there", async () => {

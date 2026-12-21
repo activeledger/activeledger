@@ -34,7 +34,7 @@ import { FetchError, TARBALL_TYPES, fetchJson, fetchVerified, tarballUrl } from 
 import { listTarball } from "./tarball";
 import { Installed, Releases, installRelease, readPointer, releaseComplete, switchPointer } from "./install";
 import { ApprovalError, verifyApproval } from "./approval";
-import { HandlerPhase, Profile, loadProfile, runHandler, handlerTimeoutMs } from "./handler";
+import { HandlerPhase, Profile, loadProfile, runHandler, handlerTimeoutMs, profilePayload } from "./handler";
 import { NonceStore, ensurePrivateDir, readJson, takeLock, writeJsonAtomic } from "./store";
 import { runCommand, tail } from "./run";
 import { ProcReader, checkStatusOwner } from "./owner";
@@ -214,7 +214,15 @@ export class Updater {
 
   private profile(): Profile | undefined {
     if (!this.config.profile.file) return undefined;
-    return loadProfile(this.config.profile.file, this.config.profile.signers, this.config.profile.threshold);
+    const profile = loadProfile(this.config.profile.file, this.config.profile.signers, this.config.profile.threshold);
+    // As with the catalog: a lower sequence is refused, the same sequence only with the same content
+    const hash = createHash("sha256").update(profilePayload(profile)).digest("hex");
+    const file = this.p("profile-sequence.json");
+    const stored = readJson<StoredSequence | undefined>(file, undefined);
+    if (stored && profile.sequence < stored.sequence) throw new Error(`the profile's sequence ${profile.sequence} is lower than ${stored.sequence}, already seen`);
+    if (stored && profile.sequence === stored.sequence && hash !== stored.hash) throw new Error(`the profile's sequence ${profile.sequence} was seen with other content`);
+    if (!stored || profile.sequence > stored.sequence) writeJsonAtomic(file, { sequence: profile.sequence, hash });
+    return profile;
   }
 
   /** The components this updater manages: npm packages from its config, external ones from the signed profile */

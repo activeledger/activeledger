@@ -221,7 +221,9 @@ export const configRefusal = (c: UpdaterConfig): string | undefined => {
   if (!Number.isInteger(c.catalog.threshold) || c.catalog.threshold < 1 || c.catalog.threshold > c.catalog.signers.length) {
     return "catalog.threshold must be from 1 to the number of catalog signers";
   }
-  if (c.profile.file && (!c.profile.signers.length || c.profile.threshold < 1 || c.profile.threshold > c.profile.signers.length)) {
+  if (c.roll && (!Number.isInteger(c.roll.slotMinutes) || c.roll.slotMinutes < 1)) return "roll.slotMinutes must be a whole number from 1";
+  if (c.health.attestation && (!Number.isInteger(c.health.attestation.timeoutSeconds) || c.health.attestation.timeoutSeconds < 1)) return "health.attestation.timeoutSeconds must be a whole number from 1";
+  if (c.profile.file && (!c.profile.signers.length || !Number.isInteger(c.profile.threshold) || c.profile.threshold < 1 || c.profile.threshold > c.profile.signers.length)) {
     return "profile.signers and profile.threshold are required with profile.file";
   }
   if (!c.target) return "target is required (the platform this node runs, as the catalog names it)";
@@ -354,6 +356,9 @@ export const updaterStartRefusal = (c: UpdaterConfig, access: UpdaterAccess = PR
   if (!access.exists(c.approvals.passkeys)) return `the passkey copy (${c.approvals.passkeys}) was not found; the agent writes it`;
   if (access.canWrite(c.approvals.passkeys)) return `the passkey copy (${c.approvals.passkeys}) is writable by the updater's user; it must be read only to it`;
   if (!access.exists(c.installRoot) || !access.canWrite(c.installRoot)) return `the install folder (${c.installRoot}) must exist and be writable by the updater's user`;
+  if (c.profile.file && (access.canWrite(c.profile.file) || access.canWrite(path.dirname(c.profile.file)))) {
+    return `the profile (${c.profile.file}) or its folder is writable by the updater's user; they must be owned by root`;
+  }
   if (Object.keys(c.components).length) {
     if (!access.exists(c.npmrc)) return `the npmrc (${c.npmrc}) was not found; it pins the registry for npm ci`;
     if (access.canWrite(c.npmrc) || access.canWrite(path.dirname(c.npmrc))) return `the npmrc (${c.npmrc}) or its folder is writable by the updater's user; they must be owned by root`;
