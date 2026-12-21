@@ -245,6 +245,32 @@ describe("Node agent (activeagent)", () => {
   });
 
   describe("audit log", () => {
+    it("carries the checkpoint through its own rotations without walking the segments again", () => {
+      const file = path.join(tmp(), "audit.jsonl");
+      const log = new AuditLog(file, { maxBytes: 600 });
+      log.append({ owner: { keyHash: null }, action: "read", result: 200 });
+      log.read(undefined, 1);
+      const walks: string[] = [];
+      const readFrom = (log as any).readFrom.bind(log);
+      (log as any).readFrom = (f: string, offset: number, line: number, walker: any) => {
+        if (f !== file && offset === 0) walks.push(path.basename(f));
+        return readFrom(f, offset, line, walker);
+      };
+      while (auditSegments(file).length < 36) {
+        log.append({ owner: { keyHash: null }, action: "read", result: 200 });
+        log.read(undefined, 1);
+      }
+      const r = log.read(undefined, 1);
+      expect(walks).to.deep.equal([]);
+      expect(r.chain.ok).to.equal(true);
+      expect(r.chain.count).to.equal(AuditLog.verify(file).chain.count);
+      // A change made outside still starts a whole walk
+      fs.appendFileSync(file, "");
+      fs.utimesSync(file, new Date(), new Date(Date.now() - 5000));
+      log.read(undefined, 1);
+      expect(walks.length).to.be.greaterThan(0);
+    });
+
     it("start checks with the checkpoints, and a segment it cannot read is a broken chain, not an end of the process", () => {
       const dir = tmp();
       const file = path.join(dir, "audit.jsonl");
@@ -481,12 +507,14 @@ describe("Node agent (activeagent)", () => {
       expect(AuditLog.verify(file).chain).to.include({ ok: true, count: 30 });
 
       expect(log.read(undefined, 5).chain.count).to.equal(30);
-      // An edit to an older segment is found by audit-verify, the start check, and the whole walk a rotation starts
+      // An edit to a sealed segment is found by audit-verify, the start check and the hourly check;
+      // the checkpoint read carries on through the agent's own rotations without reading old segments again
       const old = fs.readFileSync(segments[0], "utf8").replace('"result":200', '"result":201');
       fs.writeFileSync(segments[0], old);
       for (let i = 0; i < 30; i++) log.append({ owner: { keyHash: null }, action: "read", result: 200 });
       const r = log.read(undefined, 5);
-      expect(r.chain).to.include({ ok: false, count: 60 });
+      expect(r.chain).to.include({ count: 60 });
+      expect(log.verifyIncremental(`${file}.verified`).ok).to.equal(false);
       expect(r.entries.map((e) => e.seq)).to.deep.equal([56, 57, 58, 59, 60]);
       expect(log.read(40, 2).entries.map((e) => e.seq)).to.deep.equal([41, 42]);
       expect(AuditLog.verify(file).chain.ok).to.equal(false);

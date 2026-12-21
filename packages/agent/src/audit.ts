@@ -397,8 +397,14 @@ export class AuditLog {
 
   private write(input: AuditInput, now: Date): AuditEntry {
     const last = this.tail();
+    // A change this handle did not make: check the whole chain at the next read, before this write can hide it
+    if (this.changedOutside()) this.checkpoint = undefined;
+    let rotated = false;
     if (last && sizeOf(this.file) >= this.maxBytes) {
+      // The checkpoint reads to the end of this file first, so after the rename it carries on in the new one
+      if (this.checkpoint) this.advance();
       fs.renameSync(this.file, `${this.file}.${String(last.seq).padStart(12, "0")}`);
+      rotated = true;
     }
     const base = {
       seq: (last?.seq ?? 0) + 1,
@@ -408,8 +414,6 @@ export class AuditLog {
       prev: last?.hash ?? GENESIS,
     };
     const entry: AuditEntry = { ...base, hash: entryHash(base) };
-    // A change this handle did not make: check the whole chain at the next read, before this write can hide it
-    if (this.changedOutside()) this.checkpoint = undefined;
     // O_APPEND: every write goes to the end
     const fd = openPlain(this.file, O_WRONLY | O_APPEND | O_CREAT);
     try {
@@ -417,6 +421,10 @@ export class AuditLog {
       fs.fsyncSync(fd);
       const st = fs.fstatSync(fd);
       const cp = this.checkpoint;
+      if (cp && rotated) {
+        // Its own rotation: the checkpoint moves to the start of the new current file
+        Object.assign(cp, { ino: st.ino, offset: 0, line: 1 });
+      }
       if (cp && cp.ino === st.ino) {
         cp.mtimeMs = st.mtimeMs;
         cp.ctimeMs = st.ctimeMs;
