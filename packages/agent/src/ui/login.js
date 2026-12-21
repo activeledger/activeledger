@@ -149,15 +149,18 @@ const renderApprove = (spec, bound) => {
   const rows = [
     ["Action", spec.action],
     ["Target", spec.target],
+    ["Component", p.component],
     ["Version", p.version],
+    ["Integrity (sha512)", p.integrity ? `<span class="mono hash" title="${esc(p.integrity)}">${esc(short(p.integrity, 24))}</span> <button type="button" class="btn ghost small" data-copy="${esc(p.integrity)}">Copy</button>` : null],
     ["Hash (sha256)", p.sha256 ? `<span class="mono hash" title="${esc(p.sha256)}">${esc(short(p.sha256))}</span> <button type="button" class="btn ghost small" data-copy="${esc(p.sha256)}">Copy</button>` : null],
     ["Node", bound?.node ? `<span class="mono">${esc(short(bound.node))}</span>` : null],
     ["Owners needed", bound ? `${bound.owners.length} of ${bound.needed} approved` : null],
   ].filter(([, v]) => v !== undefined && v !== null && v !== "");
-  $("approve-what").innerHTML = rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${k === "Hash (sha256)" || k === "Node" ? v : esc(v)}</dd>`).join("");
+  const raw = new Set(["Hash (sha256)", "Integrity (sha512)", "Node"]);
+  $("approve-what").innerHTML = rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${raw.has(k) ? v : esc(v)}</dd>`).join("");
   $("approve-diff").hidden = p.before === undefined && p.after === undefined;
   $("approve-diff").innerHTML = diffCell("Before", p.before) + `<div class="arrow" aria-hidden="true">→</div>` + diffCell("After", p.after);
-  $("approve-notes").innerHTML = [["Risk", spec.risk], ["Undo", spec.undo]].filter(([, v]) => v).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("");
+  $("approve-notes").innerHTML = [["Release notes", spec.notes], ["Verified", spec.verified], ["Risk", spec.risk], ["Undo", spec.undo]].filter(([, v]) => v).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("");
 };
 
 /**
@@ -229,7 +232,7 @@ const refreshApprovals = async () => {
         const ready = a.state === "approved" && Date.parse(a.applyAfter) <= Date.now();
         const buttons = !sessionMode ? "" : [
           a.state === "pending" && !mine ? `<button type="button" class="btn small" data-approve-id="${esc(a.id)}">Approve</button>` : "",
-          ready ? `<button type="button" class="btn small" data-apply-id="${esc(a.id)}">Run now</button>` : "",
+          ready ? `<button type="button" class="btn small" data-apply-id="${esc(a.id)}" data-apply-action="${esc(a.action)}">Run now</button>` : "",
           `<button type="button" class="btn ghost small" data-cancel-id="${esc(a.id)}">Cancel</button>`,
         ].join("");
         const state = a.state === "pending" ? `${a.owners.length} of ${a.needed} owners` : ready ? "Approved" : `Cancel window until ${new Date(a.applyAfter).toLocaleTimeString()}`;
@@ -247,8 +250,11 @@ document.addEventListener("click", async (e) => {
     const a = list.find((x) => x.id === approve.dataset.approveId);
     if (a) await approveDialog({ id: a.id, action: a.action, target: a.target, params: { ...a.params, version: a.version || undefined, sha256: a.sha256 || undefined }, title: `Second approval: ${a.action}` });
   } else {
-    const r = await postJson(apply ? "/o/approve/apply" : "/o/approve/cancel", { id: (apply || cancel).dataset[apply ? "applyId" : "cancelId"] });
-    $("approvals-msg").textContent = r.status === 200 ? (r.body.inviteCode ? `Invite code (shown once, valid 24 hours): ${r.body.inviteCode}` : apply ? "Done." : "Cancelled.") : r.body.error;
+    // An update or rollback is passed to the updater, which runs it
+    const viaUpdater = apply && (apply.dataset.applyAction === "update" || apply.dataset.applyAction === "rollback");
+    const r = await postJson(viaUpdater ? "/o/updates/start" : apply ? "/o/approve/apply" : "/o/approve/cancel", { id: (apply || cancel).dataset[apply ? "applyId" : "cancelId"] });
+    const ok = r.status === 200 || (viaUpdater && r.status === 202);
+    $("approvals-msg").textContent = ok ? (r.body.inviteCode ? `Invite code (shown once, valid 24 hours): ${r.body.inviteCode}` : viaUpdater ? "Started: see the Updates tab." : apply ? "Done." : "Cancelled.") : r.body.error;
   }
   refreshApprovals().catch(() => {});
 });

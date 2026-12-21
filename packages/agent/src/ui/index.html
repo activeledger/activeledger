@@ -10,6 +10,7 @@
 <script src="app.js" defer></script>
 <script src="login.js" defer></script>
 <script src="views.js" defer></script>
+<script src="updates.js" defer></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -31,6 +32,7 @@
   <button type="button" data-view="live"><span aria-hidden="true" class="ico">≋</span>Live</button>
   <button type="button" data-view="explorer"><span aria-hidden="true" class="ico">▤</span>Explorer</button>
   <button type="button" data-view="entry"><span aria-hidden="true" class="ico">⇄</span>Entry</button>
+  <button type="button" data-view="updates"><span aria-hidden="true" class="ico">⇪</span>Updates</button>
 </nav>
 
 <main id="main" tabindex="-1">
@@ -163,6 +165,27 @@
       <div class="row"><button type="button" class="btn" id="entry-copy">Copy our entry</button></div>
       <p id="entry-msg" role="status" class="muted"></p>
       <pre class="mono box" id="entry-out" hidden></pre>
+    </section>
+  </section>
+
+  <section id="updates" hidden aria-labelledby="up-h">
+    <section class="card pad">
+      <h2 id="up-h">Updates</h2>
+      <p class="muted small">Releases come from a catalog signed by the release signers pinned in the updater's config. The updater checks every signature, the hash and the approval itself; this page only shows what it reports.</p>
+      <ul class="checks" id="up-catalog" aria-label="Catalog verification"></ul>
+      <div id="up-list"></div>
+      <p id="up-msg" role="status" class="muted"></p>
+    </section>
+    <section class="card pad" id="up-run-card" hidden aria-labelledby="up-run-h">
+      <h2 id="up-run-h">Progress</h2>
+      <p class="muted small" id="up-run-what"></p>
+      <ol class="steps" id="up-steps"></ol>
+      <p id="up-run-result" role="status"></p>
+      <div class="row"><button type="button" class="btn ghost" id="up-cancel" hidden>Cancel update</button></div>
+    </section>
+    <section class="card" aria-labelledby="up-log-h">
+      <div class="bar"><h2 id="up-log-h">Updater log</h2><div class="grow"></div><span class="tag" id="up-log-chain"></span></div>
+      <div class="scroll"><table class="stack compact wrap"><thead><tr><th scope="col">Time</th><th scope="col">Step</th><th scope="col">Result</th><th scope="col">Detail</th></tr></thead><tbody id="up-log"></tbody></table></div>
     </section>
   </section>
 </main>

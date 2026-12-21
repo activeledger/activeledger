@@ -183,3 +183,18 @@ details.more summary { min-height: 44px; display: flex; align-items: center; cur
   .row.end .btn { flex: 1; }
   #who { display: none; }
 }
+
+/* Updates tab */
+.checks { list-style: none; margin: 8px 0 12px; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 6px 16px; }
+.checks li { color: inherit; } .checks li.ok span:first-child { color: var(--ok); } .checks li.bad { color: var(--bad); }
+.release { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; margin: 10px 0; }
+.release h3 { margin: 0; font-size: 17px; }
+.release .bar { gap: 8px; }
+.release .notes { white-space: pre-wrap; background: var(--bg); border-radius: 8px; padding: 8px 10px; margin: 8px 0; }
+.steps { list-style: none; margin: 8px 0; padding: 0; }
+.steps li { display: flex; gap: 12px; align-items: flex-start; padding: 8px 0; border-left: 2px solid var(--line); margin-left: 13px; padding-left: 16px; position: relative; }
+.steps .dot { position: absolute; left: -14px; top: 8px; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; background: var(--panel); border: 2px solid var(--line); font-size: 13px; font-weight: 700; }
+.steps li.ok .dot { border-color: var(--ok); color: var(--ok); }
+.steps li.bad .dot { border-color: var(--bad); color: var(--bad); }
+.steps li.now .dot { border-color: var(--accent); color: var(--accent); }
+.steps li.todo { color: var(--muted); }
