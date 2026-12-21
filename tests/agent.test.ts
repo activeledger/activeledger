@@ -637,15 +637,25 @@ describe("Node agent (activeagent)", () => {
       expect(startRefusal(deep, { ...SEPARATE_USER, canWrite: (f) => f === "/node/owner" })).to.include("writable");
     });
 
+    it("refuses an identity or config path that resolves outside the node folder", () => {
+      for (const field of ["identity", "nodeConfig"] as const) {
+        for (const value of ["../x", "/etc/passwd", "sub/../../x", "."]) {
+          expect(startRefusal({ ...config, [field]: value }, SEPARATE_USER), `${field} ${value}`).to.include("outside the node folder");
+        }
+        expect(startRefusal({ ...config, [field]: "sub/name" }, SEPARATE_USER)).to.equal(undefined);
+      }
+    });
+
     it("fails when the owner folder is missing, and takes the identity and group skips only from flags", () => {
       expect(startRefusal(config, { ...SEPARATE_USER, exists: (f) => f !== "/node/owner" })).to.include("owner folder");
       const dir = tmp();
-      fs.writeFileSync(path.join(dir, "agent.json"), JSON.stringify({ enabled: true, identity: "", group: "" }));
+      fs.writeFileSync(path.join(dir, "agent.json"), JSON.stringify({ enabled: true, identity: "", nodeConfig: "", group: "" }));
       const fromFile = loadAgentConfig(path.join(dir, "agent.json"));
       expect(fromFile.identity).to.equal(".identity");
       expect(fromFile.group).to.equal("al-agent");
-      const flagged = loadAgentConfig(path.join(dir, "agent.json"), { identity: true, group: true });
-      expect([flagged.identity, flagged.group]).to.deep.equal(["", ""]);
+      expect(fromFile.nodeConfig).to.equal("config.json");
+      const flagged = loadAgentConfig(path.join(dir, "agent.json"), { identity: true, group: true, config: true });
+      expect([flagged.identity, flagged.group, flagged.nodeConfig]).to.deep.equal(["", "", ""]);
       expect(flagged.configFile).to.equal(path.join(dir, "agent.json"));
     });
   });

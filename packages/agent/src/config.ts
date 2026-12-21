@@ -72,6 +72,8 @@ export interface AgentConfig {
 export interface ConfigSkips {
   identity?: boolean;
   group?: boolean;
+  /** The node has no config.json to check */
+  config?: boolean;
 }
 
 export const AGENT_DEFAULTS: AgentConfig = {
@@ -95,8 +97,8 @@ export const AGENT_DEFAULTS: AgentConfig = {
 
 /**
  * Reads the agent config. A missing file gives the defaults, which are off.
- * An empty `identity` or `group` in the file is ignored: those checks are
- * skipped only by `skips`.
+ * An empty `identity`, `nodeConfig` or `group` in the file is ignored: those
+ * checks are skipped only by `skips`.
  */
 export const loadAgentConfig = (file: string, skips: ConfigSkips = {}): AgentConfig => {
   let raw: any = {};
@@ -105,6 +107,7 @@ export const loadAgentConfig = (file: string, skips: ConfigSkips = {}): AgentCon
   }
   const config: AgentConfig = { ...AGENT_DEFAULTS, ...raw };
   config.identity = skips.identity ? "" : raw.identity || AGENT_DEFAULTS.identity;
+  config.nodeConfig = skips.config ? "" : raw.nodeConfig || AGENT_DEFAULTS.nodeConfig;
   config.group = skips.group ? "" : raw.group || AGENT_DEFAULTS.group;
   config.configFile = path.resolve(file);
   config.enabled = raw.enabled === true;
@@ -252,6 +255,10 @@ export const startRefusal = (config: AgentConfig, access: HostAccess = PROCESS_A
   ]) {
     if (!file) continue;
     const full = nodePath(config, file);
+    const inside = path.relative(nodePath(config, "."), full);
+    if (!inside || inside.startsWith("..") || path.isAbsolute(inside)) {
+      return `the node's ${name} path (${file}) is outside the node folder (${config.nodeDir}); it must name a file inside it`;
+    }
     if (!access.exists(full)) {
       return `the node's ${name} file (${file}) was not found, so it cannot be checked; check nodeDir`;
     }

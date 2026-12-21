@@ -33,7 +33,7 @@ import { AgentServer } from "./server";
 
 const USAGE = `activeagent: read-only node agent for the node owner
 
-  activeagent [start] [--config agent.json] [--skip-identity-check] [--skip-group-check]
+  activeagent [start] [--config agent.json] [--skip-identity-check] [--skip-config-check] [--skip-group-check]
   activeagent key-hash <public key PEM file>
   activeagent owner-add --label <name> --pem <public key PEM file> [--type ed25519] [--node-dir <dir> | --owners <path>/owners.json]
   activeagent audit-verify [--config ...]
@@ -50,6 +50,7 @@ const main = async (args: string[]): Promise<number> => {
   const command = args[0] && !args[0].startsWith("--") ? args[0] : "start";
   const config = command === "owner-add" ? (undefined as unknown as AgentConfig) : loadAgentConfig(flag(args, "config") ?? "agent.json", {
     identity: args.includes("--skip-identity-check"),
+    config: args.includes("--skip-config-check"),
     group: args.includes("--skip-group-check"),
   });
 

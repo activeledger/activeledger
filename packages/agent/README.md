@@ -11,7 +11,7 @@ The agent is **off** unless its own config says `"enabled": true`. It changes no
 At the node, in the node's folder:
 
 ```
-activeagent [start] [--config agent.json] [--skip-identity-check] [--skip-group-check]
+activeagent [start] [--config agent.json] [--skip-identity-check] [--skip-config-check] [--skip-group-check]
 activeagent owner-add --label <name> --pem <public key PEM file> [--type ed25519] [--node-dir <dir> | --owners <path>/owners.json]
 activeagent key-hash <public key PEM file>
 activeagent audit-verify
@@ -63,7 +63,7 @@ The agent runs as its own user, `al-agent`, and checks this at start. It refuses
 - it can write its own config file;
 - it can write the owners file, any folder from its own up to the node folder, or the node folder's parent;
 - the owner folder is not found;
-- the node's identity file or `config.json` is not found at `identity` or `nodeConfig` (relative to `nodeDir`), so a wrong `nodeDir` does not pass; the `--skip-identity-check` flag skips the identity check for a node that has none, and `--skip-group-check` the group check (an empty `identity` or `group` in the config file is ignored);
+- the node's identity file or `config.json` is not found at `identity` or `nodeConfig` (relative to `nodeDir`), so a wrong `nodeDir` does not pass; the `--skip-identity-check` and `--skip-config-check` flags skip those checks for a node that has no such file, and `--skip-group-check` the group check (an empty `identity`, `nodeConfig` or `group` in the config file is ignored); `identity` and `nodeConfig` must name files inside the node folder;
 - the public config exists and it cannot read it.
 
 Set the files up as:
