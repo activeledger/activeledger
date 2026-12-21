@@ -43,19 +43,23 @@ const error = (status: number, message: string, extra: object = {}): Reply => ({
  * read, its chain checked, and each new entry mirrored into this audit log
  * as `update.step`.
  */
-/** Why the agent may not write in the shared folder: missing, a link, or not writable through its owner or group */
+/**
+ * Why the agent may not write in the shared folder: it must be a real folder
+ * owned by the agent's user (made as root at install: owner al-agent, 0755),
+ * writable by that owner and by no group or other, so the node's user (the
+ * updater's) cannot write it.
+ */
 export const shareRefusal = (dir: string): string | undefined => {
   let st: fs.Stats;
   try {
     st = fs.lstatSync(dir);
   } catch {
-    return `${dir} does not exist; the node makes it when dashboard.enabled is true`;
+    return `${dir} does not exist; make it as root: install -d -o al-agent -g al-agent -m 0755 ${dir}`;
   }
   if (!st.isDirectory()) return `${dir} is not a folder`;
-  const mine = st.uid === process.getuid?.() && (st.mode & 0o200) !== 0;
-  const group = (process.getgroups?.() ?? []).includes(st.gid) && (st.mode & 0o020) !== 0;
-  if (!mine && !group) return `${dir} is not writable by the agent's user or group (mode ${(st.mode & 0o7777).toString(8)}); the node makes it with the agent's group, mode 2770`;
-  if (st.mode & 0o002) return `${dir} is writable by others`;
+  if (st.uid !== process.getuid?.()) return `${dir} is not owned by the agent's user; make it as root: install -d -o al-agent -g al-agent -m 0755 ${dir}`;
+  if (!(st.mode & 0o200)) return `${dir} is not writable by the agent's user`;
+  if (st.mode & 0o022) return `${dir} is writable by group or others; make it 0755`;
   return undefined;
 };
 

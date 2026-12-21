@@ -66,20 +66,22 @@ describe("Updates page: release links", () => {
 
 describe("agent-share: made by the node, checked by the agent", () => {
   const os = require("os");
-  const { ensureAgentShare, shareRefusal, UpdatesClient, AGENT_DEFAULTS } = require("../packages/agent/src/agent");
+  const { agentShareWarning, syncPublicConfig, shareRefusal, UpdatesClient, AGENT_DEFAULTS } = require("../packages/agent/src/agent");
   const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "agent-share-"));
 
-  it("makes the folder with the agent's group and mode 2770, or 0755 without that group", () => {
+  it("the node only checks the folder and warns, after writing its public config, and never changes it", () => {
     const dir = tmp();
-    const groups = path.join(dir, "group");
-    fs.writeFileSync(groups, `al-agent:x:${process.getgid!()}:\n`);
     const share = path.join(dir, "agent-share");
-    expect(ensureAgentShare({ dashboard: { agentShare: share } }, groups)).to.include("mode 2770");
-    expect(fs.statSync(share).mode & 0o7777).to.equal(0o2770);
-    expect(fs.statSync(share).gid).to.equal(process.getgid!());
-    const other = path.join(dir, "other-share");
-    expect(ensureAgentShare({ dashboard: { agentShare: other, agentGroup: "no-such-group" } }, groups)).to.include("not found, made 0755");
-    expect(fs.statSync(other).mode & 0o7777).to.equal(0o755);
+    const publicConfig = path.join(dir, "owner", "config.public.json");
+    fs.mkdirSync(path.dirname(publicConfig));
+    const config = { build: 1, dashboard: { enabled: true, publicConfig, agentShare: share } };
+    expect(syncPublicConfig(config)).to.include("is missing; make it as root");
+    expect(fs.existsSync(publicConfig)).to.equal(true);
+    expect(fs.existsSync(share)).to.equal(false);
+    // Owned by the node's user (here the test's): warned, left as it is
+    fs.mkdirSync(share, { mode: 0o755 });
+    expect(agentShareWarning(config)).to.include("owned by the node's user");
+    expect(fs.statSync(share).mode & 0o777).to.equal(0o755);
   });
 
   it("writes the passkey copy only into a folder it may write, and audits a refusal once", () => {
@@ -88,6 +90,12 @@ describe("agent-share: made by the node, checked by the agent", () => {
     const ro = path.join(dir, "ro");
     fs.mkdirSync(ro, { mode: 0o555 });
     expect(shareRefusal(ro)).to.include("is not writable by the agent");
+    const open = path.join(dir, "open");
+    fs.mkdirSync(open);
+    fs.chmodSync(open, 0o775);
+    expect(shareRefusal(open)).to.include("writable by group or others");
+    // Owned by someone else (root here): the agent does not write
+    expect(shareRefusal("/")).to.include("not owned by the agent's user");
     const audit: any[] = [];
     const login = { owners: () => [] };
     const client = new UpdatesClient({ ...AGENT_DEFAULTS, nodeDir: dir, updater: "/run/x.sock", updaterPasskeys: "agent-share/passkeys.json" }, { append: (e: any) => audit.push(e) }, {}, login);
@@ -95,7 +103,7 @@ describe("agent-share: made by the node, checked by the agent", () => {
     client.writePasskeyCopy();
     expect(audit.filter((e) => e.action === "update.passkey-copy" && e.result === "refused")).to.have.length(1);
     expect(fs.existsSync(path.join(dir, "agent-share", "passkeys.json"))).to.equal(false);
-    fs.mkdirSync(path.join(dir, "agent-share"), { mode: 0o700 });
+    fs.mkdirSync(path.join(dir, "agent-share"), { mode: 0o755 });
     client.writePasskeyCopy();
     expect(JSON.parse(fs.readFileSync(path.join(dir, "agent-share", "passkeys.json"), "utf8")).owners).to.deep.equal([]);
   });

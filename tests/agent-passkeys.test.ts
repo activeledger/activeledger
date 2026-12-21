@@ -625,8 +625,8 @@ describe("Node agent passkeys and approvals", () => {
         node: { ...UPDATER_DEFAULTS.node, stop: ["/bin/true"], start: ["/bin/true"], status: "http://127.0.0.1:1/a/status" },
         preflight: { minFreeBytes: 1 },
       };
-      // The node makes agent-share (ensureAgentShare); here the test user owns it
-      if (!fs.existsSync(path.join(dir, "agent-share"))) fs.mkdirSync(path.join(dir, "agent-share"), { mode: 0o700 });
+      // Made as root at install (owner the agent's user, 0755); here the test user owns it
+      if (!fs.existsSync(path.join(dir, "agent-share"))) fs.mkdirSync(path.join(dir, "agent-share"), { mode: 0o755 });
       const updater = new Updater(uconfig);
       const server = new UpdaterServer(uconfig, updater);
       await server.listen();
