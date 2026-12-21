@@ -279,6 +279,91 @@ Most operator extras are a container image next to the node. For these the profi
 - **Rollback** retags `pre-<n>` as `runTag` and runs `preStart`, `up` and `health` again.
 - Substitutions are limited to `{entry.*}`, `{node.index}`, `{fromVersionDigits}`, `{testTransaction.stream}`, `{dir}` and `{prev}`.
 
+### Handler interface v0 (slice 3)
+
+The updater drives every component through one helper protocol. The engine, the restore service, operator extras and `compose-image` components all use it; only the helper's built-in handlers differ.
+
+- **Transport.** The updater writes one JSON request per line to the host-side helper's Unix socket (mode 0660, group `al-update`) and reads one JSON response per line. Requests are data: there are no shell strings and no free-form arguments. The helper maps `kind` and `phase` to argument arrays it holds itself, or to the commands the signed profile declares for that component, and runs them with no shell.
+- **No root.** The helper and every handler it runs act as the component's own user. The updater and the agent are never given the container runtime socket; for `compose-image` the helper alone reaches the runtime (rootless where the host has it), through the fixed actions of the built-in handler. No request field names a socket, a path to run, or a user.
+- **One phase per request.** The phases are `preflight`, `apply`, `health` and `rollback`, in that order; `rollback` follows a failed `apply` or `health`, and the updater sends it without a new approval.
+
+Request:
+
+```json
+{"schemaVersion":0,"requestId":"5f0c…","phase":"apply",
+ "component":{"id":"gateway","kind":"compose-image"},
+ "currentVersion":"2.3.0","targetVersion":"2.4.0","target":"example/gateway",
+ "sha256":"…","integrity":null,
+ "entry":{"…":"the signed catalog entry or profile entry, exactly as verified, signatures included"},
+ "approval":{"id":"ap_…","action":"update","component":"gateway","version":"2.4.0","target":"example/gateway","sha256":"…"},
+ "nonce":"…","slot":{"start":"2026-12-22T09:20:00Z","end":"2026-12-22T09:40:00Z"},
+ "deadline":"2026-12-22T09:25:00Z","artifact":{"path":"/var/lib/al-update/staged/…","size":48211234}}
+```
+
+- `kind` is `npm-package`, `external` or `compose-image`.
+- `sha256` is the hash the owner approved; `integrity` is the npm `sha512-…` value for `npm-package` and `null` otherwise.
+- `entry` is the signed catalog entry (engine, agent, restore) or the profile entry (`external`), so the helper repeats the signature and hash checks itself rather than trusting the updater.
+- `approval` is bound to component, version, hash and target. The helper refuses a request whose `targetVersion`, `target` or `sha256` differ from the approval's, or whose `nonce` it has already used for another approval.
+- `slot` is this node's roll slot; the helper refuses `preflight` and `apply` outside it (`OUTSIDE_SLOT`).
+- `artifact.path` names the staged, verified file. The helper opens it read-only and checks its sha256 again before use.
+
+Response:
+
+```json
+{"schemaVersion":0,"requestId":"5f0c…","phase":"apply","ok":true,"code":"OK",
+ "result":{"from":"2.3.0","to":"2.4.0","already":false},
+ "backup":{"sha256":"…","id":"bk_…"},
+ "timings":{"startedAt":"2026-12-22T09:21:03.120Z","endedAt":"2026-12-22T09:21:41.402Z","ms":38282},
+ "output":{"sha256":"…","tail":["last 50 lines, redacted"]}}
+```
+
+- `backup` is set by `apply` (the backup the change rules ask for, written before anything is touched) and by `rollback` (the backup it restored).
+- `preflight` returns `result.checks`, a list of `{name, ok, detail}`; `health` returns `result.tries` and the last status seen; `rollback` returns `result.restored` (the version now running).
+
+Error codes (`ok: false`):
+
+| Code | Meaning | What the updater does |
+|---|---|---|
+| `SCHEMA_UNSUPPORTED` | `schemaVersion` not known to the helper | stops, nothing changed |
+| `BAD_REQUEST` | a field missing or of the wrong type | stops, nothing changed |
+| `NOT_APPROVED` | the approval does not match the request, or the nonce was used | stops, nothing changed |
+| `SIGNATURE` | the entry's signatures do not verify against the pinned signers | stops, nothing changed |
+| `HASH_MISMATCH` | the staged file's hash is not the approved hash | stops, nothing changed |
+| `OUTSIDE_SLOT` | the request is outside this node's slot or action window | stops, nothing changed |
+| `BUSY` | another request holds the helper's lock | retries after the slot check |
+| `PRECONDITION` | a preflight check failed | stops, nothing changed |
+| `APPLY_FAILED` | apply did not complete | `rollback` |
+| `HEALTH_FAILED` | health did not pass within its tries | `rollback` |
+| `TIMEOUT` | the phase ran past its timeout | `rollback` after `apply` or `health`; `HALTED` after `rollback` |
+| `ROLLBACK_FAILED` | rollback did not restore the previous version | `HALTED` |
+| `INTERNAL` | anything else | as `APPLY_FAILED` after `apply`, otherwise stops |
+
+- **Idempotency.** The helper records the response for each `(approval.id, phase)` before it answers. A repeated request returns the recorded response and acts again only for `health`. An `apply` whose target is already running answers `OK` with `result.already: true`; a `rollback` with nothing to roll back answers `OK` with `result.restored` set to the running version. After a crash the updater resends the phase it last recorded; the helper's record decides whether it runs.
+- **Timeouts.** Each phase has a timeout from the profile's `timeouts`, capped by the helper (preflight 120 s, apply 600 s, health 300 s, rollback 600 s). At the timeout the helper ends the handler's whole process group and answers `TIMEOUT`.
+- **`schemaVersion`.** Requests and responses carry `schemaVersion`. The helper answers only the versions it knows; a new field in a later version is ignored by an older reader only when that version's notes say it may be.
+
+### External components
+
+An external component is software the operator adds next to the node that Activeledger does not build or sign. The platform trusts nothing about it beyond two things: the operator's pinned profile and the owner's approval of an exact hash.
+
+- **Pinned per component.** The profile names the signer key or keys for each external component (`components.<id>.signers`), apart from the engine's release signers. A key pinned for one component signs nothing for another.
+- **A profile change is itself signed and approved.** A new profile (new component, new signer, new link rule) must be signed by the threshold of the profile signers already pinned, and the owner approves it with a step-up approval; when the node's config asks for two owners for `profile.change`, two owners approve it.
+- **Links.** The operator sends a link to a release of an external component. The platform fetches only a link the owner has approved, and only for the hash approved with it.
+  - A link is a private, opaque value. It is never written to a log or audit entry in full; the audit entry records its host and the sha256 of the whole link.
+  - HTTPS only; redirects stay on HTTPS and on the hosts the profile lists for that component.
+  - The download stops at the profile's size cap for the component.
+  - The sha256 of the bytes must equal the approved hash, or nothing is unpacked or run.
+- **Signatures.** When the profile pins signers for the component, the release must carry a signature from them over `{component, version, target, sha256}`; when it pins none, the owner's approval of the exact hash is the only trust, and the confirmation screen says so in plain words.
+
+### Engine and agent updates from npm
+
+The engine and the agent are published to npm. The updater installs them by exact version and integrity from an Activeledger-signed catalog entry, never by a range or a tag.
+
+- **Signed entry.** Each entry carries `version`, `target` (Node major and platform) and the npm `integrity` (`sha512-…`) of every package of the release, together with the sha256 of an `npm-shrinkwrap.json` that pins the whole dependency tree. Activeledger's release signers sign the entry; the operator's role signs as well when the profile's `componentRoles` ask for it.
+- **Fetched by that hash.** The updater fetches each tarball, checks its `sha512` against the signed `integrity` before anything is unpacked, and installs from the verified tarballs and the signed shrinkwrap only, with install scripts off (`--ignore-scripts`) and no network fetch beyond the files already verified.
+- **Published only when complete.** The catalog entry for a release is signed and published only after `npm view` shows every package of the release at that version with the integrity the release build recorded. A release that npm does not yet show in full is never offered.
+- **Into a new folder.** The install goes into a new release folder; the switch is the atomic rename of the change rules, and the previous folder is kept for rollback.
+
 ### State machine
 
 The state is fsynced before every step, and the updater resumes after a crash.
@@ -622,6 +707,31 @@ These rules apply to every action that changes the node or its host: a config ed
 - **Health check after apply, with automatic rollback.** After apply the node must be home again with quorum within the profile's `rejoinSeconds`. If not, the backup is put back, the node is restarted on it, and the rollback is audited with its own outcome.
 - **One node at a time.** A change that restarts or reloads the node runs only in this node's slot (`roll.order`, `roll.slotMinutes`), only when every neighbour is home, and takes the updater's lock file; a second action gets 409.
 - **Nothing runs as root.** State changes go through a host-side helper with a fixed allow-list of actions (write config from a validated document, switch the release link, restart the named unit, retag and `up -d --no-deps --no-build` the named services). It takes no free-form commands or arguments. Neither the agent nor the helper is given the container runtime socket. The agent stays read-only: it passes signed approvals to the helper and appends the audit entries it reports.
+
+## Action windows (time locks)
+
+The host can restrict when changes may be approved or applied. Reads are always allowed.
+
+- **Host config only.** `actionWindows` is set in the agent config on the host (`agent.json`, which the agent cannot write) and nowhere else. The dashboard shows the windows and the next opening; it has no route that changes them, and neither does the profile.
+
+  ```json
+  "actionWindows": {
+    "timezone": "Europe/London",
+    "windows": [{"days": ["Tue", "Wed", "Thu"], "hours": "09:00-16:00"}],
+    "actions": ["update", "pause", "restart", "config.change", "build.raise"]
+  }
+  ```
+
+  - `days` are three-letter English day names; `hours` is `HH:MM-HH:MM` in `timezone` (an IANA name), end exclusive. An end before the start runs past midnight into the next day.
+  - `actions` lists the actions the windows apply to; absent means every state-changing action (`update`, `pause`, `restart`, `config.change`, `build.raise`, and the agent's own approval actions). No `actionWindows` at all means no time restriction.
+- **Checked twice.** An action is checked against the windows when its approval begins and again when it is applied. Outside a window it is refused with the time the next window opens, as an ISO time and in the window's timezone, and the refusal is written to the audit log.
+- **Break-glass.** An action outside its window is allowed only:
+  - from the host: a file next to the agent config (`actionWindowsBreakGlass`, default `break-glass.json`), which the agent's user cannot write, holding `{"until": "<ISO time>", "reason": "…"}`, at most 24 hours ahead; or
+  - with the two-owner threshold: the approval asks for break-glass, and two different owners approve it, whatever the action's own threshold.
+
+  Every break-glass use is written to the audit log with its reason and the owners who approved it.
+- **Never from the dashboard.** The windows, the break-glass file and the list of actions are edited only on the host.
+- **With roll slots.** The profile's `roll.window` and `roll.slotMinutes` decide which node may change in which minutes of the network's roll; the host's `actionWindows` decide when this node's owners accept a change at all. An update runs only when both allow it: inside this node's slot and inside a window. A slot that falls outside every window is refused at approval with the next time both hold; break-glass opens the window, never the slot.
 
 ## Auth for phone and tablet use
 
