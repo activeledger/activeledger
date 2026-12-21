@@ -446,7 +446,8 @@ describe("Updater (activeupdate)", () => {
       // A flood does not push a revocation out: old nonces go by age, and a full store refuses new ones
       {
         let t = Date.now();
-        const store = new NonceStore(path.join(dir, `flood-${t}.json`), () => t);
+        let mono = 0;
+        const store = new NonceStore(path.join(dir, `flood-${t}.json`), () => t, () => mono);
         store.add("keep-this-nonce");
         const max = NonceStore.MAX;
         NonceStore.MAX = 50;
@@ -454,7 +455,11 @@ describe("Updater (activeupdate)", () => {
           for (let i = 0; i < 49; i++) store.add(`junk-nonce-${i}`);
           expect(() => store.add("one-more-nonce")).to.throw("full");
           expect(store.has("keep-this-nonce")).to.equal(true);
-          t += NonceStore.KEEP_MS + 1000;
+          // The wall clock jumping forward prunes nothing; time that really passed does
+          t += 10 * NonceStore.KEEP_MS;
+          expect(() => store.add("one-more-nonce")).to.throw("full");
+          t -= 10 * NonceStore.KEEP_MS;
+          mono += NonceStore.KEEP_MS + 1000;
           store.add("one-more-nonce");
           expect(store.has("keep-this-nonce")).to.equal(false);
         } finally {

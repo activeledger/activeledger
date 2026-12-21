@@ -60,26 +60,40 @@ export class NonceStore {
   /** An approval lives 5 minutes; a nonce is kept well past any approval that could carry it */
   public static KEEP_MS = 30 * 60_000;
   public static MAX = 10_000;
-  private at: Map<string, number>;
+  /** nonce -> the store time after which it may be pruned */
+  private expires: Map<string, number>;
+  /**
+   * The store's own time: it starts from the stored high-water mark (or the
+   * wall clock for a new store) and moves only with the monotonic clock, so
+   * a wall clock that jumps forward and back never prunes a nonce early.
+   */
+  private hwm: number;
+  private base: number;
   constructor(
     private file: string,
-    private now: () => number = Date.now
+    now: () => number = Date.now,
+    private mono: () => number = () => performance.now()
   ) {
-    const raw = readJson<{ used?: string[]; at?: Record<string, number> }>(file, {});
-    this.at = new Map(Object.entries(raw.at ?? {}));
-    for (const n of raw.used ?? []) if (!this.at.has(n)) this.at.set(n, this.now());
+    const raw = readJson<{ used?: string[]; at?: Record<string, number>; expires?: Record<string, number>; hwm?: number }>(file, {});
+    this.hwm = Number.isFinite(raw.hwm) ? (raw.hwm as number) : now();
+    this.base = this.mono();
+    this.expires = new Map(Object.entries(raw.expires ?? {}));
+    for (const n of [...(raw.used ?? []), ...Object.keys(raw.at ?? {})]) if (!this.expires.has(n)) this.expires.set(n, this.hwm + NonceStore.KEEP_MS);
+  }
+  private time(): number {
+    return this.hwm + Math.max(0, this.mono() - this.base);
   }
   public has(nonce: string): boolean {
-    return this.at.has(nonce);
+    return this.expires.has(nonce);
   }
-  /** Records a nonce; old ones are pruned by age, and when the store is still full a new one is refused, never an old one evicted */
+  /** Records a nonce; expired ones are pruned, and when the store is still full a new one is refused, never an old one evicted */
   public add(nonce: string): void {
-    if (this.at.has(nonce)) return;
-    const cutoff = this.now() - NonceStore.KEEP_MS;
-    for (const [n, t] of this.at) if (t < cutoff) this.at.delete(n);
-    if (this.at.size >= NonceStore.MAX) throw Object.assign(new Error("the nonce store is full; try again later"), { code: "FULL" });
-    this.at.set(nonce, this.now());
-    writeJsonAtomic(this.file, { at: Object.fromEntries(this.at) });
+    if (this.expires.has(nonce)) return;
+    const t = this.time();
+    for (const [n, e] of this.expires) if (e < t) this.expires.delete(n);
+    if (this.expires.size >= NonceStore.MAX) throw Object.assign(new Error("the nonce store is full; try again later"), { code: "FULL" });
+    this.expires.set(nonce, t + NonceStore.KEEP_MS);
+    writeJsonAtomic(this.file, { hwm: t, expires: Object.fromEntries(this.expires) });
   }
 }
 
