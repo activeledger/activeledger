@@ -91,7 +91,7 @@ activeupdate  own user or host unit
 
 ## Auth, keys and tablets
 
-- **Pinned owners.** Owners are listed in `agent/owners.json` as `{label, keyHash, type, publicPem, roles: read|approve}`.
+- **Pinned owners.** Owners are listed in `owner/owners.json` (read only to the agent) as `{label, keyHash, type, publicPem, roles: read|approve}`.
   - Only the updater writes it, and only through a signed `owner.add` / `owner.remove` approval from an existing `approve` key.
   - The first key is enrolled at install. A tablet-only owner can add a new device or replace one from the dashboard while at least one `approve` key remains.
   - Re-enrolment when no owner remains needs a one-time install code read at the node itself (printed by `activeledger owner install` or a new `activeagent enrol-code` run at the node). Without that code no key can be enrolled.
@@ -538,15 +538,32 @@ Slice 3 needs the operator's profile inputs: signers, catalog host, components, 
 
 - Decision: the agent's default port is 5265 (the node's port plus 5; the P2P port is the node's plus 1).
 - Decision: `security.readToken` is not in slice 1. On a node that sets `security.adminToken` the agent gets the reduced `/a/status`, so version, quorum, pending and transaction counts are not shown. Adding the read token is the next node change.
-- Decision: every signed request is written to the audit log. The page reads about ten routes every 30 seconds while it is visible, roughly 29,000 lines a day per open page. Choose between rotation and logging only each owner's first read of a route per hour.
-- Decision: `/o/audit` checks the whole chain on each call. Fine for a prototype; a rotated, chained file set needs a stored checkpoint.
-- Decision: the public config is written at boot only, not on `admin-reload`.
+- Decision: the audit log gets each owner's first read of a route (and result) in each hour, not every request. Volatile reads, starts, recoveries, `owner.add` and refusals (up to 30 a minute) are always written. The page groups repeated reads with a count.
+- Decision: every append takes a lock file and reads the last entry from the file, so the agent and `activeagent owner-add` keep one chain.
+- Decision: the log rotates at 4 MiB to numbered segments; the chain runs across them. `/o/audit` checks only what was added since its last call (a checkpoint in memory); the full check runs at each start, written as a `start` entry, and in `activeagent audit-verify`. Verification returns every break and still returns the entries.
+- Decision: an incomplete last line is cut back to the last whole line at start or at the next append, and a `recovered` entry is written.
+- Decision: a refusal records the key hash only for a pinned key (`claimed: "unpinned"` otherwise). `OPTIONS` gets 204 with no CORS headers; a request with another `Origin` gets 403; neither is written.
+- Decision: lines removed from the end of the log still verify. The page keeps the last `{seq, hash}` it saw in IndexedDB and warns when it goes backwards or changes. An anchor kept off the host is slice 3.
+- Decision: the public config is written at boot and again after `admin-reload` (`Host.onConfigReload`). The page shows the fingerprint "as of" the time it was written. Profile-defined drift fields and `driftCompare` are slice 3.
+- Decision: secret-named config paths are shown as present only (no length or hash); address-named paths (hosts, URLs, the neighbourhood) as a length or count, never an 8-hex hash. If fingerprints ever leave the owners, they become an HMAC keyed by the network profile.
+- Decision: owner requests are signed with a version 2 text (`bound-request-v2`, each field length-prefixed), sent with `x-owner-signature-version: 2`. Version 1 is still accepted without the header, as it costs one branch; it is to be dropped once no page sends it.
+- Decision: the agent runs as `al-agent`. A start check refuses uid 0, a readable node identity file or `config.json`, and a writable owners file or folder. `config.public.json` and `owners.json` sit in `owner/` (node user, group `al-agent`, 0750/0640); `agent/` belongs to `al-agent` and holds the audit log. The check takes injectable uid and access functions for tests.
+- Decision: `listen()` checks `enabled` itself. Headers must arrive in 5 s, a request in 10 s; `/o/*` refuses request bodies.
+- Decision: the documented way in is `ssh -L 5265:127.0.0.1:5265 <host>`. Another local port needs `allowHosts`, and is a separate key in the browser (IndexedDB is per `localhost:port`).
 - Decision: `dashboard` is not added to `default.config.json`; absent means off.
 - Decision: the log summary returns counts only (by level, error code and known message, and SPI and catch-up mentions). No message text, so `/o/logs/tail`, `/o/reports` and `/o/profile` are deferred.
 - Decision: transaction counters count committed and failed only, not failures by code.
 - Decision: SPI and catch-up activity comes from log mentions until the node reports counters (open question 6).
 - Decision: owners are pinned at the node with `activeagent owner-add` in slice 1. Enrolment from the page, with the install-time code, is slice 4.
-- Decision: slice 1 has no TLS. WebCrypto needs a secure context, which loopback (and an SSH-forwarded port on loopback) gives; a private bind needs HTTPS in front until the agent serves it.
+- Decision: slice 1 has no TLS. WebCrypto needs a secure context, which loopback (and an SSH-forwarded port on loopback) gives. An iPad reaching the agent over plain http on a private address has no `crypto.subtle` and cannot sign; TLS comes before any private bind or iPad use.
+- Live suite: `tests/network/dashboard-agent.ts` runs the agent in its own process as the same user (the start check is given a separate-user host), and asserts the node config has a `db.url` before checking it is not shown. It does not yet start the `activeagent` binary or run it as a separate OS user.
+
+### Differences from the design above
+
+- The `al-agent` group is enforced by the start check, not only documented.
+- The audit log writes the first read per owner, route and hour, and rotates; the design wrote every request to one file.
+- HTTPS and TLS are still missing (see above), so the tablet path is loopback or an SSH tunnel only.
+- The off-host anchor for the audit head is slice 3; slice 1 has the browser's own record of the head.
 - Decision: the page uses the explorer's colours, with `--muted` in the light theme darkened to `#5d6679` so muted text keeps 4.5:1 on the page background. The shared `ui-kit` file is still open (Design language).
 
 ## Open questions

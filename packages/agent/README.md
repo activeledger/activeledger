@@ -29,7 +29,9 @@ activeagent audit-verify
   "nodeDir": ".",
   "node": "http://127.0.0.1:5260",
   "publicConfig": "owner/config.public.json",
-  "owners": "agent/owners.json",
+  "owners": "owner/owners.json",
+  "identity": ".identity",
+  "nodeConfig": "config.json",
   "audit": "agent/audit.jsonl",
   "log": null,
   "logTailBytes": 262144,
@@ -39,7 +41,36 @@ activeagent audit-verify
 
 - The agent listens on loopback. A private address (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7) needs `allowPrivateBind: true`. It never listens on every interface.
 - `node` must be a loopback URL.
-- It answers only requests whose `Host` is its own address, `localhost`, or one listed in `allowHosts` (for an SSH tunnel's name, say).
+- It answers only requests whose `Host` is its own address, `localhost`, `127.0.0.1` or `[::1]` on its port, or one listed in `allowHosts`.
+- `listen()` refuses to start unless `enabled` is true, whoever calls it.
+
+### Reaching it over SSH
+
+```
+ssh -L 5265:127.0.0.1:5265 <host>
+```
+
+then open `http://localhost:5265/`. Forwarding to another local port (`-L 9443:127.0.0.1:5265`) needs `"allowHosts": ["localhost:9443"]`, as the page signs the Host it was opened on. The browser keeps the page's key per origin (`localhost:<port>`), so a different local port is a different key to pin.
+
+### Users and files
+
+The agent runs as its own user, `al-agent`, and checks this at start. It refuses to start when:
+
+- it runs as root;
+- it can read the node's identity file (`identity`) or `config.json` (`nodeConfig`);
+- it can write the owners file or the folder it is in.
+
+Set the files up as:
+
+| Path | Owner | Group | Mode | The agent |
+|---|---|---|---|---|
+| `owner/` | node user | `al-agent` | 0750 | reads |
+| `owner/config.public.json` | node user | `al-agent` | 0640 | reads |
+| `owner/owners.json` | node user | `al-agent` | 0640 | reads |
+| `agent/` | `al-agent` | `al-agent` | 0700 | writes the audit log |
+| `.identity`, `config.json` | node user | node group | 0600 / 0640 | cannot read |
+
+Run `activeagent owner-add` as root (`sudo`) or as the node user: it keeps the owners file's owner and group. Under root, a new audit file it creates is given to the owner of `agent/`.
 
 In the node's `config.json`, the node writes the public config the agent reads only with:
 
@@ -49,7 +80,11 @@ In the node's `config.json`, the node writes the public config the agent reads o
 
 ## Owner keys
 
-Every `/o/*` request is signed by an owner key pinned in `agent/owners.json` (`{label, keyHash, type, publicPem, roles}`), with the same signature as a hybrid's bound request (`ActiveCrypto.signBoundRequest`): key hash, timestamp, method, Host, path with query, and the body's sha256. Headers: `x-owner-key`, `x-owner-timestamp`, `x-owner-request-signature`.
+Every `/o/*` request is signed by an owner key pinned in `owner/owners.json` (`{label, keyHash, type, publicPem, roles}`), with a bound request signature (`ActiveCrypto.signBoundRequest`): key hash, timestamp, method, Host, path with query, and the body's sha256. Headers: `x-owner-key`, `x-owner-timestamp`, `x-owner-request-signature`, and `x-owner-signature-version: 2`.
+
+- Version 2 (what the page sends) signs `bound-request-v2` and then each field as its UTF-8 byte length, `:` and the field, one per line. Version 1 (the fields joined with `:`, as hybrids sign) is still accepted when the version header is absent.
+- `/o/*` requests carry no body: one with a body gets 413. `OPTIONS` gets 204 with no CORS headers. A request with an `Origin` other than the agent's own gets 403 and is not written to the audit log.
+- Headers must arrive within 5 s and the whole request within 10 s.
 
 - A signature is valid for 60 seconds and accepted once (`key:timestamp`).
 - A timestamp from before the agent started is refused.
@@ -59,7 +94,15 @@ The page makes an Ed25519 key in the browser (WebCrypto, not extractable) and sh
 
 ## Audit log
 
-`agent/audit.jsonl` is opened for append only. Each line carries `seq`, `time`, the owner's label and key hash, the action, the request path, the result, the hash of the line before (`prev`) and its own hash. `activeagent audit-verify` and `GET /o/audit` check the chain. Every signed request is written; refused requests are written up to 30 a minute.
+`agent/audit.jsonl` is appended to only. Each line carries `seq`, `time`, the owner's label and key hash, the action, the request path, the result, the hash of the line before (`prev`) and its own hash.
+
+- What is written: each owner's first read of a route (with its result) in each hour; every `volatile.read`; refusals, up to 30 a minute; `owner.add`; and at each start a `start` entry with the result of a full chain check.
+- A refusal records the key hash only when the key is pinned on this node; a request naming any other key is recorded as `claimed: "unpinned"`.
+- Every append takes `agent/audit.jsonl.lock` and reads the last entry from the file, so the agent and `owner-add` can write at the same time.
+- An incomplete last line (a write cut short) is removed at the next start or append, and a `recovered` entry records how many bytes.
+- At 4 MiB the file is renamed to `audit.jsonl.<last seq, 12 digits>` and a new one started; its first entry's `prev` is the last hash of the segment before. Keep old segments: a missing one shows as a break.
+- `activeagent audit-verify` checks every segment. `GET /o/audit` checks only what was added since its last call and returns `chain: {ok, count, head: {seq, hash}, breaks: [...]}` with the entries, broken or not.
+- The chain cannot show lines removed from its end. The page keeps the last `{seq, hash}` it saw in the browser and warns when it goes backwards or changes.
 
 ## Routes and where each reads from
 
@@ -77,13 +120,18 @@ All routes return `asOf`. Nothing is read more often than shown, whatever the nu
 | `/o/resources` | `os`, `/proc/meminfo`, `/proc/<pid>/status` for the pids in `.PID`, `statfs` of the node folder, restarts from `.STATS` | per request; never touches the node |
 | `/o/config` | the public config: fingerprint and reduced fields | per request |
 | `/o/logs/summary` | the last `logTailBytes` of the log file: counts by level, error code and known message; never line text | 10 s cache |
-| `/o/audit?after=&limit=` | the audit log, with the chain check | per request |
+| `/o/audit?after=&limit=` | the audit log, with the chain check from the last checkpoint | per request (new lines only) |
 
 The node's local status details (version, quorum, pending, transaction counts) are given only to a caller on the node's machine, and only with the admin token when `security.adminToken` is set. The agent does not hold that token, so on such a node it shows the reduced status.
 
 ## Config fingerprint
 
-The node writes `owner/config.public.json` (mode 0640) at start. It holds role flags, the node and store ports, the database names and the reduced fields. A field is shown as a value (numbers, booleans and short names only), present or not, boolean children, key names, a length or count, or a length or count with the first 8 hex characters of its sha256. Paths named like a token, key, password, URL, host or certificate are never shown as a value. The fingerprint is the first 8 hex characters of the sha256 of the reduced fields.
+The node writes `owner/config.public.json` (mode 0640) at start and after each `admin-reload`. It holds role flags, the node and store ports, the database names and the reduced fields. A field is shown as a value (numbers, booleans and short names only), present or not, boolean children, key names, a length or count, or a length or count with the first 8 hex characters of its sha256.
+
+- Paths named like a secret (token, key, password, seed, secret, cert, auth and similar) are shown as present or not only.
+- Paths named like an address (host, URL, address, neighbourhood, peers) are never a value and never hashed: a length or count only.
+
+The fingerprint is the first 8 hex characters of the sha256 of the reduced fields, shown to the node's owners with the time the file was written. If fingerprints are ever sent off the node, they must be an HMAC keyed by the network profile.
 
 ## Volatile data
 
