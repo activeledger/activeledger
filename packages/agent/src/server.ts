@@ -29,6 +29,8 @@ import { AgentConfig, HostAccess, PROCESS_ACCESS, bindRefusal, nodePath, nodeRef
 import { Owner, OwnerAuth, cleanLabel, loadOwners } from "./auth";
 import { AuditInput, AuditLog, ChainCheck } from "./audit";
 import { Cached, Collectors } from "./collect";
+import { HUB_LIMITS, HubLimits, LiveHub, UpstreamOpener, Viewer, storageUpstream } from "./live";
+import { PROXY_PREFIX, filterProxied, proxyTarget, storeGet } from "./proxy";
 
 const STATUS_NAMES = ["unrecognised", "pairing", "recognised", "unstable", "stable"];
 
@@ -47,6 +49,7 @@ const UI_FILES: Record<string, string> = {
   "/": "index.html",
   "/index.html": "index.html",
   "/app.js": "app.js",
+  "/views.js": "views.js",
   "/audithead.js": "audithead.js",
   "/app.css": "app.css",
 };
@@ -81,6 +84,18 @@ const OWNERS_UNREADABLE_REPEAT_MS = 10 * 60 * 1000;
 const OWNERS_INTERVAL_MS = 2000;
 /** Distinct owner, route and reason combinations a minute's volatile refusals are collapsed under */
 const COLLAPSED_PER_MINUTE = 120;
+/** Entry copies one owner may make in a minute (each one is written to the audit log) */
+const ENTRY_COPIES_PER_MINUTE = 10;
+/** A live viewer that has this much unsent is skipped until it catches up */
+const LIVE_BACKLOG_BYTES = 256 * 1024;
+/** A blank line to each live viewer this often, so a quiet feed is not taken for a dead one */
+const LIVE_HEARTBEAT_MS = 15000;
+
+/** Test seams: the live upstream and its limits */
+export interface AgentOptions {
+  liveUpstream?: UpstreamOpener;
+  hubLimits?: HubLimits;
+}
 
 /**
  * The read-only agent. Every `/o/*` route needs an owner-signed request
@@ -120,15 +135,41 @@ export class AgentServer {
   private readsLogged = { hour: 0, keys: new Set<string>() };
   /** The chain check made at start */
   public startChain?: ChainCheck;
+  /** The live feed, shared by every viewer of the Live tab */
+  public readonly live: LiveHub;
+  private entryCopies = { minute: 0, keys: new Map<string, number>() };
+  private volatileCache = { at: 0, value: false };
 
   constructor(
     private config: AgentConfig,
     private uiDir: string = __dirname,
-    private access: HostAccess = PROCESS_ACCESS
+    private access: HostAccess = PROCESS_ACCESS,
+    options: AgentOptions = {}
   ) {
     this.auth = new OwnerAuth(() => this.currentOwners(), config.windowSeconds, Date.now, config.acceptSignatureV1 === true);
     this.audit = new AuditLog(nodePath(config, config.audit), { lockTimeoutMs: 0 });
     this.collect = new Collectors(config);
+    this.live = new LiveHub(options.liveUpstream ?? this.storeEvents(), () => this.volatileForLive(), options.hubLimits ?? HUB_LIMITS);
+  }
+
+  /** The events database's live stream on the store's loopback port, both read from the public config when it opens */
+  private storeEvents(): UpstreamOpener {
+    return (row, state) => {
+      const store = this.collect.publicConfig()?.store;
+      const events = store?.events ?? store?.databases?.[1];
+      if (!store?.port || !events) {
+        setImmediate(() => state("error"));
+        return { close: () => {} };
+      }
+      return storageUpstream(store.port, events)(row, state);
+    };
+  }
+
+  /** The volatile setting for the live feed, read at most once a second */
+  private volatileForLive(): boolean {
+    const now = Date.now();
+    if (now - this.volatileCache.at > 1000) this.volatileCache = { at: now, value: this.volatileExposed() };
+    return this.volatileCache.value;
   }
 
   /** The owners file, read again at most every 2 s so a change at the node applies without a restart */
@@ -250,6 +291,7 @@ export class AgentServer {
   public close(): Promise<void> {
     if (this.verifyTimer) clearInterval(this.verifyTimer);
     if (this.ownersTimer) clearInterval(this.ownersTimer);
+    this.live.shutdown();
     return new Promise((resolve) => (this.server ? this.server.close(() => resolve()) : resolve()));
   }
 
@@ -434,7 +476,8 @@ export class AgentServer {
     }
     const owner = { label: result.owner.label, keyHash: result.owner.keyHash, sigVersion: result.sigVersion };
 
-    if (method !== "GET") {
+    const proxied = pathname.startsWith(PROXY_PREFIX);
+    if (method !== "GET" && !(method === "HEAD" && proxied)) {
       this.refused(owner, method, url, 405, "read only", "owner");
       return this.send(res, 405, { error: "read only" });
     }
@@ -450,6 +493,10 @@ export class AgentServer {
       }
       this.audit.append({ owner, action: "volatile.read", request: { method, path: url.slice(0, 256) }, result: "allowed" });
     }
+
+    if (proxied) return this.proxy(res, method, url, owner);
+    if (pathname === "/o/live") return this.watch(req, res, url, owner);
+    if (pathname === "/o/entry") return this.entry(res, url, owner);
 
     const query = new URL(url, "http://agent").searchParams;
     const route = ROUTES[pathname];
@@ -471,6 +518,101 @@ export class AgentServer {
       this.audit.append({ owner, action: "read", request: { method, path: url.slice(0, 256) }, result: status });
     }
     this.send(res, status, { asOf: new Date().toISOString(), ...content });
+  }
+
+  /**
+   * The explorer view's reads: only the routes proxyTarget mounts, to the
+   * store on loopback, answers capped at MAX_RESPONSE_BYTES, volatile rows
+   * taken out unless the node shows them. Written to the audit log as the
+   * owner's first read of each kind in the hour.
+   */
+  private async proxy(res: http.ServerResponse, method: string, url: string, owner: AuditInput["owner"] & { keyHash: string }): Promise<void> {
+    const target = proxyTarget(url);
+    if ("refusal" in target) {
+      this.refused(owner, method, url, 404, target.refusal, "owner");
+      return this.send(res, 404, { error: target.refusal });
+    }
+    const port = this.collect.publicConfig()?.store?.port;
+    let status: number;
+    let body: any;
+    if (!port) {
+      status = 503;
+      body = { error: "no self-hosted store in the public config" };
+    } else {
+      try {
+        const r = await storeGet(port, target.path);
+        status = r.status;
+        body = filterProxied(target.kind, r.body, this.volatileExposed());
+      } catch (e: any) {
+        status = 502;
+        body = { error: "store not readable", detail: String(e?.message ?? e).slice(0, 120) };
+      }
+    }
+    const route = `${PROXY_PREFIX}${target.kind}`;
+    if (this.firstReadThisHour(owner.keyHash, route, status)) {
+      this.audit.append({ owner, action: "read", request: { method, path: url.slice(0, 256) }, result: status });
+    }
+    if (method === "HEAD") {
+      res.writeHead(status, { ...SECURITY_HEADERS, "Content-Type": "application/json; charset=utf-8" });
+      return void res.end();
+    }
+    this.send(res, status, body);
+  }
+
+  /**
+   * The Live tab: one streamed response a viewer, a JSON message a line,
+   * while the viewer stays. One audit entry per viewer session.
+   */
+  private watch(req: http.IncomingMessage, res: http.ServerResponse, url: string, owner: AuditInput["owner"]): void {
+    if (this.live.full) {
+      this.refused(owner, "GET", url, 429, "live viewers at the limit", "owner");
+      return this.send(res, 429, { error: "too many live viewers; close one and try again" });
+    }
+    res.writeHead(200, { ...SECURITY_HEADERS, "Content-Type": "application/x-ndjson; charset=utf-8" });
+    const viewer: Viewer = {
+      send: (m) => {
+        if (res.writableLength > LIVE_BACKLOG_BYTES) return false;
+        res.write(`${JSON.stringify(m)}\n`);
+        return true;
+      },
+      end: () => res.end(),
+    };
+    this.audit.append({ owner, action: "live.watch", request: { method: "GET", path: url.slice(0, 256) }, result: 200 });
+    this.live.join(viewer);
+    const beat = setInterval(() => res.writableLength <= LIVE_BACKLOG_BYTES && res.write("\n"), LIVE_HEARTBEAT_MS);
+    beat.unref();
+    const gone = () => {
+      clearInterval(beat);
+      this.live.leave(viewer);
+    };
+    req.on("close", gone);
+    res.on("close", gone);
+  }
+
+  /**
+   * "Copy our entry": this node's own neighbourhood entry, from the public
+   * config. Asked for on a tap only; every copy is written to the audit log
+   * as `entry.copy`, at most ENTRY_COPIES_PER_MINUTE an owner.
+   */
+  private entry(res: http.ServerResponse, url: string, owner: AuditInput["owner"] & { keyHash: string }): void {
+    const minute = Math.floor(Date.now() / 60000);
+    if (this.entryCopies.minute !== minute) this.entryCopies = { minute, keys: new Map() };
+    const n = (this.entryCopies.keys.get(owner.keyHash) ?? 0) + 1;
+    this.entryCopies.keys.set(owner.keyHash, n);
+    if (n > ENTRY_COPIES_PER_MINUTE) {
+      this.refused(owner, "GET", url, 429, "entry copies at the limit", "owner");
+      return this.send(res, 429, { error: "too many copies in a minute" });
+    }
+    const pub = this.collect.publicConfig();
+    const self = pub?.self ?? null;
+    this.audit.append({ owner, action: "entry.copy", request: { method: "GET", path: url.slice(0, 256) }, result: self ? 200 : 404 });
+    if (!self) {
+      return this.send(res, 404, {
+        asOf: new Date().toISOString(),
+        error: pub ? "this node's own entry was not found in its neighbourhood" : "no public config; set dashboard.enabled in the node config",
+      });
+    }
+    this.send(res, 200, { asOf: new Date().toISOString(), writtenAt: pub!.writtenAt, entry: self });
   }
 
   /** `/a/status` reduced: never the node's key, only what the page shows */
