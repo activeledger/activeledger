@@ -156,6 +156,7 @@ The audit finds `eval`, hard-coded secrets, time and randomness inside a vote (w
 | The explorer | A browser view of a node's own database (ledger data read only by default), at `/_explorer` on its storage port. [Guide](docs/guide/operate/explorer.md) |
 | Leader mode | A stream written by one client at a time can commit as soon as the node that owns it votes yes. [Guide](docs/guide/operate/nodes.md#leader-mode) |
 | `activehybrid` | Light followers of the ledger that do not vote. [Guide](docs/guide/hybrid/index.md) |
+| `activeagent` (preview) | A read-only local dashboard agent for the node owner: status, peers, sync, live transactions and a database browser, reached through an SSH tunnel. Off unless enabled. [Guide](packages/agent/README.md) |
 | `activerestore` | Heals a node that fell behind or came up empty. |
 | SDKs | [JavaScript](https://activeledger.github.io/activeledger/sdks/js/), [Python](https://activeledger.github.io/activeledger/sdks/python/), [Go](https://activeledger.github.io/activeledger/sdks/go/), [JVM](https://activeledger.github.io/activeledger/sdks/jvm/), [C#](https://activeledger.github.io/activeledger/sdks/csharp/), [Rust](https://activeledger.github.io/activeledger/sdks/rust/), [PHP](https://activeledger.github.io/activeledger/sdks/php/), [Dart](https://activeledger.github.io/activeledger/sdks/dart/), [Swift](https://activeledger.github.io/activeledger/sdks/swift/) |
 
@@ -216,6 +217,15 @@ activeledger hybrid allow <key>     # let a hybrid register (or: hybrid enable o
 On a network of more than one node the change needs more than half of the nodes to sign it
 (`--out <file>`, then `hybrid sign <file>` on the others and `hybrid submit <file>`). See
 [Set up and run a hybrid](docs/guide/hybrid/run.md).
+
+### Node dashboard (preview)
+
+`@activeledger/activeagent` is a read-only local agent for the owner of a node. It shows status, version and build,
+role, peers, sync, store, resources, a redacted config, a log summary, a live transaction feed grouped by transaction
+and a read-only database browser. It is off unless `dashboard.enabled` is set, listens on loopback only and is reached
+through an SSH tunnel. Requests are signed with the owner's key and every request is written to a hash-chained audit
+log. This is a preview: there is no TLS, passkey login or update support yet. See
+[packages/agent/README.md](packages/agent/README.md).
 
 ### Pruning old data
 
