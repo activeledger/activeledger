@@ -193,3 +193,34 @@ describe("Cryptographic Test (Activecrypto)", () => {
   //   });
   // });
 });
+
+describe("Bound request signatures (Activecrypto)", () => {
+  const pair = new ActiveCrypto.KeyPair("ed25519");
+  const keys = pair.generate();
+  const signer = new ActiveCrypto.KeyPair("ed25519", keys.prv.pkcs8pem);
+  const pem = keys.pub.pkcs8pem;
+  const binding = { method: "GET", host: "127.0.0.1:5265", path: "/o/whoami", body: "" };
+  const ts = Date.now();
+
+  it("version 2 with an audience verifies only for that audience", () => {
+    const sig = ActiveCrypto.signBoundRequest(signer, "k", ts, { ...binding, audience: "a".repeat(32) }, 2);
+    const req = { key: "k", timestamp: ts, signature: sig };
+    expect(ActiveCrypto.verifyBoundRequest(pem, "ed25519", req, { ...binding, audience: "a".repeat(32) }, 60, ts, 2)).to.equal(true);
+    expect(ActiveCrypto.verifyBoundRequest(pem, "ed25519", req, { ...binding, audience: "b".repeat(32) }, 60, ts, 2)).to.equal(false);
+    expect(ActiveCrypto.verifyBoundRequest(pem, "ed25519", req, binding, 60, ts, 2)).to.equal(false);
+  });
+
+  it("version 2 without an audience is the six-field text, as hybrids sign it", () => {
+    const sig = ActiveCrypto.signBoundRequest(signer, "k", ts, binding, 2);
+    const req = { key: "k", timestamp: ts, signature: sig };
+    expect(ActiveCrypto.verifyBoundRequest(pem, "ed25519", req, binding, 60, ts, 2)).to.equal(true);
+    expect(ActiveCrypto.verifyBoundRequest(pem, "ed25519", req, { ...binding, audience: "" }, 60, ts, 2)).to.equal(false);
+    const text = ["k", String(ts), "GET", binding.host, binding.path, ActiveCrypto.Hash.getHash("")].map((f) => `${Buffer.byteLength(f)}:${f}`);
+    expect(new ActiveCrypto.KeyPair("ed25519", pem).verify(["bound-request-v2", ...text].join("\n"), sig)).to.equal(true);
+  });
+
+  it("version 1 does not carry the audience", () => {
+    const sig = ActiveCrypto.signBoundRequest(signer, "k", ts, { ...binding, audience: "x" }, 1);
+    expect(ActiveCrypto.verifyBoundRequest(pem, "ed25519", { key: "k", timestamp: ts, signature: sig }, binding, 60, ts, 1)).to.equal(true);
+  });
+});

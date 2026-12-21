@@ -10,7 +10,7 @@ import { AGENT_DEFAULTS, AgentConfig, HostAccess } from "../packages/agent/src/c
 import { addOwner } from "../packages/agent/src/auth";
 import { AuditLog } from "../packages/agent/src/audit";
 import { LiveHub, LiveMessage, LiveTrees, UpstreamOpener, Viewer, reduceRow, storageUpstream } from "../packages/agent/src/live";
-import { MAX_LIST_ROWS, filterProxied, proxyTarget } from "../packages/agent/src/proxy";
+import { MAX_LIST_ROWS, filterProxied, proxyTarget, redact } from "../packages/agent/src/proxy";
 import { publicConfig, selfEntry, writePublicConfig } from "../packages/agent/src/publicconfig";
 import { AgentServer } from "../packages/agent/src/server";
 import { Collectors } from "../packages/agent/src/collect";
@@ -312,6 +312,22 @@ describe("Node agent, slice 2 views", () => {
     });
   });
 
+  describe("the store's event stream when the store does not answer", () => {
+    it("gives up after the connect time, reports one error and closes the request", async () => {
+      let closed = false;
+      const silent = http.createServer((req) => req.on("close", () => (closed = true)));
+      await new Promise<void>((r) => silent.listen(0, "127.0.0.1", () => r()));
+      const states: string[] = [];
+      const up = storageUpstream((silent.address() as any).port, "activeledgerevents", 50)(() => {}, (s) => states.push(s));
+      await sleep(250);
+      up.close();
+      silent.closeAllConnections();
+      await new Promise((r) => silent.close(r));
+      expect(states).to.deep.equal(["error"]);
+      expect(closed).to.equal(true);
+    });
+  });
+
   describe("store report", () => {
     it("shows the document count as unknown when the store does not report one, never as 0", async () => {
       const srv = http.createServer((req, res) => res.end(JSON.stringify(req.url === "/counted" ? { doc_count: 7, data_size: 10 } : { db_name: "x", data_size: 99 })));
@@ -330,8 +346,8 @@ describe("Node agent, slice 2 views", () => {
   describe("explorer proxy allow-list", () => {
     it("mounts only the read routes", () => {
       expect(proxyTarget("/o/db/_all_dbs")).to.deep.equal({ kind: "dbs", path: "/_all_dbs" });
-      expect(proxyTarget("/o/db/activeledger")).to.deep.equal({ kind: "info", path: "/activeledger" });
-      expect(proxyTarget("/o/db/activeledger/abc%3Astream")).to.deep.equal({ kind: "doc", path: "/activeledger/abc%3Astream" });
+      expect(proxyTarget("/o/db/activeledger")).to.deep.equal({ kind: "info", path: "/activeledger", db: "activeledger" });
+      expect(proxyTarget("/o/db/activeledger/abc%3Astream")).to.deep.equal({ kind: "doc", path: "/activeledger/abc%3Astream", db: "activeledger" });
       const list = proxyTarget('/o/db/activeledger/_all_docs?include_docs=true&startkey=%22a%22&limit=50') as any;
       expect(list.kind).to.equal("list");
       expect(new URLSearchParams(list.path.split("?")[1]).get("startkey")).to.equal('"a"');
@@ -387,20 +403,33 @@ describe("Node agent, slice 2 views", () => {
       }
     });
 
-    it("leaves the client address out of documents at any depth unless the node shows volatile data, and takes more names", () => {
+    it("leaves the client address out of documents at any depth, whether or not the node shows volatile data, and takes more names", () => {
       const doc = { _id: "u:umid", umid: { $tx: { $i: {} }, $remoteAddr: "198.51.100.9", nested: [{ IP: "198.51.100.10" }] } };
       const out = filterProxied("doc", doc, false);
       expect(JSON.stringify(out)).to.not.include("198.51.100");
       expect(out.umid.$remoteAddr).to.equal("[not shown]");
       expect(filterProxied("list", { rows: [doc] }, false).rows[0].umid.nested[0].IP).to.equal("[not shown]");
-      expect(filterProxied("doc", doc, true)).to.equal(doc);
+      expect(JSON.stringify(filterProxied("doc", doc, true))).to.not.include("198.51.100");
+      const named = { remoteAddress: "a", CLIENTIP: "b", xForwardedFor: "c", "X-Forwarded-For": "d", deep: [{ x: { remoteaddr: "e" } }] };
+      expect(JSON.stringify(filterProxied("doc", named, true))).to.not.match(/"[a-e]"/);
       expect(filterProxied("doc", { a: { secretish: 1 } }, false, ["secretish"]).a.secretish).to.equal("[not shown]");
+    });
+
+    it("keeps a key named __proto__ as a field, never as the prototype", () => {
+      const doc = JSON.parse('{"_id":"d","__proto__":{"polluted":true,"ip":"198.51.100.1"},"n":[{"__proto__":{"x":1}}]}');
+      for (const out of [redact(doc, new Set(["ip"])), filterProxied("doc", doc, false), filterProxied("list", { rows: [doc] }, true).rows[0]]) {
+        expect(Object.getPrototypeOf(out)).to.equal(Object.prototype);
+        expect((out as any).polluted).to.equal(undefined);
+        expect(Object.prototype.hasOwnProperty.call(out, "__proto__")).to.equal(true);
+        expect(JSON.stringify(out)).to.include('"__proto__":{"polluted":true,"ip":"[not shown]"}');
+        expect(Object.prototype.hasOwnProperty.call(out.n[0], "__proto__")).to.equal(true);
+      }
     });
 
     it("takes volatile rows and database names out unless the node shows them", () => {
       const body = { rows: [{ _id: "s1" }, { _id: "s1:volatile" }, { id: "s2", key: "s2" }] };
       expect(filterProxied("list", body, false)).to.deep.equal({ rows: [{ _id: "s1" }, { id: "s2", key: "s2" }], hiddenVolatile: 1 });
-      expect(filterProxied("list", body, true)).to.equal(body);
+      expect(filterProxied("list", body, true)).to.deep.equal(body);
       expect(filterProxied("dbs", ["a", "volatile-db"], false)).to.deep.equal(["a"]);
     });
   });
@@ -434,6 +463,14 @@ describe("Node agent, slice 2 views", () => {
       expect(selfEntry({ host: "h:1", neighbourhood: [{ identity: { type: "rsa", public: PEM("self-key") }, attest: { type: "ed25519", public: wrapped }, host: "h", port: 1 }] })).to.not.have.property("attest");
       expect(selfEntry({ host: "h:1", neighbourhood: [{ identity: { type: "rsa", public: "-----BEGIN PRIVATE KEY-----x" }, host: "h", port: 1 }] })).to.equal(null);
     });
+
+    it("takes only rsa and ed25519 key labels, each matching the parsed key", () => {
+      const at = (type: string, pub: string) => selfEntry({ host: "h:1", neighbourhood: [{ identity: { type, public: pub }, host: "h", port: 1 }] });
+      expect(at("rsa", PEM("self-key"))).to.not.equal(null);
+      expect(at("ed25519", PEM("self-attest"))).to.not.equal(null);
+      for (const type of ["secp256k1", "bitcoin", "RSA", "constructor", "__proto__", ""]) expect(at(type, PEM("self-key")), type).to.equal(null);
+      expect(at("ed25519", PEM("self-key"))).to.equal(null);
+    });
   });
 
   describe("HTTP", () => {
@@ -458,7 +495,7 @@ describe("Node agent, slice 2 views", () => {
         "x-owner-key": keyHash,
         "x-owner-timestamp": String(ts),
         "x-owner-signature-version": "2",
-        "x-owner-request-signature": ActiveCrypto.signBoundRequest(pair, keyHash, ts, { method, host, path: urlPath, body: "" }, 2),
+        "x-owner-request-signature": ActiveCrypto.signBoundRequest(pair, keyHash, ts, { method, host, path: urlPath, body: "", audience: agent.agentId }, 2),
       };
     };
     const request = (urlPath: string, method = "GET"): Promise<{ status: number; body: any }> =>
@@ -500,7 +537,7 @@ describe("Node agent, slice 2 views", () => {
       store = http.createServer((req, res) => {
         storeHits.push(`${req.method} ${req.url}`);
         res.setHeader("Content-Type", "application/json");
-        if (req.url === "/_all_dbs") return res.end(JSON.stringify(["activeledger", "activeledgerevents"]));
+        if (req.url === "/_all_dbs") return res.end(JSON.stringify(["activeledger", "activeledgerevents", "otherdb"]));
         if (req.url?.startsWith("/activeledger/_all_docs")) return res.end(JSON.stringify({ rows: [{ _id: "s1", _rev: "1-a" }, { _id: "s1:volatile", _rev: "1-b" }] }));
         if (req.url === "/activeledger/big") return res.end(JSON.stringify({ _id: "big", pad: "x".repeat(3 * 1024 * 1024) }));
         if (req.url === "/activeledger/s1") return res.end(JSON.stringify({ _id: "s1", _rev: "1-a" }));
@@ -526,6 +563,17 @@ describe("Node agent, slice 2 views", () => {
     after(async () => {
       await agent.close();
       await new Promise((r) => store.close(r));
+    });
+
+    it("explores only the databases the node lists as its own", async () => {
+      storeHits.length = 0;
+      expect((await request("/o/db/_all_dbs")).body).to.deep.equal(["activeledger", "activeledgerevents"]);
+      for (const u of ["/o/db/otherdb", "/o/db/otherdb/_all_docs", "/o/db/otherdb/s1"]) {
+        const r = await request(u);
+        expect(r.status, u).to.equal(404);
+        expect(r.body.error, u).to.equal("not one of this node's databases");
+      }
+      expect(storeHits).to.deep.equal(["GET /_all_dbs"]);
     });
 
     it("serves the views script with the page", async () => {

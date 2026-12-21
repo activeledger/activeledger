@@ -53,7 +53,8 @@ const RESERVED_IDS = new Set(["events", "umids", "transactions"]);
 const LIST_KEYS = new Set(["startkey", "endkey", "limit", "include_docs", "descending"]);
 const FLAG_KEYS = new Set(["include_docs", "descending"]);
 
-export type ProxyTarget = { kind: "dbs" | "info" | "list" | "doc"; path: string } | { refusal: string };
+/** `db` is the database a read names (none for `_all_dbs`) */
+export type ProxyTarget = { kind: "dbs" | "info" | "list" | "doc"; path: string; db?: string } | { refusal: string };
 
 /** Decodes one path segment once; refuses anything that could be read as more than one segment */
 const segment = (raw: string): string | undefined => {
@@ -93,7 +94,7 @@ export const proxyTarget = (url: string): ProxyTarget => {
   const db = segment(parts[0]);
   if (!db || !DB_NAME.test(db)) return { refusal: "not a database name" };
   const dbPath = `/${encodeURIComponent(db)}`;
-  if (parts.length === 1) return query ? { refusal: "no query is accepted here" } : { kind: "info", path: dbPath };
+  if (parts.length === 1) return query ? { refusal: "no query is accepted here" } : { kind: "info", path: dbPath, db };
   if (parts.length !== 2) return { refusal: "not found" };
   if (parts[1] === "_all_docs") {
     const given = new URLSearchParams(query);
@@ -105,19 +106,19 @@ export const proxyTarget = (url: string): ProxyTarget => {
     }
     const limit = Number(out.get("limit") ?? DEFAULT_LIST_ROWS);
     out.set("limit", String(Number.isInteger(limit) && limit > 0 ? Math.min(limit, MAX_LIST_ROWS) : DEFAULT_LIST_ROWS));
-    return { kind: "list", path: `${dbPath}/_all_docs?${out}` };
+    return { kind: "list", path: `${dbPath}/_all_docs?${out}`, db };
   }
   const id = segment(parts[1]);
   if (!id || id.startsWith("_") || RESERVED_IDS.has(id)) return { refusal: "not a document id" };
-  return query ? { refusal: "no query is accepted here" } : { kind: "doc", path: `${dbPath}/${encodeURIComponent(id)}` };
+  return query ? { refusal: "no query is accepted here" } : { kind: "doc", path: `${dbPath}/${encodeURIComponent(id)}`, db };
 };
 
 /**
  * Field names whose values are left out of every document the explorer view
- * passes on, at any depth, case ignored: the client address a transaction
- * arrived from. A profile can add names later (`explorer.redactFields`).
+ * passes on, at any depth, case ignored, whether or not volatile data is
+ * shown: the client address a transaction arrived from.
  */
-export const REDACT_FIELDS = ["$remoteAddr", "remoteAddr", "ip"];
+export const REDACT_FIELDS = ["$remoteAddr", "remoteAddr", "remoteAddress", "ip", "clientIp", "xForwardedFor", "x-forwarded-for"];
 
 const NOT_SHOWN = "[not shown]";
 const MAX_DEPTH = 64;
@@ -127,25 +128,23 @@ export const redact = (value: any, names: Set<string>, depth = 0): any => {
   if (value === null || typeof value !== "object") return value;
   if (depth > MAX_DEPTH) return NOT_SHOWN;
   if (Array.isArray(value)) return value.map((v) => redact(v, names, depth + 1));
-  const out: Record<string, any> = {};
-  for (const [k, v] of Object.entries(value)) out[k] = names.has(k.toLowerCase()) ? NOT_SHOWN : redact(v, names, depth + 1);
-  return out;
+  // Defined as own fields, so a key named `__proto__` stays a field and sets no prototype
+  return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, names.has(k.toLowerCase()) ? NOT_SHOWN : redact(v, names, depth + 1)]));
 };
 
 /**
- * A store answer made safe to pass on. With volatile data hidden, rows and
- * database names that name volatile data are taken out (volatile documents
- * are `<stream>:volatile`; the request path was checked before the read),
- * and the `redactFields` values are left out of documents.
+ * A store answer made safe to pass on. The `redactFields` values are always
+ * left out of documents. With volatile data hidden, rows and database names
+ * that name volatile data are also taken out (volatile documents are
+ * `<stream>:volatile`; the request path was checked before the read).
  */
 export const filterProxied = (kind: "dbs" | "info" | "list" | "doc", body: any, volatile: boolean, redactFields: string[] = REDACT_FIELDS): any => {
-  if (volatile) return body;
-  const named = (v: unknown) => typeof v === "string" && ContractScope.mentionsVolatileSquashed(v);
+  const named = (v: unknown) => !volatile && typeof v === "string" && ContractScope.mentionsVolatileSquashed(v);
   const names = new Set(redactFields.map((n) => n.toLowerCase()));
   if (kind === "dbs" && Array.isArray(body)) return body.filter((n) => !named(n));
   if (kind === "list" && body && Array.isArray(body.rows)) {
     const rows = body.rows.filter((r: any) => !(named(r?._id) || named(r?.id) || named(r?.key)));
-    return { ...body, rows: redact(rows, names), hiddenVolatile: body.rows.length - rows.length };
+    return { ...body, rows: redact(rows, names), ...(volatile ? {} : { hiddenVolatile: body.rows.length - rows.length }) };
   }
   if (kind === "doc") return redact(body, names);
   return body;

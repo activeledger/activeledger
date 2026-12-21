@@ -2,7 +2,10 @@
 // but this agent. Every /o/ request is signed with a key held in this
 // browser (WebCrypto Ed25519, not extractable), as ActiveCrypto.signBoundRequest
 // version 2 signs: key hash, timestamp, method, Host, path with query, body
-// sha256, each as its byte length, ":" and the field, one per line.
+// sha256 and the agent id (from GET /o/hello), each as its byte length, ":"
+// and the field, one per line. The key and the audit head are kept under the
+// agent id, so two agents served from one origin do not share them; the
+// browser still holds them for the page's origin.
 "use strict";
 
 const $ = (id) => document.getElementById(id);
@@ -65,15 +68,43 @@ const toPem = (spki) => {
   return `-----BEGIN PUBLIC KEY-----\n${body}\n-----END PUBLIC KEY-----`;
 };
 let owner = null;
+// This agent's id, read unsigned from /o/hello
+let agentId = "";
+// Set while another agent id answers than the one this browser kept state for; the scope does not change until it is acknowledged
+let agentWarning = "";
+let pendingAgentId = "";
+const hello = async () => {
+  const res = await fetch("/o/hello", { cache: "no-store" });
+  const id = res.headers.get("x-agent-id") || "";
+  if (!/^[0-9a-f]{32,128}$/.test(id)) throw new Error("The agent did not give its id.");
+  const last = await idb("readonly", (s) => s.get("lastAgentId")).catch(() => undefined);
+  const held = last ? await idb("readonly", (s) => s.get(`owner:${last}`)).catch(() => undefined) : undefined;
+  agentWarning = agentIdChange(last, id, !!held);
+  if (agentWarning) {
+    pendingAgentId = id;
+    return id;
+  }
+  agentId = id;
+  await idb("readwrite", (s) => s.put(id, "lastAgentId"));
+  return id;
+};
+const stateKey = (name) => {
+  if (!agentId) throw new Error("No agent id yet, so there is no state key.");
+  return `${name}:${agentId}`;
+};
 const loadKey = async () => {
-  owner = (await idb("readonly", (s) => s.get("owner"))) || null;
+  if (!agentId) await hello();
+  if (agentWarning) return null;
+  owner = (await idb("readonly", (s) => s.get(stateKey("owner")))) || null;
   return owner;
 };
 const makeKey = async () => {
   const pair = await crypto.subtle.generateKey({ name: "Ed25519" }, false, ["sign", "verify"]);
   const pem = toPem(await crypto.subtle.exportKey("spki", pair.publicKey));
   const record = { privateKey: pair.privateKey, pem, hash: await sha256hex(pem) };
-  await idb("readwrite", (s) => s.put(record, "owner"));
+  if (!agentId) await hello();
+  if (!agentId) throw new Error("The agent id is not acknowledged, so the key is not saved.");
+  await idb("readwrite", (s) => s.put(record, stateKey("owner")));
   owner = record;
   return record;
 };
@@ -91,7 +122,7 @@ const signedFetch = async (path, signal, retry = true) => {
   // One timestamp per request: the agent accepts each key:timestamp once
   const ts = Math.max(Date.now() + skew, lastTs + 1);
   lastTs = ts;
-  const fields = [owner.hash, String(ts), "GET", location.host.toLowerCase(), path, await sha256hex("")];
+  const fields = [owner.hash, String(ts), "GET", location.host.toLowerCase(), path, await sha256hex(""), agentId];
   const text = ["bound-request-v2", ...fields.map((f) => `${enc.encode(f).length}:${f}`)].join("\n");
   const sig = b64(await crypto.subtle.sign({ name: "Ed25519" }, owner.privateKey, enc.encode(text)));
   const res = await fetch(path, {
@@ -104,6 +135,13 @@ const signedFetch = async (path, signal, retry = true) => {
     cache: "no-store",
     signal,
   });
+  const id = res.headers.get("x-agent-id");
+  if (res.status === 401 && id && id !== agentId) {
+    // Another agent answers here now: /o/hello is read again at the next refresh, which asks before the scope changes
+    agentId = "";
+    owner = null;
+    return res;
+  }
   if (res.status === 401 && retry && res.headers.get("x-agent-time")) {
     // Clock skew, or the agent restarted after the timestamp: try once on its clock
     skew = Number(res.headers.get("x-agent-time")) - Date.now();
@@ -151,8 +189,8 @@ const render = (d) => {
     tile("Version", s.version || "–", `Build ${s.build ?? "–"}`),
     tile("Role", d.role?.known ? (d.role.supernode ? "Supernode" : "Node") : "–", d.role?.known ? (d.role.hybrid ? "Hybrids on" : "Hybrids off") : "No public config"),
     tile("Nodes home", q.configured ? `${q.home} of ${q.configured}` : "–", q.needed ? `${q.needed} needed for consensus` : "", q.reached === false ? "bad" : q.reached ? "ok" : ""),
-    tile("Pending", t.pending ?? "–", "Transactions in flight"),
-    tile("Last hour", c ? `${c.lastHour.committed} ok` : "–", c ? `${c.lastHour.failed} failed` : "No counters from the node", c && c.lastHour.failed ? "warn" : ""),
+    tile("Pending", t.pending ?? "–", "Transactions in flight on this node"),
+    tile("Last hour", c ? `${c.lastHour.committed} ok` : "–", c ? `${c.lastHour.failed} failed, as seen by this node` : "No counters from the node", c && c.lastHour.failed ? "warn" : ""),
     tile("Disk free", r.disk ? bytes(r.disk.freeBytes) : "–", r.disk ? `of ${bytes(r.disk.totalBytes)}` : "", diskFree !== null && diskFree < 0.1 ? "bad" : ""),
     tile("Memory available", bytes(memAvail), `Node uses ${bytes(r.rss?.node)}`),
     tile("Load", r.load ? r.load[0] : "–", r.cpus ? `${r.cpus} CPUs` : ""),
@@ -229,24 +267,37 @@ const groupAudit = (entries) => {
 // warning stays until it is acknowledged, which keeps the head now seen. An
 // anchor kept off this machine is slice 3.
 let pendingHead;
-const checkAuditHead = async (audit) => {
+// A check already running is shared, so two refreshes do not race on pendingHead
+let headCheck;
+const checkAuditHead = (audit) => {
+  if (!headCheck) headCheck = checkAuditHeadOnce(audit).finally(() => (headCheck = undefined));
+  return headCheck;
+};
+const checkAuditHeadOnce = async (audit) => {
   const head = audit?.chain?.head;
   pendingHead = undefined;
   if (!head) return "";
-  const seen = await idb("readonly", (s) => s.get("auditHead")).catch(() => undefined);
+  const seen = await idb("readonly", (s) => s.get(stateKey("auditHead"))).catch(() => undefined);
   const now = { first: audit.chain.first, seq: head.seq, hash: head.hash };
   const warning = await auditHeadWarning(seen, audit.chain, async (seq) => {
     const held = (audit.entries || []).find((e) => e.seq === seq);
     return held || (await signedGet(`/o/audit?after=${seq - 1}&limit=1`)).body?.entries?.[0];
   });
   if (warning) pendingHead = now;
-  else await idb("readwrite", (s) => s.put(now, "auditHead"));
+  else await idb("readwrite", (s) => s.put(now, stateKey("auditHead")));
   return warning;
 };
 
 document.addEventListener("click", async (e) => {
+  if (e.target.closest("#agent-ack") && agentWarning) {
+    agentId = pendingAgentId;
+    await idb("readwrite", (s) => s.put(agentId, "lastAgentId"));
+    agentWarning = "";
+    $("agent-ack").hidden = true;
+    return refresh().catch((err) => ($("sentence").textContent = String(err.message || err)));
+  }
   if (!e.target.closest("#audit-ack") || !pendingHead) return;
-  await idb("readwrite", (s) => s.put(pendingHead, "auditHead"));
+  await idb("readwrite", (s) => s.put(pendingHead, stateKey("auditHead")));
   pendingHead = undefined;
   $("audit-note").textContent = "";
   $("audit-ack").hidden = true;
@@ -255,12 +306,13 @@ document.addEventListener("click", async (e) => {
 const ROUTES = ["status", "role", "connections", "transactions", "store", "resources", "config", "logs/summary"];
 
 const refresh = async () => {
+  $("agent-ack").hidden = true;
   const state = await authState().catch(() => null);
   sessionMode = !!state?.signedIn;
   if (!sessionMode) {
     // Without a session: this browser's pinned key, or the sign-in screen when passkeys are on
     const noAuth = () => (state?.passkeys && !useKey ? showLogin(state) : showSetup());
-    if (!owner && !(await loadKey())) return noAuth();
+    if (!owner && !(await loadKey())) return agentWarning ? showAgentWarning() : noAuth();
     const who = await signedGet("/o/whoami");
     if (who.status !== 200) return noAuth();
   }
@@ -278,6 +330,17 @@ const refresh = async () => {
   d.audit = audit.body;
   d.auditWarning = await checkAuditHead(audit.body);
   render(d);
+};
+
+const showAgentWarning = () => {
+  $("dash").hidden = true;
+  $("setup").hidden = true;
+  signedOut();
+  $("pill").textContent = "Not signed in";
+  $("pill").className = "tag";
+  $("sentence").textContent = agentWarning;
+  $("sentence").className = "strip bad";
+  $("agent-ack").hidden = false;
 };
 
 const showSetup = () => {

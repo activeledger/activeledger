@@ -24,6 +24,7 @@
 import * as fs from "fs";
 import * as http from "http";
 import * as path from "path";
+import { randomBytes } from "crypto";
 import { ContractScope } from "@activeledger/activeutilities";
 import * as net from "net";
 import { ActiveCrypto } from "@activeledger/activecrypto";
@@ -120,6 +121,33 @@ const POST_ROUTES = new Set([
   "/o/approve/apply",
 ]);
 
+/** Name of the file holding the agent id, in the audit log's folder */
+export const AGENT_ID_FILE = "agent-id";
+const AGENT_ID = /^[0-9a-f]{32,128}$/;
+
+/**
+ * This agent's id: 16 random bytes as hex, made at the first start and kept
+ * in `file`. Not secret: it is sent to anyone who asks (`/o/hello`), and a
+ * version 2 signature covers it, so a request signed for one agent is
+ * refused by another.
+ */
+export const agentIdAt = (file: string): string => {
+  if (!fs.existsSync(file)) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const { O_WRONLY, O_CREAT, O_EXCL, O_NOFOLLOW } = fs.constants;
+    const fd = fs.openSync(file, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600);
+    try {
+      fs.writeSync(fd, `${randomBytes(16).toString("hex")}\n`);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+  const id = readPlainFile(file, 1024).trim();
+  if (!AGENT_ID.test(id)) throw new Error(`the agent id in ${file} must be 32 to 128 lower-case hex characters`);
+  return id;
+};
+
 /** Test seams: the live upstream and its limits, and the clock for passkeys and approvals */
 export interface AgentOptions {
   liveUpstream?: UpstreamOpener;
@@ -175,6 +203,8 @@ export class AgentServer {
   /** Step-up approvals */
   public readonly approvals: Approvals;
   private allowFrom?: net.BlockList;
+  /** Set by listen(): see agentIdAt */
+  public agentId = "";
 
   constructor(
     private config: AgentConfig,
@@ -251,6 +281,8 @@ export class AgentServer {
       try {
         const ownersFile = nodePath(this.config, this.config.owners);
         this.owners = loadOwners(ownersFile);
+        // Ended before the owner changes are entered, so a busy audit log cannot keep a removed key's session open
+        this.endLiveSessions();
         // No owners file pins no one: written like an unusable one
         if (!fs.existsSync(ownersFile)) this.ownersUnreadable(now, "missing");
         this.recordOwnerChanges();
@@ -327,7 +359,10 @@ export class AgentServer {
       : (bindRefusal(this.config) ?? nodeRefusal(this.config) ?? loginConfigRefusal(this.config) ?? startRefusal(this.config, this.access));
     if (refusal) return Promise.reject(new Error(refusal));
     this.allowFrom = this.config.allowFrom.length ? addressList(this.config.allowFrom) : undefined;
-    this.startChain = this.audit.start();
+    const auditFile = nodePath(this.config, this.config.audit);
+    // The agent id is read first: a bad id file stops the start before anything is logged
+    this.agentId = agentIdAt(path.join(path.dirname(auditFile), AGENT_ID_FILE));
+    this.startChain = this.audit.start(new Date(), `${auditFile}.verified`);
     this.fullVerify = { time: new Date().toISOString(), chain: this.startChain };
     this.verifyTimer = setInterval(() => this.runFullVerify(), 60 * 60 * 1000);
     this.verifyTimer.unref();
@@ -347,10 +382,17 @@ export class AgentServer {
     this.ownersRead = 0;
     this.currentOwners();
     this.server = http.createServer((req, res) => {
-      this.handle(req, res).catch((e) =>
-        // The audit log is held by a writer that is not this process: answer at once, wait for none
-        /audit log is locked/.test(String(e?.message)) ? this.send(res, 503, { error: "audit log is busy" }) : this.send(res, 500, { error: "internal error" })
-      );
+      this.handle(req, res).catch((e) => {
+        // An answer already started cannot be replaced: the connection is closed
+        if (res.headersSent) return void res.destroy();
+        try {
+          // The audit log is held by a writer that is not this process: answer at once, wait for none
+          if (/audit log is locked/.test(String(e?.message))) this.send(res, 503, { error: "audit log is busy" });
+          else this.send(res, 500, { error: "internal error" });
+        } catch {
+          res.destroy();
+        }
+      });
     });
     // A slow or idle client cannot hold a connection open
     this.server.headersTimeout = 5000;
@@ -363,7 +405,13 @@ export class AgentServer {
 
   /** Checks every link of the audit log, reading only the current file and any segment that changed; `/o/audit` reports the result */
   public runFullVerify(): ChainCheck {
-    const chain = this.audit.verifyIncremental(`${nodePath(this.config, this.config.audit)}.verified`);
+    let chain: ChainCheck;
+    try {
+      chain = this.audit.verifyIncremental(`${nodePath(this.config, this.config.audit)}.verified`);
+    } catch (e: any) {
+      // A segment that cannot be read as a plain file with one link is a broken chain
+      chain = { ok: false, count: 0, breaks: [{ file: path.basename(this.config.audit), line: 0, reason: `not checked: ${String(e?.message ?? e).slice(0, 120)}` }] };
+    }
     this.fullVerify = { time: new Date().toISOString(), chain };
     return chain;
   }
@@ -554,8 +602,10 @@ export class AgentServer {
     const ui = UI_FILES[pathname];
     if (ui && method === "GET") {
       const file = path.join(this.uiDir, "ui", ui);
+      // Read before the head is written, so a read error can still be answered
+      const content = fs.readFileSync(file);
       res.writeHead(200, { ...SECURITY_HEADERS, "Content-Type": UI_TYPES[path.extname(file)] });
-      res.end(fs.readFileSync(file));
+      res.end(content);
       return;
     }
     if (!pathname.startsWith("/o/")) {
@@ -574,6 +624,15 @@ export class AgentServer {
       this.refused({ keyHash: null }, method, url, 413, "request body");
       res.setHeader("Connection", "close");
       return this.send(res, 413, { error: "request bodies are not accepted" });
+    }
+
+    // Unsigned and not written to the audit log: only what a page needs before it signs
+    res.setHeader("x-agent-id", this.agentId);
+    if (pathname === "/o/hello") {
+      if (method !== "GET") return this.send(res, 405, { error: "read only" });
+      const time = Date.now();
+      res.setHeader("x-agent-time", String(time));
+      return this.send(res, 200, { agentId: this.agentId, time });
     }
 
     this.flushDropped();
@@ -595,7 +654,8 @@ export class AgentServer {
         signature: header(req, "x-owner-request-signature"),
         version: header(req, "x-owner-signature-version"),
       },
-      { method, host, path: url, body: "" }
+      // Version 2 covers this agent's id: a request signed for another agent is refused
+      { method, host, path: url, body: "", audience: this.agentId }
     );
     if (!result.ok) {
       // The key hash only when it is pinned here; never a value the caller chose
@@ -737,7 +797,14 @@ export class AgentServer {
       this.refused(owner, method, url, 404, target.refusal, "owner");
       return this.send(res, 404, { error: target.refusal });
     }
-    const port = this.collect.publicConfig()?.store?.port;
+    const store = this.collect.publicConfig()?.store;
+    const port = store?.port;
+    // Only the databases the node lists as its own (ledger, events, errors)
+    const listed = new Set(Array.isArray(store?.databases) ? store!.databases : []);
+    if (target.db !== undefined && !listed.has(target.db)) {
+      this.refused(owner, method, url, 404, "not one of this node's databases", "owner");
+      return this.send(res, 404, { error: "not one of this node's databases" });
+    }
     let status: number;
     let body: any;
     if (!port) {
@@ -753,6 +820,7 @@ export class AgentServer {
         } else {
           status = r.status;
           body = filterProxied(target.kind, r.body, this.volatileExposed());
+          if (target.kind === "dbs" && Array.isArray(body)) body = body.filter((n: unknown) => typeof n === "string" && listed.has(n));
         }
       } catch (e: any) {
         status = 502;
@@ -780,6 +848,8 @@ export class AgentServer {
       this.refused(owner, "GET", url, 429, refusal, "owner");
       return this.send(res, 429, { error: `${refusal}; try again later` });
     }
+    // Entered before the head is written, so a busy audit log is still answered with 503
+    this.audit.append({ owner, action: "live.watch", request: { method: "GET", path: url.slice(0, 256) }, result: 200 });
     res.writeHead(200, { ...SECURITY_HEADERS, "Content-Type": "application/x-ndjson; charset=utf-8" });
     const viewer: Viewer = {
       send: (m) => {
@@ -789,7 +859,6 @@ export class AgentServer {
       },
       end: () => res.end(),
     };
-    this.audit.append({ owner, action: "live.watch", request: { method: "GET", path: url.slice(0, 256) }, result: 200 });
     this.live.join(viewer, owner.keyHash);
     const beat = setInterval(() => res.writableLength <= LIVE_BACKLOG_BYTES && res.write("\n"), LIVE_HEARTBEAT_MS);
     beat.unref();

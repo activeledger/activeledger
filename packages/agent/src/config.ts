@@ -202,6 +202,9 @@ export const loadAgentConfig = (file: string, skips: ConfigSkips = {}): AgentCon
   if (raw.port !== undefined && !(typeof raw.port === "number" && Number.isInteger(raw.port) && raw.port >= 1 && raw.port <= 65535)) {
     throw new Error(`port in ${file} must be a number from 1 to 65535`);
   }
+  if (raw.allowHosts !== undefined && !(Array.isArray(raw.allowHosts) && raw.allowHosts.every((h: unknown) => typeof h === "string"))) {
+    throw new Error(`allowHosts in ${file} must be an array of strings`);
+  }
   const config: AgentConfig = { ...AGENT_DEFAULTS, ...raw };
   config.identity = skips.identity ? "" : raw.identity || AGENT_DEFAULTS.identity;
   config.nodeConfig = skips.config ? "" : raw.nodeConfig || AGENT_DEFAULTS.nodeConfig;

@@ -121,13 +121,20 @@ export interface RequestBinding {
   host: string;
   path: string;
   body?: string | Buffer;
+  /**
+   * Who the request is for (the node agent sends its agent id). Version 2
+   * only: when set it is a seventh field, so a signature made for one
+   * receiver does not verify at another. Unset, the text is as before.
+   */
+  audience?: string;
 }
 
 /**
  * What a bound request signature covers. Version 1 joins the fields with
  * ":"; version 2 starts with `bound-request-v2` and gives each field as its
  * UTF-8 byte length, ":", and the field, one per line, so no field can run
- * into the next.
+ * into the next. With `audience` set, version 2 gives it as a last field;
+ * version 1 never carries it.
  */
 export type BoundRequestVersion = 1 | 2;
 
@@ -145,6 +152,7 @@ const boundRequestText = (
     binding.path,
     createHash("sha256").update(binding.body ?? "").digest("hex"),
   ];
+  if (version === 2 && binding.audience !== undefined) fields.push(String(binding.audience));
   return version === 2
     ? ["bound-request-v2", ...fields.map((f) => `${Buffer.byteLength(f, "utf8")}:${f}`)].join("\n")
     : fields.join(":");

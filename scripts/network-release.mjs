@@ -54,6 +54,7 @@ const SUITES = [
   ["contract-data-below-gate", "npm run test:network:contract-data-below-gate"],
   ["docker-style", "npm run test:network:docker-style"],
   ["admin-and-limits", "npm run test:network:admin-and-limits"],
+  ["dashboard-agent", "npm run test:network:dashboard-agent"],
   ["rolling-upgrade", "npm run test:network:rolling-upgrade"],
 ];
 

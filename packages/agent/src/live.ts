@@ -467,13 +467,26 @@ export class LiveHub {
 /** Largest upstream line or event kept while parsing; a longer one is skipped */
 const MAX_EVENT_BYTES = 256 * 1024;
 
+/** How long the store has to connect and answer the stream's head */
+export const UPSTREAM_CONNECT_MS = 10000;
+
 /**
  * The storage service's event stream on loopback, parsed as server-sent
  * events (`id:`, `data:`, blank line). Only the id and the data text reach
- * `row`; the data is reduced there and never kept.
+ * `row`; the data is reduced there and never kept. A store that has not
+ * answered within `connectMs` is given up on and reported as an error, so
+ * the hub opens it again while viewers are connected.
  */
-export const storageUpstream = (port: number, database: string): UpstreamOpener => (row, state) => {
+export const storageUpstream = (port: number, database: string, connectMs = UPSTREAM_CONNECT_MS): UpstreamOpener => (row, state) => {
   let closed = false;
+  let failed = false;
+  // Reported once, however many of timeout, error and end follow
+  const fail = () => {
+    if (closed || failed) return;
+    failed = true;
+    clearTimeout(timer);
+    state("error");
+  };
   let buffer = "";
   let id = "";
   let data = "";
@@ -481,9 +494,10 @@ export const storageUpstream = (port: number, database: string): UpstreamOpener 
   const req = http.get(
     { host: "127.0.0.1", port, path: `/${encodeURIComponent(database)}/events?also=umid,fail,resent`, headers: { accept: "text/event-stream" } },
     (res) => {
+      clearTimeout(timer);
       if (res.statusCode !== 200) {
         res.resume();
-        return closed || state("error");
+        return fail();
       }
       state("open");
       res.setEncoding("utf8");
@@ -514,14 +528,20 @@ export const storageUpstream = (port: number, database: string): UpstreamOpener 
           skipping = true;
         }
       });
-      res.on("end", () => closed || state("error"));
-      res.on("error", () => closed || state("error"));
+      res.on("end", fail);
+      res.on("error", fail);
     }
   );
-  req.on("error", () => closed || state("error"));
+  const timer = setTimeout(() => {
+    fail();
+    req.destroy();
+  }, connectMs);
+  timer.unref();
+  req.on("error", fail);
   return {
     close: () => {
       closed = true;
+      clearTimeout(timer);
       req.destroy();
     },
   };

@@ -401,8 +401,14 @@ export class AuditLog {
 
   private write(input: AuditInput, now: Date): AuditEntry {
     const last = this.tail();
+    // A change this handle did not make: check the whole chain at the next read, before this write can hide it
+    if (this.changedOutside()) this.checkpoint = undefined;
+    let rotated = false;
     if (last && sizeOf(this.file) >= this.maxBytes) {
+      // The checkpoint reads to the end of this file first, so after the rename it carries on in the new one
+      if (this.checkpoint) this.advance();
       fs.renameSync(this.file, `${this.file}.${String(last.seq).padStart(12, "0")}`);
+      rotated = true;
     }
     const base = {
       seq: (last?.seq ?? 0) + 1,
@@ -412,8 +418,6 @@ export class AuditLog {
       prev: last?.hash ?? GENESIS,
     };
     const entry: AuditEntry = { ...base, hash: entryHash(base) };
-    // A change this handle did not make: check the whole chain at the next read, before this write can hide it
-    if (this.changedOutside()) this.checkpoint = undefined;
     // O_APPEND: every write goes to the end
     const fd = openPlain(this.file, O_WRONLY | O_APPEND | O_CREAT);
     try {
@@ -421,6 +425,10 @@ export class AuditLog {
       fs.fsyncSync(fd);
       const st = fs.fstatSync(fd);
       const cp = this.checkpoint;
+      if (cp && rotated) {
+        // Its own rotation: the checkpoint moves to the start of the new current file
+        Object.assign(cp, { ino: st.ino, offset: 0, line: 1 });
+      }
       if (cp && cp.ino === st.ino) {
         cp.mtimeMs = st.mtimeMs;
         cp.ctimeMs = st.ctimeMs;
@@ -441,13 +449,21 @@ export class AuditLog {
 
   /**
    * At start: cut an incomplete last line (writing a `recovered` entry),
-   * check the whole chain, and write the result as a `start` entry.
+   * check the whole chain, and write the result as a `start` entry. With
+   * `checkpointFile`, the check is `verifyIncremental`: sealed segments
+   * recorded clean there (and checked within a day) are not read again.
    */
-  public start(now: Date = new Date()): ChainCheck {
+  public start(now: Date = new Date(), checkpointFile?: string): ChainCheck {
     return this.locked(() => {
       const cut = this.cutTornLine();
       if (cut) this.write(recoveredEntry(cut), now);
-      const chain = AuditLog.verify(this.file, 0).chain;
+      let chain: ChainCheck;
+      try {
+        chain = checkpointFile ? this.verifyIncremental(checkpointFile, now.getTime()) : AuditLog.verify(this.file, 0).chain;
+      } catch (e: any) {
+        // A segment that cannot be read as a plain file with one link is a broken chain
+        chain = { ok: false, count: 0, breaks: [{ file: path.basename(this.file), line: 0, reason: `not checked: ${String(e?.message ?? e).slice(0, 120)}` }] };
+      }
       this.write(
         {
           owner: { label: "agent", keyHash: null },
@@ -569,7 +585,7 @@ export class AuditLog {
    * sealed segment that checked clean is recorded (its size and modified
    * time, and the chain state before and after) in `checkpointFile`; a
    * segment that matches is not read, so the work is the current file and
-   * any segment that changed. The start check uses `verify`, which reads all.
+   * any segment that changed. The start check uses this too, with the same checkpoint; `verify` reads every segment.
    */
   public verifyIncremental(checkpointFile: string, now: number = Date.now()): ChainCheck {
     type Seen = { size: number; mtimeMs: number; ino: number; ctimeMs: number; checkedAt: number; fromSeq: number; fromHash: string; seq: number; hash: string; count: number; first?: string };

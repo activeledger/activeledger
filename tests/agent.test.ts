@@ -1,3 +1,4 @@
+import { webcrypto } from "node:crypto";
 import { expect } from "chai";
 import "mocha";
 import * as fs from "fs";
@@ -14,7 +15,7 @@ import { readPlainFile } from "../packages/agent/src/safefile";
 import { execFile, execFileSync } from "child_process";
 import { hash8, publicConfig, reduceConfig, reduceField, removePublicConfig, syncPublicConfig, writePublicConfig } from "../packages/agent/src/publicconfig";
 import { summariseLog } from "../packages/agent/src/logs";
-import { AgentServer } from "../packages/agent/src/server";
+import { AGENT_ID_FILE, AgentServer, agentIdAt } from "../packages/agent/src/server";
 import { TxCounters } from "../packages/network/src/network/txcounters";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "agent-test-"));
@@ -38,6 +39,50 @@ describe("Node agent (activeagent)", () => {
       expect(loadAgentConfig(path.join(dir, "c.json")).enabled).to.equal(false);
       fs.writeFileSync(path.join(dir, "c.json"), JSON.stringify({ enabled: true }));
       expect(loadAgentConfig(path.join(dir, "c.json")).enabled).to.equal(true);
+    });
+
+    it("refuses allowHosts that is not an array of strings", () => {
+      const dir = tmp();
+      const file = path.join(dir, "c.json");
+      for (const allowHosts of ["localhost:9443", [1], { a: "b" }, null]) {
+        fs.writeFileSync(file, JSON.stringify({ enabled: true, allowHosts }));
+        expect(() => loadAgentConfig(file), JSON.stringify(allowHosts)).to.throw("allowHosts");
+      }
+      fs.writeFileSync(file, JSON.stringify({ enabled: true, allowHosts: ["nodea.localhost:5265"] }));
+      expect(loadAgentConfig(file).allowHosts).to.deep.equal(["nodea.localhost:5265"]);
+    });
+
+    it("loads the agent package only inside writeOwnerConfig, so the node starts without it", () => {
+      const cli = fs.readFileSync(path.join(__dirname, "../packages/activeledger/src/cli/cli.ts"), "utf8");
+      expect(cli).to.not.match(/^import .*@activeledger\/activeagent/m);
+      expect(cli).to.match(/try \{\s*const config = ActiveOptions\.fetch\(false\);/);
+      const body = cli.slice(cli.indexOf("private static writeOwnerConfig"), cli.indexOf("private static async boot"));
+      expect(body.indexOf("enabled !== true")).to.be.greaterThan(-1);
+      expect(body.indexOf("enabled !== true")).to.be.lessThan(body.indexOf('require("@activeledger/activeagent")'));
+      expect(body).to.include("fs.rmSync(");
+    });
+
+    it("stops a start on a bad agent id file before anything is written to the audit log", async () => {
+      const nodeDir = tmp();
+      fs.mkdirSync(path.join(nodeDir, "owner"));
+      fs.mkdirSync(path.join(nodeDir, "agent"));
+      fs.writeFileSync(path.join(nodeDir, "agent", AGENT_ID_FILE), "not-hex");
+      const agent = new AgentServer({ ...AGENT_DEFAULTS, enabled: true, nodeDir, port: 0 }, undefined, SEPARATE_USER);
+      let err: any;
+      try {
+        await agent.listen();
+      } catch (e) {
+        err = e;
+      }
+      expect(String(err?.message ?? err)).to.include("hex");
+      expect(fs.existsSync(path.join(nodeDir, "agent", "audit.jsonl"))).to.equal(false);
+    });
+
+    it("keeps the page from using an empty agent id for browser state", () => {
+      const app = fs.readFileSync(path.join(__dirname, "../packages/agent/src/ui/app.js"), "utf8");
+      expect(app).to.match(/const stateKey = \(name\) => \{\s*if \(!agentId\) throw/);
+      expect(app).to.match(/if \(!agentId\) throw new Error\([^)]*\);\s*await idb\("readwrite", \(s\) => s\.put\(record, stateKey\("owner"\)\)\)/);
+      expect(app).to.include("headCheck");
     });
 
     it("refuses a port of 0, a string port or one out of range in the config file", () => {
@@ -245,6 +290,54 @@ describe("Node agent (activeagent)", () => {
   });
 
   describe("audit log", () => {
+    it("carries the checkpoint through its own rotations without walking the segments again", () => {
+      const file = path.join(tmp(), "audit.jsonl");
+      const log = new AuditLog(file, { maxBytes: 600 });
+      log.append({ owner: { keyHash: null }, action: "read", result: 200 });
+      log.read(undefined, 1);
+      const walks: string[] = [];
+      const readFrom = (log as any).readFrom.bind(log);
+      (log as any).readFrom = (f: string, offset: number, line: number, walker: any) => {
+        if (f !== file && offset === 0) walks.push(path.basename(f));
+        return readFrom(f, offset, line, walker);
+      };
+      while (auditSegments(file).length < 36) {
+        log.append({ owner: { keyHash: null }, action: "read", result: 200 });
+        log.read(undefined, 1);
+      }
+      const r = log.read(undefined, 1);
+      expect(walks).to.deep.equal([]);
+      expect(r.chain.ok).to.equal(true);
+      expect(r.chain.count).to.equal(AuditLog.verify(file).chain.count);
+      // A change made outside still starts a whole walk
+      fs.appendFileSync(file, "");
+      fs.utimesSync(file, new Date(), new Date(Date.now() - 5000));
+      log.read(undefined, 1);
+      expect(walks.length).to.be.greaterThan(0);
+    });
+
+    it("start checks with the checkpoints, and a segment it cannot read is a broken chain, not an end of the process", () => {
+      const dir = tmp();
+      const file = path.join(dir, "audit.jsonl");
+      const log = new AuditLog(file, { maxBytes: 600 });
+      for (let i = 0; i < 20; i++) log.append({ owner: { keyHash: null }, action: "read", result: 200 });
+      expect(log.verifyIncremental(`${file}.verified`).ok).to.equal(true);
+      let incremental = 0;
+      const again = new AuditLog(file, { maxBytes: 600 }) as any;
+      const verifyIncremental = again.verifyIncremental.bind(again);
+      again.verifyIncremental = (...a: any[]) => (incremental++, verifyIncremental(...a));
+      expect(again.start(new Date(), `${file}.verified`).ok).to.equal(true);
+      expect(incremental).to.equal(1);
+      // A hard link to a sealed segment: read as a plain file with one link, it is refused
+      fs.linkSync(auditSegments(file)[0], path.join(dir, "elsewhere"));
+      const chain = new AuditLog(file).start(new Date(), `${file}.verified-2`);
+      expect(chain.ok).to.equal(false);
+      expect(chain.breaks[0].reason).to.include("not checked");
+      const agent = new AgentServer({ ...AGENT_DEFAULTS, nodeDir: dir, audit: "audit.jsonl" });
+      expect(agent.runFullVerify().ok).to.equal(false);
+      expect(agent.fullVerify!.chain.ok).to.equal(false);
+    });
+
     it("chains entries, continues after a reopen, and reports an edited or removed line", () => {
       const dir = tmp();
       const file = path.join(dir, "audit", "audit.jsonl");
@@ -459,12 +552,14 @@ describe("Node agent (activeagent)", () => {
       expect(AuditLog.verify(file).chain).to.include({ ok: true, count: 30 });
 
       expect(log.read(undefined, 5).chain.count).to.equal(30);
-      // An edit to an older segment is found by audit-verify, the start check, and the whole walk a rotation starts
+      // An edit to a sealed segment is found by audit-verify, the start check and the hourly check;
+      // the checkpoint read carries on through the agent's own rotations without reading old segments again
       const old = fs.readFileSync(segments[0], "utf8").replace('"result":200', '"result":201');
       fs.writeFileSync(segments[0], old);
       for (let i = 0; i < 30; i++) log.append({ owner: { keyHash: null }, action: "read", result: 200 });
       const r = log.read(undefined, 5);
-      expect(r.chain).to.include({ ok: false, count: 60 });
+      expect(r.chain).to.include({ count: 60 });
+      expect(log.verifyIncremental(`${file}.verified`).ok).to.equal(false);
       expect(r.entries.map((e) => e.seq)).to.deep.equal([56, 57, 58, 59, 60]);
       expect(log.read(40, 2).entries.map((e) => e.seq)).to.deep.equal([41, 42]);
       expect(AuditLog.verify(file).chain.ok).to.equal(false);
@@ -838,10 +933,21 @@ describe("Node agent (activeagent)", () => {
       expect(await auditHeadWarning({ first: "f0", seq: 3, hash: "h3" }, chain, none)).to.include("first entry");
     });
 
+    it("asks before another agent id moves the scope, only when state is kept under the old one", () => {
+      const { agentIdChange } = createRequire(__filename)("../packages/agent/src/ui/audithead.js");
+      const old = "a".repeat(32);
+      const now = "b".repeat(32);
+      expect(agentIdChange(undefined, now, false)).to.equal("");
+      expect(agentIdChange(old, old, true)).to.equal("");
+      expect(agentIdChange(old, now, false)).to.equal("");
+      expect(agentIdChange(old, now, true)).to.include("different agent");
+    });
+
     it("is served with the page, which has the acknowledge button", () => {
       const html = fs.readFileSync(path.join(__dirname, "../packages/agent/src/ui/index.html"), "utf8");
       expect(html).to.include("audithead.js");
       expect(html).to.include('id="audit-ack"');
+      expect(html).to.include('id="agent-ack"');
     });
   });
 
@@ -935,7 +1041,7 @@ describe("Node agent (activeagent)", () => {
           headers["x-owner-timestamp"] = String(ts);
           headers["x-owner-signature-version"] = "2";
           headers["x-owner-request-signature"] =
-            opts.signature ?? ActiveCrypto.signBoundRequest(k.pair, k.keyHash, ts, { method, host, path: urlPath, body: "" }, 2);
+            opts.signature ?? ActiveCrypto.signBoundRequest(k.pair, k.keyHash, ts, { method, host, path: urlPath, body: "", audience: agent.agentId }, 2);
         }
         const req = http.request({ host: "127.0.0.1", port: to, path: urlPath, method, headers }, (res) => {
           const chunks: Buffer[] = [];
@@ -1040,9 +1146,106 @@ describe("Node agent (activeagent)", () => {
       const ts = Math.max(Date.now(), lastTs + 1);
       lastTs = ts;
       const host = `127.0.0.1:${port}`;
-      const signature = ActiveCrypto.signBoundRequest(owner.pair, owner.keyHash, ts, { method: "GET", host, path: "/o/whoami", body: "" }, 2);
+      const signature = ActiveCrypto.signBoundRequest(owner.pair, owner.keyHash, ts, { method: "GET", host, path: "/o/whoami", body: "", audience: agent.agentId }, 2);
       expect((await request("/o/whoami", { ts, signature })).status).to.equal(200);
       expect((await request("/o/whoami", { ts, signature })).status).to.equal(401);
+    });
+
+    it("answers /o/hello unsigned with its id only, unlogged, and refuses a request signed for another agent", async () => {
+      expect(agent.agentId).to.match(/^[0-9a-f]{32}$/);
+      const before = auditTail(1)[0].seq;
+      const hello = await request("/o/hello", { sign: false });
+      expect(hello.status).to.equal(200);
+      expect(Object.keys(hello.body).sort()).to.deep.equal(["agentId", "time"]);
+      expect(hello.body.agentId).to.equal(agent.agentId);
+      expect(hello.headers["x-agent-id"]).to.equal(agent.agentId);
+      expect(auditTail(1)[0].seq).to.equal(before);
+      const ts = Math.max(Date.now(), lastTs + 1);
+      lastTs = ts;
+      const host = `127.0.0.1:${port}`;
+      const other = ActiveCrypto.signBoundRequest(owner.pair, owner.keyHash, ts, { method: "GET", host, path: "/o/whoami", body: "", audience: "0".repeat(32) }, 2);
+      const r = await request("/o/whoami", { ts, signature: other });
+      expect(r.status).to.equal(401);
+      expect(r.headers["x-agent-id"]).to.equal(agent.agentId);
+      const unbound = ActiveCrypto.signBoundRequest(owner.pair, owner.keyHash, ts + 1, { method: "GET", host, path: "/o/whoami", body: "" }, 2);
+      expect((await request("/o/whoami", { ts: ts + 1, signature: unbound })).status).to.equal(401);
+      lastTs = ts + 1;
+    });
+
+    it("keeps its agent id in its data folder across restarts, and refuses one that is not hex", () => {
+      const file = path.join(dir, "agent", AGENT_ID_FILE);
+      expect(agentIdAt(file)).to.equal(agent.agentId);
+      const fresh = path.join(tmp(), AGENT_ID_FILE);
+      const id = agentIdAt(fresh);
+      expect(agentIdAt(fresh)).to.equal(id);
+      expect(id).to.not.equal(agent.agentId);
+      fs.writeFileSync(fresh, "not-hex");
+      expect(() => agentIdAt(fresh)).to.throw("hex");
+    });
+
+    it("answers an error before the head is written, and closes the connection after it, without ending the process", async () => {
+      const rejections: unknown[] = [];
+      const onRejection = (e: unknown) => rejections.push(e);
+      process.on("unhandledRejection", onRejection);
+      try {
+        // A page file that cannot be read
+        const missing = new AgentServer({ ...AGENT_DEFAULTS, enabled: true, port: 0, nodeDir: dir, audit: "agent/audit-ui.jsonl", node: "http://127.0.0.1:1" }, tmp(), SEPARATE_USER);
+        const missingPort = ((await missing.listen()).address() as any).port;
+        try {
+          const page = await request("/app.js", { sign: false, port: missingPort });
+          expect(page.status).to.equal(500);
+        } finally {
+          await missing.close();
+        }
+        // A busy audit log at the start of a live session: 503, as the entry is written before the head
+        const append = agent.audit.append.bind(agent.audit);
+        agent.audit.append = ((input: any, now?: Date) => {
+          if (input.action === "live.watch") throw new Error("audit log is locked (test)");
+          return append(input, now);
+        }) as any;
+        try {
+          expect((await request("/o/live")).status).to.equal(503);
+        } finally {
+          agent.audit.append = append as any;
+        }
+        // A failure after the head: the connection is closed, never answered twice
+        const join = agent.live.join.bind(agent.live);
+        (agent.live as any).join = () => {
+          throw new Error("after the head");
+        };
+        try {
+          const outcome = await request("/o/live").then(
+            () => "answered",
+            () => "closed"
+          );
+          expect(outcome).to.equal("closed");
+        } finally {
+          (agent.live as any).join = join;
+        }
+        expect((await request("/o/whoami")).status).to.equal(200);
+        await new Promise((r) => setTimeout(r, 20));
+        expect(rejections).to.deep.equal([]);
+      } finally {
+        process.off("unhandledRejection", onRejection);
+      }
+    });
+
+    it("ends a removed key's live session even when the audit log is busy", () => {
+      const nodeDir = tmp();
+      const ownersFile = path.join(nodeDir, "owner", "owners.json");
+      const a = addOwner(ownersFile, { label: "a", type: "ed25519", publicPem: ownerKey().publicPem });
+      const x = new AgentServer({ ...AGENT_DEFAULTS, enabled: true, nodeDir }, undefined, SEPARATE_USER, { liveUpstream: () => ({ close: () => {} }) }) as any;
+      x.currentOwners();
+      let ended = false;
+      x.live.join({ send: () => true, end: () => (ended = true) }, a.keyHash);
+      fs.writeFileSync(ownersFile, JSON.stringify({ owners: [] }));
+      x.audit.append = () => {
+        throw new Error("audit log is locked (test)");
+      };
+      x.ownersRead = 0;
+      expect(() => x.currentOwners()).to.throw("locked");
+      expect(ended).to.equal(true);
+      x.live.shutdown();
     });
 
     it("is read only", async () => {
@@ -1314,7 +1517,7 @@ describe("Node agent (activeagent)", () => {
 
     it("refuses the version 1 signature by default, records the version of a signature it accepts, and refuses an unknown version", async () => {
       const host = `127.0.0.1:${port}`;
-      const binding = { method: "GET", host, path: "/o/whoami", body: "" };
+      const binding = { method: "GET", host, path: "/o/whoami", body: "", audience: agent.agentId };
       const get = (ts: number, signature: string, version?: string, to = port, hostHeader = host) =>
         new Promise<number>((resolve, reject) => {
           const headers: Record<string, string> = { host: hostHeader, "x-owner-key": owner.keyHash, "x-owner-timestamp": String(ts), "x-owner-request-signature": signature };
@@ -1390,7 +1593,7 @@ describe("Node agent (activeagent)", () => {
 
     it("accepts a request signed the way the page signs it (WebCrypto Ed25519)", async function () {
       this.timeout(10000);
-      const subtle = globalThis.crypto.subtle;
+      const subtle = webcrypto.subtle;
       const pair = (await subtle.generateKey({ name: "Ed25519" } as any, false, ["sign", "verify"])) as CryptoKeyPair;
       const spki = Buffer.from(await subtle.exportKey("spki", pair.publicKey));
       const pem = `-----BEGIN PUBLIC KEY-----\n${spki.toString("base64").match(/.{1,64}/g)!.join("\n")}\n-----END PUBLIC KEY-----`;
@@ -1401,7 +1604,7 @@ describe("Node agent (activeagent)", () => {
       lastTs = ts;
       const host = `127.0.0.1:${port}`;
       const empty = ActiveCrypto.Hash.getHash("");
-      const fields = [entry.keyHash, String(ts), "GET", host, "/o/whoami", empty];
+      const fields = [entry.keyHash, String(ts), "GET", host, "/o/whoami", empty, agent.agentId];
       const text = ["bound-request-v2", ...fields.map((f) => `${f.length}:${f}`)].join("\n");
       const sig = Buffer.from(await subtle.sign({ name: "Ed25519" } as any, pair.privateKey, new TextEncoder().encode(text))).toString("base64");
       const r = await new Promise<number>((resolve, reject) => {

@@ -100,9 +100,12 @@ const main = async (args: string[]): Promise<number> => {
         return 2;
       }
       const agent = new AgentServer(config);
+      // A rejection no handler took (inside a request) is reported; the agent keeps serving
+      process.on("unhandledRejection", (e: any) => console.error(`unhandled rejection: ${String(e?.stack ?? e?.message ?? e).slice(0, 2000)}`));
       await agent.listen();
       const chain = agent.startChain!;
       console.log(`audit chain ${chain.ok ? "intact" : `broken (${chain.breaks.length} breaks)`}, ${chain.count} entries`);
+      if (config.acceptSignatureV1) console.error("warning: acceptSignatureV1 is on; version 1 signatures are not bound to this agent and could be replayed to another");
       console.log(`activeagent listening on ${config.host}:${config.port}`);
       const stop = () => agent.close().then(() => process.exit(0));
       process.on("SIGINT", stop);
