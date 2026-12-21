@@ -81,7 +81,8 @@ const makeKey = async () => {
 // ---- signed GET
 let lastTs = 0;
 let skew = 0;
-const signedGet = async (path, retry = true) => {
+// The response itself, so a caller can read a stream (EventSource cannot send these headers)
+const signedFetch = async (path, signal, retry = true) => {
   // One timestamp per request: the agent accepts each key:timestamp once
   const ts = Math.max(Date.now() + skew, lastTs + 1);
   lastTs = ts;
@@ -96,12 +97,17 @@ const signedGet = async (path, retry = true) => {
       "x-owner-signature-version": "2",
     },
     cache: "no-store",
+    signal,
   });
   if (res.status === 401 && retry && res.headers.get("x-agent-time")) {
     // Clock skew, or the agent restarted after the timestamp: try once on its clock
     skew = Number(res.headers.get("x-agent-time")) - Date.now();
-    return signedGet(path, false);
+    return signedFetch(path, signal, false);
   }
+  return res;
+};
+const signedGet = async (path) => {
+  const res = await signedFetch(path);
   const body = await res.json().catch(() => ({}));
   return { status: res.status, body };
 };
@@ -248,7 +254,7 @@ const refresh = async () => {
   const who = await signedGet("/o/whoami");
   if (who.status !== 200) return showSetup();
   $("setup").hidden = true;
-  $("dash").hidden = false;
+  signedIn();
   const d = {};
   await Promise.all(ROUTES.map(async (r) => {
     const res = await signedGet(`/o/${r}`);
@@ -262,6 +268,7 @@ const refresh = async () => {
 
 const showSetup = () => {
   $("dash").hidden = true;
+  signedOut();
   $("setup").hidden = false;
   $("pill").textContent = "Not signed in";
   $("pill").className = "tag";

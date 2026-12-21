@@ -1,0 +1,310 @@
+// Live, Explorer and Entry views, and the tab bar. Uses $, esc, short,
+// signedFetch and signedGet from app.js. Every request is a signed GET to
+// this agent; nothing is sent anywhere else.
+"use strict";
+
+// ---- tabs
+let view = "status";
+const VIEWS = ["status", "live", "explorer", "entry"];
+const SECTION = { status: "dash", live: "live", explorer: "explorer", entry: "entry" };
+
+function signedIn() {
+  $("tabs").hidden = false;
+  showView(view, false);
+}
+function signedOut() {
+  $("tabs").hidden = true;
+  for (const v of VIEWS) $(SECTION[v]).hidden = true;
+  liveStop();
+}
+function showView(next, focus = true) {
+  view = next;
+  for (const v of VIEWS) $(SECTION[v]).hidden = v !== view;
+  for (const b of document.querySelectorAll("#tabs [data-view]")) {
+    if (b.dataset.view === view) b.setAttribute("aria-current", "page");
+    else b.removeAttribute("aria-current");
+  }
+  if (view === "live") liveStart();
+  else liveStop();
+  if (view === "explorer") exOpen();
+  if (focus) $(SECTION[view]).focus?.();
+}
+for (const v of VIEWS) $(SECTION[v]).tabIndex = -1;
+$("tabs").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-view]");
+  if (b) showView(b.dataset.view);
+});
+// Left and right arrows move along the tab bar
+$("tabs").addEventListener("keydown", (e) => {
+  if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+  const buttons = [...document.querySelectorAll("#tabs [data-view]")];
+  const i = buttons.indexOf(document.activeElement);
+  if (i < 0) return;
+  buttons[(i + (e.key === "ArrowRight" ? 1 : buttons.length - 1)) % buttons.length].focus();
+  e.preventDefault();
+});
+
+// ---- drawer: the details of one row
+let drawerReturn = null;
+const openDrawer = (title, rows, pre) => {
+  drawerReturn = document.activeElement;
+  $("drawer-h").textContent = title;
+  $("drawer-body").innerHTML = rows ? `<dl class="kv">${rows.filter(([, v]) => v !== undefined && v !== null && v !== "").map(([k, v]) => `<dt>${esc(k)}</dt><dd class="mono">${esc(v)}</dd>`).join("")}</dl>` : "";
+  if (pre !== undefined) {
+    const p = document.createElement("pre");
+    p.className = "mono box";
+    p.textContent = pre;
+    $("drawer-body").append(p);
+  }
+  $("drawer").hidden = $("scrim").hidden = false;
+  $("drawer-close").focus();
+};
+const closeDrawer = () => {
+  if ($("drawer").hidden) return;
+  $("drawer").hidden = $("scrim").hidden = true;
+  drawerReturn?.focus?.();
+};
+$("drawer-close").addEventListener("click", closeDrawer);
+$("scrim").addEventListener("click", closeDrawer);
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDrawer(); });
+
+const when = (ms) => (ms ? new Date(ms).toLocaleTimeString() : "–");
+
+// ---- Live: a signed fetch read as a stream, one JSON message a line
+const KIND = { committed: ["Committed", "ok"], failed: ["Failed", "bad"], event: ["Event", ""], resent: ["Resent", "warn"], node: ["Node", ""], seen: ["Seen", ""] };
+const MAX_TREES = 100;
+const live = { ctl: null, paused: false, trees: new Map(), node: [], open: new Set(), dropped: 0, seen: 0, retry: null, drawn: false };
+
+const chip = (state, text) => {
+  const names = { live: "Live", reconnecting: "Reconnecting…", paused: "Paused", closed: "Paused" };
+  $("live-chip").textContent = text || names[state] || state;
+  $("live-chip").className = `tag ${state === "live" ? "ok" : state === "reconnecting" ? "warn" : ""}`;
+};
+
+async function liveStart() {
+  clearTimeout(live.retry);
+  if (live.ctl || live.paused || view !== "live" || document.visibilityState !== "visible" || $("tabs").hidden) return;
+  const ctl = new AbortController();
+  live.ctl = ctl;
+  chip("reconnecting");
+  try {
+    const res = await signedFetch("/o/live", ctl.signal);
+    if (res.status !== 200) {
+      const body = await res.json().catch(() => ({}));
+      chip("reconnecting", body.error ? `Waiting: ${body.error}` : `Waiting (${res.status})`);
+    } else {
+      const reader = res.body.getReader();
+      const dec = new TextDecoder();
+      let buf = "";
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let nl;
+        while ((nl = buf.indexOf("\n")) >= 0) {
+          const line = buf.slice(0, nl);
+          buf = buf.slice(nl + 1);
+          if (line.trim()) { try { onLive(JSON.parse(line)); } catch {} }
+        }
+      }
+      chip("reconnecting");
+    }
+  } catch {
+    // Aborted, or the connection dropped: retried below unless stopped
+  }
+  if (live.ctl === ctl) live.ctl = null;
+  if (!ctl.signal.aborted && !live.paused && view === "live") live.retry = setTimeout(liveStart, 5000);
+}
+function liveStop() {
+  clearTimeout(live.retry);
+  live.ctl?.abort();
+  live.ctl = null;
+}
+document.addEventListener("visibilitychange", () => (document.visibilityState === "visible" ? liveStart() : liveStop()));
+
+const onLive = (m) => {
+  if (m.type === "state") chip(m.state);
+  else if (m.type === "dropped") live.dropped += m.count;
+  else if (m.type === "node") {
+    live.seen++;
+    live.node.push(m.item);
+    if (live.node.length > 50) live.node.shift();
+  } else if (m.type === "tree") {
+    live.seen++;
+    const t = m.tree;
+    live.trees.delete(t.umid);
+    live.trees.set(t.umid, t);
+    while (live.trees.size > MAX_TREES) live.trees.delete(live.trees.keys().next().value);
+  }
+  if (!live.drawn) { live.drawn = true; requestAnimationFrame(drawLive); }
+};
+
+const childLine = (c) => {
+  const [label, tone] = KIND[c.kind] || [c.kind, ""];
+  const what = c.kind === "event" ? [c.name, c.phase].filter(Boolean).join(" · ") : c.kind === "resent" ? `sent again as ${short(c.to)}` : c.kind === "committed" ? (c.votes ? `${c.votes.yes} yes, ${c.votes.no} no` : "") : "";
+  return `<span class="tag ${tone}">${esc(label)}</span> <span>${esc(what)}</span>${c.note ? ` <span class="muted">${esc(c.note)}</span>` : ""}<span class="muted when">${esc(when(c.seen || c.time))}</span>`;
+};
+const details = (key) => `<button type="button" class="btn ghost small" data-detail="${esc(key)}">Details</button>`;
+
+const drawLive = () => {
+  live.drawn = false;
+  const items = [];
+  if (live.node.length) items.push(treeHtml("node-events", "Node events", `${live.node.length}`, "", live.node.map((c, i) => `<li class="child">${childLine(c)}${details(`n:${i}`)}</li>`)));
+  for (const t of [...live.trees.values()].reverse()) {
+    const [label, tone] = KIND[t.outcome] || ["Seen", ""];
+    const head = `<span class="tag ${tone}">${esc(label)}</span> <span class="mono" title="${esc(t.umid)}">${esc(short(t.umid))}</span>${t.contract ? ` <span class="muted">${esc(short(t.contract))}</span>` : ""}`;
+    const kids = t.children.map((c, i) => `<li class="child">${childLine(c)}${details(`t:${t.umid}:${i}`)}</li>`);
+    if (t.streams.length) kids.push(`<li class="child"><span class="muted">Streams</span> <span class="mono">${t.streams.map((s) => esc(short(s))).join(", ")}</span></li>`);
+    items.push(treeHtml(t.umid, head, `${t.children.length}`, when(t.last), kids, true));
+  }
+  $("live-tree").innerHTML = items.length ? items.join("") : `<li class="empty muted">Nothing yet. Rows appear here as the node writes them.</li>`;
+  $("live-count").textContent = `${live.trees.size} transactions, ${live.seen} updates seen${live.dropped ? `, ${live.dropped} not shown (too many at once)` : ""}`;
+};
+const treeHtml = (key, head, count, at, kids, isHtml) => {
+  const open = live.open.has(key);
+  return `<li class="tnode"><div class="trow"><button type="button" class="twist" aria-expanded="${open}" data-toggle="${esc(key)}"><span aria-hidden="true">${open ? "▾" : "▸"}</span><span class="sr">${open ? "Collapse" : "Expand"}</span></button><span class="thead">${isHtml ? head : esc(head)}</span><span class="count">${esc(count)}</span><span class="muted when">${esc(at)}</span></div>${open ? `<ul class="kids">${kids.join("")}</ul>` : ""}</li>`;
+};
+
+$("live-tree").addEventListener("click", (e) => {
+  const t = e.target.closest("[data-toggle]");
+  if (t) {
+    const key = t.dataset.toggle;
+    if (live.open.has(key)) live.open.delete(key);
+    else live.open.add(key);
+    drawLive();
+    document.querySelector(`[data-toggle="${CSS.escape(key)}"]`)?.focus();
+    return;
+  }
+  const d = e.target.closest("[data-detail]");
+  if (!d) return;
+  const key = d.dataset.detail;
+  let c;
+  if (key.startsWith("n:")) c = live.node[Number(key.slice(2))];
+  else {
+    const i = key.lastIndexOf(":");
+    c = live.trees.get(key.slice(2, i))?.children[Number(key.slice(i + 1))];
+  }
+  if (!c) return;
+  openDrawer(KIND[c.kind]?.[0] || c.kind, [
+    ["Time", c.time ? new Date(c.time).toLocaleString() : ""],
+    ["Kind", c.kind],
+    ["Transaction", c.umid],
+    ["Row", c.id],
+    ["Contract", c.contract],
+    ["Event", c.name],
+    ["Phase", c.phase],
+    ["Votes", c.votes ? `${c.votes.yes} yes, ${c.votes.no} no` : ""],
+    ["Streams", (c.streams || []).join(", ")],
+    ["Volatile streams hidden", c.hiddenVolatile],
+    ["Sent again as", c.to],
+    ["Note", c.note],
+  ]);
+});
+$("live-pause").addEventListener("click", () => {
+  live.paused = !live.paused;
+  $("live-pause").setAttribute("aria-pressed", String(live.paused));
+  $("live-pause").textContent = live.paused ? "Resume" : "Pause";
+  if (live.paused) { liveStop(); chip("paused"); } else liveStart();
+});
+$("live-clear").addEventListener("click", () => {
+  live.trees.clear(); live.node = []; live.open.clear(); live.dropped = 0; live.seen = 0;
+  drawLive();
+});
+
+// ---- Explorer: read only, through the agent's allow-listed proxy
+const ex = { dbs: null, db: "", mode: "docs", cursor: [null], page: 0, rows: [], roles: {} };
+const MODES = { ledger: [["streams", "Streams"], ["docs", "All documents"]], events: [["umid", "Transactions"], ["fail", "Failed"], ["docs", "All documents"]], other: [["docs", "Documents"]] };
+const PAGE = 50;
+
+async function exOpen() {
+  if (ex.dbs) return;
+  const [dbs, cfg] = await Promise.all([signedGet("/o/db/_all_dbs"), signedGet("/o/config")]);
+  if (dbs.status !== 200 || !Array.isArray(dbs.body)) {
+    $("ex-note").textContent = dbs.body?.error ? `The store cannot be read: ${dbs.body.error}` : "The store cannot be read.";
+    return;
+  }
+  ex.dbs = dbs.body;
+  const store = cfg.body?.store || {};
+  ex.roles = { [store.databases?.[0] ?? "activeledger"]: "ledger", [store.events ?? "activeledgerevents"]: "events" };
+  $("ex-db").innerHTML = ex.dbs.map((d) => `<option value="${esc(d)}">${esc(d)}</option>`).join("");
+  ex.db = ex.dbs.includes(store.databases?.[0]) ? store.databases[0] : ex.dbs[0] || "";
+  $("ex-db").value = ex.db;
+  exSelect();
+}
+const exSelect = () => {
+  const modes = MODES[ex.roles[ex.db] || "other"];
+  if (!modes.find((m) => m[0] === ex.mode)) ex.mode = modes[0][0];
+  $("ex-modes").innerHTML = modes.map(([k, l]) => `<button type="button" data-mode="${k}" aria-pressed="${k === ex.mode}">${esc(l)}</button>`).join("");
+  ex.cursor = [null];
+  ex.page = 0;
+  exLoad();
+};
+const exRange = () => {
+  const q = $("ex-q").value.trim();
+  const prefix = ex.mode === "umid" ? "umid:" : ex.mode === "fail" ? "fail:" : "";
+  const start = prefix && !q.startsWith(prefix) ? prefix + q : q;
+  return start ? { startkey: start, endkey: `${start}~` } : {};
+};
+async function exLoad() {
+  if (!ex.db) return;
+  const range = exRange();
+  const p = new URLSearchParams({ include_docs: "true", limit: String(ex.mode === "streams" ? 201 : PAGE + 1) });
+  const startkey = ex.cursor[ex.page] ?? range.startkey;
+  if (startkey != null) p.set("startkey", JSON.stringify(startkey));
+  if (range.endkey) p.set("endkey", JSON.stringify(range.endkey));
+  const r = await signedGet(`/o/db/${encodeURIComponent(ex.db)}/_all_docs?${p}`);
+  if (r.status !== 200) {
+    $("ex-rows").innerHTML = `<tr><td colspan="3" class="bad">${esc(r.body?.error || `Not readable (${r.status})`)}</td></tr>`;
+    return;
+  }
+  let rows = (r.body.rows || []).map((x) => ({ id: x._id ?? x.id, doc: x._id ? x : x.doc }));
+  const more = rows.length > (ex.mode === "streams" ? 200 : PAGE);
+  if (more) ex.cursor[ex.page + 1] = rows[rows.length - 1].id;
+  rows = rows.slice(0, ex.mode === "streams" ? 200 : PAGE);
+  // A stream's state is the document with no ":" in its id
+  if (ex.mode === "streams") rows = rows.filter((x) => !String(x.id).includes(":"));
+  ex.rows = rows;
+  $("ex-rows").innerHTML = rows.length
+    ? rows.map((x, i) => `<tr>${td("Id", `<button type="button" class="link mono" data-row="${i}" title="${esc(x.id)}">${esc(short(String(x.id)))}</button>`)}${td("Revision", esc(x.doc?._rev ?? ""), "mono muted")}${td("Fields", esc(Object.keys(x.doc || {}).filter((k) => !k.startsWith("_")).slice(0, 5).join(", ")), "muted")}</tr>`).join("")
+    : `<tr><td colspan="3" class="muted">No rows.</td></tr>`;
+  $("ex-note").textContent = r.body.hiddenVolatile ? `${r.body.hiddenVolatile} volatile rows hidden on this page.` : "";
+  $("ex-prev").disabled = ex.page === 0;
+  $("ex-next").disabled = !more;
+}
+$("ex-db").addEventListener("change", (e) => { ex.db = e.target.value; exSelect(); });
+$("ex-modes").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-mode]");
+  if (!b) return;
+  ex.mode = b.dataset.mode;
+  exSelect();
+});
+let exTimer;
+$("ex-q").addEventListener("input", () => { clearTimeout(exTimer); exTimer = setTimeout(() => { ex.cursor = [null]; ex.page = 0; exLoad(); }, 300); });
+$("ex-prev").addEventListener("click", () => { if (ex.page > 0) { ex.page--; exLoad(); } });
+$("ex-next").addEventListener("click", () => { ex.page++; exLoad(); });
+$("ex-rows").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-row]");
+  if (!b) return;
+  const x = ex.rows[Number(b.dataset.row)];
+  openDrawer(String(x.id), [["Database", ex.db], ["Id", x.id], ["Revision", x.doc?._rev]], JSON.stringify(x.doc ?? null, null, 2));
+});
+
+// ---- Entry: this node's own neighbourhood entry, on a tap only
+$("entry-copy").addEventListener("click", async () => {
+  $("entry-msg").textContent = "Reading…";
+  const r = await signedGet("/o/entry");
+  if (r.status !== 200 || !r.body.entry) {
+    $("entry-out").hidden = true;
+    $("entry-msg").textContent = r.body?.error || `Not available (${r.status})`;
+    return;
+  }
+  const text = JSON.stringify(r.body.entry, null, 2);
+  $("entry-out").textContent = text;
+  $("entry-out").hidden = false;
+  try {
+    await navigator.clipboard.writeText(text);
+    $("entry-msg").textContent = "Copied. Send it to the operator of the node that will add this one.";
+  } catch {
+    $("entry-msg").textContent = "Select the text below and copy it.";
+  }
+});

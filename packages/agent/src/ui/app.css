@@ -107,4 +107,43 @@ pre.box { background: var(--bg); border: 1px solid var(--line); border-radius: 8
   .kv dt { font-size: 13px; margin-top: 8px; }
   .kv dt:first-child { margin-top: 0; }
 }
+/* Tab bar: under the header on wide screens, along the bottom below 900 px */
+.tabs { display: flex; gap: 4px; padding: 6px 20px; background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 61px; z-index: 4; }
+.tabs[hidden] { display: none; }
+.tabs button { border: 0; background: none; min-height: 44px; min-width: 64px; padding: 0 16px; border-radius: 10px; cursor: pointer; color: var(--muted); display: inline-flex; align-items: center; gap: 8px; }
+.tabs button[aria-current="page"] { background: var(--soft); color: var(--ink); font-weight: 600; }
+.tabs .ico { font-size: 16px; line-height: 1; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 12px; }
+.bar h2 { font-size: 18px; margin: 0; letter-spacing: -.01em; }
+.small { font-size: 13px; margin: 0 0 10px; }
+.btn.small { min-height: 36px; padding: 0 12px; font-size: 13px; }
+.input { font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 10px; min-height: 44px; padding: 0 12px; min-width: 0; }
+input.input.grow { flex: 1 1 200px; }
+.btn:disabled { opacity: .45; cursor: default; }
+button.link { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; text-align: left; min-height: 32px; }
+/* Live: one row per transaction, its rows under it */
+.tree { list-style: none; margin: 0; padding: 0; }
+.tree .empty { padding: 18px; }
+.tnode { border-bottom: 1px solid var(--line); }
+.tnode:last-child { border-bottom: 0; }
+.trow { display: flex; align-items: center; gap: 10px; padding: 4px 14px 4px 6px; min-height: 52px; }
+.thead { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.twist { border: 0; background: none; min-width: 44px; min-height: 44px; border-radius: 8px; cursor: pointer; color: var(--muted); font-size: 16px; }
+.when { margin-left: auto; font-size: 13px; white-space: nowrap; }
+.kids { list-style: none; margin: 0 0 8px; padding: 0 14px 0 50px; }
+.child { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 0; border-top: 1px dashed var(--line); min-height: 48px; }
+.child .when { margin-left: auto; }
+/* Drawer: from the right, full width on a phone */
+.scrim { position: fixed; inset: 0; background: #0007; z-index: 30; }
+.drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(480px, 100%); background: var(--panel); border-left: 1px solid var(--line); z-index: 31; padding: 14px 18px calc(18px + env(safe-area-inset-bottom)); overflow-y: auto; box-shadow: -8px 0 24px #0004; }
+.drawer[hidden], .scrim[hidden] { display: none; }
+.drawer .kv dd { overflow-wrap: anywhere; }
+@media (max-width: 900px) {
+  .tabs { position: fixed; top: auto; bottom: 0; left: 0; right: 0; border-top: 1px solid var(--line); border-bottom: 0; justify-content: space-around; padding: 4px 4px calc(4px + env(safe-area-inset-bottom)); z-index: 6; }
+  .tabs button { flex-direction: column; gap: 0; font-size: 12px; min-width: 0; flex: 1; padding: 4px 0; }
+  .tabs .ico { font-size: 18px; }
+  main { padding-bottom: 96px; }
+  .kids { padding-left: 18px; }
+}
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }

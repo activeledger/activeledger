@@ -8,6 +8,7 @@
 <link rel="stylesheet" href="app.css">
 <script src="audithead.js" defer></script>
 <script src="app.js" defer></script>
+<script src="views.js" defer></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -22,6 +23,12 @@
   </div>
   <button type="button" class="btn" id="refresh">Refresh</button>
 </header>
+<nav class="tabs" id="tabs" aria-label="Views" hidden>
+  <button type="button" data-view="status" aria-current="page"><span aria-hidden="true" class="ico">◉</span>Status</button>
+  <button type="button" data-view="live"><span aria-hidden="true" class="ico">≋</span>Live</button>
+  <button type="button" data-view="explorer"><span aria-hidden="true" class="ico">▤</span>Explorer</button>
+  <button type="button" data-view="entry"><span aria-hidden="true" class="ico">⎘</span>Entry</button>
+</nav>
 
 <main id="main" tabindex="-1">
   <p id="chain-warn" class="strip bad alarm" role="alert" hidden>The audit log's chain is broken: entries were changed or removed on this machine. Volatile data is not shown and no change can be approved until the operator has checked the node. See the audit log below for where it breaks.</p>
@@ -74,6 +81,53 @@
       <div class="scroll"><table class="stack compact wrap"><thead><tr><th scope="col">Last time</th><th scope="col">Owner key</th><th scope="col">Action</th><th scope="col">Path</th><th scope="col">Result</th></tr></thead><tbody id="audit"></tbody></table></div>
     </section>
   </section>
+
+  <section id="live" hidden aria-labelledby="live-h">
+    <div class="bar">
+      <h2 id="live-h">Live</h2>
+      <span id="live-chip" class="tag" role="status">Paused</span>
+      <div class="grow"></div>
+      <button type="button" class="btn ghost" id="live-pause" aria-pressed="false">Pause</button>
+      <button type="button" class="btn ghost" id="live-clear">Clear</button>
+    </div>
+    <p class="muted small" id="live-note">From now on only: what the node writes while this tab is open, grouped by transaction. Nothing earlier is replayed, and no transaction or event body is shown.</p>
+    <p class="muted small" id="live-count" aria-live="polite"></p>
+    <div class="card"><ul class="tree" id="live-tree" aria-label="Transactions, newest first"></ul></div>
+  </section>
+
+  <section id="explorer" hidden aria-labelledby="ex-h">
+    <div class="bar">
+      <h2 id="ex-h">Explorer</h2>
+      <span class="tag">Read only</span>
+      <div class="grow"></div>
+      <label class="sr" for="ex-db">Database</label>
+      <select id="ex-db" class="input"></select>
+    </div>
+    <div class="bar">
+      <div class="seg" role="group" aria-label="Rows" id="ex-modes"></div>
+      <label class="sr" for="ex-q">Search by id</label>
+      <input id="ex-q" class="input grow" type="search" inputmode="search" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="Type the start of an id">
+    </div>
+    <p class="muted small" id="ex-note"></p>
+    <div class="card"><div class="scroll"><table class="stack"><thead><tr><th scope="col">Id</th><th scope="col">Revision</th><th scope="col">Fields</th></tr></thead><tbody id="ex-rows"></tbody></table></div></div>
+    <div class="row"><button type="button" class="btn ghost" id="ex-prev">Previous</button><button type="button" class="btn ghost" id="ex-next">Next</button></div>
+  </section>
+
+  <section id="entry" hidden aria-labelledby="entry-h">
+    <section class="card pad">
+      <h2 id="entry-h">This node's entry</h2>
+      <p>Another node adds this one to its neighbourhood with this entry: the node's public identity key, its signing key when listed, and the address and port other nodes reach it on. It holds no private key and nothing about other nodes.</p>
+      <p class="muted">Each copy is written to the audit log.</p>
+      <div class="row"><button type="button" class="btn" id="entry-copy">Copy our entry</button></div>
+      <p id="entry-msg" role="status" class="muted"></p>
+      <pre class="mono box" id="entry-out" hidden></pre>
+    </section>
+  </section>
 </main>
+<div class="scrim" id="scrim" hidden></div>
+<aside class="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-h" hidden>
+  <div class="bar"><h2 id="drawer-h">Details</h2><div class="grow"></div><button type="button" class="btn ghost" id="drawer-close">Close</button></div>
+  <div id="drawer-body"></div>
+</aside>
 </body>
 </html>
