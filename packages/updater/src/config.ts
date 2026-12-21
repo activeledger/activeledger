@@ -146,8 +146,13 @@ export interface UpdaterConfig {
     /** The node's status URL on loopback */
     status: string;
     commandTimeoutMs: number;
-    /** The node's log file, read for error codes after a start */
+    /** The node's log file, read for error codes after a start: the engine's JSON log (log.file) */
     log: string;
+    /**
+     * "json": the node runs with log.format "json", so its log is read as JSON
+     * lines. Required: no other value is read, and text lines are never parsed.
+     */
+    logFormat: string;
     /** The node's pid file (the node folder's .PID, {"activeledger": pid}, or a plain number): the status must come from that process */
     pidFile: string;
   };
@@ -210,7 +215,7 @@ export const UPDATER_DEFAULTS: UpdaterConfig = {
   profile: { file: "", signers: [], threshold: 1 },
   approvals: { passkeys: "", rpId: "", origins: [], approvers: [], agentUser: "al-agent", thresholds: {}, cancelSeconds: 60, breakGlass: "break-glass.json" },
   agent: { stop: [], start: [], restart: [] },
-  node: { stop: [], start: [], status: "http://127.0.0.1:5260/a/status", commandTimeoutMs: 60_000, log: "", pidFile: "" },
+  node: { stop: [], start: [], status: "http://127.0.0.1:5260/a/status", commandTimeoutMs: 60_000, log: "", logFormat: "text", pidFile: "" },
   health: { timeoutSeconds: 120, cleanLogSeconds: 60, logFailCodes: [], maxFailed: 0, pollMs: 1000 },
   preflight: { minFreeBytes: 512 * 1024 * 1024 },
   pauseComponents: [],
@@ -319,6 +324,7 @@ export const configRefusal = (c: UpdaterConfig): string | undefined => {
     return "health.storeAgreement needs reads of 1 or more and http(s) urls";
   }
   if (!c.node.log || !c.health.logFailCodes.length) return "node.log and at least one health.logFailCodes entry are required: the health gate reads the node's log";
+  if (c.node.logFormat !== "json") return 'node.logFormat must be "json": the health gate reads only the engine\'s JSON log lines (log.format "json" and log.file in the node\'s config), never a text log';
   if (c.health.ownerCheck !== undefined && typeof c.health.ownerCheck !== "boolean") return "health.ownerCheck must be true or false";
   if (!c.node.pidFile && c.health.ownerCheck !== false) return "node.pidFile is required: the health gate checks the status comes from the node's own process";
   const dup = (values: string[]) => new Set(values).size !== values.length;

@@ -178,7 +178,7 @@ export class Collectors {
     this.node = new Cached(5000, () => getJson(`${base}/a/status`));
     this.locks = new Cached(5000, () => getJson(`${base}/a/locks`));
     this.store = new Cached(5 * 60 * 1000, () => this.readStore());
-    this.log = new Cached(10000, async () => readLogSummary(this.config.log, this.config.logTailBytes));
+    this.log = new Cached(10000, async () => readLogSummary(this.config.log, this.config.logTailBytes, this.publicConfig()?.log?.format === "json"));
   }
 
   public publicConfig(): PublicConfig | undefined {

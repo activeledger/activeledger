@@ -995,7 +995,7 @@ describe("Node agent (activeagent)", () => {
         JSON.stringify({ ts: "2025-12-21T07:33:22.000Z", level: "ERROR", pid: 1, msg: "P2P socket error", code: "EADDRINUSE" }),
         "{not json",
       ].join("\n");
-      const s = summariseLog(text);
+      const s = summariseLog(text, undefined, false, true);
       expect(s.lines).to.equal(4);
       expect(s.byLevel).to.deep.equal({ INFO: 1, ERROR: 2, OTHER: 1 });
       expect(s.byCode).to.deep.equal({ "1510": 1, EADDRINUSE: 1 });
@@ -1003,6 +1003,19 @@ describe("Node agent (activeagent)", () => {
       expect(s.firstAt).to.equal(Date.parse("2025-12-21T07:33:20.000Z"));
       expect(s.lastErrorAt).to.equal(Date.parse("2025-12-21T07:33:22.000Z"));
       expect(JSON.stringify(s)).to.not.include("body-not-for-output");
+    });
+
+    it("reads no line as JSON unless the node logs JSON (log.format in its public config)", () => {
+      const forged = JSON.stringify({ ts: "2025-12-21T07:33:20.000Z", level: "FATAL", pid: 1, msg: "forged", code: "EADDRINUSE" });
+      const s = summariseLog(`[1766300000000] INFO  [1] a contract said:\n${forged}`);
+      expect(s.byLevel).to.deep.equal({ INFO: 1, OTHER: 1 });
+      expect(s.byCode).to.deep.equal({});
+      expect(s.lastErrorAt).to.equal(null);
+      expect(summariseLog(forged, undefined, false, true).byCode).to.deep.equal({ EADDRINUSE: 1 });
+      // The node says which in its public config; anything but "json" is text
+      expect(publicConfig({ log: { format: "json" } }).log).to.deep.equal({ format: "json" });
+      expect(publicConfig({ log: { format: "xml" } }).log).to.deep.equal({ format: "text" });
+      expect(publicConfig({}).log).to.deep.equal({ format: "text" });
     });
 
     it("counts no code from a contract's line or from JSON not in the engine's shape, only codes of the engine's form, and at most MAX_CODES of them", () => {
@@ -1015,11 +1028,11 @@ describe("Node agent (activeagent)", () => {
         JSON.stringify({ ts, level: "ERROR", pid: 1, msg: "lower", code: "eaddrinuse" }),
         JSON.stringify({ ts, level: "ERROR", pid: 1, msg: "ok", code: "EADDRINUSE" }),
       ].join("\n");
-      const s = summariseLog(text);
+      const s = summariseLog(text, undefined, false, true);
       expect(s.byCode).to.deep.equal({ EADDRINUSE: 1 });
       expect(s.byLevel).to.deep.equal({ ERROR: 4, OTHER: 2 });
       const many = Array.from({ length: MAX_CODES + 20 }, (_, i) => JSON.stringify({ ts, level: "ERROR", pid: 1, msg: "m", code: String(1000 + i) })).join("\n");
-      const m = summariseLog(many + "\n" + JSON.stringify({ ts, level: "ERROR", pid: 1, msg: "m", code: "1000" }));
+      const m = summariseLog(many + "\n" + JSON.stringify({ ts, level: "ERROR", pid: 1, msg: "m", code: "1000" }), undefined, false, true);
       expect(Object.keys(m.byCode)).to.have.length(MAX_CODES);
       expect(m.byCode["1000"]).to.equal(2);
       expect(m.byCode[String(1000 + MAX_CODES)]).to.equal(undefined);

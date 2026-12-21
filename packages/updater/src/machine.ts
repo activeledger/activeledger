@@ -896,7 +896,7 @@ export class Updater {
   /** The first listed error code in the node's log after `offset`, read as the `code` field of the engine's JSON lines */
   private logErrorCodes(offset: number): string | undefined {
     const codes = new Set(this.config.health.logFailCodes);
-    if (!codes.size || !this.config.node.log) return undefined;
+    if (!codes.size || !this.config.node.log || this.config.node.logFormat !== "json") return undefined;
     let text: string;
     try {
       const fd = fs.openSync(this.config.node.log, "r");

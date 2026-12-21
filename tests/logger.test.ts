@@ -316,7 +316,8 @@ describe("ActiveLogger.configure (log.format, log.file)", () => {
       expect(j.vm).to.equal(true);
       expect(j).to.not.have.property("code");
     }
-    expect(JSON.parse(lines[0]).msg).to.equal(`"}\n${forged}\r\n${forged}\u2028`);
+    // Line breaks in a contract's text become spaces; quotes stay, escaped by JSON
+    expect(JSON.parse(lines[0]).msg).to.equal(`"} ${forged}  ${forged} `);
   });
 
   it("takes a top-level code only from the engine's own code list or a system error name, and never from a value contract code threw", () => {
@@ -355,6 +356,37 @@ describe("ActiveLogger.configure (log.format, log.file)", () => {
     for (const d of fs.readdirSync(pk)) if (fs.existsSync(path.join(pk, d, "src"))) walk(path.join(pk, d, "src"));
     expect(found.size).to.be.greaterThan(5);
     expect([...found].filter((c) => !ENGINE_CODES.has(c))).to.deep.equal([]);
+  });
+
+  it("keeps a contract's message and object on one line in text mode and in JSON mode", () => {
+    const lines: string[] = [];
+    ActiveLogger.sink = (l) => lines.push(l);
+    const forged = '{"ts":"2026-12-21T00:00:00.000Z","level":"ERROR","pid":1,"msg":"forged","code":"E1"}';
+    const bad: any = { a: 1 };
+    bad.self = bad;
+    bad.toString = () => `x\n${forged}\u2029${forged}`;
+    const run = () => {
+      ContractLogger.error(`before\n${forged}\r\n${forged}\u2028after`);
+      ContractLogger.warn({ note: `\n${forged}` }, `m\n${forged}`);
+      ContractLogger.info(bad, `\r${forged}`);
+      ContractLogger.info(bad);
+      ContractLogger.error(Object.assign(new Error(`e\n${forged}`), { code: "1610" }));
+    };
+    run();
+    // Text mode: no line starts with "{" and no raw line break comes from contract text
+    const text = lines.splice(0).join("\n");
+    for (const l of text.split(/\r?\n/)) expect(l.startsWith("{"), l).to.equal(false);
+    expect(text).to.not.match(/[\u2028\u2029]/);
+    ActiveLogger.configure({ format: "json" });
+    run();
+    expect(lines).to.have.length(5);
+    for (const l of lines) {
+      expect(l).to.not.match(/[\n\r\u2028\u2029]/);
+      const j = JSON.parse(l);
+      expect(j.vm).to.equal(true);
+      expect(j).to.not.have.property("code");
+    }
+    expect(JSON.parse(lines[0]).msg).to.equal(`before ${forged}  ${forged} after`);
   });
 
   it("keeps a circular object as its text form", () => {

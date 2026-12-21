@@ -73,7 +73,9 @@ const CODE = /["']?\bcode["']?\s*[:=]\s*(\d{3,5})\b/g;
 export const summariseLog = (
   text: string,
   patterns: string[] = DEFAULT_LOG_PATTERNS,
-  cut = false
+  cut = false,
+  /** The node logs JSON lines (log.format "json" in its public config); otherwise no line is read as JSON */
+  jsonLines = false
 ): Omit<LogSummary, "source" | "bytesRead"> => {
   const out: Omit<LogSummary, "source" | "bytesRead"> = {
     lines: 0,
@@ -97,7 +99,7 @@ export const summariseLog = (
     let at: number | null = m ? Number(m[1]) : null;
     // A JSON log line (log.format "json"): its level, ts and code fields
     let json: any;
-    if (!m && line.startsWith("{")) {
+    if (jsonLines && !m && line.startsWith("{")) {
       try {
         json = JSON.parse(line);
       } catch {
@@ -134,7 +136,7 @@ export const summariseLog = (
 };
 
 /** Reads at most `maxBytes` from the end of the file */
-export const readLogSummary = (file: string | undefined, maxBytes: number): LogSummary => {
+export const readLogSummary = (file: string | undefined, maxBytes: number, json = false): LogSummary => {
   if (!file) {
     return { source: "none", bytesRead: 0, ...summariseLog("") };
   }
@@ -147,7 +149,7 @@ export const readLogSummary = (file: string | undefined, maxBytes: number): LogS
     return {
       source: "file",
       bytesRead: length,
-      ...summariseLog(buffer.toString("utf8"), DEFAULT_LOG_PATTERNS, length < size),
+      ...summariseLog(buffer.toString("utf8"), DEFAULT_LOG_PATTERNS, length < size, json),
     };
   } finally {
     fs.closeSync(fd);

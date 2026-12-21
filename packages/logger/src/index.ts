@@ -521,14 +521,40 @@ export class ActiveLogger {
 
 /**
  * The logger contract code is given (as ActiveLogger, through
- * @activeledger/activecontracts). In text mode each call is the engine
- * logger's own, so text lines are unchanged. With JSON lines on, each call
+ * @activeledger/activecontracts). Its message and object are kept to one
+ * line (see oneLine); otherwise in text mode each call is the engine
+ * logger's own. With JSON lines on, each call
  * is made with isVMRuntime set, so the line is marked `vm: true` and carries
  * no top-level `code`. It offers the log calls only, not the sink, the
  * format or the handler.
  */
 export class ContractLogger {
-  private static call(fn: (p1: any, p2?: any) => any, p1: any, p2?: any): any {
+  /**
+   * A contract's text is kept to one line, in both modes: CR, LF, U+2028 and
+   * U+2029 become spaces in its message, and its object is passed as a JSON
+   * copy (strings escaped when printed) or, when it has none, as its text.
+   */
+  private static oneLine(p1: any, p2?: any): [any, any] {
+    const text = (v: any): string => {
+      try {
+        return String(v).replace(/[\r\n\u2028\u2029]/g, " ");
+      } catch {
+        return "(unprintable)";
+      }
+    };
+    if (p1 === null || typeof p1 !== "object") return [text(p1), p2 === undefined ? undefined : text(p2)];
+    let copy: any;
+    try {
+      const json = JSON.stringify(p1 instanceof Error ? Object.assign({ name: p1.name, message: p1.message }, p1) : p1);
+      copy = json === undefined ? text(p1) : JSON.parse(json);
+    } catch {
+      copy = text(p1);
+    }
+    return [copy, text(p2 || (p1 instanceof Error ? p1.message : p1))];
+  }
+
+  private static call(fn: (p1: any, p2?: any) => any, a1: any, a2?: any): any {
+    const [p1, p2] = ContractLogger.oneLine(a1, a2);
     if (!ActiveLogger.jsonMode) return fn.call(ActiveLogger, p1, p2);
     const was = ActiveLogger.isVMRuntime;
     ActiveLogger.isVMRuntime = true;

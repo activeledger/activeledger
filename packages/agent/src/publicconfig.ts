@@ -185,6 +185,8 @@ export interface PublicConfig {
   node: { build: number; chain: number | string | null; port: number | null };
   store: { port: number | null; databases: string[]; events?: string | null };
   dashboard: { exposeVolatile: boolean };
+  /** The node's log format (log.format): the agent reads JSON log lines only when this is "json" */
+  log?: { format: "json" | "text" };
   /** This node's own neighbourhood entry: what another node needs to add it */
   self?: NeighbourEntry | null;
 }
@@ -273,6 +275,7 @@ export const publicConfig = (config: any, fields: DriftField[] = DEFAULT_DRIFT_F
       events: plainName(db.event) ? db.event : null,
     },
     dashboard: { exposeVolatile: config?.dashboard?.exposeVolatile === true },
+    log: { format: config?.log?.format === "json" ? "json" : "text" },
     self: selfEntry(config),
   };
 };

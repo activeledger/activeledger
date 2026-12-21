@@ -587,7 +587,7 @@ async function setup(): Promise<{ streamId: string }> {
     approvals: { passkeys: copyFile, rpId: "localhost", origins: [ORIGIN], approvers: [pin], agentUser: String(os.userInfo().uid), thresholds: { update: 1, rollback: 1 }, cancelSeconds: 0 },
     agent: { restart: [process.execPath, P("bin", "ctl.js"), "agent", "restart"] },
     agentHello: `http://127.0.0.1:${AGENT_PORT}/o/hello`,
-    node: { stop: [process.execPath, P("bin", "ctl.js"), "node", "stop"], start: [process.execPath, P("bin", "ctl.js"), "node", "start"], status: `http://127.0.0.1:${NODE_PORT}/a/status`, commandTimeoutMs: 60_000, log: NODE_JSONL, pidFile: P("node", ".PID") },
+    node: { stop: [process.execPath, P("bin", "ctl.js"), "node", "stop"], start: [process.execPath, P("bin", "ctl.js"), "node", "start"], status: `http://127.0.0.1:${NODE_PORT}/a/status`, commandTimeoutMs: 60_000, log: NODE_JSONL, logFormat: "json", pidFile: P("node", ".PID") },
     health: { timeoutSeconds: 120, cleanLogSeconds: 8, logFailCodes: [FAIL_CODE], maxFailed: 0, pollMs: 500 },
     preflight: { minFreeBytes: 1 },
     backupsKeep: 10,

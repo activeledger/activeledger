@@ -115,6 +115,8 @@ const CONFIG_REFUSALS = (ok: any): [any, string][] => [
   [{ ...ok, approvals: { ...ok.approvals, cancelSeconds: 300 } }, "approvals.cancelSeconds must be"],
   [{ ...ok, health: { logFailCodes: [] } }, "logFailCodes"],
   [{ ...ok, node: { ...ok.node, pidFile: "" } }, "node.pidFile is required"],
+  [{ ...ok, node: { ...ok.node, logFormat: "text" } }, 'node.logFormat must be "json"'],
+  [{ ...ok, node: { ...ok.node, logFormat: undefined } }, 'node.logFormat must be "json"'],
   [{ ...ok, preflight: { minFreeBytes: "1G" } }, "preflight.minFreeBytes must be a whole number"],
   [{ ...ok, preflight: { minFreeBytes: 1, minFreeMemBytes: "1G" } }, "preflight.minFreeMemBytes must be a whole number"],
   [{ ...ok, health: { ...ok.health, timeoutSeconds: "x" } }, "health.timeoutSeconds must be a number"],
@@ -802,7 +804,7 @@ describe("Updater (activeupdate)", () => {
       const base: any = { enabled: true, nodeId: "n", target: TARGET, catalog: { file: "c.json", signers: SIGNERS, threshold: 1 }, node: { stop: ["/bin/true"], start: ["/bin/true"] }, approvals: { passkeys: "/p.json", rpId: "node.example", origins: ["https://node.example"] } };
       fs.writeFileSync(path.join(dir, "u.json"), JSON.stringify(base));
       expect(() => loadUpdaterConfig(path.join(dir, "u.json"))).to.throw("approvals.approvers");
-      const ok = { ...base, agent: { stop: [], start: [], restart: ["/bin/systemctl", "restart", "activeagent"] }, catalog: { ...base.catalog, minVersions: { engine: "5.0.0", agent: "1.0.0" } }, node: { ...base.node, log: "/var/log/al.log", pidFile: "/srv/node/.PID" }, health: { logFailCodes: ["EDQUOT"] }, approvals: { ...base.approvals, thresholds: { update: 1, rollback: 1 }, approvers: [{ label: "t", keyHash: "a".repeat(64), credentialId: "c".repeat(43), publicKeyHash: "b".repeat(64) }] } };
+      const ok = { ...base, agent: { stop: [], start: [], restart: ["/bin/systemctl", "restart", "activeagent"] }, catalog: { ...base.catalog, minVersions: { engine: "5.0.0", agent: "1.0.0" } }, node: { ...base.node, log: "/var/log/al.log", logFormat: "json", pidFile: "/srv/node/.PID" }, health: { logFailCodes: ["E_FATAL"] }, approvals: { ...base.approvals, thresholds: { update: 1, rollback: 1 }, approvers: [{ label: "t", keyHash: "a".repeat(64), credentialId: "c".repeat(43), publicKeyHash: "b".repeat(64) }] } };
       fs.writeFileSync(path.join(dir, "u.json"), JSON.stringify(ok));
       expect(loadUpdaterConfig(path.join(dir, "u.json")).approvals.approvers).to.have.length(1);
       for (const [change, why] of CONFIG_REFUSALS(ok)) {
@@ -1061,7 +1063,7 @@ describe("Updater (activeupdate)", () => {
         npm: [process.execPath, path.join(dir, "npm.js")],
         catalog: { file: catalogFile, url: "", signers: SIGNERS, threshold: 2, minVersions: {} },
         approvals: { ...UPDATER_DEFAULTS.approvals, passkeys, rpId: "node.example", origins: ["https://node.example"], thresholds: {}, approvers: [owner.approver()] },
-        node: { stop: ctl("stop"), start: ctl("start"), status: `http://127.0.0.1:${nodePort}/a/status`, commandTimeoutMs: 5000, log: path.join(currentDir, "node.log"), pidFile: path.join(currentDir, ".PID") },
+        node: { stop: ctl("stop"), start: ctl("start"), status: `http://127.0.0.1:${nodePort}/a/status`, commandTimeoutMs: 5000, log: path.join(currentDir, "node.log"), logFormat: "json", pidFile: path.join(currentDir, ".PID") },
         health: { timeoutSeconds: 1.5, cleanLogSeconds: 0.2, logFailCodes: ["EDQUOT"], maxFailed: 0, pollMs: 50 },
         preflight: { minFreeBytes: 1 },
         backupsKeep: 3,
@@ -1279,6 +1281,23 @@ describe("Updater (activeupdate)", () => {
       }
       expect((await u.status()).run).to.include({ outcome: "done" });
       expect(engineLogLine(JSON.parse(ActiveLogger.jsonLine("INFO", "m")))).to.equal(true);
+
+      // A node that logs text: no line is read as JSON, not even one in the engine's shape (a contract's text could
+      // have printed it)
+      const c2 = await setup();
+      c2.node.logFormat = "text";
+      const u2 = new Updater(c2, { ca });
+      const engineShaped = ActiveLogger.jsonLine("ERROR", { code: "EDQUOT" }, "looks like the engine's");
+      const write2 = setInterval(() => {
+        if (pointedVersion(c2.installRoot) === "5.15.0") fs.appendFileSync(c2.node.log, engineShaped + "\n");
+      }, 20);
+      try {
+        await u2.start(approvalFor());
+        await u2.settled();
+      } finally {
+        clearInterval(write2);
+      }
+      expect((await u2.status()).run).to.include({ outcome: "done" });
       expect(engineLogLine({ ts: new Date().toISOString(), level: "info", pid: 1, msg: "m" })).to.equal(false);
       expect(engineLogLine(null)).to.equal(false);
     });
