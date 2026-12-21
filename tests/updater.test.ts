@@ -721,6 +721,20 @@ describe("Updater (activeupdate)", () => {
       expect(writableInChain("/srv/a.json", modes(0o40775))).to.equal("/srv");
       expect(writableInChain("/srv/a.json", modes(0o41777))).to.equal(undefined);
       expect(writableInChain("/srv/a.json", modes(0o40755))).to.equal(undefined);
+      // Both chains: the path as named (links judged as themselves) and the folders above the resolved target
+      const L = (links: Record<string, number>, writable: string[], real: Record<string, string>) => ({
+        ...host({ canWrite: (f: string) => writable.includes(f) }),
+        realpath: (f: string) => real[f] ?? f,
+        stat: () => statOf(0, 0o40755),
+        lstat: (f: string) => (f in links ? { uid: links[f], mode: 0o120777, dir: false, link: true } : { ...statOf(0, 0o40755), link: false }),
+      });
+      // A root-owned link in a folder the user can write, pointing at a safe file: refused at the folder
+      expect(writableInChain("/srv/w/profile.json", L({ "/srv/w/profile.json": 0 }, ["/srv/w"], { "/srv/w/profile.json": "/etc/al/profile.json" }))).to.equal("/srv/w");
+      // A link the user owns, as an ancestor: refused
+      expect(writableInChain("/etc/al/profile.json", L({ "/etc/al": 1001 }, [], { "/etc/al/profile.json": "/etc/real/profile.json" }))).to.equal("/etc/al");
+      // A root-owned link in root-owned folders, to a safe target: accepted; to a target under a writable folder: refused
+      expect(writableInChain("/etc/al/profile.json", L({ "/etc/al/profile.json": 0 }, [], { "/etc/al/profile.json": "/etc/real/profile.json" }))).to.equal(undefined);
+      expect(writableInChain("/etc/al/profile.json", L({ "/etc/al/profile.json": 0 }, ["/home/u"], { "/etc/al/profile.json": "/home/u/profile.json" }))).to.equal("/home/u");
       expect(updaterStartRefusal(c, host({ canWrite: (f: string) => f.endsWith("passkeys.json") || f === "/opt/al" }))).to.include("passkey copy");
       expect(updaterStartRefusal(c, host({ exists: (f: string) => !f.endsWith("passkeys.json") }))).to.include("was not found");
       expect(updaterStartRefusal(c, host({ canWrite: () => false }))).to.include("install folder");

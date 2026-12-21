@@ -354,6 +354,8 @@ export interface UpdaterAccess {
   /** Owner, mode and kind; leave out to check writability only */
   stat?: (file: string) => { uid: number; mode: number; dir: boolean } | undefined;
   realpath?: (file: string) => string;
+  /** Like stat, without following a symbolic link */
+  lstat?: (file: string) => { uid: number; mode: number; dir: boolean; link: boolean } | undefined;
 }
 
 const writable = (file: string): boolean => {
@@ -378,31 +380,50 @@ export const PROCESS_UPDATER_ACCESS: UpdaterAccess = {
     }
   },
   realpath: (file) => fs.realpathSync(file),
+  lstat: (file) => {
+    try {
+      const st = fs.lstatSync(file);
+      return { uid: st.uid, mode: st.mode, dir: st.isDirectory(), link: st.isSymbolicLink() };
+    } catch {
+      return undefined;
+    }
+  },
 };
 
-/**
- * The file itself or the first folder above it, up to /, that is not safe:
- * writable by the updater's user, or (where the host can stat) not owned by
- * root or writable by group or others (a sticky folder may be). Symbolic
- * links are resolved first. Undefined when every one is safe.
- */
-export const writableInChain = (file: string, access: UpdaterAccess): string | undefined => {
-  let p = path.resolve(file);
-  try {
-    if (access.realpath) p = access.realpath(p);
-  } catch {
-    // missing: checked as named
-  }
+/** One chain from a path up to /: the first entry that is writable by the updater's user, not root-owned, or group/other writable (sticky folders allowed) */
+const unsafeInChain = (start: string, access: UpdaterAccess, named: boolean): string | undefined => {
+  let p = start;
   for (;;) {
     if (access.exists(p)) {
-      if (access.canWrite(p)) return p;
-      const st = access.stat?.(p);
-      if (st && (st.uid !== 0 || (st.mode & 0o022 && !(st.dir && st.mode & 0o1000)))) return p;
+      // On the path as named a symbolic link is judged as itself (lstat): it must be root-owned, in folders checked the same way
+      const st: { uid: number; mode: number; dir: boolean; link?: boolean } | undefined = named && access.lstat ? access.lstat(p) : access.stat?.(p);
+      if (!(st?.link && st.uid === 0) && access.canWrite(p)) return p;
+      if (st && (st.uid !== 0 || (!st.link && st.mode & 0o022 && !(st.dir && st.mode & 0o1000)))) return p;
     }
     const up = path.dirname(p);
     if (up === p) return undefined;
     p = up;
   }
+};
+
+/**
+ * Where a trusted file is not safe, or undefined. Both chains are checked:
+ * every entry above the path as named (symbolic links not followed, each
+ * link root-owned) and every folder above the target the links resolve to.
+ * Unsafe means writable by the updater's user, or (where the host can stat)
+ * not owned by root or writable by group or others; a sticky folder may be.
+ */
+export const writableInChain = (file: string, access: UpdaterAccess): string | undefined => {
+  const named = path.resolve(file);
+  const bad = unsafeInChain(named, access, true);
+  if (bad) return bad;
+  let real = named;
+  try {
+    if (access.realpath) real = access.realpath(named);
+  } catch {
+    return undefined;
+  }
+  return real === named ? undefined : unsafeInChain(real, access, false);
 };
 
 /**
