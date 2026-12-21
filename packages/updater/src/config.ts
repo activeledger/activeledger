@@ -128,6 +128,8 @@ export interface UpdaterConfig {
     /** A break-glass file next to this config: `{until, reason}`, at most 24 hours ahead */
     breakGlass: string;
   };
+  /** Restarting the agent after an agent update or its rollback: `restart`, or `stop` and `start` (argument arrays, run like node commands) */
+  agent: { stop: string[]; start: string[]; restart: string[] };
   node: {
     stop: string[];
     start: string[];
@@ -196,6 +198,7 @@ export const UPDATER_DEFAULTS: UpdaterConfig = {
   catalog: { file: "", url: "", signers: [], threshold: 1, minVersions: {} },
   profile: { file: "", signers: [], threshold: 1 },
   approvals: { passkeys: "", rpId: "", origins: [], approvers: [], thresholds: {}, cancelSeconds: 60, breakGlass: "break-glass.json" },
+  agent: { stop: [], start: [], restart: [] },
   node: { stop: [], start: [], status: "http://127.0.0.1:5260/a/status", commandTimeoutMs: 60_000, log: "", pidFile: "" },
   health: { timeoutSeconds: 120, cleanLogSeconds: 60, logFailCodes: [], maxFailed: 0, pollMs: 1000 },
   preflight: { minFreeBytes: 512 * 1024 * 1024 },
@@ -262,6 +265,12 @@ export const configRefusal = (c: UpdaterConfig): string | undefined => {
     return "agentHello must be an http URL on loopback";
   }
   if (!path.isAbsolute(c.npmrc)) return "npmrc must be an absolute path";
+  if (c.components.agent) {
+    const argv = (v: unknown) => Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === "string" && x.length > 0) && String(v[0]).startsWith("/");
+    if (!c.agent || !(argv(c.agent.restart) || (argv(c.agent.stop) && argv(c.agent.start)))) {
+      return "agent updates need agent.restart, or agent.stop and agent.start, as argument arrays starting with an absolute path; or remove components.agent";
+    }
+  }
   // Numbers are numbers: a string such as "1G" would make every comparison false
   const whole: [string, unknown][] = [
     ["port", c.port],

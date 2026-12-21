@@ -743,6 +743,14 @@ export class Updater {
     if (r.code !== 0) throw new StepFailure("COMMAND", `${what} ended with ${r.timedOut ? "a timeout" : `code ${r.code}`}: ${tail(r.stderr || r.stdout, 3).join(" | ")}`);
   }
 
+  /** The agent's own unit, from the root-owned config: restart, or stop then start */
+  private async restartAgent(): Promise<void> {
+    const a = this.config.agent;
+    if (a.restart.length) return this.command(a.restart, "agent restart");
+    await this.command(a.stop, "agent stop");
+    await this.command(a.start, "agent start");
+  }
+
   private logSize(): number {
     try {
       return this.config.node.log ? fs.statSync(this.config.node.log).size : 0;
@@ -783,7 +791,8 @@ export class Updater {
     run.logOffset = this.logSize();
     this.save();
     if (isEngine) await this.command(this.config.node.start, "node start");
-    this.step(run, "apply", true, `current/${run.component} now points at ${path.basename(run.to.dir!)}${isEngine ? "; node restarted" : ""}`);
+    if (run.component === "agent") await this.restartAgent();
+    this.step(run, "apply", true, `current/${run.component} now points at ${path.basename(run.to.dir!)}${isEngine ? "; node restarted" : run.component === "agent" ? "; agent restarted" : ""}`);
   }
 
   private async health(run: Run): Promise<void> {
@@ -978,6 +987,7 @@ export class Updater {
         switchPointer(this.config.installRoot, run.component, run.from.dir);
         run.switched = false;
         this.save();
+        if (run.component === "agent") await this.restartAgent();
         if (isEngine) {
           await this.command(this.config.node.start, "node start");
           const deadline = this.now() + this.config.health.timeoutSeconds * 1000;

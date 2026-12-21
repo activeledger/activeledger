@@ -97,6 +97,9 @@ const SEALED = { uid: () => 1000, canWrite: () => false, exists: () => true };
 /** Configs the updater refuses, each with the words of its refusal */
 const CONFIG_REFUSALS = (ok: any): [any, string][] => [
   [{ ...ok, approvals: { ...ok.approvals, thresholds: { update: 1 } } }, "approvals.thresholds.rollback is required"],
+  [{ ...ok, agent: { stop: [], start: [], restart: [] } }, "agent updates need agent.restart"],
+  [{ ...ok, agent: { stop: ["/bin/systemctl", "stop", "a"], start: [], restart: [] } }, "agent updates need agent.restart"],
+  [{ ...ok, agent: { stop: [], start: [], restart: ["systemctl restart a"] } }, "agent updates need agent.restart"],
   [{ ...ok, catalog: { ...ok.catalog, minVersions: { engine: "5.13", agent: "1.0.0" } } }, "catalog.minVersions.engine must be x.y.z"],
   [{ ...ok, catalog: { ...ok.catalog, minVersions: { engine: "5.0.0" } } }, "catalog.minVersions.agent must be x.y.z"],
   [{ ...ok, approvals: { ...ok.approvals, thresholds: { rollback: 2 } } }, "approvals.thresholds.update is required"],
@@ -686,7 +689,7 @@ describe("Updater (activeupdate)", () => {
       const base: any = { enabled: true, nodeId: "n", target: TARGET, catalog: { file: "c.json", signers: SIGNERS, threshold: 1 }, node: { stop: ["/bin/true"], start: ["/bin/true"] }, approvals: { passkeys: "/p.json", rpId: "node.example", origins: ["https://node.example"] } };
       fs.writeFileSync(path.join(dir, "u.json"), JSON.stringify(base));
       expect(() => loadUpdaterConfig(path.join(dir, "u.json"))).to.throw("approvals.approvers");
-      const ok = { ...base, catalog: { ...base.catalog, minVersions: { engine: "5.0.0", agent: "1.0.0" } }, node: { ...base.node, log: "/var/log/al.log", pidFile: "/srv/node/.PID" }, health: { logFailCodes: ["E_FATAL"] }, approvals: { ...base.approvals, thresholds: { update: 1, rollback: 1 }, approvers: [{ label: "t", keyHash: "a".repeat(64), credentialId: "c".repeat(43), publicKeyHash: "b".repeat(64) }] } };
+      const ok = { ...base, agent: { stop: [], start: [], restart: ["/bin/systemctl", "restart", "activeagent"] }, catalog: { ...base.catalog, minVersions: { engine: "5.0.0", agent: "1.0.0" } }, node: { ...base.node, log: "/var/log/al.log", pidFile: "/srv/node/.PID" }, health: { logFailCodes: ["E_FATAL"] }, approvals: { ...base.approvals, thresholds: { update: 1, rollback: 1 }, approvers: [{ label: "t", keyHash: "a".repeat(64), credentialId: "c".repeat(43), publicKeyHash: "b".repeat(64) }] } };
       fs.writeFileSync(path.join(dir, "u.json"), JSON.stringify(ok));
       expect(loadUpdaterConfig(path.join(dir, "u.json")).approvals.approvers).to.have.length(1);
       for (const [change, why] of CONFIG_REFUSALS(ok)) {
@@ -1033,7 +1036,7 @@ describe("Updater (activeupdate)", () => {
       await u.start(approvalFor()).catch((e: any) => (again = e.code));
       expect(again).to.equal("HALTED");
       const cfgFile = path.join(path.dirname(config.stateDir), "update.json");
-      fs.writeFileSync(cfgFile, JSON.stringify({ ...config, catalog: { ...config.catalog, minVersions: { engine: "5.0.0", agent: "1.0.0" } }, approvals: { ...config.approvals, thresholds: { update: 1, rollback: 1 } } }));
+      fs.writeFileSync(cfgFile, JSON.stringify({ ...config, agent: { stop: [], start: [], restart: ["/bin/true"] }, catalog: { ...config.catalog, minVersions: { engine: "5.0.0", agent: "1.0.0" } }, approvals: { ...config.approvals, thresholds: { update: 1, rollback: 1 } } }));
       const out = execFileSync(process.execPath, ["--import", "tsx", path.join(__dirname, "../packages/updater/src/index.ts"), "clear-halt", "--config", cfgFile], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
       expect(out).to.include("cleared: run");
       expect(fs.existsSync(path.join(config.stateDir, "halted.json"))).to.equal(false);
@@ -1253,6 +1256,21 @@ describe("Updater (activeupdate)", () => {
       expect((await u.status()).components[0].previous.rollback).to.include("below the pinned minimum 5.16.0");
       // Operator rollbacks are inside the action windows by default; the automatic one after a failed health gate is not an approval
       expect(parseActionWindows({ timezone: "UTC", windows: [{ days: ["Mon"], hours: "00:00-01:00" }] }).actions).to.include("rollback");
+    });
+
+    it("restarts the agent with its own unit commands: restart, or stop then start", async () => {
+      const config = await setup();
+      const marks = path.join(path.dirname(config.stateDir), "agent-unit.log");
+      const unit = (what: string) => [process.execPath, "-e", `require("fs").appendFileSync(${JSON.stringify(marks)}, ${JSON.stringify(what + "\n")})`];
+      config.agent = { stop: unit("stop"), start: unit("start"), restart: [] };
+      await (new Updater(config, { ca }) as any).restartAgent();
+      config.agent = { stop: [], start: [], restart: unit("restart") };
+      await (new Updater(config, { ca }) as any).restartAgent();
+      expect(fs.readFileSync(marks, "utf8").trim().split("\n")).to.deep.equal(["stop", "start", "restart"]);
+      config.agent = { stop: [], start: [], restart: [process.execPath, "-e", "process.exit(3)"] };
+      let failed = "";
+      await (new Updater(config, { ca }) as any).restartAgent().catch((e: any) => (failed = e.message));
+      expect(failed).to.include("agent restart ended with code 3");
     });
 
     it("after an agent update, waits for the agent's /o/hello to answer with the new version", async () => {
