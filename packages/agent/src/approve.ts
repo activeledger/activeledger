@@ -39,9 +39,10 @@ import { windowRefusal } from "./windows";
  * during the cancel window. The action window is checked at begin and at
  * apply, and nothing is approved or applied while the audit chain is broken.
  *
- * The only actions in this slice are `owner.invite` and the harmless
- * `test-noop` (when the config enables it); the updater takes the approval
- * object for its own actions later.
+ * The actions are `owner.invite`, the harmless `test-noop` (when the
+ * config enables it), and `update` and `rollback` when an updater is
+ * configured. An update or rollback is not run here: the record, with each
+ * owner's salt and assertion, goes to the updater, which verifies it again.
  */
 
 /** An approval must be applied within this time of its first grant */
@@ -78,10 +79,23 @@ export interface ApprovalRecord {
   applyAfter: string | null;
   usedAt: string | null;
   endedBy?: { keyHash: string; label: string };
+  /** Each owner's grant: the salt the challenge was made with, and the assertion, so the updater can check it again */
+  grants: ApprovalGrant[];
 }
 
+export interface ApprovalGrant {
+  keyHash: string;
+  credentialId: string;
+  salt: string;
+  challenge: string;
+  assertion: { authenticatorData: string; clientDataJSON: string; signature: string; userHandle: string | null };
+}
+
+/** Actions run by the updater, not by the agent */
+export const UPDATER_ACTIONS = ["update", "rollback"];
+
 /** What the challenge commits to; the challenge is the sha256 of its canonical JSON with a salt */
-const bindingOf = (r: Pick<ApprovalRecord, "id" | "action" | "node" | "target" | "version" | "sha256" | "params" | "nonce">) => ({
+export const bindingOf = (r: Pick<ApprovalRecord, "id" | "action" | "node" | "target" | "version" | "sha256" | "params" | "nonce">) => ({
   id: r.id,
   action: r.action,
   node: r.node,
@@ -120,7 +134,7 @@ export class Approvals {
 
   /** The actions this agent approves */
   public actions(): string[] {
-    return ["owner.invite", ...(this.config.enableTestNoop ? ["test-noop"] : [])];
+    return ["owner.invite", ...(this.config.enableTestNoop ? ["test-noop"] : []), ...(this.config.updater ? UPDATER_ACTIONS : [])];
   }
 
   public threshold(action: string): number {
@@ -184,6 +198,15 @@ export class Approvals {
       if (!roles.every((r: unknown) => r === "read" || r === "approve")) return "roles must be read or approve";
       return { params: { roles: [...new Set(["read", ...roles])] }, version: null, sha256: null };
     }
+    if (UPDATER_ACTIONS.includes(action)) {
+      const component = String(params.component ?? "");
+      if (!/^[a-z][a-z0-9-]{0,63}$/.test(component)) return "params.component is required";
+      if (version === null) return "params.version is required";
+      const integrity = params.integrity === undefined || params.integrity === null ? null : String(params.integrity);
+      if (integrity !== null && !/^sha512-[A-Za-z0-9+/]{86}==$/.test(integrity)) return "params.integrity must be sha512-<base64>";
+      if (integrity === null && sha256 === null) return "params.integrity or params.sha256 is required";
+      return { params: { component, integrity }, version, sha256 };
+    }
     // test-noop: before and after are shown in the dialog and bound, nothing else is done with them
     const text = (v: unknown) => (v === undefined ? undefined : String(v).slice(0, 200));
     const clean = Object.fromEntries(Object.entries({ before: text(params.before), after: text(params.after) }).filter(([, v]) => v !== undefined));
@@ -240,6 +263,7 @@ export class Approvals {
         state: "pending",
         applyAfter: null,
         usedAt: null,
+        grants: [],
       };
     }
     const window = this.windowCheck(record.action, owner, joining ? record : undefined, joining ? record.breakGlass : body?.breakGlass === true);
@@ -254,8 +278,9 @@ export class Approvals {
     if (record.needed > this.approvers()) {
       return error(409, `${record.action} needs ${record.needed} owners with the approve role; this node has ${this.approvers()}`);
     }
-    const challenge = b64url(createHash("sha256").update(ActiveCrypto.canonicalJson({ binding: bindingOf(record), salt: b64url(randomBytes(16)) })).digest());
-    const issued = this.login.issue("approve", { record: joining ? undefined : record, id: record.id, sessionHash: session.idHash, ownerKeyHash: owner.keyHash, binding: bindingOf(record) }, challenge);
+    const salt = b64url(randomBytes(16));
+    const challenge = b64url(createHash("sha256").update(ActiveCrypto.canonicalJson({ binding: bindingOf(record), salt })).digest());
+    const issued = this.login.issue("approve", { record: joining ? undefined : record, id: record.id, sessionHash: session.idHash, ownerKeyHash: owner.keyHash, binding: bindingOf(record), salt }, challenge);
     if (!issued) return error(503, "too many approvals in progress; try again in a minute");
     const ownCredentials = owner.credentials.map((c) => ({ type: "public-key", id: c.id }));
     return {
@@ -299,10 +324,21 @@ export class Approvals {
       record = existing;
     }
     const nowMs = this.now();
+    const c = body.credential.response;
     record.owners.push({ keyHash: owner.keyHash, label: owner.label, at: new Date(nowMs).toISOString() });
+    record.grants.push({
+      keyHash: owner.keyHash,
+      credentialId: asserted.credentialId,
+      salt: issued.bound.salt,
+      challenge: challenge!,
+      assertion: { authenticatorData: String(c.authenticatorData), clientDataJSON: String(c.clientDataJSON), signature: String(c.signature), userHandle: c.userHandle ?? null },
+    });
     const window = this.windowCheck(record.action, owner, record, record.breakGlass);
     if (window.refusal) {
-      if (!issued.bound.record) record.owners.pop();
+      if (!issued.bound.record) {
+        record.owners.pop();
+        record.grants.pop();
+      }
       this.audit.append({ owner: { label: owner.label, keyHash: owner.keyHash, via: "session" }, action: "approval.refused", result: 409, detail: `${record.action}: ${window.refusal.reason}` });
       return error(409, window.refusal.reason, { next: window.refusal.next });
     }
@@ -311,7 +347,6 @@ export class Approvals {
       record.applyAfter = new Date(nowMs + (record.needed > 1 ? this.config.approvalCancelSeconds * 1000 : 0)).toISOString();
     }
     this.records.set(record.id, record);
-    const c = body.credential.response;
     this.audit.append({
       owner: { label: owner.label, keyHash: owner.keyHash, via: "session" },
       action: "approval.grant",
@@ -352,6 +387,35 @@ export class Approvals {
    * cancel window, inside the action window, with the chain intact.
    */
   public apply(owner: PasskeyOwner, body: any): Reply {
+    const ready = this.ready(owner, body);
+    if ("status" in ready) return ready;
+    const record = ready.record;
+    if (UPDATER_ACTIONS.includes(record.action)) return error(409, `${record.action} is started from the Updates tab, which passes it to the updater`);
+    let result: Record<string, unknown> = {};
+    if (record.action === "owner.invite") {
+      const invite = this.login.createInvite(record.target, record.params.roles as OwnerRole[], record.id);
+      if (!invite) return error(503, "too many invites open; wait for one to be used or to expire");
+      result = { inviteCode: invite.code, inviteExpiresAt: invite.expiresAt };
+    }
+    this.markUsed(owner, record);
+    return { status: 200, body: { approval: this.snapshot(record), ...result } };
+  }
+
+  /** Marks an approval used and writes it to the audit log */
+  public markUsed(owner: PasskeyOwner, record: ApprovalRecord, detail = `approval ${record.id}, target ${record.target}`): void {
+    record.state = "used";
+    record.usedAt = new Date(this.now()).toISOString();
+    record.endedBy = { keyHash: owner.keyHash, label: owner.label };
+    this.audit.append({ owner: { label: owner.label, keyHash: owner.keyHash, via: "session" }, action: "approval.use", result: "used", approval: this.snapshot(record) });
+    this.audit.append({ owner: { label: owner.label, keyHash: owner.keyHash, via: "session" }, action: record.action, result: "ok", detail: detail.slice(0, 240) });
+  }
+
+  /**
+   * The checks apply makes, shared with the updater routes: approved, past
+   * its cancel window, inside the action window, the chain intact. Returns
+   * the record (a full copy, for the updater) or the refusal.
+   */
+  public ready(owner: PasskeyOwner, body: any): { record: ApprovalRecord } | Reply {
     const refused = this.ownerRefusal(owner);
     if (refused) return refused;
     this.expire();
@@ -366,17 +430,11 @@ export class Approvals {
       this.audit.append({ owner: { label: owner.label, keyHash: owner.keyHash, via: "session" }, action: "approval.refused", result: 409, detail: `${record.action}: ${window.refusal.reason}` });
       return error(409, window.refusal.reason, { next: window.refusal.next });
     }
-    let result: Record<string, unknown> = {};
-    if (record.action === "owner.invite") {
-      const invite = this.login.createInvite(record.target, record.params.roles as OwnerRole[], record.id);
-      if (!invite) return error(503, "too many invites open; wait for one to be used or to expire");
-      result = { inviteCode: invite.code, inviteExpiresAt: invite.expiresAt };
-    }
-    record.state = "used";
-    record.usedAt = new Date(this.now()).toISOString();
-    record.endedBy = { keyHash: owner.keyHash, label: owner.label };
-    this.audit.append({ owner: { label: owner.label, keyHash: owner.keyHash, via: "session" }, action: "approval.use", result: "used", approval: this.snapshot(record) });
-    this.audit.append({ owner: { label: owner.label, keyHash: owner.keyHash, via: "session" }, action: record.action, result: "ok", detail: `approval ${record.id}, target ${record.target}` });
-    return { status: 200, body: { approval: this.snapshot(record), ...result } };
+    return { record };
+  }
+
+  /** The record itself (not a copy), for the updater routes */
+  public get(id: unknown): ApprovalRecord | undefined {
+    return typeof id === "string" ? this.records.get(id) : undefined;
   }
 }

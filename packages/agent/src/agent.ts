@@ -32,3 +32,5 @@ export * from "./webauthn";
 export * from "./windows";
 export * from "./login";
 export * from "./approve";
+export * from "./safefile";
+export * from "./updates";

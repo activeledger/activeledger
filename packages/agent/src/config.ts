@@ -89,6 +89,12 @@ export interface AgentConfig {
   claimHash: string;
   /** Passkey owners, their credentials and counters, written by the agent (in its own folder) */
   passkeys: string;
+  /** The updater's Unix socket path, or its loopback URL (http://127.0.0.1:<port>); "" when there is no updater */
+  updater: string;
+  /** A copy of the passkey owners' public keys the agent writes for the updater (no counters, no sessions) */
+  updaterPasskeys: string;
+  /** How long a request to the updater may take */
+  updaterTimeoutMs: number;
 }
 
 /** Skips the start check asks for; they come from command-line flags, never from the config file the agent can be given */
@@ -126,6 +132,9 @@ export const AGENT_DEFAULTS: AgentConfig = {
   enableTestNoop: false,
   claimHash: "",
   passkeys: "agent/passkeys.json",
+  updater: "",
+  updaterPasskeys: "agent-share/passkeys.json",
+  updaterTimeoutMs: 10_000,
 };
 
 const isLocalHostname = (h: string) => h === "localhost" || h === "127.0.0.1" || h === "[::1]";
@@ -169,6 +178,10 @@ export const loginConfigRefusal = (config: AgentConfig): string | undefined => {
   const cancel = config.approvalCancelSeconds;
   if (!Number.isInteger(cancel) || cancel < 0 || cancel > 3600) return "approvalCancelSeconds must be a whole number from 0 to 3600";
   if (config.claimHash && !/^[0-9a-f]{64}$/.test(config.claimHash)) return "claimHash must be 64 lower-case hex characters";
+  const updater = String(config.updater ?? "");
+  if (updater && !path.isAbsolute(updater) && !/^http:\/\/(127\.0\.0\.1|\[::1\]):\d{1,5}$/.test(updater)) {
+    return "updater must be an absolute socket path or http://127.0.0.1:<port>";
+  }
   return undefined;
 };
 

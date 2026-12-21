@@ -32,6 +32,7 @@ import { AgentConfig, HostAccess, PROCESS_ACCESS, addressList, bindRefusal, logi
 import { Owner, OwnerAuth, cleanLabel, loadOwners } from "./auth";
 import { OwnerLogin, Reply, clientAddress, readSessionCookie, sessionCookie } from "./login";
 import { Approvals } from "./approve";
+import { UpdatesClient } from "./updates";
 import { AuditInput, AuditLog, ChainCheck } from "./audit";
 import { Cached, Collectors } from "./collect";
 import { HUB_LIMITS, HubLimits, LiveHub, UpstreamOpener, Viewer, storageUpstream } from "./live";
@@ -119,6 +120,9 @@ const POST_ROUTES = new Set([
   "/o/approve/finish",
   "/o/approve/cancel",
   "/o/approve/apply",
+  "/o/updates/propose",
+  "/o/updates/start",
+  "/o/updates/cancel",
 ]);
 
 /** Name of the file holding the agent id, in the audit log's folder */
@@ -202,6 +206,8 @@ export class AgentServer {
   public readonly login: OwnerLogin;
   /** Step-up approvals */
   public readonly approvals: Approvals;
+  /** The updater, over its socket */
+  public readonly updates: UpdatesClient;
   private allowFrom?: net.BlockList;
   /** Set by listen(): see agentIdAt */
   public agentId = "";
@@ -232,6 +238,7 @@ export class AgentServer {
       breakGlass: () => this.breakGlass(),
       now: options.now,
     });
+    this.updates = new UpdatesClient(config, this.audit, this.approvals, this.login);
   }
 
   /**
@@ -363,6 +370,8 @@ export class AgentServer {
     // The agent id is read first: a bad id file stops the start before anything is logged
     this.agentId = agentIdAt(path.join(path.dirname(auditFile), AGENT_ID_FILE));
     this.startChain = this.audit.start(new Date(), `${auditFile}.verified`);
+    // The updater reads the passkey owners' public keys from this copy
+    if (this.config.updater) this.updates.writePasskeyCopy();
     this.fullVerify = { time: new Date().toISOString(), chain: this.startChain };
     this.verifyTimer = setInterval(() => this.runFullVerify(), 60 * 60 * 1000);
     this.verifyTimer.unref();
@@ -780,6 +789,10 @@ export class AgentServer {
         return this.reply(res, this.approvals.finish(s.session, s.owner, body));
       case "/o/approve/cancel":
         return this.reply(res, this.approvals.cancel(s.owner, body));
+      case "/o/updates/propose":
+      case "/o/updates/start":
+      case "/o/updates/cancel":
+        return this.reply(res, await this.updates.post(pathname, s.owner, body));
       default:
         return this.reply(res, this.approvals.apply(s.owner, body));
     }
@@ -1092,6 +1105,9 @@ const ROUTES: Record<string, Route> = {
 
   /** Open step-up approvals, and those ended in the last minutes; visible to every owner */
   "/o/approve/pending": async (agent) => agent.approvals.list(),
+
+  /** Installed and available releases, the catalog's verification, the running update and the updater's log */
+  "/o/updates": async (agent) => agent.updates.view(),
 
   /** The host's action windows, read only */
   "/o/windows": async (agent) => agent.windowsView(),
