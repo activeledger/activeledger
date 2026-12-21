@@ -4,7 +4,7 @@
 
 A read-only status service for the owner of an Activeledger node, and a small status page it serves. It is the first slice of the node-owner dashboard (design: `docs/design/node-owner-dashboard.md` in the Activeledger repository). Activeledger documentation: https://activeledger.github.io/activeledger/
 
-The agent is **off** unless its own config says `"enabled": true`. It changes nothing on the node: every route is a signed `GET`.
+The agent is **off** unless its own config says `"enabled": true`. It changes nothing on the node. Reads are `GET`s, signed by an owner key or sent with a passkey session; the only `POST` routes sign in with a passkey and grant step-up approvals, and no approval in this version acts on the node.
 
 ## Requirements
 
@@ -40,9 +40,22 @@ activeagent audit-verify
   "audit": "agent/audit.jsonl",
   "log": null,
   "logTailBytes": 262144,
-  "windowSeconds": 60
+  "windowSeconds": 60,
+  "rpId": "",
+  "origins": [],
+  "trustedProxies": [],
+  "allowFrom": [],
+  "actionWindows": null,
+  "actionWindowsBreakGlass": "break-glass.json",
+  "approvalThresholds": {},
+  "approvalCancelSeconds": 60,
+  "enableTestNoop": false,
+  "claimHash": "",
+  "passkeys": "agent/passkeys.json"
 }
 ```
+
+The passkey, proxy and window keys are described under "Passkeys, sessions and approvals". The agent refuses to start when any of them cannot be read.
 
 - The agent listens on loopback. A private address (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7) needs `allowPrivateBind: true`. It never listens on every interface.
 - `port` must be a number from 1 to 65535.
@@ -79,7 +92,7 @@ Set the files up as:
 | `owner/` | node user | `al-agent` | 2750 (setgid) | reads |
 | `owner/config.public.json` | node user | `al-agent` | 0640 | reads |
 | `owner/owners.json` | node user | `al-agent` | 0640 | reads |
-| `agent/` | `al-agent` | `al-agent` | 0700 | writes the audit log |
+| `agent/` | `al-agent` | `al-agent` | 0700 | writes the audit log and `passkeys.json` (0600) |
 | `.identity`, `config.json` | node user | node group | 0600 / 0640 | cannot read |
 
 `owner/` is setgid (2750) so the files the node writes into it, by a temporary file and a rename, keep the group `al-agent`.
@@ -97,7 +110,7 @@ In the node's `config.json`, the node writes the public config the agent reads o
 Every `/o/*` request is signed by an owner key pinned in `owner/owners.json` (`{label, keyHash, type, publicPem, roles}`), with a bound request signature (`ActiveCrypto.signBoundRequest`): key hash, timestamp, method, Host, path with query, and the body's sha256. Headers: `x-owner-key`, `x-owner-timestamp`, `x-owner-request-signature`, and `x-owner-signature-version: 2`.
 
 - Version 2 (what the page sends) signs `bound-request-v2` and then each field as its UTF-8 byte length, `:` and the field, one per line. Version 1 (the fields joined with `:`, as hybrids sign) is accepted only when `"acceptSignatureV1": true` is set in the agent config (default false); any other version is refused. Each audit entry made for an owner records its `sigVersion`.
-- `/o/*` requests carry no body: one with a body gets 413. `OPTIONS` gets 204 with no CORS headers. A request with an `Origin` other than the agent's own gets 403 and is not written to the audit log.
+- `/o/*` requests carry no body (one with a body gets 413), apart from the passkey and approval `POST` routes. `OPTIONS` gets 204 with no CORS headers. A request with an `Origin` other than the agent's own gets 403 and is not written to the audit log.
 - Headers must arrive within 5 s and the whole request within 10 s.
 
 - A signature is valid for 60 seconds and accepted once (`key:timestamp`).
@@ -105,6 +118,116 @@ Every `/o/*` request is signed by an owner key pinned in `owner/owners.json` (`{
 - A request that is not signed by a pinned key gets `401 {"error":"unauthorised"}`.
 
 The page makes an Ed25519 key in the browser (WebCrypto, not extractable) and shows its public key and hash. Pin it at the node with `activeagent owner-add`.
+
+## Passkeys, sessions and approvals
+
+Passkey sign-in is on when the agent config sets `rpId` (the public host name the page is reached on) and `origins` (the page's origins, such as `"https://node.example"`). Each origin must be `https` (`http` only on `localhost`), on the `rpId` or a name under it, and its host is answered as a `Host` value. Without them the `/o/auth/*` routes answer 404 and the page offers the browser key only.
+
+> **Not for a public address until the login code has had its own security review.** Until then keep the proxy on a private network, or reach the agent through an SSH tunnel. The proxy setup below is what that review covers.
+
+### Passkeys
+
+- Verified with node's own `crypto` (no other library): a CBOR decoder for what WebAuthn uses, authenticator data (rp id hash, flags, signature counter, attested credential data), and COSE keys ES256 (P-256), EdDSA (Ed25519) and RS256 (2048 to 4096 bits).
+- Attestation `none` only; any other format is refused (the page asks for `none`).
+- Client data must have the right `type`, the challenge issued, an origin in `origins`, and no cross-origin flag.
+- User presence and user verification are required on every registration and assertion.
+- The signature counter must rise unless the stored and new counters are both 0.
+- Challenges are random, held by the agent, used once, and expire in 60 s.
+- Passkey owners are kept in `agent/passkeys.json`, written by the agent alone (0600, a new file renamed over the old): label, key hash, user handle, roles, and per passkey its credential id, public key (SPKI), algorithm, counter, backup flags, created and last used. The agent reads it again whenever it changes, enters each owner added or removed as `owner.add` / `owner.remove`, and ends the sessions of an owner removed from it. To remove a passkey owner, stop the agent, take the owner out of the file, and start it again.
+
+### Sessions
+
+- A sign-in sets one cookie, `__Host-al-session`: `HttpOnly`, `Secure`, `SameSite=Strict`, `Path=/`. Its value is 32 random bytes; the agent keeps only its sha256, bound to the passkey that signed in. Sessions are held in memory, so a restart signs everyone out.
+- A session ends after 15 minutes without a request and 8 hours after sign-in, and at once when its owner or passkey is removed. Each end is written as `session.end` with the reason.
+- Read routes accept a session or an owner-signed request. Passkey owners get the `read` and `approve` roles at the claim; invited owners get `read`, and `approve` when the invite says so.
+- Sign-in routes, all `POST`: `/o/auth/login/begin` and `/finish`, `/o/auth/claim/begin` and `/finish`, `/o/auth/invite/begin` and `/finish` (no session needed), and `/o/auth/logout`.
+- `POST` routes need a JSON body of at most 64 KiB with a `Content-Length`, `Content-Type: application/json`, and an `Origin` header naming this agent.
+- Sign-in, claim and invite requests are limited per client address: 10 a minute, 120 a minute from all addresses, and an address with 20 failures in an hour is refused for the rest of the hour. Failures are written as `login.failed`, `claim.failed` or `invite.failed` (at most 60 a minute, the rest counted in one entry) with `client: {address, newAddress}`; `newAddress` is true when no owner has signed in from that address before. `login.ok`, `logout` and `session.end` are written too.
+- The client address is the socket's, or, when the socket is one of `trustedProxies` (loopback addresses only), the right-most `X-Forwarded-For` entry that is not a trusted proxy.
+- `allowFrom` (host config only), when set, lists the client addresses and ranges (`203.0.113.0/24`, `2001:db8::/32`) the agent answers; any other connection is closed before anything is read.
+
+### Claiming the node
+
+The install step makes a one-time claim secret, gives it to the owner, and writes only its sha256 into the agent config as `claimHash`. The page then shows "Claim this node": the owner enters the secret and a device name and creates a passkey, which becomes the first owner (`read` and `approve`). The claim is open only while `claimHash` is set, no passkey owner exists, and that hash has not been used; once used it is recorded in `agent/passkeys.json` (the agent cannot write its own config), so the secret never works again. Remove `claimHash` from the config at the next edit.
+
+### Adding owners
+
+An owner approves `owner.invite` with the new owner's label as the target and `params.roles` (`["read"]` by default, or `["read", "approve"]`). Running the approved invite returns a one-time code, valid 24 hours and shown once; only its hash is kept, in memory. The new owner opens the page, chooses "I have an invite code", and creates a passkey.
+
+### Step-up approvals
+
+Every state-changing action needs a fresh passkey assertion with user verification, made for that action alone.
+
+| Route | Body | Does |
+|---|---|---|
+| `POST /o/approve/begin` | `{action, target, params, breakGlass}` or `{id}` | returns the approval as it will be bound and the WebAuthn request; the challenge is the sha256 of the canonical JSON of `{id, action, node, target, version, sha256, params, nonce}` with a random salt, used once, within 60 s, in this session only |
+| `POST /o/approve/finish` | `{credential}` | verifies the assertion by one of this owner's passkeys and records the owner's approval |
+| `POST /o/approve/cancel` | `{id}` | any owner, while the approval waits for owners or is in its cancel window |
+| `POST /o/approve/apply` | `{id}` | runs an approved action once |
+| `GET /o/approve/pending` | | open approvals and those ended in the last 10 minutes, for every owner |
+
+- An approval is `{id, action, target, version, sha256, params, node, nonce, issuedAt, expiresAt, needed, breakGlass, owners, state, applyAfter, usedAt}`. It must be applied within 5 minutes of its first grant and works once. Each grant is written to the audit log as `approval.grant`, with the approval and the assertion that granted it (credential id, authenticator data, client data and signature), so it can be checked again later; `approval.use`, `approval.cancel`, `approval.expire` and refusals are written too.
+- `approvalThresholds` sets how many different owners an action needs (1 when not listed). An action that needs more owners with the `approve` role than the node has is refused at begin. Once the last owner approves, `approvalCancelSeconds` (default 60) must pass before apply, and any owner can cancel during it.
+- Nothing is approved or applied while the audit log's chain is broken (423).
+- The actions in this version are `owner.invite` and `test-noop`. `test-noop` changes nothing; it exists so the step-up can be tried and tested, and is accepted only when `"enableTestNoop": true`. The updater takes approvals for its own actions in a later version.
+
+### Action windows
+
+`actionWindows` in the agent config limits when actions may be approved or applied; reads are never limited. It is set only on the host: no route or profile changes it.
+
+```json
+"actionWindows": {
+  "timezone": "Europe/London",
+  "windows": [{ "days": ["Tue", "Wed", "Thu"], "hours": "09:00-16:00" }],
+  "actions": ["update", "pause", "restart", "config.change", "build.raise", "owner.invite", "test-noop"]
+}
+```
+
+- `hours` is `HH:MM-HH:MM` in `timezone`, the end not included; an end before the start runs past midnight. `actions` defaults to the list shown.
+- Outside every window, begin and apply are refused with `409` and `next`, the time the next window opens; the refusal is written as `approval.refused`.
+- Break-glass: a file next to the agent config (`actionWindowsBreakGlass`, default `break-glass.json`) holding `{"until": "<ISO time>", "reason": "..."}` opens the windows until `until`, when that is at most 24 hours ahead and the agent's user cannot write the file. Or an approval begun with `breakGlass: true` outside a window needs two different owners, whatever its threshold. Each use is written as `window.break-glass`.
+- `GET /o/windows` shows the windows, whether one is open now, and the next opening.
+
+### Behind a TLS proxy
+
+TLS ends at a reverse proxy on the same host; the agent stays on `127.0.0.1`. The proxy passes the `Host` header unchanged and sets `X-Forwarded-For` and `X-Forwarded-Proto`. In the agent config:
+
+```json
+"rpId": "node.example",
+"origins": ["https://node.example"],
+"trustedProxies": ["127.0.0.1"],
+"allowFrom": ["203.0.113.0/24"]
+```
+
+Caddy (certificate from ACME):
+
+```
+node.example {
+  reverse_proxy 127.0.0.1:5265
+}
+```
+
+Caddy passes `Host` unchanged and sets `X-Forwarded-For` and `X-Forwarded-Proto` itself.
+
+nginx:
+
+```
+server {
+  listen 443 ssl;
+  server_name node.example;
+  ssl_certificate     /etc/ssl/node.example/fullchain.pem;
+  ssl_certificate_key /etc/ssl/node.example/privkey.pem;
+  location / {
+    proxy_pass http://127.0.0.1:5265;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_buffering off;
+  }
+}
+```
+
+`proxy_set_header X-Forwarded-For $remote_addr` replaces any value the client sent, so the agent reads the address nginx saw. `proxy_buffering off` keeps the Live tab's stream flowing.
 
 ## Audit log
 
@@ -118,7 +241,7 @@ The page makes an Ed25519 key in the browser (WebCrypto, not extractable) and sh
 - `activeagent audit-verify` checks every segment. `GET /o/audit` checks only what was added since its last call and returns `chain: {ok, count, head: {seq, hash}, first, breaks: [...]}` with the entries, broken or not, and `fullVerify: {time, chain}`, the whole-chain check run at start (every segment) and each hour (the current file and any segment whose size, times or inode changed since `agent/audit.jsonl.verified` recorded it clean; every segment is read again a day after it was checked).
 - The chain cannot show lines removed from its end. The page keeps the last `{first, seq, hash}` it saw in the browser (`first` is the hash of entry 1) and warns when the head goes backwards or changes, or the log starts from another first entry; the warning stays until the Acknowledge button is used.
 
-- While the chain is broken (by the check at start, the hourly check, or the last `/o/audit` check) the page shows a warning at the top, `/o/whoami` and `/o/audit` return `chainBroken: true`, and volatile reads are refused. Approval routes added later are refused the same way.
+- While the chain is broken (by the check at start, the hourly check, or the last `/o/audit` check) the page shows a warning at the top, `/o/whoami` and `/o/audit` return `chainBroken: true`, and volatile reads are refused. Step-up approvals are refused the same way (423).
 - An owners file that is missing or cannot be used (a link, not a plain file, too large, not JSON) pins no one and is written as `owners.unreadable`, once for each reason and again at most every 10 minutes.
 - The audit lock is stale when it is older than 30 s by its modified time, when its process has gone or is this process, when it is empty or unreadable and older than 2 s, or when it is held by another user's process (the pid answers EPERM) and older than 5 s.
 
@@ -128,7 +251,10 @@ All routes return `asOf`, the time of the answer. Routes that read through a cac
 
 | Route | Reads | How often |
 |---|---|---|
-| `/o/whoami` | the owners file | every 2 s at most |
+| `/o/whoami` | the owners file, or the passkey store for a session | every 2 s at most |
+| `/o/auth/state` (no session needed) | whether passkeys are on, the claim is open, and this request's session | per request |
+| `/o/approve/pending` | the agent's open approvals | per request |
+| `/o/windows` | the action windows in the agent config, and the break-glass file | per request |
 | `/o/status`, `/o/version` | node `GET /a/status` on loopback (the node's key is dropped) | 5 s cache |
 | `/o/role` | the public config | per request (small file) |
 | `/o/connections` | node `GET /a/status`: neighbour reference, home, state, reason, P2P, version and build from their hello | 5 s cache |

@@ -775,3 +775,25 @@ The page has a tab bar (Status, Live, Explorer, Entry), along the bottom below 9
 - Decision: the explorer view is a separate minimal page in the agent, not the storage explorer in a read-only mode. The storage explorer is one page with inline script (the agent's CSP allows none), unsigned requests and write paths throughout; a mode flag would touch most of it. Still to do for the full view: the explorer built a second time with its script in a file, its fetch wrapper signing requests, edit, delete, Danger mode and maintenance removed at build time; history, readable transactions, authorities, contracts, Ctrl+K and export.
 - Decision: `POST /<db>/_find` is not mounted (every agent route stays a body-less GET); a search is by the start of an id.
 - Decision: the live window is the last 100 transactions with 50 rows each and 50 node events, in the agent and in the page.
+
+## Passkeys, sessions and approvals as built (slice 3, first part)
+
+`packages/agent` now signs owners in with passkeys and grants step-up approvals; no approval acts on the node yet. Config keys, routes and limits are listed in `packages/agent/README.md`.
+
+- **Passkeys.** Registration and assertion are verified with node's `crypto` only (`webauthn.ts`): a CBOR decoder limited to what WebAuthn uses, authenticator data, COSE keys ES256, EdDSA and RS256, client data checks, user verification required, and a counter that must rise unless it is 0 on both sides.
+- **Sessions.** An HttpOnly, Secure, SameSite=Strict `__Host-` cookie holding 32 random bytes; the agent keeps its sha256, bound to the passkey. Idle 15 minutes, 8 hours at most, ended when the owner or passkey is removed. Read routes take a session or an owner-signed request.
+- **Claim and invites.** The first passkey is registered with the install step's claim secret (`claimHash`); later owners by an approved `owner.invite` and a one-time code.
+- **Step-up approvals.** Begin, finish, cancel, apply and a pending list; thresholds per action, a cancel window, the action windows at begin and apply, refusals while the chain is broken. `test-noop` is the only action besides `owner.invite`.
+- **Page.** A sign-in screen (passkey, claim, invite, or the browser key), a waiting strip while the device prompt is open, the session in the header with Sign out, an Approvals card, and the Approve dialog (action, target, version, hash, before and after, risk and undo), a centred dialog on wide screens and a bottom sheet on phones.
+- Decision: passkey owners live in `agent/passkeys.json`, written by the agent, not in `owner/owners.json`. The agent cannot write the owners file (the start check refuses if it can), and a passkey's counter and last use change at every sign-in.
+- Decision: the used claim is recorded in `agent/passkeys.json` rather than by deleting `claimHash` from the agent config, which the agent cannot write. The claim is closed while that record exists or any passkey owner does.
+- Decision: attestation formats other than `none` are refused. The page asks for `none`, browsers then send `none`, and no attestation is used for trust.
+- Decision: an approval's challenge is the sha256 of the canonical JSON of its binding (`id, action, node, target, version, sha256, params, nonce`) with a random salt, and the audit entry keeps the assertion, so a grant can be checked again from the log alone.
+- Decision: sessions, challenges, open approvals and invite codes are held in memory; a restart signs everyone out and ends open approvals and invites.
+- Decision: a passkey owner is removed by editing `agent/passkeys.json` with the agent stopped. A removal action from the dashboard (`owner.remove` under step-up) is the next step.
+- Decision: the hosts of `origins` are answered as `Host` values, so the proxy's public name needs no separate `allowHosts` entry.
+- Decision: `allowFrom` closes the connection without an answer, before the request is read.
+- Decision: break-glass from the host is a file next to the agent config, honoured at most 24 hours ahead and only when the agent's user cannot write it; from the dashboard it is two owners on the approval.
+- Decision: the windows apply by default to `update`, `pause`, `restart`, `config.change`, `build.raise`, `owner.invite` and `test-noop`.
+- Decision: SSH-prototype owner keys can read but cannot approve; step-up needs a passkey.
+- Not yet: the updater and the host-side helper (handler interface v0 above), `owner.remove` and adding a second passkey to an owner from the dashboard, an off-host anchor for the audit head, and the dedicated security review of the login code before any public address.
