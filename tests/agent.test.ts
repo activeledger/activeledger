@@ -14,7 +14,7 @@ import { Collectors, linuxStartMs, pidAlive } from "../packages/agent/src/collec
 import { readPlainFile } from "../packages/agent/src/safefile";
 import { execFile, execFileSync } from "child_process";
 import { hash8, publicConfig, reduceConfig, reduceField, removePublicConfig, syncPublicConfig, writePublicConfig } from "../packages/agent/src/publicconfig";
-import { summariseLog } from "../packages/agent/src/logs";
+import { MAX_CODES, summariseLog } from "../packages/agent/src/logs";
 import { AGENT_ID_FILE, AgentServer, agentIdAt } from "../packages/agent/src/server";
 import { TxCounters } from "../packages/network/src/network/txcounters";
 
@@ -1003,6 +1003,26 @@ describe("Node agent (activeagent)", () => {
       expect(s.firstAt).to.equal(Date.parse("2025-12-21T07:33:20.000Z"));
       expect(s.lastErrorAt).to.equal(Date.parse("2025-12-21T07:33:22.000Z"));
       expect(JSON.stringify(s)).to.not.include("body-not-for-output");
+    });
+
+    it("counts no code from a contract's line or from JSON not in the engine's shape, only codes of the engine's form, and at most MAX_CODES of them", () => {
+      const ts = "2025-12-21T07:33:20.000Z";
+      const text = [
+        JSON.stringify({ ts, level: "ERROR", pid: 1, msg: "from a contract", vm: true, data: { code: 1510 } }),
+        JSON.stringify({ level: "ERROR", code: "E_FORGED" }),
+        JSON.stringify({ ts, level: "ERROR", pid: "1", msg: "pid not a number", code: "1610" }),
+        JSON.stringify({ ts, level: "ERROR", pid: 1, msg: "odd code", code: "<script>" }),
+        JSON.stringify({ ts, level: "ERROR", pid: 1, msg: "lower", code: "eaddrinuse" }),
+        JSON.stringify({ ts, level: "ERROR", pid: 1, msg: "ok", code: "EADDRINUSE" }),
+      ].join("\n");
+      const s = summariseLog(text);
+      expect(s.byCode).to.deep.equal({ EADDRINUSE: 1 });
+      expect(s.byLevel).to.deep.equal({ ERROR: 4, OTHER: 2 });
+      const many = Array.from({ length: MAX_CODES + 20 }, (_, i) => JSON.stringify({ ts, level: "ERROR", pid: 1, msg: "m", code: String(1000 + i) })).join("\n");
+      const m = summariseLog(many + "\n" + JSON.stringify({ ts, level: "ERROR", pid: 1, msg: "m", code: "1000" }));
+      expect(Object.keys(m.byCode)).to.have.length(MAX_CODES);
+      expect(m.byCode["1000"]).to.equal(2);
+      expect(m.byCode[String(1000 + MAX_CODES)]).to.equal(undefined);
     });
   });
 

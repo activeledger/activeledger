@@ -35,6 +35,7 @@ import {
   entryHash,
   handlerTimeoutMs,
   lockfileRefusal,
+  engineLogLine,
   checkStatusOwner,
   signCatalog,
   switchPointer,
@@ -47,7 +48,7 @@ import {
   verifyCatalog,
 } from "../packages/updater/src/updater";
 import { FAKE_CTL, FAKE_NPM, STUB_HANDLER, SoftPasskey, shrinkwrapOf, integrityOf, listen, makeApproval, makeTgz, packageTgz, selfSignedCert, writePasskeys } from "./updater/fixtures";
-import { ActiveLogger } from "../packages/logger/src/index";
+import { ActiveLogger, ContractLogger } from "../packages/logger/src/index";
 import { startCodeloadProxy } from "./helpers/codeload-proxy";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "activeupdate-"));
@@ -1247,6 +1248,39 @@ describe("Updater (activeupdate)", () => {
       await u.settled();
       expect((await u.status()).run.error.message).to.include("not served by the node process");
       expect(pointedVersion(config.installRoot)).to.equal("5.14.0");
+    });
+
+    it("reads codes only from the engine's own JSON lines: not from a contract's line, not from a line of another shape", async () => {
+      const config = await setup();
+      const u = new Updater(config, { ca });
+      // A contract logging an object with the listed code, through the logger contracts get, in JSON mode
+      const textLog = (ActiveLogger as any).log;
+      const lines: string[] = [];
+      ActiveLogger.sink = (l) => lines.push(l);
+      ActiveLogger.configure({ format: "json" });
+      try {
+        ContractLogger.error({ code: "E_FATAL" }, "from a contract");
+        ContractLogger.error({ code: "E_FATAL" }, 'x"}\n{"ts":"2026-12-21T00:00:00.000Z","level":"ERROR","pid":1,"msg":"forged","code":"E_FATAL"}');
+      } finally {
+        (ActiveLogger as any).log = textLog;
+        ActiveLogger.jsonMode = false;
+        ActiveLogger.sink = undefined;
+      }
+      expect(lines.every((l) => JSON.parse(l).vm === true && JSON.parse(l).code === undefined)).to.equal(true);
+      const others = [...lines, JSON.stringify({ level: "error", code: "E_FATAL" }), JSON.stringify({ ts: "x", level: "ERROR", pid: 1, msg: "m", code: "E_FATAL" }), JSON.stringify({ ts: new Date().toISOString(), level: "ERROR", pid: "1", msg: "m", code: "E_FATAL" })];
+      const write = setInterval(() => {
+        if (pointedVersion(config.installRoot) === "5.15.0") fs.appendFileSync(config.node.log, others.join("\n") + "\n");
+      }, 20);
+      try {
+        await u.start(approvalFor());
+        await u.settled();
+      } finally {
+        clearInterval(write);
+      }
+      expect((await u.status()).run).to.include({ outcome: "done" });
+      expect(engineLogLine(JSON.parse(ActiveLogger.jsonLine("INFO", "m")))).to.equal(true);
+      expect(engineLogLine({ ts: new Date().toISOString(), level: "info", pid: 1, msg: "m" })).to.equal(false);
+      expect(engineLogLine(null)).to.equal(false);
     });
 
     it("rolls back on a listed error code in the node's log and on failed transactions after the start", async () => {

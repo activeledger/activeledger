@@ -130,6 +130,16 @@ export interface UpdaterOptions {
   access?: UpdaterAccess;
 }
 
+/** A line of the engine's JSON log (log.format "json"): ts (ISO), level, pid and msg, as ActiveLogger.jsonLine writes them */
+export const engineLogLine = (j: any): boolean =>
+  !!j &&
+  typeof j === "object" &&
+  typeof j.ts === "string" &&
+  !Number.isNaN(Date.parse(j.ts)) &&
+  ["TRACE", "DEBUG", "INFO", "WARN", "ERROR", "FATAL"].includes(j.level) &&
+  Number.isSafeInteger(j.pid) &&
+  typeof j.msg === "string";
+
 export class Updater {
   public readonly log: AuditLog;
   private nonces: NonceStore;
@@ -883,7 +893,7 @@ export class Updater {
     this.step(run, "health", true, checks.join(", "));
   }
 
-  /** The first listed error code in the node's log after `offset`, read as a `code` field of JSON lines */
+  /** The first listed error code in the node's log after `offset`, read as the `code` field of the engine's JSON lines */
   private logErrorCodes(offset: number): string | undefined {
     const codes = new Set(this.config.health.logFailCodes);
     if (!codes.size || !this.config.node.log) return undefined;
@@ -907,10 +917,9 @@ export class Updater {
       if (!line.startsWith("{")) continue;
       try {
         const j = JSON.parse(line);
-        // The engine's JSON lines (log.format "json") carry code as a string; a number from another writer is read as one
-        const raw = j?.code ?? j?.error?.code;
-        const code = typeof raw === "number" ? String(raw) : raw;
-        if (typeof code === "string" && codes.has(code)) return code;
+        // Only the engine's own JSON lines (log.format "json": ts, level, pid, msg), never one marked as a contract's
+        if (!engineLogLine(j) || j.vm === true) continue;
+        if (typeof j.code === "string" && codes.has(j.code)) return j.code;
       } catch {
         // not a JSON line
       }

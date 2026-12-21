@@ -56,6 +56,13 @@ const ANSI = /\u001b\[[0-9;]*m/g;
 // ActiveLogger: "[<ms>] LEVEL [pid] message"
 const LINE = /^\[(\d{13})\]\s+(TRACE|DEBUG|INFO|WARN|ERROR|FATAL)\b/;
 const LEVELS = new Set(["TRACE", "DEBUG", "INFO", "WARN", "ERROR", "FATAL"]);
+// The codes the engine logs: its numeric error codes and system errors (EADDRINUSE)
+const CODE_SHAPE = /^(\d{3,5}|E[A-Z0-9_]{1,30})$/;
+/** At most this many distinct codes are counted; later new ones are dropped */
+export const MAX_CODES = 100;
+/** A line of the engine's JSON log (log.format "json"): ts, level, pid, msg, as ActiveLogger.jsonLine writes them */
+const engineJson = (j: any): boolean =>
+  !!j && typeof j === "object" && typeof j.ts === "string" && Number.isFinite(Date.parse(j.ts)) && LEVELS.has(j.level) && Number.isSafeInteger(j.pid) && typeof j.msg === "string";
 // An error code field in a logged object: "code":1510 or code: 1510
 const CODE = /["']?\bcode["']?\s*[:=]\s*(\d{3,5})\b/g;
 
@@ -96,10 +103,18 @@ export const summariseLog = (
       } catch {
         // not JSON
       }
-      if (json && LEVELS.has(json.level)) level = json.level;
-      const t = typeof json?.ts === "string" ? Date.parse(json.ts) : NaN;
-      if (Number.isFinite(t)) at = t;
+      // Anything else that looks like JSON is counted as a plain line
+      if (!engineJson(json)) json = undefined;
+      else {
+        level = json.level;
+        at = Date.parse(json.ts);
+      }
     }
+    const count = (code: string) => {
+      if (!CODE_SHAPE.test(code)) return;
+      if (out.byCode[code] === undefined && Object.keys(out.byCode).length >= MAX_CODES) return;
+      out.byCode[code] = (out.byCode[code] ?? 0) + 1;
+    };
     out.byLevel[level] = (out.byLevel[level] ?? 0) + 1;
     if (at !== null) {
       out.firstAt = out.firstAt ?? at;
@@ -107,8 +122,10 @@ export const summariseLog = (
       if (level === "WARN") out.lastWarnAt = at;
       if (level === "ERROR" || level === "FATAL") out.lastErrorAt = at;
     }
-    if (json && typeof json.code === "string") out.byCode[json.code] = (out.byCode[json.code] ?? 0) + 1;
-    else if (!json) for (const c of line.matchAll(CODE)) out.byCode[c[1]] = (out.byCode[c[1]] ?? 0) + 1;
+    // A contract's line (vm: true) counts no code; an engine JSON line only its code field
+    if (json) {
+      if (json.vm !== true && typeof json.code === "string") count(json.code);
+    } else for (const c of line.matchAll(CODE)) count(c[1]);
     for (const p of patterns) if (line.includes(p)) out.patterns[p]++;
     if (/\bSPI\b/.test(line)) out.sync.spi++;
     if (/catch[- ]?up/i.test(line)) out.sync.catchUp++;
