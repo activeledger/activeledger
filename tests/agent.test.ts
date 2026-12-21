@@ -1156,7 +1156,8 @@ describe("Node agent (activeagent)", () => {
       const before = auditTail(1)[0].seq;
       const hello = await request("/o/hello", { sign: false });
       expect(hello.status).to.equal(200);
-      expect(Object.keys(hello.body).sort()).to.deep.equal(["agentId", "time"]);
+      expect(Object.keys(hello.body).sort()).to.deep.equal(["agentId", "time", "version"]);
+      expect(hello.body.version).to.equal(JSON.parse(fs.readFileSync(path.join(__dirname, "..", "packages", "agent", "package.json"), "utf8")).version);
       expect(hello.body.agentId).to.equal(agent.agentId);
       expect(hello.headers["x-agent-id"]).to.equal(agent.agentId);
       expect(auditTail(1)[0].seq).to.equal(before);

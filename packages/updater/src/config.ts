@@ -66,6 +66,8 @@ export interface UpdaterConfig {
   /** Loopback only, used when `socket` is "" */
   host: string;
   port: number;
+  /** The agent's /o/hello on loopback: after an agent update it must answer with the new version */
+  agentHello: string;
   /** Required when `socket` is "": every request carries it as `authorization: Bearer <secret>` (32 characters or more) */
   tcpSecret?: string;
   /** The updater's own folder (state, used nonces, catalog sequence, backups, staging, its log), mode 0700 */
@@ -160,6 +162,7 @@ export interface UpdaterConfig {
 export const UPDATER_DEFAULTS: UpdaterConfig = {
   enabled: false,
   socket: "/run/activeledger/update.sock",
+  agentHello: "http://127.0.0.1:5265/o/hello",
   socketGroup: "al-agent",
   host: "127.0.0.1",
   port: 5266,
@@ -238,6 +241,12 @@ export const configRefusal = (c: UpdaterConfig): string | undefined => {
   }
   if (!/^(127\.\d+\.\d+\.\d+|localhost|\[::1\])$/.test(status.hostname)) return "node.status must be on loopback";
   if (!c.socket && c.host !== "127.0.0.1" && c.host !== "::1") return "host must be loopback when no socket is set";
+  try {
+    const u = new URL(c.agentHello);
+    if (u.protocol !== "http:" || !["127.0.0.1", "[::1]", "localhost"].includes(u.hostname)) return "agentHello must be an http URL on loopback";
+  } catch {
+    return "agentHello must be an http URL on loopback";
+  }
   if (!c.socket && (typeof c.tcpSecret !== "string" || c.tcpSecret.length < 32)) return "tcpSecret (32 characters or more) is required when no socket is set";
   for (const dir of c.dataDirs) {
     const d = path.resolve(dir);

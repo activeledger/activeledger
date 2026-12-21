@@ -718,11 +718,25 @@ export class Updater {
       this.step(run, "health", true, "handler health passed");
       return;
     }
-    if (run.component !== "engine") {
-      this.step(run, "health", true, "pointer switched; the agent is restarted by its own unit");
+    const h = this.config.health;
+    if (run.component !== "engine" && run.component !== "agent") {
+      this.step(run, "health", true, "pointer switched");
       return;
     }
-    const h = this.config.health;
+    if (run.component === "agent") {
+      // The agent is restarted by its own unit; its /o/hello must answer with the new version
+      const deadline = this.now() + h.timeoutSeconds * 1000;
+      let seen = "no answer";
+      for (;;) {
+        const hello = await getJson(this.config.agentHello, 5000).catch(() => undefined);
+        if (hello?.version === run.to.version) break;
+        if (hello) seen = `version ${String(hello.version ?? "none").slice(0, 40)}`;
+        if (this.now() >= deadline) throw new StepFailure("HEALTH_FAILED", `the agent's /o/hello gave ${seen}, not ${run.to.version}`);
+        await sleep(h.pollMs);
+      }
+      this.step(run, "health", true, `the agent answers with ${run.to.version}`);
+      return;
+    }
     const deadline = this.now() + h.timeoutSeconds * 1000;
     let s: any;
     const ownerCheck = h.ownerCheck !== false;

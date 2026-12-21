@@ -1000,6 +1000,26 @@ describe("Updater (activeupdate)", () => {
       expect(parseActionWindows({ timezone: "UTC", windows: [{ days: ["Mon"], hours: "00:00-01:00" }] }).actions).to.include("rollback");
     });
 
+    it("after an agent update, waits for the agent's /o/hello to answer with the new version", async () => {
+      let version = "1.0.0";
+      const hello = http.createServer((_req, res) => res.end(JSON.stringify({ agentId: "a", time: Date.now(), version })));
+      const port = await listen(hello);
+      try {
+        const config = await setup({}, { agentHello: `http://127.0.0.1:${port}/o/hello` });
+        const u = new Updater(config, { ca });
+        const run: any = { component: "agent", kind: "npm-package", to: { version: "1.1.0" }, steps: [] };
+        (u as any).step = (_r: any, _p: string, _ok: boolean, detail: string) => run.steps.push(detail);
+        let failed = "";
+        await (u as any).health(run).catch((e: any) => (failed = e.message));
+        expect(failed).to.include("gave version 1.0.0, not 1.1.0");
+        setTimeout(() => (version = "1.1.0"), 200);
+        await (u as any).health(run);
+        expect(run.steps).to.include("the agent answers with 1.1.0");
+      } finally {
+        hello.close();
+      }
+    });
+
     it("checks the roll slot again before apply, gives handlers the slot, and refuses a slot outside every action window", async () => {
       const now = new Date();
       const hhmm = (d: Date) => `${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")}`;

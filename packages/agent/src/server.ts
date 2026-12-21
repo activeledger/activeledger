@@ -43,6 +43,15 @@ import { nextOpening, windowOpen } from "./windows";
 const STATUS_NAMES = ["unrecognised", "pairing", "recognised", "unstable", "stable"];
 
 /** A node status read older than this is not shown as up */
+
+/** This agent's package version, answered by /o/hello so the updater can check a switched release runs */
+const AGENT_VERSION: string = (() => {
+  try {
+    return String(JSON.parse(fs.readFileSync(path.join(__dirname, "..", "package.json"), "utf8")).version);
+  } catch {
+    return "unknown";
+  }
+})();
 export const STATUS_STALE_MS = 15000;
 
 /**
@@ -645,7 +654,7 @@ export class AgentServer {
       if (method !== "GET") return this.send(res, 405, { error: "read only" });
       const time = Date.now();
       res.setHeader("x-agent-time", String(time));
-      return this.send(res, 200, { agentId: this.agentId, time });
+      return this.send(res, 200, { agentId: this.agentId, time, version: AGENT_VERSION });
     }
 
     this.flushDropped();
