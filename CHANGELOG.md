@@ -5,11 +5,13 @@
 ### Added
 - **Node dashboard (preview).** A new package, `@activeledger/activeagent`, is a read-only local agent for the owner of
   a node. It shows status, version and build, role, peers, sync, store, resources, a config fingerprint, the redacted
-  config and a log summary, a live transaction feed grouped by transaction, a read-only database browser and a copy of
-  the node's own neighbourhood entry. Requests are signed with the owner's key, and the agent keeps a hash-chained
-  audit log. It is off unless `dashboard.enabled` is set, listens on loopback only and is reached through an SSH
-  tunnel. It requires Node.js 24 or later and, on Linux, glibc 2.38 or later. This preview has no TLS, passkeys or
-  updates yet. See `packages/agent/README.md`.
+  config and a log summary, a live transaction feed grouped by transaction, a read-only browser of the node's own
+  databases and a copy of the node's own neighbourhood entry. Requests are signed with the owner's key for one agent
+  (each agent has its own id), and the agent keeps a hash-chained audit log. It is off unless `dashboard.enabled` is
+  set, listens on loopback only and is reached through an SSH tunnel. It requires Node.js 24 or later. This preview has
+  no TLS, passkeys or updates yet. See `packages/agent/README.md`.
+- `ActiveCrypto.RequestBinding` takes an optional `audience`: with version 2 it is signed as a last field. Unset, the
+  version 2 text is unchanged.
 - When the dashboard is enabled the node writes `owner/config.public.json`, a reduced config the agent reads.
 - The node's local `/a/status` reports transactions committed and failed per minute.
 - No wire change and no new build level.
