@@ -613,6 +613,14 @@ describe("Node agent (activeagent)", () => {
       }
       const entries = AuditLog.verify(path.join(nodeDir, "agent", "audit.jsonl")).entries.filter((e: any) => e.action === "owners.unreadable");
       expect(entries).to.have.length(1);
+      // A missing owners file is written the same way, once
+      fs.rmSync(path.join(nodeDir, "owner", "owners.json"));
+      for (let i = 0; i < 3; i++) {
+        agent.ownersRead = 0;
+        agent.currentOwners();
+      }
+      const missing = AuditLog.verify(path.join(nodeDir, "agent", "audit.jsonl")).entries.filter((e: any) => e.action === "owners.unreadable" && e.detail === "missing");
+      expect(missing).to.have.length(1);
       expect(entries[0].result).to.equal("no owners pinned");
     });
 

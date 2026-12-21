@@ -82,6 +82,13 @@ describe("Node agent, slice 2 views", () => {
       expect(reduceRow("1795000000000-1,umidA", { name: "vo-la_tile", contract: "c" }, true).name).to.equal("vo-la_tile");
     });
 
+    it("keeps row ids and umids whole up to 512 characters", () => {
+      const umid = "u".repeat(100);
+      const r = reduceRow(`fail:1795000000000,${umid}`, {}, false);
+      expect(r.umid).to.equal(umid);
+      expect(r.id).to.equal(`fail:1795000000000,${umid}`);
+    });
+
     it("cuts long labels and drops control characters", () => {
       const r = reduceRow("1795000000000-1,umidA", { name: "a\u0000b‮" + "x".repeat(200) }, false);
       expect(r.name!.length).to.equal(64);
@@ -330,6 +337,13 @@ describe("Node agent, slice 2 views", () => {
       expect(new URLSearchParams(list.path.split("?")[1]).get("startkey")).to.equal('"a"');
     });
 
+    it("passes the include_docs and descending flags on only as true", () => {
+      const q = (u: string) => new URLSearchParams((proxyTarget(u) as any).path.split("?")[1]);
+      expect(q("/o/db/a/_all_docs?include_docs=false&descending=0").has("include_docs")).to.equal(false);
+      expect(q("/o/db/a/_all_docs?include_docs=false&descending=0").has("descending")).to.equal(false);
+      expect(q("/o/db/a/_all_docs?include_docs=true&descending=true").get("descending")).to.equal("true");
+    });
+
     it("caps list limits and always sets one", () => {
       const limit = (u: string) => new URLSearchParams((proxyTarget(u) as any).path.split("?")[1]).get("limit");
       expect(limit("/o/db/a/_all_docs?limit=100000")).to.equal(String(MAX_LIST_ROWS));
@@ -360,6 +374,10 @@ describe("Node agent, slice 2 views", () => {
         "/o/db/a//b",
         "/o/db/A",
         "/o/db/a/_all_docs?keys=%5B%5D",
+        "/o/db/a/_all_docs?key=%22x%22",
+        "/o/db/a/_all_docs?inclusive_end=false",
+        "/o/db/foo(1)",
+        "/o/db/a$b",
         "/o/db/a/_all_docs?limit=1&limit=2",
         "/o/db/a/x?rev=1",
         "/o/db/a?x=1",
@@ -486,6 +504,10 @@ describe("Node agent, slice 2 views", () => {
         if (req.url?.startsWith("/activeledger/_all_docs")) return res.end(JSON.stringify({ rows: [{ _id: "s1", _rev: "1-a" }, { _id: "s1:volatile", _rev: "1-b" }] }));
         if (req.url === "/activeledger/big") return res.end(JSON.stringify({ _id: "big", pad: "x".repeat(3 * 1024 * 1024) }));
         if (req.url === "/activeledger/s1") return res.end(JSON.stringify({ _id: "s1", _rev: "1-a" }));
+        if (req.url === "/activeledger/broken") {
+          res.statusCode = 500;
+          return res.end(JSON.stringify({ error: "internal", reason: "store detail not for output" }));
+        }
         res.statusCode = 404;
         res.end(JSON.stringify({ error: "not_found" }));
       });
@@ -536,6 +558,12 @@ describe("Node agent, slice 2 views", () => {
       expect((await request("/o/db/activeledger/%2e%2e")).status).to.equal(404);
       expect((await request("/o/db/activeledger/s1%3Avolatile")).status).to.equal(403);
       expect(storeHits).to.deep.equal([]);
+    });
+
+    it("answers a store error with 502 and none of its detail", async () => {
+      const r = await request("/o/db/activeledger/broken");
+      expect(r.status).to.equal(502);
+      expect(JSON.stringify(r.body)).to.not.include("not for output");
     });
 
     it("refuses a store answer over the size cap", async () => {

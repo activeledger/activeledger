@@ -34,8 +34,8 @@ export const DEFAULT_LIST_ROWS = 51;
 /** Largest response passed on from the store */
 export const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 
-/** A database name as the store accepts one (CouchDB rules) */
-const DB_NAME = /^[a-z][a-z0-9_$()+\-]{0,127}$/;
+/** A database name: lower-case letters, digits, `_` and `-` (the store's own names; others are refused) */
+const DB_NAME = /^[a-z][a-z0-9_\-]{0,127}$/;
 
 /**
  * Names under a database that are routes of the store, not documents:
@@ -45,8 +45,13 @@ const DB_NAME = /^[a-z][a-z0-9_$()+\-]{0,127}$/;
  */
 const RESERVED_IDS = new Set(["events", "umids", "transactions"]);
 
-/** Query keys `_all_docs` may carry, and nothing else */
-const LIST_KEYS = new Set(["startkey", "endkey", "key", "limit", "include_docs", "descending", "inclusive_end"]);
+/**
+ * Query keys `_all_docs` may carry, and nothing else: the ones the
+ * self-hosted store acts on. It reads `include_docs` and `descending` as
+ * any non-empty text, so only "true" is passed on (anything else is left out).
+ */
+const LIST_KEYS = new Set(["startkey", "endkey", "limit", "include_docs", "descending"]);
+const FLAG_KEYS = new Set(["include_docs", "descending"]);
 
 export type ProxyTarget = { kind: "dbs" | "info" | "list" | "doc"; path: string } | { refusal: string };
 
@@ -95,6 +100,7 @@ export const proxyTarget = (url: string): ProxyTarget => {
     const out = new URLSearchParams();
     for (const [k, v] of given) {
       if (!LIST_KEYS.has(k) || out.has(k)) return { refusal: `query key not accepted: ${k.slice(0, 32)}` };
+      if (FLAG_KEYS.has(k) && v !== "true") continue;
       out.set(k, v);
     }
     const limit = Number(out.get("limit") ?? DEFAULT_LIST_ROWS);

@@ -112,15 +112,15 @@ The page makes an Ed25519 key in the browser (WebCrypto, not extractable) and sh
 
 - What is written: each owner's first read of a route (with its result) in each hour; every `volatile.read`; refusals (unauthenticated up to 30 a minute, a failed request naming a pinned key up to 120 a minute and 30 for any one key, authenticated owners up to 120 a minute; the first volatile refusal of an owner and route in a minute is written, and the repeats are counted in one later entry; a minute that dropped any gets one `N refusals not logged` entry); `owner.add` and `owner.remove`, written by the agent; and at each start a `start` entry with the result of a full chain check.
 - A refusal records the key hash only when the key is pinned on this node; a request naming any other key is recorded as `claimed: "unpinned"`.
-- Only the agent writes the log. Every append takes `agent/audit.jsonl.lock` (mode 0644) and reads the last entry from the file. A lock whose process has gone, or that is older than 30 s by its modified time, is removed (only the one judged stale); a lock held by a live process makes the request fail at once with 503. Files are opened without following links and must be plain files with one link.
+- Only the agent writes the log. Every append takes `agent/audit.jsonl.lock` (mode 0644) and reads the last entry from the file. A stale lock (the rules are below) is removed, only the one judged stale; a lock held by a live process makes the request fail at once with 503. Files are opened without following links and must be plain files with one link.
 - An incomplete last line (a write cut short) is removed at the next start or append, and a `recovered` entry records how many bytes.
 - At 4 MiB the file is renamed to `audit.jsonl.<last seq, 12 digits>` and a new one started; its first entry's `prev` is the last hash of the segment before. Keep old segments: a missing one shows as a break.
 - `activeagent audit-verify` checks every segment. `GET /o/audit` checks only what was added since its last call and returns `chain: {ok, count, head: {seq, hash}, first, breaks: [...]}` with the entries, broken or not, and `fullVerify: {time, chain}`, the whole-chain check run at start (every segment) and each hour (the current file and any segment whose size, times or inode changed since `agent/audit.jsonl.verified` recorded it clean; every segment is read again a day after it was checked).
 - The chain cannot show lines removed from its end. The page keeps the last `{first, seq, hash}` it saw in the browser (`first` is the hash of entry 1) and warns when the head goes backwards or changes, or the log starts from another first entry; the warning stays until the Acknowledge button is used.
 
 - While the chain is broken (by the check at start, the hourly check, or the last `/o/audit` check) the page shows a warning at the top, `/o/whoami` and `/o/audit` return `chainBroken: true`, and volatile reads are refused. Approval routes added later are refused the same way.
-- An owners file that cannot be used (a link, not a plain file, too large, not JSON) pins no one and is written as `owners.unreadable`, once for each reason and again at most every 10 minutes.
-- The audit lock: one older than 30 s is stale; an empty or unreadable one after 2 s; one held by another user's process (the pid answers EPERM) after 5 s.
+- An owners file that is missing or cannot be used (a link, not a plain file, too large, not JSON) pins no one and is written as `owners.unreadable`, once for each reason and again at most every 10 minutes.
+- The audit lock is stale when it is older than 30 s by its modified time, when its process has gone or is this process, when it is empty or unreadable and older than 2 s, or when it is held by another user's process (the pid answers EPERM) and older than 5 s.
 
 ## Routes and where each reads from
 
@@ -167,11 +167,13 @@ The page has four tabs: Status (slice 1), Live, Explorer and Entry. Below 900 px
 |---|---|
 | `/o/db/_all_dbs` | `GET /_all_dbs` |
 | `/o/db/<db>` | `GET /<db>` |
-| `/o/db/<db>/_all_docs?…` | `GET /<db>/_all_docs`, with `startkey`, `endkey`, `key`, `limit`, `include_docs`, `descending` and `inclusive_end` only; `limit` defaults to 51 and is capped at 201 |
+| `/o/db/<db>/_all_docs?…` | `GET /<db>/_all_docs`, with `startkey`, `endkey`, `limit`, `include_docs` and `descending` only (the keys the store acts on; the two flags are passed on only as `true`); `limit` defaults to 51 and is capped at 201 |
 | `/o/db/<db>/<id>` | `GET /<db>/<id>` |
 
 - No write, delete, `_bulk_docs`, `_find`, `_raw`, `_changes`, maintenance or event-stream route exists. An id starting `_`, `events`, `umids` and `transactions` (store routes) are refused, as are `.`, `..`, an encoded `/` or `\`, and anything decoded more than once.
-- An answer over 2 MiB is refused with 502.
+- A database name is lower-case letters, digits, `_` and `-`.
+- An answer over 2 MiB, or a store error (5xx), is answered with 502.
+- Client addresses (`$remoteAddr`, `remoteAddr`, `ip`, at any depth) are left out of documents unless the node shows volatile data.
 - Volatile rows and database names are taken out of an answer unless the node shows volatile data; a path naming volatile data is refused as for every route.
 - The owner's first read of each kind in the hour is written to the audit log.
 - The page shows databases, streams and documents of the ledger, transactions and failures in the events database, a search by the start of an id, paging, and each document as JSON in a drawer. The full explorer page in read-only mode is not built yet (see the design).

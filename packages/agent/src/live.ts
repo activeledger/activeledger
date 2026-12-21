@@ -71,11 +71,14 @@ const HIDDEN = "[volatile hidden]";
 const MAX_TEXT = 64;
 const MAX_STREAMS = 16;
 
-/** A short, single-line label: control characters out, cut at MAX_TEXT */
-const text = (v: unknown): string | undefined => {
+/** Longest id kept whole (row ids, umids): the page shortens them and shows them whole in its drawer */
+const MAX_ID = 512;
+
+/** A single-line label: control, zero-width and direction characters out, cut at `max` */
+const text = (v: unknown, max = MAX_TEXT): string | undefined => {
   if (typeof v !== "string" || !v) return undefined;
-  const clean = v.replace(/[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁠-⁩﻿]/g, "");
-  return clean.length > MAX_TEXT ? `${clean.slice(0, MAX_TEXT - 1)}…` : clean;
+  const clean = v.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, "");
+  return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
 };
 
 const msFrom = (s: string): number | null => {
@@ -89,8 +92,8 @@ const msFrom = (s: string): number | null => {
  */
 export const reduceRow = (rawId: string, doc: any, volatile: boolean, now = Date.now()): LiveItem => {
   const id = String(rawId ?? "");
-  const shown = (v: unknown): string | undefined => {
-    const t = text(v);
+  const shown = (v: unknown, max = MAX_TEXT): string | undefined => {
+    const t = text(v, max);
     return t !== undefined && !volatile && ContractScope.mentionsVolatileSquashed(t) ? HIDDEN : t;
   };
   const colon = id.indexOf(":");
@@ -101,8 +104,8 @@ export const reduceRow = (rawId: string, doc: any, volatile: boolean, now = Date
     const item: LiveItem = {
       kind: prefix === "umid" ? "committed" : "failed",
       time: msFrom(ms ?? "") ?? now,
-      umid: shown(umid) ?? null,
-      id: shown(id) ?? "",
+      umid: shown(umid, MAX_ID) ?? null,
+      id: shown(id, MAX_ID) ?? "",
     };
     if (prefix === "umid" && doc && typeof doc === "object") {
       const revs = doc.revsOut && typeof doc.revsOut === "object" ? Object.keys(doc.revsOut) : [];
@@ -120,7 +123,7 @@ export const reduceRow = (rawId: string, doc: any, volatile: boolean, now = Date
     return item;
   }
   if (prefix === "resent") {
-    return { kind: "resent", time: now, umid: shown(rest) ?? null, id: shown(id) ?? "", to: shown(doc?.to) };
+    return { kind: "resent", time: now, umid: shown(rest, MAX_ID) ?? null, id: shown(id, MAX_ID) ?? "", to: shown(doc?.to, MAX_ID) };
   }
   // An event row: "<ms>-<seq>,<umid>" (the stream drops its "event:" prefix)
   const ev = /^(\d{10,})-\d+,(.+)$/.exec(prefix === "event" ? rest : id);
@@ -128,14 +131,14 @@ export const reduceRow = (rawId: string, doc: any, volatile: boolean, now = Date
     return {
       kind: "event",
       time: Number(ev[1]),
-      umid: shown(ev[2]) ?? null,
-      id: shown(id) ?? "",
+      umid: shown(ev[2], MAX_ID) ?? null,
+      id: shown(id, MAX_ID) ?? "",
       name: shown(doc?.name),
       contract: shown(doc?.contract),
       phase: shown(doc?.phase),
     };
   }
-  return { kind: "node", time: msFrom(rest) ?? now, umid: null, id: shown(id) ?? "", name: shown(doc?.name ?? doc?.event) };
+  return { kind: "node", time: msFrom(rest) ?? now, umid: null, id: shown(id, MAX_ID) ?? "", name: shown(doc?.name ?? doc?.event) };
 };
 
 /** A transaction and what was seen about it */

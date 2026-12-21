@@ -180,7 +180,10 @@ export class AgentServer {
     const now = Date.now();
     if (now - this.ownersRead > 2000) {
       try {
-        this.owners = loadOwners(nodePath(this.config, this.config.owners));
+        const ownersFile = nodePath(this.config, this.config.owners);
+        this.owners = loadOwners(ownersFile);
+        // No owners file pins no one: written like an unusable one
+        if (!fs.existsSync(ownersFile)) this.ownersUnreadable(now, "missing");
         this.recordOwnerChanges();
       } catch (e: any) {
         // A busy audit log is retried at the next read; a file that cannot be read pins no one
@@ -199,8 +202,8 @@ export class AgentServer {
   }
 
   /**
-   * An owners file that cannot be used (a link, not a plain file, too large,
-   * not JSON) pins no one; that is written to the audit log once for each
+   * An owners file that is missing or cannot be used (a link, not a plain
+   * file, too large, not JSON) pins no one; that is written to the audit log once for each
    * reason, and again at most every OWNERS_UNREADABLE_REPEAT_MS.
    */
   private ownersUnreadable(now: number, reason: string): void {
@@ -555,8 +558,14 @@ export class AgentServer {
     } else {
       try {
         const r = await storeGet(port, target.path);
-        status = r.status;
-        body = filterProxied(target.kind, r.body, this.volatileExposed());
+        if (r.status >= 500) {
+          // The store's own failure is not passed on as this agent's
+          status = 502;
+          body = { error: "store not readable", detail: `status ${r.status}` };
+        } else {
+          status = r.status;
+          body = filterProxied(target.kind, r.body, this.volatileExposed());
+        }
       } catch (e: any) {
         status = 502;
         body = { error: "store not readable", detail: String(e?.message ?? e).slice(0, 120) };
