@@ -117,6 +117,62 @@ activeupdate catalog-verify --catalog catalog.json --config /etc/activeledger/up
 
 The private key is read from the file named; it is neither stored nor printed. One Ed25519 signature covers the whole catalog without its `signatures` field. An entry may carry `validFrom` and `validUntil` (ISO times). Each `npm-package` entry carries `shrinkwrap`, the sha256 (hex) of the `npm-shrinkwrap.json` inside its tarball (`sha256sum npm-shrinkwrap.json` in the packed package).
 
+### A catalog entry, end to end
+
+The release run makes the `npm-shrinkwrap.json` of the engine and the agent with `scripts/make-shrinkwrap.mjs` and prints its sha256 (see `docs/design/2026-12-21-release-shrinkwrap.md` in the Activeledger repository). The release holder then, on a machine that holds a signing key:
+
+1. Once, make a signing key and give its public half to the node operators, who pin it in `catalog.signers`:
+
+   ```
+   openssl genpkey -algorithm ed25519 -out signer.pem
+   openssl pkey -in signer.pem -pubout -out signer.pub.pem
+   ```
+
+2. Fetch the published tarball and read the two hashes from it, not from the build:
+
+   ```
+   npm pack @activeledger/activeledger@5.15.0
+   # integrity: must equal what the registry says
+   echo "sha512-$(openssl dgst -sha512 -binary activeledger-activeledger-5.15.0.tgz | base64 -w0)"
+   npm view @activeledger/activeledger@5.15.0 dist.integrity
+   # shrinkwrap: the sha256 of the file inside, as the release run printed it
+   tar -xzOf activeledger-activeledger-5.15.0.tgz package/npm-shrinkwrap.json | sha256sum
+   ```
+
+   A tarball with no `package/npm-shrinkwrap.json` cannot be installed by the updater; do not list it.
+
+3. Write the catalog with a `sequence` above the last one published (the updater refuses a lower one, and a different catalog with the same one):
+
+   ```json
+   {
+     "schemaVersion": 0,
+     "sequence": 7,
+     "issuedAt": "2026-12-21T09:00:00Z",
+     "expiresAt": "2027-01-21T09:00:00Z",
+     "revoked": [],
+     "entries": [
+       { "component": "engine", "kind": "npm-package", "version": "5.15.0", "target": "linux-x64-node24",
+         "integrity": "sha512-...", "shrinkwrap": "<sha256 hex>", "notes": "What changed, for the owners" }
+     ],
+     "signatures": []
+   }
+   ```
+
+   Keep earlier entries a node may still need, and list a withdrawn release in `revoked` (`{component, version}`) rather than only removing it: a node that installed it then refuses "return to previous" to it.
+
+4. Each signer signs, in turn, then check it as a node would:
+
+   ```
+   activeupdate catalog-sign --catalog catalog.json --key signer.pem --signer r1
+   activeupdate catalog-verify --catalog catalog.json --signers signers.json --threshold 2
+   ```
+
+   `signers.json` is the `[{id, publicPem}]` list the nodes pin. Any change to the catalog after signing invalidates every signature.
+
+5. Publish it where the nodes read it: the `catalog.url` they fetch (https), or copy it to each host's root-owned `catalog.file`. The owners then see the release in the dashboard's Updates page.
+
+The shrinkwrap pins every dependency to `https://registry.npmjs.org/`. An updater whose `registry` is another host (a private mirror) refuses it, since every dependency must resolve to its own `registry`; such a host needs releases whose shrinkwrap was made with `--registry <its mirror>`.
+
 ## systemd units
 
 The updater runs as the node user; it restarts the node through commands the node user may run on its own user unit, so no sudoers entry is needed.
