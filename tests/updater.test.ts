@@ -5,7 +5,7 @@ import * as http from "http";
 import * as https from "https";
 import * as os from "os";
 import * as path from "path";
-import { generateKeyPairSync, sign } from "crypto";
+import { createHash, generateKeyPairSync, sign } from "crypto";
 import { execFileSync } from "child_process";
 import { parseActionWindows, AuditLog, AGENT_DEFAULTS, UpdatesClient, loginChallenge } from "../packages/agent/src/agent";
 import {
@@ -48,6 +48,7 @@ import {
 } from "../packages/updater/src/updater";
 import { FAKE_CTL, FAKE_NPM, STUB_HANDLER, SoftPasskey, shrinkwrapOf, integrityOf, listen, makeApproval, makeTgz, packageTgz, selfSignedCert, writePasskeys } from "./updater/fixtures";
 import { ActiveLogger } from "../packages/logger/src/index";
+import { startCodeloadProxy } from "./helpers/codeload-proxy";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "activeupdate-"));
 const ed = () => {
@@ -121,6 +122,11 @@ const CONFIG_REFUSALS = (ok: any): [any, string][] => [
   [{ ...ok, health: { ...ok.health, ownerCheck: "no" } }, "health.ownerCheck must be true or false"],
   [{ ...ok, socket: "", host: "127.0.0.1", port: 7000 }, "tcpSecret (32 characters or more) is required"],
   [{ ...ok, socket: "", host: "127.0.0.1", port: 7000, tcpSecret: "short" }, "tcpSecret (32 characters or more) is required"],
+  [{ ...ok, registryExtraHosts: "codeload.github.com" }, "registryExtraHosts must be a list of host names"],
+  [{ ...ok, registryExtraHosts: ["https://codeload.github.com"] }, "registryExtraHosts must be a list of host names"],
+  [{ ...ok, registryExtraHosts: ["codeload.github.com:443"] }, "registryExtraHosts must be a list of host names"],
+  [{ ...ok, registryExtraHosts: ["*.github.com"] }, "registryExtraHosts must be a list of host names"],
+  [{ ...ok, registryExtraHosts: ["127.0.0.1"] }, "registryExtraHosts must be a list of host names"],
 ];
 
 const baseCatalog = (entries: Partial<CatalogEntry>[], over: Partial<Catalog> = {}): Catalog => ({
@@ -410,6 +416,67 @@ describe("Updater (activeupdate)", () => {
       expect(fs.existsSync(path.join(r.dir, "node_modules", ...ENGINE.split("/"), "package.json"))).to.equal(true);
     });
 
+    it("installs with the real npm ci a dependency pinned to a codeload.github.com archive, from that exact URL, and refuses changed bytes", async function () {
+      this.timeout(60000);
+      const dir = tmp();
+      // A TLS server named codeload.github.com, 127.0.0.1 and localhost, trusted only by this npmrc's cafile, reached
+      // through a CONNECT proxy that tunnels codeload.github.com:443 and nothing else (tests/helpers/codeload-proxy.ts)
+      const key = path.join(dir, "key.pem");
+      const cert = path.join(dir, "cert.pem");
+      execFileSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", key, "-out", cert, "-days", "2", "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1,DNS:localhost,DNS:codeload.github.com"], { stdio: "ignore" });
+      const commit = "9ec36de7709996c58dce03d63796216c90a17136";
+      const archive = makeTgz([
+        { name: `sock-${commit}/package.json`, data: JSON.stringify({ name: "sock", version: "20.71.0" }) },
+        { name: `sock-${commit}/index.js`, data: "module.exports = 'sock';\n" },
+      ]);
+      let serve = archive;
+      const seen: string[] = [];
+      const server = https.createServer({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) }, (req, res) => {
+        seen.push(`${req.headers.host} ${req.url}`);
+        if (req.url === `/example/sock/tar.gz/${commit}`) return res.end(serve);
+        res.writeHead(404).end();
+      });
+      const port = await listen(server);
+      const proxy = await startCodeloadProxy(port);
+      try {
+        const registry = `https://127.0.0.1:${port}`;
+        const url = `https://codeload.github.com/example/sock/tar.gz/${commit}`;
+        const npmrc = path.join(dir, "updater.npmrc");
+        fs.writeFileSync(npmrc, `registry=${registry}/\ncafile=${cert}\nhttps-proxy=${proxy.url}\nnoproxy=127.0.0.1,localhost\nfetch-retries=0\n`);
+        const release = (v: string) => {
+          const shrinkwrap = JSON.stringify({ name: ENGINE, version: v, lockfileVersion: 3, requires: true, packages: { "": { name: ENGINE, version: v, dependencies: { sock: url } }, "node_modules/sock": { version: "20.71.0", resolved: url, integrity: integrityOf(archive) } } });
+          const t = path.join(dir, `${v}.tgz`);
+          fs.writeFileSync(t, makeTgz([{ name: "package/package.json", data: JSON.stringify({ name: ENGINE, version: v, dependencies: { sock: url } }) }, { name: "package/npm-shrinkwrap.json", data: shrinkwrap }]));
+          return { tarball: t, integrity: integrityOf(fs.readFileSync(t)), shrinkwrap: createHash("sha256").update(shrinkwrap).digest("hex") };
+        };
+        const root = path.join(dir, "install");
+        fs.mkdirSync(root);
+        const install = (v: string, extra: string[]) => installRelease({ npm: ["npm"], installRoot: root, component: "engine", packageName: ENGINE, version: v, ...release(v), registry, npmrc, registryExtraHosts: extra, timeoutMs: 50000 });
+        // Not on the allow-list: refused before npm runs
+        let m = "";
+        await install("5.15.0", []).catch((e) => (m = e.message));
+        expect(m).to.include("does not resolve to");
+        expect(seen).to.deep.equal([]);
+        const r = await install("5.15.0", ["codeload.github.com"]).catch((e) => {
+          throw new Error(`${e.message}: ${(e.output ?? []).join(" | ")}`);
+        });
+        expect(fs.readFileSync(path.join(r.dir, "node_modules", ...ENGINE.split("/"), "node_modules", "sock", "index.js"), "utf8")).to.include("sock");
+        // npm asked codeload.github.com for the archive by its own URL, through the tunnel; nothing was moved onto the registry host
+        expect(seen.filter((l) => l.includes("/tar.gz/"))).to.deep.equal([`codeload.github.com /example/sock/tar.gz/${commit}`]);
+        expect(proxy.log).to.deep.equal(["CONNECT codeload.github.com:443"]);
+        // The archive changed upstream: npm ci fails on the sha512 and no release folder is left
+        serve = Buffer.concat([archive, Buffer.from("x")]);
+        m = "";
+        await install("5.16.0", ["codeload.github.com"]).catch((e) => (m = `${e.message} ${(e.output ?? []).join(" ")}`));
+        expect(m).to.include("npm ci ended with code");
+        expect(m).to.match(/EINTEGRITY|integrity/i);
+        expect(fs.readdirSync(path.join(root, "releases", "engine")).filter((d) => d.startsWith("5.16.0") && !d.includes(".cache-"))).to.deep.equal([]);
+      } finally {
+        server.close();
+        proxy.server.close();
+      }
+    });
+
     it("accepts only a lockfile whose every dependency comes from the registry over https with a sha512 integrity", () => {
       const sri = `sha512-${"A".repeat(86)}==`;
       const lock = (dep: any) => ({ lockfileVersion: 3, packages: { "": { name: "x" }, "node_modules/dep": dep } });
@@ -421,6 +488,31 @@ describe("Updater (activeupdate)", () => {
       expect(lockfileRefusal(lock({ resolved: "git+ssh://git@example/dep.git", integrity: sri }), REGISTRY)).to.include("does not resolve to");
       expect(lockfileRefusal({ lockfileVersion: 1, dependencies: {} }, REGISTRY)).to.include("lockfileVersion 2 or later");
       expect(lockfileRefusal(lock({}), "http://registry.example")).to.equal("the registry must be https");
+      // registryExtraHosts: a listed host with sha512; on codeload.github.com only the archive of a full commit
+      const commit = "9ec36de7709996c58dce03d63796216c90a17136";
+      const codeload = `https://codeload.github.com/uNetworking/uWebSockets.js/tar.gz/${commit}`;
+      const extra = ["codeload.github.com"];
+      expect(lockfileRefusal(lock({ resolved: codeload, integrity: sri }), REGISTRY)).to.include("does not resolve to");
+      expect(lockfileRefusal(lock({ resolved: codeload, integrity: sri }), REGISTRY, extra)).to.equal(undefined);
+      expect(lockfileRefusal(lock({ resolved: codeload }), REGISTRY, extra)).to.include("no sha512 integrity");
+      for (const bad of [
+        codeload.replace("https:", "http:"),
+        codeload.replace("codeload.github.com", "codeload.github.com:8443"),
+        codeload.replace("https://", "https://user@"),
+        `${codeload}?x=1`,
+        `${codeload}#x`,
+        codeload.slice(0, -1),
+        codeload.replace("/tar.gz/", "/zip/"),
+        `https://codeload.github.com/uNetworking/uWebSockets.js/tar.gz/master`,
+        `https://codeload.github.com/a/b/c/tar.gz/${commit}`,
+        `https://github.com/uNetworking/uWebSockets.js/archive/${commit}.tar.gz`,
+        `https://codeload.github.com.evil.example/uNetworking/uWebSockets.js/tar.gz/${commit}`,
+      ]) {
+        expect(lockfileRefusal(lock({ resolved: bad, integrity: sri }), REGISTRY, extra), bad).to.include("does not resolve to");
+      }
+      // Another listed host: any plain https URL on it
+      expect(lockfileRefusal(lock({ resolved: "https://files.example/dep.tgz", integrity: sri }), REGISTRY, ["files.example"])).to.equal(undefined);
+      expect(lockfileRefusal(lock({ resolved: "https://files.example/dep.tgz", integrity: sri }), REGISTRY, extra)).to.include("or an allowed archive on codeload.github.com");
     });
   });
 

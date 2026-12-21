@@ -117,11 +117,31 @@ export const releaseComplete = (dir: string): { version: string; integrity: stri
  * renamed when complete; an existing complete folder for the same version
  * and integrity is reused.
  */
+/** GitHub's archive of one commit: https://codeload.github.com/<owner>/<repo>/tar.gz/<40-hex commit> */
+const CODELOAD_PATH = /^\/[A-Za-z0-9-]+\/[A-Za-z0-9._-]+\/tar\.gz\/[0-9a-f]{40}$/;
+
+/** Whether `resolved` is a plain https URL on one of `extraHosts` (for codeload.github.com, the archive of a full commit) */
+const onExtraHost = (resolved: string, extraHosts: string[]): boolean => {
+  if (!extraHosts.length) return false;
+  let u: URL;
+  try {
+    u = new URL(resolved);
+  } catch {
+    return false;
+  }
+  if (u.protocol !== "https:" || u.port || u.username || u.password || u.search || u.hash || !extraHosts.includes(u.hostname)) return false;
+  if (`https://${u.hostname}${u.pathname}` !== resolved) return false;
+  return u.hostname !== "codeload.github.com" || CODELOAD_PATH.test(u.pathname);
+};
+
 /**
  * Why a lockfile is refused: every dependency must come from the configured
  * registry over HTTPS with a sha512 integrity, so npm ci verifies each fetch.
+ * A host in `extraHosts` (the root-owned registryExtraHosts) is accepted
+ * too, with the same sha512 rule; on codeload.github.com only the archive
+ * of a full 40-hex commit.
  */
-export const lockfileRefusal = (lock: any, registry: string): string | undefined => {
+export const lockfileRefusal = (lock: any, registry: string, extraHosts: string[] = []): string | undefined => {
   if (!lock || typeof lock !== "object" || !lock.packages || typeof lock.packages !== "object") return "the lockfile has no packages (lockfileVersion 2 or later is required)";
   const base = registry.replace(/\/+$/, "") + "/";
   if (!base.startsWith("https://")) return "the registry must be https";
@@ -129,7 +149,9 @@ export const lockfileRefusal = (lock: any, registry: string): string | undefined
     if (where === "") continue;
     if (entry?.link) return `${where.slice(0, 200)} is a link, not a registry package`;
     if (entry?.inBundle) continue;
-    if (typeof entry?.resolved !== "string" || !entry.resolved.startsWith(base)) return `${where.slice(0, 200)} does not resolve to ${base}`;
+    if (typeof entry?.resolved !== "string" || !(entry.resolved.startsWith(base) || onExtraHost(entry.resolved, extraHosts))) {
+      return `${where.slice(0, 200)} does not resolve to ${base}${extraHosts.length ? ` or an allowed archive on ${extraHosts.join(", ")}` : ""}`;
+    }
     if (typeof entry?.integrity !== "string" || !/^sha512-[A-Za-z0-9+/]{86}==$/.test(entry.integrity)) return `${where.slice(0, 200)} has no sha512 integrity`;
   }
   return undefined;
@@ -147,6 +169,8 @@ export const installRelease = async (opts: {
   /** The registry dependencies come from, and the root-owned npmrc that pins it */
   registry: string;
   npmrc: string;
+  /** registryExtraHosts from the root-owned config */
+  registryExtraHosts?: string[];
   tarball: string;
   timeoutMs: number;
 }): Promise<{ dir: string; already: boolean; output: string[] }> => {
@@ -184,14 +208,16 @@ export const installRelease = async (opts: {
     } catch {
       fail("the package's npm-shrinkwrap.json is not JSON");
     }
-    const refused = lockfileRefusal(lock, opts.registry);
+    const refused = lockfileRefusal(lock, opts.registry, opts.registryExtraHosts ?? []);
     if (refused) fail(`npm-shrinkwrap.json: ${refused}`);
     // npm reads only the root-owned npmrc (as its user config): no other user or global config, no npm_config_* from the environment.
     // The global config is the empty /dev/null: npm 11 refuses to load one file as both user and global config.
+    // --replace-registry-host=never: npm fetches each URL as the checked lockfile names it. With "always" npm would move
+    // every https URL, a codeload.github.com archive too, onto the registry host, where it does not exist.
     const env: NodeJS.ProcessEnv = {};
     for (const [k, v] of Object.entries(process.env)) if (!/^npm_/i.test(k)) env[k] = v;
     Object.assign(env, { npm_config_userconfig: opts.npmrc, npm_config_globalconfig: EMPTY_CONFIG, npm_config_cache: cache, npm_config_ignore_scripts: "true", npm_config_audit: "false", npm_config_fund: "false", npm_config_update_notifier: "false" });
-    const argv = [...opts.npm, "ci", "--ignore-scripts", "--omit=dev", "--no-audit", "--no-fund", "--userconfig", opts.npmrc, "--globalconfig", EMPTY_CONFIG, "--registry", opts.registry, "--replace-registry-host=always", "--cache", cache];
+    const argv = [...opts.npm, "ci", "--ignore-scripts", "--omit=dev", "--no-audit", "--no-fund", "--userconfig", opts.npmrc, "--globalconfig", EMPTY_CONFIG, "--registry", opts.registry, "--replace-registry-host=never", "--cache", cache];
     const r = await runCommand(argv, { timeoutMs: opts.timeoutMs, env, cwd: pkgDir, maxOutputBytes: 4 * 1024 * 1024 });
     const output = tail(`${r.stdout}\n${r.stderr}`);
     if (r.code !== 0) fail(`npm ci ended with ${r.timedOut ? "a timeout" : `code ${r.code}`}`, output);

@@ -4,7 +4,9 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { createHash } from "crypto";
+import { spawnSync } from "child_process";
 import { lockfileRefusal } from "../packages/updater/src/install";
+import { makeTgz } from "./updater/fixtures";
 
 // scripts/make-shrinkwrap.mjs on a fake workspace: package a depends on its sibling b and on third-party packages
 const root = path.join(__dirname, "..");
@@ -104,6 +106,100 @@ describe("scripts/make-shrinkwrap.mjs", () => {
     expect(doc.packages["node_modules/sock"]).to.include({ resolved: `${MIRROR}/sock/-/sock-3.0.0.tgz`, integrity: sri("sock bytes") });
     expect(doc.packages["node_modules/@x/b"].dependencies.sock).to.equal("3.0.0");
     expect(lockfileRefusal(doc, MIRROR)).to.equal(undefined);
+  });
+
+  describe("a git dependency pinned to a commit on github.com", () => {
+    const commit = "9ec36de7709996c58dce03d63796216c90a17136";
+    const url = `https://codeload.github.com/example/sock/tar.gz/${commit}`;
+    const archive = (name = "sock", version = "3.0.0") =>
+      makeTgz([
+        { name: `sock-${commit}/package.json`, data: JSON.stringify({ name, version }) },
+        { name: `sock-${commit}/index.js`, data: "x" },
+      ]);
+    const gitWorkspace = (resolved = `git+ssh://git@github.com/example/sock.git#${commit}`) =>
+      workspace({ "packages/b": { name: "@x/b", version: "1.2.3", dependencies: { left: "^2.0.0", sock: `github:example/sock#${commit}` } }, "node_modules/sock": { version: "3.0.0", resolved, license: "Apache-2.0" } });
+
+    it("reads the pin from the lockfile's git URL forms, and only for a full commit on github.com", () => {
+      const pin = { owner: "example", repo: "sock", commit, url };
+      expect(mod.githubPin(`git+ssh://git@github.com/example/sock.git#${commit}`)).to.deep.equal(pin);
+      expect(mod.githubPin(`git+https://github.com/example/sock.git#${commit}`)).to.deep.equal(pin);
+      expect(mod.githubPin(`github:example/sock#${commit}`)).to.deep.equal(pin);
+      expect(mod.githubPin("git+ssh://git@github.com/example/sock.git#0123456789abcdef")).to.equal(undefined);
+      expect(mod.githubPin(`git+ssh://git@gitlab.com/example/sock.git#${commit}`)).to.equal(undefined);
+      expect(mod.githubPin(`git+ssh://git@github.com/example/sock.git#v1.0.0`)).to.equal(undefined);
+      expect(mod.githubPin(undefined)).to.equal(undefined);
+    });
+
+    it("pins GitHub's archive of the commit by its sha512 and names it by that URL where the dependants named the git spec", async () => {
+      const { dir, packed } = gitWorkspace();
+      const pkg = path.join(dir, "packages", "a");
+      // Without the archive's hash the sync form says which archives it needs
+      let needed: any;
+      try {
+        mod.makeShrinkwrap({ root: dir, packageDir: pkg, packed, registry: MIRROR });
+      } catch (e: any) {
+        needed = e;
+      }
+      expect(needed.code).to.equal("GIT_TARBALLS_NEEDED");
+      expect(needed.needed).to.deep.equal([{ name: "sock", version: "3.0.0", owner: "example", repo: "sock", commit, url }]);
+      // Downloaded twice, the same bytes both times
+      const asked: string[] = [];
+      const bytes = archive();
+      const r = await mod.makeShrinkwrapFetching({ root: dir, packageDir: pkg, packed, registry: MIRROR, fetchBytes: async (u: string) => (asked.push(u), bytes) });
+      expect(asked).to.deep.equal([url, url]);
+      const doc = JSON.parse(r.json);
+      expect(doc.packages["node_modules/sock"]).to.deep.equal({ version: "3.0.0", resolved: url, license: "Apache-2.0", integrity: sri(bytes as any) });
+      expect(doc.packages["node_modules/@x/b"].dependencies.sock).to.equal(url);
+      expect(r.gitPins).to.deep.equal([{ name: "sock", version: "3.0.0", owner: "example", repo: "sock", commit, url, integrity: sri(bytes as any) }]);
+      expect(r.substituted).to.deep.equal([]);
+      // The updater takes it only with codeload.github.com in registryExtraHosts
+      expect(lockfileRefusal(doc, MIRROR)).to.include("node_modules/sock does not resolve to");
+      expect(lockfileRefusal(doc, MIRROR, ["codeload.github.com"])).to.equal(undefined);
+      // The same bytes from a file, offline: the same shrinkwrap; with or without the owner/repo#commit prefix
+      const file = path.join(dir, "sock.tar.gz");
+      fs.writeFileSync(file, bytes);
+      const none = async () => {
+        throw new Error("no download expected");
+      };
+      for (const gitTarballs of [[{ file }], [{ pin: `example/sock#${commit}`, file }]]) {
+        expect((await mod.makeShrinkwrapFetching({ root: dir, packageDir: pkg, packed, registry: MIRROR, gitTarballs, fetchBytes: none })).json).to.equal(r.json);
+      }
+    });
+
+    it("refuses an archive that changed between two downloads, holds another package, or is not a tarball", async () => {
+      const { dir, packed } = gitWorkspace(`github:example/sock#${commit}`);
+      const pkg = path.join(dir, "packages", "a");
+      let n = 0;
+      const changing = async () => (n++ ? Buffer.concat([archive(), Buffer.from([n])]) : archive());
+      let m = "";
+      await mod.makeShrinkwrapFetching({ root: dir, packageDir: pkg, packed, fetchBytes: changing }).catch((e: any) => (m = e.message));
+      expect(m).to.include("gave different bytes on two downloads");
+      m = "";
+      await mod.makeShrinkwrapFetching({ root: dir, packageDir: pkg, packed, fetchBytes: async () => archive("other", "3.0.0") }).catch((e: any) => (m = e.message));
+      expect(m).to.include("holds other@3.0.0, not sock@3.0.0");
+      const file = path.join(dir, "junk.tgz");
+      fs.writeFileSync(file, "not a tarball");
+      m = "";
+      await mod.makeShrinkwrapFetching({ root: dir, packageDir: pkg, packed, gitTarballs: [{ file }] }).catch((e: any) => (m = e.message));
+      expect(m).to.include("cannot be read");
+      m = "";
+      await mod.makeShrinkwrapFetching({ root: dir, packageDir: pkg, packed, gitTarballs: [{ file }, { file }] }).catch((e: any) => (m = e.message));
+      expect(m).to.include("is for one archive");
+    });
+
+    it("the command line takes --git-tarball and writes --report", () => {
+      const { dir, packed } = gitWorkspace();
+      const file = path.join(dir, "sock.tar.gz");
+      fs.writeFileSync(file, archive());
+      const out = path.join(dir, "sw.json");
+      const report = path.join(dir, "report.json");
+      const r = spawnSync(process.execPath, [path.join(root, "scripts", "make-shrinkwrap.mjs"), "--root", dir, "--package", path.join(dir, "packages", "a"), "--packed", packed, "--out", out, "--git-tarball", `example/sock#${commit}=${file}`, "--report", report], { encoding: "utf8" });
+      expect(r.status, r.stderr).to.equal(0);
+      expect(r.stderr).to.include(`pinned to GitHub's archive (not published anywhere): sock@3.0.0 = example/sock commit ${commit}`);
+      const rep = JSON.parse(fs.readFileSync(report, "utf8"));
+      expect(rep.sha256).to.equal(r.stdout.split(" ")[0]);
+      expect(rep.gitPins[0]).to.include({ owner: "example", repo: "sock", commit, url });
+    });
   });
 
   it("verifies after publishing that every sibling's integrity is the registry's", async () => {

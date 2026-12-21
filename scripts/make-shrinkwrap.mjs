@@ -23,12 +23,22 @@
  * package's devDependencies are written too, marked "dev": true: npm ci
  * checks the lockfile against every dependency the package.json lists and
  * asks the registry for any it lacks, even when it will not install them.
- * A dependency the lockfile resolves outside the registry (a git
+ * A git dependency pinned to a full 40-hex commit on github.com (the
+ * engine's uWebSockets.js) is written as GitHub's archive of that commit,
+ * https://codeload.github.com/<owner>/<repo>/tar.gz/<commit>, with the
+ * sha512 of that archive: downloaded twice here, and refused unless both
+ * downloads have the same bytes and its package.json has the lockfile's
+ * name and version. `--git-tarball [<owner>/<repo>#<commit>=]<file>` uses
+ * a file instead of the download (offline, tests); without the prefix it
+ * stands for the only such dependency. Nothing is published; the updater
+ * must list codeload.github.com in `registryExtraHosts`. Each pin is
+ * printed on stderr and, with `--report <file>`, written there as JSON.
+ * Any other dependency the lockfile resolves outside the registry (a git
  * URL) is refused, unless `--packed` holds a tarball for it by name and
  * version, which is then pinned like a sibling (the release holder must
  * publish that tarball to the registry too).
  *
- *   node scripts/make-shrinkwrap.mjs --package packages/agent --packed <dir> [--registry https://registry.npmjs.org] [--out <file>]
+ *   node scripts/make-shrinkwrap.mjs --package packages/agent --packed <dir> [--registry https://registry.npmjs.org] [--out <file>] [--git-tarball [<owner>/<repo>#<commit>=]<file>] [--report <file>]
  *   node scripts/make-shrinkwrap.mjs --verify packages/agent/npm-shrinkwrap.json [--registry https://registry.npmjs.org]
  *
  * Without --out the file is written into the package folder. The sha256
@@ -36,6 +46,7 @@
  */
 import { createHash } from "crypto";
 import { existsSync, readFileSync, writeFileSync } from "fs";
+import { gunzipSync } from "zlib";
 import { join, relative, resolve } from "path";
 import { pathToFileURL } from "url";
 
@@ -50,6 +61,35 @@ export const packedName = (name, version) => `${name.replace(/^@/, "").replace("
 export const tarballUrl = (registry, name, version) => `${registry.replace(/\/+$/, "")}/${name}/-/${name.split("/").pop()}-${version}.tgz`;
 
 export const integrityOf = (bytes) => `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
+
+/** GitHub's archive of a git dependency pinned to a full commit on github.com, or undefined */
+export const githubPin = (resolved) => {
+  const m = /^(?:git\+ssh:\/\/git@github\.com\/|git\+https:\/\/github\.com\/|github:)([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?#([0-9a-f]{40})$/.exec(String(resolved ?? ""));
+  if (!m) return undefined;
+  const [, owner, repo, commit] = m;
+  return { owner, repo, commit, url: `https://codeload.github.com/${owner}/${repo}/tar.gz/${commit}` };
+};
+
+/** The package.json at the top folder of a .tar.gz (npm pack's package/, GitHub's <repo>-<commit>/) */
+export const tarballManifest = (bytes) => {
+  const tar = gunzipSync(bytes);
+  let longName;
+  for (let at = 0; at + 512 <= tar.length; ) {
+    const h = tar.subarray(at, at + 512);
+    if (h.every((b) => b === 0)) break;
+    const field = (o, n) => h.subarray(o, o + n).toString("utf8").replace(/\0.*$/s, "");
+    const size = parseInt(field(124, 12).trim() || "0", 8);
+    const type = String.fromCharCode(h[156] || 48);
+    const prefix = field(345, 155);
+    const name = longName ?? (prefix ? `${prefix}/${field(0, 100)}` : field(0, 100));
+    longName = undefined;
+    const body = tar.subarray(at + 512, at + 512 + size);
+    if (type === "L") longName = body.toString("utf8").replace(/\0.*$/s, "");
+    else if (type === "0" && /^[^/]+\/package\.json$/.test(name)) return JSON.parse(body.toString("utf8"));
+    at += 512 + Math.ceil(size / 512) * 512;
+  }
+  throw new Error("the archive has no package.json in its top folder");
+};
 
 /** Where node finds `name` from the lockfile location `from`: the nearest node_modules above it */
 const resolveIn = (packages, from, name) => {
@@ -69,7 +109,7 @@ const sortKeys = (o) => Object.fromEntries(Object.keys(o).sort().map((k) => [k, 
  * Builds the shrinkwrap for one workspace package. Returns the JSON text,
  * its sha256, and the dependencies pinned from `packed` instead of the lockfile.
  */
-export const makeShrinkwrap = ({ root, packageDir, packed, registry = NPMJS }) => {
+export const makeShrinkwrap = ({ root, packageDir, packed, registry = NPMJS, gitIntegrity = {} }) => {
   const base = registry.replace(/\/+$/, "") + "/";
   if (!base.startsWith("https://")) throw new Error(`the registry must be https (${registry})`);
   const lock = readJson(join(root, "package-lock.json"));
@@ -164,6 +204,8 @@ export const makeShrinkwrap = ({ root, packageDir, packed, registry = NPMJS }) =
   }
 
   const substituted = [];
+  const gitPins = [];
+  const gitNeeded = [];
   const out = {};
   const exactSpecs = new Map();
   for (const [at, key] of placed) {
@@ -180,8 +222,17 @@ export const makeShrinkwrap = ({ root, packageDir, packed, registry = NPMJS }) =
       entry = { ...e };
       for (const k of ["dev", "devOptional", "peer", "optional", "extraneous", "inBundle", "link"]) delete entry[k];
       const realName = e.name ?? name;
+      const pin = githubPin(e.resolved);
       if (typeof e.resolved === "string" && e.resolved.startsWith(NPMJS) && /^sha512-/.test(e.integrity ?? "")) {
         entry.resolved = base + e.resolved.slice(NPMJS.length);
+      } else if (pin) {
+        // GitHub's archive of the pinned commit, by its sha512; dependants name it by that URL
+        const integrity = gitIntegrity[pin.url];
+        if (!integrity) gitNeeded.push({ name: realName, version: e.version, ...pin });
+        entry.resolved = pin.url;
+        entry.integrity = integrity;
+        exactSpecs.set(key, pin.url);
+        gitPins.push({ name: realName, version: e.version, ...pin, integrity });
       } else {
         const integrity = fromPacked(realName, e.version);
         if (!integrity) throw new Error(`${name}@${e.version} resolves to ${e.resolved ?? "nothing"}, not the registry; the updater installs only registry packages with a sha512 integrity. Publish it to the registry, or give its npm pack tarball in --packed`);
@@ -213,13 +264,69 @@ export const makeShrinkwrap = ({ root, packageDir, packed, registry = NPMJS }) =
     if (!out[at].dependencies) delete out[at].dependencies;
   }
 
+  if (gitNeeded.length) {
+    throw Object.assign(new Error(`the GitHub archive of ${gitNeeded.map((g) => `${g.owner}/${g.repo}#${g.commit}`).join(", ")} is needed for its sha512`), { code: "GIT_TARBALLS_NEEDED", needed: gitNeeded });
+  }
+
   const rootEntry = { name: self.name, version: self.version };
   for (const k of ["license", "dependencies", "optionalDependencies", "peerDependencies", "devDependencies", "bin", "engines"]) if (self[k] !== undefined) rootEntry[k] = self[k];
   const sorted = { "": rootEntry, ...sortKeys(out) };
   const doc = { name: self.name, version: self.version, lockfileVersion: 3, requires: true, packages: sorted };
   const json = JSON.stringify(doc, null, 2) + "\n";
   const devCount = Object.values(out).filter((e) => e.dev).length;
-  return { json, sha256: createHash("sha256").update(json).digest("hex"), substituted, count: Object.keys(out).length - devCount, devCount };
+  return { json, sha256: createHash("sha256").update(json).digest("hex"), substituted, gitPins, count: Object.keys(out).length - devCount, devCount };
+};
+
+const MAX_ARCHIVE_BYTES = 256 * 1024 * 1024;
+
+const defaultFetchBytes = async (url) => {
+  const r = await fetch(url, { redirect: "follow", headers: { "cache-control": "no-cache" } });
+  if (!r.ok) throw new Error(`${url} answered ${r.status}`);
+  if (!String(r.url).startsWith("https://")) throw new Error(`${url} redirected to ${r.url}, not https`);
+  const bytes = Buffer.from(await r.arrayBuffer());
+  if (bytes.length > MAX_ARCHIVE_BYTES) throw new Error(`${url} is over ${MAX_ARCHIVE_BYTES} bytes`);
+  return bytes;
+};
+
+/**
+ * makeShrinkwrap, with the sha512 of each GitHub archive it needs: from a
+ * `gitTarballs` file ([{ pin?: "owner/repo#commit", file }]; one without
+ * `pin` stands for the only archive needed), or downloaded twice, the two
+ * downloads required to be the same bytes. The archive's package.json must
+ * have the lockfile's name and version.
+ */
+export const makeShrinkwrapFetching = async ({ gitTarballs = [], fetchBytes = defaultFetchBytes, ...opts }) => {
+  const gitIntegrity = {};
+  for (;;) {
+    let needed;
+    try {
+      return makeShrinkwrap({ ...opts, gitIntegrity });
+    } catch (e) {
+      if (e?.code !== "GIT_TARBALLS_NEEDED" || Object.keys(gitIntegrity).length) throw e;
+      needed = e.needed;
+    }
+    const unkeyed = gitTarballs.filter((t) => !t.pin);
+    if (unkeyed.length > 1 || (unkeyed.length && needed.length > 1)) throw new Error(`--git-tarball without <owner>/<repo>#<commit>= is for one archive; ${needed.length} are needed`);
+    for (const g of needed) {
+      const id = `${g.owner}/${g.repo}#${g.commit}`;
+      const given = gitTarballs.find((t) => t.pin === id) ?? unkeyed[0];
+      let bytes;
+      if (given) bytes = readFileSync(given.file);
+      else {
+        bytes = await fetchBytes(g.url);
+        const again = await fetchBytes(g.url);
+        if (integrityOf(again) !== integrityOf(bytes)) throw new Error(`${g.url} gave different bytes on two downloads; GitHub's archive of ${id} is not stable now, try again later or attach the archive to our own release`);
+      }
+      let manifest;
+      try {
+        manifest = tarballManifest(bytes);
+      } catch (err) {
+        throw new Error(`the archive for ${id}${given ? ` (${given.file})` : ""} cannot be read: ${err.message}`);
+      }
+      if (manifest.name !== g.name || manifest.version !== g.version) throw new Error(`the archive for ${id} holds ${manifest.name}@${manifest.version}, not ${g.name}@${g.version}`);
+      gitIntegrity[g.url] = integrityOf(bytes);
+    }
+  }
 };
 
 /**
@@ -255,6 +362,8 @@ const flag = (args, name) => {
   return i >= 0 ? args[i + 1] : undefined;
 };
 
+const flags = (args, name) => args.flatMap((a, i) => (a === `--${name}` && args[i + 1] !== undefined ? [args[i + 1]] : []));
+
 const main = async (args) => {
   const registry = flag(args, "registry") ?? NPMJS;
   if (flag(args, "verify")) {
@@ -269,13 +378,19 @@ const main = async (args) => {
   }
   const packageDir = flag(args, "package");
   if (!packageDir) {
-    console.error("usage: make-shrinkwrap.mjs --package <workspace package folder> --packed <npm pack folder> [--registry <https url>] [--out <file>]\n       make-shrinkwrap.mjs --verify <npm-shrinkwrap.json> [--registry <url>]");
+    console.error("usage: make-shrinkwrap.mjs --package <workspace package folder> --packed <npm pack folder> [--registry <https url>] [--out <file>] [--git-tarball [<owner>/<repo>#<commit>=]<file>] [--report <file>]\n       make-shrinkwrap.mjs --verify <npm-shrinkwrap.json> [--registry <url>]");
     return 2;
   }
-  const r = makeShrinkwrap({ root: flag(args, "root") ?? ".", packageDir, packed: flag(args, "packed"), registry });
+  const gitTarballs = flags(args, "git-tarball").map((v) => {
+    const m = /^([A-Za-z0-9-]+\/[A-Za-z0-9._-]+#[0-9a-f]{40})=(.+)$/.exec(v);
+    return m ? { pin: m[1], file: m[2] } : { file: v };
+  });
+  const r = await makeShrinkwrapFetching({ root: flag(args, "root") ?? ".", packageDir, packed: flag(args, "packed"), registry, gitTarballs });
   const out = flag(args, "out") ?? join(packageDir, "npm-shrinkwrap.json");
   writeFileSync(out, r.json);
   for (const s of r.substituted) console.error(`pinned from --packed instead of the lockfile: ${s}`);
+  for (const g of r.gitPins) console.error(`pinned to GitHub's archive (not published anywhere): ${g.name}@${g.version} = ${g.owner}/${g.repo} commit ${g.commit}, ${g.url} ${g.integrity}`);
+  if (flag(args, "report")) writeFileSync(flag(args, "report"), JSON.stringify({ shrinkwrap: out, sha256: r.sha256, gitPins: r.gitPins }, null, 2) + "\n");
   console.error(`${r.count} production dependencies (and ${r.devCount} dev entries npm ci checks but --omit=dev never installs) in ${out}`);
   console.log(`${r.sha256}  ${out}`);
   return 0;

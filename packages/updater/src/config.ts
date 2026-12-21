@@ -92,6 +92,13 @@ export interface UpdaterConfig {
   npmrc: string;
   /** A CA file for a private registry mirror */
   registryCa: string;
+  /**
+   * Hosts, apart from the registry, that a shrinkwrap entry may resolve to
+   * (each still with a sha512 integrity). Empty by default; the engine's
+   * uWebSockets.js is pinned to GitHub's archive of one commit, so engine
+   * updates need ["codeload.github.com"] and nothing broader.
+   */
+  registryExtraHosts: string[];
   /** Hosts a registry redirect may go to, apart from the registry's own */
   allowHosts: string[];
   maxDownloadBytes: number;
@@ -190,6 +197,7 @@ export const UPDATER_DEFAULTS: UpdaterConfig = {
   target: "",
   registry: "https://registry.npmjs.org",
   registryCa: "",
+  registryExtraHosts: [],
   allowHosts: [],
   maxDownloadBytes: 64 * 1024 * 1024,
   downloadTimeoutMs: 120_000,
@@ -227,6 +235,9 @@ export const configRefusal = (c: UpdaterConfig): string | undefined => {
     return "registry is not a URL";
   }
   if (registry.protocol !== "https:") return "registry must be https";
+  if (!Array.isArray(c.registryExtraHosts) || !c.registryExtraHosts.every((h) => typeof h === "string" && /^(?=.*[a-z])[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(h))) {
+    return "registryExtraHosts must be a list of host names (such as codeload.github.com), no scheme, port or wildcard";
+  }
   if (c.catalog.url && !c.catalog.url.startsWith("https://")) return "catalog.url must be https";
   if (!c.catalog.file && !c.catalog.url) return "catalog.file or catalog.url is required";
   if (!c.catalog.signers.length) return "catalog.signers must pin at least one key";

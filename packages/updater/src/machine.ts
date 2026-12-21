@@ -725,6 +725,7 @@ export class Updater {
         shrinkwrap: String(run.to.entry?.shrinkwrap ?? ""),
         registry: this.config.registry,
         npmrc: this.config.npmrc,
+        registryExtraHosts: this.config.registryExtraHosts,
         tarball: got.file,
         timeoutMs: 10 * 60_000,
       });
