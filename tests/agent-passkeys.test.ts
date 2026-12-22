@@ -804,6 +804,15 @@ describe("Node agent passkeys and approvals", () => {
         const id = first.body.approval.id;
         expect((await call("/o/approve/apply", { body: { id }, cookie: cookie1 })).status).to.equal(409);
         expect((await call("/o/approve/begin", { body: { id }, cookie: cookie1 })).status).to.equal(409);
+        // A grant from an owner no longer listed (removed in the cancel window) is dropped at apply, and the approval waits again
+        const record = (agent as any).approvals.records.get(id);
+        record.owners.push({ keyHash: "f".repeat(64), label: "removed", at: new Date().toISOString() });
+        Object.assign(record, { state: "approved", applyAfter: new Date(0).toISOString() });
+        const gone = await call("/o/approve/apply", { body: { id }, cookie: cookie1 });
+        expect(gone.status).to.equal(409);
+        expect(gone.body.error).to.include("was removed");
+        expect(record).to.include({ state: "pending", applyAfter: null });
+        expect(record.owners.map((o: any) => o.label)).to.not.include("removed");
         const pending = await call("/o/approve/pending", { cookie: cookie2 });
         expect(pending.body.approvals.map((a: any) => a.id)).to.include(id);
         const second = await approve(cookie2, owner2, { id });

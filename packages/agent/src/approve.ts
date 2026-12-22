@@ -471,6 +471,18 @@ export class Approvals {
     if (!record) return error(404, "no approval has this id");
     if (record.state === "used") return error(409, "this approval was already used");
     if (record.state !== "approved") return error(409, `this approval is ${record.state}`);
+    // An owner removed since it granted (in the cancel window, say) no longer counts: its grant is dropped
+    const listed = new Set(this.login.owners().map((o) => o.keyHash));
+    if (record.owners.some((o) => !listed.has(o.keyHash))) {
+      record.owners = record.owners.filter((o) => listed.has(o.keyHash));
+      record.grants = record.grants.filter((g) => listed.has(g.keyHash));
+      if (this.people(record) < record.needed) {
+        record.state = "pending";
+        record.applyAfter = null;
+        this.audit.append({ owner: { label: owner.label, keyHash: owner.keyHash, via: "session" }, action: "approval.refused", result: 409, detail: `${record.action}: an owner who granted it was removed`, approval: this.snapshot(record) });
+        return error(409, "an owner who approved this was removed; it needs another owner's approval");
+      }
+    }
     if (this.deps.chainBroken()) return error(423, "no change is applied while the audit log's chain is broken");
     if (Date.parse(record.applyAfter!) > this.now()) return error(409, `the cancel window is open until ${record.applyAfter}`, { applyAfter: record.applyAfter });
     const window = this.windowCheck(record.action, owner, record);

@@ -922,3 +922,11 @@ The page has a tab bar (Status, Live, Explorer, Entry), along the bottom below 9
 - Decision: `install.ps1` needs Windows PowerShell 5.1 (it uses .NET Framework overloads), not pwsh 7.
 - Not yet: macOS (the wizard says so and gives no command); the first-boot startup script and QR codes; role, network and neighbourhood questions.
 - Not verified: a real systemd host, root, `useradd`, npm against the registry, `runuser ... tls-info` and the profile download (tested only with stand-in commands in a temporary root); Windows (`install.ps1` untested on any real Windows host, checked statically only, no PowerShell here); a real iPad or Safari (headless Chromium at iPad size only); `shellcheck` was not run.
+
+## Whole-design review: fixes and simplification (2026-12-22)
+
+A last independent review of the whole agent found no way past authentication or the approval thresholds from the
+network. What it asked for, as built:
+
+- Decision: at apply (and the updater routes' same check), a grant from an owner no longer listed is dropped; if the
+  people left are fewer than the approval needs, it goes back to `pending` and the refusal is written as `approval.refused`.

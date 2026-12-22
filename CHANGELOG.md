@@ -31,6 +31,8 @@
   Status pages. It can take port 443 from a systemd socket.
 
 ### Changed
+- Agent approvals: a grant from an owner removed before apply (in the cancel window) no longer counts; the
+  approval goes back to pending when the people left are too few.
 - Agent: the used claim is kept in `agent/claim.used`, so losing `passkeys.json` does not open the claim again;
   `activeagent claim-reset` (with a new `claimHash`, never as root) recovers, entered as `claim.reset` at next start.
 - Agent: the agent and `owner-confirm` write `passkeys.json` under a shared lock, reading it again under the lock.
