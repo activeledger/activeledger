@@ -694,7 +694,7 @@ The command is safe to hand to a trusted helper:
 
 Page integrity: static files only, no third-party scripts, the page hash published with each release, and the installer's own verification is the control that matters.
 
-Decision: which static host and domain publish the page and the release hashes.
+Decision: which static host and domain publish the page and the release hashes. Answered in slice 4: GitHub Pages with the docs, the installers as GitHub release assets (see "Slice 4 as built").
 
 ## Change rules (every state-changing action)
 
@@ -888,3 +888,30 @@ The page has a tab bar (Status, Live, Explorer, Entry), along the bottom below 9
 - Not yet (health): the counters, log and store-agreement checks after a rollback; a test transaction the updater sends itself; memory or ring checks in the node beyond free memory on the host.
 - Decision: on a loopback port the updater authenticates the agent with the shared secret, but the agent does not authenticate the updater: a process that takes the port while the updater is down receives the secret and the grants it is sent (grants are single-use and node-bound). The Unix socket (0660, the agent's group) is the recommended transport; peer credentials (SO_PEERCRED) are not read.
 - Not yet: the `compose-image` handler (built by the operator against the interface), neighbour-home and quorum checks in preflight, the catalog link and QR delivery, signed revocations (the owner's own assertion on cancel), and the live suites for the updater.
+
+## Slice 4 as built (install wizard and installers)
+
+`docs/guide/dashboard/wizard/` (the page), `scripts/dashboard-install/install.sh` and `install.ps1`, `scripts/make-installer-release.mjs`. Guide: `docs/guide/dashboard/install.md`.
+
+- Decision: the page is published on GitHub Pages with the docs; the installers, their signatures, the single-file page and `RELEASE-HASHES.md` are GitHub release assets. No other host or domain.
+- Decision: the page is static and runs only in the browser: `wizard.js` (pure logic, own sha256 and base64, randomness passed in) and `ui.js` (DOM only); the CSP allows no connections and nothing from elsewhere. Only the theme is stored (`wizard-theme`).
+- Decision: the release's installer sha256 (and, when signed, its Ed25519 public key) is stamped into `wizard.js`; unstamped, the page shows a preview strip and the all-zero hash never matches, so it fails closed.
+- Decision: the command downloads the installer from the GitHub release of that version over https only, checks its sha256 (and the `.sig` with `openssl pkeyutl -rawin` when signed), then runs it with the config by value: canonical JSON (keys sorted, no whitespace) in base64, with its sha256 beside it.
+- Decision: the config sha256 catches a damaged or cut paste only (a plain `sh` cuts a pasted line at 4095 bytes); it does not stop an edit of the whole command. The page shows it and the installer prints it first, for the owner to compare.
+- Decision: every embedded value goes through `shQuote` / `psQuote`, though user values are inside the base64; both are property-tested with hostile strings (shQuote through a real `sh`).
+- Decision: the claim secret is 120 bits as 24 Crockford base32 characters in six groups; only its sha256 is in the config. It is shown once; making a new one needs a new command; a new command keeps the current secret.
+- Decision: the config expires (1 hour, 24 hours by default, 7 days; never more than 30 days) and may pin the host name (full name or first label, any case).
+- Decision: the wizard and the installer's embedded node helper validate every field the same way and refuse, never fix up; a config JSON that is not canonical is refused.
+- Decision: `tls.mode` `self-signed` is accepted by the installer besides `off`, `local-ca` and `files`; the wizard offers local CA, files and off.
+- Decision: the installer needs the node installed and run once (`config.json` and `.identity` in the node folder) and never edits the node's config or data; turning the dashboard on in the node is a printed next step.
+- Decision: it refuses when `al-agent` is in the node user's group, when the node's group is `root` or `al-agent`, or when `/var/lib/activeledger` is not root-owned or is writable by group or others.
+- Decision: packages are fetched with `npm pack`, checked against the pinned sha512 integrity, and installed with `npm install -g --ignore-scripts <tarball>`; the release shrinkwrap pins the dependency tree.
+- Decision: `agent-share` is made, and put in the agent unit's `ReadWritePaths`, only with the updater.
+- Decision: the updater unit is installed but not enabled; `update.json` has `enabled: false`, `approvers: []`, `nodeId: ""` and covers the engine only, with target `linux-<arch>-node<major>`.
+- Decision: a re-run reports what is right as `unchanged`, replaces a file only when its bytes differ (keeping `.bak-<stamp>`), and restarts a running agent when its config or unit changed; a port moving to 1024 or above removes the socket unit it made.
+- Decision: the manifest records only what the installer made; it never records `owner/`, `agent/`, an existing `/var/lib/activeledger`, or a package that was there before at another version. `--uninstall` acts only on manifest paths from a fixed list, uses `rmdir` on empty folders only, and says what it kept.
+- Decision: a dry run prints `agent.json` and `update.json` in full and does not fetch the profile; `tls-info` is tried 5 times after a real run.
+- Decision: Windows gets configuration only (`%ProgramData%\Activeledger`, Administrators and SYSTEM only), no services: the agent's start checks are written for Unix. The Windows command checks the sha256 but no signature (PowerShell has no built-in Ed25519).
+- Decision: `make-installer-release.mjs` stamps the installers, `wizard.js` and the single-file page, signs when given a key, writes `RELEASE-HASHES.md`, and uploads nothing.
+- Not yet: macOS (the wizard says so and gives no command); the first-boot startup script and QR codes; role, network and neighbourhood questions.
+- Not verified: a real systemd host, root, `useradd`, npm against the registry, `runuser ... tls-info` and the profile download (tested only with stand-in commands in a temporary root); Windows (`install.ps1` checked statically, pwsh not installed); a real iPad or Safari (headless Chromium at iPad size only); `shellcheck` was not run.

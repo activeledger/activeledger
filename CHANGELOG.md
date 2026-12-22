@@ -3,6 +3,13 @@
 ## [Unreleased]
 
 ### Added
+- **Install wizard and one-command installer (preview).** A static page in the docs (`dashboard/wizard/`) asks about the
+  node and makes one command; it runs only in the browser. The command downloads the installer from the GitHub release,
+  checks its sha256 (and signature when signed), and passes the configuration by value with its hash. On Linux with
+  systemd it sets up the agent and, if chosen, the updater (installed, not started); on Windows it writes the
+  configuration only. A claim code is made in the browser and only its hash is in the command. `--uninstall` removes
+  only what it made. `scripts/make-installer-release.mjs` stamps a release's installers and page. See
+  `docs/guide/dashboard/install.md`.
 - **Node updater (preview).** A new package, `@activeledger/activeupdate`, installs engine and agent releases that the
   node's owners approve with a passkey in the dashboard's new Updates tab. It runs as the node user and verifies each
   approval itself against the credentials pinned in its root-owned config. Releases come from a catalog signed by
