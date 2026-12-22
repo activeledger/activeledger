@@ -78,6 +78,9 @@ esac`,
 for a in "$@"; do shift; if [ $skip = 1 ]; then skip=0; continue; fi; case $a in -o|-g) skip=1 ;; *) set -- "$@" "$a" ;; esac; done
 exec /usr/bin/install "$@"`,
   chown: `:`,
+  mkdir: `/bin/mkdir "$@" || exit $?
+for last; do :; done
+if [ -n "\${SHIM_SWAP:-}" ] && [ "$last" = "$SHIM_SWAP" ]; then /bin/mv "$last" "$last.moved"; /bin/ln -s "$SHIM_SWAP_TO" "$last"; fi`,
 };
 
 /** A scratch root with a node folder, a shim folder first on PATH and fake npm tarballs */
@@ -431,6 +434,72 @@ describe("dashboard installer (install.sh)", function () {
     expect(log).to.include("systemctl disable --now activeagent.service");
     expect(log).to.include("userdel al-agent");
     expect(w.run(script, ["--uninstall"]).out).to.include("nothing is removed");
+  });
+});
+
+describe("dashboard installer: no path can be swapped under it", function () {
+  this.timeout(60000);
+  const real = () => {
+    const w = makeWorld();
+    const s = stamp(w);
+    expect(s.status, s.err).to.equal(0);
+    const c = encode(baseConfig());
+    const script = path.join(s.dir, "activeledger-dashboard-install.sh");
+    const go = (extra: string[] = [], env: Record<string, string> = {}) => w.run(script, ["--config", c.b64, "--config-sha256", c.sha, ...extra], env);
+    return { w, go, at: (p: string) => path.join(w.root, p) };
+  };
+
+  it("refuses when a folder it just made is swapped for a link before its owner and mode are set", () => {
+    const { w, go, at } = real();
+    const victim = path.join(w.tmp, "victim");
+    fs.mkdirSync(victim, { mode: 0o700 });
+    const r = go([], { SHIM_SWAP: at("var/lib/activeledger/node/owner"), SHIM_SWAP_TO: victim });
+    expect(r.status, r.err).not.to.equal(0);
+    expect(r.err, r.err).to.match(/node\/owner is a symbolic link; refused/);
+    expect(fs.statSync(victim).mode & 0o7777).to.equal(0o700);
+  });
+
+  it("refuses a target that is a link, a file with other hard links, and a parent others can write", () => {
+    const a = real();
+    fs.symlinkSync(path.join(a.w.tmp), a.at("var/lib/activeledger/node/owner"));
+    let r = a.go();
+    expect(r.status).not.to.equal(0);
+    expect(r.err).to.match(/node\/owner is a symbolic link; refused/);
+
+    const b = real();
+    expect(b.go().status).to.equal(0);
+    fs.linkSync(b.at("etc/activeledger/agent.json"), path.join(b.w.tmp, "hard"));
+    r = b.go();
+    expect(r.status).not.to.equal(0);
+    expect(r.err).to.match(/agent.json has other hard links; refused/);
+
+    const c = real();
+    fs.chmodSync(c.at("etc"), 0o777);
+    r = c.go();
+    expect(r.status).not.to.equal(0);
+    expect(r.err).to.match(/\/etc is writable by group or others; refused/);
+
+    const d = real();
+    fs.chmodSync(d.at("var/lib/activeledger/node"), 0o777);
+    r = d.go();
+    expect(r.status).not.to.equal(0);
+    expect(r.err).to.match(/node is writable by group or others; refused/);
+  });
+
+  it("only reports owner/ and agent/ that differ, and fixes them with --fix-modes", () => {
+    const { go, at } = real();
+    fs.mkdirSync(at("var/lib/activeledger/node/owner"), { mode: 0o755 });
+    fs.chmodSync(at("var/lib/activeledger/node/owner"), 0o755);
+    fs.chmodSync(at("var/lib/activeledger/node"), 0o750);
+    let r = go();
+    expect(r.status, r.err).to.equal(0);
+    expect(r.err).to.match(/node\/owner is not activeledger:al-agent 2750: not changed.*--fix-modes/);
+    expect(fs.statSync(at("var/lib/activeledger/node/owner")).mode & 0o7777).to.equal(0o755);
+    expect(fs.statSync(at("var/lib/activeledger/node")).mode & 0o7777).to.equal(0o751);
+    r = go(["--fix-modes"]);
+    expect(r.status, r.err).to.equal(0);
+    expect(r.out).to.include("fix dir /var/lib/activeledger/node/owner activeledger:al-agent 2750");
+    expect(fs.statSync(at("var/lib/activeledger/node/owner")).mode & 0o7777).to.equal(0o2750);
   });
 });
 

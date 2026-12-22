@@ -29,10 +29,12 @@ usage() {
   cat <<'EOF'
 Activeledger node dashboard installer (Linux, systemd)
 
-  sh install.sh --config <base64> --config-sha256 <hex> [--dry-run]
+  sh install.sh --config <base64> --config-sha256 <hex> [--dry-run] [--fix-modes]
   sh install.sh --uninstall [--dry-run]
   sh install.sh --help
 
+--fix-modes lets it correct the owner and mode of owner/ and agent/ in the
+node's folder when they exist and differ; without it they are only reported.
 --dry-run prints what would be done and changes nothing.
 --uninstall removes only what this installer recorded as made by it.
 Make the config with the install wizard.
@@ -48,6 +50,8 @@ fi
 
 MODE=install
 DRY=0
+FIX_MODES=0
+NEED_FIX=0
 CFG=
 CFGSHA=
 seen=
@@ -60,6 +64,7 @@ while [ $# -gt 0 ]; do
       if [ "$1" = --config ]; then CFG=$2; else CFGSHA=$2; fi
       shift 2 ;;
     --dry-run) DRY=1; shift ;;
+    --fix-modes) FIX_MODES=1; shift ;;
     --uninstall) MODE=uninstall; shift ;;
     --help|-h) usage; exit 0 ;;
     *) die "unknown argument (see --help)" ;;
@@ -67,6 +72,7 @@ while [ $# -gt 0 ]; do
 done
 if [ "$MODE" = uninstall ]; then
   [ -z "$seen" ] || die "--uninstall takes no config"
+  [ "$FIX_MODES" = 0 ] || die "--fix-modes is for an install"
 else
   [ -n "$CFG" ] && [ -n "$CFGSHA" ] || die "--config and --config-sha256 are both needed (see --help)"
 fi
@@ -85,7 +91,9 @@ CHANGED=0
 
 logline() {
   if [ "$DRY" = 0 ] && [ -d "$P/var/log" ]; then
-    if [ ! -e "$LOG" ]; then : > "$LOG"; chmod 600 "$LOG"; chown root:root "$LOG"; fi
+    [ ! -L "$LOG" ] || die "$LOG is a symbolic link; refused"
+    if [ ! -e "$LOG" ]; then (set -C; : > "$LOG") || die "cannot create $LOG"; chown root:root "$LOG"; chmod 600 "$LOG"; fi
+    [ "$(stat -c %h -- "$LOG")" = 1 ] || die "$LOG has other hard links; refused"
     printf '%s\n' "$1" >> "$LOG"
   fi
 }
@@ -114,23 +122,109 @@ owned_right() {
   [ "$(stat -c '%u %g %a' "$1")" = "$or_u $or_g ${4#0}" ]
 }
 
-# path owner group mode record(1/0)
+ROOT_UID=$(id -u root)
+case $ROOT_UID in ''|*[!0-9]*) die "cannot read root's user id" ;; esac
+export AL_ROOT_UID="$ROOT_UID"
+ROOTREAL=$(realpath -e -- "${P:-/}")
+
+# A folder on the way to a target must be owned by root and not writable by
+# group or others, so nobody else can swap a path under the installer.
+safe_dir() {
+  sd=$(stat -c '%u %a' -- "$1")
+  [ "${sd% *}" = "$ROOT_UID" ] || die "$2: $1 is not owned by root; refused"
+  [ $(( 0${sd#* } & 022 )) -eq 0 ] || die "$2: $1 is writable by group or others; refused"
+}
+# Checks every existing folder above an (unprefixed) path, after resolving links
+check_parents() {
+  cp_x=$P${1%/*}
+  while [ ! -e "$cp_x" ]; do cp_x=${cp_x%/*}; [ -n "$cp_x" ] || cp_x=/; done
+  cp_r=$(realpath -e -- "$cp_x") || die "$1: cannot resolve its folder"
+  if [ "$ROOTREAL" != / ]; then
+    case $cp_r/ in "$ROOTREAL"/*) ;; *) die "$1 leads outside $P; refused" ;; esac
+  fi
+  cp_w=$ROOTREAL
+  safe_dir "$cp_w" "$1"
+  cp_o=$IFS; IFS=/
+  for cp_s in ${cp_r#"$ROOTREAL"}; do
+    [ -n "$cp_s" ] || continue
+    cp_w=${cp_w%/}/$cp_s
+    safe_dir "$cp_w" "$1"
+  done
+  IFS=$cp_o
+}
+# The node's folder is the node user's; its parents must be root's
+check_node_dir() {
+  check_parents "$NODE_DIR"
+  [ ! -L "$P$NODE_DIR" ] || die "$NODE_DIR is a symbolic link; refused"
+  cn=$(stat -c '%u %a' -- "$P$NODE_DIR")
+  [ "${cn% *}" = "$(uid_of "$NODE_USER")" ] || die "$NODE_DIR is not owned by $NODE_USER; refused"
+  [ $(( 0${cn#* } & 022 )) -eq 0 ] || die "$NODE_DIR is writable by group or others; refused"
+}
+
+# Changes owner and mode through an open handle, never by name: the object is
+# opened without following a link, checked, changed, and must still be the
+# same object (device and inode) at that path afterwards.
+# path uid|- gid mode|+x dir|file fresh(1: just made by root)
+FIXJS='
+const fs = require("fs"), C = fs.constants;
+const [p, u, g, m, kind, fresh] = process.argv.slice(1);
+const die = (s) => { process.stderr.write("activeledger installer: " + p.slice((process.env.AL_ROOT_PREFIX || "").length) + " " + s + "; refused\n"); process.exit(3); };
+let fd;
+try { fd = fs.openSync(p, C.O_RDONLY | C.O_NOFOLLOW | C.O_NONBLOCK | (kind === "dir" ? C.O_DIRECTORY : 0)); }
+catch (e) {
+  let link = e.code === "ELOOP";
+  try { link = link || fs.lstatSync(p).isSymbolicLink(); } catch {}
+  die(link ? "is a symbolic link" : "cannot be opened safely (" + e.code + ")");
+}
+const a = fs.fstatSync(fd);
+if (kind === "dir" ? !a.isDirectory() : !a.isFile()) die("is not a " + (kind === "dir" ? "folder" : "plain file"));
+if (kind !== "dir" && a.nlink !== 1) die("has other hard links");
+if (fresh === "1" && a.uid !== Number(process.env.AL_ROOT_UID)) die("changed after it was made");
+const mode = m === "+x" ? (a.mode & 0o7777) | 1 : parseInt(m, 8);
+if (u !== "-") fs.fchownSync(fd, Number(u), Number(g));
+fs.fchmodSync(fd, mode);
+const b = fs.fstatSync(fd);
+let c;
+try { c = fs.lstatSync(p); } catch { die("was moved while it was changed"); }
+if (c.dev !== a.dev || c.ino !== a.ino) die("was replaced while it was changed");
+if ((b.mode & 0o7777) !== mode) die("did not take mode " + m);
+'
+fix_obj() {
+  if [ "$2" = - ]; then fo_u=-; fo_g=-; else
+    fo_u=$(uid_of "$2"); fo_g=$(gid_of "$3")
+    [ -n "$fo_u" ] && [ -n "$fo_g" ] || die "$1: unknown user $2 or group $3"
+  fi
+  node -e "$FIXJS" "$1" "$fo_u" "$fo_g" "$4" "$5" "$6"
+}
+
+# path owner group mode record(1/0) tree(root|node)
 ensure_dir() {
   ed_t="$P$1"
-  [ ! -L "$ed_t" ] || die "$1 is a symbolic link; not changed"
+  if [ "$6" = node ]; then check_node_dir; else check_parents "$1"; fi
+  [ ! -L "$ed_t" ] || die "$1 is a symbolic link; refused"
   if [ -d "$ed_t" ]; then
     if owned_right "$ed_t" "$2" "$3" "$4"; then
       same "dir $1 $2:$3 $4"
+    elif [ "$6" = node ] && [ "$FIX_MODES" = 0 ]; then
+      warn "$1 is not $2:$3 $4: not changed. Check it, then run again with --fix-modes"
+      NEED_FIX=1
     else
       step "fix dir $1 $2:$3 $4"
-      [ "$DRY" = 1 ] || { chown "$2:$3" "$ed_t"; chmod "$4" "$ed_t"; }
+      [ "$DRY" = 1 ] || fix_obj "$ed_t" "$2" "$3" "$4" dir 0
     fi
   elif [ -e "$ed_t" ]; then
     die "$1 exists and is not a folder"
   else
     step "create dir $1 $2:$3 $4"
     if [ "$DRY" = 0 ]; then
-      install -d -o "$2" -g "$3" -m "$4" "$ed_t"
+      if [ "$6" = node ]; then
+        # made 0700 by root (umask 077), then set through a handle
+        mkdir "$ed_t"
+        fix_obj "$ed_t" "$2" "$3" "$4" dir 1
+      else
+        install -d -o "$2" -g "$3" -m "$4" "$ed_t"
+        [ ! -L "$ed_t" ] && owned_right "$ed_t" "$2" "$3" "$4" || die "$1 is not as made; refused"
+      fi
       [ "$5" = 0 ] || manifest_add "dir $1"
     fi
   fi
@@ -140,14 +234,16 @@ ensure_dir() {
 FILE_CHANGED=0
 put_file() {
   pf_t="$P$2"
-  [ ! -L "$pf_t" ] || die "$2 is a symbolic link; not changed"
+  check_parents "$2"
+  [ ! -L "$pf_t" ] || die "$2 is a symbolic link; refused"
   if [ -f "$pf_t" ]; then
+    [ "$(stat -c %h -- "$pf_t")" = 1 ] || die "$2 has other hard links; refused"
     if cmp -s "$1" "$pf_t"; then
       if owned_right "$pf_t" "$3" "$4" "$5"; then
         same "file $2 $3:$4 $5"
       else
         step "fix file $2 $3:$4 $5"
-        [ "$DRY" = 1 ] || { chown "$3:$4" "$pf_t"; chmod "$5" "$pf_t"; }
+        [ "$DRY" = 1 ] || fix_obj "$pf_t" "$3" "$4" "$5" file 0
       fi
       return 0
     fi
@@ -575,28 +671,28 @@ else
 fi
 
 # Folders, as in the guide (Turn it on, Updates)
-ensure_dir /etc/activeledger root root 0755 1
+ensure_dir /etc/activeledger root root 0755 1 root
 if [ -d "$P/var/lib/activeledger" ]; then
   same "dir /var/lib/activeledger (checked: root-owned, not writable by group or others)"
 else
-  ensure_dir /var/lib/activeledger root root 0755 1
+  ensure_dir /var/lib/activeledger root root 0755 1 root
 fi
 make_manifest_dir
 if [ "$WANT_AGENT" = 1 ]; then
-  ensure_dir "$NODE_DIR/owner" "$NODE_USER" al-agent 2750 0
-  ensure_dir "$NODE_DIR/agent" al-agent al-agent 0700 0
+  ensure_dir "$NODE_DIR/owner" "$NODE_USER" al-agent 2750 0 node
+  ensure_dir "$NODE_DIR/agent" al-agent al-agent 0700 0 node
   nm=$(stat -c %a "$P$NODE_DIR")
   if [ $(( 0$nm & 1 )) -eq 1 ]; then
     same "dir $NODE_DIR lets others pass through (o+x)"
   else
     step "chmod o+x $NODE_DIR"
-    [ "$DRY" = 1 ] || chmod o+x "$P$NODE_DIR"
+    [ "$DRY" = 1 ] || fix_obj "$P$NODE_DIR" - - +x dir 0
   fi
 fi
 if [ "$WANT_UPDATER" = 1 ]; then
-  ensure_dir /var/lib/activeledger/agent-share al-agent al-agent 0755 1
-  ensure_dir /opt/activeledger "$NODE_USER" "$NODE_GROUP" 0755 1
-  ensure_dir /var/lib/activeledger/update "$NODE_USER" "$NODE_GROUP" 0700 1
+  ensure_dir /var/lib/activeledger/agent-share al-agent al-agent 0755 1 root
+  ensure_dir /opt/activeledger "$NODE_USER" "$NODE_GROUP" 0755 1 root
+  ensure_dir /var/lib/activeledger/update "$NODE_USER" "$NODE_GROUP" 0700 1 root
 fi
 
 # npm packages, pinned by version and sha512. The release tarball's
@@ -709,6 +805,7 @@ if [ "$WANT_AGENT" = 1 ] && [ "$TLS_ON" = 1 ]; then
   fi
 fi
 
+[ "$NEED_FIX" = 0 ] || warn "some folders in the node's folder are not as the guide says (see above): check them, then run again with --fix-modes"
 say ""
 cat "$S/next-steps.txt"
 say "config sha256 $got, expires $EXPIRES"
