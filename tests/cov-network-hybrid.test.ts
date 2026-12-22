@@ -82,9 +82,13 @@ describe("Hybrid routes: failure paths (cov)", () => {
   const kp = new ActiveCrypto.KeyPair("rsa");
   const pem = kp.generate().pub.pkcs8pem;
   const keyHash = ActiveCrypto.keyHash(pem);
-  let clock = Date.now();
+  // Read when signing, not when the file loads: in a full run this suite can
+  // start more than the 60 s auth window after mocha loaded the file. Kept
+  // increasing so two requests never share a millisecond (replay check).
+  let clock = 0;
   const sign = () => {
-    const r = ActiveCrypto.signRequest(kp, keyHash, ++clock);
+    clock = Math.max(clock + 1, Date.now());
+    const r = ActiveCrypto.signRequest(kp, keyHash, clock);
     return { "x-hybrid-key": r.key, "x-hybrid-timestamp": String(r.timestamp), "x-hybrid-signature": r.signature };
   };
 
