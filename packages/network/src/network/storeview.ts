@@ -360,14 +360,14 @@ export const STOREVIEW_LIVE_IDLE_MS = 30000;
 /** Wait before opening the stream again after it failed, doubled each time up to STOREVIEW_LIVE_RETRY_MAX_MS */
 export const STOREVIEW_LIVE_RETRY_MS = 3000;
 export const STOREVIEW_LIVE_RETRY_MAX_MS = 30000;
-/** Longest stream event kept while parsing; a longer one is skipped (the agent's own limit in direct mode) */
-const LIVE_EVENT_BYTES = 256 * 1024;
+/** Longest stream event parsed; a longer one is kept by its id alone, without labels, so the node does not parse large event data */
+export const STOREVIEW_LIVE_EVENT_BYTES = 64 * 1024;
 const LIVE_TEXT = 512;
 const LIVE_STREAMS = 64;
 const LIVE_NODES = 256;
 
-/** Opens the store's event stream, calling `row` for each row and `state` when it opens or fails */
-export type LiveOpener = (row: (id: string, data: string) => void, state: (s: "open" | "error", reason?: string) => void) => { close(): void };
+/** Opens the store's event stream, calling `row` for each row (data null when it was too large to parse) and `state` when it opens or fails */
+export type LiveOpener = (row: (id: string, data: string | null) => void, state: (s: "open" | "error", reason?: string) => void) => { close(): void };
 
 /** `since=<epoch>-<seq>`, or nothing; null when it is anything else */
 export const liveSince = (query: string): { epoch: string; seq: number } | undefined | null => {
@@ -490,11 +490,13 @@ export class StoreViewLive {
     const stream = this.opener(
       (id, data) => {
         if (this.stream !== stream || !id || id.length > LIVE_TEXT) return;
-        let doc: any;
-        try {
-          doc = JSON.parse(data);
-        } catch {
-          return;
+        let doc: any = {};
+        if (data !== null) {
+          try {
+            doc = JSON.parse(data);
+          } catch {
+            return;
+          }
         }
         this.rows.push({ seq: ++this.seq, id, doc: liveDoc(doc) });
         if (this.rows.length > STOREVIEW_LIVE_ROWS) this.rows.splice(0, this.rows.length - STOREVIEW_LIVE_ROWS);
@@ -565,19 +567,20 @@ export const storeEventStream = (url: () => string, database: () => string, conn
           const line = buffer.slice(0, nl).replace(/\r$/, "");
           buffer = buffer.slice(nl + 1);
           if (line === "") {
-            if (data && !skipping && !closed) row(id, data);
+            if (!closed && skipping && id) row(id, null);
+            else if (!closed && data) row(id, data);
             id = data = "";
             skipping = false;
           } else if (line.startsWith("id:")) id = line.slice(3).trim().slice(0, LIVE_TEXT + 1);
           else if (line.startsWith("data:")) {
             data += line.slice(5);
-            if (data.length > LIVE_EVENT_BYTES) {
+            if (data.length > STOREVIEW_LIVE_EVENT_BYTES) {
               data = "";
               skipping = true;
             }
           }
         }
-        if (buffer.length > LIVE_EVENT_BYTES) {
+        if (buffer.length > STOREVIEW_LIVE_EVENT_BYTES) {
           buffer = data = "";
           skipping = true;
         }

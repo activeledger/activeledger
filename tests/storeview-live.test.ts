@@ -7,6 +7,7 @@ import * as os from "os";
 import * as path from "path";
 import {
   LiveOpener,
+  STOREVIEW_LIVE_EVENT_BYTES,
   STOREVIEW_LIVE_PAGE,
   STOREVIEW_LIVE_ROWS,
   StoreView,
@@ -328,6 +329,26 @@ describe("Live in node mode (the node's store view)", () => {
         old(() => {}, (_s, reason) => seen.push(reason));
         await until(() => seen.length === 1);
         expect(seen[0]).to.include("update the node");
+      });
+
+      it("keeps a row too large to parse by its id alone, without its labels", async () => {
+        const live = new StoreViewLive(storeEventStream(() => `http://127.0.0.1:${s.port}`, () => "activeledgerevents"));
+        try {
+          const start = live.read(undefined, false).cursor;
+          await until(() => live.read(undefined, false).open === true);
+          const ms = Date.now();
+          const big = { _id: `event:${ms}-1,${UMID_B}`, name: "bulk", data: { blob: "x".repeat(STOREVIEW_LIVE_EVENT_BYTES + 10) }, phase: "commit", contract: "big@1" };
+          const small = { _id: `event:${ms}-2,${UMID_B}`, name: "small", data: {}, phase: "commit", contract: "big@1" };
+          for (const doc of [big, small]) expect((await s.req("POST", "/activeledgerevents", doc)).status).to.be.oneOf([200, 201]);
+          let got: any[] = [];
+          await until(() => (got = (live.read(liveSince(`since=${start}`)!, false) as any).rows).length >= 2);
+          expect(got).to.deep.equal([
+            { id: `${ms}-1,${UMID_B}`, doc: {} },
+            { id: `${ms}-2,${UMID_B}`, doc: { name: "small", phase: "commit", contract: "big@1" } },
+          ]);
+        } finally {
+          live.close();
+        }
       });
 
       it("closes the store's stream once the agent stops asking", async () => {
