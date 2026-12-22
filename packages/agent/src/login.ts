@@ -26,7 +26,7 @@ import * as net from "net";
 import * as path from "path";
 import { createHash, randomBytes, timingSafeEqual } from "crypto";
 import { ActiveCrypto } from "@activeledger/activecrypto";
-import { AgentConfig, nodePath } from "./config";
+import { AgentConfig, isLoopbackAddress, nodePath } from "./config";
 import { AuditBudget, AuditLog } from "./audit";
 import { MAX_OWNERS, Owner, OwnerRole, cleanLabel } from "./auth";
 import { readPlainFile } from "./safefile";
@@ -57,9 +57,9 @@ export const SESSION_IDLE_MS = 15 * 60_000;
 export const SESSION_MAX_MS = 8 * 3600_000;
 /** An invite code is valid this long after the approval that made it */
 export const INVITE_MS = 24 * 3600_000;
-/** Login, claim and invite requests from one client address (an IPv6 client by its ipv6PrefixBits prefix) in a minute */
+/** Login, claim and invite begins, and finishes, each, from one client address (an IPv6 client by its ipv6PrefixBits prefix) in a minute */
 export const AUTH_ATTEMPTS_PER_MINUTE = 10;
-/** Of all addresses together in a minute, counting only attempts within each address's own limit */
+/** Sign-in finishes of all addresses together in a minute, counting only those within each address's own limit; addresses an owner signed in from, and loopback, have another of the same size */
 export const AUTH_ATTEMPTS_ALL_PER_MINUTE = 120;
 /** Failed logins, claims or invites from one address in an hour; past it the address is refused until the hour ends */
 export const AUTH_FAILURES_PER_HOUR = 20;
@@ -320,7 +320,7 @@ export class OwnerLogin {
   private challenges = new Map<string, Issued>();
   private sessions = new Map<string, Session>();
   private invites = new Map<string, Invite>();
-  private attempts = { minute: 0, all: 0, perAddress: new Map<string, number>() };
+  private attempts = { minute: 0, all: 0, known: 0, begin: new Map<string, number>(), finish: new Map<string, number>() };
   private failures = { hour: 0, perAddress: new Map<string, number>() };
   private storeError = "";
   /** The daily budget for failures in the audit log, shared with the agent's refusals */
@@ -398,23 +398,32 @@ export class OwnerLogin {
   // ---- rate limits
 
   /**
-   * Counts an attempt from `client` (by addressKey: an IPv6 client by its prefix); the reason it is refused, if it is.
-   * The all-addresses budget counts only attempts the address's own limit
-   * let through, so one address over its limit cannot use it up for others.
+   * Counts a sign-in step from `client` (by addressKey: an IPv6 client by
+   * its prefix); the reason it is refused, if it is. Begin and finish each
+   * have AUTH_ATTEMPTS_PER_MINUTE per address. Only finishes count towards
+   * the all-addresses budget, and addresses an owner has signed in from
+   * (or loopback) have one of their own, so others' begins or finishes
+   * cannot use it up. Once AUTH_FAILURES_PER_HOUR failures are tracked for
+   * MAX_TRACKED_ADDRESSES addresses, an address not tracked is refused.
    */
-  private limited(client: string): string | undefined {
+  private limited(client: string, step: "begin" | "finish"): string | undefined {
     const address = addressKey(client, this.config.ipv6PrefixBits);
     const now = this.now();
     const minute = Math.floor(now / 60000);
-    if (this.attempts.minute !== minute) this.attempts = { minute, all: 0, perAddress: new Map() };
+    if (this.attempts.minute !== minute) this.attempts = { minute, all: 0, known: 0, begin: new Map(), finish: new Map() };
     const hour = Math.floor(now / 3600000);
     if (this.failures.hour !== hour) this.failures = { hour, perAddress: new Map() };
-    if ((this.failures.perAddress.get(address) ?? 0) >= AUTH_FAILURES_PER_HOUR) return "too many failed attempts from this address; try again next hour";
-    if (this.attempts.perAddress.size >= MAX_TRACKED_ADDRESSES && !this.attempts.perAddress.has(address)) return "too many sign-in attempts; try again in a minute";
-    const n = (this.attempts.perAddress.get(address) ?? 0) + 1;
-    this.attempts.perAddress.set(address, n);
+    const known = isLoopbackAddress(client) || this.signedInFrom(client);
+    const failures = this.failures.perAddress;
+    if ((failures.get(address) ?? 0) >= AUTH_FAILURES_PER_HOUR || (!known && !failures.has(address) && failures.size >= MAX_TRACKED_ADDRESSES)) {
+      return "too many failed attempts from this address; try again next hour";
+    }
+    const counts = this.attempts[step];
+    if (counts.size >= MAX_TRACKED_ADDRESSES && !counts.has(address)) return "too many sign-in attempts; try again in a minute";
+    const n = (counts.get(address) ?? 0) + 1;
+    counts.set(address, n);
     if (n > AUTH_ATTEMPTS_PER_MINUTE) return "too many sign-in attempts from this address; try again in a minute";
-    if (++this.attempts.all > AUTH_ATTEMPTS_ALL_PER_MINUTE) return "too many sign-in attempts; try again in a minute";
+    if (step === "finish" && (known ? ++this.attempts.known : ++this.attempts.all) > AUTH_ATTEMPTS_ALL_PER_MINUTE) return "too many sign-in attempts; try again in a minute";
     return undefined;
   }
 
@@ -588,7 +597,7 @@ export class OwnerLogin {
   /** The first owner: the install step's claim secret, then a new passkey */
   public claimBegin(body: any, address: string): Reply {
     if (!this.enabled()) return error(404, "passkeys are not set up in the agent config");
-    const limit = this.limited(address);
+    const limit = this.limited(address, "begin");
     if (limit) return error(429, limit);
     if (!this.claimMatches(body?.secret)) {
       this.failed("claim.failed", address, "claim secret not valid or claim closed");
@@ -603,7 +612,7 @@ export class OwnerLogin {
 
   public claimFinish(body: any, address: string): Reply {
     if (!this.enabled()) return error(404, "passkeys are not set up in the agent config");
-    const limit = this.limited(address);
+    const limit = this.limited(address, "finish");
     if (limit) return error(429, limit);
     const issued = this.take(clientDataChallenge(body?.credential?.response?.clientDataJSON), "claim");
     if (!issued) {
@@ -623,7 +632,7 @@ export class OwnerLogin {
   /** An owner invited by an approved `owner.invite`: the one-time code, then a new passkey */
   public inviteBegin(body: any, address: string): Reply {
     if (!this.enabled()) return error(404, "passkeys are not set up in the agent config");
-    const limit = this.limited(address);
+    const limit = this.limited(address, "begin");
     if (limit) return error(429, limit);
     const found = this.inviteFor(body?.code);
     if (!found) {
@@ -638,7 +647,7 @@ export class OwnerLogin {
 
   public inviteFinish(body: any, address: string): Reply {
     if (!this.enabled()) return error(404, "passkeys are not set up in the agent config");
-    const limit = this.limited(address);
+    const limit = this.limited(address, "finish");
     if (limit) return error(429, limit);
     const issued = this.take(clientDataChallenge(body?.credential?.response?.clientDataJSON), "invite");
     const found = this.inviteFor(body?.code);
@@ -699,7 +708,7 @@ export class OwnerLogin {
 
   public loginBegin(address: string): Reply {
     if (!this.enabled()) return error(404, "passkeys are not set up in the agent config");
-    const limit = this.limited(address);
+    const limit = this.limited(address, "begin");
     if (limit) return error(429, limit);
     const issued = this.issue("login", {}, loginChallenge());
     if (!issued) return error(503, "too many sign-ins in progress; try again in a minute");
@@ -714,7 +723,7 @@ export class OwnerLogin {
 
   public loginFinish(body: any, address: string): Reply {
     if (!this.enabled()) return error(404, "passkeys are not set up in the agent config");
-    const limit = this.limited(address);
+    const limit = this.limited(address, "finish");
     if (limit) return error(429, limit);
     const challenge = this.challengeOf(body);
     const issued = this.take(challenge, "login");

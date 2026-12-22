@@ -24,6 +24,8 @@
   Status pages. It can take port 443 from a systemd socket.
 
 ### Changed
+- Agent sign-in: `begin` requests have their own per-address limit and no longer count towards the shared
+  all-addresses budget; loopback and addresses an owner has signed in from have a separate shared budget.
 - The agent listens off loopback only with `tls` on, as well as `allowPrivateBind` and a private address.
 - Agent sign-in limits: one client address over its own limit (10 a minute) no longer uses up the 120 a minute shared
   by all addresses, so it cannot lock other owners out.

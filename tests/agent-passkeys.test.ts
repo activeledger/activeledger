@@ -176,17 +176,31 @@ describe("Node agent passkeys and approvals", () => {
 
     it("does not let one address over its own limit use up the budget of every address", () => {
       const login = loginAt(() => 60_000 * 1000 + 5);
-      const flood = Array.from({ length: AUTH_ATTEMPTS_ALL_PER_MINUTE + 30 }, () => login.loginBegin("192.0.2.1").status);
-      expect(flood.slice(0, AUTH_ATTEMPTS_PER_MINUTE).every((s) => s === 200)).to.equal(true);
+      const flood = Array.from({ length: AUTH_ATTEMPTS_ALL_PER_MINUTE + 30 }, () => login.loginFinish({ credential: { id: "x" } }, "192.0.2.1").status);
+      expect(flood.slice(0, AUTH_ATTEMPTS_PER_MINUTE).every((s) => s === 401)).to.equal(true);
       expect(flood.slice(AUTH_ATTEMPTS_PER_MINUTE).every((s) => s === 429)).to.equal(true);
-      for (let i = 2; i < 40; i++) expect(login.loginBegin(`192.0.2.${i}`).status, `192.0.2.${i}`).to.equal(200);
+      for (let i = 2; i < 40; i++) expect(login.loginFinish({ credential: { id: "x" } }, `192.0.2.${i}`).status, `192.0.2.${i}`).to.equal(401);
+    });
+
+    it("does not let begins, or other addresses' finishes, lock out an owner signing in from loopback or a fresh address", () => {
+      const login = loginAt(() => 60_000 * 4000 + 5);
+      const addresses = Array.from({ length: 12 }, (_, i) => `192.0.2.${i + 1}`);
+      for (const a of addresses) for (let i = 0; i < 10; i++) expect(login.loginBegin(a).status).to.equal(200);
+      // Begins never count towards the shared budget: a fresh owner still gets through to verification
+      expect(login.loginBegin("198.51.100.200").status).to.equal(200);
+      expect(login.loginFinish({ credential: { id: "x" } }, "198.51.100.200").status).to.equal(401);
+      // 120 failed finishes from others use up the shared budget for new addresses, not loopback's own
+      for (const a of addresses) for (let i = 0; i < 10; i++) login.loginFinish({ credential: { id: "x" } }, a);
+      expect(login.loginFinish({ credential: { id: "x" } }, "198.51.100.201").status).to.equal(429);
+      expect(login.loginBegin("127.0.0.1").status).to.equal(200);
+      expect(login.loginFinish({ credential: { id: "x" } }, "127.0.0.1").status).to.equal(401);
     });
 
     it("still caps many addresses together", () => {
       const login = loginAt(() => 60_000 * 2000 + 5);
       const codes: number[] = [];
-      for (let i = 0; i < AUTH_ATTEMPTS_ALL_PER_MINUTE + 5; i++) codes.push(login.loginBegin(`10.0.${Math.floor(i / 250)}.${(i % 250) + 1}`).status);
-      expect(codes.slice(0, AUTH_ATTEMPTS_ALL_PER_MINUTE).every((s) => s === 200)).to.equal(true);
+      for (let i = 0; i < AUTH_ATTEMPTS_ALL_PER_MINUTE + 5; i++) codes.push(login.loginFinish({ credential: { id: "x" } }, `10.0.${Math.floor(i / 250)}.${(i % 250) + 1}`).status);
+      expect(codes.slice(0, AUTH_ATTEMPTS_ALL_PER_MINUTE).every((s) => s === 401)).to.equal(true);
       expect(codes.slice(AUTH_ATTEMPTS_ALL_PER_MINUTE)).to.deep.equal([429, 429, 429, 429, 429]);
     });
   });
