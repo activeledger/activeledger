@@ -120,3 +120,7 @@ These are things the dashboard does not do, or does only in part.
 - **Partly built.** The design describes a signed operator profile that can limit the explorer's databases and fields. 5.14.0 reads none of it: the databases and the fields left out are fixed as described in [Using the dashboard](using.md#explorer). A check that warns when a component in `firstInstall` already has an install on record is not built, so remove the id yourself.
 - **The config fingerprint is not secret.** It is eight characters of a hash. If fingerprints are ever sent off the node, they must be keyed by the network's profile.
 - **Requests signed in the older style.** `acceptSignatureV1` (default `false`) accepts signatures that are not bound to one agent. Leave it off. The agent warns at start when it is on.
+
+## Floods
+
+**What these limits can and cannot do.** Against a flood, including one from many addresses, the agent keeps owners already signed in, known addresses and loopback working, keeps its memory, disk and CPU bounded, and records what it can (in full up to its budgets, then in summaries). It cannot promise that a brand-new address can sign in during a large distributed attack: new addresses share budgets with the attackers. For a node reachable from the internet, `allowFrom`, or a front proxy or firewall that limits who can connect, is the real control; these limits are a backstop behind it.

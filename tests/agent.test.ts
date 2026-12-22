@@ -8,7 +8,7 @@ import * as os from "os";
 import * as path from "path";
 import { ActiveCrypto } from "../packages/crypto/src";
 import { AGENT_DEFAULTS, AgentConfig, HostAccess, PROCESS_ACCESS, bindRefusal, loadAgentConfig, nodePath, nodeRefusal, parseCaps, startRefusal } from "../packages/agent/src/config";
-import { OwnerAuth, addOwner, loadOwners } from "../packages/agent/src/auth";
+import { CALLER_FAILURES_PER_SECOND, OwnerAuth, SIGNATURE_RESERVE, addOwner, loadOwners } from "../packages/agent/src/auth";
 import { AuditBudget, AuditLog, auditSegments, ownersFromLog } from "../packages/agent/src/audit";
 import { Collectors, linuxStartMs, pidAlive } from "../packages/agent/src/collect";
 import { readPlainFile } from "../packages/agent/src/safefile";
@@ -245,27 +245,35 @@ describe("Node agent (activeagent)", () => {
       expect((again as any).reason).to.equal("request already used");
     });
 
-    it("counts only requests that reach the signature check, per pinned key and in all", () => {
+    it("counts only requests that reach the signature check; strangers naming a key cannot stop its owner at a known address", () => {
       const a = ownerKey();
-      const b = ownerKey();
-      const owners = [a, b].map((k, i) => ({ label: `o${i}`, keyHash: k.keyHash, type: "ed25519", publicPem: k.publicPem, roles: ["read" as const] }));
+      const owners = [{ label: "o", keyHash: a.keyHash, type: "ed25519", publicPem: a.publicPem, roles: ["read" as const] }];
       let now = 9_000_000;
-      const auth = new OwnerAuth(() => owners, 60, () => now, true, { perKey: 3, all: 5 });
-      // A flood with unpinned keys, old timestamps or garbage headers touches no budget
+      const auth = new OwnerAuth(() => owners, 60, () => now, true, { perKey: 12, all: 500 });
+      const owner = { address: "198.51.100.10", prefix: "198.51.100.10" };
+      const signed = (ts: number) => ({ key: a.keyHash, timestamp: String(ts), signature: ActiveCrypto.signBoundRequest(a.pair, a.keyHash, ts, binding) });
+      // Unpinned keys, old timestamps and garbage headers touch no budget
       const stranger = ownerKey();
       for (let i = 0; i < 1000; i++) {
-        auth.check({ key: stranger.keyHash, timestamp: String(now + i), signature: "x" }, binding);
-        auth.check({ key: a.keyHash, timestamp: String(now - 120_000), signature: "x" }, binding);
+        auth.check({ key: stranger.keyHash, timestamp: String(now + i), signature: "x" }, binding, "read", { address: "203.0.113.1", prefix: "203.0.113.1" });
+        auth.check({ key: a.keyHash, timestamp: String(now - 120_000), signature: "x" }, binding, "read", { address: "203.0.113.1", prefix: "203.0.113.1" });
       }
-      const signed = (k: any, ts: number) => ({ key: k.keyHash, timestamp: String(ts), signature: ActiveCrypto.signBoundRequest(k.pair, k.keyHash, ts, binding) });
-      expect(auth.check(signed(a, now + 1), binding).ok).to.equal(true);
-      // Garbage signatures with a pinned key use up that key's budget only
-      for (let i = 2; i < 10; i++) auth.check({ key: b.keyHash, timestamp: String(now + i), signature: "x" }, binding);
-      expect((auth.check(signed(b, now + 20), binding) as any).status).to.equal(503);
-      expect(auth.check(signed(a, now + 21), binding).ok).to.equal(true);
-      // A new second starts both budgets again
+      expect(auth.check(signed(now + 1), binding, "read", owner).ok).to.equal(true);
       now += 1000;
-      expect(auth.check(signed(b, now), binding).ok).to.equal(true);
+      // Strangers naming the owner's key: each prefix has CALLER_FAILURES_PER_SECOND failures, together they use the key's general budget
+      const strangers = Array.from({ length: 100 }, (_, i) => ({ address: `203.0.113.${i}`, prefix: `203.0.113.${i}` }));
+      let checked = 0;
+      for (const c of strangers) for (let i = 0; i < 10; i++) if ((auth.check({ key: a.keyHash, timestamp: String(now + i), signature: "x" }, binding, "read", c) as any).status === 401) checked++;
+      expect(checked).to.equal(12 - SIGNATURE_RESERVE);
+      // A new address is refused, but the owner's address (signed in the last hour) uses the reserve
+      expect((auth.check(signed(now + 50), binding, "read", { address: "192.0.2.1", prefix: "192.0.2.1" }) as any).status).to.equal(503);
+      expect(auth.check(signed(now + 51), binding, "read", owner).ok).to.equal(true);
+      expect(auth.check(signed(now + 52), binding, "read", { address: "192.0.2.2", prefix: "192.0.2.2", known: true }).ok).to.equal(true);
+      // One prefix's failures are capped on their own
+      const roomy = new OwnerAuth(() => owners, 60, () => now, true, { perKey: 100, all: 500 });
+      const one = Array.from({ length: 8 }, (_, i) => (roomy.check({ key: a.keyHash, timestamp: String(now + i), signature: "x" }, binding, "read", strangers[0]) as any).status);
+      expect(one.filter((x) => x === 401)).to.have.length(CALLER_FAILURES_PER_SECOND);
+      expect(roomy.check(signed(now + 60), binding, "read", strangers[1]).ok).to.equal(true);
     });
 
     it("refuses a key and time already used before checking the signature", () => {
@@ -1683,12 +1691,16 @@ describe("Node agent (activeagent)", () => {
       const a = agent as any;
       const limits = a.auth.checkLimits;
       a.auth.checkLimits = { perKey: 1, all: 1 };
+      // Not known (loopback is), and no reserve left from an earlier test's signature
+      a.knownSource = () => false;
+      a.auth.recent.clear();
       try {
         const codes = [];
         for (let i = 0; i < 3; i++) codes.push((await request("/o/whoami")).status);
         expect(codes).to.include(503);
       } finally {
         a.auth.checkLimits = limits;
+        delete a.knownSource;
       }
       expect(auditTail(10).some((e: any) => e.detail === "signature checks")).to.equal(true);
     });

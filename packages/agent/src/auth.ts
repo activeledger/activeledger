@@ -124,6 +124,13 @@ export interface AuthHeaders {
 }
 
 /** `keyHash` is set only when the request names a pinned key; `unpinned` when it names any other */
+/** Failed signature checks a second for one key from one caller prefix; past it, refused unchecked */
+export const CALLER_FAILURES_PER_SECOND = 5;
+/** Of a key's signature checks a second, kept for known callers and addresses that signed for it in the last hour */
+export const SIGNATURE_RESERVE = 10;
+const RECENT_PER_KEY = 16;
+const MAX_FAILURE_ENTRIES = 4096;
+
 export type AuthResult =
   | { ok: true; owner: Owner; sigVersion: number }
   | { ok: false; status: number; reason: string; keyHash?: string; unpinned?: boolean };
@@ -140,7 +147,9 @@ export class OwnerAuth {
   /** `key:timestamp` already accepted, until its window closes */
   private used = new Map<string, number>();
   /** Signature checks in the current second, by pinned key and in all (only requests that pass the cheap checks count) */
-  private checks = { second: 0, all: 0, perKey: new Map<string, number>() };
+  private checks = { second: 0, all: 0, perKey: new Map<string, number>(), reserve: new Map<string, number>(), failures: new Map<string, number>() };
+  /** Exact addresses that signed for each pinned key, until when they may use its reserve */
+  private recent = new Map<string, Map<string, number>>();
 
   /** Timestamps before this are refused: the used map starts empty here */
   public readonly startedAt: number;
@@ -157,7 +166,17 @@ export class OwnerAuth {
     this.startedAt = this.now();
   }
 
-  public check(headers: AuthHeaders, binding: ActiveCrypto.RequestBinding, role: OwnerRole = "read"): AuthResult {
+  /**
+   * `caller` is the client: its exact address, its address key (an IPv6
+   * client by its prefix) and whether it is known (loopback, a trusted
+   * proxy or a live passkey session). Signature checks are limited a second:
+   * failed ones per key and caller prefix (CALLER_FAILURES_PER_SECOND);
+   * per key, all but SIGNATURE_RESERVE of `perKey`; the reserve only for a
+   * known caller or an exact address that signed for that key in the last
+   * hour (bounded by keys, so it is outside the backstop); and `all` for
+   * every key together.
+   */
+  public check(headers: AuthHeaders, binding: ActiveCrypto.RequestBinding, role: OwnerRole = "read", caller?: { address: string; prefix: string; known?: boolean }): AuthResult {
     const { key, timestamp, signature } = headers;
     if (!key || !timestamp || !signature) {
       return { ok: false, status: 401, reason: "missing auth headers" };
@@ -185,12 +204,21 @@ export class OwnerAuth {
     if ((this.used.get(`${key}:${ts}`) ?? 0) >= now) {
       return { ok: false, status: 401, reason: "request already used", keyHash: key };
     }
-    // Only now is the signature checked: each pinned key has its own budget a second, beside one for all
+    // Only now is the signature checked, within the second's budgets (see above)
     const second = Math.floor(now / 1000);
-    if (this.checks.second !== second) this.checks = { second, all: 0, perKey: new Map() };
-    const forKey = (this.checks.perKey.get(key) ?? 0) + 1;
-    this.checks.perKey.set(key, forKey);
-    if (forKey > this.checkLimits.perKey || ++this.checks.all > this.checkLimits.all) {
+    if (this.checks.second !== second) this.checks = { second, all: 0, perKey: new Map(), reserve: new Map(), failures: new Map() };
+    const c = this.checks;
+    const failKey = `${key}\u0000${caller?.prefix ?? ""}`;
+    const trusted = !!caller && (caller.known === true || (this.recent.get(key)?.get(caller.address) ?? 0) > now);
+    const failures = c.failures.get(failKey) ?? (c.failures.size >= MAX_FAILURE_ENTRIES && !trusted ? Infinity : 0);
+    if (failures >= CALLER_FAILURES_PER_SECOND) return { ok: false, status: 503, reason: "signature checks", keyHash: key };
+    const general = Math.max(0, this.checkLimits.perKey - SIGNATURE_RESERVE);
+    if ((c.perKey.get(key) ?? 0) < general && c.all < this.checkLimits.all) {
+      c.perKey.set(key, (c.perKey.get(key) ?? 0) + 1);
+      c.all++;
+    } else if (trusted && (c.reserve.get(key) ?? 0) < SIGNATURE_RESERVE) {
+      c.reserve.set(key, (c.reserve.get(key) ?? 0) + 1);
+    } else {
       return { ok: false, status: 503, reason: "signature checks", keyHash: key };
     }
     const verified = ActiveCrypto.verifyBoundRequest(
@@ -203,7 +231,16 @@ export class OwnerAuth {
       version
     );
     if (!verified) {
+      if (c.failures.has(failKey) || c.failures.size < MAX_FAILURE_ENTRIES) c.failures.set(failKey, (c.failures.get(failKey) ?? 0) + 1);
       return { ok: false, status: 401, reason: "bad signature or timestamp", keyHash: key };
+    }
+    if (caller) {
+      // This exact address may use the key's reserve for the next hour (at most RECENT_PER_KEY addresses a key)
+      const recent = this.recent.get(key) ?? new Map<string, number>();
+      recent.delete(caller.address);
+      recent.set(caller.address, now + 3600_000);
+      if (recent.size > RECENT_PER_KEY) recent.delete(recent.keys().next().value!);
+      this.recent.set(key, recent);
     }
     // Once only, keyed on what was signed rather than the signature text
     // (one signature can have more than one encoding)

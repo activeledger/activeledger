@@ -1206,7 +1206,8 @@ describe("Node agent passkeys and approvals", () => {
       expect(agent.limitConnection(fake("2001:db8:ffff:1::5"))).to.equal(false);
     });
 
-    it("limits authenticated requests per address and per /48 with token buckets, evicting the least recently used", () => {
+    it("limits authenticated requests per address and per /48 with token buckets; a flood cannot reset or starve them", function () {
+      this.timeout(60_000);
       let now = 2_000_000;
       const agent = new AgentServer({ ...AGENT_DEFAULTS, enabled: true, nodeDir: tmp() }, path.join(__dirname, "../packages/agent/src"), SEPARATE_USER, { now: () => now });
       const a = agent as any;
@@ -1224,15 +1225,27 @@ describe("Node agent passkeys and approvals", () => {
       now += 1000;
       const refilled = Array.from({ length: rate + 1 }, () => a.rateLimited("198.51.100.1"));
       expect(refilled.filter((x: boolean) => !x)).to.have.length(rate);
-      // A flood of a million addresses: tables stay bounded, evictions are counted, and a fresh
-      // address and a known one each still have a bucket of their own
+      // A drained bucket is never evicted, so draining it and flooding cannot reset it
+      for (let i = 0; i < burst; i++) a.rateLimited("198.51.100.66");
+      expect(a.rateLimited("198.51.100.66")).to.equal(true);
       a.markKnown({ socket: { remoteAddress: "198.51.100.77" } }, `__Host-al-session=${"q".repeat(43)}; Path=/`);
-      for (let i = 0; i < 1_000_000; i++) a.rateLimited(`10.${(i >> 16) & 255}.${(i >> 8) & 255}.${i & 255}`);
-      expect(a.buckets.size).to.be.at.most(4096);
-      expect(a.auditBudget.evictedBuckets).to.be.greaterThan(990_000);
-      expect(a.rateLimited("203.0.113.9")).to.equal(false);
+      // A flood of a million addresses, each draining its bucket: the table stays bounded (plus the shared buckets)
+      for (let i = 0; i < 1_000_000; i++) {
+        const addr = `10.${(i >> 16) & 255}.${(i >> 8) & 255}.${i & 255}`;
+        if (i < 4096) for (let j = 0; j < burst; j++) a.rateLimited(addr);
+        else a.rateLimited(addr);
+      }
+      expect(a.buckets.size).to.be.at.most(4096 + 64);
+      expect(a.rateLimited("198.51.100.66")).to.equal(true);
+      // Known sources keep their own space
       expect(Array.from({ length: burst }, () => a.rateLimited("198.51.100.77")).every((x: boolean) => !x)).to.equal(true);
       expect(a.rateLimited("127.0.0.1")).to.equal(false);
+      // A fresh address is not starved by one bucket for all: it shares one of 64 by its prefix, and after a
+      // second the refilled buckets are evicted and it has its own
+      now += 5000;
+      expect(a.rateLimited("203.0.113.9")).to.equal(false);
+      expect(a.auditBudget.evictedBuckets).to.be.greaterThan(0);
+      expect(a.buckets.has("203.0.113.9")).to.equal(true);
     });
 
     it("caps one IPv6 /48 however many /64s it uses", () => {

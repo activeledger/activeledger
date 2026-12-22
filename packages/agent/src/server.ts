@@ -114,6 +114,8 @@ const LIVE_HEARTBEAT_MS = 15000;
 /** Addresses remembered as holding a live passkey session, for the reserved connections */
 /** Request buckets kept at once (see rateLimited) */
 const MAX_BUCKETS = 4096;
+/** Shared buckets for new sources while the table is full, chosen by aggregate prefix */
+const OVERFLOW_BUCKETS = 64;
 const MAX_KNOWN = 1024;
 /** The largest JSON body a passkey or approval route reads */
 const MAX_POST_BYTES = 64 * 1024;
@@ -249,6 +251,7 @@ export class AgentServer {
   private buckets = new Map<string, { tokens: number; at: number }>();
   /** The same, for loopback, trusted proxies and exact addresses with a live passkey session */
   private knownBuckets = new Map<string, { tokens: number; at: number }>();
+  private bucketSweep = 0;
   /** Admitted connections by remote address and port (the same for a TLS socket and the one under it) */
   private sockets = new Map<string, { opened: number; inFlight: number; streaming: boolean; expired: boolean; end: () => void }>();
   /** Exact client addresses with live passkey sessions, by session id hash (see markKnown) */
@@ -662,40 +665,52 @@ export class AgentServer {
     }
   }
 
+  /** Loopback, a trusted proxy, or an exact address with a live passkey session */
+  private knownSource(address: string): boolean {
+    return isLoopbackAddress(address) || this.config.trustedProxies.includes(address) || (this.known.get(address)?.size ?? 0) > 0;
+  }
+
   /**
    * Takes a token from the address key's bucket (requestBurst, refilled at
    * requestsPerSecond), and for an IPv6 client also from its
    * ipv6AggregateBits prefix's bucket (four times both); true when one is
-   * empty. Loopback, trusted proxies and exact addresses with a live
-   * passkey session have buckets of their own that others cannot evict.
-   * When a table is full its least recently used bucket is evicted and
-   * counted (`bucketsEvicted` in the minute's `refused.summary`).
+   * empty. Both are checked before either is taken from or created, so a
+   * refused request leaves nothing behind. Known sources (knownSource) have
+   * a table of their own. Only buckets that have refilled are evicted (they
+   * hold nothing), at most once a second; while the table is still full, a
+   * new source shares one of OVERFLOW_BUCKETS buckets chosen by its
+   * aggregate prefix, never one bucket for all.
    */
   private rateLimited(address: string): boolean {
     const now = this.clock();
     const c = this.config;
-    const known = isLoopbackAddress(address) || c.trustedProxies.includes(address) || (this.known.get(address)?.size ?? 0) > 0;
-    const keys: [string, number][] = [[addressKey(address, c.ipv6PrefixBits), 1]];
-    if (!known && net.isIPv6(address) && !/^::ffff:\d+\.\d+\.\d+\.\d+$/i.test(address)) keys.push([`agg ${addressKey(address, c.ipv6AggregateBits)}`, 4]);
+    const known = this.knownSource(address);
     const table = known ? this.knownBuckets : this.buckets;
-    const taken: { tokens: number; at: number }[] = [];
-    for (const [key, scale] of keys) {
-      const rate = c.requestsPerSecond * scale;
-      const burst = c.requestBurst * scale;
-      const b = table.get(key) ?? { tokens: burst, at: now };
-      b.tokens = Math.min(burst, b.tokens + ((now - b.at) / 1000) * rate);
-      b.at = now;
-      // Most recently used last
-      table.delete(key);
-      table.set(key, b);
-      if (table.size > MAX_BUCKETS) {
-        table.delete(table.keys().next().value!);
-        this.auditBudget.evictedBuckets++;
+    const v6 = net.isIPv6(address) && !/^::ffff:\d+\.\d+\.\d+\.\d+$/i.test(address);
+    const aggregate = v6 ? addressKey(address, c.ipv6AggregateBits) : addressKey(address, c.ipv6PrefixBits);
+    const keys: [string, number][] = [[addressKey(address, c.ipv6PrefixBits), 1]];
+    if (!known && v6) keys.push([`agg ${aggregate}`, 4]);
+    const level = (b: { tokens: number; at: number }, scale: number) => Math.min(c.requestBurst * scale, b.tokens + ((now - b.at) / 1000) * c.requestsPerSecond * scale);
+    if (!known && keys.some(([k]) => !table.has(k)) && table.size + keys.length > MAX_BUCKETS && now - this.bucketSweep >= 1000) {
+      this.bucketSweep = now;
+      for (const [k, b] of table) {
+        if (level(b, k.startsWith("agg ") || k.startsWith("overflow ") ? 4 : 1) >= c.requestBurst * (k.startsWith("agg ") || k.startsWith("overflow ") ? 4 : 1)) {
+          table.delete(k);
+          this.auditBudget.evictedBuckets++;
+        }
       }
-      if (b.tokens < 1) return true;
-      taken.push(b);
     }
-    for (const b of taken) b.tokens--;
+    const resolved = keys.map(([k, scale]): [string, number] => {
+      if (known || table.has(k) || table.size + keys.length <= MAX_BUCKETS) return [k, scale];
+      return [`overflow ${createHash("sha256").update(aggregate).digest().readUInt32BE(0) % OVERFLOW_BUCKETS}`, 4];
+    });
+    const unique = [...new Map(resolved).entries()];
+    const levels = unique.map(([k, scale]) => {
+      const b = table.get(k);
+      return b ? level(b, scale) : c.requestBurst * scale;
+    });
+    if (levels.some((l) => l < 1)) return true;
+    unique.forEach(([k], i) => table.set(k, { tokens: levels[i] - 1, at: now }));
     return false;
   }
 
@@ -1092,7 +1107,9 @@ export class AgentServer {
         version: header(req, "x-owner-signature-version"),
       },
       // Version 2 covers this agent's id: a request signed for another agent is refused
-      { method, host, path: url, body: "", audience: this.agentId }
+      { method, host, path: url, body: "", audience: this.agentId },
+      "read",
+      { address, prefix: addressKey(address, this.config.ipv6PrefixBits), known: this.knownSource(address) }
     );
     if (!result.ok) {
       // The key hash only when it is pinned here; never a value the caller chose
