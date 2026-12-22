@@ -8,11 +8,14 @@
   network decides it, and waits 7 s (`QUEUE_MAX_WAIT_MS`) for the others before answering `IBL01`. From `51400` a
   transaction that has to wait joins the lock queue by its `$umid` (lowest first) instead of arrival order, the entry
   node's own transactions included, so every node hands a contended stream to the same transaction next. Nothing joins
-  ahead of a transaction that has waited 3.5 s (`AL_LOCK_ORDER_OVERTAKE_MS`), so a run of lower umids cannot keep one
+  ahead of a transaction that has waited 3.5 s (`lockOrder.overtakeMs`), so a run of lower umids cannot keep one
   waiting until it gives up. A transaction waiting for a stream held by one with a higher `$umid` from another entry
-  node gives up after 1 s (`AL_LOCK_ORDER_YIELD_MS`) instead of 7 s, so every longer wait is for a lower `$umid` and the
-  waits cannot form a cycle. Not on for a new node (its `config.json` still has `51300`): raise `build` to `51400` on
-  every node once every node runs this release. Below `51400` the queue and its waits are as before. See
+  node gives up after 3 s (`lockOrder.yieldMs`) instead of 7 s, so every longer wait is for a lower `$umid` and the
+  waits cannot form a cycle. The entry node's own transaction that no other node has answered keeps the full 7 s. Not on for a new node (its `config.json` still has `51300`): raise `build` to `51400` on
+  every node once every node runs this release. A node at `51400` does not start unless 0 < `yieldMs` < `overtakeMs` <
+  7000, and warns once per neighbour whose hello reports a build on the other side of `51400`. From `51400` a queued
+  transaction behind another on its streams is given up on time instead of once it reaches the front. Below `51400` the
+  queue and its waits are as before. See
   `docs/design/2026-12-20-lock-cycle-ordering.md`.
 
 ## [5.16.0] - 2026-12-22

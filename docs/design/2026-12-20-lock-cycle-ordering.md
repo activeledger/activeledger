@@ -1,6 +1,6 @@
 # Lock cycles between transactions entered at different nodes
 
-Status: known limit below build `51400`; option 1 built behind build `51400` (not on for a new node) · 2026-12-20, updated 2026-12-22 · measured by `tests/network/divergence.ts` (step 3)
+Status: known limit below build `51400`. Option 1 is built behind build `51400` with the review changes below; it is not on for a new node and not yet recommended. Measured on one machine, with simulated latency for the yield time · 2026-12-20, updated 2026-12-22 · measured by `tests/network/divergence.ts` (step 3)
 
 ## What happens
 
@@ -57,7 +57,7 @@ when a transaction has to wait, never on the uncontended path.
    transaction next, whatever order they arrived in. Transactions on other
    streams are not passed.
 2. **Overtaking is age-bounded.** Nothing joins ahead of a transaction that
-   has waited `AL_LOCK_ORDER_OVERTAKE_MS` (half of `QUEUE_MAX_WAIT_MS`,
+   has waited `lockOrder.overtakeMs` (half of `QUEUE_MAX_WAIT_MS`,
    3.5 s). Without that a steady run of lower umids could keep one at the
    back until it gave up. With it, a transaction is overtaken only during its
    first 3.5 s, and is then served or given up at `QUEUE_MAX_WAIT_MS` as before.
@@ -69,7 +69,7 @@ when a transaction has to wait, never on the uncontended path.
    nodes where it waits behind their own first one. No queue order changes
    who holds first. So from `51400` a transaction waiting for a stream held
    by one with a **higher** umid that entered at **another** node gives up
-   after `AL_LOCK_ORDER_YIELD_MS` (1 s) instead of 7 s (`IBL01`, as before,
+   after `lockOrder.yieldMs` (3 s since the review; 1 s in the first measurements below) instead of 7 s (`IBL01`, as before,
    with the same repair). Every longer wait, behind a holder or behind a
    queued transaction, is then for a lower umid, so waits cannot go round a
    cycle (the umids along it would have to come back down). Transactions from
@@ -93,8 +93,15 @@ Other points checked:
 - **SPI resends** go out under a new umid, so a resend takes a new place in
   the order. That is what every node sees too, so the order stays the same
   everywhere.
-- **Mixed networks.** A node below `51400` queues by arrival; two orders in
-  one network bring the cycle back. Raise `build` on every node together.
+- **Mixed networks.** A node below `51400` queues by arrival and waits the
+  full 7 s; a node at `51400` queues by umid and gives up sooner. With both
+  in one network the orders differ again, so the cycle comes back, and
+  refusals can be somewhat worse than with every node below `51400` (the
+  nodes at `51400` give up some transactions after `yieldMs` that the others
+  hold). Safety does not change: a given-up transaction is answered
+  `IBL01` and repaired as below `51400`. Each node warns once per neighbour
+  whose hello reports a build on the other side of `51400`. Raise `build`
+  on every node together.
 
 ## Measured (2026-12-22, 4 nodes on one machine, step 3 of `tests/network/divergence.ts`)
 
@@ -148,3 +155,81 @@ spread between runs of one build is as large (this branch at `51300` ran
 from 1585 to 1662 in reps the load did not disturb), and the code an
 uncontended transaction runs is unchanged. A quieter machine is needed to
 say more than "within the noise".
+
+## Changes after review (2026-12-22)
+
+- **This node's own transaction keeps the full wait.** On its entry node a
+  transaction that no other node has answered yet has not been sent
+  anywhere (broadcast and territorial both send it on only once the entry
+  node runs it), holds nothing elsewhere and cannot be on a cycle. Giving
+  it up after `yieldMs` would only refuse its client sooner (`Busy Locks`),
+  so it waits the full 7 s. Once another node has answered it, it is
+  treated like any other. A transaction the entry node forwards to a leader
+  is not run there; on the leader it is another node's transaction.
+- **Timings are config, not environment.** `lockOrder.yieldMs` and
+  `lockOrder.overtakeMs` in `config.json`, the same on every node. A node at
+  `51400` does not start unless 0 < `yieldMs` < `overtakeMs` < 7000.
+  `AL_LOCK_ORDER_YIELD_MS` and `AL_LOCK_ORDER_OVERTAKE_MS` override them,
+  for tests only.
+- **Skipped entries are given up on time.** A scan tries only the first
+  queued transaction on each stream. Below `51400` a transaction further back
+  was only checked for its give-up once it reached the front, so with
+  several waiting on one stream the last could wait well past 7 s. At
+  `51400` the entry node's own transactions are in that queue too, so a
+  skipped one is now checked for its give-up (without trying its locks) on
+  every scan. Below `51400` this is unchanged.
+- **Early give-ups are logged** (`Yielding <umid> after <ms> ms`) and counted
+  by divergence step 3.
+
+## Known limits
+
+- **Umids can be ground.** A umid is the hash of `$tx` (from build
+  `51103`), so a client can vary a field it controls until its transaction
+  has a low umid and goes ahead of others in the queue. This affects
+  fairness, not safety: it is bounded by the overtake limit (nothing passes
+  a transaction that has waited `overtakeMs`) and by the 7 s give-up, and a
+  ground umid gains nothing a transaction sent a little earlier would not.
+- **Equal umids.** The same `$tx` sent in two envelopes has one umid, and
+  the second is answered `Transaction Exists` or joins the first; two
+  queue entries never share a umid, so their order is never a tie.
+- **Past the overtake limit** a transaction can sit behind a higher umid;
+  a cycle through it is resolved by the 7 s give-up, as below `51400`.
+
+## The yield time with latency (2026-12-22)
+
+`AL_SIMULATED_RTT_MS` (test only, `Neighbour.knock`) delays every send
+between nodes by half its value; the one-way delays below are 0, 80 and
+150 ms. Step 3 with four rounds per cell, one run each, on one machine:
+`AL_SIMULATED_RTT_MS=<2 x delay> AL_LOCK_ORDER_YIELD_MS=<yield> DIVERGENCE_ONLY=3 CYCLE_ROUNDS=4 AL_TEST_BUILD=<build>`.
+"Early" counts the give-ups that came from the yield.
+
+| One-way delay | Build / yield | Answered median / max | Refused | Given up | Early | SPI lines | Diverged |
+|---|---|---|---|---|---|---|---|
+| 0 ms | `51300` | 20.0 / 20.0 s | 12 of 16 | 134 | 0 | 835 | 1 of 4 |
+| 0 ms | `51400`, 1 s | 4.5 / 5.4 s | 2 of 16 | 27 | 27 | 477 | 0 of 4 |
+| 0 ms | `51400`, 2 s | 5.4 / 8.3 s | 2 of 16 | 27 | 23 | 304 | 0 of 4 |
+| 0 ms | `51400`, 3 s | 13.8 / 13.8 s | 0 of 16 | 40 | 38 | 646 | 0 of 4 |
+| 80 ms | `51300` | 20.0 / 20.0 s | 16 of 16 | 100 | 0 | 546 | 0 of 4 |
+| 80 ms | `51400`, 1 s | 20.0 / 20.0 s | 9 of 16 | 14 | 10 | 204 | 1 of 4 |
+| 80 ms | `51400`, 2 s | 6.1 / 8.9 s | 7 of 16 | 26 | 25 | 426 | 0 of 4 |
+| 80 ms | `51400`, 3 s | 6.2 / 7.0 s | 3 of 16 | 21 | 21 | 475 | 0 of 4 |
+| 150 ms | `51300` | 20.0 / 20.0 s | 16 of 16 | 84 | 0 | 478 | 0 of 4 |
+| 150 ms | `51400`, 1 s | 7.3 / 11.0 s | 8 of 16 | 28 | 29 | 454 | 2 of 4 |
+| 150 ms | `51400`, 2 s | 5.9 / 6.6 s | 8 of 16 | 21 | 21 | 432 | 2 of 4 |
+| 150 ms | `51400`, 3 s | 7.5 / 11.2 s | 6 of 16 | 28 | 28 | 469 | 1 of 4 |
+
+With latency, `51300` refused every transfer of this workload (so nothing
+diverged: nothing committed). At `51400` the longer yield refused fewer, and
+3 s did best at 80 and 150 ms, so it is the default. A yield shorter than a
+holder's time to commit gives up transactions that were not on a cycle,
+which is what 1 s does at 80 ms. Three runs of step 3 at `51400` with 3 s
+and no delay: answered median 4.9, 12.4 and 8.3 s, 1 of 36 refused, none
+diverged.
+
+**Not settled:** at 150 ms some rounds still diverged past the 12 s heal
+check at every yield tried (1 or 2 of 4). On a wide-area network `51400`
+answers far more of this workload than `51300` but does not yet keep every
+node level within 12 s; whether the nodes level later (the give-up repair
+looks again at 15 and 30 s) was not measured. Four rounds a cell is a small
+sample. `51400` should not be recommended for a wide-area network on these
+numbers.
