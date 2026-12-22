@@ -305,7 +305,9 @@ describe("Live in node mode (the node's store view)", () => {
         expect(a.status).to.equal(200);
         expect(JSON.parse(a.body)).to.deep.include({ rows: [], open: false });
         expect(a.headers["x-storeview-reply"]).to.equal(StoreViewAuth.signReply(SECRET, req.nonce, 200, a.body));
-        expect((await view.handle(signed("activeledger/_live"))).status).to.equal(400);
+        const other = await view.handle(signed("activeledger/_live"));
+        expect(other.status).to.equal(400);
+        expect(JSON.parse(other.body)).to.deep.equal({ error: "Live rows are read from the events database, activeledgerevents", live: "not this database" });
         expect((await view.handle(signed("activeledgerevents/_live?since=nope"))).status).to.equal(400);
         expect((await view.handle(signed("activeledgerevents/_live?limit=5"))).status).to.equal(400);
         expect((await view.handle({ ...signed("activeledgerevents/_live"), remoteLoopback: false })).status).to.equal(404);
@@ -404,6 +406,12 @@ describe("Live in node mode (the node's store view)", () => {
         old(() => {}, (_s, reason) => seen.push(reason));
         await until(() => seen.length === 1);
         expect(seen[0]).to.include("update the node");
+        const mismatch = viewUpstream(async () => ({ status: 400, body: { error: "Live rows are read from the events database, eventsB", live: "not this database" } }), () => "activeledgerevents");
+        const said: Array<string | undefined> = [];
+        mismatch(() => {}, (_s, reason) => said.push(reason));
+        await until(() => said.length === 1);
+        expect(said[0]).to.equal("the node reads Live rows from another events database than activeledgerevents, the one the public config names: Live rows are read from the events database, eventsB");
+        expect(said[0]).to.not.include("update the node");
       });
 
       it("keeps a row too large to parse by its id alone, without its labels", async () => {

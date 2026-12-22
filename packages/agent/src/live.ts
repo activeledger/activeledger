@@ -615,6 +615,7 @@ export const viewUpstream = (
       }
       if (closed) return;
       const body = r.body;
+      if (r.status === 400 && body?.live === "not this database") return fail(`the node reads Live rows from another events database than ${db}, the one the public config names: ${String(body.error ?? "").slice(0, 200)}`);
       if (r.status === 400 && !cursor) return fail("the node does not give Live rows through its store view; update the node to the same release as the agent");
       if (r.status !== 200 || !body || typeof body.cursor !== "string" || !Array.isArray(body.rows)) return fail(typeof body?.error === "string" ? body.error : `the node's store view answered ${r.status}`);
       cursor = body.cursor;

@@ -246,7 +246,9 @@ export class StoreView {
       return { status: 200, body: { db_name: segs[0], doc_count: info?.doc_count ?? null, data_size: Number(info?.data_size) || 0 } };
     }
     if (segs.length !== 2 || !segs[1]) return { status: 404, body: { error: "not found" } };
-    if (segs[1] === "_live" && this.options.live && segs[0] === this.options.live.db()) {
+    if (segs[1] === "_live" && this.options.live) {
+      // Said in its own field, so the agent can tell it from a node without Live rows
+      if (segs[0] !== this.options.live.db()) return { status: 400, body: { error: `Live rows are read from the events database, ${this.options.live.db() || "(none)"}`, live: "not this database" } };
       const since = liveSince(req.query);
       if (since === null) return { status: 400, body: { error: "since must be the cursor the last answer gave" } };
       return { status: 200, body: this.options.live.rows.read(since, volatile) };
