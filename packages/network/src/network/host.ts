@@ -3954,8 +3954,9 @@ export class Host extends Home {
 
   /**
    * The usable origins of the `CORS` list in the configuration, normalised
-   * (trimmed, lower case, no trailing "/"). A missing key, or a list with no
-   * usable entry, counts as ["*"]; entries that are not text are not used.
+   * (trimmed, lower case, no trailing "/"). A missing or null key counts as
+   * ["*"]; entries that are not text are not used, and a list with no usable
+   * entry allows no origin.
    *
    * @private
    * @static
@@ -3967,12 +3968,12 @@ export class Host extends Home {
     const usable = entries.filter((o): o is string => typeof o === "string" && o.trim() !== "");
     const unused = entries.filter((o) => !usable.includes(o as string));
     const allowed = usable.map((o) => o.trim().replace(/\/+$/, "").toLowerCase());
-    return allowed.length ? { allowed, unused, empty: false } : { allowed: ["*"], unused, empty: true };
+    return { allowed, unused, empty: allowed.length === 0 };
   }
 
   /**
    * Warns at start about `CORS` entries that are not used, and about a list
-   * with no usable entry (which keeps "*").
+   * with no usable entry (which allows no origin).
    *
    * @static
    * @returns {string[]} the warnings logged
@@ -3982,16 +3983,16 @@ export class Host extends Home {
     const warnings = unused.map(
       (entry) => `CORS entry ${JSON.stringify(entry)} is not an origin and is not used`
     );
-    if (empty) warnings.push('CORS lists no origin, so every origin is allowed ("*"); list the origins to allow, or ["*"]');
+    if (empty) warnings.push('CORS lists no origin, so no origin is allowed cross-origin; list the origins to allow, or ["*"] for every origin');
     for (const warning of warnings) ActiveLogger.warn(warning);
     return warnings;
   }
 
   /**
    * The Access-Control-Allow-Origin to answer with, from the `CORS` list in
-   * the configuration: "*" while the list holds "*" (the default) or no
-   * usable entry, else the request's Origin when it is listed, else ""
-   * (no header).
+   * the configuration: "*" while the list holds "*" (the default, and a
+   * missing or null key), else the request's Origin when it is listed, else
+   * "" (no header).
    *
    * @param {string} [origin] the request's Origin header
    * @returns {string}

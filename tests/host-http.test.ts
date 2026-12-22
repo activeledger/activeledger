@@ -279,13 +279,27 @@ describe("Host HTTP listener (Activeledger)", () => {
       expect(preflight.headers["access-control-allow-methods"]).to.equal("GET, POST");
     });
 
-    it("keeps * and warns at start for an empty list or one with no usable origin", async () => {
+    it("allows no origin and warns at start for an empty list or one with no usable origin", async () => {
       const Host = host.constructor;
       for (const value of [[], [5, null], [""]]) {
         ActiveOptions.set("CORS", value);
         const reply = await request("GET", "/a/locks/check", undefined, { Origin: "https://app.example" });
-        expect(reply.headers["access-control-allow-origin"], JSON.stringify(value)).to.equal("*");
-        expect(Host.checkCors().join(" "), JSON.stringify(value)).to.contain("lists no origin");
+        expect(reply.status, JSON.stringify(value)).to.equal(200);
+        expect(reply.headers["access-control-allow-origin"], JSON.stringify(value)).to.equal(undefined);
+        expect(reply.headers["vary"], JSON.stringify(value)).to.equal("Origin");
+        const preflight = await request("OPTIONS", "/", undefined, { Origin: "https://app.example" });
+        expect(preflight.headers["access-control-allow-methods"], JSON.stringify(value)).to.equal(undefined);
+        expect(Host.checkCors().join(" "), JSON.stringify(value)).to.contain("CORS lists no origin");
+      }
+    });
+
+    it("keeps * with no warning when the key is missing or null", async () => {
+      const Host = host.constructor;
+      for (const value of [undefined, null]) {
+        ActiveOptions.set("CORS", value);
+        const reply = await request("GET", "/a/locks/check", undefined, { Origin: "https://app.example" });
+        expect(reply.headers["access-control-allow-origin"], String(value)).to.equal("*");
+        expect(Host.checkCors(), String(value)).to.deep.equal([]);
       }
     });
 
