@@ -259,10 +259,12 @@ const refreshApprovals = async () => {
     ? open.map((a) => {
         const mine = authInfo?.session && a.owners.some((o) => o.keyHash === authInfo.session.keyHash);
         const ready = a.state === "approved" && Date.parse(a.applyAfter) <= Date.now();
+        // The owner a removal or role change is about may cancel it whatever its roles
+        const aboutMe = /^owner\.(remove|roles)$/.test(a.action) && a.params?.keyHash === authInfo?.session?.keyHash;
         const buttons = !sessionMode ? "" : [
           a.state === "pending" && !mine && hasRole("approve") ? `<button type="button" class="btn small" data-approve-id="${esc(a.id)}">Approve</button>` : "",
           ready && hasRole(actionRole(a.action)) ? `<button type="button" class="btn small" data-apply-id="${esc(a.id)}" data-apply-action="${esc(a.action)}">Run now</button>` : "",
-          hasRole("approve") || hasRole(actionRole(a.action)) ? `<button type="button" class="btn ghost small" data-cancel-id="${esc(a.id)}">Cancel</button>` : "",
+          hasRole("approve") || hasRole(actionRole(a.action)) || aboutMe ? `<button type="button" class="btn ghost small" data-cancel-id="${esc(a.id)}">Cancel</button>` : "",
         ].join("");
         const state = a.state === "pending" ? `${a.owners.length} of ${a.needed} owners` : ready ? "Approved" : `Cancel window until ${new Date(a.applyAfter).toLocaleTimeString()}`;
         return `<li class="appr"><div><strong>${esc(a.action)}</strong> <span class="muted">${esc(a.target)}${a.version ? ` · ${esc(a.version)}` : ""}</span><div class="small muted">${esc(state)} · expires ${esc(new Date(a.expiresAt).toLocaleTimeString())}</div></div><div class="row">${buttons}</div></li>`;

@@ -11,7 +11,7 @@ import { AGENT_DEFAULTS, AgentConfig, HostAccess } from "../packages/agent/src/c
 import { AuditLog } from "../packages/agent/src/audit";
 import { OWNER_ROLES, OwnerRole, ROLES_VERSION, addOwner, cleanRoles, loadOwners } from "../packages/agent/src/auth";
 import { PasskeyStore, confirmOwner, redactAddress } from "../packages/agent/src/login";
-import { ACTION_PERMISSION, actionPermission } from "../packages/agent/src/approve";
+import { ACTION_PERMISSION, OWNER_CANCEL_SECONDS, actionPermission } from "../packages/agent/src/approve";
 import { writePublicConfig } from "../packages/agent/src/publicconfig";
 import { AgentServer } from "../packages/agent/src/server";
 import { SoftAuthenticator } from "./helpers/soft-authenticator";
@@ -154,6 +154,15 @@ describe("Node agent owner roles and invites", () => {
       const applied = await call("/o/approve/apply", { body: { id: r.body.approval.id }, cookie: rootCookie });
       expect(applied.status, JSON.stringify(applied.body)).to.equal(200);
       return { code: applied.body.inviteCode as string, id: r.body.approval.id as string, expiresAt: applied.body.inviteExpiresAt as string };
+    };
+    /** Applies an owner removal or role change after its shortest cancel window */
+    const applyAfterWindow = async (id: string, cookie: string) => {
+      offset += (OWNER_CANCEL_SECONDS + 1) * 1000;
+      try {
+        return await call("/o/approve/apply", { body: { id }, cookie });
+      } finally {
+        offset -= (OWNER_CANCEL_SECONDS + 1) * 1000;
+      }
     };
     const join = async (code: string, auth: SoftAuthenticator) => {
       const begin = await call("/o/auth/invite/begin", { body: { code } });
@@ -392,7 +401,7 @@ describe("Node agent owner roles and invites", () => {
       expect(r.body.approval).to.include({ target: "read", state: "pending" });
       expect(r.body.approval.params).to.deep.equal({ keyHash: target.keyHash, roles: ["read", "entry"], from: ["read"] });
       await approve(people.approve.cookie, people.approve.auth, { id: r.body.approval.id });
-      const applied = await call("/o/approve/apply", { body: { id: r.body.approval.id }, cookie: people.owners.cookie });
+      const applied = await applyAfterWindow(r.body.approval.id, people.owners.cookie);
       expect(applied.status, JSON.stringify(applied.body)).to.equal(200);
       expect((await call("/o/whoami", { cookie: target.cookie })).body.roles).to.deep.equal(["read", "entry"]);
       expect((await call("/o/entry", { cookie: target.cookie })).status).to.not.equal(403);
@@ -471,7 +480,7 @@ describe("Node agent owner roles and invites", () => {
       expect((await call("/o/whoami", { cookie: gone.cookie })).status).to.equal(200);
       const r = await approve(rootCookie, root, { action: "owner.remove", target: "x", params: { keyHash: gone.keyHash } });
       expect(r.body.approval).to.include({ target: "update", state: "approved" });
-      expect((await call("/o/approve/apply", { body: { id: r.body.approval.id }, cookie: rootCookie })).status).to.equal(200);
+      expect((await applyAfterWindow(r.body.approval.id, rootCookie)).status).to.equal(200);
       expect((await call("/o/whoami", { cookie: gone.cookie })).status).to.equal(401);
       expect(JSON.parse(fs.readFileSync(storeFile(), "utf8")).owners.map((o: any) => o.keyHash)).to.not.include(gone.keyHash);
       expect(audit().some((e) => e.action === "session.end" && e.owner.keyHash === gone.keyHash)).to.equal(true);
@@ -506,7 +515,7 @@ describe("Node agent owner roles and invites", () => {
       const roles = await approve(rootCookie, root, { action: "owner.roles", target: "x", params: { keyHash: people.read.keyHash, roles: ["read"] } });
       expect(roles.body.approval.state).to.equal("approved");
       store().update((d) => void (d.owners.find((o) => o.keyHash === people.read.keyHash)!.roles = ["read", "entry", "update"]));
-      const stale = await call("/o/approve/apply", { body: { id: roles.body.approval.id }, cookie: rootCookie });
+      const stale = await applyAfterWindow(roles.body.approval.id, rootCookie);
       expect(stale.status).to.equal(409);
       expect(stale.body.error).to.include("roles changed since this was approved");
       expect(audit().at(-1)).to.deep.include({ action: "approval.refused", result: 409 });
@@ -522,7 +531,7 @@ describe("Node agent owner roles and invites", () => {
           o.roles = ["read", "entry", "approve"];
           o.confirmedAt = new Date().toISOString();
         });
-        const more = await call("/o/approve/apply", { body: { id: gives.body.approval.id }, cookie: rootCookie });
+        const more = await applyAfterWindow(gives.body.approval.id, rootCookie);
         expect(more.status).to.equal(409);
         expect(more.body.error).to.include("now needs more approvals");
       } finally {
@@ -534,7 +543,7 @@ describe("Node agent owner roles and invites", () => {
       const removal = await approve(people.owners.cookie, people.owners.auth, { action: "owner.remove", target: "x", params: { keyHash: people.none.keyHash } });
       expect((await approve(people.approve.cookie, people.approve.auth, { id: removal.body.approval.id })).body.approval.state).to.equal("approved");
       store().update((d) => void (d.owners = d.owners.filter((o) => o.keyHash !== people.none.keyHash)));
-      const gone = await call("/o/approve/apply", { body: { id: removal.body.approval.id }, cookie: people.owners.cookie });
+      const gone = await applyAfterWindow(removal.body.approval.id, people.owners.cookie);
       expect(gone.status).to.equal(409);
       expect(gone.body.error).to.include("no passkey owner has this key hash");
     });

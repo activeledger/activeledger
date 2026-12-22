@@ -9,6 +9,7 @@ import { createHash, randomBytes } from "crypto";
 import { AGENT_DEFAULTS, AgentConfig, HostAccess } from "../packages/agent/src/config";
 import { OwnerRole } from "../packages/agent/src/auth";
 import { PasskeyStore } from "../packages/agent/src/login";
+import { OWNER_CANCEL_SECONDS } from "../packages/agent/src/approve";
 import { writePublicConfig } from "../packages/agent/src/publicconfig";
 import { AgentServer } from "../packages/agent/src/server";
 import { SoftAuthenticator } from "./helpers/soft-authenticator";
@@ -230,5 +231,30 @@ describe("Node agent owner chains", () => {
     }
     // With no owner-change threshold above one, the same change can be begun
     expect((await call("/o/approve/begin", { body: { action: "owner.remove", target: "B", params: { keyHash: B.keyHash } }, cookie: A.cookie })).status).to.equal(200);
+  });
+
+  it("lets the owner a removal or role change is about cancel it, and gives it a cancel window of at least ten seconds", async function () {
+    this.timeout(20000);
+    const A = { cookie: aCookie, auth: a };
+    const R = await invite(A, "R", ["read"]);
+    const S = await invite(A, "S", ["read"]);
+    config.approvalCancelSeconds = 0;
+    try {
+      const change = await approve(A.cookie, A.auth, { action: "owner.roles", target: "R", params: { keyHash: R.keyHash, roles: ["read", "entry"] } });
+      expect(change.body.approval.state).to.equal("approved");
+      expect(Date.parse(change.body.approval.applyAfter) - Date.now()).to.be.within((OWNER_CANCEL_SECONDS - 2) * 1000, (OWNER_CANCEL_SECONDS + 2) * 1000);
+      // Another view-only owner may not cancel it
+      const other = await call("/o/approve/cancel", { body: { id: change.body.approval.id }, cookie: S.cookie });
+      expect(other.status).to.equal(403);
+      // The owner it is about may
+      const own = await call("/o/approve/cancel", { body: { id: change.body.approval.id }, cookie: R.cookie });
+      expect(own.status, JSON.stringify(own.body)).to.equal(200);
+      expect(own.body.approval).to.deep.include({ state: "cancelled", endedBy: { keyHash: R.keyHash, label: "R" } });
+      // An action that is not an owner change keeps the configured window
+      const noop = await approve(A.cookie, A.auth, { action: "test-noop", target: "node" });
+      expect(Date.parse(noop.body.approval.applyAfter)).to.be.at.most(Date.now() + 1000);
+    } finally {
+      config.approvalCancelSeconds = AGENT_DEFAULTS.approvalCancelSeconds;
+    }
   });
 });

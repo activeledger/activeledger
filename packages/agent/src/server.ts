@@ -1339,7 +1339,7 @@ export class AgentServer {
     }
     // One gate for every route that begins, grants, cancels or runs an approval or an update, or manages invites
     const allowed: OwnerRole[] = pathname.startsWith("/o/approve/")
-      ? this.approvals.permission(pathname, body)
+      ? this.approvals.permission(pathname, body, s.owner)
       : pathname.startsWith("/o/updates/")
         ? ["update"]
         : pathname.startsWith("/o/owners/")
