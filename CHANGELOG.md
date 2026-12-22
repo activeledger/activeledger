@@ -24,6 +24,7 @@
   Status pages. It can take port 443 from a systemd socket.
 
 ### Changed
+- Agent audit log: an owner's 404s are logged under one route key, `(unknown)`, once an hour.
 - Agent audit log: a key's first failure each minute, and failures from an address seen for that key, are written
   ahead of its allowance.
 - Agent audit log: daily byte pools (8 MiB keyed, 8 MiB not, an eighth per reason) and a per key and address day cap

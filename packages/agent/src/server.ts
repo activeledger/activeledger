@@ -1170,7 +1170,8 @@ export class AgentServer {
     const query = new URL(url, "http://agent").searchParams;
     const route = ROUTES[pathname];
     if (!route) {
-      if (this.firstReadThisHour(owner.keyHash, pathname, 404)) {
+      // One route key for every unknown path, so distinct paths cannot grow the set or the log
+      if (this.firstReadThisHour(owner.keyHash, "(unknown)", 404)) {
         this.audit.append({ owner, action: "read", request: { method, path: url.slice(0, 256) }, result: 404 });
       }
       return this.send(res, 404, { error: "not found" });

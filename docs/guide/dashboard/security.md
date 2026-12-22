@@ -45,7 +45,7 @@ One limit: the passkey prompt on a phone or tablet does not show what is being a
 
 What is written:
 
-- each owner's first read of each route in an hour (with its result);
+- each owner's first read of each route in an hour (with its result); every unknown path counts as one route, `(unknown)`;
 - every `volatile.read`, every `entry.copy`, and one `live.watch` for each viewing session;
 - every refusal, limited so a flood cannot fill the disk, but never so that a flood hides what matters. A failed sign-in or request that names one of your owners or pinned keys has an allowance of its own that nothing else can use: the first of each kind in an hour, and the first few from each address, are written in full. Anything else from someone not signed in is written in full the first time each kind is seen in an hour, and the first time from each address, up to a limit for each kind on its own. Everything else is counted: for each minute in which something was not written in full, one `refused.summary` entry gives the exact number for each kind, the largest sources, and the most recent addresses and keys seen. So you still see that a flood happened, how big it was and where from, and a real owner's failure is never lost in it;
 - owner changes (`owner.add`, `owner.remove`, and `owner.confirm` when the host confirms an invited owner), written by the agent when it sees the file change;

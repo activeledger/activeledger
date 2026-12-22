@@ -1687,6 +1687,15 @@ describe("Node agent (activeagent)", () => {
       expect(JSON.stringify(r.body)).to.not.include("not-for-output");
     });
 
+    it("logs an owner's 404s under one route key, whatever the path", async () => {
+      const a = agent as any;
+      a.readsLogged = { hour: Math.floor(Date.now() / 3600000), keys: new Set() };
+      for (let i = 0; i < 20; i++) expect((await request(`/o/nothing-${i}`)).status).to.equal(404);
+      expect(a.readsLogged.keys.size).to.equal(1);
+      expect([...a.readsLogged.keys][0]).to.include("(unknown) 404");
+      expect(auditTail(20).filter((e: any) => e.action === "read" && e.result === 404)).to.have.length(1);
+    });
+
     it("caps signature checks of all addresses together a second, before checking", async () => {
       const a = agent as any;
       const limits = a.auth.checkLimits;
