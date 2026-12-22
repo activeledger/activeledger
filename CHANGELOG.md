@@ -1,5 +1,29 @@
 # Activeledger Changelog
 
+## [Unreleased]
+
+### Added
+- **Build `51400`: one lock order on every node.** Transactions on overlapping streams entered at different nodes could
+  hold each other's streams in a cycle: each node runs the one that reached it first, keeps its streams until the
+  network decides it, and waits 7 s (`QUEUE_MAX_WAIT_MS`) for the others before answering `IBL01`. From `51400` a
+  transaction that has to wait joins the lock queue by its `$umid` (lowest first) instead of arrival order, the entry
+  node's own transactions included, so every node hands a contended stream to the same transaction next. Nothing joins
+  ahead of a transaction that has waited 3.5 s (`lockOrder.overtakeMs`), so a run of lower umids cannot keep one
+  waiting until it gives up. A transaction waiting for a stream held by one with a higher `$umid` from another entry
+  node gives up after 3 s (`lockOrder.yieldMs`) instead of 7 s, so every longer wait is for a lower `$umid` and the
+  waits cannot form a cycle. The entry node's own transaction that no other node has answered keeps the full 7 s. Opt-in and not yet recommended for networks with delay between
+  nodes: a new node still starts at `51300`; raise `build` to `51400` on every node together once every node runs this
+  release. A node at `51400` does not start unless 0 < `yieldMs` < `overtakeMs` <
+  7000, and warns once per neighbour whose hello reports a build on the other side of `51400`. From `51400` a queued
+  transaction behind another on its streams is given up on time instead of once it reaches the front. Below `51400` the
+  queue and its waits are as before. From `51400` a node that could be behind after a transaction ends there without its
+  commit (it voted yes, another node said yes, or its error is a position error) compares that transaction's streams
+  with the network for up to about two minutes and adopts a later revision a majority holds; streams it could not
+  decide are shown to a local admin in the node status (`streamRecheck`). See
+  `docs/design/2026-12-20-lock-cycle-ordering.md`.
+  Known limit, being worked on: a transaction that lost its place in the lock queue on one node can be written there on
+  a different revision than the one it was voted on.
+
 ## [5.16.0] - 2026-12-22
 
 A contract that throws inside an async executor now fails only its own transaction, not every transaction in flight on the worker.

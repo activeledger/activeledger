@@ -98,8 +98,8 @@ export function requestJsonWithStatus(
 }
 
 /** Submits a transaction to a node's root endpoint. */
-export function submit(baseUrl: string, tx: unknown): Promise<any> {
-  return requestJson(baseUrl + "/", "POST", tx);
+export function submit(baseUrl: string, tx: unknown, timeoutMs?: number): Promise<any> {
+  return requestJson(baseUrl + "/", "POST", tx, timeoutMs);
 }
 
 /** Reads a document directly from a node's own storage engine. */

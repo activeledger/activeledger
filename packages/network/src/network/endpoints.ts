@@ -1324,6 +1324,9 @@ export class Endpoints {
   /** Most streams remembered for the fork log limit; oldest evicted first */
   private static readonly FORK_LOG_MAX = 500;
 
+  /** Told of a stream SPI could not decide because too many nodes could not report (set by the host) */
+  public static onInconclusive?: (stream: string, umid: string) => void;
+
   private static forkLog = new Map<
     string,
     { first: number; last: number; seen: number }
@@ -1348,6 +1351,7 @@ export class Endpoints {
   ): void {
     if (!fork) {
       ActiveLogger.warn(`SPI NOWINNER ${site} - ${id} (${reason})`);
+      if (reason.startsWith("inconclusive")) Endpoints.onInconclusive?.(id, umid);
       return;
     }
 
@@ -2753,6 +2757,10 @@ export class Endpoints {
       // This node counts itself, as consensus does
       quorum,
       pending: typeof (host as any).pendingCount === "function" ? (host as any).pendingCount() : 0,
+      // From build 51400: streams being re-checked after a transaction on them ended without its commit
+      ...(ActiveOptions.get<number>("build", 0) >= Host.LOCK_ORDER_BUILD && typeof (host as any).streamRecheckStatus === "function"
+        ? { streamRecheck: (host as any).streamRecheckStatus() }
+        : {}),
       transactions: (host as any).txCounters?.summary?.() ?? null,
       // Unhandled rejections that failed no transaction (see process.ts onRejection)
       unattributedRejections: (host as any).unattributedRejections ?? 0,
