@@ -31,8 +31,10 @@
   and TLS handshakes the agent holds, in all and from one address; `reservedConnections` (64) keeps places for
   loopback, trusted proxies and addresses that signed in recently. IPv6 clients are counted by prefix
   (`ipv6PrefixBits`, default 64) for these and the sign-in limits.
-- The agent's audit log keeps the first 20 of each kind of unauthenticated refusal and failed sign-in a day and counts
-  the rest in an hourly `refused.count` entry, so a flood cannot write an entry per request.
+- The agent's audit log budgets unauthenticated refusals and failed sign-ins per address and per key: a failure naming
+  a real owner or pinned key is always recorded (first an hour, up to 10 an hour), others once per new address an
+  hour, and the rest are counted in an hourly `refused.count` entry with sample addresses and keys. A flood cannot
+  write an entry per request, nor hide a failure against an owner.
 
 ## [5.14.0] - 2026-12-21
 

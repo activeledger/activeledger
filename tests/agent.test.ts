@@ -1379,50 +1379,55 @@ describe("Node agent (activeagent)", () => {
       a.auditBudget = new AuditBudget(agent.audit);
       const count = (detail: string) => agent.audit.read(undefined, 1000).entries.filter((e) => e.detail === detail).length;
       const minute = Math.floor(Date.now() / 60000);
-      a.refusals = { minute, count: 0, ownerCount: 0, pinnedCount: 0, pinnedKeys: new Map(), dropped: 0, collapsed: new Map() };
-      for (let i = 0; i < 35; i++) a.refused({ keyHash: null }, "GET", "/o/x", 401, "budget-anon");
+      a.refusals = { minute, count: 0, ownerCount: 0, dropped: 0, collapsed: new Map() };
+      // One address: its first refusal in the hour is written, the rest counted
+      for (let i = 0; i < 35; i++) a.refused({ keyHash: null }, "GET", "/o/x", 401, "budget-anon", "anonymous", "203.0.113.1");
       for (let i = 0; i < 130; i++) a.refused({ keyHash: owner.keyHash }, "POST", "/o/x", 405, "budget-owner", "owner");
-      // Unauthenticated: the first 20 of the kind in the day; the rest are counted
-      expect(count("budget-anon")).to.equal(20);
+      expect(count("budget-anon")).to.equal(1);
       expect(count("budget-owner")).to.equal(120);
       expect(a.refusals.dropped).to.equal(10);
-      // The next minute writes the owners' summary once, with the budgets reset
       a.refusals.minute = minute - 1;
       a.flushDropped();
       expect(count("10 refusals not logged")).to.equal(1);
-      expect(a.refusals.count + a.refusals.ownerCount + a.refusals.pinnedCount + a.refusals.dropped + a.refusals.collapsed.size).to.equal(0);
+      expect(a.refusals.count + a.refusals.ownerCount + a.refusals.dropped + a.refusals.collapsed.size).to.equal(0);
       a.flushDropped();
       expect(count("10 refusals not logged")).to.equal(1);
       a.auditBudget.flush(true);
       const counted = agent.audit.read(undefined, 1000).entries.filter((e) => e.action === "refused.count" && String(e.detail).includes("budget-anon"));
-      expect(counted.map((e) => e.result)).to.deep.equal([15]);
+      expect(counted.map((e) => [e.result, e.samples])).to.deep.equal([[34, { addresses: ["203.0.113.1"], keys: [] }]]);
     });
 
-    it("gives failed requests that name a pinned key a budget apart from the unauthenticated one", () => {
+    it("never lets unauthenticated junk hide a failure naming a pinned key, and keeps its memory bounded", () => {
       const a = agent as any;
       a.auditBudget = new AuditBudget(agent.audit);
-      const count = (detail: string) => agent.audit.read(undefined, 1000).entries.filter((e) => e.detail === detail).length;
-      const counted = (word: string) => agent.audit.read(undefined, 1000).entries.filter((e) => e.action === "refused.count" && String(e.detail).includes(word)).map((e) => e.result);
-      a.refusals = { minute: Math.floor(Date.now() / 60000), count: 0, ownerCount: 0, pinnedCount: 0, pinnedKeys: new Map(), dropped: 0, collapsed: new Map() };
-      for (let i = 0; i < 500; i++) a.refused({ keyHash: null, claimed: "unpinned" }, "GET", "/o/x", 401, "flood-anon");
-      for (let i = 0; i < 100; i++) a.refused({ keyHash: owner.keyHash }, "GET", "/o/x", 401, "login-failure", "pinned");
-      expect(count("flood-anon")).to.equal(20);
-      expect(count("login-failure")).to.equal(20);
-      for (let k = 0; k < 6; k++) for (let i = 0; i < 30; i++) a.refused({ keyHash: `key-${k}` }, "GET", "/o/x", 401, "other-failure", "pinned");
-      expect(count("other-failure")).to.equal(20);
-      // Nothing for the minute's summary: every one is in its kind's count
-      expect(a.refusals.dropped).to.equal(0);
+      const written = (detail: string) => agent.audit.read(undefined, 5000).entries.filter((e) => e.detail === detail);
+      a.refusals = { minute: Math.floor(Date.now() / 60000), count: 0, ownerCount: 0, dropped: 0, collapsed: new Map() };
+      // A flood from 10,000 addresses: the minute's limit, then the first of a few new addresses
+      for (let i = 0; i < 10000; i++) a.refused({ keyHash: null, claimed: "unpinned" }, "GET", "/o/x", 401, "flood-anon", "anonymous", `10.${i >> 8}.${i & 255}.1`);
+      expect(written("flood-anon").length).to.be.at.most(10);
+      // The owner's key is still recorded: first, then up to 10 in the hour
+      for (let i = 0; i < 100; i++) a.refused({ keyHash: owner.keyHash }, "GET", "/o/x", 401, "login-failure", "pinned", "198.51.100.9");
+      const pinned = written("login-failure");
+      expect(pinned).to.have.length(10);
+      expect(pinned[0].owner.keyHash).to.equal(owner.keyHash);
+      expect(pinned[0].client).to.deep.include({ address: "198.51.100.9" });
+      expect(a.auditBudget.size.seen).to.be.at.most(a.auditBudget.limits.maxTracked);
       a.auditBudget.flush(true);
-      expect(counted("flood-anon")).to.deep.equal([480]);
-      expect(counted("login-failure")).to.deep.equal([80]);
-      expect(counted("other-failure")).to.deep.equal([160]);
+      const counts = agent.audit.read(undefined, 5000).entries.filter((e) => e.action === "refused.count");
+      const flood = counts.find((e) => String(e.detail).includes("flood-anon"))!;
+      expect(Number(flood.result) + written("flood-anon").length).to.equal(10000);
+      expect(flood.samples!.addresses).to.have.length(5);
+      const key = counts.find((e) => String(e.detail).includes("login-failure"))!;
+      expect(key.result).to.equal(90);
+      expect(key.samples).to.deep.equal({ addresses: ["198.51.100.9"], keys: [owner.keyHash] });
+      expect(a.auditBudget.size).to.deep.equal({ seen: 0, keys: 0, reasons: 0 });
     });
 
     it("collapses repeated volatile refusals to a bounded number of lines whose counts add up", () => {
       const a = agent as any;
       const lines = () => agent.audit.read(undefined, 1000).entries.filter((e) => String(e.request?.path).startsWith("/o/vol"));
       const minute = Math.floor(Date.now() / 60000);
-      a.refusals = { minute, count: 0, ownerCount: 0, pinnedCount: 0, pinnedKeys: new Map(), dropped: 0, collapsed: new Map() };
+      a.refusals = { minute, count: 0, ownerCount: 0, dropped: 0, collapsed: new Map() };
       const before = lines().length;
       // 10,000 refusals: two routes for the owner, one for another key
       for (let i = 0; i < 10000; i++) {
@@ -1439,7 +1444,7 @@ describe("Node agent (activeagent)", () => {
       const repeats = written.map((e) => Number(/(\d+) more in the minute/.exec(String(e.detail))?.[1] ?? 0)).reduce((x, y) => x + y, 0);
       expect(3 + repeats).to.equal(10005);
       // Distinct routes past the cap are counted, not written
-      a.refusals = { minute: Math.floor(Date.now() / 60000), count: 0, ownerCount: 0, pinnedCount: 0, pinnedKeys: new Map(), dropped: 0, collapsed: new Map() };
+      a.refusals = { minute: Math.floor(Date.now() / 60000), count: 0, ownerCount: 0, dropped: 0, collapsed: new Map() };
       for (let i = 0; i < 200; i++) a.refused({ keyHash: owner.keyHash }, "GET", `/o/vol-${i}`, 403, "volatile data is not exposed", "collapse");
       expect(a.refusals.collapsed.size).to.equal(120);
       expect(a.refusals.dropped).to.equal(80);
@@ -1535,7 +1540,8 @@ describe("Node agent (activeagent)", () => {
       const bad = await request("/o/role", { signature: ActiveCrypto.signBoundRequest(owner.pair, owner.keyHash, 1, { method: "GET", host: "x", path: "/", body: "" }, 2) });
       expect(bad.status).to.equal(401);
       expect(auditTail(1)[0].owner).to.deep.equal({ keyHash: owner.keyHash });
-      // A key that is not pinned: its hash, chosen by the caller, is not stored
+      // A key that is not pinned: its hash, chosen by the caller, is not stored (a fresh budget, so this address's first refusal is written)
+      (agent as any).auditBudget = new AuditBudget(agent.audit);
       const other = ownerKey();
       const r = await request("/o/role", { key: other });
       expect(r.status).to.equal(401);

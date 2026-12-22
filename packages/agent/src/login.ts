@@ -423,20 +423,26 @@ export class OwnerLogin {
 
   /**
    * A failed login, claim or invite: counted against the address, and
-   * written to the audit log with whether the address has signed in before:
-   * at most FAILURES_LOGGED_PER_MINUTE a minute, and the first of each kind
-   * (action and reason) in a day; the rest are counted (AuditBudget).
+   * written to the audit log with whether the address has signed in before.
+   * One naming a real owner is written within that owner's AuditBudget;
+   * any other at most FAILURES_LOGGED_PER_MINUTE a minute and within the
+   * budget for its address. The rest are counted, with samples.
    */
   private failed(action: string, address: string, reason: string, owner?: PasskeyOwner): void {
     const key = addressKey(address, this.config.ipv6PrefixBits);
     if (this.failures.perAddress.size < MAX_TRACKED_ADDRESSES || this.failures.perAddress.has(key)) {
       this.failures.perAddress.set(key, (this.failures.perAddress.get(key) ?? 0) + 1);
     }
-    const minute = Math.floor(this.now() / 60000);
-    if (this.failuresLogged.minute !== minute) this.failuresLogged = { minute, count: 0 };
-    const kind = `${action}: ${reason.slice(0, 120)}`;
-    if (++this.failuresLogged.count > FAILURES_LOGGED_PER_MINUTE) return this.budget.miss(kind);
-    if (!this.budget.take(kind)) return;
+    const why = `${action}: ${reason.slice(0, 120)}`;
+    if (owner) {
+      // Names a real owner: within that owner's own budget, which no other traffic can use up
+      if (!this.budget.take(why, { key: owner.keyHash, address: key })) return;
+    } else {
+      const minute = Math.floor(this.now() / 60000);
+      if (this.failuresLogged.minute !== minute) this.failuresLogged = { minute, count: 0 };
+      if (++this.failuresLogged.count > FAILURES_LOGGED_PER_MINUTE) return this.budget.miss(why, { address: key });
+      if (!this.budget.take(why, { address: key })) return;
+    }
     const newAddress = !this.store.seen(sha256hex(address));
     this.audit.append({
       owner: owner ? { label: owner.label, keyHash: owner.keyHash } : { keyHash: null },
@@ -516,6 +522,11 @@ export class OwnerLogin {
 
   public sessionCount(): number {
     return this.sessions.size;
+  }
+
+  /** True when an owner has signed in from this address before */
+  public signedInFrom(address: string): boolean {
+    return this.store.seen(sha256hex(address));
   }
 
   /** True while the session with this id hash is held (it may still be past its time until the next sweep) */

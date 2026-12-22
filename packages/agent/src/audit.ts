@@ -40,6 +40,8 @@ export interface AuditInput {
   client?: { address: string; newAddress: boolean };
   /** A step-up approval as granted, used or cancelled, with the assertion that granted it */
   approval?: Record<string, unknown>;
+  /** A `refused.count` entry's sample of the addresses and keys it counted */
+  samples?: { addresses: string[]; keys: string[] };
 }
 
 export interface AuditEntry extends AuditInput {
@@ -660,71 +662,120 @@ const recoveredEntry = (bytes: number): AuditInput => ({
   detail: `${bytes} bytes`,
 });
 
+/** Who an entry anyone could cause is about: the client's address (key), or the owner or pinned key it names */
+export interface BudgetSubject {
+  address?: string;
+  key?: string;
+}
+
+export interface BudgetLimits {
+  /** Entries naming one owner or pinned key written in an hour; the first is always written */
+  perKeyPerHour: number;
+  /** New addresses whose first entry is written, in a minute and in an hour */
+  newAddressesPerMinute: number;
+  newAddressesPerHour: number;
+  /** Addresses, keys and reasons held at once (memory bound) */
+  maxTracked: number;
+  maxReasons: number;
+  /** Addresses and keys sampled in each count entry */
+  samples: number;
+}
+
+export const BUDGET_LIMITS: BudgetLimits = { perKeyPerHour: 10, newAddressesPerMinute: 10, newAddressesPerHour: 200, maxTracked: 4096, maxReasons: 64, samples: 5 };
+
 /**
- * A daily budget for entries anyone can cause without signing in (refused
- * requests, failed sign-ins): the first `firstPerDay` of each kind in a UTC
- * day are written in full; the rest are counted, and each kind's count is
- * written as one `refused.count` entry at the next hour. At most `maxKinds`
- * kinds a day are told apart; later ones share the kind "other". So a flood
- * writes a few thousand entries a day, not one per request.
+ * The budget for entries anyone can cause without signing in (refused
+ * requests, failed sign-ins), kept per address and per owner key rather
+ * than per reason, so a flood cannot hide a failure that matters:
+ *
+ * - one that names an owner or pinned key: the first for that key in an
+ *   hour is always written, then up to perKeyPerHour;
+ * - any other: the first from each new address (an IPv6 client by its
+ *   prefix, as the caller gives it) in an hour is written, up to
+ *   newAddressesPerMinute and newAddressesPerHour new addresses.
+ *
+ * The rest are counted by reason and written once an hour as
+ * `refused.count`, with the count and a few sample addresses and keys.
  */
 export class AuditBudget {
-  private day = -1;
   private hour = -1;
-  private kinds = new Map<string, { written: number; unlogged: number; since: number }>();
+  private minute = -1;
+  private newThisMinute = 0;
+  private newThisHour = 0;
+  private seen = new Set<string>();
+  private keys = new Map<string, number>();
+  private counts = new Map<string, { n: number; since: number; addresses: string[]; keys: string[] }>();
 
   constructor(
     private audit: AuditLog,
     private now: () => number = Date.now,
-    public readonly firstPerDay = 20,
-    public readonly maxKinds = 64
+    public readonly limits: BudgetLimits = BUDGET_LIMITS
   ) {}
 
-  private kind(name: string) {
+  /** True when this entry is to be written now; otherwise it is counted */
+  public take(reason: string, who: BudgetSubject): boolean {
     this.flush();
-    const key = this.kinds.has(name) || this.kinds.size < this.maxKinds ? name : "other";
-    let k = this.kinds.get(key);
-    if (!k) this.kinds.set(key, (k = { written: 0, unlogged: 0, since: 0 }));
-    return k;
+    if (who.key !== undefined) {
+      const n = (this.keys.get(who.key) ?? 0) + 1;
+      if (n === 1 && this.keys.size >= this.limits.maxTracked) return this.counted(reason, who);
+      this.keys.set(who.key, n);
+      return n <= this.limits.perKeyPerHour || this.counted(reason, who);
+    }
+    const address = who.address || "unknown";
+    const minute = Math.floor(this.now() / 60_000);
+    if (minute !== this.minute) {
+      this.minute = minute;
+      this.newThisMinute = 0;
+    }
+    if (this.seen.has(address) || this.seen.size >= this.limits.maxTracked || this.newThisMinute >= this.limits.newAddressesPerMinute || this.newThisHour >= this.limits.newAddressesPerHour) {
+      return this.counted(reason, who);
+    }
+    this.seen.add(address);
+    this.newThisMinute++;
+    this.newThisHour++;
+    return true;
   }
 
-  /** True when an entry of this kind is to be written now; otherwise it is counted */
-  public take(name: string): boolean {
-    const k = this.kind(name);
-    if (k.written < this.firstPerDay) {
-      k.written++;
-      return true;
-    }
-    this.count(k);
+  /** Counts an entry another limit kept out of the log */
+  public miss(reason: string, who: BudgetSubject): void {
+    this.flush();
+    this.counted(reason, who);
+  }
+
+  private counted(reason: string, who: BudgetSubject): false {
+    const name = this.counts.has(reason) || this.counts.size < this.limits.maxReasons ? reason : "other";
+    let c = this.counts.get(name);
+    if (!c) this.counts.set(name, (c = { n: 0, since: this.now(), addresses: [], keys: [] }));
+    c.n++;
+    const sample = (list: string[], v: string | undefined) => v !== undefined && list.length < this.limits.samples && !list.includes(v) && list.push(v);
+    sample(c.addresses, who.address);
+    sample(c.keys, who.key);
     return false;
   }
 
-  /** Counts an entry of this kind that another limit kept out of the log */
-  public miss(name: string): void {
-    this.count(this.kind(name));
-  }
-
-  private count(k: { unlogged: number; since: number }): void {
-    if (k.unlogged++ === 0) k.since = this.now();
-  }
-
-  /** At a new hour (or with `force`), writes each kind's count; at a new day, starts every kind's budget again */
+  /** At a new hour (or with `force`): writes each reason's count with its samples, and starts every budget again */
   public flush(force = false): void {
-    const now = this.now();
-    const hour = Math.floor(now / 3600_000);
+    const hour = Math.floor(this.now() / 3600_000);
     if (hour === this.hour && !force) return;
-    for (const [name, k] of this.kinds) {
-      if (!k.unlogged) continue;
-      const n = k.unlogged;
-      // Reset only once written: a busy log keeps the count for the next try
-      this.audit.append({ owner: { keyHash: null }, action: "refused.count", result: n, detail: `${n} more ${name.slice(0, 160)} not logged since ${new Date(k.since).toISOString()}` });
-      k.unlogged = 0;
+    for (const [reason, c] of [...this.counts]) {
+      // Removed only once written: a busy log keeps the count for the next try
+      this.audit.append({
+        owner: { keyHash: null },
+        action: "refused.count",
+        result: c.n,
+        detail: `${c.n} not logged since ${new Date(c.since).toISOString()}: ${reason.slice(0, 160)}`,
+        samples: { addresses: c.addresses, keys: c.keys },
+      });
+      this.counts.delete(reason);
     }
     this.hour = hour;
-    const day = Math.floor(now / 86400_000);
-    if (day !== this.day) {
-      this.day = day;
-      this.kinds.clear();
-    }
+    this.seen.clear();
+    this.keys.clear();
+    this.newThisHour = 0;
+  }
+
+  /** What the budget holds, to check its memory stays bounded */
+  public get size(): { seen: number; keys: number; reasons: number } {
+    return { seen: this.seen.size, keys: this.keys.size, reasons: this.counts.size };
   }
 }

@@ -47,7 +47,7 @@ What is written:
 
 - each owner's first read of each route in an hour (with its result);
 - every `volatile.read`, every `entry.copy`, and one `live.watch` for each viewing session;
-- every refusal, rate limited so a flood cannot fill the disk. Refusals and failed sign-ins from anyone not signed in have a daily budget: the first 20 of each kind in a day are written in full, with the address, and the rest are written once an hour as one `refused.count` entry with the number. A flood therefore adds a few thousand entries a day at most, and you still see that it happened and how big it was;
+- every refusal, rate limited so a flood cannot fill the disk, but never so that a flood hides what matters. A failed sign-in or request that names one of your owners or pinned keys has a budget of its own: the first in each hour is always written, and up to 10 an hour. Anything else from someone not signed in is written for the first request from each new address in an hour (a bounded number of new addresses a minute and an hour). Everything not written is counted, and once an hour a `refused.count` entry gives the number for each reason with a few sample addresses and key hashes. A flood therefore adds a few thousand entries a day at most, and you still see that it happened, how big it was and where from;
 - owner changes (`owner.add`, `owner.remove`, and `owner.confirm` when the host confirms an invited owner), written by the agent when it sees the file change;
 - at each start, a `start` entry with the result of a full check;
 - in the next release: sign-ins and failures, session ends, each approval grant with the passkey assertion that made it, cancels, window refusals, break-glass use, and each step the updater reports (`update.step`).

@@ -96,10 +96,6 @@ const HSTS = "max-age=31536000";
 const REFUSALS_PER_MINUTE = 30;
 /** Refusals of authenticated owners written per minute, counted apart from the unauthenticated ones */
 const OWNER_REFUSALS_PER_MINUTE = 120;
-/** Failed requests naming a pinned key written per minute, apart from the unauthenticated ones */
-const PINNED_FAILURES_PER_MINUTE = 120;
-/** Of those, from one pinned key, so one key cannot use the whole budget */
-const PINNED_FAILURES_PER_KEY_PER_MINUTE = 30;
 /** Owner-file changes entered in the audit log per read of the owners file */
 const OWNER_CHANGES_PER_BATCH = 128;
 /** How often an owners file that cannot be used is written to the audit log again, for one reason */
@@ -186,9 +182,9 @@ export interface AgentOptions {
  * The read-only agent. Every `/o/*` route needs an owner-signed request
  * (OwnerAuth) and answers GET only. The audit log gets each owner's first
  * read of a route (and result) in each hour, every volatile read, and
- * refusals up to REFUSALS_PER_MINUTE (unauthenticated) and
- * OWNER_REFUSALS_PER_MINUTE (authenticated owners) and
- * PINNED_FAILURES_PER_MINUTE (a failed request that names a pinned key). Volatile refusals are
+ * refusals: unauthenticated ones up to REFUSALS_PER_MINUTE and within the
+ * AuditBudget (per address, and per pinned key for a failed request naming
+ * one), authenticated owners' up to OWNER_REFUSALS_PER_MINUTE. Volatile refusals are
  * collapsed: the first of each owner, route and reason in a minute is
  * written, and a later entry carries the count of the repeats (at most
  * COLLAPSED_PER_MINUTE combinations a minute). A minute that dropped
@@ -218,8 +214,6 @@ export class AgentServer {
     minute: 0,
     count: 0,
     ownerCount: 0,
-    pinnedCount: 0,
-    pinnedKeys: new Map<string, number>(),
     dropped: 0,
     collapsed: new Map<string, { owner: AuditInput["owner"]; route: string; status: number; reason: string; repeats: number }>(),
   };
@@ -667,10 +661,15 @@ export class AgentServer {
   }
 
   /**
-   * Refusals are written up to REFUSALS_PER_MINUTE, or OWNER_REFUSALS_PER_MINUTE
-   * when `limit` is "owner"; `limit` "collapse" writes the first of an owner,
-   * route and reason in the minute and counts the repeats. Refusals past a
-   * limit are counted and summarised once the minute has passed.
+   * Refusals of authenticated owners are written up to
+   * OWNER_REFUSALS_PER_MINUTE (`limit` "owner"); "collapse" writes the first
+   * of an owner, route and reason in the minute and counts the repeats;
+   * those past a limit are summarised once the minute has passed. A failed
+   * request naming a pinned key ("pinned") is written within the
+   * AuditBudget for that key, which no other traffic can use up; other
+   * unauthenticated refusals up to REFUSALS_PER_MINUTE and within the
+   * budget for `address`. What the budget does not write it counts, with
+   * samples, in an hourly `refused.count`.
    */
   private refused(
     owner: AuditInput["owner"],
@@ -678,7 +677,8 @@ export class AgentServer {
     url: string,
     status: number,
     reason: string,
-    limit: "anonymous" | "owner" | "pinned" | "collapse" = "anonymous"
+    limit: "anonymous" | "owner" | "pinned" | "collapse" = "anonymous",
+    address = ""
   ): void {
     this.flushDropped();
     if (limit === "collapse") {
@@ -694,18 +694,14 @@ export class AgentServer {
     } else if (limit === "owner") {
       if (++this.refusals.ownerCount > OWNER_REFUSALS_PER_MINUTE) return void this.refusals.dropped++;
     } else {
-      // Unauthenticated (a pinned key is named, not proven): within the minute's limit, and the day's budget for its kind
-      const kind = `refused ${limit === "pinned" ? "naming a pinned key" : "unauthenticated"} ${status}: ${reason.slice(0, 120)}`;
-      if (limit === "pinned") {
-        const perKey = (this.refusals.pinnedKeys.get(String(owner.keyHash)) ?? 0) + 1;
-        this.refusals.pinnedKeys.set(String(owner.keyHash), perKey);
-        if (perKey > PINNED_FAILURES_PER_KEY_PER_MINUTE || ++this.refusals.pinnedCount > PINNED_FAILURES_PER_MINUTE) return this.auditBudget.miss(kind);
-      } else if (++this.refusals.count > REFUSALS_PER_MINUTE) {
-        return this.auditBudget.miss(kind);
-      }
-      if (!this.auditBudget.take(kind)) return;
+      // Unauthenticated (a pinned key is named, not proven)
+      const why = `refused ${status}: ${reason.slice(0, 120)}`;
+      const who = { address: address ? addressKey(address, this.config.ipv6PrefixBits) : undefined, key: limit === "pinned" ? String(owner.keyHash) : undefined };
+      if (limit !== "pinned" && ++this.refusals.count > REFUSALS_PER_MINUTE) return this.auditBudget.miss(why, who);
+      if (!this.auditBudget.take(why, who)) return;
     }
-    this.audit.append({ owner, action: "refused", request: { method, path: url.slice(0, 256) }, result: status, detail: reason });
+    const client = address && limit !== "owner" && limit !== "collapse" ? { client: { address, newAddress: !this.login.signedInFrom(address) } } : {};
+    this.audit.append({ owner, action: "refused", request: { method, path: url.slice(0, 256) }, result: status, detail: reason, ...client });
   }
 
   /**
@@ -716,7 +712,7 @@ export class AgentServer {
     const minute = Math.floor(Date.now() / 60000);
     if (this.refusals.minute === minute) return;
     const { dropped, collapsed } = this.refusals;
-    this.refusals = { minute, count: 0, ownerCount: 0, pinnedCount: 0, pinnedKeys: new Map(), dropped: 0, collapsed: new Map() };
+    this.refusals = { minute, count: 0, ownerCount: 0, dropped: 0, collapsed: new Map() };
     for (const c of collapsed.values()) {
       if (c.repeats > 0) {
         this.audit.append({
@@ -860,7 +856,7 @@ export class AgentServer {
     if (POST_ROUTES.has(pathname)) return this.post(req, res, method, pathname, host, address);
     // Every other route is a GET: a request body is refused unread
     if ((req.headers["content-length"] ?? "0") !== "0" || req.headers["transfer-encoding"] !== undefined) {
-      this.refused({ keyHash: null }, method, url, 413, "request body");
+      this.refused({ keyHash: null }, method, url, 413, "request body", "anonymous", address);
       res.setHeader("Connection", "close");
       return this.send(res, 413, { error: "request bodies are not accepted" });
     }
@@ -879,7 +875,7 @@ export class AgentServer {
     if (header(req, "x-owner-key") === undefined && readSessionCookie(header(req, "cookie"))) {
       const s = this.login.session(header(req, "cookie"), activity(req));
       if (!s) {
-        this.refused({ keyHash: null }, method, url, 401, "session not valid");
+        this.refused({ keyHash: null }, method, url, 401, "session not valid", "anonymous", address);
         res.setHeader("Set-Cookie", sessionCookie("", 0));
         return this.send(res, 401, { error: "unauthorised" });
       }
@@ -904,7 +900,8 @@ export class AgentServer {
         url,
         result.status,
         result.reason,
-        result.keyHash && !result.unpinned ? "pinned" : "anonymous"
+        result.keyHash && !result.unpinned ? "pinned" : "anonymous",
+        address
       );
       res.setHeader("x-agent-time", String(Date.now()));
       return this.send(res, result.status, { error: result.status === 403 ? "forbidden" : "unauthorised" });
@@ -976,7 +973,7 @@ export class AgentServer {
    */
   private async post(req: http.IncomingMessage, res: http.ServerResponse, method: string, pathname: string, host: string, address: string): Promise<void> {
     if (method !== "POST") {
-      this.refused({ keyHash: null }, method, pathname, 405, "POST only");
+      this.refused({ keyHash: null }, method, pathname, 405, "POST only", "anonymous", address);
       return this.send(res, 405, { error: "POST only" });
     }
     if (header(req, "origin") === undefined || this.originRefused(req, host)) return this.send(res, 403, { error: "forbidden" });
@@ -1015,7 +1012,7 @@ export class AgentServer {
     // A POST is always the owner's own action
     const s = this.login.session(header(req, "cookie"), true);
     if (!s) {
-      this.refused({ keyHash: null }, method, pathname, 401, "no valid session");
+      this.refused({ keyHash: null }, method, pathname, 401, "no valid session", "anonymous", address);
       return this.send(res, 401, { error: "sign in with a passkey first" });
     }
     this.markKnown(req);
