@@ -946,4 +946,7 @@ network. What it asked for, as built:
   budget's seen allowances (`seenPerKeyPerMinute`, `seenPerAddressPerMinute`) are removed. Behind a trusted proxy the
   known address is the client's, not the proxy's. This supersedes the two earlier security-review decisions on seen
   addresses above.
+- Decision: the claim marker is still written before the first owner, and removed again when that owner cannot be
+  stored, so a failed write leaves the claim open; troubleshooting names `activeagent claim-reset` for a marker left
+  by a stop in between.
 

@@ -819,8 +819,14 @@ export class OwnerLogin {
         this.store.update((d) => void d.claimUsed.push(this.config.claimHash));
         this.audit.append({ owner: { label: "agent", keyHash: null }, action: "claim.used", result: "ok", detail: "the claim secret cannot be used again" });
       },
-      // Written before the owner is stored: losing passkeys.json does not open the claim again
-      () => writeClaimMarker(this.store.file, this.config.claimHash, new Date(this.now()))
+      // Written before the owner is stored: losing passkeys.json does not open the claim again. Removed again if
+      // the owner cannot be stored, so a failed write does not leave a claimed node with no owner
+      () => {
+        writeClaimMarker(this.store.file, this.config.claimHash, new Date(this.now()));
+        return () => {
+          if (readClaimMarker(this.store.file)?.claimHash === this.config.claimHash) fs.rmSync(path.join(path.dirname(this.store.file), CLAIM_MARKER), { force: true });
+        };
+      }
     );
   }
 
@@ -854,7 +860,7 @@ export class OwnerLogin {
   }
 
   /** Verifies the new credential, stores the owner, starts a session */
-  private enrol(body: any, address: string, issued: Issued, roles: OwnerRole[], invitedBy: string | null, how: string, done: () => void, before?: () => void): Reply {
+  private enrol(body: any, address: string, issued: Issued, roles: OwnerRole[], invitedBy: string | null, how: string, done: () => void, before?: () => () => void): Reply {
     let cred;
     try {
       cred = verifyRegistration(body?.credential as RegistrationResponse, this.expected(this.challengeOf(body)));
@@ -887,8 +893,13 @@ export class OwnerLogin {
       invitedBy,
       confirmedAt: null,
     };
-    before?.();
-    this.store.update((d) => void d.owners.push(owner));
+    const undo = before?.();
+    try {
+      this.store.update((d) => void d.owners.push(owner));
+    } catch (e) {
+      undo?.();
+      throw e;
+    }
     done();
     // The agent enters owner.add from the difference with its log, as for the owners file, marked as enrolled here
     this.hooks.ownersChanged({ keyHash: owner.keyHash, how });

@@ -1445,6 +1445,26 @@ describe("Node agent passkeys and approvals", () => {
   });
 
   describe("claim marker and claim-reset", () => {
+    it("removes the claim marker again when the first owner cannot be stored, so the claim stays open", () => {
+      const d = tmp();
+      const secret = randomBytes(24).toString("base64url");
+      const config: AgentConfig = { ...AGENT_DEFAULTS, enabled: true, nodeDir: d, rpId: "node.example", origins: ["https://node.example"], claimHash: createHash("sha256").update(secret).digest("hex") };
+      const login = new OwnerLogin(config, new AuditLog(path.join(d, "agent", "audit.jsonl")), { ownersChanged: () => {} });
+      const a = new SoftAuthenticator("es256");
+      const update = login.store.update.bind(login.store);
+      login.store.update = () => {
+        throw new Error("disk full");
+      };
+      const begin = login.claimBegin({ secret }, "127.0.0.1");
+      expect(() => login.claimFinish({ secret, credential: a.create(begin.body.publicKey) }, "127.0.0.1")).to.throw("disk full");
+      expect(readClaimMarker(login.store.file)).to.equal(undefined);
+      expect(login.claimOpen()).to.equal(true);
+      login.store.update = update;
+      const again = login.claimBegin({ secret }, "127.0.0.1");
+      expect(login.claimFinish({ secret, credential: a.create(again.body.publicKey) }, "127.0.0.1").status).to.equal(200);
+      expect(readClaimMarker(login.store.file)!.claimHash).to.equal(config.claimHash);
+    });
+
     it("keeps the claim closed when passkeys.json is lost, until claim-reset with a new claimHash", () => {
       const d = tmp();
       const secret = randomBytes(24).toString("base64url");
