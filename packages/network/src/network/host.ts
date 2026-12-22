@@ -120,6 +120,53 @@ const KILL_PROC_SHUTDOWN = 2.5 * 1000;
 // well inside the 60s broadcast timeouts.
 const QUEUE_MAX_WAIT_MS = Number(process.env.AL_QUEUE_MAX_WAIT_MS || 7_000);
 
+// From Host.LOCK_ORDER_BUILD a newly queued transaction goes ahead of queued
+// ones on the same streams with a higher umid, but not ahead of one that has
+// already waited this long. Without the bound a steady run of lower umids
+// could keep a transaction at the back until it gave up; with it, nothing
+// joins ahead of a transaction once it has waited this long, so it is served
+// or given up (QUEUE_MAX_WAIT_MS) as before.
+const LOCK_ORDER_OVERTAKE_MS = Number(process.env.AL_LOCK_ORDER_OVERTAKE_MS || QUEUE_MAX_WAIT_MS / 2);
+
+// From Host.LOCK_ORDER_BUILD a transaction waiting for a stream held by one
+// with a higher umid that entered at another node gives up after this long
+// instead of QUEUE_MAX_WAIT_MS. The queue order alone does not break a cycle:
+// each node's first holder keeps its streams until the network decides it,
+// and that needs votes from nodes where it waits behind another node's
+// holder. In the umid-ordered queue a transaction only waits behind lower
+// umids; with this, it waits the full time only for a lower umid holder too,
+// so every long wait points from a higher umid to a lower one and waits
+// cannot go round between nodes. Long enough for a holder to commit on a
+// healthy network (tens of ms).
+const LOCK_ORDER_YIELD_MS = Number(process.env.AL_LOCK_ORDER_YIELD_MS || 1_000);
+
+/**
+ * Where a transaction joins the lock queue from Host.LOCK_ORDER_BUILD: ahead
+ * of each queued transaction that shares a stream with it and has a higher
+ * umid, stopping at the first one on its streams with a lower umid or that
+ * has waited `overtakeMs` or more. Transactions on other streams are not
+ * passed for nothing: it goes right in front of the last one it overtakes.
+ *
+ * Every node orders the same transactions the same way, whatever order they
+ * arrived in, so a stream is handed to the same one next everywhere.
+ */
+export function lockOrderPosition(
+  queue: { entry: ActiveDefinitions.LedgerEntry; queuedAt: number }[],
+  entry: ActiveDefinitions.LedgerEntry,
+  now: number,
+  overtakeMs: number
+): number {
+  const streams = entry.$$labelOrKey || [];
+  let at = queue.length;
+  for (let i = queue.length - 1; i >= 0; i--) {
+    const queued = queue[i];
+    if (!(queued.entry.$$labelOrKey || []).some((s) => streams.includes(s))) continue;
+    if (queued.entry.$umid < entry.$umid || now - queued.queuedAt >= overtakeMs) break;
+    at = i;
+  }
+  return at;
+}
+
 // How long after a release before the lock queue is re-checked.
 //
 // Was 200ms. Deliberately not 0/setImmediate, which benchmarks fastest but is
@@ -482,6 +529,14 @@ export class Host extends Home {
 
   /** Most given-up transactions checked at once; past this the catch-up is left to find them */
   public static GIVEN_UP_MAX = 200;
+
+  /**
+   * From this build a transaction that has to wait for its streams is queued
+   * in umid order (see lockOrderPosition), so every node hands a contended
+   * stream to the same transaction next. Below it the queue is in arrival
+   * order, as before. See docs/design/2026-12-20-lock-cycle-ordering.md.
+   */
+  public static readonly LOCK_ORDER_BUILD = 51400;
 
   /** Pending looks of the give-up repair, cleared when the host stops */
   private givenUpTimers = new Set<NodeJS.Timeout>();
@@ -2727,17 +2782,26 @@ export class Host extends Home {
         });
       } else {
         if (retries === 0) {
-          // Push to the end of the queue
           this.queuedAdd(v.$$labelOrKey);
-          (v.$revs
-            ? this.busyLocksQueue.internal
-            : this.busyLocksQueue.external
-          ).push({
+          const waiting = {
             running: false,
             entry: v,
             retry: 1,
             queuedAt: Date.now(),
-          });
+          };
+          if (ActiveOptions.get<number>("build", 0) >= Host.LOCK_ORDER_BUILD) {
+            // One queue in umid order, so this node serves contenders in the
+            // order every other node does (the entry node's own transactions
+            // would otherwise wait in the external queue, behind its peers')
+            const queue = this.busyLocksQueue.internal;
+            queue.splice(lockOrderPosition(queue, v, waiting.queuedAt, LOCK_ORDER_OVERTAKE_MS), 0, waiting);
+          } else {
+            // Push to the end of the queue
+            (v.$revs
+              ? this.busyLocksQueue.internal
+              : this.busyLocksQueue.external
+            ).push(waiting);
+          }
         } else {
           // Detect internal transaction read below for more information
           const internal = v.$revs ? true : false;
@@ -2755,7 +2819,10 @@ export class Host extends Home {
           const waited = queuedAt ? Date.now() - queuedAt : 0;
           const giveUp = configuredRetryCap
             ? retries > configuredRetryCap
-            : waited > QUEUE_MAX_WAIT_MS;
+            : waited > QUEUE_MAX_WAIT_MS ||
+              (waited > LOCK_ORDER_YIELD_MS &&
+                ActiveOptions.get<number>("build", 0) >= Host.LOCK_ORDER_BUILD &&
+                this.waitsOnHigherElsewhere(v));
           if (giveUp) {
             // $origin check will mean if this is the entry node and is locked it will
             // still send around the network. Broadcast will fail. So for now if entry is locked
@@ -2828,6 +2895,29 @@ export class Host extends Home {
       }
       return false;
     }
+  }
+
+  /**
+   * From Host.LOCK_ORDER_BUILD: is one of the streams this transaction waits
+   * for held by a transaction with a higher umid that entered at another node?
+   * Then this one gives up after LOCK_ORDER_YIELD_MS rather than
+   * QUEUE_MAX_WAIT_MS. Transactions from one entry node reach every node in
+   * the same order, so a wait between those cannot be part of a cycle and
+   * keeps the full time.
+   *
+   * @private
+   * @param {ActiveDefinitions.LedgerEntry} v
+   * @returns {boolean}
+   */
+  private waitsOnHigherElsewhere(v: ActiveDefinitions.LedgerEntry): boolean {
+    for (const stream of v.$$labelOrKey || []) {
+      const holder = Locker.holder(stream);
+      if (holder && holder > v.$umid) {
+        const origin = this.processPending[holder]?.entry?.$origin;
+        if (origin && origin !== v.$origin) return true;
+      }
+    }
+    return false;
   }
 
   /**
