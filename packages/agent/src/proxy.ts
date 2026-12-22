@@ -162,7 +162,9 @@ export const filterProxied = (kind: "dbs" | "info" | "list" | "doc", body: any, 
   if (kind === "dbs" && Array.isArray(body)) return body.filter((n) => !named(n));
   if (kind === "list" && body && Array.isArray(body.rows)) {
     const rows = body.rows.filter((r: any) => !(named(r?._id) || named(r?.id) || named(r?.key)));
-    return { ...body, rows: redact(rows, names), ...(volatile ? {} : { hiddenVolatile: body.rows.length - rows.length }) };
+    // In node mode the node has already kept volatile rows back and says how many
+    const before = Number.isInteger(body.hiddenVolatile) && body.hiddenVolatile > 0 ? body.hiddenVolatile : 0;
+    return { ...body, rows: redact(rows, names), ...(volatile ? {} : { hiddenVolatile: before + body.rows.length - rows.length }) };
   }
   if (kind === "doc") return redact(body, names);
   return body;
