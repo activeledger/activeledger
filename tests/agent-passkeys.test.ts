@@ -11,7 +11,7 @@ import { AGENT_DEFAULTS, AgentConfig, HostAccess, loadAgentConfig, loginConfigRe
 import { AuditBudget, AuditLog, BUDGET_LIMITS } from "../packages/agent/src/audit";
 import { writePublicConfig } from "../packages/agent/src/publicconfig";
 import { AgentServer } from "../packages/agent/src/server";
-import { AUTH_ATTEMPTS_ALL_PER_MINUTE, AUTH_ATTEMPTS_PER_MINUTE, OwnerLogin, addressKey, PasskeyOwner, PasskeyStore, SESSION_IDLE_MS, clientAddress, confirmOwner, personOf } from "../packages/agent/src/login";
+import { AUTH_ATTEMPTS_ALL_PER_MINUTE, AUTH_ATTEMPTS_PER_MINUTE, AUTH_BEGINS_ALL_PER_MINUTE, AUTH_NEW_TRACKED_PER_MINUTE, AUTH_UNTRACKED_PER_MINUTE, OwnerLogin, addressKey, PasskeyOwner, PasskeyStore, SESSION_IDLE_MS, clientAddress, confirmOwner, personOf } from "../packages/agent/src/login";
 import { coseToPublicKey, decodeCbor, verifyAssertion, verifyRegistration } from "../packages/agent/src/webauthn";
 import { nextOpening, parseActionWindows, windowOpen, windowRefusal } from "../packages/agent/src/windows";
 import { ActiveCrypto } from "@activeledger/activecrypto";
@@ -196,12 +196,69 @@ describe("Node agent passkeys and approvals", () => {
       expect(login.loginFinish({ credential: { id: "x" } }, "127.0.0.1").status).to.equal(401);
     });
 
+    it("lets a known owner and, the next minute, a new address sign in through a flood of a million begins", () => {
+      let now = 60_000 * 5000 + 5;
+      const login = loginAt(() => now);
+      (login as any).signedInFrom = (a: string) => a === "198.51.100.50";
+      let ok = 0;
+      for (let i = 0; i < 1_000_000; i++) if (login.loginBegin(`10.${(i >> 16) & 255}.${(i >> 8) & 255}.${i & 255}`).status === 200) ok++;
+      expect(ok).to.equal(AUTH_BEGINS_ALL_PER_MINUTE);
+      const unknownHeld = [...(login as any).challenges.values()].filter((c: any) => c.unknown).length;
+      expect(unknownHeld).to.equal(AUTH_BEGINS_ALL_PER_MINUTE);
+      // The known owner, and loopback, begin and finish within their own budget
+      expect(login.loginBegin("198.51.100.50").status).to.equal(200);
+      expect(login.loginFinish({ credential: { id: "x" } }, "198.51.100.50").status).to.equal(401);
+      expect(login.loginBegin("127.0.0.1").status).to.equal(200);
+      // A new address waits for the next minute, then gets through
+      expect(login.loginBegin("203.0.113.77").status).to.equal(429);
+      now += 60_000;
+      expect(login.loginBegin("203.0.113.77").status).to.equal(200);
+      expect(login.loginFinish({ credential: { id: "x" } }, "203.0.113.77").status).to.equal(401);
+    });
+
+    it("keeps known addresses' share of the challenge store", () => {
+      const login = loginAt(() => 60_000 * 5100 + 5);
+      for (let i = 0; i < 600; i++) login.issue("login", {}, undefined, true);
+      expect([...(login as any).challenges.values()].filter((c: any) => c.unknown)).to.have.length(512);
+      expect(login.issue("login", {}, undefined, true)).to.equal(undefined);
+      expect(login.issue("login", {}, undefined, false)).to.not.equal(undefined);
+    });
+
+    it("does not lock new addresses out when the failure table fills; evicts its oldest and counts it", () => {
+      let now = 60_000 * 5200 + 5;
+      const login = loginAt(() => now);
+      // Failures from many new addresses: only AUTH_NEW_TRACKED_PER_MINUTE enter the table in a minute
+      for (let i = 0; i < AUTH_NEW_TRACKED_PER_MINUTE + 10; i++) login.loginFinish({ credential: { id: "x" } }, `10.1.${i >> 8}.${i & 255}`);
+      expect((login as any).failures.perAddress.size).to.equal(AUTH_NEW_TRACKED_PER_MINUTE);
+      // New addresses not in it then share a stricter budget (10 of it used by the flood), not a refusal of all
+      const fresh = Array.from({ length: AUTH_UNTRACKED_PER_MINUTE + 5 }, (_, i) => login.loginBegin(`203.0.113.${i + 1}`).status);
+      expect(fresh.filter((c) => c === 200)).to.have.length(AUTH_UNTRACKED_PER_MINUTE - 10);
+      now += 60_000;
+      expect(login.loginBegin("203.0.113.200").status).to.equal(200);
+      // A full table evicts its oldest entry, and the eviction is counted for the audit summary
+      const table: Map<string, number> = (login as any).failures.perAddress;
+      for (let i = table.size; i < 4096; i++) table.set(`fill-${i}`, 1);
+      const oldest = table.keys().next().value;
+      expect(login.loginFinish({ credential: { id: "x" } }, "203.0.113.201").status).to.equal(401);
+      expect(table.size).to.equal(4096);
+      expect(table.has(oldest!)).to.equal(false);
+      expect(table.get("203.0.113.201")).to.equal(1);
+      expect(login.budget.evictedFailures).to.equal(1);
+      login.budget.flush(true);
+      const summary = AuditLog.verify((login as any).audit.file).entries.filter((e: any) => e.action === "refused.summary").pop() as any;
+      expect(summary.summary.failuresEvicted).to.equal(1);
+      expect(login.loginBegin("203.0.113.202").status).to.equal(200);
+    });
+
     it("still caps many addresses together", () => {
       const login = loginAt(() => 60_000 * 2000 + 5);
       const codes: number[] = [];
-      for (let i = 0; i < AUTH_ATTEMPTS_ALL_PER_MINUTE + 5; i++) codes.push(login.loginFinish({ credential: { id: "x" } }, `10.0.${Math.floor(i / 250)}.${(i % 250) + 1}`).status);
-      expect(codes.slice(0, AUTH_ATTEMPTS_ALL_PER_MINUTE).every((s) => s === 401)).to.equal(true);
-      expect(codes.slice(AUTH_ATTEMPTS_ALL_PER_MINUTE)).to.deep.equal([429, 429, 429, 429, 429]);
+      for (let i = 0; i < AUTH_BEGINS_ALL_PER_MINUTE + 5; i++) codes.push(login.loginBegin(`10.0.${Math.floor(i / 250)}.${(i % 250) + 1}`).status);
+      expect(codes.slice(0, AUTH_BEGINS_ALL_PER_MINUTE).every((s) => s === 200)).to.equal(true);
+      expect(codes.slice(AUTH_BEGINS_ALL_PER_MINUTE)).to.deep.equal([429, 429, 429, 429, 429]);
+      // Failed finishes from new addresses: AUTH_NEW_TRACKED_PER_MINUTE enter the table, then the rest share AUTH_UNTRACKED_PER_MINUTE
+      const finishes = Array.from({ length: AUTH_ATTEMPTS_ALL_PER_MINUTE }, (_, i) => login.loginFinish({ credential: { id: "x" } }, `10.9.0.${i + 1}`).status);
+      expect(finishes.filter((c) => c === 401)).to.have.length(AUTH_NEW_TRACKED_PER_MINUTE + AUTH_UNTRACKED_PER_MINUTE);
     });
   });
 

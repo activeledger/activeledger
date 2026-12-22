@@ -63,7 +63,15 @@ export const AUTH_ATTEMPTS_PER_MINUTE = 10;
 export const AUTH_ATTEMPTS_ALL_PER_MINUTE = 120;
 /** Failed logins, claims or invites from one address in an hour; past it the address is refused until the hour ends */
 export const AUTH_FAILURES_PER_HOUR = 20;
+/** Begins from addresses that are not known (see limited) of all such addresses together in a minute: well below UNKNOWN_CHALLENGES, as a challenge lives CHALLENGE_MS */
+export const AUTH_BEGINS_ALL_PER_MINUTE = 240;
+/** Addresses newly entered in the failure table in a minute; past it, attempts from addresses not in it share AUTH_UNTRACKED_PER_MINUTE */
+export const AUTH_NEW_TRACKED_PER_MINUTE = 60;
+/** Begins and finishes together, in a minute, of addresses that are neither known nor in the failure table, once AUTH_NEW_TRACKED_PER_MINUTE is reached */
+export const AUTH_UNTRACKED_PER_MINUTE = 30;
 const MAX_CHALLENGES = 1024;
+/** Of MAX_CHALLENGES, at most this many outstanding for addresses that are not known, so the rest are always there for known ones */
+const UNKNOWN_CHALLENGES = 512;
 const MAX_SESSIONS = 256;
 const MAX_INVITES = 32;
 const MAX_TRACKED_ADDRESSES = 4096;
@@ -242,6 +250,8 @@ interface Issued {
   kind: "claim" | "invite" | "login" | "approve";
   expiresAt: number;
   bound: any;
+  /** Issued to an address that is not known (see limited); these may hold at most UNKNOWN_CHALLENGES */
+  unknown?: boolean;
 }
 
 interface Invite {
@@ -320,8 +330,8 @@ export class OwnerLogin {
   private challenges = new Map<string, Issued>();
   private sessions = new Map<string, Session>();
   private invites = new Map<string, Invite>();
-  private attempts = { minute: 0, all: 0, known: 0, begin: new Map<string, number>(), finish: new Map<string, number>() };
-  private failures = { hour: 0, perAddress: new Map<string, number>() };
+  private attempts = { minute: 0, all: 0, known: 0, begins: 0, untracked: 0, begin: new Map<string, number>(), finish: new Map<string, number>() };
+  private failures = { hour: 0, minute: 0, added: 0, perAddress: new Map<string, number>() };
   private storeError = "";
   /** The daily budget for failures in the audit log, shared with the agent's refusals */
   public readonly budget: AuditBudget;
@@ -377,12 +387,16 @@ export class OwnerLogin {
   // ---- challenges
 
   /** A single-use challenge for `kind`, expiring in CHALLENGE_MS; `challenge` is given when it is derived from what it binds */
-  public issue(kind: Issued["kind"], bound: any, challenge = b64url(randomBytes(32))): { challenge: string; expiresAt: number } | undefined {
+  public issue(kind: Issued["kind"], bound: any, challenge = b64url(randomBytes(32)), unknown = false): { challenge: string; expiresAt: number } | undefined {
     const now = this.now();
-    for (const [c, i] of this.challenges) if (i.expiresAt <= now) this.challenges.delete(c);
-    if (this.challenges.size >= MAX_CHALLENGES) return undefined;
+    let unknownHeld = 0;
+    for (const [c, i] of this.challenges) {
+      if (i.expiresAt <= now) this.challenges.delete(c);
+      else if (i.unknown) unknownHeld++;
+    }
+    if (this.challenges.size >= MAX_CHALLENGES || (unknown && unknownHeld >= UNKNOWN_CHALLENGES)) return undefined;
     const expiresAt = now + CHALLENGE_MS;
-    this.challenges.set(challenge, { kind, expiresAt, bound });
+    this.challenges.set(challenge, { kind, expiresAt, bound, unknown });
     return { challenge, expiresAt };
   }
 
@@ -397,33 +411,45 @@ export class OwnerLogin {
 
   // ---- rate limits
 
+  /** Loopback, a trusted proxy, or an exact address an owner has a live session from */
+  private knownSource(client: string): boolean {
+    return isLoopbackAddress(client) || this.config.trustedProxies.includes(client) || this.signedInFrom(client);
+  }
+
   /**
    * Counts a sign-in step from `client` (by addressKey: an IPv6 client by
    * its prefix); the reason it is refused, if it is. Begin and finish each
-   * have AUTH_ATTEMPTS_PER_MINUTE per address. Only finishes count towards
-   * the all-addresses budget, and addresses an owner has signed in from
-   * (or loopback) have one of their own, so others' begins or finishes
-   * cannot use it up. Once AUTH_FAILURES_PER_HOUR failures are tracked for
-   * MAX_TRACKED_ADDRESSES addresses, an address not tracked is refused.
+   * have AUTH_ATTEMPTS_PER_MINUTE per address. Known sources (knownSource)
+   * have budgets of their own that nothing else uses: AUTH_ATTEMPTS_ALL_PER_MINUTE
+   * finishes, and challenges beyond UNKNOWN_CHALLENGES. Other addresses
+   * together have AUTH_BEGINS_ALL_PER_MINUTE begins and
+   * AUTH_ATTEMPTS_ALL_PER_MINUTE finishes; once AUTH_NEW_TRACKED_PER_MINUTE
+   * new addresses entered the failure table in a minute, those not in it
+   * share AUTH_UNTRACKED_PER_MINUTE more strictly. No address is refused
+   * because a table is full: the failure table evicts its oldest entry, and
+   * the per-address counts stop taking new addresses, bounded by the shared
+   * budgets instead.
    */
   private limited(client: string, step: "begin" | "finish"): string | undefined {
     const address = addressKey(client, this.config.ipv6PrefixBits);
     const now = this.now();
     const minute = Math.floor(now / 60000);
-    if (this.attempts.minute !== minute) this.attempts = { minute, all: 0, known: 0, begin: new Map(), finish: new Map() };
+    if (this.attempts.minute !== minute) this.attempts = { minute, all: 0, known: 0, begins: 0, untracked: 0, begin: new Map(), finish: new Map() };
     const hour = Math.floor(now / 3600000);
-    if (this.failures.hour !== hour) this.failures = { hour, perAddress: new Map() };
-    const known = isLoopbackAddress(client) || this.signedInFrom(client);
+    if (this.failures.hour !== hour) this.failures = { hour, minute: 0, added: 0, perAddress: new Map() };
+    const known = this.knownSource(client);
     const failures = this.failures.perAddress;
-    if ((failures.get(address) ?? 0) >= AUTH_FAILURES_PER_HOUR || (!known && !failures.has(address) && failures.size >= MAX_TRACKED_ADDRESSES)) {
-      return "too many failed attempts from this address; try again next hour";
-    }
+    if ((failures.get(address) ?? 0) >= AUTH_FAILURES_PER_HOUR) return "too many failed attempts from this address; try again next hour";
     const counts = this.attempts[step];
-    if (counts.size >= MAX_TRACKED_ADDRESSES && !counts.has(address)) return "too many sign-in attempts; try again in a minute";
-    const n = (counts.get(address) ?? 0) + 1;
-    counts.set(address, n);
-    if (n > AUTH_ATTEMPTS_PER_MINUTE) return "too many sign-in attempts from this address; try again in a minute";
-    if (step === "finish" && (known ? ++this.attempts.known : ++this.attempts.all) > AUTH_ATTEMPTS_ALL_PER_MINUTE) return "too many sign-in attempts; try again in a minute";
+    if (counts.size < MAX_TRACKED_ADDRESSES || counts.has(address)) {
+      const n = (counts.get(address) ?? 0) + 1;
+      counts.set(address, n);
+      if (n > AUTH_ATTEMPTS_PER_MINUTE) return "too many sign-in attempts from this address; try again in a minute";
+    }
+    if (known) return step === "finish" && ++this.attempts.known > AUTH_ATTEMPTS_ALL_PER_MINUTE ? "too many sign-in attempts; try again in a minute" : undefined;
+    const crowded = this.failures.minute === minute && this.failures.added >= AUTH_NEW_TRACKED_PER_MINUTE;
+    if (crowded && !failures.has(address) && ++this.attempts.untracked > AUTH_UNTRACKED_PER_MINUTE) return "too many sign-in attempts; try again in a minute";
+    if (step === "begin" ? ++this.attempts.begins > AUTH_BEGINS_ALL_PER_MINUTE : ++this.attempts.all > AUTH_ATTEMPTS_ALL_PER_MINUTE) return "too many sign-in attempts; try again in a minute";
     return undefined;
   }
 
@@ -435,8 +461,20 @@ export class OwnerLogin {
    */
   private failed(action: string, address: string, reason: string, owner?: PasskeyOwner): void {
     const key = addressKey(address, this.config.ipv6PrefixBits);
-    if (this.failures.perAddress.size < MAX_TRACKED_ADDRESSES || this.failures.perAddress.has(key)) {
-      this.failures.perAddress.set(key, (this.failures.perAddress.get(key) ?? 0) + 1);
+    this.budget.flush();
+    // Most recent last; a new address is entered only AUTH_NEW_TRACKED_PER_MINUTE times a minute, and the oldest is evicted (and counted) when full
+    const table = this.failures.perAddress;
+    const n = table.get(key);
+    const minute = Math.floor(this.now() / 60000);
+    if (this.failures.minute !== minute) Object.assign(this.failures, { minute, added: 0 });
+    if (n !== undefined || this.failures.added < AUTH_NEW_TRACKED_PER_MINUTE) {
+      if (n === undefined) this.failures.added++;
+      table.delete(key);
+      table.set(key, (n ?? 0) + 1);
+      if (table.size > MAX_TRACKED_ADDRESSES) {
+        table.delete(table.keys().next().value!);
+        this.budget.evictedFailures++;
+      }
     }
     // One naming a real owner is judged within that owner's own allowance (AuditBudget)
     if (!this.budget.take(`${action}: ${reason.slice(0, 120)}`, { key: owner?.keyHash, address: key })) return;
@@ -605,7 +643,7 @@ export class OwnerLogin {
     }
     const label = cleanLabel(body?.label) || "owner";
     const userId = b64url(randomBytes(16));
-    const issued = this.issue("claim", { userId, label });
+    const issued = this.issue("claim", { userId, label }, undefined, !this.knownSource(address));
     if (!issued) return error(503, "too many sign-ins in progress; try again in a minute");
     return { status: 200, body: { publicKey: this.creationOptions(issued.challenge, userId, label), expiresAt: new Date(issued.expiresAt).toISOString() } };
   }
@@ -640,7 +678,7 @@ export class OwnerLogin {
       return error(403, "the invite code is not valid or has expired");
     }
     const userId = b64url(randomBytes(16));
-    const issued = this.issue("invite", { userId, label: found.invite.label, inviteHash: found.hash });
+    const issued = this.issue("invite", { userId, label: found.invite.label, inviteHash: found.hash }, undefined, !this.knownSource(address));
     if (!issued) return error(503, "too many sign-ins in progress; try again in a minute");
     return { status: 200, body: { publicKey: this.creationOptions(issued.challenge, userId, found.invite.label), expiresAt: new Date(issued.expiresAt).toISOString() } };
   }
@@ -710,7 +748,7 @@ export class OwnerLogin {
     if (!this.enabled()) return error(404, "passkeys are not set up in the agent config");
     const limit = this.limited(address, "begin");
     if (limit) return error(429, limit);
-    const issued = this.issue("login", {}, loginChallenge());
+    const issued = this.issue("login", {}, loginChallenge(), !this.knownSource(address));
     if (!issued) return error(503, "too many sign-ins in progress; try again in a minute");
     return {
       status: 200,

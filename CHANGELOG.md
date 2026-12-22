@@ -28,7 +28,9 @@
   passkey session) each, Live streams exempt; IPv6 clients capped per /48 too (`ipv6AggregateBits`,
   `maxConnectionsPerAggregate`).
 - Agent sign-in: `begin` requests have their own per-address limit and no longer count towards the shared
-  all-addresses budget; loopback and addresses an owner has signed in from have a separate shared budget.
+  all-addresses budget; loopback and addresses an owner has signed in from have a separate shared budget. Begins
+  from other addresses share 240 a minute and half the challenge store; a full failure table evicts its oldest
+  entry (counted as `failuresEvicted`) instead of refusing new addresses.
 - The agent listens off loopback only with `tls` on, as well as `allowPrivateBind` and a private address.
 - Agent sign-in limits: one client address over its own limit (10 a minute) no longer uses up the 120 a minute shared
   by all addresses, so it cannot lock other owners out.

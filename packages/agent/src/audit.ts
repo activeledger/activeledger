@@ -752,6 +752,8 @@ export class AuditBudget {
   private recentAddresses = new Map<string, true>();
   private recentKeys = new Map<string, true>();
   private evicted = 0;
+  /** Sign-in failure counts evicted from the login code's table (oldest first), reported in the summary */
+  public evictedFailures = 0;
 
   constructor(
     private audit: AuditLog,
@@ -822,7 +824,7 @@ export class AuditBudget {
     const now = this.now();
     const minute = Math.floor(now / 60_000);
     if (minute === this.minute && !force) return;
-    if (this.dropped.size) {
+    if (this.dropped.size || this.evictedFailures) {
       const total = [...this.dropped.values()].reduce((a, b) => a + b, 0);
       const top = [...this.aggregates.values()]
         .sort((a, b) => b.count - a.count)
@@ -837,6 +839,7 @@ export class AuditBudget {
         summary: {
           notLogged: Object.fromEntries([...this.dropped].map(([r, n]) => [r.slice(0, 160), n])),
           evicted: this.evicted,
+          failuresEvicted: this.evictedFailures,
           overCeiling: this.overCeiling,
           top,
           recentAddresses: [...this.recentAddresses.keys()].reverse(),
@@ -850,6 +853,7 @@ export class AuditBudget {
     this.recentAddresses.clear();
     this.recentKeys.clear();
     this.evicted = 0;
+    this.evictedFailures = 0;
     this.overCeiling = 0;
     const hour = Math.floor(now / 3600_000);
     if (hour !== this.hour) {
