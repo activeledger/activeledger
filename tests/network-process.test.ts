@@ -45,7 +45,8 @@ describe("Network worker Processor (process.ts)", () => {
   const rejection: { [umid: string]: (reason: any) => void } = {};
 
   // The processor keeps one process listener for all transactions; a rejection
-  // reaches a given transaction through it, so this fires that listener.
+  // reaches a given transaction through it when it comes from that
+  // transaction's contract code, so this fires that listener as the contract would.
   const baselineListeners = new Set(rejectionListeners());
   const processListener = () =>
     rejectionListeners().find((l) => !baselineListeners.has(l)) as any;
@@ -53,7 +54,8 @@ describe("Network worker Processor (process.ts)", () => {
   const tx = (entry: any): any => {
     handler({ type: "tx", entry });
     live.add(entry.$umid);
-    rejection[entry.$umid] = (reason: any) => processListener()(reason);
+    rejection[entry.$umid] = (reason: any) =>
+      ActiveProtocol.runAsTransaction(entry.$umid, () => processListener()(reason));
     return lastProtocol;
   };
 
@@ -915,18 +917,46 @@ describe("Network worker Processor (process.ts)", () => {
         expect(out.recoverable).to.equal(false);
       });
 
-      it("says so, rather than swallowing it, when nothing is in flight to blame", () => {
+      it("fails only the transaction whose contract code it came from", () => {
+        const a = entryFor("x9");
+        const b = entryFor("x10");
+        const c = entryFor("x11");
+        tx(a);
+        tx(b);
+        tx(c);
+        listenerFor("x10")(new Error("only mine"));
+        const out = sent.filter((m) => m.type === "unhandledrejection");
+        expect(out.map((m) => m.data.umid)).to.deep.equal(["x10"]);
+        expect(a.$nodes).to.deep.equal({});
+        expect(c.$nodes).to.deep.equal({});
+        expect(b.$nodes["self-ref"].error).to.match(/^\(Unhandled Contract Error\)/);
+      });
+
+      it("fails none and says so when it came from no contract call, whatever is in flight", () => {
+        const a = entryFor("x12");
+        tx(a);
+        tx(entryFor("x13"));
+        logged.length = 0;
+        processListener()(new Error("not a contract's"));
+        expect(sent.some((m) => m.type === "unhandledrejection")).to.equal(false);
+        expect(a.$nodes).to.deep.equal({});
+        expect(logged.some((l: any) => l.level === "error" && /not from a transaction's contract code/.test(String(l.msg)))).to.equal(true);
+      });
+
+      it("says so, rather than swallowing it, when its transaction is no longer in flight", () => {
         tx(entryFor("x8"));
+        tx(entryFor("x14"));
         handler({ type: "destory", data: { umid: "x8", skipTimeout: true } });
         logged.length = 0;
-        processListener()(new Error("idle rejection"));
-        expect(logged.some((l: any) => l.level === "error" && /no transaction in flight/.test(String(l.msg)))).to.equal(true);
+        listenerFor("x8")(new Error("late rejection"));
+        expect(sent.some((m) => m.type === "unhandledrejection")).to.equal(false);
+        expect(logged.some((l: any) => l.level === "error" && /transaction x8 no longer in flight/.test(String(l.msg)))).to.equal(true);
       });
 
       it("does nothing once the transaction was destroyed", () => {
         tx(entryFor("x7"));
         handler({ type: "destory", data: { umid: "x7", skipTimeout: true } });
-        processListener()(new Error("late"));
+        listenerFor("x7")(new Error("late"));
         expect(sent.some((m) => m.type === "unhandledrejection")).to.equal(false);
       });
     });

@@ -40,6 +40,7 @@ import {
   IVMExecutionReport,
 } from "./interfaces/vm.interface";
 import { runSandboxed, runUnsandboxed, bindToContext, normalise, runAsNode } from "./sandbox";
+import { runAsTransaction, transactionOfRejection } from "./rejections";
 import { ReadLock } from "./readlock";
 import { Attestation } from "./attest";
 import { StreamUpdater } from "./streamUpdater";
@@ -277,6 +278,8 @@ export class VirtualMachine
    * @private
    */
   private sandboxed<T>(umid: string, fn: () => T, json: boolean = JsonLog.enabled): T {
+    // What the contract code leaves unhandled is put down to this transaction alone (see rejections.ts)
+    if (transactionOfRejection() !== umid) return runAsTransaction(umid, () => this.sandboxed(umid, fn, json));
     // With JSON log lines on: what contract code logs is marked as the contract's, and what it throws is
     // marked so its line carries no code (the same value is thrown on). A rejection is marked where it is
     // caught. The node's own (default namespace) contracts are trusted, as below and in the security scan.
