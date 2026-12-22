@@ -34,7 +34,7 @@ import { Owner, OwnerAuth, cleanLabel, loadOwners } from "./auth";
 import { OwnerLogin, Reply, SESSION_MAX_MS, Session, addressKey, clientAddress, readSessionCookie, sessionCookie } from "./login";
 import { Approvals } from "./approve";
 import { UpdatesClient } from "./updates";
-import { AuditBudget, AuditInput, AuditLog, ChainCheck, auditSegments } from "./audit";
+import { AuditBudget, AuditInput, AuditLog, ChainCheck, auditSegments, ownersFromLog } from "./audit";
 import { Cached, Collectors } from "./collect";
 import { HUB_LIMITS, HubLimits, LiveHub, UpstreamOpener, Viewer, storageUpstream } from "./live";
 import { PROXY_PREFIX, filterProxied, proxyTarget, storeGet } from "./proxy";
@@ -206,6 +206,8 @@ export class AgentServer {
   private logged?: Map<string, string>;
   /** Passkey owners whose host confirmation the audit log records (`owner.confirm`) */
   private loggedConfirms?: Set<string>;
+  /** The UTC day of the last owners.snapshot entry this process wrote */
+  private snapshotDay = -1;
   /** The last full check of the audit log, run at start and each hour */
   public fullVerify?: { time: string; chain: ChainCheck };
   private verifyTimer?: NodeJS.Timeout;
@@ -395,16 +397,8 @@ export class AgentServer {
    */
   private recordOwnerChanges(): void {
     if (!this.logged) {
-      const logged = new Map<string, string>();
-      const confirms = new Set<string>();
-      // Only owner entries are kept: nothing else of the log is held in memory. Sealed
-      // segments already checked are not read again: their owner entries are in the checkpoint
-      const auditFile = nodePath(this.config, this.config.audit);
-      this.audit.verifyIncremental(`${auditFile}.verified`, Date.now(), (e) => {
-        if (e.action === "owner.add") logged.set(e.subject.keyHash, String(e.subject.label));
-        else if (e.action === "owner.remove") logged.delete(e.subject.keyHash);
-        else if (e.action === "owner.confirm") confirms.add(e.subject.keyHash);
-      });
+      // From the log's most recent owner snapshot forward, so the start reads only back to it
+      const { logged, confirms } = ownersFromLog(nodePath(this.config, this.config.audit));
       this.logged = logged;
       this.loggedConfirms = confirms;
     }
@@ -427,6 +421,18 @@ export class AgentServer {
     // An invited owner the host confirmed (activeagent owner-confirm) as another person
     for (const o of this.login.owners()) {
       if (o.confirmedAt && !confirms.has(o.keyHash) && write("owner.confirm", o.keyHash, o.label)) confirms.add(o.keyHash);
+    }
+    // Once a UTC day (and at the first read after a start), the owners the log records are restated in one entry,
+    // so the next start reads back only to it
+    const day = Math.floor(Date.now() / 86_400_000);
+    if (this.snapshotDay !== day) {
+      this.audit.append({
+        owner: { label: "agent", keyHash: null },
+        action: "owners.snapshot",
+        result: "ok",
+        summary: { owners: [...logged].map(([keyHash, label]) => ({ keyHash, label: cleanLabel(label) })), confirms: [...confirms] },
+      });
+      this.snapshotDay = day;
     }
   }
 

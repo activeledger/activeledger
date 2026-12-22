@@ -588,14 +588,9 @@ export class AuditLog {
    * time, and the chain state before and after) in `checkpointFile`; a
    * segment that matches is not read, so the work is the current file and
    * any segment that changed. The start check uses this too, with the same checkpoint; `verify` reads every segment.
-   *
-   * Each segment's record also keeps its owner entries (OWNER_ACTIONS, the
-   * action and subject only), so `onOwnerEntry` sees every owner entry of
-   * the chain in order while only changed segments and the current file
-   * are read.
    */
-  public verifyIncremental(checkpointFile: string, now: number = Date.now(), onOwnerEntry?: (entry: OwnerEntry) => void): ChainCheck {
-    type Seen = { size: number; mtimeMs: number; ino: number; ctimeMs: number; checkedAt: number; fromSeq: number; fromHash: string; seq: number; hash: string; count: number; first?: string; owners?: OwnerEntry[] };
+  public verifyIncremental(checkpointFile: string, now: number = Date.now()): ChainCheck {
+    type Seen = { size: number; mtimeMs: number; ino: number; ctimeMs: number; checkedAt: number; fromSeq: number; fromHash: string; seq: number; hash: string; count: number; first?: string };
     let known: Record<string, Seen> = {};
     try {
       known = JSON.parse(readPlainFile(checkpointFile));
@@ -603,19 +598,12 @@ export class AuditLog {
       known = {};
     }
     const kept: Record<string, Seen> = {};
-    let owners: OwnerEntry[] = [];
-    const walker = new Walker(0, GENESIS, 0, [], (e) => {
-      if (!OWNER_ACTIONS.has(e.action) || !e.subject || typeof e.subject.keyHash !== "string") return;
-      const o = { action: e.action, subject: { keyHash: e.subject.keyHash, label: String(e.subject.label) } };
-      owners.push(o);
-      onOwnerEntry?.(o);
-    });
+    const walker = new Walker(0, GENESIS, 0);
     for (const f of auditSegments(this.file)) {
       const name = path.basename(f);
       const st = fs.statSync(f);
       const c = known[name];
-      if (c && c.size === st.size && c.mtimeMs === st.mtimeMs && c.ino === st.ino && c.ctimeMs === st.ctimeMs && now - c.checkedAt < CHECKPOINT_MAX_AGE_MS && c.fromSeq === walker.seq && c.fromHash === walker.prev && Array.isArray(c.owners)) {
-        for (const o of c.owners) onOwnerEntry?.(o);
+      if (c && c.size === st.size && c.mtimeMs === st.mtimeMs && c.ino === st.ino && c.ctimeMs === st.ctimeMs && now - c.checkedAt < CHECKPOINT_MAX_AGE_MS && c.fromSeq === walker.seq && c.fromHash === walker.prev) {
         walker.seq = c.seq;
         walker.prev = c.hash;
         walker.count += c.count;
@@ -624,7 +612,6 @@ export class AuditLog {
         continue;
       }
       const from = { seq: walker.seq, hash: walker.prev, count: walker.count, broken: walker.broken, first: walker.first };
-      owners = [];
       walker.lines(f, readPlainFile(f, Number.MAX_SAFE_INTEGER));
       if (walker.broken === from.broken) {
         kept[name] = {
@@ -638,12 +625,10 @@ export class AuditLog {
           seq: walker.seq,
           hash: walker.prev,
           count: walker.count - from.count,
-          owners,
           ...(from.first === undefined && walker.first ? { first: walker.first } : {}),
         };
       }
     }
-    owners = [];
     if (fs.existsSync(this.file)) walker.lines(this.file, readPlainFile(this.file, Number.MAX_SAFE_INTEGER));
     try {
       const tmp = `${checkpointFile}.${process.pid}.tmp`;
@@ -677,12 +662,52 @@ const recoveredEntry = (bytes: number): AuditInput => ({
   detail: `${bytes} bytes`,
 });
 
-/** The entries the agent enters from the owner files; kept per segment in the checkpoint */
-export const OWNER_ACTIONS = new Set(["owner.add", "owner.remove", "owner.confirm"]);
-export interface OwnerEntry {
-  action: string;
-  subject: { keyHash: string; label: string };
-}
+/**
+ * The owners the log records, from its most recent `owners.snapshot` entry
+ * (which restates them all) forward, reading files newest first only back
+ * to that snapshot; the whole log when there is none. Every entry read is
+ * in the hash chain, which the start check verifies; nothing is taken from
+ * a file outside it.
+ */
+export const ownersFromLog = (file: string): { logged: Map<string, string>; confirms: Set<string>; filesRead: number } => {
+  const files = [...auditSegments(file), file].filter((f) => fs.existsSync(f));
+  const read: AuditEntry[][] = [];
+  let from = -1;
+  for (let i = files.length - 1; i >= 0 && from < 0; i--) {
+    const entries: AuditEntry[] = [];
+    for (const line of fs.readFileSync(files[i], "utf8").split("\n")) {
+      if (!line.trim()) continue;
+      try {
+        entries.push(JSON.parse(line));
+      } catch {
+        // A broken line is the chain check's to report
+      }
+    }
+    read.unshift(entries);
+    const at = entries.map((e) => e.action).lastIndexOf("owners.snapshot");
+    if (at >= 0) {
+      read[0] = entries.slice(at);
+      from = i;
+    }
+  }
+  const logged = new Map<string, string>();
+  const confirms = new Set<string>();
+  for (const e of read.flat()) {
+    if (e.action === "owners.snapshot") {
+      logged.clear();
+      confirms.clear();
+      const s = (e.summary ?? {}) as { owners?: { keyHash: string; label: string }[]; confirms?: string[] };
+      for (const o of s.owners ?? []) logged.set(String(o.keyHash), String(o.label));
+      for (const h of s.confirms ?? []) confirms.add(String(h));
+      continue;
+    }
+    if (!e.subject || typeof e.subject.keyHash !== "string") continue;
+    if (e.action === "owner.add") logged.set(e.subject.keyHash, String(e.subject.label));
+    else if (e.action === "owner.remove") logged.delete(e.subject.keyHash);
+    else if (e.action === "owner.confirm") confirms.add(e.subject.keyHash);
+  }
+  return { logged, confirms, filesRead: read.length };
+};
 
 /** Who an entry anyone could cause is about: the client's address key (an IPv6 client by prefix), and the owner or pinned key it names */
 export interface BudgetSubject {
@@ -770,8 +795,10 @@ const touch = <V>(m: Map<string, V>, k: string, v: V, max: number): number => {
 export class AuditBudget {
   private minute = -1;
   private hour = -1;
-  /** Detailed entries' bytes, and each key's count, in the current UTC day; never evicted (a full map counts as past the cap) */
-  private day = { day: -1, bytes: 0, perKey: new Map<string, number>() };
+  /** Detailed entries' bytes by pool, and by pool and reason, and each key and address pair's count, in the current UTC day; never evicted (a full map counts as past the cap) */
+  private day = { day: -1, bytes: { keyed: 0, unkeyed: 0 }, counts: new Map<string, number>() };
+  /** The hour an `audit.ceiling` entry was last written */
+  private ceilingHour = -1;
   private aggregates = new Map<string, Aggregate>();
   /** Limit counters: keyed by reason and by pinned key or owner, so bounded by construction, and never evicted */
   private counters = new Map<string, number>();
@@ -801,6 +828,24 @@ export class AuditBudget {
     return n;
   }
 
+  /** A day's ceiling was reached: one detailed entry at once (once an hour) naming the largest sources, beside the minute's summary */
+  private ceilingReached(now: number): void {
+    const hour = Math.floor(now / 3600_000);
+    if (this.ceilingHour === hour) return;
+    this.ceilingHour = hour;
+    const top = [...this.aggregates.values()]
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 5)
+      .map((a) => ({ reason: a.reason.slice(0, 160), key: a.key, address: a.address, count: a.count }));
+    this.audit.append({
+      owner: { keyHash: null },
+      action: "audit.ceiling",
+      result: "reached",
+      detail: "a day's ceiling for detailed entries was reached; the rest of the day is in the minute summaries",
+      summary: { bytes: { ...this.day.bytes }, dailyBytes: this.limits.dailyBytes, top },
+    });
+  }
+
   /** Counts one more from an address; the count after, or Infinity when the map is full (fail closed: no extra detail) */
   private fromAddress(k: string): number {
     if (!this.markers.has(k) && this.markers.size >= this.limits.maxMarkers) return Infinity;
@@ -824,13 +869,15 @@ export class AuditBudget {
     if (key !== null) touch(this.recentKeys, key, true, this.limits.top);
 
     let write: boolean;
+    let firstOfReason: boolean;
+    let fromAddress = Infinity;
     if (key !== null) {
-      const firstOfReason = this.count(`r\u0000${key}\u0000${reason}`) === 1;
-      const fromAddress = this.fromAddress(`${key}\u0000${address ?? ""}`);
+      firstOfReason = this.count(`r\u0000${key}\u0000${reason}`) === 1;
+      fromAddress = this.fromAddress(`${key}\u0000${address ?? ""}`);
       // The key's minute allowance counts only entries a source's own limit let through
       write = (firstOfReason || fromAddress <= this.limits.perKeyAddressPerHour) && this.count(`m\u0000${key}\u0000${Math.floor(now / 60_000)}`) <= this.limits.perKeyPerMinute;
     } else {
-      const firstOfReason = this.count(`r\u0000\u0000${reason}`) === 1;
+      firstOfReason = this.count(`r\u0000\u0000${reason}`) === 1;
       const newAddress = this.fromAddress(`\u0000${reason}\u0000${address ?? ""}`) === 1;
       write = (firstOfReason || newAddress) && this.count(`n\u0000${reason}`) <= this.limits.perReasonPerHour;
       // A ceiling for every reason together, beside each reason's own
@@ -839,20 +886,35 @@ export class AuditBudget {
         write = false;
       }
     }
-    // A day's ceiling on bytes, and on each key, beside the minute and hour limits
+    // A day's byte ceilings: one pool for entries naming a key and one for the rest, so neither uses up the other,
+    // each reason at most an eighth of its pool, and each key and address pair perKeyPerDay entries. The first of
+    // a reason in the hour (for a key, or for none), and a key's first from an address in the hour, are written
+    // whatever the day's ceilings: they are bounded by the reasons and the hour's address markers.
     const today = Math.floor(now / 86_400_000);
-    if (this.day.day !== today) this.day = { day: today, bytes: 0, perKey: new Map() };
-    if (write && this.day.bytes + this.limits.entryBytes > this.limits.dailyBytes) {
-      this.overCeiling++;
-      write = false;
+    if (this.day.day !== today) this.day = { day: today, bytes: { keyed: 0, unkeyed: 0 }, counts: new Map() };
+    const pool = key !== null ? "keyed" : "unkeyed";
+    const priority = firstOfReason || fromAddress === 1;
+    const dayCount = (k: string, add: number): number => {
+      const m = this.day.counts;
+      if (!m.has(k) && m.size >= this.limits.maxCounters) return Infinity;
+      const n = (m.get(k) ?? 0) + add;
+      m.set(k, n);
+      return n;
+    };
+    if (write && !priority) {
+      const reasonKey = `${pool}\u0000${reason}`;
+      if (this.day.bytes[pool] + this.limits.entryBytes > this.limits.dailyBytes || dayCount(reasonKey, 0) + this.limits.entryBytes > this.limits.dailyBytes / 8) {
+        this.overCeiling++;
+        write = false;
+        this.ceilingReached(now);
+      } else if (key !== null && dayCount(`k\u0000${key}\u0000${address ?? ""}`, 1) > this.limits.perKeyPerDay) {
+        write = false;
+      }
     }
-    if (write && key !== null) {
-      const perKey = this.day.perKey;
-      const n = perKey.has(key) || perKey.size < this.limits.maxCounters ? (perKey.get(key) ?? 0) + 1 : Infinity;
-      if (n !== Infinity) perKey.set(key, n);
-      if (n > this.limits.perKeyPerDay) write = false;
+    if (write) {
+      this.day.bytes[pool] += this.limits.entryBytes;
+      dayCount(`${pool}\u0000${reason}`, this.limits.entryBytes);
     }
-    if (write) this.day.bytes += this.limits.entryBytes;
     if (!write) {
       agg.dropped++;
       const name = this.dropped.has(reason) || this.dropped.size < this.limits.maxReasons ? reason : "other";

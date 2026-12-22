@@ -9,7 +9,7 @@ import * as path from "path";
 import { ActiveCrypto } from "../packages/crypto/src";
 import { AGENT_DEFAULTS, AgentConfig, HostAccess, PROCESS_ACCESS, bindRefusal, loadAgentConfig, nodePath, nodeRefusal, parseCaps, startRefusal } from "../packages/agent/src/config";
 import { OwnerAuth, addOwner, loadOwners } from "../packages/agent/src/auth";
-import { AuditBudget, AuditLog, auditSegments } from "../packages/agent/src/audit";
+import { AuditBudget, AuditLog, auditSegments, ownersFromLog } from "../packages/agent/src/audit";
 import { Collectors, linuxStartMs, pidAlive } from "../packages/agent/src/collect";
 import { readPlainFile } from "../packages/agent/src/safefile";
 import { execFile, execFileSync } from "child_process";
@@ -328,27 +328,28 @@ describe("Node agent (activeagent)", () => {
   });
 
   describe("audit log", () => {
-    it("keeps each segment's owner entries in the checkpoint, so the owner walk reads only what changed", () => {
+    it("rebuilds the owners from the chained owners.snapshot forward, reading back only to it, and never from the checkpoint", () => {
       const file = path.join(tmp(), "audit.jsonl");
       const log = new AuditLog(file, { maxBytes: 600 });
-      log.append({ owner: { keyHash: null }, action: "owner.add", result: "ok", subject: { label: "a", keyHash: "a".repeat(64) } });
+      const add = (action: string, label: string, c: string) => log.append({ owner: { keyHash: null }, action, result: "ok", subject: { label, keyHash: c.repeat(64) } });
+      add("owner.add", "a", "a");
       for (let i = 0; i < 10; i++) log.append({ owner: { keyHash: null }, action: "read", result: 200 });
-      log.append({ owner: { keyHash: null }, action: "owner.remove", result: "ok", subject: { label: "a", keyHash: "a".repeat(64) } });
-      log.append({ owner: { keyHash: null }, action: "owner.add", result: "ok", subject: { label: "b", keyHash: "b".repeat(64) } });
-      expect(auditSegments(file).length).to.be.greaterThan(1);
-      const seen = (): string[] => {
-        const out: string[] = [];
-        log.verifyIncremental(`${file}.verified`, Date.now(), (e) => out.push(`${e.action} ${e.subject.label}`));
-        return out;
-      };
-      const first = seen();
-      expect(first).to.deep.equal(["owner.add a", "owner.remove a", "owner.add b"]);
-      // Each sealed segment's owner entries are in the checkpoint, and the second walk gives the same from it
-      const checkpoint = JSON.parse(fs.readFileSync(`${file}.verified`, "utf8"));
-      const stored = Object.values(checkpoint).flatMap((c: any) => c.owners.map((o: any) => `${o.action} ${o.subject.label}`));
-      expect(first.slice(0, stored.length)).to.deep.equal(stored);
-      expect(stored.length).to.be.greaterThan(0);
-      expect(seen()).to.deep.equal(first);
+      add("owner.add", "b", "b");
+      add("owner.remove", "a", "a");
+      const full = ownersFromLog(file);
+      expect([...full.logged.keys()]).to.deep.equal(["b".repeat(64)]);
+      expect(full.filesRead).to.equal(auditSegments(file).length + 1);
+      log.append({ owner: { keyHash: null }, action: "owners.snapshot", result: "ok", summary: { owners: [{ keyHash: "b".repeat(64), label: "b" }], confirms: [] } });
+      add("owner.confirm", "b", "b");
+      log.read(undefined, 1);
+      log.verifyIncremental(`${file}.verified`);
+      // A checkpoint someone edited changes nothing: owners are never read from it
+      fs.writeFileSync(`${file}.verified`, JSON.stringify({ x: { owners: [{ action: "owner.add", subject: { keyHash: "e".repeat(64), label: "evil" } }] } }));
+      const fromSnapshot = ownersFromLog(file);
+      expect([...fromSnapshot.logged]).to.deep.equal([...full.logged]);
+      expect([...fromSnapshot.confirms]).to.deep.equal(["b".repeat(64)]);
+      expect(fromSnapshot.filesRead).to.be.lessThan(full.filesRead);
+      expect(log.verifyIncremental(`${file}.verified`).ok).to.equal(AuditLog.verify(file).chain.ok);
     });
 
     it("writes audit.size once a day when the log passes auditWarnBytes, and shows it in status", () => {

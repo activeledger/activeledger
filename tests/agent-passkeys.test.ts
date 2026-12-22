@@ -271,28 +271,32 @@ describe("Node agent passkeys and approvals", () => {
       return { clock, log, read, budget: new AuditBudget(log, () => clock.now) };
     };
 
-    it("stops detailed entries at a day's byte ceiling and a key's day cap, then writes only the minute summaries", () => {
+    it("bounds detailed entries by day in separate pools, per reason and per key and address, writing the firsts and a ceiling entry", () => {
       const d = tmp();
+      const file = path.join(d, "audit.jsonl");
       const clock = { now: Date.parse("2026-12-22T00:00:00Z") };
-      const log = new AuditLog(path.join(d, "audit.jsonl"));
-      const budget = new AuditBudget(log, () => clock.now, { ...BUDGET_LIMITS, dailyBytes: 10 * 1024, perKeyPerDay: 3 });
-      let written = 0;
-      for (let i = 0; i < 100; i++) {
-        clock.now += 60_000;
-        if (budget.take(`reason ${i}`, { address: `192.0.2.${i}` })) written++;
-      }
-      expect(written).to.equal(10);
+      const budget = new AuditBudget(new AuditLog(file), () => clock.now, { ...BUDGET_LIMITS, dailyBytes: 64 * 1024, perKeyPerDay: 2, perKeyAddressPerHour: 100 });
+      const take = (reason: string, who: { key?: string; address?: string }) => ((clock.now += 1000), budget.take(reason, who));
+      // One reason from new addresses: an eighth of the pool (8 entries, its first among them)
+      const flood = Array.from({ length: 50 }, (_, i) => take("flood", { address: `192.0.2.${i}` }));
+      expect(flood.filter(Boolean)).to.have.length(8);
+      // Another reason, and entries naming a key, are not held back by it
+      expect(take("other", { address: "192.0.2.200" })).to.equal(true);
       const key = "k".repeat(64);
-      clock.now = Date.parse("2026-12-23T00:00:30Z");
-      const keyed = Array.from({ length: 6 }, (_, i) => budget.take(`key reason ${i}`, { key, address: "192.0.2.1" }));
-      expect(keyed.filter(Boolean)).to.have.length(3);
-      // A new day starts again
-      clock.now = Date.parse("2026-12-24T00:00:30Z");
-      expect(budget.take("next day", { address: "192.0.2.1" })).to.equal(true);
+      const keyed = Array.from({ length: 6 }, () => take("bad signature", { key, address: "198.51.100.1" }));
+      // The first, then perKeyPerDay for this key and address
+      expect(keyed.filter(Boolean)).to.have.length(1 + 2);
+      // Naming the key from another address does not use up that allowance, and the first from an address is written
+      expect(take("bad signature", { key, address: "198.51.100.2" })).to.equal(true);
       budget.flush(true);
-      const summaries = AuditLog.verify(path.join(d, "audit.jsonl")).entries.filter((e: any) => e.action === "refused.summary");
-      expect(summaries.length).to.be.greaterThan(0);
-      expect(summaries.every((e: any) => Object.keys(e.summary.notLogged).length <= BUDGET_LIMITS.top + 1)).to.equal(true);
+      const entries = AuditLog.verify(file).entries as any[];
+      const ceilings = entries.filter((e) => e.action === "audit.ceiling");
+      expect(ceilings).to.have.length(1);
+      expect(ceilings[0].summary.top[0].reason).to.equal("flood");
+      expect(entries.filter((e) => e.action === "refused.summary").every((e) => Object.keys(e.summary.notLogged).length <= BUDGET_LIMITS.top + 1)).to.equal(true);
+      // A new day starts again
+      clock.now = Date.parse("2026-12-23T00:00:30Z");
+      expect(take("flood", { address: "192.0.2.1" })).to.equal(true);
     });
 
     it("gives each reason its own allowance, so a flood of one does not suppress another", () => {
