@@ -23,20 +23,37 @@
 
 import * as fs from "fs";
 import * as http from "http";
+import * as https from "https";
 import * as path from "path";
-import { randomBytes } from "crypto";
+import { X509Certificate, createHash, randomBytes } from "crypto";
 import { ContractScope } from "@activeledger/activeutilities";
-import { AgentConfig, HostAccess, PROCESS_ACCESS, bindRefusal, nodePath, nodeRefusal, startRefusal } from "./config";
+import * as net from "net";
+import { ActiveCrypto } from "@activeledger/activecrypto";
+import { AgentConfig, HostAccess, PROCESS_ACCESS, addressList, bindRefusal, isLoopbackAddress, loginConfigRefusal, nodePath, nodeRefusal, startRefusal } from "./config";
 import { Owner, OwnerAuth, cleanLabel, loadOwners } from "./auth";
-import { AuditInput, AuditLog, ChainCheck } from "./audit";
+import { CLAIM_RESET, OwnerLogin, Reply, SESSION_MAX_MS, Session, addressKey, clientAddress, readSessionCookie, sessionCookie } from "./login";
+import { Approvals } from "./approve";
+import { UpdatesClient } from "./updates";
+import { AuditBudget, AuditInput, AuditLog, ChainCheck, auditSegments, ownersFromLog } from "./audit";
 import { Cached, Collectors } from "./collect";
-import { readPlainFile } from "./safefile";
 import { HUB_LIMITS, HubLimits, LiveHub, UpstreamOpener, Viewer, storageUpstream } from "./live";
 import { PROXY_PREFIX, filterProxied, proxyTarget, storeGet } from "./proxy";
+import { readPlainFile } from "./safefile";
+import { nextOpening, windowOpen } from "./windows";
+import { TLS_CHECK_MS, TlsMaterial, loadTls, localCa, mobileconfig, ownerFiles, selfSigned, systemdListenFd, tlsFilesChanged, tlsHosts, tlsLogin, tlsOn } from "./tls";
 
 const STATUS_NAMES = ["unrecognised", "pairing", "recognised", "unstable", "stable"];
 
 /** A node status read older than this is not shown as up */
+
+/** This agent's package version, answered by /o/hello so the updater can check a switched release runs */
+const AGENT_VERSION: string = (() => {
+  try {
+    return String(JSON.parse(fs.readFileSync(path.join(__dirname, "..", "package.json"), "utf8")).version);
+  } catch {
+    return "unknown";
+  }
+})();
 export const STATUS_STALE_MS = 15000;
 
 /**
@@ -51,7 +68,9 @@ const UI_FILES: Record<string, string> = {
   "/": "index.html",
   "/index.html": "index.html",
   "/app.js": "app.js",
+  "/login.js": "login.js",
   "/views.js": "views.js",
+  "/updates.js": "updates.js",
   "/audithead.js": "audithead.js",
   "/app.css": "app.css",
 };
@@ -70,14 +89,11 @@ const SECURITY_HEADERS = {
     "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
 };
 
-/** Refusals of unauthenticated requests written to the audit log per minute, so a flood cannot fill the disk */
-const REFUSALS_PER_MINUTE = 30;
+/** Sent in "files" mode only: a self-signed certificate that changes would lock browsers out */
+const HSTS = "max-age=31536000";
+
 /** Refusals of authenticated owners written per minute, counted apart from the unauthenticated ones */
 const OWNER_REFUSALS_PER_MINUTE = 120;
-/** Failed requests naming a pinned key written per minute, apart from the unauthenticated ones */
-const PINNED_FAILURES_PER_MINUTE = 120;
-/** Of those, from one pinned key, so one key cannot use the whole budget */
-const PINNED_FAILURES_PER_KEY_PER_MINUTE = 30;
 /** Owner-file changes entered in the audit log per read of the owners file */
 const OWNER_CHANGES_PER_BATCH = 128;
 /** How often an owners file that cannot be used is written to the audit log again, for one reason */
@@ -94,6 +110,36 @@ const LIVE_BACKLOG_BYTES = 256 * 1024;
 const LIVE_WATCHES_PER_MINUTE = 10;
 /** A blank line to each live viewer this often, so a quiet feed is not taken for a dead one */
 const LIVE_HEARTBEAT_MS = 15000;
+
+/** Request buckets kept at once (see rateLimited) */
+const MAX_BUCKETS = 4096;
+/** Shared buckets for new sources while the table is full, chosen by aggregate prefix */
+const OVERFLOW_BUCKETS = 64;
+/** Exact addresses remembered as holding a live passkey session (see markKnown) */
+const MAX_KNOWN = 1024;
+/** The largest JSON body a passkey or approval route reads */
+const MAX_POST_BYTES = 64 * 1024;
+/** A host break-glass file may open the action windows at most this far ahead */
+const BREAK_GLASS_MAX_MS = 24 * 3600_000;
+
+/** Routes that take a JSON body by POST: passkey login, claim, invite, and step-up approvals */
+const POST_ROUTES = new Set([
+  "/o/auth/claim/begin",
+  "/o/auth/claim/finish",
+  "/o/auth/invite/begin",
+  "/o/auth/invite/finish",
+  "/o/auth/login/begin",
+  "/o/auth/login/finish",
+  "/o/auth/logout",
+  "/o/approve/begin",
+  "/o/approve/finish",
+  "/o/approve/cancel",
+  "/o/approve/apply",
+  "/o/updates/propose",
+  "/o/updates/link",
+  "/o/updates/start",
+  "/o/updates/cancel",
+]);
 
 /** Name of the file holding the agent id, in the audit log's folder */
 export const AGENT_ID_FILE = "agent-id";
@@ -122,19 +168,25 @@ export const agentIdAt = (file: string): string => {
   return id;
 };
 
-/** Test seams: the live upstream and its limits */
+/** Routes that need an owner with the approve role */
+const APPROVE_ROUTES = new Set([...POST_ROUTES].filter((r) => r.startsWith("/o/approve/") || r.startsWith("/o/updates/")));
+
+/** Test seams: the live upstream and its limits, and the clock for passkeys and approvals */
 export interface AgentOptions {
   liveUpstream?: UpstreamOpener;
   hubLimits?: HubLimits;
+  now?: () => number;
+  /** The environment socket activation is read from (LISTEN_PID, LISTEN_FDS); process.env by default */
+  env?: NodeJS.ProcessEnv;
 }
 
 /**
  * The read-only agent. Every `/o/*` route needs an owner-signed request
  * (OwnerAuth) and answers GET only. The audit log gets each owner's first
  * read of a route (and result) in each hour, every volatile read, and
- * refusals up to REFUSALS_PER_MINUTE (unauthenticated) and
- * OWNER_REFUSALS_PER_MINUTE (authenticated owners) and
- * PINNED_FAILURES_PER_MINUTE (a failed request that names a pinned key). Volatile refusals are
+ * refusals: unauthenticated ones as the AuditBudget decides (per reason,
+ * address and pinned key), authenticated owners' up to
+ * OWNER_REFUSALS_PER_MINUTE. Volatile refusals are
  * collapsed: the first of each owner, route and reason in a minute is
  * written, and a later entry carries the count of the repeats (at most
  * COLLAPSED_PER_MINUTE combinations a minute). A minute that dropped
@@ -144,22 +196,31 @@ export class AgentServer {
   public readonly auth: OwnerAuth;
   public readonly audit: AuditLog;
   public readonly collect: Collectors;
-  private server?: http.Server;
+  private server?: http.Server | https.Server;
+  /** The certificate served when tls is on: never the key outside the TLS context */
+  public tlsMaterial?: TlsMaterial;
+  /** In local-ca mode, the CA certificate's two downloads, made once when the certificate is loaded */
+  private caDownloads?: { crt: Buffer; mobileconfig: Buffer };
+  private tlsTimer?: NodeJS.Timeout;
+  private env: NodeJS.ProcessEnv;
   private owners: Owner[] = [];
   private ownersRead = 0;
   private ownersError = { at: 0, reason: "" };
   /** Pinned keys (hash to label) as the audit log last records them; read from the log on first use */
   private logged?: Map<string, string>;
+  /** Passkey owners whose host confirmation the audit log records (`owner.confirm`) */
+  private loggedConfirms?: Set<string>;
+  /** Passkey owners this agent enrolled (claim or invite), until their owner.add is written: any other is marked as found in the file */
+  private enrolled = new Map<string, string>();
+  /** The UTC day of the last owners.snapshot entry this process wrote */
+  private snapshotDay = -1;
   /** The last full check of the audit log, run at start and each hour */
   public fullVerify?: { time: string; chain: ChainCheck };
   private verifyTimer?: NodeJS.Timeout;
   private ownersTimer?: NodeJS.Timeout;
   private refusals = {
     minute: 0,
-    count: 0,
     ownerCount: 0,
-    pinnedCount: 0,
-    pinnedKeys: new Map<string, number>(),
     dropped: 0,
     collapsed: new Map<string, { owner: AuditInput["owner"]; route: string; status: number; reason: string; repeats: number }>(),
   };
@@ -171,8 +232,37 @@ export class AgentServer {
   private entryCopies = { minute: 0, keys: new Map<string, number>() };
   private watchStarts = { minute: 0, keys: new Map<string, number>() };
   private volatileCache = { at: 0, value: false };
+  /** Passkey owners, sessions, the claim and invites */
+  public readonly login: OwnerLogin;
+  /** The daily budget for refusals and failed sign-ins anyone can cause (see AuditBudget) */
+  public readonly auditBudget: AuditBudget;
+  /** Step-up approvals */
+  public readonly approvals: Approvals;
+  /** The updater, over its socket */
+  public readonly updates: UpdatesClient;
+  private allowFrom?: net.BlockList;
+  /** Open connections by client address key, and in all (see limitConnection) */
+  private connections = new Map<string, number>();
+  private pools = { general: 0, local: 0 };
+  /** Open connections by IPv6 aggregate prefix (see ipv6AggregateBits) */
+  private aggregates = new Map<string, number>();
+  /** The audit log's total size (segments and current file) at the last check, and whether it is past auditWarnBytes */
+  public auditSize = { bytes: 0, warnBytes: 0, over: false, checkedAt: null as string | null };
+  /** Listening on an address other than loopback with allowFrom unset (see listenExposed) */
+  public exposed = false;
+  private auditSizeChecked = { minute: -1, warnedDay: -1 };
+  /** Request tokens by client address key (see rateLimited) */
+  private buckets = new Map<string, { tokens: number; at: number }>();
+  /** The same, for loopback, trusted proxies and exact addresses with a live passkey session */
+  private knownBuckets = new Map<string, { tokens: number; at: number }>();
+  private bucketSweep = 0;
+  /** Admitted connections by remote address and port (the same for a TLS socket and the one under it) */
+  private sockets = new Map<string, { opened: number; inFlight: number; streaming: boolean; expired: boolean; end: () => void }>();
+  /** Exact client addresses with live passkey sessions, by session id hash (see markKnown) */
+  private known = new Map<string, Set<string>>();
   /** Set by listen(): see agentIdAt */
   public agentId = "";
+  private clock: () => number;
 
   constructor(
     private config: AgentConfig,
@@ -180,10 +270,67 @@ export class AgentServer {
     private access: HostAccess = PROCESS_ACCESS,
     options: AgentOptions = {}
   ) {
-    this.auth = new OwnerAuth(() => this.currentOwners(), config.windowSeconds, Date.now, config.acceptSignatureV1 === true);
+    this.env = options.env ?? process.env;
+    this.clock = options.now ?? Date.now;
+    this.auth = new OwnerAuth(() => this.currentOwners(), config.windowSeconds, Date.now, config.acceptSignatureV1 === true, {
+      perKey: config.signatureChecksPerKeyPerSecond,
+      all: config.signatureChecksPerSecond,
+    });
     this.audit = new AuditLog(nodePath(config, config.audit), { lockTimeoutMs: 0 });
     this.collect = new Collectors(config);
     this.live = new LiveHub(options.liveUpstream ?? this.storeEvents(), () => this.volatileForLive(), options.hubLimits ?? HUB_LIMITS);
+    this.auditBudget = new AuditBudget(this.audit, options.now ?? Date.now);
+    this.login = new OwnerLogin(config, this.audit, {
+      budget: this.auditBudget,
+      ownersChanged: (enrolled) => {
+        if (enrolled) this.enrolled.set(enrolled.keyHash, enrolled.how);
+        this.ownersRead = 0;
+        this.currentOwners();
+        // A new passkey is in the updater's copy at once, so the host operator can pin it (activeupdate approver-add)
+        try {
+          if (this.config.updater) this.updates.writePasskeyCopy();
+        } catch {
+          // Written again at the agent's next start and before each update start
+        }
+      },
+      now: options.now,
+      knownSource: (address) => this.knownSource(address),
+      // A live viewer opened in a session ends with it: logout, idle, 8 hours, or its owner removed
+      sessionEnded: (idHash) => {
+        this.live.endWhere((_key, _until, session) => session === idHash);
+        this.forgetSession(idHash);
+      },
+    });
+    this.approvals = new Approvals(config, this.audit, this.login, {
+      chainBroken: () => this.chainBroken(),
+      nodeId: () => {
+        const self = this.collect.publicConfig()?.self;
+        return self ? ActiveCrypto.keyHash(self.identity.public) : "unknown";
+      },
+      breakGlass: () => this.breakGlass(),
+      now: options.now,
+    });
+    this.updates = new UpdatesClient(config, this.audit, this.approvals, this.login);
+  }
+
+  /**
+   * The host's break-glass file next to the agent config: `{until, reason}`,
+   * honoured while `until` is ahead and at most 24 hours ahead, and only
+   * when the agent's user cannot write the file.
+   */
+  private breakGlass(): { until: string; reason: string } | undefined {
+    if (!this.config.configFile || !this.config.actionWindowsBreakGlass) return undefined;
+    const file = path.resolve(path.dirname(this.config.configFile), this.config.actionWindowsBreakGlass);
+    try {
+      if (!fs.existsSync(file) || this.access.canWrite(file)) return undefined;
+      const raw = JSON.parse(readPlainFile(file, 4096));
+      const until = Date.parse(String(raw?.until));
+      const now = Date.now();
+      if (!Number.isFinite(until) || until <= now || until - now > BREAK_GLASS_MAX_MS) return undefined;
+      return { until: new Date(until).toISOString(), reason: cleanLabel(raw?.reason) || "no reason given" };
+    } catch {
+      return undefined;
+    }
   }
 
   /** The events database's live stream on the store's loopback port, both read from the public config when it opens */
@@ -259,41 +406,66 @@ export class AgentServer {
    */
   private recordOwnerChanges(): void {
     if (!this.logged) {
-      const logged = new Map<string, string>();
-      // Only owner entries are kept: nothing else of the log is held in memory
-      AuditLog.verify(nodePath(this.config, this.config.audit), 0, (e) => {
-        if (!e.subject || typeof e.subject.keyHash !== "string") return;
-        if (e.action === "owner.add") logged.set(e.subject.keyHash, String(e.subject.label));
-        else if (e.action === "owner.remove") logged.delete(e.subject.keyHash);
-      });
+      // From the log's most recent owner snapshot forward, so the start reads only back to it
+      const { logged, confirms } = ownersFromLog(nodePath(this.config, this.config.audit));
       this.logged = logged;
+      this.loggedConfirms = confirms;
     }
     const logged = this.logged;
-    const pinned = new Map(this.owners.map((o) => [o.keyHash, o.label]));
+    const confirms = this.loggedConfirms!;
+    const pinned = new Map([...this.owners, ...this.login.owners()].map((o) => [o.keyHash, o.label]));
+    const passkeys = new Set(this.login.owners().map((o) => o.keyHash));
     let written = 0;
-    const write = (action: string, keyHash: string, label: string): boolean => {
+    const write = (action: string, keyHash: string, label: string, detail?: string): boolean => {
       if (written >= OWNER_CHANGES_PER_BATCH) return false;
-      this.audit.append({ owner: { label: "agent", keyHash: null }, action, result: "ok", subject: { label: cleanLabel(label), keyHash } });
+      this.audit.append({ owner: { label: "agent", keyHash: null }, action, result: "ok", subject: { label: cleanLabel(label), keyHash }, ...(detail ? { detail } : {}) });
       written++;
       return true;
     };
+    // How a key came: a passkey this agent enrolled, one found in passkeys.json with no enrolment here (written by
+    // someone with the agent user's access), or a key in the owners file
+    const how = (hash: string): string =>
+      logged.has(hash) ? "label changed" : !passkeys.has(hash) ? "owners file" : this.enrolled.has(hash) ? `enrolled (${this.enrolled.get(hash)})` : "found in file, no enrolment";
     for (const [hash, label] of pinned) {
-      if (logged.get(hash) !== label && write("owner.add", hash, label)) logged.set(hash, label);
+      if (logged.get(hash) !== label && write("owner.add", hash, label, how(hash))) {
+        logged.set(hash, label);
+        this.enrolled.delete(hash);
+      }
     }
     for (const [hash, label] of [...logged]) {
       if (!pinned.has(hash) && write("owner.remove", hash, label)) logged.delete(hash);
+    }
+    // An invited owner the host confirmed (activeagent owner-confirm) as another person
+    for (const o of this.login.owners()) {
+      if (o.confirmedAt && !confirms.has(o.keyHash) && write("owner.confirm", o.keyHash, o.label)) confirms.add(o.keyHash);
+    }
+    // Once a UTC day (and at the first read after a start), the owners the log records are restated in one entry,
+    // so the next start reads back only to it
+    const day = Math.floor(Date.now() / 86_400_000);
+    if (this.snapshotDay !== day) {
+      this.audit.append({
+        owner: { label: "agent", keyHash: null },
+        action: "owners.snapshot",
+        result: "ok",
+        summary: { owners: [...logged].map(([keyHash, label]) => ({ keyHash, label: cleanLabel(label) })), confirms: [...confirms] },
+      });
+      this.snapshotDay = day;
     }
   }
 
   public listen(): Promise<http.Server> {
     const refusal = !this.config.enabled
       ? 'the agent is off; set "enabled": true in its config file'
-      : (bindRefusal(this.config) ?? nodeRefusal(this.config) ?? startRefusal(this.config, this.access));
+      : (bindRefusal(this.config) ?? nodeRefusal(this.config) ?? loginConfigRefusal(this.config) ?? startRefusal(this.config, this.access));
     if (refusal) return Promise.reject(new Error(refusal));
+    this.allowFrom = this.config.allowFrom.length ? addressList(this.config.allowFrom) : undefined;
     const auditFile = nodePath(this.config, this.config.audit);
     // The agent id is read first: a bad id file stops the start before anything is logged
     this.agentId = agentIdAt(path.join(path.dirname(auditFile), AGENT_ID_FILE));
     this.startChain = this.audit.start(new Date(), `${auditFile}.verified`);
+    this.enterClaimReset();
+    // The updater reads the passkey owners' public keys from this copy
+    if (this.config.updater) this.updates.writePasskeyCopy();
     this.fullVerify = { time: new Date().toISOString(), chain: this.startChain };
     this.verifyTimer = setInterval(() => this.runFullVerify(), 60 * 60 * 1000);
     this.verifyTimer.unref();
@@ -302,6 +474,11 @@ export class AgentServer {
       try {
         this.ownersRead = 0;
         this.currentOwners();
+        // Sessions past their time, or of an owner removed, end here
+        this.login.sweep();
+        // The minute's summary of entries not written in full
+        this.auditBudget.flush();
+        this.checkAuditSize();
       } catch {
         // Retried at the next tick
       }
@@ -310,26 +487,390 @@ export class AgentServer {
     // Keys pinned while the agent was off are entered now
     this.ownersRead = 0;
     this.currentOwners();
-    this.server = http.createServer((req, res) => {
+    // The certificate is read or made before the port opens: one that cannot be used stops the start
+    if (tlsOn(this.config.tls)) {
+      const { material, made, caMade } = loadTls(this.config.tls, nodePath(this.config, this.config.tls.dir));
+      this.useTls(material);
+      if (caMade) this.caAudit(caMade);
+      if (made) this.tlsAudit("made", made);
+    }
+    const fd = systemdListenFd(this.env);
+    const handler = (req: http.IncomingMessage, res: http.ServerResponse) => {
+      this.trackRequest(req, res);
       this.handle(req, res).catch((e) => {
         // An answer already started cannot be replaced: the connection is closed
         if (res.headersSent) return void res.destroy();
         try {
           // The audit log is held by a writer that is not this process: answer at once, wait for none
           if (/audit log is locked/.test(String(e?.message))) this.send(res, 503, { error: "audit log is busy" });
+          // Another writer (the CLI) holds passkeys.json: the agent does not wait for it
+          else if (/passkey store is locked/.test(String(e?.message))) {
+            res.setHeader("Retry-After", "1");
+            this.send(res, 503, { error: "busy, try again" });
+          }
           else this.send(res, 500, { error: "internal error" });
         } catch {
           res.destroy();
         }
       });
-    });
+    };
+    this.server = this.tlsMaterial
+      ? https.createServer({ cert: this.tlsMaterial.certPem, key: this.tlsMaterial.keyPem, minVersion: "TLSv1.2", handshakeTimeout: 10000 }, handler)
+      : http.createServer(handler);
     // A slow or idle client cannot hold a connection open
     this.server.headersTimeout = 5000;
     this.server.requestTimeout = 10000;
+    // Nor can one address, or all together, hold every connection: past a cap a new one is closed before its TLS handshake
+    this.server.maxConnections = this.config.maxConnections;
+    // Nor keep one forever: after maxRequestsPerSocket requests, or its lifetime, it is closed and the client opens another
+    this.server.maxRequestsPerSocket = this.config.maxRequestsPerSocket;
+    this.server.on("connection", (socket: net.Socket) => void this.limitConnection(socket));
+    if (this.tlsMaterial) {
+      this.tlsTimer = setInterval(() => this.checkTls(false), TLS_CHECK_MS);
+      this.tlsTimer.unref();
+    }
     return new Promise((resolve, reject) => {
-      this.server!.once("error", reject);
-      this.server!.listen(this.config.port, this.config.host, () => resolve(this.server!));
+      const server = this.server!;
+      server.once("error", reject);
+      const listening = () => {
+        const addr = server.address();
+        // A socket systemd passed is judged by where it listens, as the config's host is
+        const refusal =
+          addr === null || typeof addr === "string"
+            ? "the socket systemd passed is not a TCP socket"
+            : fd !== undefined
+              ? bindRefusal({ host: addr.address, allowPrivateBind: this.config.allowPrivateBind, tls: this.config.tls })
+              : undefined;
+        if (refusal || addr === null || typeof addr === "string") {
+          this.close().finally(() => reject(new Error(refusal)));
+          return;
+        }
+        // Passkeys follow the name and port the page is reached on, unless the config names them
+        if (this.tlsMaterial && !this.config.rpId) Object.assign(this.config, tlsLogin(this.config.tls, addr.port));
+        this.listenExposed(addr.address);
+        resolve(server);
+      };
+      if (fd === undefined) return void server.listen(this.config.port, this.config.host, listening);
+      try {
+        if (!fs.fstatSync(fd).isSocket()) throw new Error(`fd ${fd} from systemd is not a socket`);
+      } catch (e: any) {
+        return reject(new Error(`socket activation: ${e.message}`));
+      }
+      // Not passed on to anything this process starts (sd_listen_fds with unset_environment)
+      delete this.env.LISTEN_PID;
+      delete this.env.LISTEN_FDS;
+      delete this.env.LISTEN_FDNAMES;
+      server.listen({ fd }, listening);
     });
+  }
+
+  /**
+   * Admits or closes a new connection, before its TLS handshake. Two pools:
+   *
+   * - general (maxConnections - localConnections), for anyone, at most
+   *   maxConnectionsPerAddress from one address key (an IPv6 client by its
+   *   ipv6PrefixBits prefix), four times that for an exact address with a
+   *   live passkey session, and maxConnectionsPerAggregate from one IPv6
+   *   ipv6AggregateBits prefix;
+   * - local (localConnections), used only when general is full, and only
+   *   by loopback and trusted proxies, which nothing else can take.
+   *
+   * Loopback and a trusted proxy (whose clients the proxy limits) are
+   * bounded by the general and local pools, not by the per-address cap.
+   */
+  public limitConnection(socket: Pick<net.Socket, "remoteAddress" | "remotePort" | "destroy" | "end" | "once">): boolean {
+    const raw = String(socket.remoteAddress ?? "").replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/i, "");
+    const key = addressKey(raw, this.config.ipv6PrefixBits);
+    const c = this.config;
+    const local = isLoopbackAddress(raw) || c.trustedProxies.includes(raw);
+    const known = !local && (this.known.get(raw)?.size ?? 0) > 0;
+    const held = this.connections.get(key) ?? 0;
+    const aggregate = !local && !known && net.isIPv6(raw) ? addressKey(raw, c.ipv6AggregateBits) : undefined;
+    const generalFree = this.pools.general < c.maxConnections - c.localConnections;
+    let pool: "general" | "local" | undefined;
+    if (local) pool = generalFree ? "general" : this.pools.local < c.localConnections ? "local" : undefined;
+    else if (generalFree && held < (known ? 4 : 1) * c.maxConnectionsPerAddress && (!aggregate || (this.aggregates.get(aggregate) ?? 0) < c.maxConnectionsPerAggregate)) pool = "general";
+    if (!pool) {
+      socket.destroy();
+      return false;
+    }
+    const counts: [Map<string, number>, string][] = [[this.connections, key]];
+    if (aggregate) counts.push([this.aggregates, aggregate]);
+    this.pools[pool]++;
+    for (const [m, k] of counts) m.set(k, (m.get(k) ?? 0) + 1);
+    const id = `${raw}|${socket.remotePort}`;
+    const state = { opened: this.clock(), inFlight: 0, streaming: false, expired: false, end: () => socket.end() };
+    this.sockets.set(id, state);
+    const timer = setTimeout(() => this.expireConnection(id), c.connectionLifetimeSeconds * 1000);
+    timer.unref?.();
+    socket.once("close", () => {
+      clearTimeout(timer);
+      if (this.sockets.get(id) === state) this.sockets.delete(id);
+      this.pools[pool!]--;
+      for (const [m, k] of counts) {
+        const left = (m.get(k) ?? 1) - 1;
+        if (left > 0) m.set(k, left);
+        else m.delete(k);
+      }
+    });
+    return true;
+  }
+
+  /**
+   * A connection reached connectionLifetimeSeconds: it is closed once its
+   * request in hand is answered, unless it carries a Live stream (checked again a lifetime later), or its
+   * exact address has a live passkey session and is within
+   * sessionConnectionLifetimeSeconds (it is checked again then).
+   */
+  public expireConnection(id: string): void {
+    const state = this.sockets.get(id);
+    if (!state) return;
+    if (state.streaming) {
+      setTimeout(() => this.expireConnection(id), this.config.connectionLifetimeSeconds * 1000).unref?.();
+      return;
+    }
+    const raw = id.slice(0, id.lastIndexOf("|"));
+    const left = state.opened + this.config.sessionConnectionLifetimeSeconds * 1000 - this.clock();
+    if ((this.known.get(raw)?.size ?? 0) > 0 && left > 0) {
+      setTimeout(() => this.expireConnection(id), left).unref?.();
+      return;
+    }
+    state.expired = true;
+    if (state.inFlight === 0) state.end();
+  }
+
+  /** Counts a request on its connection, which is closed after the answer if the connection has expired */
+  private trackRequest(req: http.IncomingMessage, res: http.ServerResponse): void {
+    const state = this.sockets.get(`${String(req.socket.remoteAddress ?? "").replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/i, "")}|${req.socket.remotePort}`);
+    if (!state) return;
+    state.inFlight++;
+    if (state.expired) res.shouldKeepAlive = false;
+    res.once("close", () => {
+      state.inFlight--;
+      if (state.expired && state.inFlight === 0 && !state.streaming) state.end();
+    });
+  }
+
+  /**
+   * At most once a minute: adds up the audit log's segments and current
+   * file; past auditWarnBytes, an `audit.size` entry is written once a UTC
+   * day and status carries the flag. Nothing is deleted: the host archives
+   * segments (after `activeagent audit-verify`) with its own tools.
+   */
+  public checkAuditSize(): void {
+    const now = this.clock();
+    const minute = Math.floor(now / 60_000);
+    if (minute === this.auditSizeChecked.minute) return;
+    this.auditSizeChecked.minute = minute;
+    const file = nodePath(this.config, this.config.audit);
+    let bytes = 0;
+    for (const f of [...auditSegments(file), file]) {
+      try {
+        bytes += fs.statSync(f).size;
+      } catch {
+        // Gone since it was listed
+      }
+    }
+    const warnBytes = this.config.auditWarnBytes;
+    this.auditSize = { bytes, warnBytes, over: bytes > warnBytes, checkedAt: new Date(now).toISOString() };
+    const day = Math.floor(now / 86_400_000);
+    if (bytes > warnBytes && this.auditSizeChecked.warnedDay !== day) {
+      this.audit.append({ owner: { label: "agent", keyHash: null }, action: "audit.size", result: "warning", detail: `audit log is ${bytes} bytes, over auditWarnBytes (${warnBytes}); archive verified segments` });
+      this.auditSizeChecked.warnedDay = day;
+    }
+  }
+
+  /** A claim-reset the host ran while the agent was stopped is entered in the audit log, then its record removed */
+  private enterClaimReset(): void {
+    const file = path.join(path.dirname(nodePath(this.config, this.config.passkeys)), CLAIM_RESET);
+    let raw: any;
+    try {
+      raw = JSON.parse(fs.readFileSync(file, "utf8"));
+    } catch (e: any) {
+      if (e?.code === "ENOENT") return;
+      raw = {};
+    }
+    this.audit.append({
+      owner: { label: "host", keyHash: null },
+      action: "claim.reset",
+      result: "ok",
+      detail: "the host reset the claim after the passkey owners were lost",
+      summary: { oldHash: String(raw.oldHash ?? ""), newHash: String(raw.newHash ?? ""), at: String(raw.at ?? ""), uid: raw.uid ?? null },
+    });
+    fs.rmSync(file, { force: true });
+  }
+
+  /** Loopback, a trusted proxy, or an exact address with a live passkey session */
+  private knownSource(address: string): boolean {
+    return isLoopbackAddress(address) || this.config.trustedProxies.includes(address) || (this.known.get(address)?.size ?? 0) > 0;
+  }
+
+  /**
+   * Takes a token from the address key's bucket (requestBurst, refilled at
+   * requestsPerSecond), and for an IPv6 client also from its
+   * ipv6AggregateBits prefix's bucket (four times both); true when one is
+   * empty. Both are checked before either is taken from or created, so a
+   * refused request leaves nothing behind. Known sources (knownSource) have
+   * a table of their own. Only buckets that have refilled are evicted (they
+   * hold nothing), at most once a second; while the table is still full, a
+   * new source shares one of OVERFLOW_BUCKETS buckets chosen by its
+   * aggregate prefix, never one bucket for all.
+   */
+  private rateLimited(address: string): boolean {
+    const now = this.clock();
+    const c = this.config;
+    const known = this.knownSource(address);
+    const table = known ? this.knownBuckets : this.buckets;
+    const v6 = net.isIPv6(address) && !/^::ffff:\d+\.\d+\.\d+\.\d+$/i.test(address);
+    const aggregate = v6 ? addressKey(address, c.ipv6AggregateBits) : addressKey(address, c.ipv6PrefixBits);
+    const keys: [string, number][] = [[addressKey(address, c.ipv6PrefixBits), 1]];
+    if (!known && v6) keys.push([`agg ${aggregate}`, 4]);
+    const level = (b: { tokens: number; at: number }, scale: number) => Math.min(c.requestBurst * scale, b.tokens + ((now - b.at) / 1000) * c.requestsPerSecond * scale);
+    if (!known && keys.some(([k]) => !table.has(k)) && table.size + keys.length > MAX_BUCKETS && now - this.bucketSweep >= 1000) {
+      this.bucketSweep = now;
+      for (const [k, b] of table) {
+        if (level(b, k.startsWith("agg ") || k.startsWith("overflow ") ? 4 : 1) >= c.requestBurst * (k.startsWith("agg ") || k.startsWith("overflow ") ? 4 : 1)) {
+          table.delete(k);
+          this.auditBudget.evictedBuckets++;
+        }
+      }
+    }
+    const resolved = keys.map(([k, scale]): [string, number] => {
+      if (known || table.has(k) || table.size + keys.length <= MAX_BUCKETS) return [k, scale];
+      return [`overflow ${createHash("sha256").update(aggregate).digest().readUInt32BE(0) % OVERFLOW_BUCKETS}`, 4];
+    });
+    const unique = [...new Map(resolved).entries()];
+    const levels = unique.map(([k, scale]) => {
+      const b = table.get(k);
+      return b ? level(b, scale) : c.requestBurst * scale;
+    });
+    if (levels.some((l) => l < 1)) return true;
+    unique.forEach(([k], i) => table.set(k, { tokens: levels[i] - 1, at: now }));
+    return false;
+  }
+
+  /**
+   * Records the exact client address of a sign-in that set a session, while that session lives (at most MAX_KNOWN
+   * addresses): the one meaning of a known address, for connections, request buckets, signature checks and sign-in
+   * limits. Behind a trusted proxy it is the client's address, not the proxy's.
+   */
+  private markKnown(address: string, cookie: string): void {
+    const raw = address;
+    const value = /^[^=]+=([^;]*)/.exec(cookie)?.[1];
+    if (!value) return;
+    const sessions = this.known.get(raw) ?? new Set<string>();
+    if (!this.known.has(raw) && this.known.size >= MAX_KNOWN) return;
+    sessions.add(createHash("sha256").update(value).digest("hex"));
+    this.known.set(raw, sessions);
+  }
+
+  /** A session ended: its address is no longer known through it */
+  private forgetSession(idHash: string): void {
+    for (const [address, sessions] of this.known) {
+      if (sessions.delete(idHash) && sessions.size === 0) this.known.delete(address);
+    }
+  }
+
+  /**
+   * Off loopback with allowFrom unset, the general connection pool, the sign-in budgets and the audit budget can be
+   * filled by a distributed source: say so once at start (stderr and a `listen.exposed` entry) and in /o/status.
+   */
+  private listenExposed(address: string): void {
+    this.exposed = !isLoopbackAddress(address) && !this.allowFrom;
+    if (!this.exposed) return;
+    const detail = `listening on ${address} with tls ${this.config.tls.mode} and allowFrom not set; set allowFrom, or a firewall or front proxy, on any address others can reach`;
+    console.error(`WARNING: activeagent is ${detail}`);
+    this.audit.append({ owner: { label: "agent", keyHash: null }, action: "listen.exposed", result: "warning", detail });
+  }
+
+  /** The certificate in use, and in local-ca mode the CA's downloads, built here once rather than at each request */
+  private useTls(material: TlsMaterial): void {
+    this.tlsMaterial = material;
+    this.caDownloads = material.ca ? { crt: new X509Certificate(material.ca.certPem).raw, mobileconfig: Buffer.from(mobileconfig(material.ca.certPem, this.config.tls.hostnames[0])) } : undefined;
+  }
+
+  /** The port the agent listens on: from the socket when it is open */
+  public port(): number {
+    return (this.server?.address() as net.AddressInfo | null)?.port ?? this.config.port;
+  }
+
+  /** Where the agent listens, `host:port` (IPv6 in brackets), from the socket when it is open */
+  public listenAddress(): string {
+    const a = this.server?.address() as net.AddressInfo | null;
+    const host = a?.address ?? this.config.host;
+    return `${host.includes(":") ? `[${host}]` : host}:${a?.port ?? this.config.port}`;
+  }
+
+  /** A local CA made, in the audit log with its fingerprint (never its key), and said loudly: every device must trust it again */
+  private caAudit(reason: string): void {
+    const ca = this.tlsMaterial!.ca!;
+    const detail = `CA sha256 ${ca.fingerprint}; valid until ${ca.notAfter}; devices must trust it; ${reason}`;
+    try {
+      this.audit.append({ owner: { label: "agent", keyHash: null }, action: "tls.ca", result: "made", detail: detail.slice(0, 400) });
+    } catch {
+      // The log line below still says it
+    }
+    console.error(`NEW LOCAL CA for HTTPS: ${detail}. Every device must trust this CA, and should remove an older one of this node: activeagent tls-info shows how.`);
+  }
+
+  /** A certificate made, reloaded or refused, in the audit log with its fingerprint; never the key */
+  private tlsAudit(result: string, reason: string): void {
+    const m = this.tlsMaterial!;
+    // Fingerprints first: the audit log keeps 256 characters of a detail
+    const detail = m.ca ? `sha256 ${m.fingerprint}; issued by local CA sha256 ${m.ca.fingerprint}; valid until ${m.notAfter}; ${reason}` : `${reason}; sha256 ${m.fingerprint}; valid until ${m.notAfter}`;
+    try {
+      this.audit.append({ owner: { label: "agent", keyHash: null }, action: "tls.certificate", result, detail: detail.slice(0, 400) });
+    } catch {
+      // The log line below still says it
+    }
+    console.log(`tls certificate ${result}: ${detail}`);
+  }
+
+  /**
+   * Checks the certificate while the agent runs (each hour, and on SIGHUP with
+   * `force`): a self-signed one is made again within 30 days of its expiry or
+   * when the names changed; the owner's files are read again when they
+   * changed (or on `force`). A new one is used for new connections at once. Files
+   * that cannot be used are refused, written to the audit log, and the
+   * certificate in use is kept.
+   */
+  public checkTls(force: boolean): void {
+    const m = this.tlsMaterial;
+    const server = this.server as https.Server | undefined;
+    if (!m || !server) return;
+    if (m.mode === "self-signed" || m.mode === "local-ca") {
+      try {
+        const dir = nodePath(this.config, this.config.tls.dir);
+        const { material, made, caMade }: ReturnType<typeof localCa> = m.mode === "local-ca" ? localCa(this.config.tls, dir) : selfSigned(this.config.tls, dir);
+        const caChanged = material.ca?.fingerprint !== m.ca?.fingerprint;
+        if (!made && !caMade && !caChanged && material.fingerprint === m.fingerprint) return;
+        server.setSecureContext({ cert: material.certPem, key: material.keyPem });
+        this.useTls(material);
+        // A CA replaced by tls-rotate-ca shows here as changed on disk
+        if (caMade || caChanged) this.caAudit(caMade ?? "changed on disk (tls-rotate-ca)");
+        if (made || material.fingerprint !== m.fingerprint) this.tlsAudit("made", made ?? "changed on disk");
+      } catch (e: any) {
+        console.error(`tls certificate not renewed: ${String(e?.message ?? e).slice(0, 300)}`);
+      }
+      return;
+    }
+    if (!force && !tlsFilesChanged(m)) return;
+    try {
+      const material = ownerFiles(this.config.tls);
+      server.setSecureContext({ cert: material.certPem, key: material.keyPem });
+      this.useTls(material);
+      this.tlsAudit("reloaded", force ? "reload asked for (SIGHUP)" : "the files changed");
+    } catch (e: any) {
+      const reason = String(e?.message ?? e).slice(0, 300);
+      // Not read again until the files change again
+      m.stamp = "";
+      try {
+        this.audit.append({ owner: { label: "agent", keyHash: null }, action: "tls.certificate", result: "refused", detail: `${reason}; still serving sha256 ${m.fingerprint}` });
+      } catch {
+        // The log line below still says it
+      }
+      console.error(`tls certificate refused, the one in use is kept: ${reason}`);
+    }
   }
 
   /** Checks every link of the audit log, reading only the current file and any segment that changed; `/o/audit` reports the result */
@@ -346,6 +887,7 @@ export class AgentServer {
   }
 
   public close(): Promise<void> {
+    if (this.tlsTimer) clearInterval(this.tlsTimer);
     if (this.verifyTimer) clearInterval(this.verifyTimer);
     if (this.ownersTimer) clearInterval(this.ownersTimer);
     this.live.shutdown();
@@ -354,12 +896,18 @@ export class AgentServer {
 
   /** Host header values this agent answers (DNS names that resolve here are not enough) */
   private allowedHosts(): Set<string> {
-    const port = (this.server?.address() as any)?.port ?? this.config.port;
+    const port = this.port();
     const host = this.config.host.includes(":") ? `[${this.config.host}]` : this.config.host;
     return new Set(
-      [`${host}:${port}`, `localhost:${port}`, `127.0.0.1:${port}`, `[::1]:${port}`, ...this.config.allowHosts].map((h) =>
-        h.toLowerCase()
-      )
+      [
+        `${host}:${port}`,
+        `localhost:${port}`,
+        `127.0.0.1:${port}`,
+        `[::1]:${port}`,
+        ...this.config.allowHosts,
+        ...this.config.origins.map((o) => new URL(o).host),
+        ...(this.tlsMaterial ? tlsHosts(this.config.tls, port) : []),
+      ].map((h) => h.toLowerCase())
     );
   }
 
@@ -369,10 +917,14 @@ export class AgentServer {
   }
 
   /**
-   * Refusals are written up to REFUSALS_PER_MINUTE, or OWNER_REFUSALS_PER_MINUTE
-   * when `limit` is "owner"; `limit` "collapse" writes the first of an owner,
-   * route and reason in the minute and counts the repeats. Refusals past a
-   * limit are counted and summarised once the minute has passed.
+   * Refusals of authenticated owners are written up to
+   * OWNER_REFUSALS_PER_MINUTE (`limit` "owner"); "collapse" writes the first
+   * of an owner, route and reason in the minute and counts the repeats;
+   * those past a limit are summarised once the minute has passed. A failed
+   * request naming a pinned key ("pinned") and other unauthenticated
+   * refusals are written as the AuditBudget decides, by reason, key and
+   * `address`; what it does not write is in its minute's
+   * `refused.summary`.
    */
   private refused(
     owner: AuditInput["owner"],
@@ -380,7 +932,8 @@ export class AgentServer {
     url: string,
     status: number,
     reason: string,
-    limit: "anonymous" | "owner" | "pinned" | "collapse" = "anonymous"
+    limit: "anonymous" | "owner" | "pinned" | "collapse" = "anonymous",
+    address = ""
   ): void {
     this.flushDropped();
     if (limit === "collapse") {
@@ -393,16 +946,17 @@ export class AgentServer {
       }
       if (this.refusals.collapsed.size >= COLLAPSED_PER_MINUTE) return void this.refusals.dropped++;
       this.refusals.collapsed.set(key, { owner, route, status, reason, repeats: 0 });
-    } else if (limit === "pinned") {
-      const perKey = (this.refusals.pinnedKeys.get(String(owner.keyHash)) ?? 0) + 1;
-      this.refusals.pinnedKeys.set(String(owner.keyHash), perKey);
-      if (perKey > PINNED_FAILURES_PER_KEY_PER_MINUTE || ++this.refusals.pinnedCount > PINNED_FAILURES_PER_MINUTE) return void this.refusals.dropped++;
     } else if (limit === "owner") {
       if (++this.refusals.ownerCount > OWNER_REFUSALS_PER_MINUTE) return void this.refusals.dropped++;
-    } else if (++this.refusals.count > REFUSALS_PER_MINUTE) {
-      return void this.refusals.dropped++;
+    } else {
+      // Unauthenticated (a pinned key is named, not proven)
+      const why = `refused ${status}: ${reason.slice(0, 120)}`;
+      const key = limit === "pinned" ? String(owner.keyHash) : undefined;
+      const who = { address: address ? addressKey(address, this.config.ipv6PrefixBits) : undefined, key };
+      if (!this.auditBudget.take(why, who)) return;
     }
-    this.audit.append({ owner, action: "refused", request: { method, path: url.slice(0, 256) }, result: status, detail: reason });
+    const client = address && limit !== "owner" && limit !== "collapse" ? { client: { address, newAddress: !this.login.seenBefore(address) } } : {};
+    this.audit.append({ owner, action: "refused", request: { method, path: url.slice(0, 256) }, result: status, detail: reason, ...client });
   }
 
   /**
@@ -413,7 +967,7 @@ export class AgentServer {
     const minute = Math.floor(Date.now() / 60000);
     if (this.refusals.minute === minute) return;
     const { dropped, collapsed } = this.refusals;
-    this.refusals = { minute, count: 0, ownerCount: 0, pinnedCount: 0, pinnedKeys: new Map(), dropped: 0, collapsed: new Map() };
+    this.refusals = { minute, ownerCount: 0, dropped: 0, collapsed: new Map() };
     for (const c of collapsed.values()) {
       if (c.repeats > 0) {
         this.audit.append({
@@ -440,13 +994,14 @@ export class AgentServer {
     return true;
   }
 
-  /** An Origin header, when sent, must be this agent as the browser reached it */
+  /** An Origin header, when sent, must be this agent as the browser reached it: over https when the agent serves it */
   private originRefused(req: http.IncomingMessage, host: string): boolean {
     const origin = header(req, "origin");
     if (origin === undefined) return false;
     try {
       const u = new URL(origin);
-      return !((u.protocol === "http:" || u.protocol === "https:") && u.host.toLowerCase() === host);
+      const schemeOk = this.tlsMaterial ? u.protocol === "https:" : u.protocol === "http:" || u.protocol === "https:";
+      return !(schemeOk && u.host.toLowerCase() === host);
     } catch {
       return true;
     }
@@ -478,10 +1033,45 @@ export class AgentServer {
     return this.collect.publicConfig()?.dashboard?.exposeVolatile === true && !this.collect.publicConfigStale() && !this.chainBroken();
   }
 
+  /** The host's action windows as the page shows them: they are changed on the host only */
+  public windowsView(): any {
+    const w = this.config.actionWindows;
+    if (!w) return { configured: false };
+    const hhmm = (m: number) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+    const now = new Date();
+    const glass = this.breakGlass();
+    return {
+      configured: true,
+      timezone: w.timezone,
+      windows: w.windows.map((x) => ({ days: x.days, hours: `${hhmm(x.start)}-${hhmm(x.end)}` })),
+      actions: w.actions,
+      openNow: windowOpen(w, now),
+      next: windowOpen(w, now) ? null : (nextOpening(w, now)?.toISOString() ?? null),
+      breakGlassUntil: glass?.until ?? null,
+    };
+  }
+
+  /** The client address: the socket's, or X-Forwarded-For's when the socket is a trusted proxy */
+  private address(req: http.IncomingMessage): string {
+    return clientAddress(req.socket.remoteAddress, header(req, "x-forwarded-for"), this.config.trustedProxies);
+  }
+
+  private reply(res: http.ServerResponse, r: Reply): void {
+    if (r.cookie) res.setHeader("Set-Cookie", r.cookie);
+    this.send(res, r.status, r.status < 300 ? { asOf: new Date().toISOString(), ...r.body } : r.body);
+  }
+
   private async handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     const method = String(req.method ?? "GET").toUpperCase();
     const url = String(req.url ?? "/");
     const host = String(req.headers.host ?? "").toLowerCase();
+    const address = this.address(req);
+    if (this.tlsMaterial?.mode === "files") res.setHeader("Strict-Transport-Security", HSTS);
+    // Not on the host's allowFrom list: closed before anything is read or answered
+    if (this.allowFrom && !(net.isIP(address) && this.allowFrom.check(address, net.isIPv4(address) ? "ipv4" : "ipv6"))) {
+      req.socket.destroy();
+      return;
+    }
     if (!this.allowedHosts().has(host)) {
       return this.send(res, 421, { error: "unknown host" });
     }
@@ -494,6 +1084,25 @@ export class AgentServer {
     }
 
     const pathname = url.split("?")[0];
+    // The local CA's certificate: public, unauthenticated, over this HTTPS listener in local-ca mode only. Fetched over a
+    // connection the device does not trust yet, so the fingerprint from tls-info on the host is what proves it
+    const ca = this.caDownloads;
+    if (ca && method === "GET" && (pathname === "/ca.crt" || pathname === "/ca.mobileconfig")) {
+      // Unauthenticated, so the same per-address request bucket as every other request
+      if (this.rateLimited(address)) {
+        res.setHeader("Retry-After", "1");
+        return this.send(res, 429, { error: "too many requests; slow down" });
+      }
+      const crt = pathname === "/ca.crt";
+      const body = crt ? ca.crt : ca.mobileconfig;
+      res.writeHead(200, {
+        ...SECURITY_HEADERS,
+        "Content-Type": crt ? "application/x-x509-ca-cert" : "application/x-apple-aspen-config",
+        "Content-Disposition": `attachment; filename="${crt ? "node-ca.crt" : "node-ca.mobileconfig"}"`,
+      });
+      res.end(body);
+      return;
+    }
     const ui = UI_FILES[pathname];
     if (ui && method === "GET") {
       const file = path.join(this.uiDir, "ui", ui);
@@ -511,9 +1120,17 @@ export class AgentServer {
     if (this.originRefused(req, host)) {
       return this.send(res, 403, { error: "forbidden" });
     }
-    // Every route is a GET: a request body is refused unread
+    // The page's sign-in state: needs no session, and says only whether one is open
+    if (pathname === "/o/auth/state" && method === "GET") {
+      const r = this.login.state(header(req, "cookie"), activity(req));
+      // Public: a browser is shown the same certificate in the handshake
+      (r.body as any).certificateFingerprint = this.tlsMaterial?.fingerprint ?? null;
+      return this.reply(res, r);
+    }
+    if (POST_ROUTES.has(pathname)) return this.post(req, res, method, pathname, host, address);
+    // Every other route is a GET: a request body is refused unread
     if ((req.headers["content-length"] ?? "0") !== "0" || req.headers["transfer-encoding"] !== undefined) {
-      this.refused({ keyHash: null }, method, url, 413, "request body");
+      this.refused({ keyHash: null }, method, url, 413, "request body", "anonymous", address);
       res.setHeader("Connection", "close");
       return this.send(res, 413, { error: "request bodies are not accepted" });
     }
@@ -524,10 +1141,26 @@ export class AgentServer {
       if (method !== "GET") return this.send(res, 405, { error: "read only" });
       const time = Date.now();
       res.setHeader("x-agent-time", String(time));
-      return this.send(res, 200, { agentId: this.agentId, time });
+      return this.send(res, 200, { agentId: this.agentId, time, version: AGENT_VERSION });
     }
 
     this.flushDropped();
+    // Before the session or signature is checked: one address cannot make the agent check without end
+    if (this.rateLimited(address)) {
+      this.refused({ keyHash: null }, method, url, 429, "request rate", "anonymous", address);
+      res.setHeader("Retry-After", "1");
+      return this.send(res, 429, { error: "too many requests; slow down" });
+    }
+    // A passkey session (the cookie) when the request is not signed
+    if (header(req, "x-owner-key") === undefined && readSessionCookie(header(req, "cookie"))) {
+      const s = this.login.session(header(req, "cookie"), activity(req));
+      if (!s) {
+        this.refused({ keyHash: null }, method, url, 401, "session not valid", "anonymous", address);
+        res.setHeader("Set-Cookie", sessionCookie("", 0));
+        return this.send(res, 401, { error: "unauthorised" });
+      }
+      return this.serve(req, res, method, url, pathname, OwnerLogin.asOwner(s.owner), { label: s.owner.label, keyHash: s.owner.keyHash, via: "session" }, s.session);
+    }
     // Authenticate before anything else, so an unsigned caller learns nothing
     const result = this.auth.check(
       {
@@ -537,7 +1170,9 @@ export class AgentServer {
         version: header(req, "x-owner-signature-version"),
       },
       // Version 2 covers this agent's id: a request signed for another agent is refused
-      { method, host, path: url, body: "", audience: this.agentId }
+      { method, host, path: url, body: "", audience: this.agentId },
+      "read",
+      { address, prefix: addressKey(address, this.config.ipv6PrefixBits), known: this.knownSource(address) }
     );
     if (!result.ok) {
       // The key hash only when it is pinned here; never a value the caller chose
@@ -547,13 +1182,30 @@ export class AgentServer {
         url,
         result.status,
         result.reason,
-        result.keyHash && !result.unpinned ? "pinned" : "anonymous"
+        result.keyHash && !result.unpinned ? "pinned" : "anonymous",
+        address
       );
       res.setHeader("x-agent-time", String(Date.now()));
+      if (result.status === 503) {
+        res.setHeader("Retry-After", "1");
+        return this.send(res, 503, { error: "busy; try again in a second" });
+      }
       return this.send(res, result.status, { error: result.status === 403 ? "forbidden" : "unauthorised" });
     }
-    const owner = { label: result.owner.label, keyHash: result.owner.keyHash, sigVersion: result.sigVersion };
+    return this.serve(req, res, method, url, pathname, result.owner, { label: result.owner.label, keyHash: result.owner.keyHash, sigVersion: result.sigVersion });
+  }
 
+  /** An authenticated read: by a signed request or a passkey session */
+  private async serve(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    method: string,
+    url: string,
+    pathname: string,
+    authOwner: Owner,
+    owner: AuditInput["owner"] & { keyHash: string },
+    session?: Session
+  ): Promise<void> {
     const proxied = pathname.startsWith(PROXY_PREFIX);
     if (method !== "GET" && !(method === "HEAD" && proxied)) {
       this.refused(owner, method, url, 405, "read only", "owner");
@@ -573,13 +1225,14 @@ export class AgentServer {
     }
 
     if (proxied) return this.proxy(res, method, url, owner);
-    if (pathname === "/o/live") return this.watch(req, res, url, owner);
+    if (pathname === "/o/live") return this.watch(req, res, url, owner, session);
     if (pathname === "/o/entry") return this.entry(res, url, owner);
 
     const query = new URL(url, "http://agent").searchParams;
     const route = ROUTES[pathname];
     if (!route) {
-      if (this.firstReadThisHour(owner.keyHash, pathname, 404)) {
+      // One route key for every unknown path, so distinct paths cannot grow the set or the log
+      if (this.firstReadThisHour(owner.keyHash, "(unknown)", 404)) {
         this.audit.append({ owner, action: "read", request: { method, path: url.slice(0, 256) }, result: 404 });
       }
       return this.send(res, 404, { error: "not found" });
@@ -587,7 +1240,7 @@ export class AgentServer {
     let status = 200;
     let content: any;
     try {
-      content = await route(this, query, result.owner);
+      content = await route(this, query, authOwner);
     } catch (e: any) {
       status = 502;
       content = { error: "source not readable", detail: String(e?.message ?? e).slice(0, 120) };
@@ -596,6 +1249,95 @@ export class AgentServer {
       this.audit.append({ owner, action: "read", request: { method, path: url.slice(0, 256) }, result: status });
     }
     this.send(res, status, { asOf: new Date().toISOString(), ...content });
+  }
+
+  /**
+   * The passkey and approval routes: POST with a JSON body of at most
+   * MAX_POST_BYTES, sent with a Content-Length, from a page of this agent
+   * (an Origin header is required). Login, claim and invite need no
+   * session; logout and approvals need one.
+   */
+  private async post(req: http.IncomingMessage, res: http.ServerResponse, method: string, pathname: string, host: string, address: string): Promise<void> {
+    if (method !== "POST") {
+      this.refused({ keyHash: null }, method, pathname, 405, "POST only", "anonymous", address);
+      return this.send(res, 405, { error: "POST only" });
+    }
+    if (header(req, "origin") === undefined || this.originRefused(req, host)) return this.send(res, 403, { error: "forbidden" });
+    if (!/^application\/json\s*(;|$)/i.test(header(req, "content-type") ?? "")) return this.send(res, 415, { error: "send application/json" });
+    const length = Number(req.headers["content-length"]);
+    if (req.headers["transfer-encoding"] !== undefined || !Number.isInteger(length) || length > MAX_POST_BYTES) {
+      res.setHeader("Connection", "close");
+      return this.send(res, 413, { error: `a JSON body of at most ${MAX_POST_BYTES} bytes, with a Content-Length` });
+    }
+    let body: any;
+    try {
+      body = JSON.parse((await readBody(req, length)) || "{}");
+    } catch {
+      return this.send(res, 400, { error: "the body is not JSON" });
+    }
+    this.flushDropped();
+    // A sign-in that set a session marks its address as known
+    const signIn = (r: Reply) => {
+      if (r.status === 200 && r.cookie) this.markKnown(address, r.cookie);
+      return this.reply(res, r);
+    };
+    switch (pathname) {
+      case "/o/auth/claim/begin":
+        return this.reply(res, this.login.claimBegin(body, address));
+      case "/o/auth/claim/finish":
+        return signIn(this.login.claimFinish(body, address));
+      case "/o/auth/invite/begin":
+        return this.reply(res, this.login.inviteBegin(body, address));
+      case "/o/auth/invite/finish":
+        return signIn(this.login.inviteFinish(body, address));
+      case "/o/auth/login/begin":
+        return this.reply(res, this.login.loginBegin(address));
+      case "/o/auth/login/finish":
+        return signIn(this.login.loginFinish(body, address));
+    }
+    // A POST is always the owner's own action
+    const s = this.login.session(header(req, "cookie"), true);
+    if (!s) {
+      this.refused({ keyHash: null }, method, pathname, 401, "no valid session", "anonymous", address);
+      return this.send(res, 401, { error: "sign in with a passkey first" });
+    }
+    // One gate for every route that begins, grants, cancels or runs an approval or an update
+    if (APPROVE_ROUTES.has(pathname) && !s.owner.roles.includes("approve")) {
+      this.refused({ label: s.owner.label, keyHash: s.owner.keyHash, via: "session" }, method, pathname, 403, "no approve role", "owner");
+      return this.send(res, 403, { error: "this owner does not have the approve role" });
+    }
+    switch (pathname) {
+      case "/o/auth/logout":
+        return this.reply(res, this.login.logout(s.session));
+      case "/o/approve/begin":
+        return this.reply(res, this.approvals.begin(s.session, s.owner, body));
+      case "/o/approve/finish": {
+        const r = this.approvals.finish(s.session, s.owner, body);
+        const record = r.status === 200 ? this.approvals.get((r.body as any)?.approval?.id) : undefined;
+        // The updater's own cancel window for an update or rollback runs from when it first sees the approval
+        if (record?.state === "approved") await this.updates.seen(record);
+        return this.reply(res, r);
+      }
+      case "/o/approve/cancel": {
+        const r = this.approvals.cancel(s.owner, body);
+        const record = r.status === 200 ? this.approvals.get(body?.id) : undefined;
+        // The updater refuses a cancelled update or rollback approval from now on
+        if (record) {
+          const told = await this.updates.revoke(record, s.owner);
+          (r.body as any).updaterNotified = told !== false;
+          // Whether the updater had already started a run on it, and whether that run was stopped
+          if (typeof told === "object") (r.body as any).updater = { used: told.used, runId: told.runId, runCancelled: told.runCancelled };
+        }
+        return this.reply(res, r);
+      }
+      case "/o/updates/propose":
+      case "/o/updates/link":
+      case "/o/updates/start":
+      case "/o/updates/cancel":
+        return this.reply(res, await this.updates.post(pathname, s.owner, body));
+      default:
+        return this.reply(res, this.approvals.apply(s.owner, body));
+    }
   }
 
   /**
@@ -655,7 +1397,7 @@ export class AgentServer {
    * The Live tab: one streamed response a viewer, a JSON message a line,
    * while the viewer stays. One audit entry per viewer session.
    */
-  private watch(req: http.IncomingMessage, res: http.ServerResponse, url: string, owner: AuditInput["owner"] & { keyHash: string }): void {
+  private watch(req: http.IncomingMessage, res: http.ServerResponse, url: string, owner: AuditInput["owner"] & { keyHash: string }, session?: Session): void {
     const refusal = this.live.refusal(owner.keyHash) ?? (this.countPerMinute(this.watchStarts, owner.keyHash) > LIVE_WATCHES_PER_MINUTE ? "live sessions started too often" : undefined);
     if (refusal) {
       this.refused(owner, "GET", url, 429, refusal, "owner");
@@ -664,6 +1406,8 @@ export class AgentServer {
     // Entered before the head is written, so a busy audit log is still answered with 503
     this.audit.append({ owner, action: "live.watch", request: { method: "GET", path: url.slice(0, 256) }, result: 200 });
     res.writeHead(200, { ...SECURITY_HEADERS, "Content-Type": "application/x-ndjson; charset=utf-8" });
+    const stream = this.sockets.get(`${String(req.socket.remoteAddress ?? "").replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/i, "")}|${req.socket.remotePort}`);
+    if (stream) stream.streaming = true;
     const viewer: Viewer = {
       send: (m) => {
         if (res.writableLength > LIVE_BACKLOG_BYTES) return false;
@@ -672,7 +1416,7 @@ export class AgentServer {
       },
       end: () => res.end(),
     };
-    this.live.join(viewer, owner.keyHash);
+    this.live.join(viewer, owner.keyHash, session ? { id: session.idHash, until: session.createdAt + SESSION_MAX_MS } : undefined);
     const beat = setInterval(() => res.writableLength <= LIVE_BACKLOG_BYTES && res.write("\n"), LIVE_HEARTBEAT_MS);
     beat.unref();
     const gone = () => {
@@ -695,11 +1439,11 @@ export class AgentServer {
     return n;
   }
 
-  /** Ends live viewers whose key is no longer pinned or whose session has run its length */
+  /** Ends live viewers whose key is no longer pinned, whose time has run, or whose passkey session has ended */
   private endLiveSessions(): void {
-    const pinned = new Set(this.owners.map((o) => o.keyHash));
+    const pinned = new Set([...this.owners, ...this.login.owners()].map((o) => o.keyHash));
     const now = Date.now();
-    this.live.endWhere((key, until) => until <= now || !pinned.has(key));
+    this.live.endWhere((key, until, session) => until <= now || !pinned.has(key) || (session !== undefined && !this.login.hasSession(session)));
   }
 
   /**
@@ -771,6 +1515,26 @@ const header = (req: http.IncomingMessage, name: string): string | undefined => 
   return typeof v === "string" ? v : undefined;
 };
 
+/** The page marks a request made after the owner's click, key or touch; only those keep a passkey session from going idle */
+const activity = (req: http.IncomingMessage): boolean => header(req, "x-owner-activity") === "1";
+
+/** Reads exactly `length` bytes of a request body; more is refused */
+const readBody = (req: http.IncomingMessage, length: number): Promise<string> =>
+  new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    req.on("data", (c: Buffer) => {
+      size += c.length;
+      if (size > length) {
+        req.destroy();
+        return reject(new Error("body longer than its Content-Length"));
+      }
+      chunks.push(c);
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    req.on("error", reject);
+  });
+
 type Route = (agent: AgentServer, query: URLSearchParams, owner: Owner) => Promise<any>;
 
 /** What each route reads is documented on Collectors and in the package README */
@@ -779,12 +1543,13 @@ const ROUTES: Record<string, Route> = {
     label: owner.label,
     keyHash: owner.keyHash,
     roles: owner.roles,
+    via: owner.type === "passkey" ? "session" : "key",
     serverTime: Date.now(),
     volatileExposed: agent.volatileExposed(),
     chainBroken: agent.chainBroken(),
   }),
 
-  "/o/status": async (agent) => agent.status(),
+  "/o/status": async (agent) => ({ ...(await agent.status()), certificateFingerprint: agent.tlsMaterial?.fingerprint ?? null, auditSize: agent.auditSize, exposedWithoutAllowFrom: agent.exposed }),
 
   "/o/version": async (agent) => {
     const s = await agent.status();
@@ -885,12 +1650,21 @@ const ROUTES: Record<string, Route> = {
 
   "/o/logs/summary": async (agent) => agent.collect.log.get(),
 
+  /** Open step-up approvals, and those ended in the last minutes; visible to every owner */
+  "/o/approve/pending": async (agent) => agent.approvals.list(),
+
+  /** Installed and available releases, the catalog's verification, the running update and the updater's log */
+  "/o/updates": async (agent) => agent.updates.view(),
+
+  /** The host's action windows, read only */
+  "/o/windows": async (agent) => agent.windowsView(),
+
   "/o/audit": async (agent, q) => {
     const after = q.has("after") ? Math.max(0, Number(q.get("after")) || 0) : undefined;
     const limit = Math.min(500, Math.max(1, Number(q.get("limit")) || 100));
     const read = agent.audit.read(after, limit);
     agent.lastChain = read.chain;
-    return { ...read, fullVerify: agent.fullVerify, chainBroken: agent.chainBroken() };
+    return { ...read, fullVerify: agent.fullVerify, chainBroken: agent.chainBroken(), auditSize: agent.auditSize };
   },
 };
 

@@ -29,13 +29,19 @@ import { readPlainFile } from "./safefile";
 
 export interface AuditInput {
   /** keyHash is set only for a key pinned on this node; `claimed` marks a request naming a key that is not */
-  owner: { label?: string; keyHash: string | null; claimed?: "unpinned"; sigVersion?: number };
+  owner: { label?: string; keyHash: string | null; claimed?: "unpinned"; sigVersion?: number; via?: "session" };
   action: string;
   request?: { method: string; path: string };
   result: string | number;
   detail?: string;
   /** The key an entry is about (`owner.add`, `owner.remove`), apart from the owner who acted */
   subject?: { label: string; keyHash: string };
+  /** The client address of a login, claim or invite, and whether an owner signed in from it in the last 90 days (informational) */
+  client?: { address: string; newAddress: boolean };
+  /** A step-up approval as granted, used or cancelled, with the assertion that granted it */
+  approval?: Record<string, unknown>;
+  /** A `refused.summary` entry: what was not written in full in its minute (see AuditBudget) */
+  summary?: Record<string, unknown>;
 }
 
 export interface AuditEntry extends AuditInput {
@@ -655,3 +661,334 @@ const recoveredEntry = (bytes: number): AuditInput => ({
   result: "incomplete last line removed",
   detail: `${bytes} bytes`,
 });
+
+/**
+ * The owners the log records, from its most recent `owners.snapshot` entry
+ * (which restates them all) forward, reading files newest first only back
+ * to that snapshot; the whole log when there is none. Every entry read is
+ * in the hash chain, which the start check verifies; nothing is taken from
+ * a file outside it.
+ */
+export const ownersFromLog = (file: string): { logged: Map<string, string>; confirms: Set<string>; filesRead: number } => {
+  const files = [...auditSegments(file), file].filter((f) => fs.existsSync(f));
+  const read: AuditEntry[][] = [];
+  let from = -1;
+  for (let i = files.length - 1; i >= 0 && from < 0; i--) {
+    const entries: AuditEntry[] = [];
+    for (const line of fs.readFileSync(files[i], "utf8").split("\n")) {
+      if (!line.trim()) continue;
+      try {
+        entries.push(JSON.parse(line));
+      } catch {
+        // A broken line is the chain check's to report
+      }
+    }
+    read.unshift(entries);
+    const at = entries.map((e) => e.action).lastIndexOf("owners.snapshot");
+    if (at >= 0) {
+      read[0] = entries.slice(at);
+      from = i;
+    }
+  }
+  const logged = new Map<string, string>();
+  const confirms = new Set<string>();
+  for (const e of read.flat()) {
+    if (e.action === "owners.snapshot") {
+      logged.clear();
+      confirms.clear();
+      const s = (e.summary ?? {}) as { owners?: { keyHash: string; label: string }[]; confirms?: string[] };
+      for (const o of s.owners ?? []) logged.set(String(o.keyHash), String(o.label));
+      for (const h of s.confirms ?? []) confirms.add(String(h));
+      continue;
+    }
+    if (!e.subject || typeof e.subject.keyHash !== "string") continue;
+    if (e.action === "owner.add") logged.set(e.subject.keyHash, String(e.subject.label));
+    else if (e.action === "owner.remove") logged.delete(e.subject.keyHash);
+    else if (e.action === "owner.confirm") confirms.add(e.subject.keyHash);
+  }
+  return { logged, confirms, filesRead: read.length };
+};
+
+/** Who an entry anyone could cause is about: the client's address key (an IPv6 client by prefix), and the owner or pinned key it names */
+export interface BudgetSubject {
+  address?: string;
+  key?: string;
+}
+
+export interface BudgetLimits {
+  /** Detailed entries for one reason in an hour, when they name no owner or key */
+  perReasonPerHour: number;
+  /** Detailed entries for one owner or key and one address in an hour */
+  perKeyAddressPerHour: number;
+  /** Tallies held at once (least recent evicted, and the eviction counted) */
+  maxAggregates: number;
+  /** First-seen address markers held at once; when full, no new address gets a detailed entry (fail closed) */
+  maxMarkers: number;
+  /** Limit counters (per reason, per key) held at once; when full, nothing new is written in detail */
+  maxCounters: number;
+  /** Reasons whose dropped totals are told apart in a minute; the rest are "other" */
+  maxReasons: number;
+  /** Aggregates, reasons not written, and most recent addresses and keys, in each summary */
+  top: number;
+  /** Bytes of detailed entries in a UTC day for each pool (naming a key, and not), counting each as entryBytes; past it only the minute summaries are written */
+  dailyBytes: number;
+  /** What one detailed entry is counted as against dailyBytes: more than any is (their fields are cut to length) */
+  entryBytes: number;
+  /** Addresses counted for one key in an hour; past it a new address for that key counts as past its limit */
+  addressesPerKey: number;
+  /** Of each pool's dailyBytes, the share only first entries may use: other entries stop at the rest */
+  firstsReserve: number;
+  /** Entries other than firsts naming one key in an hour, so naming one key cannot use up the keyed pool for others */
+  perKeyPerHour: number;
+  /** Entries other than firsts naming no key, of every reason together, in a minute and in an hour, so the pool fills gradually */
+  unkeyedPerMinute: number;
+  unkeyedPerHour: number;
+}
+
+export const BUDGET_LIMITS: BudgetLimits = { perReasonPerHour: 60, perKeyAddressPerHour: 3, maxAggregates: 2048, maxMarkers: 16384, maxCounters: 4096, maxReasons: 256, top: 20, dailyBytes: 8 * 1024 * 1024, entryBytes: 1024, addressesPerKey: 256, firstsReserve: 0.25, perKeyPerHour: 60, unkeyedPerMinute: 30, unkeyedPerHour: 250 };
+
+interface Aggregate {
+  reason: string;
+  key: string | null;
+  address: string | null;
+  count: number;
+  dropped: number;
+  first: number;
+  last: number;
+}
+
+/** Moves `k` to the most recent end of `m`, and drops the least recent past `max`; how many were dropped */
+const touch = <V>(m: Map<string, V>, k: string, v: V, max: number): number => {
+  m.delete(k);
+  m.set(k, v);
+  let evicted = 0;
+  while (m.size > max) {
+    m.delete(m.keys().next().value!);
+    evicted++;
+  }
+  return evicted;
+};
+
+/**
+ * What the agent writes of refusals and failures anyone can cause without
+ * signing in. Each is tallied per (reason, owner or key, address) in a
+ * bounded aggregate. A detailed entry is written for:
+ *
+ * - one naming an owner or pinned key: the first of each reason for that
+ *   key in an hour and the key's first in each minute (first entries), and
+ *   up to perKeyAddressPerHour from each address for that key in an hour (at
+ *   most addressesPerKey addresses), perKeyPerHour for the key. Nothing that
+ *   names no key, or another key, uses these;
+ * - any other: the first of the reason in an hour (a first entry), and the
+ *   first from each address for that reason in an hour, up to
+ *   perReasonPerHour for that reason alone, and unkeyedPerMinute and
+ *   unkeyedPerHour for every reason together.
+ *
+ * Both are then held to one byte cap a UTC day for their pool (entries
+ * naming a key, and the rest), so neither pool can use up the other, and
+ * firstsReserve of each is kept for first entries alone; the first time a
+ * pool's cap stops an entry in an hour, an `audit.ceiling` entry names the
+ * largest sources.
+ *
+ * The limit counters are keyed by reason and by owner or key only, so a
+ * flood of addresses cannot reset them. Per-address counts are never
+ * evicted: when their map is full, an address is treated as past its
+ * limit (no extra detail), never as new.
+ *
+ * For a minute in which anything was not written, one `refused.summary`
+ * entry gives the exact count not written for each reason, the largest
+ * aggregates, the most recent addresses and keys seen, and how many
+ * aggregates were evicted. Every map is bounded.
+ */
+export class AuditBudget {
+  private minute = -1;
+  private hour = -1;
+  /** Detailed entries' bytes by pool in the current UTC day */
+  private day = { day: -1, bytes: { keyed: 0, unkeyed: 0 } };
+  /** Per-address counts for entries naming a key, by key (keys are pinned ones, so bounded by them times addressesPerKey); apart from the anonymous markers */
+  private keyedMarkers = new Map<string, Map<string, number>>();
+  /** The minute each key last had an entry written as its first of the minute (bounded by the pinned keys) */
+  private keyMinute = new Map<string, number>();
+  /** The hour an `audit.ceiling` entry was last written */
+  private ceilingHour = -1;
+  private aggregates = new Map<string, Aggregate>();
+  /** Limit counters: keyed by reason and by pinned key or owner, so bounded by construction, and never evicted */
+  private counters = new Map<string, number>();
+  /** Per-address counts (first seen, and how many from it); never evicted, and when full an address counts as already past its limit */
+  private markers = new Map<string, number>();
+  private overCeiling = 0;
+  private dropped = new Map<string, number>();
+  private recentAddresses = new Map<string, true>();
+  private recentKeys = new Map<string, true>();
+  private evicted = 0;
+  /** Sign-in failure counts evicted from the login code's table (oldest first), reported in the summary */
+  public evictedFailures = 0;
+  /** Request-rate buckets evicted (least recently used) by the server, reported in the summary */
+  public evictedBuckets = 0;
+
+  constructor(
+    private audit: AuditLog,
+    private now: () => number = Date.now,
+    public readonly limits: BudgetLimits = BUDGET_LIMITS
+  ) {}
+
+  /** Counts one more on a limit counter; the count after, or Infinity when no new counter fits */
+  private count(k: string): number {
+    if (!this.counters.has(k) && this.counters.size >= this.limits.maxCounters) return Infinity;
+    const n = (this.counters.get(k) ?? 0) + 1;
+    this.counters.set(k, n);
+    return n;
+  }
+
+  /** A pool's day cap stopped an entry: one detailed entry at once (once an hour) naming the largest sources, beside the minute's summary */
+  private ceilingReached(now: number): void {
+    const hour = Math.floor(now / 3600_000);
+    if (this.ceilingHour === hour) return;
+    this.ceilingHour = hour;
+    const top = [...this.aggregates.values()]
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 5)
+      .map((a) => ({ reason: a.reason.slice(0, 160), key: a.key, address: a.address, count: a.count }));
+    this.audit.append({
+      owner: { keyHash: null },
+      action: "audit.ceiling",
+      result: "reached",
+      detail: "a day's ceiling for detailed entries was reached; the rest of the day is in the minute summaries",
+      summary: { bytes: { ...this.day.bytes }, dailyBytes: this.limits.dailyBytes, firstsReserve: this.limits.firstsReserve, top },
+    });
+  }
+
+  /** As fromAddress, for a key: its own map, at most addressesPerKey a key, so anonymous traffic cannot fill it */
+  private fromKeyAddress(key: string, address: string): number {
+    const m = this.keyedMarkers.get(key) ?? new Map<string, number>();
+    if (!m.has(address) && m.size >= this.limits.addressesPerKey) return Infinity;
+    const n = (m.get(address) ?? 0) + 1;
+    m.set(address, n);
+    this.keyedMarkers.set(key, m);
+    return n;
+  }
+
+  /** Counts one more from an address; the count after, or Infinity when the map is full (fail closed: no extra detail) */
+  private fromAddress(k: string): number {
+    if (!this.markers.has(k) && this.markers.size >= this.limits.maxMarkers) return Infinity;
+    const n = (this.markers.get(k) ?? 0) + 1;
+    this.markers.set(k, n);
+    return n;
+  }
+
+  /** Tallies an entry; true when a detailed entry is to be written for it */
+  public take(reason: string, who: BudgetSubject): boolean {
+    this.flush();
+    const now = this.now();
+    const key = who.key ?? null;
+    const address = who.address ?? null;
+    const id = `${reason}\u0000${key ?? ""}\u0000${address ?? ""}`;
+    const agg = this.aggregates.get(id) ?? { reason, key, address, count: 0, dropped: 0, first: now, last: now };
+    agg.count++;
+    agg.last = now;
+    this.evicted += touch(this.aggregates, id, agg, this.limits.maxAggregates);
+    if (address !== null) touch(this.recentAddresses, address, true, this.limits.top);
+    if (key !== null) touch(this.recentKeys, key, true, this.limits.top);
+
+    // A first entry: the first of a reason in the hour (for a key, or naming none), or a key's first in the minute
+    let first: boolean;
+    let write: boolean;
+    const minute = Math.floor(now / 60_000);
+    if (key !== null) {
+      const firstOfReason = this.count(`r\u0000${key}\u0000${reason}`) === 1;
+      const fromAddress = this.fromKeyAddress(key, address ?? "");
+      const firstOfMinute = this.keyMinute.get(key) !== minute;
+      first = firstOfReason || firstOfMinute;
+      write = first || (fromAddress <= this.limits.perKeyAddressPerHour && this.count(`h\u0000${key}`) <= this.limits.perKeyPerHour);
+      if (write && firstOfMinute) this.keyMinute.set(key, minute);
+    } else {
+      first = this.count(`r\u0000\u0000${reason}`) === 1;
+      const newAddress = this.fromAddress(`\u0000${reason}\u0000${address ?? ""}`) === 1;
+      write =
+        first ||
+        (newAddress &&
+          this.count(`n\u0000${reason}`) <= this.limits.perReasonPerHour &&
+          this.count(`m\u0000${minute}`) <= this.limits.unkeyedPerMinute &&
+          this.count("u\u0000hour") <= this.limits.unkeyedPerHour);
+    }
+    // One byte cap a UTC day for each pool: entries naming a key, and the rest, so neither uses up the other. Of
+    // each, firstsReserve is for first entries only: other entries stop short of it, so a flood cannot use it
+    const today = Math.floor(now / 86_400_000);
+    if (this.day.day !== today) this.day = { day: today, bytes: { keyed: 0, unkeyed: 0 } };
+    const pool = key !== null ? "keyed" : "unkeyed";
+    const cap = first ? this.limits.dailyBytes : this.limits.dailyBytes * (1 - this.limits.firstsReserve);
+    if (write && this.day.bytes[pool] + this.limits.entryBytes > cap) {
+      this.overCeiling++;
+      write = false;
+      this.ceilingReached(now);
+    }
+    if (write) this.day.bytes[pool] += this.limits.entryBytes;
+    else {
+      agg.dropped++;
+      const name = this.dropped.has(reason) || this.dropped.size < this.limits.maxReasons ? reason : "other";
+      this.dropped.set(name, (this.dropped.get(name) ?? 0) + 1);
+    }
+    return write;
+  }
+
+  /**
+   * At a new minute (or with `force`): one summary of what was not written,
+   * when anything was, then every tally starts again; at a new hour the
+   * markers start again too.
+   */
+  public flush(force = false): void {
+    const now = this.now();
+    const minute = Math.floor(now / 60_000);
+    if (minute === this.minute && !force) return;
+    if (this.dropped.size || this.evictedFailures || this.evictedBuckets) {
+      const total = [...this.dropped.values()].reduce((a, b) => a + b, 0);
+      const top = [...this.aggregates.values()]
+        .sort((a, b) => b.count - a.count)
+        .slice(0, this.limits.top)
+        .map((a) => ({ reason: a.reason.slice(0, 160), key: a.key, address: a.address, count: a.count, notLogged: a.dropped, first: new Date(a.first).toISOString(), last: new Date(a.last).toISOString() }));
+      // Removed only once written: a busy log keeps the tallies for the next try
+      this.audit.append({
+        owner: { keyHash: null },
+        action: "refused.summary",
+        result: total,
+        detail: `${total} refusals or failures not logged in full`,
+        summary: {
+          // The largest `top` reasons, and the rest together, so a summary stays small
+          notLogged: Object.fromEntries([
+            ...[...this.dropped].sort((a, b) => b[1] - a[1]).slice(0, this.limits.top).map(([r, n]) => [r.slice(0, 160), n]),
+            ...(this.dropped.size > this.limits.top ? [["(other reasons)", [...this.dropped].sort((a, b) => b[1] - a[1]).slice(this.limits.top).reduce((t, [, n]) => t + n, 0)]] : []),
+          ]),
+          evicted: this.evicted,
+          failuresEvicted: this.evictedFailures,
+          bucketsEvicted: this.evictedBuckets,
+          overCeiling: this.overCeiling,
+          top,
+          recentAddresses: [...this.recentAddresses.keys()].reverse(),
+          recentKeys: [...this.recentKeys.keys()].reverse(),
+        },
+      });
+    }
+    this.minute = minute;
+    this.aggregates.clear();
+    this.dropped.clear();
+    this.recentAddresses.clear();
+    this.recentKeys.clear();
+    this.evicted = 0;
+    this.evictedFailures = 0;
+    this.evictedBuckets = 0;
+    this.overCeiling = 0;
+    const hour = Math.floor(now / 3600_000);
+    if (hour !== this.hour) {
+      this.hour = hour;
+      this.markers.clear();
+      this.keyedMarkers.clear();
+      this.counters.clear();
+      this.keyMinute.clear();
+    }
+  }
+
+  /** What the budget holds, to check its memory stays bounded */
+  public get size(): { aggregates: number; markers: number; counters: number; reasons: number } {
+    return { aggregates: this.aggregates.size, markers: this.markers.size, counters: this.counters.size, reasons: this.dropped.size };
+  }
+}

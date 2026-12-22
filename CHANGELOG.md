@@ -1,5 +1,110 @@
 # Activeledger Changelog
 
+## [5.15.0] - 2026-12-22
+
+The node dashboard's second step. The agent gains passkey sign-in, approvals and HTTPS from a local certificate
+authority; a new updater installs engine and agent releases the owners approve; an install wizard sets both up with one
+command; and the engine can write its log as JSON lines. All of it is off by default. No wire change and no new build
+level. See `docs/guide/dashboard/`.
+
+- Node dashboard agent (`@activeledger/activeagent`): passkeys, invites, step-up approvals with thresholds and action
+  windows, and hardened limits for an agent reachable from other devices.
+- Updater (`@activeledger/activeupdate`, new): signed catalog, owner approvals checked again by the updater, health
+  gate and rollback.
+- Install wizard and one-command installer (Linux with systemd; configuration only on Windows).
+- HTTPS from the agent with a local CA limited to the node's own names.
+- Opt-in JSON log lines for the engine (`log.format` `"json"`).
+- `reservedConnections`, listed below as removed, was never in a release: it existed only between 5.14.0 and this one.
+
+### Added
+- **JSON log lines (opt-in).** With `"log": { "format": "json", "file": "<path>" }` in the node's config the node writes
+  one JSON object per line (`ts`, `level`, `pid`, `msg`, and `code`, `data`, `vm` when they apply) to that file instead
+  of coloured text. A line is written whole, `msg` and `data` are capped, the file follows its path after a rotation,
+  and a contract's line is marked `vm: true` and never carries a code. Off by default: with no `log` section the node
+  logs exactly as before. The updater's health gate reads these lines. See `docs/guide/operate/configuration.md`.
+- **Install wizard and one-command installer (preview).** A static page in the docs (`dashboard/wizard/`) asks about the
+  node and makes one command; it runs only in the browser. The command downloads the installer from the GitHub release,
+  checks its sha256 (and signature when signed), and passes the configuration by value with its hash. On Linux with
+  systemd it sets up the agent and, if chosen, the updater (installed, not started); on Windows it writes the
+  configuration only. A claim code is made in the browser and only its hash is in the command. `--uninstall` removes
+  only what it made. `scripts/make-installer-release.mjs` stamps a release's installers and page. See
+  `docs/guide/dashboard/install.md`.
+- **Node updater (preview).** A new package, `@activeledger/activeupdate`, installs engine and agent releases that the
+  node's owners approve with a passkey in the dashboard's new Updates tab. It runs as the node user and verifies each
+  approval itself against the credentials pinned in its root-owned config. Releases come from a catalog signed by
+  pinned release signers and are installed by exact version and npm integrity into a folder next to the running one;
+  a health gate switches back on its own when the new release does not come up. External components run through the
+  handler interface v0. It never changes `build`. See `packages/updater/README.md`.
+- The agent's step-up approvals sign every field the updater acts on, and login and approval challenges carry their
+  own prefix.
+- The agent can serve HTTPS itself (`tls` in `agent.json`, off by default). The documented way to turn it on is
+  `"local-ca"`: the agent makes a small certificate authority limited by X.509 name constraints to the node's own
+  hostnames and addresses, and signs its server certificate with it; the owner trusts the CA once on each device and
+  the page then opens with no warning, and no domain or other tool is needed. `tls.caKey` is `"keep"` (default, the
+  CA key in `agent/tls/ca.key`, 0600, so yearly renewals need nothing on the devices) or `"discard"` (never written;
+  every renewal makes a new CA). A new CA is audited as `tls.ca` with its fingerprint. Also `"self-signed"` (for a
+  network the owner controls only: browsers warn and the owner checks the certificate in the browser against
+  `tls-info`) and `"files"` (a certificate and key the owner supplies). New commands `activeagent tls-info`,
+  `tls-ca-export` (PEM, DER or an Apple `.mobileconfig`) and `tls-rotate-ca`; in `"local-ca"` mode the CA certificate
+  is served at `/ca.crt` and `/ca.mobileconfig`. The certificate's fingerprint is shown at the foot of the sign-in and
+  Status pages. It can take port 443 from a systemd socket.
+
+### Changed
+- Agent: listening off loopback with `allowFrom` unset prints a warning at start, writes `listen.exposed` to the
+  audit log, and shows `exposedWithoutAllowFrom` in `/o/status` and on the Status page.
+- Agent audit log: `owner.add` says how the key came (`enrolled (claim)`, `enrolled (invite <id>)`,
+  `found in file, no enrolment`, `owners file`), so a passkey written into `passkeys.json` directly stands out.
+- Agent approvals: a grant from an owner removed before apply (in the cancel window) no longer counts; the
+  approval goes back to pending when the people left are too few.
+- Agent: the used claim is kept in `agent/claim.used`, so losing `passkeys.json` does not open the claim again;
+  `activeagent claim-reset` (with a new `claimHash`, never as root) recovers, entered as `claim.reset` at next start.
+- Agent connections: `reservedConnections` is removed (an agent config that still sets it is not refused; the key
+  is ignored). An address with a live passkey session keeps four times the per-address cap.
+- Agent sign-in: the "crowded" mode (60 new failure-table addresses a minute, then 30 attempts shared by the rest)
+  is removed; the shared begin and finish budgets bound how fast new addresses arrive.
+- Agent: the agent and `owner-confirm` write `passkeys.json` under a shared lock, reading it again under the lock.
+  The agent never waits for it (a held lock answers `503 busy, try again`); the CLI waits up to 5 s. A stale lock
+  is removed only if it is still the file that was judged (by inode).
+- Agent audit log: an owner's 404s are logged under one route key, `(unknown)`, once an hour.
+- Agent: sign-in failure reasons are logged from a fixed list (any other is `passkey not accepted`); docs on node-wide Live places and shared NAT addresses.
+- Agent audit log: addresses for entries naming a key are counted apart from anonymous ones (256 a key an hour).
+- Agent audit log: a key's first failure each minute is written ahead of its allowance.
+- Agent audit log: one daily byte cap for each pool of budgeted entries (8 MiB naming a key, 8 MiB not), a quarter
+  of each kept for first entries, an `audit.ceiling` entry when one is reached (once an hour), `auditWarnBytes` (256 MiB) with an `audit.size`
+  entry and `auditSize` in status, and a chained `owners.snapshot` entry so the start reads back only to it.
+  `activeagent audit-prune` is not planned.
+- Agent authenticated requests: a per-address token bucket (`requestsPerSecond` 20, `requestBurst` 40) before the
+  signature or session is checked (and per IPv6 /48), and signature checks capped per pinned key
+  (`signatureChecksPerKeyPerSecond` 50, 10 reserved for known callers) and for all (`signatureChecksPerSecond` 500),
+  counting only requests that reach the check, and failures per key and caller prefix.
+- Agent connections: at most `maxRequestsPerSocket` (100) requests and `connectionLifetimeSeconds` (60; 900 with a
+  passkey session) each, Live streams exempt; IPv6 clients capped per /48 too (`ipv6AggregateBits`,
+  `maxConnectionsPerAggregate`).
+- Agent sign-in: `begin` requests have their own per-address limit and no longer count towards the shared
+  all-addresses budget; loopback, trusted proxies and exact addresses with a live passkey session have a separate shared budget. Begins
+  from other addresses share 240 a minute and half the challenge store; a full failure table evicts its oldest
+  entry (counted as `failuresEvicted`) instead of refusing new addresses.
+- The agent listens off loopback only with `tls` on, as well as `allowPrivateBind` and a private address.
+- Agent sign-in limits: one client address over its own limit (10 a minute) no longer uses up the 120 a minute shared
+  by all addresses, so it cannot lock other owners out.
+- Agent approvals count different people. An owner made by an invite counts as the owner who invited it until the
+  host runs the new `activeagent owner-confirm <label>` (as the agent's user), so one owner cannot invite a second
+  passkey and meet a two-owner threshold or break-glass alone. An invite that gives `approve` needs the highest
+  configured threshold, up to the number of people with `approve`.
+- A Live feed opened in a passkey session ends when that session ends (sign out, idle, 8 hours), not an hour later.
+- A passkey session's 15-minute idle limit now runs from the owner's last click, key press, touch or approval. The
+  page's own refreshes no longer keep it open, so an unattended tab is signed out.
+- New agent settings `maxConnections` (default 1024) and `maxConnectionsPerAddress` (default 32) cap the connections
+  and TLS handshakes the agent holds, in all and from one address; `localConnections` (32) keeps places for
+  loopback and trusted proxies; an address with a live passkey session may hold four times the per-address cap. IPv6 clients are counted by prefix
+  (`ipv6PrefixBits`, default 64) for these and the sign-in limits.
+- The agent's audit log tallies unauthenticated refusals and failed sign-ins per reason, owner or key, and address,
+  writes the first of each in full within allowances no other reason or key can use, and puts the rest in a
+  `refused.summary` entry each minute with exact totals, the largest sources and the most recent addresses and keys.
+  A flood cannot write an entry per request, nor hide a failure against an owner.
+- The agent accepts an RS256 passkey only with an odd public exponent of at least 3, and counts the modulus size
+  without leading zero bytes.
+
 ## [5.14.0] - 2026-12-21
 
 ### Added

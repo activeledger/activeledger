@@ -1,0 +1,813 @@
+#!/bin/sh
+# Activeledger node dashboard installer (Linux, systemd).
+#
+#   sh install.sh --config <base64> --config-sha256 <hex> [--dry-run]
+#   sh install.sh --uninstall [--dry-run]
+#   sh install.sh --help
+#
+# The config comes from the install wizard. The installer checks it, then makes
+# the agent's user and folders, installs the pinned npm packages, writes the
+# agent's (and the updater's) config and systemd units, and starts the agent.
+# It never edits the node's own config or data. Every change it makes is
+# recorded in /var/lib/activeledger/.dashboard-install/manifest, and
+# --uninstall removes only what is recorded there.
+set -eu
+umask 077
+
+# RELEASE-PINS-BEGIN
+AL_RELEASE_VERSION='0.0.0'
+AL_PIN_AGENT=''
+AL_PIN_UPDATER=''
+# RELEASE-PINS-END
+
+say() { printf '%s\n' "$*"; }
+warn() { printf 'activeledger installer: warning: %s\n' "$*" >&2; }
+die() { printf 'activeledger installer: %s\n' "$*" >&2; exit 1; }
+ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+
+usage() {
+  cat <<'EOF'
+Activeledger node dashboard installer (Linux, systemd)
+
+  sh install.sh --config <base64> --config-sha256 <hex> [--dry-run] [--fix-modes]
+  sh install.sh --uninstall [--dry-run]
+  sh install.sh --help
+
+--fix-modes lets it correct the owner and mode of owner/ and agent/ in the
+node's folder when they exist and differ; without it they are only reported.
+--dry-run prints what would be done and changes nothing.
+--uninstall removes only what this installer recorded as made by it.
+Make the config with the install wizard.
+EOF
+}
+
+P="${AL_ROOT_PREFIX:-}"
+if [ -n "$P" ]; then
+  case $P in /*) ;; *) die "AL_ROOT_PREFIX must be an absolute path" ;; esac
+  case $P in *[!A-Za-z0-9._/-]*) die "AL_ROOT_PREFIX holds unusual characters" ;; esac
+  printf '%s\n' "!!! AL_ROOT_PREFIX is set: every file and folder is under $P. This is for tests only. !!!" >&2
+fi
+
+MODE=install
+DRY=0
+FIX_MODES=0
+NEED_FIX=0
+CFG=
+CFGSHA=
+seen=
+while [ $# -gt 0 ]; do
+  case $1 in
+    --config|--config-sha256)
+      [ $# -ge 2 ] || die "$1 needs a value"
+      case " $seen " in *" $1 "*) die "$1 given twice" ;; esac
+      seen="$seen $1"
+      if [ "$1" = --config ]; then CFG=$2; else CFGSHA=$2; fi
+      shift 2 ;;
+    --dry-run) DRY=1; shift ;;
+    --fix-modes) FIX_MODES=1; shift ;;
+    --uninstall) MODE=uninstall; shift ;;
+    --help|-h) usage; exit 0 ;;
+    *) die "unknown argument (see --help)" ;;
+  esac
+done
+if [ "$MODE" = uninstall ]; then
+  [ -z "$seen" ] || die "--uninstall takes no config"
+  [ "$FIX_MODES" = 0 ] || die "--fix-modes is for an install"
+else
+  [ -n "$CFG" ] && [ -n "$CFGSHA" ] || die "--config and --config-sha256 are both needed (see --help)"
+fi
+
+if [ "$(id -u)" != 0 ]; then
+  [ "$DRY" = 1 ] || die "run as root (with sudo)"
+  warn "not root: a dry run only, and some checks may not see everything"
+fi
+
+LOG="$P/var/log/activeledger-dashboard-install.log"
+MDIR="$P/var/lib/activeledger/.dashboard-install"
+MF="$MDIR/manifest"
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+CHANGED=0
+
+logline() {
+  if [ "$DRY" = 0 ] && [ -d "$P/var/log" ]; then
+    [ ! -L "$LOG" ] || die "$LOG is a symbolic link; refused"
+    if [ ! -e "$LOG" ]; then (set -C; : > "$LOG") || die "cannot create $LOG"; chown root:root "$LOG"; chmod 600 "$LOG"; fi
+    [ "$(stat -c %h -- "$LOG")" = 1 ] || die "$LOG has other hard links; refused"
+    printf '%s\n' "$1" >> "$LOG"
+  fi
+}
+# A change: "would ..." in a dry run
+step() {
+  CHANGED=1
+  if [ "$DRY" = 1 ]; then say "+ $(ts) would $*"; else l="+ $(ts) $*"; say "$l"; logline "$l"; fi
+}
+same() { l="+ $(ts) unchanged $*"; say "$l"; logline "$l"; }
+manifest_add() {
+  [ "$DRY" = 1 ] && return 0
+  if [ -d "$MDIR" ]; then
+    grep -qxF "$1" "$MF" 2>/dev/null || printf '%s\n' "$1" >> "$MF"
+  else
+    printf '%s\n' "$1" >> "$WORK/pending"
+  fi
+}
+in_manifest() { [ -f "$MF" ] && grep -qxF "$1" "$MF"; }
+
+uid_of() { id -u "$1" 2>/dev/null || true; }
+gid_of() { getent group "$1" 2>/dev/null | cut -d: -f3; }
+# path owner group mode: true when the path has exactly that owner, group and mode
+owned_right() {
+  or_u=$(uid_of "$2"); or_g=$(gid_of "$3")
+  [ -n "$or_u" ] && [ -n "$or_g" ] || return 1
+  [ "$(stat -c '%u %g %a' "$1")" = "$or_u $or_g ${4#0}" ]
+}
+
+ROOT_UID=$(id -u root)
+case $ROOT_UID in ''|*[!0-9]*) die "cannot read root's user id" ;; esac
+export AL_ROOT_UID="$ROOT_UID"
+ROOTREAL=$(realpath -e -- "${P:-/}")
+
+# A folder on the way to a target must be owned by root and not writable by
+# group or others, so nobody else can swap a path under the installer.
+safe_dir() {
+  sd=$(stat -c '%u %a' -- "$1")
+  [ "${sd% *}" = "$ROOT_UID" ] || die "$2: $1 is not owned by root; refused"
+  [ $(( 0${sd#* } & 022 )) -eq 0 ] || die "$2: $1 is writable by group or others; refused"
+}
+# Checks every existing folder above an (unprefixed) path, after resolving links
+check_parents() {
+  cp_x=$P${1%/*}
+  while [ ! -e "$cp_x" ]; do cp_x=${cp_x%/*}; [ -n "$cp_x" ] || cp_x=/; done
+  cp_r=$(realpath -e -- "$cp_x") || die "$1: cannot resolve its folder"
+  if [ "$ROOTREAL" != / ]; then
+    case $cp_r/ in "$ROOTREAL"/*) ;; *) die "$1 leads outside $P; refused" ;; esac
+  fi
+  cp_w=$ROOTREAL
+  safe_dir "$cp_w" "$1"
+  cp_o=$IFS; IFS=/
+  for cp_s in ${cp_r#"$ROOTREAL"}; do
+    [ -n "$cp_s" ] || continue
+    cp_w=${cp_w%/}/$cp_s
+    safe_dir "$cp_w" "$1"
+  done
+  IFS=$cp_o
+}
+# The node's folder is the node user's; its parents must be root's
+check_node_dir() {
+  check_parents "$NODE_DIR"
+  [ ! -L "$P$NODE_DIR" ] || die "$NODE_DIR is a symbolic link; refused"
+  cn=$(stat -c '%u %a' -- "$P$NODE_DIR")
+  [ "${cn% *}" = "$(uid_of "$NODE_USER")" ] || die "$NODE_DIR is not owned by $NODE_USER; refused"
+  [ $(( 0${cn#* } & 022 )) -eq 0 ] || die "$NODE_DIR is writable by group or others; refused"
+}
+
+# Changes owner and mode through an open handle, never by name: the object is
+# opened without following a link, checked, changed, and must still be the
+# same object (device and inode) at that path afterwards.
+# path uid|- gid mode|+x dir|file fresh(1: just made by root)
+FIXJS='
+const fs = require("fs"), C = fs.constants;
+const [p, u, g, m, kind, fresh] = process.argv.slice(1);
+const die = (s) => { process.stderr.write("activeledger installer: " + p.slice((process.env.AL_ROOT_PREFIX || "").length) + " " + s + "; refused\n"); process.exit(3); };
+let fd;
+try { fd = fs.openSync(p, C.O_RDONLY | C.O_NOFOLLOW | C.O_NONBLOCK | (kind === "dir" ? C.O_DIRECTORY : 0)); }
+catch (e) {
+  let link = e.code === "ELOOP";
+  try { link = link || fs.lstatSync(p).isSymbolicLink(); } catch {}
+  die(link ? "is a symbolic link" : "cannot be opened safely (" + e.code + ")");
+}
+const a = fs.fstatSync(fd);
+if (kind === "dir" ? !a.isDirectory() : !a.isFile()) die("is not a " + (kind === "dir" ? "folder" : "plain file"));
+if (kind !== "dir" && a.nlink !== 1) die("has other hard links");
+if (fresh === "1" && a.uid !== Number(process.env.AL_ROOT_UID)) die("changed after it was made");
+const mode = m === "+x" ? (a.mode & 0o7777) | 1 : parseInt(m, 8);
+if (u !== "-") fs.fchownSync(fd, Number(u), Number(g));
+fs.fchmodSync(fd, mode);
+const b = fs.fstatSync(fd);
+let c;
+try { c = fs.lstatSync(p); } catch { die("was moved while it was changed"); }
+if (c.dev !== a.dev || c.ino !== a.ino) die("was replaced while it was changed");
+if ((b.mode & 0o7777) !== mode) die("did not take mode " + m);
+'
+fix_obj() {
+  if [ "$2" = - ]; then fo_u=-; fo_g=-; else
+    fo_u=$(uid_of "$2"); fo_g=$(gid_of "$3")
+    [ -n "$fo_u" ] && [ -n "$fo_g" ] || die "$1: unknown user $2 or group $3"
+  fi
+  node -e "$FIXJS" "$1" "$fo_u" "$fo_g" "$4" "$5" "$6"
+}
+
+# path owner group mode record(1/0) tree(root|node)
+ensure_dir() {
+  ed_t="$P$1"
+  if [ "$6" = node ]; then check_node_dir; else check_parents "$1"; fi
+  [ ! -L "$ed_t" ] || die "$1 is a symbolic link; refused"
+  if [ -d "$ed_t" ]; then
+    if owned_right "$ed_t" "$2" "$3" "$4"; then
+      same "dir $1 $2:$3 $4"
+    elif [ "$6" = node ] && [ "$FIX_MODES" = 0 ]; then
+      warn "$1 is not $2:$3 $4: not changed. Check it, then run again with --fix-modes"
+      NEED_FIX=1
+    else
+      step "fix dir $1 $2:$3 $4"
+      [ "$DRY" = 1 ] || fix_obj "$ed_t" "$2" "$3" "$4" dir 0
+    fi
+  elif [ -e "$ed_t" ]; then
+    die "$1 exists and is not a folder"
+  else
+    step "create dir $1 $2:$3 $4"
+    if [ "$DRY" = 0 ]; then
+      if [ "$6" = node ]; then
+        # made 0700 by root (umask 077), then set through a handle
+        mkdir "$ed_t"
+        fix_obj "$ed_t" "$2" "$3" "$4" dir 1
+      else
+        install -d -o "$2" -g "$3" -m "$4" "$ed_t"
+        if [ -L "$ed_t" ] || ! owned_right "$ed_t" "$2" "$3" "$4"; then die "$1 is not as made; refused"; fi
+      fi
+      [ "$5" = 0 ] || manifest_add "dir $1"
+    fi
+  fi
+}
+
+# src dest owner group mode; sets FILE_CHANGED=1 when the file is written
+FILE_CHANGED=0
+put_file() {
+  pf_t="$P$2"
+  check_parents "$2"
+  [ ! -L "$pf_t" ] || die "$2 is a symbolic link; refused"
+  if [ -f "$pf_t" ]; then
+    [ "$(stat -c %h -- "$pf_t")" = 1 ] || die "$2 has other hard links; refused"
+    if cmp -s "$1" "$pf_t"; then
+      if owned_right "$pf_t" "$3" "$4" "$5"; then
+        same "file $2 $3:$4 $5"
+      else
+        step "fix file $2 $3:$4 $5"
+        [ "$DRY" = 1 ] || fix_obj "$pf_t" "$3" "$4" "$5" file 0
+      fi
+      return 0
+    fi
+    pf_s=$(date -u +%Y%m%dT%H%M%SZ)
+    step "replace file $2 $3:$4 $5 (old one kept as $2.bak-$pf_s)"
+    if [ "$DRY" = 0 ]; then
+      cp -p "$pf_t" "$pf_t.bak-$pf_s"
+      install -o "$3" -g "$4" -m "$5" "$1" "$pf_t"
+    fi
+  elif [ -e "$pf_t" ]; then
+    die "$2 exists and is not a plain file"
+  else
+    step "create file $2 $3:$4 $5"
+    if [ "$DRY" = 0 ]; then
+      install -o "$3" -g "$4" -m "$5" "$1" "$pf_t"
+      manifest_add "file $2"
+    fi
+  fi
+  FILE_CHANGED=1
+}
+
+make_manifest_dir() {
+  [ "$DRY" = 0 ] || return 0
+  if [ ! -d "$MDIR" ]; then
+    install -d -o root -g root -m 0700 "$MDIR"
+  fi
+  if [ -f "$WORK/pending" ]; then
+    while IFS= read -r ml; do manifest_add "$ml"; done < "$WORK/pending"
+    rm -f "$WORK/pending"
+  fi
+  [ -f "$MF" ] || : > "$MF"
+  chmod 600 "$MF"
+}
+
+# ---------------------------------------------------------------- uninstall
+if [ "$MODE" = uninstall ]; then
+  say "activeledger dashboard uninstall$( [ "$DRY" = 1 ] && printf ' (dry run)')"
+  if [ ! -f "$MF" ]; then
+    say "Nothing is recorded in /var/lib/activeledger/.dashboard-install/manifest, so nothing is removed."
+    exit 0
+  fi
+  cp "$MF" "$WORK/m"
+  logline "+ $(ts) uninstall start"
+  units= ; files= ; dirs= ; pkgs= ; user=
+  while IFS= read -r ml; do
+    case $ml in
+      "file /etc/systemd/system/activeagent.service"|"file /etc/systemd/system/activeagent.socket"|"file /etc/systemd/system/activeupdate.service")
+        units="$units ${ml##*/}"; files="$files ${ml#file }" ;;
+      "file /etc/activeledger/agent.json"|"file /etc/activeledger/update.json"|"file /etc/activeledger/updater.npmrc"|"file /etc/activeledger/profile.json")
+        files="$files ${ml#file }" ;;
+      "dir /etc/activeledger"|"dir /var/lib/activeledger"|"dir /var/lib/activeledger/agent-share"|"dir /opt/activeledger"|"dir /var/lib/activeledger/update")
+        dirs="${ml#dir } $dirs" ;;
+      "npm @activeledger/activeagent"|"npm @activeledger/activeupdate") pkgs="$pkgs ${ml#npm }" ;;
+      "user al-agent") user=al-agent ;;
+      *) warn "manifest line not understood, left alone: $ml" ;;
+    esac
+  done < "$WORK/m"
+  for u in $units; do
+    step "stop and disable unit $u"
+    [ "$DRY" = 1 ] || systemctl disable --now "$u" || warn "could not stop $u"
+  done
+  for f in $files; do
+    if [ -e "$P$f" ] || [ -L "$P$f" ]; then
+      step "remove file $f"
+      [ "$DRY" = 1 ] || rm -f "$P$f"
+    fi
+  done
+  if [ -n "$units" ]; then
+    step "run systemctl daemon-reload"
+    [ "$DRY" = 1 ] || systemctl daemon-reload
+  fi
+  for p in $pkgs; do
+    step "uninstall npm $p"
+    [ "$DRY" = 1 ] || npm uninstall -g "$p" || warn "npm uninstall $p failed"
+  done
+  if [ "$DRY" = 0 ]; then
+    rm -f "$MF"
+    rmdir "$MDIR" 2>/dev/null || true
+  fi
+  for d in $dirs; do
+    if [ -d "$P$d" ] && [ ! -L "$P$d" ]; then
+      if [ -z "$(ls -A "$P$d")" ] || { [ "$DRY" = 1 ] && [ "$d" = /var/lib/activeledger ] && [ "$(ls -A "$P$d")" = .dashboard-install ]; }; then
+        step "remove empty dir $d"
+        [ "$DRY" = 1 ] || rmdir "$P$d"
+      else
+        say "kept dir $d: not empty"
+      fi
+    fi
+  done
+  if [ -n "$user" ]; then
+    step "remove user al-agent"
+    [ "$DRY" = 1 ] || userdel al-agent || warn "userdel al-agent failed"
+  fi
+  say "Kept: the node's folder and everything in it (owner/, agent/ with the audit log and passkeys),"
+  say "the contents of the updater's state folder, .bak- copies of replaced files, the install log,"
+  say "and anything this installer did not make."
+  logline "+ $(ts) uninstall done"
+  exit 0
+fi
+
+# ---------------------------------------------------------------- install
+case $CFG in *[!A-Za-z0-9+/=]*) die "the config is not base64 (damaged paste?)" ;; esac
+case $CFGSHA in *[!0-9a-f]*) die "--config-sha256 must be 64 lower-case hex characters" ;; esac
+[ ${#CFGSHA} -eq 64 ] || die "--config-sha256 must be 64 lower-case hex characters"
+[ ${#CFG} -le 65536 ] || die "the config is too long"
+printf '%s' "$CFG" | base64 -d > "$WORK/config.json" 2>/dev/null || die "the config is not valid base64 (damaged paste?)"
+got=$(sha256sum "$WORK/config.json" | cut -d' ' -f1)
+[ "$got" = "$CFGSHA" ] || die "config hash mismatch: the config's sha256 is $got, the command says $CFGSHA (damaged or cut paste?)"
+say "config sha256 $got"
+say "Compare it with the one the wizard showed before you go on."
+
+command -v node >/dev/null 2>&1 || die "node is not on PATH: install Node.js 24 or later first"
+major=$(node -p 'process.versions.node.split(".")[0]')
+case $major in ''|*[!0-9]*) die "cannot read the node version" ;; esac
+[ "$major" -ge 24 ] || die "node $major is too old: Node.js 24 or later is needed"
+
+mkdir "$WORK/stage"
+node - "$WORK" "$P" "$AL_RELEASE_VERSION" "$DRY" <<'NODE'
+"use strict";
+const fs = require("fs"), path = require("path"), os = require("os"), crypto = require("crypto"), cp = require("child_process"), net = require("net");
+const [work, prefix, release, dry] = process.argv.slice(2);
+const dryRun = dry === "1";
+const fail = (m) => { process.stderr.write("activeledger installer: " + m + "\n"); process.exit(2); };
+const warn = (m) => process.stderr.write("activeledger installer: warning: " + m + "\n");
+const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+
+let text;
+try { text = new TextDecoder("utf-8", { fatal: true }).decode(fs.readFileSync(path.join(work, "config.json"))); } catch { fail("the config is not UTF-8"); }
+let c;
+try { c = JSON.parse(text); } catch { fail("the config is not JSON"); }
+const canon = (v) => Array.isArray(v) ? v.map(canon) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon(v[k])])) : v;
+if (JSON.stringify(canon(c)) !== text) fail("the config is not canonical JSON");
+
+const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+const shape = (v, where, keys) => {
+  if (!isObj(v)) fail(`${where} must be an object`);
+  for (const k of Object.keys(v)) if (!keys.includes(k)) fail(`unknown key ${where}.${k}`);
+  for (const k of keys) if (!own(v, k)) fail(`missing ${where}.${k}`);
+};
+const str = (v, where) => { if (typeof v !== "string") fail(`${where} must be a string`); return v; };
+const ipv4 = (s) => /^(0|[1-9]\d{0,2})(\.(0|[1-9]\d{0,2})){3}$/.test(s) && s.split(".").every((p) => Number(p) <= 255);
+const v6words = (s) => {
+  if (typeof s !== "string" || s !== s.toLowerCase() || s.includes("%") || !net.isIPv6(s)) return null;
+  let t = s, tail = [];
+  const m = /^(.*:)(\d+\.\d+\.\d+\.\d+)$/.exec(s);
+  if (m) { if (!ipv4(m[2])) return null; const q = m[2].split(".").map(Number); tail = [(q[0] << 8) | q[1], (q[2] << 8) | q[3]]; t = m[1].endsWith("::") ? m[1] : m[1].slice(0, -1); }
+  const halves = t.split("::");
+  if (halves.length > 2) return null;
+  const part = (h) => (h === "" ? [] : h.split(":").map((x) => parseInt(x, 16)));
+  const a = part(halves[0]), b = halves.length === 2 ? part(halves[1]) : [];
+  const fill = 8 - tail.length - a.length - b.length;
+  if (halves.length === 1 ? fill !== 0 : fill < 1) return null;
+  const w = [...a, ...Array(halves.length === 2 ? fill : 0).fill(0), ...b, ...tail];
+  return w.length === 8 && w.every((x) => Number.isInteger(x) && x >= 0 && x <= 0xffff) ? w : null;
+};
+const isIp = (s) => ipv4(s) || v6words(s) !== null;
+const loopback = (s) => s === "127.0.0.1" || (v6words(s) || []).join(",") === "0,0,0,0,0,0,0,1";
+const privateIp = (s) => {
+  if (ipv4(s)) {
+    const [a, b] = s.split(".").map(Number);
+    return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127);
+  }
+  const w = v6words(s);
+  return w !== null && (w[0] & 0xfe00) === 0xfc00;
+};
+const hostname = (s, where) => {
+  str(s, where);
+  if (s.length > 253 || ipv4(s) || !/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/.test(s)) fail(`${where} is not a lower-case host name`);
+  return s;
+};
+const absPath = (s, where) => {
+  str(s, where);
+  if (s.length > 200 || !/^\/[A-Za-z0-9._\/-]+$/.test(s) || s.includes("//") || s.endsWith("/") || s.split("/").slice(1).some((x) => x === "." || x === "..")) fail(`${where} is not a plain absolute path`);
+  return s;
+};
+const label = (s, where) => {
+  str(s, where);
+  const n = [...s].length;
+  if (n < 1 || n > 64 || !/^[\p{L}\p{N} ._-]+$/u.test(s)) fail(`${where} must be 1 to 64 letters, digits, spaces, dots, dashes or underscores`);
+  return s;
+};
+const hex64 = (s, where) => { if (typeof s !== "string" || !/^[0-9a-f]{64}$/.test(s)) fail(`${where} must be 64 lower-case hex characters`); return s; };
+const httpsUrl = (s, where) => {
+  str(s, where);
+  let u;
+  try { u = new URL(s); } catch { fail(`${where} is not a URL`); }
+  if (s.length > 512 || !/^https:\/\/[A-Za-z0-9._~:\/?#\[\]@!&()*+,;=%-]+$/.test(s) || u.protocol !== "https:" || u.username || u.password || !u.hostname) fail(`${where} must be an https URL without credentials, at most 512 characters`);
+  return s;
+};
+const SPKI_PREFIX = "302a300506032b6570032100";
+const signers = (list, where) => {
+  if (!Array.isArray(list) || list.length < 1 || list.length > 16) fail(`${where} must list 1 to 16 signers`);
+  const ids = new Set(), keys = new Set();
+  return list.map((s, i) => {
+    shape(s, `${where}[${i}]`, ["id", "key"]);
+    if (typeof s.id !== "string" || !/^[a-z0-9][a-z0-9_-]{0,31}$/.test(s.id)) fail(`${where}[${i}].id is not a valid signer id`);
+    if (typeof s.key !== "string" || !/^[A-Za-z0-9+/]+={0,2}$/.test(s.key)) fail(`${where}[${i}].key is not base64`);
+    const der = Buffer.from(s.key, "base64");
+    if (der.length !== 44 || der.toString("base64") !== s.key || der.subarray(0, 12).toString("hex") !== SPKI_PREFIX) fail(`${where}[${i}].key is not an Ed25519 public key`);
+    try { crypto.createPublicKey({ key: der, format: "der", type: "spki" }); } catch { fail(`${where}[${i}].key is not an Ed25519 public key`); }
+    if (ids.has(s.id) || keys.has(s.key)) fail(`${where} repeats a signer id or key`);
+    ids.add(s.id); keys.add(s.key);
+    return { id: s.id, publicPem: `-----BEGIN PUBLIC KEY-----\n${s.key}\n-----END PUBLIC KEY-----\n` };
+  });
+};
+const threshold = (t, n, where) => { if (!Number.isInteger(t) || t < 1 || t > n) fail(`${where} must be a whole number from 1 to ${n}`); return t; };
+
+shape(c, "config", ["v", "release", "os", "expires", "expectHost", "nodeDir", "nodeUser", "name", "ownerLabel", "components", "claimHash", "listen", "tls", "windows", "thresholds", "updates", "profile"]);
+if (c.v !== 1) fail("config v must be 1");
+if (typeof c.release !== "string" || !/^\d+\.\d+\.\d+$/.test(c.release)) fail("config release must be x.y.z");
+if (c.os !== "linux") fail(`this config is for ${String(c.os).slice(0, 16)}, not linux`);
+str(c.expires, "expires");
+if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,3})?Z$/.test(c.expires) || Number.isNaN(Date.parse(c.expires))) fail("expires must be an ISO time in UTC");
+if (c.expectHost !== "") hostname(c.expectHost, "expectHost");
+absPath(c.nodeDir, "nodeDir");
+if (typeof c.nodeUser !== "string" || !/^[a-z_][a-z0-9_-]{0,31}$/.test(c.nodeUser) || c.nodeUser === "root" || c.nodeUser === "al-agent") fail("nodeUser is not a usable user name (not root, not al-agent)");
+label(c.name, "name");
+label(c.ownerLabel, "ownerLabel");
+const comps = JSON.stringify(c.components);
+if (![`["agent"]`, `["agent","updater"]`, `["updater"]`].includes(comps)) fail("components must be [agent], [agent, updater] or [updater]");
+const wantAgent = c.components.includes("agent"), wantUpdater = c.components.includes("updater");
+if (wantAgent || c.claimHash !== "") hex64(c.claimHash, "claimHash");
+shape(c.listen, "listen", ["host", "port"]);
+str(c.listen.host, "listen.host");
+if (!loopback(c.listen.host) && !privateIp(c.listen.host)) fail("listen.host must be 127.0.0.1, ::1 or a private address");
+if (!Number.isInteger(c.listen.port) || c.listen.port < 1 || c.listen.port > 65535) fail("listen.port must be a whole number from 1 to 65535");
+shape(c.tls, "tls", ["mode", "hostnames", "addresses", "certFile", "keyFile"]);
+if (!["off", "local-ca", "self-signed", "files"].includes(c.tls.mode)) fail("tls.mode must be off, local-ca, self-signed or files");
+if (!Array.isArray(c.tls.hostnames) || c.tls.hostnames.length > 20 || !Array.isArray(c.tls.addresses) || c.tls.addresses.length > 20) fail("tls.hostnames and tls.addresses must be lists of at most 20");
+c.tls.hostnames.forEach((h, i) => hostname(h, `tls.hostnames[${i}]`));
+c.tls.addresses.forEach((a, i) => { if (!isIp(a)) fail(`tls.addresses[${i}] is not an IP address`); });
+if (new Set(c.tls.hostnames).size !== c.tls.hostnames.length || new Set(c.tls.addresses).size !== c.tls.addresses.length) fail("tls lists repeat a name or address");
+const tlsOn = c.tls.mode !== "off";
+if (tlsOn && c.tls.hostnames.length < 1) fail("tls needs at least one host name");
+if (!tlsOn && (c.tls.hostnames.length || c.tls.addresses.length)) fail("tls is off, so hostnames and addresses must be empty");
+if (!tlsOn && !loopback(c.listen.host)) fail("with tls off the agent must listen on 127.0.0.1 or ::1");
+if (c.tls.mode === "files") { absPath(c.tls.certFile, "tls.certFile"); absPath(c.tls.keyFile, "tls.keyFile"); }
+else if (c.tls.certFile !== "" || c.tls.keyFile !== "") fail("tls.certFile and tls.keyFile are only for files mode");
+const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+if (c.windows !== null) {
+  shape(c.windows, "windows", ["timezone", "windows"]);
+  if (typeof c.windows.timezone !== "string" || !/^[A-Za-z0-9_+\/-]{1,64}$/.test(c.windows.timezone)) fail("windows.timezone is not a time zone name");
+  try { new Intl.DateTimeFormat("en", { timeZone: c.windows.timezone }); } catch { fail("windows.timezone is not a known time zone"); }
+  if (!Array.isArray(c.windows.windows) || c.windows.windows.length < 1 || c.windows.windows.length > 16) fail("windows.windows must list 1 to 16 windows");
+  c.windows.windows.forEach((w, i) => {
+    shape(w, `windows.windows[${i}]`, ["days", "hours"]);
+    if (!Array.isArray(w.days) || w.days.length < 1 || new Set(w.days).size !== w.days.length || !w.days.every((d) => DAYS.includes(d))) fail(`windows.windows[${i}].days must be day names like Mon`);
+    if (typeof w.hours !== "string" || !/^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$/.test(w.hours)) fail(`windows.windows[${i}].hours must be HH:MM-HH:MM`);
+  });
+}
+if (c.thresholds !== "one" && c.thresholds !== "two") fail("thresholds must be one or two");
+let catalogSigners = null, profileSigners = null;
+if (c.updates !== null) {
+  shape(c.updates, "updates", ["catalogUrl", "signers", "threshold", "firstInstall"]);
+  httpsUrl(c.updates.catalogUrl, "updates.catalogUrl");
+  catalogSigners = signers(c.updates.signers, "updates.signers");
+  threshold(c.updates.threshold, catalogSigners.length, "updates.threshold");
+  if (typeof c.updates.firstInstall !== "boolean") fail("updates.firstInstall must be true or false");
+}
+if (c.profile !== null) {
+  shape(c.profile, "profile", ["url", "sha256", "signers", "threshold"]);
+  httpsUrl(c.profile.url, "profile.url");
+  hex64(c.profile.sha256, "profile.sha256");
+  profileSigners = signers(c.profile.signers, "profile.signers");
+  threshold(c.profile.threshold, profileSigners.length, "profile.threshold");
+}
+if (wantUpdater !== (c.updates !== null)) fail("updates must be set exactly when the updater is a component");
+if (c.profile !== null && !wantUpdater) fail("profile needs the updater");
+
+// The machine
+const unstamped = release === "0.0.0";
+if (unstamped) {
+  if (!dryRun) fail("this installer is not a stamped release, so it only does dry runs");
+  warn("this installer is not a stamped release: a preview, and the release check is skipped");
+} else if (c.release !== release) fail(`this config is for release ${c.release}, this installer is ${release}`);
+const now = Date.now(), exp = Date.parse(c.expires);
+if (exp <= now) fail("this config has expired: make a new one in the wizard");
+if (exp > now + 30 * 86400000) fail("this config expires more than 30 days ahead, which is refused");
+if (c.expectHost !== "") {
+  const h = os.hostname().toLowerCase();
+  if (h !== c.expectHost && h.split(".")[0] !== c.expectHost) fail(`this config is for host ${c.expectHost}, this host is ${h}`);
+}
+const run = (cmd, args) => { try { return cp.execFileSync(cmd, args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(); } catch { return null; } };
+const at = (p) => prefix + p;
+const check = (p, what, needDir) => {
+  try {
+    const s = fs.lstatSync(at(p));
+    if (needDir ? !s.isDirectory() : s.isSymbolicLink()) fail(`${p} is not ${what}`);
+  } catch (e) {
+    if (e && e.code === "EACCES" && dryRun) { warn(`cannot check ${p} as this user`); return; }
+    fail(`${p} not found: install and run the node first`);
+  }
+};
+check(c.nodeDir, "a folder", true);
+check(c.nodeDir + "/config.json", "a file", false);
+check(c.nodeDir + "/.identity", "a file", false);
+const nodeUid = run("id", ["-u", c.nodeUser]);
+if (!nodeUid || !/^\d+$/.test(nodeUid)) fail(`user ${c.nodeUser} does not exist`);
+const nodeGroup = run("id", ["-gn", c.nodeUser]);
+if (!nodeGroup || !/^[a-z_][a-z0-9_-]{0,31}$/.test(nodeGroup) || nodeGroup === "al-agent" || nodeGroup === "root") fail(`the group of ${c.nodeUser} is not usable`);
+if (run("id", ["-u", "al-agent"]) !== null) {
+  const g = (run("id", ["-Gn", "al-agent"]) || "").split(/\s+/);
+  if (g.includes(nodeGroup)) fail(`al-agent is in the group ${nodeGroup}; it must not be`);
+}
+const rootUid = run("id", ["-u", "root"]);
+try {
+  const s = fs.lstatSync(at("/var/lib/activeledger"));
+  if (!s.isDirectory() || String(s.uid) !== rootUid || (s.mode & 0o022) !== 0) fail("/var/lib/activeledger must be a folder owned by root and not writable by group or others");
+} catch (e) { if (e && e.code !== "ENOENT") fail("cannot check /var/lib/activeledger"); }
+const npmRoot = run("npm", ["root", "-g"]);
+if (npmRoot === null) fail("npm is needed (npm root -g failed)");
+absPath(npmRoot, "npm root -g");
+const nodeBin = absPath(process.execPath, "the node program's path");
+const systemctl = (process.env.PATH || "").split(":").map((d) => d + "/systemctl").find((f) => { try { fs.accessSync(f, fs.constants.X_OK); return true; } catch { return false; } });
+if (!systemctl) fail("systemctl not found: this installer needs systemd");
+absPath(systemctl, "systemctl's path");
+
+// What to write
+const port = c.listen.port, host = c.listen.host, lowPort = port < 1024;
+const hostPort = (v6words(host) ? `[${host}]` : host) + ":" + port;
+const h0 = c.tls.hostnames[0];
+const rpId = tlsOn ? h0 : "localhost";
+const origins = tlsOn ? [`https://${h0}${port === 443 ? "" : ":" + port}`] : [`http://localhost:${port}`];
+const n = c.thresholds === "two" ? 2 : 1;
+const out = (name, s) => fs.writeFileSync(path.join(work, "stage", name), s);
+const json = (o) => JSON.stringify(o, null, 2) + "\n";
+const agentJs = `${npmRoot}/@activeledger/activeagent/lib/index.js`;
+const updateJs = `${npmRoot}/@activeledger/activeupdate/lib/index.js`;
+if (wantAgent) {
+  const tls = { mode: c.tls.mode, hostnames: c.tls.hostnames, addresses: c.tls.addresses };
+  if (c.tls.mode === "files") Object.assign(tls, { certFile: c.tls.certFile, keyFile: c.tls.keyFile });
+  const a = { enabled: true, nodeDir: c.nodeDir, host, port, allowPrivateBind: !loopback(host), claimHash: c.claimHash, tls };
+  if (!tlsOn) Object.assign(a, { rpId, origins });
+  if (c.windows) a.actionWindows = { timezone: c.windows.timezone, windows: c.windows.windows };
+  a.approvalThresholds = n === 2 ? { update: 2, rollback: 2, "build.raise": 2, "config.change": 2 } : {};
+  if (wantUpdater) Object.assign(a, { updater: "/run/activeledger/update.sock", updaterPasskeys: "/var/lib/activeledger/agent-share/passkeys.json" });
+  out("agent.json", json(a));
+  out("activeagent.service", [
+    "[Unit]", "Description=Activeledger node agent",
+    ...(lowPort ? ["Requires=activeagent.socket", "After=network-online.target activeagent.socket"] : ["After=network-online.target"]),
+    "", "[Service]", "User=al-agent", "Group=al-agent",
+    `ExecStart=${nodeBin} ${agentJs} start --config /etc/activeledger/agent.json`,
+    "NoNewPrivileges=yes", "CapabilityBoundingSet=", "ProtectSystem=strict",
+    `ReadWritePaths=${c.nodeDir}/agent${wantUpdater ? " /var/lib/activeledger/agent-share" : ""}`,
+    "PrivateTmp=yes", "Restart=on-failure", "", "[Install]", "WantedBy=multi-user.target", ""].join("\n"));
+  if (lowPort) out("activeagent.socket", ["[Unit]", "Description=Activeledger node agent, HTTPS socket", "", "[Socket]", `ListenStream=${hostPort}`, "FreeBind=yes", "", "[Install]", "WantedBy=sockets.target", ""].join("\n"));
+}
+if (wantUpdater) {
+  const target = `linux-${process.arch}-node${process.versions.node.split(".")[0]}`;
+  const u = {
+    enabled: false, target, nodeId: "", installRoot: "/opt/activeledger", stateDir: "/var/lib/activeledger/update",
+    firstInstall: c.updates.firstInstall ? ["engine"] : [],
+    components: { engine: { package: "@activeledger/activeledger" } },
+    catalog: { url: c.updates.catalogUrl, signers: catalogSigners, threshold: c.updates.threshold, minVersions: { engine: c.release } },
+    approvals: { passkeys: "/var/lib/activeledger/agent-share/passkeys.json", rpId, origins, approvers: [], thresholds: { update: n, rollback: n } },
+    node: { stop: [systemctl, "--user", "stop", "activeledger"], start: [systemctl, "--user", "start", "activeledger"], log: `${c.nodeDir}/log/activeledger.jsonl`, logFormat: "json", pidFile: `${c.nodeDir}/.PID` },
+    health: { logFailCodes: ["EADDRINUSE"] },
+    registryExtraHosts: ["codeload.github.com"],
+  };
+  if (c.windows) u.approvals.actionWindows = { timezone: c.windows.timezone, windows: c.windows.windows };
+  if (c.profile) u.profile = { file: "/etc/activeledger/profile.json", signers: profileSigners, threshold: c.profile.threshold };
+  out("update.json", json(u));
+  out("updater.npmrc", "registry=https://registry.npmjs.org/\n");
+  out("activeupdate.service", [
+    "[Unit]", "Description=Activeledger updater", "After=network-online.target", "", "[Service]",
+    `User=${c.nodeUser}`, `Group=${nodeGroup}`, "SupplementaryGroups=al-agent", "RuntimeDirectory=activeledger", "RuntimeDirectoryMode=0755",
+    `Environment=XDG_RUNTIME_DIR=/run/user/${nodeUid}`,
+    `ExecStart=${nodeBin} ${updateJs} start --config /etc/activeledger/update.json`,
+    "NoNewPrivileges=yes", "ProtectSystem=strict", "ReadWritePaths=/opt/activeledger /var/lib/activeledger/update /run/activeledger",
+    "PrivateTmp=yes", "Restart=on-failure", "", "[Install]", "WantedBy=multi-user.target", ""].join("\n"));
+  if (c.profile) out("profile.url", c.profile.url);
+}
+
+const steps = ["Next steps", ""];
+let k = 1;
+const add = (s) => steps.push(`${k++}. ${s}`);
+add(`In the node's config.json, as ${c.nodeUser}, set:\n   "dashboard": ${wantUpdater ? `{"enabled": true, "agentShare": "/var/lib/activeledger/agent-share"}` : `{"enabled": true}`}\n   then restart the node. This installer never edits the node's config or data.`);
+if (wantAgent) {
+  if (tlsOn) {
+    if (c.tls.mode === "local-ca") add("Trust the agent's CA on each device you sign in from: export it with\n   sudo -u al-agent activeagent tls-ca-export --config /etc/activeledger/agent.json --format mobileconfig|der|pem --out <file>\n   move it by a channel you control, and before you trust it compare its SHA-256 fingerprint with the\n   'CA SHA-256 fingerprint' line of tls-info (printed below). See the guide: Reaching it from another device.");
+    if (c.tls.mode === "self-signed") add("The browser will warn. Before you go on, compare the certificate's SHA-256 fingerprint in the browser's own\n   details with the one tls-info prints below. Use this only on a network you control.");
+    add(`Open https://${h0}${port === 443 ? "" : ":" + port}/ and claim the node with the claim code you wrote down from the wizard,\n   as "${c.ownerLabel}". ${h0} must resolve to this host on your network.`);
+  } else {
+    add(`From your own machine: ssh -L ${port}:${v6words(host) ? `[${host}]` : host}:${port} <this host>\n   then open http://localhost:${port}/ and claim the node with the claim code you wrote down from the wizard,\n   as "${c.ownerLabel}".`);
+  }
+}
+if (wantUpdater) add("The updater is installed but not enabled: it needs the node's id and an approver pinned after the claim.\n   Set nodeId in /etc/activeledger/update.json, pin your passkey (guide: Updates, 'Pin who may approve'),\n   set \"enabled\": true, then: sudo systemctl enable --now activeupdate");
+steps.push("", `Node ${c.name}, owner ${c.ownerLabel}. The install log is /var/log/activeledger-dashboard-install.log.`, "");
+out("next-steps.txt", steps.join("\n"));
+
+const v = {
+  NODE_DIR: c.nodeDir, NODE_USER: c.nodeUser, NODE_GROUP: nodeGroup, WANT_AGENT: wantAgent ? 1 : 0, WANT_UPDATER: wantUpdater ? 1 : 0,
+  LOW_PORT: lowPort ? 1 : 0, TLS_ON: tlsOn ? 1 : 0, PROFILE: c.profile ? 1 : 0, PROFILE_SHA: c.profile ? c.profile.sha256 : "none",
+  NPM_ROOT: npmRoot, NODE_BIN: nodeBin, EXPIRES: c.expires,
+};
+out("vars", Object.entries(v).map(([key, val]) => `${key}=${val}\n`).join(""));
+process.stdout.write(`config ok: node ${c.name}, owner ${c.ownerLabel}, components ${c.components.join("+")}, ${host}:${port}, tls ${c.tls.mode}, expires ${c.expires}\n`);
+NODE
+
+NODE_DIR='' NODE_USER='' NODE_GROUP='' WANT_AGENT='' WANT_UPDATER='' LOW_PORT='' TLS_ON='' PROFILE='' PROFILE_SHA='' NPM_ROOT='' NODE_BIN='' EXPIRES=''
+while IFS='=' read -r k v; do
+  case $v in *[!A-Za-z0-9._/:-]*) die "unexpected value from the config check" ;; esac
+  case $k in
+    NODE_DIR) NODE_DIR=$v ;; NODE_USER) NODE_USER=$v ;; NODE_GROUP) NODE_GROUP=$v ;;
+    WANT_AGENT) WANT_AGENT=$v ;; WANT_UPDATER) WANT_UPDATER=$v ;; LOW_PORT) LOW_PORT=$v ;; TLS_ON) TLS_ON=$v ;;
+    PROFILE) PROFILE=$v ;; PROFILE_SHA) PROFILE_SHA=$v ;; NPM_ROOT) NPM_ROOT=$v ;; NODE_BIN) NODE_BIN=$v ;; EXPIRES) EXPIRES=$v ;;
+    *) die "unexpected output from the config check" ;;
+  esac
+done < "$WORK/stage/vars"
+[ -n "$NODE_DIR" ] && [ -n "$NPM_ROOT" ] && [ -n "$NODE_BIN" ] || die "the config check gave no result"
+S="$WORK/stage"
+
+[ "$DRY" = 1 ] && say "Dry run: nothing is changed. These are the steps a real run would take."
+logline "+ $(ts) install start, config sha256 $got"
+
+# The agent's user
+if getent passwd al-agent >/dev/null 2>&1; then
+  same "user al-agent"
+else
+  step "create user al-agent (system, no home, no login shell, own group)"
+  if [ "$DRY" = 0 ]; then
+    useradd --system --no-create-home --shell /usr/sbin/nologin --user-group al-agent
+    manifest_add "user al-agent"
+  fi
+fi
+
+# Folders, as in the guide (Turn it on, Updates)
+ensure_dir /etc/activeledger root root 0755 1 root
+if [ -d "$P/var/lib/activeledger" ]; then
+  same "dir /var/lib/activeledger (checked: root-owned, not writable by group or others)"
+else
+  ensure_dir /var/lib/activeledger root root 0755 1 root
+fi
+make_manifest_dir
+if [ "$WANT_AGENT" = 1 ]; then
+  ensure_dir "$NODE_DIR/owner" "$NODE_USER" al-agent 2750 0 node
+  ensure_dir "$NODE_DIR/agent" al-agent al-agent 0700 0 node
+  nm=$(stat -c %a "$P$NODE_DIR")
+  if [ $(( 0$nm & 1 )) -eq 1 ]; then
+    same "dir $NODE_DIR lets others pass through (o+x)"
+  else
+    step "chmod o+x $NODE_DIR"
+    [ "$DRY" = 1 ] || fix_obj "$P$NODE_DIR" - - +x dir 0
+  fi
+fi
+if [ "$WANT_UPDATER" = 1 ]; then
+  ensure_dir /var/lib/activeledger/agent-share al-agent al-agent 0755 1 root
+  ensure_dir /opt/activeledger "$NODE_USER" "$NODE_GROUP" 0755 1 root
+  ensure_dir /var/lib/activeledger/update "$NODE_USER" "$NODE_GROUP" 0700 1 root
+fi
+
+# npm packages, pinned by version and sha512. The release tarball's
+# npm-shrinkwrap.json pins the whole dependency tree npm installs.
+mkdir "$WORK/pack"
+npm_pin() {
+  np_pin=$1
+  if [ -z "$np_pin" ]; then
+    [ "$DRY" = 1 ] || die "no npm pin in this installer"
+    step "install npm $2 (no pin: this installer is not a stamped release)"
+    return 0
+  fi
+  np_pv=${np_pin%% *}; np_int=${np_pin#* }; np_pkg=${np_pv%@*}; np_ver=${np_pv##*@}
+  np_have=$(node -e 'try{process.stdout.write(String(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).version))}catch{}' "$NPM_ROOT/$np_pkg/package.json")
+  if [ "$np_have" = "$np_ver" ]; then
+    same "npm $np_pkg@$np_ver"
+    return 0
+  fi
+  step "install npm $np_pkg@$np_ver (checked against sha512 $np_int)"
+  [ "$DRY" = 0 ] || return 0
+  np_d="$WORK/pack/$(printf '%s' "$np_pkg" | tr -c 'A-Za-z0-9' _)"
+  mkdir "$np_d"
+  npm pack "$np_pkg@$np_ver" --pack-destination "$np_d" >/dev/null
+  set -- "$np_d"/*.tgz
+  [ $# -eq 1 ] && [ -f "$1" ] || die "npm pack gave no single tarball for $np_pkg@$np_ver"
+  np_got=$(node -e 'process.stdout.write("sha512-"+require("crypto").createHash("sha512").update(require("fs").readFileSync(process.argv[1])).digest("base64"))' "$1")
+  [ "$np_got" = "$np_int" ] || die "$np_pkg@$np_ver: the tarball's sha512 is not the pinned one; nothing installed"
+  npm install -g --ignore-scripts "$1" >/dev/null
+  [ -n "$np_have" ] || manifest_add "npm $np_pkg"
+}
+[ "$WANT_AGENT" = 0 ] || npm_pin "$AL_PIN_AGENT" @activeledger/activeagent
+[ "$WANT_UPDATER" = 0 ] || npm_pin "$AL_PIN_UPDATER" @activeledger/activeupdate
+
+# Config files and units
+AGENT_CHANGED=0
+UNITS_CHANGED=0
+if [ "$WANT_AGENT" = 1 ]; then
+  FILE_CHANGED=0; put_file "$S/agent.json" /etc/activeledger/agent.json root al-agent 0640; [ "$FILE_CHANGED" = 0 ] || AGENT_CHANGED=1
+  [ "$DRY" = 0 ] || { say "--- /etc/activeledger/agent.json"; cat "$S/agent.json"; }
+  FILE_CHANGED=0; put_file "$S/activeagent.service" /etc/systemd/system/activeagent.service root root 0644
+  [ "$FILE_CHANGED" = 0 ] || { AGENT_CHANGED=1; UNITS_CHANGED=1; }
+  if [ "$LOW_PORT" = 1 ]; then
+    FILE_CHANGED=0; put_file "$S/activeagent.socket" /etc/systemd/system/activeagent.socket root root 0644
+    [ "$FILE_CHANGED" = 0 ] || { AGENT_CHANGED=1; UNITS_CHANGED=1; }
+  elif [ -f "$P/etc/systemd/system/activeagent.socket" ]; then
+    if in_manifest "file /etc/systemd/system/activeagent.socket"; then
+      step "remove unit activeagent.socket (the port is 1024 or above now)"
+      if [ "$DRY" = 0 ]; then
+        systemctl disable --now activeagent.socket || warn "could not stop activeagent.socket"
+        rm -f "$P/etc/systemd/system/activeagent.socket"
+      fi
+      UNITS_CHANGED=1; AGENT_CHANGED=1
+    else
+      warn "/etc/systemd/system/activeagent.socket exists and was not made by this installer: left alone"
+    fi
+  fi
+fi
+if [ "$WANT_UPDATER" = 1 ]; then
+  put_file "$S/update.json" /etc/activeledger/update.json root "$NODE_GROUP" 0640
+  [ "$DRY" = 0 ] || { say "--- /etc/activeledger/update.json"; cat "$S/update.json"; }
+  put_file "$S/updater.npmrc" /etc/activeledger/updater.npmrc root root 0644
+  FILE_CHANGED=0; put_file "$S/activeupdate.service" /etc/systemd/system/activeupdate.service root root 0644
+  [ "$FILE_CHANGED" = 0 ] || UNITS_CHANGED=1
+  if [ "$PROFILE" = 1 ]; then
+    url=$(cat "$S/profile.url")
+    if [ "$DRY" = 1 ]; then
+      say "+ $(ts) would download the operator profile from $url and check sha256 $PROFILE_SHA"
+    else
+      curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 -o "$WORK/profile.json" "$url" || die "could not download the operator profile"
+      pg=$(sha256sum "$WORK/profile.json" | cut -d' ' -f1)
+      [ "$pg" = "$PROFILE_SHA" ] || die "the operator profile's sha256 is $pg, the config says $PROFILE_SHA; not installed"
+      put_file "$WORK/profile.json" /etc/activeledger/profile.json root root 0644
+    fi
+  fi
+fi
+
+if [ "$UNITS_CHANGED" = 1 ]; then
+  step "run systemctl daemon-reload"
+  [ "$DRY" = 1 ] || systemctl daemon-reload
+fi
+if [ "$WANT_AGENT" = 1 ]; then
+  units=activeagent.service
+  [ "$LOW_PORT" = 0 ] || units="activeagent.socket activeagent.service"
+  for u in $units; do
+    if systemctl is-enabled --quiet "$u" 2>/dev/null && systemctl is-active --quiet "$u" 2>/dev/null; then
+      if [ "$AGENT_CHANGED" = 1 ]; then
+        step "restart unit $u"
+        [ "$DRY" = 1 ] || systemctl restart "$u"
+      else
+        same "unit $u enabled and running"
+      fi
+    else
+      step "enable and start unit $u"
+      [ "$DRY" = 1 ] || systemctl enable --now "$u"
+    fi
+  done
+fi
+[ "$WANT_UPDATER" = 0 ] || say "The updater's unit is installed and not enabled: see the next steps."
+
+if [ "$WANT_AGENT" = 1 ] && [ "$TLS_ON" = 1 ]; then
+  if [ "$DRY" = 1 ]; then
+    say "+ $(ts) would show the agent's certificate details (tls-info)"
+  else
+    i=0
+    until runuser -u al-agent -- "$NODE_BIN" "$NPM_ROOT/@activeledger/activeagent/lib/index.js" tls-info --config /etc/activeledger/agent.json; do
+      i=$((i + 1))
+      [ "$i" -lt 5 ] || { warn "tls-info did not answer; run it again in a moment: sudo -u al-agent activeagent tls-info --config /etc/activeledger/agent.json"; break; }
+      sleep 1
+    done
+  fi
+fi
+
+[ "$NEED_FIX" = 0 ] || warn "some folders in the node's folder are not as the guide says (see above): check them, then run again with --fix-modes"
+say ""
+cat "$S/next-steps.txt"
+say "config sha256 $got, expires $EXPIRES"
+if [ "$DRY" = 1 ]; then say "Dry run done: nothing was changed."; elif [ "$CHANGED" = 0 ]; then say "Everything was already in place: nothing changed."; fi
+logline "+ $(ts) install done"

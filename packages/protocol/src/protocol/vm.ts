@@ -26,7 +26,7 @@ import { ActiveOptions, ActiveDSConnect, ActiveClone } from "@activeledger/activ
 import { ActiveDefinitions } from "@activeledger/activedefinitions";
 import { Activity, PostProcessEvent } from "@activeledger/activecontracts";
 import { EventEngine } from "@activeledger/activequery";
-import { ActiveLogger } from "@activeledger/activelogger";
+import { ActiveLogger, JsonLog } from "@activeledger/activelogger";
 import { ContractScope } from "@activeledger/activeutilities";
 import { setTimeout } from "timers";
 import * as fs from "fs";
@@ -276,7 +276,20 @@ export class VirtualMachine
    *
    * @private
    */
-  private sandboxed<T>(umid: string, fn: () => T): T {
+  private sandboxed<T>(umid: string, fn: () => T, json: boolean = JsonLog.enabled): T {
+    // With JSON log lines on: what contract code logs is marked as the contract's, and what it throws is
+    // marked so its line carries no code (the same value is thrown on). A rejection is marked where it is
+    // caught. The node's own (default namespace) contracts are trusted, as below and in the security scan.
+    // Off, this is the function as it was, with the same frames on a contract's stack
+    if (json && this.contractReferences?.[umid]?.tx?.$namespace !== "default") {
+      return JsonLog.asContract(() => {
+        try {
+          return this.sandboxed(umid, fn, false);
+        } catch (e) {
+          throw JsonLog.fromContract(e);
+        }
+      });
+    }
     const execution = this.executions[umid];
     if (!execution || execution.supernode) {
       const tx = this.contractReferences?.[umid]?.tx;
@@ -773,6 +786,7 @@ export class VirtualMachine
             );
           }
           if (!this.contracts[payload.contractLocation]) {
+            if (payload.transaction.$namespace !== "default") JsonLog.contractFile(payload.contractLocation);
             this.contracts[payload.contractLocation] = await backend.load(
               payload.contractLocation
             );
@@ -788,6 +802,8 @@ export class VirtualMachine
           this.sandboxed(payload.umid, () => {
             // Fetch Contract Constructable
             if (!this.contracts[payload.contractLocation]) {
+              // With JSON log lines on: code from the contract's folder on the stack marks a line as the contract's
+              if (payload.transaction.$namespace !== "default") JsonLog.contractFile(payload.contractLocation);
               this.contracts[payload.contractLocation] = require(payload.contractLocation).default;
             }
 
@@ -797,38 +813,45 @@ export class VirtualMachine
           });
         }
 
-        // Tell the contract where it runs (isSupernode)
-        if (
-          execution &&
-          typeof this.smartContracts[payload.umid].setHostMode === "function"
-        ) {
-          this.smartContracts[payload.umid].setHostMode(execution.supernode);
-        }
+        // Calls into the contract (it may replace these methods): with JSON log lines on, what they log is the
+        // contract's. Entered without a callback, so a contract's stack has the frames it always had
+        const outside = JsonLog.enter();
+        try {
+          // Tell the contract where it runs (isSupernode)
+          if (
+            execution &&
+            typeof this.smartContracts[payload.umid].setHostMode === "function"
+          ) {
+            this.smartContracts[payload.umid].setHostMode(execution.supernode);
+          }
 
-        // Reserve activeledger.default.* stream names for the default
-        // namespace. Gated because it changes which transactions pass.
-        if (
-          typeof this.smartContracts[payload.umid].setReservedStreams ===
-          "function"
-        ) {
-          this.smartContracts[payload.umid].setReservedStreams(
-            ActiveOptions.get<number>("build", 0) >= Attestation.BUILD
-          );
-        }
-
-        if ("setEvent" in this.smartContracts[payload.umid]) {
-          (this.smartContracts[payload.umid] as PostProcessEvent).setEvent(
-            this.events[payload.umid]
-          );
-        }
-
-        // Set Sys Config for default namespace contracts
-        if (payload.transaction.$namespace === "default") {
-          if ("sysConfig" in this.smartContracts[payload.umid]) {
-            (this.smartContracts[payload.umid] as unknown as any).sysConfig(
-              sysConfigCopy()
+          // Reserve activeledger.default.* stream names for the default
+          // namespace. Gated because it changes which transactions pass.
+          if (
+            typeof this.smartContracts[payload.umid].setReservedStreams ===
+            "function"
+          ) {
+            this.smartContracts[payload.umid].setReservedStreams(
+              ActiveOptions.get<number>("build", 0) >= Attestation.BUILD
             );
           }
+
+          if ("setEvent" in this.smartContracts[payload.umid]) {
+            (this.smartContracts[payload.umid] as PostProcessEvent).setEvent(
+              this.events[payload.umid]
+            );
+          }
+
+          // Set Sys Config for default namespace contracts
+          if (payload.transaction.$namespace === "default") {
+            if ("sysConfig" in this.smartContracts[payload.umid]) {
+              (this.smartContracts[payload.umid] as unknown as any).sysConfig(
+                sysConfigCopy()
+              );
+            }
+          }
+        } finally {
+          JsonLog.leave(outside);
         }
 
         // From here the host only reaches the contract through a facade that runs every call
@@ -845,6 +868,8 @@ export class VirtualMachine
         );
       })
       .catch(async (e) => {
+        // What contract code threw or rejected with: a JSON log line takes no code from it
+        JsonLog.fromContract(e);
         // Rethrow a formatted exception
         throw await this.catchException(e, payload.umid);
       });
@@ -893,6 +918,8 @@ export class VirtualMachine
         const contract = this.getContract(umid, "read"); if (!contract) return reject("VM Error : Contract not found"); const read = await this.sandboxed(umid, () => (contract as any)[readMethod]?.());
         resolve(read ? read : false);
       } catch (error) {
+        // What contract code threw or rejected with: a JSON log line takes no code from it
+        JsonLog.fromContract(error);
         ActiveLogger.debug(error, `VM Contract Read - Error`);
         if (error instanceof Error) {
           // Exception
@@ -934,6 +961,8 @@ export class VirtualMachine
         const contract = this.getContract(umid, "verify"); if (!contract) return reject("VM Error : Contract not found"); const verify = await this.sandboxed(umid, () => contract.verify?.(sigless));
         resolve(verify ? verify : true);
       } catch (error) {
+        // What contract code threw or rejected with: a JSON log line takes no code from it
+        JsonLog.fromContract(error);
         ActiveLogger.debug(error, `VM Contract Verify - Error`);
         if (error instanceof Error) {
           // Exception
@@ -977,6 +1006,8 @@ export class VirtualMachine
         // Run Vote Phase
         const contract = this.getContract(umid, "vote"); if (!contract) return reject("VM Error : Contract not found"); resolve(await this.sandboxed(umid, () => contract.vote()));
       } catch (error) {
+        // What contract code threw or rejected with: a JSON log line takes no code from it
+        JsonLog.fromContract(error);
         ActiveLogger.debug(error, `VM Contract Vote - Error`);
         if (error instanceof Error) {
           // Exception
@@ -1029,6 +1060,8 @@ export class VirtualMachine
         // Or just manipulate / check the outputs
         resolve(true);
       } catch (error) {
+        // What contract code threw or rejected with: a JSON log line takes no code from it
+        JsonLog.fromContract(error);
         ActiveLogger.debug(error, `VM Contract Commit - Error`);
         if (error instanceof Error) {
           // Exception
@@ -1082,6 +1115,8 @@ export class VirtualMachine
         // Or just manipulate / check the outputs
         resolve(await result);
       } catch (error) {
+        // What contract code threw or rejected with: a JSON log line takes no code from it
+        JsonLog.fromContract(error);
         ActiveLogger.debug(error, `VM Contract Reconcile - Error`);
         if (error instanceof Error) {
           // Exception
@@ -1157,6 +1192,8 @@ export class VirtualMachine
         }
         resolve(await result);
       } catch (error) {
+        // What contract code threw or rejected with: a JSON log line takes no code from it
+        JsonLog.fromContract(error);
         if (error instanceof Error) {
           // Exception
           reject(await this.catchException(error, umid));
@@ -1234,7 +1271,8 @@ export class VirtualMachine
     const emitter = this.emitter;
     const bound = new WeakMap<Function, Function[]>();
     const add = (method: "on" | "once") => (event: string, listener: (...args: any[]) => void) => {
-      const wrapped = bindToContext(listener);
+      // With JSON log lines on, a listener added by contract code also logs as the contract's
+      const wrapped = JsonLog.bind(bindToContext(listener));
       const list = bound.get(listener) || [];
       list.push(wrapped);
       bound.set(listener, list);
@@ -1316,8 +1354,8 @@ export class VirtualMachine
       // object whose toString or indexOf is the contract's own code, which would
       // run outside the sandbox.
       const umid = String(umidIn), streamId = String(streamIdIn);
-      // Host work: never inside the contract's egress sandbox
-      return runUnsandboxed(async () => {
+      // Host work: never inside the contract's egress sandbox, and its log lines are the engine's
+      return JsonLog.asNode(() => runUnsandboxed(async () => {
         // Volatile is per node. A hybrid reads its own copy, as every node
         // does; what a contract does with a value that may differ is up to
         // the contract.
@@ -1339,7 +1377,7 @@ export class VirtualMachine
         } catch (error) {
           this.emitter.emit(`volatileFetched-${umid}${streamId}`, error);
         }
-      });
+      }));
     });
   }
 
@@ -1352,8 +1390,8 @@ export class VirtualMachine
     this.emitter.on("getStreamData", (umidIn: string, streamIdIn: string) => {
       // As getVolatile: plain strings, made inside the contract's sandbox
       const umid = String(umidIn), streamId = String(streamIdIn);
-      // Host work: never inside the contract's egress sandbox
-      return runUnsandboxed(async () => {
+      // Host work: never inside the contract's egress sandbox, and its log lines are the engine's
+      return JsonLog.asNode(() => runUnsandboxed(async () => {
         try {
           const db = this.executions[umid]?.db || this.db;
           const data: ActiveDefinitions.IStream = await this.contractRead(
@@ -1369,7 +1407,7 @@ export class VirtualMachine
         } catch (error) {
           this.emitter.emit(`getStreamDataFetched-${umid}${streamId}`, error);
         }
-      });
+      }));
     });
   }
 
@@ -1491,11 +1529,12 @@ export class VirtualMachine
           ).trim();
         }
 
-        return {
+        // Built from what contract code threw: a JSON log line of it is the contract's
+        return JsonLog.fromContract({
           error: e.message,
           at: contractErrorInfo,
           line,
-        };
+        });
       } else {
         // Degrade to first line from the trace
         // Get file with line numbers
@@ -1509,10 +1548,10 @@ export class VirtualMachine
         msg = contract + ":" + msg.substr(msg.indexOf(".js") + 4);
 
         //return reject(e.message + "@" + msg);
-        return {
+        return JsonLog.fromContract({
           error: e.message,
           at: msg,
-        };
+        });
       }
     } else {
       return e.message;

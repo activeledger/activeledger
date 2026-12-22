@@ -24,7 +24,7 @@
 import * as child from "child_process";
 import * as path from "path";
 import * as fs from "fs";
-import { ActiveLogger } from "@activeledger/activelogger";
+import { ActiveLogger, JsonLog } from "@activeledger/activelogger";
 import { ActiveCrypto } from "@activeledger/activecrypto";
 import { ActiveDataStore } from "@activeledger/activestorage";
 import { ActiveNetwork } from "@activeledger/activenetwork";
@@ -415,6 +415,9 @@ export class CLIHandler {
 
       // Now we can parse configuration
       ActiveOptions.parseConfig();
+
+      // JSON log lines when log.format is "json"; otherwise nothing changes. From the config file only, never a command line flag
+      JsonLog.configure(ActiveOptions.fetch(false)?.log);
     } catch (e: any) {
       Startup.fail(e.message, "config");
       throw e;
@@ -752,7 +755,8 @@ export class CLIHandler {
         return;
       }
       const { syncPublicConfig } = require("@activeledger/activeagent");
-      syncPublicConfig(config);
+      const warning = syncPublicConfig(config);
+      if (warning) ActiveLogger.warn(`Node agent: ${warning}`);
     } catch (e: any) {
       ActiveLogger.warn(`Public config for the node agent not written: ${e?.message ?? e}`);
     }

@@ -1,0 +1,57 @@
+{
+  "name": "@activeledger/activeupdate",
+  "description": "Activeledger node updater: installs signed engine and agent releases approved by the node's owners",
+  "version": "5.14.0",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "keywords": [
+    "blockchain",
+    "dlt",
+    "distributed ledger technology",
+    "ledger",
+    "activeledger",
+    "dashboard",
+    "updater"
+  ],
+  "homepage": "https://github.com/activeledger/activeledger",
+  "preferGlobal": true,
+  "bin": {
+    "activeupdate": "./lib/index.js"
+  },
+  "scripts": {
+    "start": "node lib/index.js",
+    "build:commonjs": "tsc --outDir lib --module commonjs",
+    "build:es": "tsc --outDir es --module es2022",
+    "build": "npm run build:commonjs && npm run build:es",
+    "prepublishOnly": "npm run build"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/activeledger/activeledger.git"
+  },
+  "bugs": {
+    "url": "https://github.com/activeledger/activeledger/issues"
+  },
+  "author": "Activeledger",
+  "license": "MIT",
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "typescript": "7.0.2"
+  },
+  "files": [
+    "es",
+    "lib"
+  ],
+  "types": "./lib/updater.d.ts",
+  "main": "./lib/updater.js",
+  "jsnext:main": "./es/updater.js",
+  "module": "./es/updater.js",
+  "dependencies": {
+    "@activeledger/activeagent": "5.14.0",
+    "@activeledger/activecrypto": "5.14.0"
+  }
+}

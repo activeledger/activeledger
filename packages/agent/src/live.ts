@@ -287,7 +287,7 @@ export const HUB_LIMITS: HubLimits = { viewers: 8, perKey: 2, sessionMs: 60 * 60
  * dropped too. A viewer gets only what arrived after it joined.
  */
 export class LiveHub {
-  private viewers = new Map<Viewer, { joined: number; key: string; until: number }>();
+  private viewers = new Map<Viewer, { joined: number; key: string; until: number; session?: string }>();
   private upstream?: Upstream;
   private idleTimer?: NodeJS.Timeout;
   private retryTimer?: NodeJS.Timeout;
@@ -325,11 +325,11 @@ export class LiveHub {
     return held >= this.limits.perKey ? "live viewers for this key at the limit" : undefined;
   }
 
-  /** Ends every viewer `pred` picks (by its key and when its session ends) */
-  public endWhere(pred: (key: string, until: number) => boolean): number {
+  /** Ends every viewer `pred` picks (by its key, when it ends, and the passkey session it was opened in, if any) */
+  public endWhere(pred: (key: string, until: number, session?: string) => boolean): number {
     let ended = 0;
     for (const [v, info] of [...this.viewers]) {
-      if (!pred(info.key, info.until)) continue;
+      if (!pred(info.key, info.until, info.session)) continue;
       this.leave(v);
       v.end();
       ended++;
@@ -353,8 +353,12 @@ export class LiveHub {
     return volatile;
   }
 
-  /** Adds a viewer for an owner key; false when a cap is reached */
-  public join(viewer: Viewer, key = ""): boolean {
+  /**
+   * Adds a viewer for an owner key; false when a cap is reached. `session`
+   * names the passkey session it was opened in, and `until` an earlier end
+   * than sessionMs (the session's own).
+   */
+  public join(viewer: Viewer, key = "", session?: { id: string; until: number }): boolean {
     if (this.refusal(key)) return false;
     this.volatileNow();
     if (this.idleTimer) {
@@ -362,7 +366,7 @@ export class LiveHub {
       this.idleTimer = undefined;
     }
     const now = this.now();
-    this.viewers.set(viewer, { joined: now, key, until: now + this.limits.sessionMs });
+    this.viewers.set(viewer, { joined: now, key, until: Math.min(now + this.limits.sessionMs, session?.until ?? Infinity), session: session?.id });
     if (!this.upstream && !this.retryTimer) this.connect();
     viewer.send({ type: "state", state: this.state === "closed" ? "reconnecting" : this.state, viewers: this.viewers.size });
     return true;

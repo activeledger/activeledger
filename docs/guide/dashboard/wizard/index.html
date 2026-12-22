@@ -1,0 +1,296 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>Activeledger dashboard install wizard</title>
+<style>
+/* Same variables, themes and parts as the dashboard (packages/agent/src/ui/app.css) */
+:root {
+  --bg: #f6f7f9; --panel: #ffffff; --ink: #14181f; --muted: #5d6679; --line: #e4e7ec;
+  --accent: #3b5bfd; --accent-ink: #ffffff; --soft: #eef1ff; --ok: #12805c; --warn: #b54708; --bad: #b42318;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0e1116; --panel: #161b22; --ink: #e6e9ef; --muted: #8b94a5; --line: #262d38;
+    --accent: #7c93ff; --accent-ink: #0e1116; --soft: #1c2440; --ok: #3ccf9b; --warn: #f1a54b; --bad: #f97066;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0e1116; --panel: #161b22; --ink: #e6e9ef; --muted: #8b94a5; --line: #262d38;
+  --accent: #7c93ff; --accent-ink: #0e1116; --soft: #1c2440; --ok: #3ccf9b; --warn: #f1a54b; --bad: #f97066;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+button, input, textarea { font: inherit; color: inherit; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+header { display: flex; align-items: center; gap: 12px; padding: 8px 20px; background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; flex-wrap: wrap; }
+.brand { font-weight: 650; letter-spacing: -.01em; display: flex; align-items: center; gap: 9px; }
+.brand span { color: var(--accent); }
+.logo { width: 22px; height: 22px; border-radius: 6px; background: linear-gradient(135deg, var(--accent), var(--ok)); display: inline-block; }
+.grow { flex: 1; }
+.seg { display: inline-flex; flex-wrap: wrap; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 2px; max-width: 100%; }
+.seg button { border: 0; background: none; min-height: 44px; min-width: 44px; padding: 0 14px; border-radius: 8px; cursor: pointer; color: var(--muted); }
+.seg button[aria-pressed="true"] { background: var(--panel); color: var(--ink); box-shadow: 0 1px 2px #0002; font-weight: 600; }
+.btn { background: var(--accent); color: var(--accent-ink); border: 0; border-radius: 10px; min-height: 44px; min-width: 44px; padding: 0 18px; cursor: pointer; font-weight: 550; }
+.btn.ghost { background: none; color: var(--ink); border: 1px solid var(--line); font-weight: 400; }
+.btn.wide { width: 100%; min-height: 52px; font-size: 16px; }
+.ok { color: var(--ok); } .warn { color: var(--warn); } .bad { color: var(--bad); }
+main { padding: 18px 20px 40px; max-width: 1280px; margin: 0 auto; }
+.strip { padding: 12px 14px; border-radius: 10px; margin: 0 0 16px; border: 1px solid var(--line); background: var(--panel); }
+.strip.bad { border-color: var(--bad); color: var(--bad); }
+.strip.warn { border-color: var(--warn); }
+.strip[hidden] { display: none; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; margin-bottom: 16px; padding: 4px 18px 14px; }
+.card[hidden] { display: none; }
+.card h2 { font-size: 16px; margin: 14px 0 10px; letter-spacing: -.01em; }
+.card h3 { font-size: 14px; margin: 14px 0 4px; }
+.mono { font-family: var(--mono); font-size: 13px; }
+.muted { color: var(--muted); }
+.small { font-size: 13px; }
+.hash { overflow-wrap: anywhere; font-family: var(--mono); font-size: 13px; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0; align-items: center; }
+.field { display: block; font-size: 13px; color: var(--muted); margin: 12px 0 4px; }
+.input { font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 10px; min-height: 44px; padding: 0 12px; min-width: 0; width: 100%; }
+textarea.input { padding: 10px 12px; min-height: 96px; font-family: var(--mono); font-size: 13px; resize: vertical; }
+.input[aria-invalid="true"] { border-color: var(--bad); }
+.err { color: var(--bad); font-size: 13px; margin: 4px 0 0; }
+.err:empty { display: none; }
+.check { display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; margin-top: 8px; }
+.check input { width: 22px; height: 22px; margin: 0; accent-color: var(--accent); }
+.hint { font-size: 13px; color: var(--muted); margin: 4px 0 0; }
+.pair { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 0 12px; }
+/* The command: long, so it wraps anywhere and scrolls inside its box */
+pre.cmd { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 8px 0; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-all;
+  max-height: 16em; overflow: auto; font-family: var(--mono); font-size: 12.5px; line-height: 1.45; }
+.secret { font-family: var(--mono); font-size: 22px; font-weight: 650; letter-spacing: .04em; background: var(--soft); border-radius: 10px; padding: 12px 14px; text-align: center; overflow-wrap: anywhere; margin: 8px 0; }
+.kv { display: grid; grid-template-columns: minmax(90px, max-content) minmax(0, 1fr); gap: 6px 14px; margin: 8px 0; }
+.kv dt { color: var(--muted); }
+.kv dd { margin: 0; overflow-wrap: anywhere; }
+.sum ul { margin: 4px 0 8px; padding-left: 20px; }
+.sum li { margin: 3px 0; overflow-wrap: anywhere; }
+.layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0 20px; align-items: start; }
+@media (min-width: 1100px) {
+  .layout { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .result { position: sticky; top: 76px; max-height: calc(100vh - 92px); overflow-y: auto; }
+}
+@media (max-width: 700px) {
+  header { padding: 8px 12px; }
+  main { padding: 14px 12px 40px; }
+  .card { padding: 4px 14px 12px; }
+  .pair { grid-template-columns: minmax(0, 1fr); }
+  .kv { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .kv dt { font-size: 13px; margin-top: 8px; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><i class="logo" aria-hidden="true"></i>Activeledger <span>install wizard</span></div>
+  <div class="grow"></div>
+  <div class="seg" role="group" aria-label="Theme">
+    <button type="button" data-theme-choice="auto" aria-pressed="false">Auto</button>
+    <button type="button" data-theme-choice="light" aria-pressed="false">Light</button>
+    <button type="button" data-theme-choice="dark" aria-pressed="true">Dark</button>
+  </div>
+</header>
+<main>
+  <p class="strip bad" id="unstamped" hidden>No installer release yet: this command is a preview and the installer will refuse it.</p>
+  <section class="card">
+    <h2>Set up the dashboard on a node</h2>
+    <p>Answer the questions, then copy one command and run it on the node's host. The installer adds the dashboard agent (and, if you want, the updater) next to a node that is already installed and running. <span id="relver" class="muted"></span></p>
+    <p class="small muted">This page makes no network calls: nothing you type leaves the browser. To check the page, compare its sha256 with the one published for each release, or open the single-file copy <span class="mono">activeledger-dashboard-wizard.html</span> from the release, which works offline.</p>
+  </section>
+
+  <div class="layout">
+    <form id="form" novalidate>
+      <section class="card">
+        <h2>The host</h2>
+        <span class="field" id="l-os">Operating system</span>
+        <div class="seg" role="group" aria-labelledby="l-os" data-seg="os">
+          <button type="button" data-v="linux">Linux with systemd</button>
+          <button type="button" data-v="macos">macOS</button>
+          <button type="button" data-v="windows">Windows</button>
+        </div>
+        <p class="err" id="e-os"></p>
+        <p class="strip warn small" id="note-macos" hidden>macOS: not yet. The installer does not support macOS. Follow the <a href="https://activeledger.github.io/activeledger/dashboard/enable/" rel="noreferrer">Turn it on</a> guide by hand.</p>
+        <p class="strip warn small" id="note-windows" hidden>Windows: configuration only. The PowerShell installer writes the agent's (and updater's) config files and prints the next steps. It does not install packages or services: running the agent or the updater as a Windows service is not supported or tested in this release.</p>
+      </section>
+
+      <div id="rest">
+      <section class="card">
+        <h2>The node</h2>
+        <label class="field" for="f-nodeDir">Node folder</label>
+        <input class="input mono" id="f-nodeDir" data-f="nodeDir" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <p class="err" id="e-nodeDir"></p>
+        <p class="hint">The folder holding the node's config.json and .identity. The node must be installed and run once first.</p>
+        <label class="field" for="f-nodeUser">Node user</label>
+        <input class="input mono" id="f-nodeUser" data-f="nodeUser" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <p class="err" id="e-nodeUser"></p>
+        <label class="field" for="f-name">Node name (shown in the dashboard)</label>
+        <input class="input" id="f-name" data-f="name" autocomplete="off">
+        <p class="err" id="e-name"></p>
+        <span class="field" id="l-components">What to install</span>
+        <div class="seg" role="group" aria-labelledby="l-components" data-seg="components">
+          <button type="button" data-v="agent">Agent</button>
+          <button type="button" data-v="updater">Updater</button>
+          <button type="button" data-v="both">Both</button>
+        </div>
+        <p class="err" id="e-components"></p>
+      </section>
+
+      <section class="card">
+        <h2>How the page is reached</h2>
+        <span class="field" id="l-tls">HTTPS</span>
+        <div class="seg" role="group" aria-labelledby="l-tls" data-seg="tlsMode">
+          <button type="button" data-v="local-ca">Local CA</button>
+          <button type="button" data-v="files">Certificate files</button>
+          <button type="button" data-v="off">Off (SSH tunnel)</button>
+        </div>
+        <p class="err" id="e-tlsMode"></p>
+        <p class="hint" id="hint-tls"></p>
+        <div id="names">
+          <label class="field" for="f-hostnames">Host names (comma or space between)</label>
+          <input class="input mono" id="f-hostnames" data-f="hostnames" placeholder="node.lan" autocomplete="off" autocapitalize="off" spellcheck="false">
+          <p class="err" id="e-hostnames"></p>
+          <label class="field" for="f-addresses">IP addresses (optional)</label>
+          <input class="input mono" id="f-addresses" data-f="addresses" placeholder="192.168.1.10" autocomplete="off" autocapitalize="off" spellcheck="false">
+          <p class="err" id="e-addresses"></p>
+        </div>
+        <div id="files" hidden>
+          <label class="field" for="f-certFile">Certificate file</label>
+          <input class="input mono" id="f-certFile" data-f="certFile" autocomplete="off" autocapitalize="off" spellcheck="false">
+          <p class="err" id="e-certFile"></p>
+          <label class="field" for="f-keyFile">Key file</label>
+          <input class="input mono" id="f-keyFile" data-f="keyFile" autocomplete="off" autocapitalize="off" spellcheck="false">
+          <p class="err" id="e-keyFile"></p>
+        </div>
+        <div class="pair">
+          <div>
+            <label class="field" for="f-listenHost">Listen address</label>
+            <input class="input mono" id="f-listenHost" data-f="listenHost" autocomplete="off" autocapitalize="off" spellcheck="false">
+            <p class="err" id="e-listenHost"></p>
+          </div>
+          <div>
+            <label class="field" for="f-port">Port</label>
+            <input class="input mono" id="f-port" data-f="port" inputmode="numeric" autocomplete="off">
+            <p class="err" id="e-port"></p>
+          </div>
+        </div>
+        <p class="hint">127.0.0.1 or ::1, or a private address of this host. Ports below 1024 use a systemd socket.</p>
+      </section>
+
+      <section class="card">
+        <h2>Approvals</h2>
+        <span class="field" id="l-thr">Passkey approvals for updates, rollbacks and config changes</span>
+        <div class="seg" role="group" aria-labelledby="l-thr" data-seg="thresholds">
+          <button type="button" data-v="one">One owner</button>
+          <button type="button" data-v="two">Two owners</button>
+        </div>
+        <p class="err" id="e-thresholds"></p>
+        <span class="field" id="l-win">When actions may be approved</span>
+        <div class="seg" role="group" aria-labelledby="l-win" data-seg="windowPreset">
+          <button type="button" data-v="none">Any time</button>
+          <button type="button" data-v="weekdays">Mon-Fri 09-17</button>
+          <button type="button" data-v="midweek">Tue-Thu 09-16</button>
+        </div>
+        <p class="err" id="e-windowPreset"></p>
+        <div id="tzbox">
+          <label class="field" for="f-timezone">Time zone</label>
+          <input class="input mono" id="f-timezone" data-f="timezone" autocomplete="off" autocapitalize="off" spellcheck="false">
+          <p class="err" id="e-timezone"></p>
+        </div>
+        <label class="field" for="f-ownerLabel">Your label as the first owner</label>
+        <input class="input" id="f-ownerLabel" data-f="ownerLabel" autocomplete="off">
+        <p class="err" id="e-ownerLabel"></p>
+      </section>
+
+      <section class="card" id="updates" hidden>
+        <h2>Updates</h2>
+        <label class="field" for="f-catalogUrl">Release catalog URL</label>
+        <input class="input mono" id="f-catalogUrl" data-f="catalogUrl" placeholder="https://" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <p class="err" id="e-catalogUrl"></p>
+        <label class="field" for="f-updateSigners">Release signer public keys (PEM, one or more)</label>
+        <textarea class="input" id="f-updateSigners" data-f="updateSigners" placeholder="-----BEGIN PUBLIC KEY-----" spellcheck="false"></textarea>
+        <p class="err" id="e-updateSigners"></p>
+        <label class="field" for="f-updateThreshold">Signatures needed</label>
+        <input class="input mono" id="f-updateThreshold" data-f="updateThreshold" inputmode="numeric" autocomplete="off">
+        <p class="err" id="e-updateThreshold"></p>
+        <label class="check"><input type="checkbox" id="f-firstInstall" data-f="firstInstall"> Allow the first install of the engine through the updater</label>
+        <h3>Operator profile (optional)</h3>
+        <p class="hint">Pinned here: the installer keeps the profile only when its sha256 matches.</p>
+        <label class="field" for="f-profileUrl">Profile URL</label>
+        <input class="input mono" id="f-profileUrl" data-f="profileUrl" placeholder="https://" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <p class="err" id="e-profileUrl"></p>
+        <label class="field" for="f-profileSha256">Profile sha256</label>
+        <input class="input mono" id="f-profileSha256" data-f="profileSha256" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <p class="err" id="e-profileSha256"></p>
+        <label class="field" for="f-profileSigners">Profile signer public keys (PEM)</label>
+        <textarea class="input" id="f-profileSigners" data-f="profileSigners" placeholder="-----BEGIN PUBLIC KEY-----" spellcheck="false"></textarea>
+        <p class="err" id="e-profileSigners"></p>
+        <label class="field" for="f-profileThreshold">Signatures needed</label>
+        <input class="input mono" id="f-profileThreshold" data-f="profileThreshold" inputmode="numeric" autocomplete="off">
+        <p class="err" id="e-profileThreshold"></p>
+      </section>
+
+      <section class="card">
+        <h2>The command</h2>
+        <span class="field" id="l-exp">Valid for</span>
+        <div class="seg" role="group" aria-labelledby="l-exp" data-seg="expiry">
+          <button type="button" data-v="1h">1 hour</button>
+          <button type="button" data-v="24h">24 hours</button>
+          <button type="button" data-v="7d">7 days</button>
+        </div>
+        <p class="err" id="e-expiry"></p>
+        <label class="field" for="f-expectHost">Run only on the host called (optional)</label>
+        <input class="input mono" id="f-expectHost" data-f="expectHost" placeholder="node1" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <p class="err" id="e-expectHost"></p>
+        <label class="check"><input type="checkbox" id="f-dryRun" data-f="dryRun"> Dry run: show every step, change nothing</label>
+        <p class="err" id="e-claim"></p>
+        <div class="row"><button type="submit" class="btn wide" id="make">Make the command</button></div>
+        <p class="err" id="formerr" role="alert"></p>
+      </section>
+      </div>
+    </form>
+
+    <div class="result" id="result" aria-live="polite">
+      <section class="card" id="claimcard" hidden>
+        <h2>Your claim code</h2>
+        <div id="claimshow">
+          <p>Write it down now. It is shown once and is not in the command: only its hash is. You type it when you first open the dashboard.</p>
+          <div class="secret" id="secret"></div>
+          <div class="row"><button type="button" class="btn" id="wrote">I have written it down</button></div>
+        </div>
+        <p id="claimhidden" hidden class="muted">The claim code is hidden. If you did not keep it, make a new one; the command changes with it.</p>
+        <div class="row"><button type="button" class="btn ghost" id="newclaim">Make a new claim code</button></div>
+      </section>
+      <section class="card" id="cmdcard" hidden>
+        <h2>Run this on the host</h2>
+        <p class="small muted" id="cmdhint"></p>
+        <pre class="cmd" id="cmd" tabindex="0"></pre>
+        <div class="row"><button type="button" class="btn" id="copy">Copy</button><span id="copied" class="small" role="status"></span></div>
+        <dl class="kv">
+          <dt>Config sha256</dt><dd class="hash" id="cfgsha"></dd>
+          <dt>Valid until</dt><dd id="expires"></dd>
+        </dl>
+        <p class="small muted">The installer prints the config sha256 first: check it matches. The hash catches a damaged or cut-off paste; it does not stop someone who changes the whole command.</p>
+      </section>
+      <section class="card sum" id="sumcard" hidden>
+        <h2>What the installer will do</h2>
+        <div id="summary"></div>
+      </section>
+      <section class="card" id="stale" hidden>
+        <p class="warn">The answers changed: make the command again.</p>
+      </section>
+    </div>
+  </div>
+</main>
+<script src="wizard.js"></script>
+<script src="ui.js"></script>
+</body>
+</html>

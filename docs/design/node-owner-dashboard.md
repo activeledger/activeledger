@@ -279,6 +279,91 @@ Most operator extras are a container image next to the node. For these the profi
 - **Rollback** retags `pre-<n>` as `runTag` and runs `preStart`, `up` and `health` again.
 - Substitutions are limited to `{entry.*}`, `{node.index}`, `{fromVersionDigits}`, `{testTransaction.stream}`, `{dir}` and `{prev}`.
 
+### Handler interface v0 (slice 3)
+
+The updater drives every component through one helper protocol. The engine, the restore service, operator extras and `compose-image` components all use it; only the helper's built-in handlers differ.
+
+- **Transport.** The updater writes one JSON request per line to the host-side helper's Unix socket (mode 0660, group `al-update`) and reads one JSON response per line. Requests are data: there are no shell strings and no free-form arguments. The helper maps `kind` and `phase` to argument arrays it holds itself, or to the commands the signed profile declares for that component, and runs them with no shell.
+- **No root.** The helper and every handler it runs act as the component's own user. The updater and the agent are never given the container runtime socket; for `compose-image` the helper alone reaches the runtime (rootless where the host has it), through the fixed actions of the built-in handler. No request field names a socket, a path to run, or a user.
+- **One phase per request.** The phases are `preflight`, `apply`, `health` and `rollback`, in that order; `rollback` follows a failed `apply` or `health`, and the updater sends it without a new approval.
+
+Request:
+
+```json
+{"schemaVersion":0,"requestId":"5f0c…","phase":"apply",
+ "component":{"id":"gateway","kind":"compose-image"},
+ "currentVersion":"2.3.0","targetVersion":"2.4.0","target":"example/gateway",
+ "sha256":"…","integrity":null,
+ "entry":{"…":"the signed catalog entry or profile entry, exactly as verified, signatures included"},
+ "approval":{"id":"ap_…","action":"update","component":"gateway","version":"2.4.0","target":"example/gateway","sha256":"…"},
+ "nonce":"…","slot":{"start":"2026-12-22T09:20:00Z","end":"2026-12-22T09:40:00Z"},
+ "deadline":"2026-12-22T09:25:00Z","artifact":{"path":"/var/lib/al-update/staged/…","size":48211234}}
+```
+
+- `kind` is `npm-package`, `external` or `compose-image`.
+- `sha256` is the hash the owner approved; `integrity` is the npm `sha512-…` value for `npm-package` and `null` otherwise.
+- `entry` is the signed catalog entry (engine, agent, restore) or the profile entry (`external`), so the helper repeats the signature and hash checks itself rather than trusting the updater.
+- `approval` is bound to component, version, hash and target. The helper refuses a request whose `targetVersion`, `target` or `sha256` differ from the approval's, or whose `nonce` it has already used for another approval.
+- `slot` is this node's roll slot; the helper refuses `preflight` and `apply` outside it (`OUTSIDE_SLOT`).
+- `artifact.path` names the staged, verified file. The helper opens it read-only and checks its sha256 again before use.
+
+Response:
+
+```json
+{"schemaVersion":0,"requestId":"5f0c…","phase":"apply","ok":true,"code":"OK",
+ "result":{"from":"2.3.0","to":"2.4.0","already":false},
+ "backup":{"sha256":"…","id":"bk_…"},
+ "timings":{"startedAt":"2026-12-22T09:21:03.120Z","endedAt":"2026-12-22T09:21:41.402Z","ms":38282},
+ "output":{"sha256":"…","tail":["last 50 lines, redacted"]}}
+```
+
+- `backup` is set by `apply` (the backup the change rules ask for, written before anything is touched) and by `rollback` (the backup it restored).
+- `preflight` returns `result.checks`, a list of `{name, ok, detail}`; `health` returns `result.tries` and the last status seen; `rollback` returns `result.restored` (the version now running).
+
+Error codes (`ok: false`):
+
+| Code | Meaning | What the updater does |
+|---|---|---|
+| `SCHEMA_UNSUPPORTED` | `schemaVersion` not known to the helper | stops, nothing changed |
+| `BAD_REQUEST` | a field missing or of the wrong type | stops, nothing changed |
+| `NOT_APPROVED` | the approval does not match the request, or the nonce was used | stops, nothing changed |
+| `SIGNATURE` | the entry's signatures do not verify against the pinned signers | stops, nothing changed |
+| `HASH_MISMATCH` | the staged file's hash is not the approved hash | stops, nothing changed |
+| `OUTSIDE_SLOT` | the request is outside this node's slot or action window | stops, nothing changed |
+| `BUSY` | another request holds the helper's lock | retries after the slot check |
+| `PRECONDITION` | a preflight check failed | stops, nothing changed |
+| `APPLY_FAILED` | apply did not complete | `rollback` |
+| `HEALTH_FAILED` | health did not pass within its tries | `rollback` |
+| `TIMEOUT` | the phase ran past its timeout | `rollback` after `apply` or `health`; `HALTED` after `rollback` |
+| `ROLLBACK_FAILED` | rollback did not restore the previous version | `HALTED` |
+| `INTERNAL` | anything else | as `APPLY_FAILED` after `apply`, otherwise stops |
+
+- **Idempotency.** The helper records the response for each `(approval.id, phase)` before it answers. A repeated request returns the recorded response and acts again only for `health`. An `apply` whose target is already running answers `OK` with `result.already: true`; a `rollback` with nothing to roll back answers `OK` with `result.restored` set to the running version. After a crash the updater resends the phase it last recorded; the helper's record decides whether it runs.
+- **Timeouts.** Each phase has a timeout from the profile's `timeouts`, capped by the helper (preflight 120 s, apply 600 s, health 300 s, rollback 600 s). At the timeout the helper ends the handler's whole process group and answers `TIMEOUT`.
+- **`schemaVersion`.** Requests and responses carry `schemaVersion`. The helper answers only the versions it knows; a new field in a later version is ignored by an older reader only when that version's notes say it may be.
+
+### External components
+
+An external component is software the operator adds next to the node that Activeledger does not build or sign. The platform trusts nothing about it beyond two things: the operator's pinned profile and the owner's approval of an exact hash.
+
+- **Pinned per component.** The profile names the signer key or keys for each external component (`components.<id>.signers`), apart from the engine's release signers. A key pinned for one component signs nothing for another.
+- **A profile change is itself signed and approved.** A new profile (new component, new signer, new link rule) must be signed by the threshold of the profile signers already pinned, and the owner approves it with a step-up approval; when the node's config asks for two owners for `profile.change`, two owners approve it.
+- **Links.** The operator sends a link to a release of an external component. The platform fetches only a link the owner has approved, and only for the hash approved with it.
+  - A link is a private, opaque value. It is never written to a log or audit entry in full; the audit entry records its host and the sha256 of the whole link.
+  - HTTPS only; redirects stay on HTTPS and on the hosts the profile lists for that component.
+  - The download stops at the profile's size cap for the component.
+  - The sha256 of the bytes must equal the approved hash, or nothing is unpacked or run.
+- **Signatures.** When the profile pins signers for the component, the release must carry a signature from them over `{component, version, target, sha256}`; when it pins none, the owner's approval of the exact hash is the only trust, and the confirmation screen says so in plain words.
+
+### Engine and agent updates from npm
+
+The engine and the agent are published to npm. The updater installs them by exact version and integrity from an Activeledger-signed catalog entry, never by a range or a tag.
+
+- **Signed entry.** Each entry carries `version`, `target` (Node major and platform) and the npm `integrity` (`sha512-…`) of every package of the release, together with the sha256 of an `npm-shrinkwrap.json` that pins the whole dependency tree. Activeledger's release signers sign the entry; the operator's role signs as well when the profile's `componentRoles` ask for it.
+- **Fetched by that hash.** The updater fetches each tarball, checks its `sha512` against the signed `integrity` before anything is unpacked, and installs from the verified tarballs and the signed shrinkwrap only, with install scripts off (`--ignore-scripts`) and no network fetch beyond the files already verified.
+- **Published only when complete.** The catalog entry for a release is signed and published only after `npm view` shows every package of the release at that version with the integrity the release build recorded. A release that npm does not yet show in full is never offered.
+- **Into a new folder.** The install goes into a new release folder; the switch is the atomic rename of the change rules, and the previous folder is kept for rollback.
+
 ### State machine
 
 The state is fsynced before every step, and the updater resumes after a crash.
@@ -578,7 +663,7 @@ Slice 3 needs the operator's profile inputs: signers, catalog host, components, 
 
 - The `al-agent` group is enforced by the start check, not only documented.
 - The audit log writes the first read per owner, route and hour, and rotates; the design wrote every request to one file.
-- HTTPS and TLS are still missing (see above), so the tablet path is loopback or an SSH tunnel only.
+- HTTPS and TLS were missing in slice 1; the agent serves HTTPS itself from the next release (see "HTTPS served by the agent").
 - The off-host anchor for the audit head is slice 3; slice 1 has the browser's own record of the head.
 - Decision: the page uses the explorer's colours, with `--muted` in the light theme darkened to `#5d6679` so muted text keeps 4.5:1 on the page background. The shared `ui-kit` file is still open (Design language).
 
@@ -609,7 +694,7 @@ The command is safe to hand to a trusted helper:
 
 Page integrity: static files only, no third-party scripts, the page hash published with each release, and the installer's own verification is the control that matters.
 
-Decision: which static host and domain publish the page and the release hashes.
+Decision: which static host and domain publish the page and the release hashes. Answered in slice 4: GitHub Pages with the docs, the installers as GitHub release assets (see "Slice 4 as built").
 
 ## Change rules (every state-changing action)
 
@@ -622,6 +707,31 @@ These rules apply to every action that changes the node or its host: a config ed
 - **Health check after apply, with automatic rollback.** After apply the node must be home again with quorum within the profile's `rejoinSeconds`. If not, the backup is put back, the node is restarted on it, and the rollback is audited with its own outcome.
 - **One node at a time.** A change that restarts or reloads the node runs only in this node's slot (`roll.order`, `roll.slotMinutes`), only when every neighbour is home, and takes the updater's lock file; a second action gets 409.
 - **Nothing runs as root.** State changes go through a host-side helper with a fixed allow-list of actions (write config from a validated document, switch the release link, restart the named unit, retag and `up -d --no-deps --no-build` the named services). It takes no free-form commands or arguments. Neither the agent nor the helper is given the container runtime socket. The agent stays read-only: it passes signed approvals to the helper and appends the audit entries it reports.
+
+## Action windows (time locks)
+
+The host can restrict when changes may be approved or applied. Reads are always allowed.
+
+- **Host config only.** `actionWindows` is set in the agent config on the host (`agent.json`, which the agent cannot write) and nowhere else. The dashboard shows the windows and the next opening; it has no route that changes them, and neither does the profile.
+
+  ```json
+  "actionWindows": {
+    "timezone": "Europe/London",
+    "windows": [{"days": ["Tue", "Wed", "Thu"], "hours": "09:00-16:00"}],
+    "actions": ["update", "pause", "restart", "config.change", "build.raise"]
+  }
+  ```
+
+  - `days` are three-letter English day names; `hours` is `HH:MM-HH:MM` in `timezone` (an IANA name), end exclusive. An end before the start runs past midnight into the next day.
+  - `actions` lists the actions the windows apply to; absent means every state-changing action (`update`, `pause`, `restart`, `config.change`, `build.raise`, and the agent's own approval actions). No `actionWindows` at all means no time restriction.
+- **Checked twice.** An action is checked against the windows when its approval begins and again when it is applied. Outside a window it is refused with the time the next window opens, as an ISO time and in the window's timezone, and the refusal is written to the audit log.
+- **Break-glass.** An action outside its window is allowed only:
+  - from the host: a file next to the agent config (`actionWindowsBreakGlass`, default `break-glass.json`), which the agent's user cannot write, holding `{"until": "<ISO time>", "reason": "…"}`, at most 24 hours ahead; or
+  - with the two-owner threshold: the approval asks for break-glass, and two different owners approve it, whatever the action's own threshold.
+
+  Every break-glass use is written to the audit log with its reason and the owners who approved it.
+- **Never from the dashboard.** The windows, the break-glass file and the list of actions are edited only on the host.
+- **With roll slots.** The profile's `roll.window` and `roll.slotMinutes` decide which node may change in which minutes of the network's roll; the host's `actionWindows` decide when this node's owners accept a change at all. An update runs only when both allow it: inside this node's slot and inside a window. A slot that falls outside every window is refused at approval with the next time both hold; break-glass opens the window, never the slot.
 
 ## Auth for phone and tablet use
 
@@ -647,6 +757,27 @@ These rules apply to every action that changes the node or its host: a config ed
 - Decision (taken): remote reach is direct HTTPS with passkeys, with no third parties. A relay stays a possible later option, run only by the network's own operators; it is not part of the first version.
 - Decision: two-owner thresholds. Which actions need two owners by default (recommended: build raise always; upgrade when the profile says so; pause and restart never), and whether a node with a single owner may then do them at all (recommended: no for a build raise).
 
+### HTTPS served by the agent (as built)
+
+- Decision (owner): the agent serves HTTPS itself, so a tablet on the owner's network needs no domain and no third-party tool. First built with `tls.mode: "self-signed"` as the way to turn it on (browsers warn and the owner checks the fingerprint); superseded by `local-ca` below. ACME in the agent is a later mode, not built; the certificate source is a mode (`off`, `local-ca`, `self-signed`, `files`) so it can be added.
+- Decision: the certificate is made with node's crypto alone (a minimal DER writer in `x509.ts`): ECDSA P-256, v3, CN the first hostname, SANs for every hostname and address, CA:FALSE, keyUsage digitalSignature, extKeyUsage serverAuth, a random positive serial, ecdsa-with-SHA256, valid 365 days (Safari refuses longer). No new runtime dependency.
+- Decision: the self-signed pair lives in `agent/tls` (0700, files 0600, written through the safe writer), is reused across restarts, and is made again within 30 days of expiry, when the configured names change, or when the stored pair cannot be used; checked at start and hourly. Every new one is an audit entry (`tls.certificate`) with its SHA-256 fingerprint.
+- Decision: `files` mode reads through the safe reader, requires the key 0600/0400, each path and its folders up to `/` owned by root or the agent's user and not group/other writable, a matching key and a valid certificate covering every name; it is read again on SIGHUP or within an hour of a change, and a pair that fails is refused and audited while the one in use stays.
+- Decision: off loopback the agent listens only with TLS on (and `allowPrivateBind` and a private address). Port 443 comes from systemd socket activation (one fd), judged by its address as `host` is; the agent still refuses root and capabilities.
+- Decision: HSTS only in `files` mode: with a self-signed certificate that changes, HSTS would lock owners out.
+- Decision: with TLS on, an Origin must be `https` on a configured name and port. With `rpId` empty, the rp id is the first hostname and the origins follow the port actually listened on; an explicit `rpId`/`origins` wins (a port forward).
+- Decision: the fingerprint is shown by `activeagent tls-info`, logged at start, and carried in `/o/auth/state` and `/o/status` for the sign-in and Status pages; `/o/hello` is unchanged.
+- Decision (security review, docs only; the TLS code is unchanged while another decision is pending): self-signed mode is documented for a network the owner controls (LAN, own VPN) only. On an address others can reach, a person on the path can present their own certificate behind the same browser warning; the page's fingerprint comes from the same server and proves nothing, so only the browser's own certificate details count; an intercepted session can turn an owner's approval tap, for example on `owner.invite`, to its own ends. Such addresses use `files` with a public certificate or a private CA installed on the device.
+- Decision (security review; owner decision delegated): the default way to turn HTTPS on is `tls.mode: "local-ca"`. A plain self-signed certificate behind a click-through is unsafe beyond a network the owner controls, and nothing about it gets better with use. A local CA is trusted once per device, after a fingerprint check against `tls-info`, and from then on the browser checks every connection with no warning to click through. `self-signed` and `files` stay as explicit modes; `self-signed` keeps its warning text.
+- Decision: the local CA is ECDSA P-256, CN `Activeledger node <first hostname> local CA <date>` (the date tells an owner which CA to remove after a new one), CA:TRUE pathLen 0 and keyUsage keyCertSign+cRLSign (both critical), extKeyUsage serverAuth (limits a CA on clients that read it), a key id, and critical name constraints: a permitted dNSName subtree per hostname (the name and the names under it) and a permitted iPAddress per address (full mask); with no address, 0.0.0.0/0 and ::/0 are excluded, because a constraint binds only the name forms it names. Valid 3 years. The server certificate it signs carries the CA's key id as authority key id, CA:FALSE, serverAuth and the SANs, valid 365 days and never past the CA's end.
+- Decision: `tls.caKey` defaults to `"keep"`: the CA key in `agent/tls/ca.key` (0600, in the 0700 folder), so the server certificate is renewed from the same CA each year with nothing to do on devices. `"discard"` never writes it, at the cost of a new CA (and re-trust on every device) at every renewal or name change. Keep is the default because a CA that changes every year teaches owners to accept new CAs without thought, which is what an attacker needs, while the key on disk adds little to the server key next to it: the name constraints limit both to this node's names. The caveat, documented: a client that ignores name constraints would trust the CA for any name.
+- Decision: a new CA is made when there is none, it has under 60 days left, the configured names leave its constraints, its key is missing, loose (not 0600) or does not match, with `discard` at every new certificate, and on `activeagent tls-rotate-ca` (after a suspected key leak). Each is a `tls.ca` audit entry with the CA's fingerprint (fingerprints first: the audit keeps 256 characters of a detail) and a loud line on the agent's error output; `tls-info` shows the CA's date and days left. A new server certificate is a `tls.certificate` entry with its fingerprint and the CA's. Keys are never logged.
+- Decision: the CA certificate is public. `tls-ca-export` writes it as PEM, DER or an unsigned `.mobileconfig` (payload `com.apple.security.root` with the DER; UUIDs taken from the CA's hash, so one CA gives one profile), to a new file only. The agent also serves it unauthenticated at `/ca.crt` and `/ca.mobileconfig`, in `local-ca` mode and over its HTTPS listener only (after the Host and `allowFrom` checks). Downloading it there is the moment a person in the middle can swap it, so the documented trust anchor is the CA fingerprint printed by `tls-info` on the host, compared on the device before trusting; moving the file by a channel the owner controls is preferred. The sign-in page shows no CA link: a device that does not trust the CA cannot be told anything it can rely on by that page.
+- Decision: no HSTS in `local-ca` mode, as in `self-signed`: an owner moving the name to `self-signed` would be locked out.
+- Decision: `self-signed` now also replaces a stored certificate that is not self-signed (one left from `local-ca`), and `local-ca` one that its CA did not sign.
+- Tested: OpenSSL reads the CA's constraints and refuses a server certificate for a name or address outside them (`permitted subtree violation`, and `excluded subtree violation` for an address under a CA with none); Node's `checkIssued`/`verify`; a TLS client trusting only the CA, with a passkey claim end to end; Chromium on Linux with the CA in a temporary NSS database (certutil): no warning, TLS 1.3, passkey claim, sign-out and sign-in again; without the CA, `ERR_CERT_AUTHORITY_INVALID`; a certificate for another name signed with the CA's own key, `ERR_CERT_INVALID`.
+- Not verified: the install and trust steps on iPad, iPhone, Android, macOS and Windows (from documentation and knowledge, not tried on a device), and passkeys with a non-public name such as `node.lan` on those platforms; iPad and iPhone Safari with a self-signed certificate (passkeys after a click-through may be refused there); a real systemd socket unit (tested with a socket passed as fd 3). Chromium (headless) created and used a passkey after a click-through and with the certificate's SPKI trusted.
+
 ## Remote setup, neighbourhood edits and "copy our entry"
 
 - **First install needs one shell.** The first install is run once from a shell: an SSH app on the phone or the provider's web console. The install wizard (above) produces that one command. After it, the owner enrols a key from the dashboard with the claim secret, and everything else is from the dashboard.
@@ -665,3 +796,212 @@ The page has a tab bar (Status, Live, Explorer, Entry), along the bottom below 9
 - Decision: the explorer view is a separate minimal page in the agent, not the storage explorer in a read-only mode. The storage explorer is one page with inline script (the agent's CSP allows none), unsigned requests and write paths throughout; a mode flag would touch most of it. Still to do for the full view: the explorer built a second time with its script in a file, its fetch wrapper signing requests, edit, delete, Danger mode and maintenance removed at build time; history, readable transactions, authorities, contracts, Ctrl+K and export.
 - Decision: `POST /<db>/_find` is not mounted (every agent route stays a body-less GET); a search is by the start of an id.
 - Decision: the live window is the last 100 transactions with 50 rows each and 50 node events, in the agent and in the page.
+
+## Passkeys, sessions and approvals as built (slice 3, first part)
+
+`packages/agent` now signs owners in with passkeys and grants step-up approvals; no approval acts on the node yet. Config keys, routes and limits are listed in `packages/agent/README.md`.
+
+- **Passkeys.** Registration and assertion are verified with node's `crypto` only (`webauthn.ts`): a CBOR decoder limited to what WebAuthn uses, authenticator data, COSE keys ES256, EdDSA and RS256, client data checks, user verification required, and a counter that must rise unless it is 0 on both sides.
+- **Sessions.** An HttpOnly, Secure, SameSite=Strict `__Host-` cookie holding 32 random bytes; the agent keeps its sha256, bound to the passkey. Idle 15 minutes, 8 hours at most, ended when the owner or passkey is removed. Read routes take a session or an owner-signed request.
+- **Claim and invites.** The first passkey is registered with the install step's claim secret (`claimHash`); later owners by an approved `owner.invite` and a one-time code.
+- **Step-up approvals.** Begin, finish, cancel, apply and a pending list; thresholds per action, a cancel window, the action windows at begin and apply, refusals while the chain is broken. `test-noop` is the only action besides `owner.invite`.
+- **Page.** A sign-in screen (passkey, claim, invite, or the browser key), a waiting strip while the device prompt is open, the session in the header with Sign out, an Approvals card, and the Approve dialog (action, target, version, hash, before and after, risk and undo), a centred dialog on wide screens and a bottom sheet on phones.
+- Decision: passkey owners live in `agent/passkeys.json`, written by the agent, not in `owner/owners.json`. The agent cannot write the owners file (the start check refuses if it can), and a passkey's counter and last use change at every sign-in.
+- Decision: the used claim is recorded in `agent/passkeys.json` rather than by deleting `claimHash` from the agent config, which the agent cannot write. The claim is closed while that record exists or any passkey owner does.
+- Decision: attestation formats other than `none` are refused. The page asks for `none`, browsers then send `none`, and no attestation is used for trust.
+- Decision: an approval's challenge is the sha256 of the canonical JSON of its binding (`id, action, node, target, version, sha256, params, nonce`) with a random salt, and the audit entry keeps the assertion, so a grant can be checked again from the log alone.
+- Decision: sessions, challenges, open approvals and invite codes are held in memory; a restart signs everyone out and ends open approvals and invites.
+- Decision: a passkey owner is removed by editing `agent/passkeys.json` with the agent stopped. A removal action from the dashboard (`owner.remove` under step-up) is the next step.
+- Decision: the hosts of `origins` are answered as `Host` values, so the proxy's public name needs no separate `allowHosts` entry.
+- Decision: `allowFrom` closes the connection without an answer, before the request is read.
+- Decision: break-glass from the host is a file next to the agent config, honoured at most 24 hours ahead and only when the agent's user cannot write it; from the dashboard it is two owners on the approval.
+- Decision: the windows apply by default to `update`, `pause`, `restart`, `config.change`, `build.raise`, `owner.invite` and `test-noop`.
+- Decision: SSH-prototype owner keys can read but cannot approve; step-up needs a passkey.
+- Decision (security review): the all-addresses sign-in budget (120 a minute) counts only attempts within an address's own limit (10 a minute), so one address flooding `login/begin` cannot lock every other address out; many addresses together are still capped.
+- Decision (security review; superseded by the 2026-12-22 review below): a key's first failure in each minute is written ahead of the key's minute allowance, and so are failures from an address seen for that key only (it signed for that key in the last hour, or that owner signed in from it, 8 addresses a key in memory), within 10 a minute for the key and 3 from one address; all within the day's ceilings, and every keyed entry counts towards the per key and address day cap. A global "any owner signed in from here" test is not used, so a shared address (CGNAT, a cafe) gets no exemption for other keys.
+- Decision (security review): an owner's reads of unknown paths (404) count as one route, `(unknown)`, for the first-read-in-the-hour log, so distinct paths cannot grow the set or the log.
+- Decision (security review): the agent and `activeagent owner-confirm` write `passkeys.json` under one lock file (`passkeys.json.lock`, O_EXCL, pid and time; stale when the pid is gone or after 30 s), reading the file again under it, so neither overwrites the other's change.
+- Decision (security review): the used claim is recorded in its own file, `agent/claim.used`, written before the first owner is stored, so deleting `passkeys.json` no longer opens the claim with the old secret; a node with the marker and no owner is "claim closed, owners lost" until the host sets a new `claimHash` and runs `activeagent claim-reset` (refuses root, refuses while owners are stored or with the old hash), which the agent enters as `claim.reset` at its next start.
+- Decision (security review): the audit budget counts addresses for entries naming a key in a map of their own (pinned keys times 256 addresses an hour), apart from the anonymous map, so a full anonymous map does not stop a key's detailed entries within its allowance.
+- Decision (security review): failure reasons go to the audit budget through a bounded set (the code's own texts; 128 distinct at most, anything else or not plain is "passkey not accepted"). Live viewer places are node-wide and taken only by signed-in owners; the docs say that owners behind one NAT share the per-address limits and recommend `allowFrom` or a front proxy for public nodes.
+- Decision (security review; pools simplified by the 2026-12-22 review below): the audit log's disk use is bounded per day: budgeted entries count 1 KiB each against two 8 MiB pools a UTC day (keyed and not), each reason at most an eighth of its pool, each key and address pair 1000 a day; the first of a reason, and a key's first from an address, in the hour pass those within their own quarter of the pool; an absolute ceiling of twice the pool (16 MiB) applies to every entry; reaching a ceiling writes one `audit.ceiling` entry an hour with the largest sources and the count over the absolute ceiling; then only minute summaries (at most 20 reasons named): about 39 MiB a day at worst. Past `auditWarnBytes` (256 MiB) an `audit.size` entry is written once a day and status flags it. `activeagent audit-prune` is not being built: operators archive segments with the host's tools after `audit-verify`. The start rebuilds owners from the most recent chained `owners.snapshot` entry (written at start and once a day) forward, so it reads only back to it; owner state is never taken from the `.verified` checkpoint, which a writer outside the chain could edit.
+- Decision (security review): the flood limits keep owners already signed in, known addresses and loopback working, bound memory, disk and CPU, and record what they can; they cannot guarantee sign-in for brand-new addresses during a large distributed attack. `allowFrom`, or a front proxy or firewall, is the real control for public nodes, and the docs say so.
+- Decision (security review): authenticated requests pass a per-address token bucket (`requestsPerSecond` 20, `requestBurst` 40) before any session or signature check, with a second bucket per IPv6 /48 and its own table for known sources; refused requests create nothing, only refilled buckets are evicted, and while full a new source shares one of 64 buckets by its /48 (one shared bucket starved every new address, and evicting drained buckets reset them); signature checks are counted only once the cheap checks pass: failures per key and caller prefix (5 a second), per pinned key (`signatureChecksPerKeyPerSecond` 50, 10 of them reserved for known callers and addresses that signed for that key in the last hour) and node-wide (`signatureChecksPerSecond` 500), so strangers naming a key cannot stop its owner at a known address; stale timestamps and used key-and-time pairs are refused before the signature is checked. Signature checks are synchronous, so a cap on concurrent checks would always be one; the per-second cap bounds their cost instead.
+- Decision (security review): a connection answers at most `maxRequestsPerSocket` (100) requests and lives `connectionLifetimeSeconds` (60; 900 for an exact address with a live session), closed once its request in hand is answered; Live streams are exempt, bounded by their own limits. IPv6 clients are also capped per /48 (`ipv6AggregateBits`, `maxConnectionsPerAggregate` 128), so 29 addresses or one /56 can no longer hold the general pool with slow keep-alive.
+- Decision (security review; known addresses and the crowded mode superseded by the 2026-12-22 review below): begins have their own per-address limit and never count towards the all-addresses budget; only finishes do. Loopback and exact addresses an owner signed in from have a second all-addresses budget of the same size, so a crowd of addresses cannot stop a known owner signing in. Begins from other addresses share 240 a minute and at most 512 of the 1024 outstanding challenges, so known sources always have the other half. A full failure table never refuses an address (that let cheap failures lock every new address out for an hour): the oldest entry is evicted and counted (`failuresEvicted` in `refused.summary`), at most 60 new addresses enter it a minute, and past that untracked addresses share 30 attempts for the rest of the minute.
+- Decision (security review): thresholds count different people, not passkey owners. An owner made by an invite records `invitedBy` (the owner who began the invite) and counts as that owner, followed back to a claimed or confirmed one, until the host runs `activeagent owner-confirm` (as the agent's user, never root), which sets `confirmedAt`; the agent enters `owner.confirm` in its audit log from the store, as it does `owner.add`. Unconfirmed owners can sign but add no person. An `owner.invite` that gives `approve` needs the highest configured threshold (2 with action windows, for break-glass), capped at the people with `approve`, so a single-owner node can still add a second approver, who then waits for the host. Owners invited before this change have no `invitedBy` and count on their own.
+- Decision (security review): a Live viewer opened in a passkey session carries the session's id hash and ends when the session ends (logout, idle, 8 hours, owner removed; a hook from the login code, and the 2 s sweep as a backstop), and never outlives the session's 8 hours.
+- Decision (security review): the 15-minute idle limit runs from the owner's own use, not from any request: a `POST`, or a `GET` the page marks with `x-owner-activity: 1` after a click, key or touch (throttled to one every 30 s). The page's polls renew what it shows but not the session, so an open tab no longer keeps a session alive for 8 hours. The header is a page convention, not a security boundary: code running in the page could set it.
+- Decision (security review): `maxConnections` (default 1024) and `maxConnectionsPerAddress` (default 32, counted by socket address before the TLS handshake; an IPv6 client by its `ipv6PrefixBits` prefix, default /64, as for the sign-in limits; IPv4-mapped as IPv4) cap held connections; three pools: general, `reservedConnections` (default 64) used only once general is full and only by the exact address of a live passkey session (set at sign-in, cleared when the session ends, at most `maxConnectionsPerAddress` each), and `localConnections` (default 32) only for loopback and trusted proxies. Nobody is exempt from the per-address cap except loopback and proxies, which are bounded by their pools; a live-session address gets four times the cap; the 10 s handshake timeout stays. `allowFrom` is documented as the main control, with the carrier-NAT lockout the per-address failure limit can cause.
+- Decision (security review): entries anyone can cause without signing in (unauthenticated refusals, refusals naming a pinned key, failed sign-ins) go through one budget. Each is tallied per (reason, owner or key, address key; IPv6 by prefix) in a bounded aggregate. A detailed entry is written for the first of each (reason, key) in an hour and the first few (3) from each address for a key in an hour, up to 30 a minute per key counting only what passed the per-address limit; with no key, for the first of each reason and the first from each address for that reason in an hour, up to 60 an hour per reason on its own. No allowance is shared across reasons or keys. Each minute with anything not written gets one `refused.summary` with exact totals per reason, the 20 largest tallies, the 20 most recent addresses and keys (recency, so a source cannot fill them first), the eviction count and `overCeiling`. Tallies (2048) are LRU-bounded. The limit counters are keyed by reason and owner or key only (bounded by construction, never evicted, so an address flood cannot reset them); per-address counts (16384) are never evicted and, once full, fail closed (no extra detail). A backstop ceiling of 200 a minute and 2000 an hour applies to detailed entries naming no key, of all reasons together. The earlier per-minute caps for unauthenticated refusals (30) and failed sign-ins (60) are removed. Written refusals carry `client {address, newAddress}`. Owner refusals and volatile collapsing are unchanged.
+- Decision (security review): an RS256 key needs a 2048 to 4096-bit modulus (leading zero bytes not counted) and an odd exponent of at least 3. Synced (backup-eligible) passkeys stay accepted, with the flags recorded; the docs say that the platform account then protects the node too. Cancel needs the approve role, as the code always did; the comments said any owner.
+- Not yet: the host-side helper for container runtimes (handler interface v0 above), `owner.remove` and adding a second passkey to an owner from the dashboard, an off-host anchor for the audit head, and the dedicated security review of the login code before any public address.
+
+## Slice 3 as built (the updater)
+
+`packages/updater` (`@activeledger/activeupdate`) installs engine and agent releases from npm and runs external components through the handler interface v0; `packages/agent` adds the Updates tab and the routes that pass approvals to it. Config keys, the socket's routes and example units are in `packages/updater/README.md`.
+
+- **Process.** The updater runs as the node user (the owner of the install folder), never as root, from a config owned by root that it cannot write. It listens on a Unix socket (0660, group of the agent) or a loopback port. The agent is its only client and holds no node-write rights.
+- **Approvals verified twice.** The agent passes the approval record with each owner's grant (salt, grant time, assertion). The updater recomputes every challenge from the binding, verifies each assertion with node `crypto`, and checks node, action, component, version, target, hash, expiry, the cancel window, single use (its own nonce store), revocation, the action window or break-glass, and the threshold.
+- **Catalog.** `{schemaVersion, sequence, issuedAt, expiresAt, revoked, entries, signatures}`, one Ed25519 signature per signer over the canonical catalog, a threshold of signers pinned in the updater config. Entries carry `component, kind, version, target, integrity` (npm) or `sha256` and `url` (external), optional `minBuild`, `maxBuild` and `notes`.
+- **Runs.** `approved -> window-check -> preflight -> stage -> apply -> health -> done`, or `rolling-back -> rolled-back` (or `halted`); every step in the updater's own hash-chained log, mirrored by the agent as `update.step`; state fsynced before each step.
+- Decision: one catalog signature covers every entry, so version, target and integrity are signed together; per-entry signatures (a single-entry link checked on its own) are not built.
+- Decision: the same catalog sequence is accepted again only with the same content hash; a lower sequence, or the same sequence with other content, is refused.
+- Decision: owners sign every approval field the updater acts on: id, action, node, target, version, hash, params, nonce, issuedAt, expiresAt, owners needed, break-glass and the cancel window, plus the time of each grant. A grant outside the approval's signed life does not count, and the cancel window runs from the last signed grant time (the longer of the signed window and the updater's `approvals.cancelSeconds`).
+- Decision: only credentials pinned in the updater's root-owned config count (`approvals.approvers`: owner key hash, credential id, public key hash). Roles, owners and credentials in the copy the agent writes are not trusted; a new passkey counts once the host operator pins it with `activeupdate approver-add`. An enabled config with no approvers is refused.
+- Decision: login and approval challenges carry fixed prefixes (`al-login-v1`, `al-approve-v1`), so an assertion for one kind is not accepted as the other.
+- Decision: an owner's cancel of an update or rollback approval is passed to the updater as a revocation of its nonce. A revocation only refuses, so it needs no signature; the agent's audit entry names the owner. The updater also refuses a record that is not in the approved state.
+- Decision: every approval and update route goes through one approve-role gate in the agent; reads (`/o/approve/pending`, `/o/updates`) stay open to every owner.
+- Decision: an external component's release needs the catalog signed by the threshold of the signers its profile entry pins (`components.<id>.signers`, `threshold`); a component that pins none is refused.
+- Decision: npm releases are installed from the verified tarball into `releases/<component>/<version>-<hash>`; the switch is `current/<component>`, a symbolic link replaced by a rename, and going back is the same switch. The tarball's sha512 is compared with the signed integrity before its members are listed, and members outside `package/`, links, absolute paths, `..` and duplicates are refused. The tarball must contain an `npm-shrinkwrap.json` whose sha256 is the catalog entry's signed `shrinkwrap`; every dependency in it must resolve to the configured registry over https with a sha512 integrity. Dependencies are installed with `npm ci --ignore-scripts --omit=dev` from that lockfile, with a root-owned npmrc (registry pinned, passed as both user and global config, `npm_*` environment removed) and a fresh cache folder per run. The approval binds the tarball's integrity, which covers the lockfile inside it. Engine and agent releases must ship an `npm-shrinkwrap.json`; `scripts/check-package-contents.mjs` checks one that exists is in the tarball with https and sha512 entries, and lists the updater-managed packages that have none.
+- Decision: a release that needs a higher build than the node runs (`minBuild`) is not offered; "return to previous" is refused when the previous release's `maxBuild` is below the node's build, or when the build cannot be read, when the previous release is below the pinned `catalog.minVersions`, or when it is revoked in the last verified catalog. An operator rollback is an approved action inside the action windows (`rollback` is in the default windowed actions); the automatic rollback after a failed health gate and break-glass are not windowed.
+- Decision: after a restart, a run before apply ends as `interrupted` with nothing changed and paused components started again (a paused component is recorded before it is stopped); an npm run in apply or health starts the node and runs the health gate again; an external run in apply or health is sent `health` again and `rollback` when that fails; a run rolling back rolls back again. A first install (no previous release) that fails its health gate stops the node and ends `halted`; the failed release is never started.
+- Decision: the health gate reads the node's `/a/status` (version, build, `transactions.sinceStart`, which is required), the node's log for `logFailCodes` (at least one, required) as a `code` field of JSON lines, store agreement at configured URLs, and an optional operator attestation. Before and after each status read, /proc must show exactly one socket listening on the status address or a wildcard covering it, held by the pid in `node.pidFile` (or its children), the same socket both times; when /proc cannot be read the gate refuses, unless `health.ownerCheck` is `false`, which drops the check. An agent update passes health when the agent's `/o/hello` answers with the new version.
+- Decision: JSON log lines (`log.format` `"json"`) change only how the engine writes a line, never what contract code sees. Contracts get the same `ActiveLogger` object as before (same members, same text, same `fatal()` error, same throws); with JSON on, its line handler is swapped for one that does the same conversions of the logged values and writes them as one JSON object. A line is marked `vm: true` (and gets no top-level `code`) when it is written while contract code runs, tracked with an AsyncLocalStorage set only while JSON lines are on (it follows the contract's timers and promises, and listeners it adds are bound to it); when code from a contract's folder is on the stack (a getter or `toJSON` the host runs later), checked only for lines that are written; or when it is about a value the VM caught from contract code (a WeakSet, also filled only while JSON lines are on). When the origin cannot be worked out the line gets no code. The writer, file descriptor and attribution state are captured when JSON lines are turned on; no static of `ActiveLogger` is read per line, and a contract's assignment to `ActiveLogger.log` applies only while contract code runs (`log` becomes an accessor in JSON mode only). The attribution and the line writer use built-ins taken when the logger loads (no live prototype method, no spread or iteration, a null-prototype line serialised with the saved JSON.stringify), and a line written while Object.prototype or Array.prototype carries toJSON, vm, code or error gets no code. In JSON mode `ActiveLogger.log` is a non-configurable accessor (contract code gets a handler that always writes as the contract's); with JSON off it is untouched. Host work a contract sets off (volatile and stream reads, the unhandledRejection handler) runs outside the contract's context; the default namespace contracts are trusted. The file is opened O_NONBLOCK, reopened after a rotation (path checked every 5 s and after a failed write), written whole with a fresh line after a partial write, and msg and data are capped at 64 Ki characters. With JSON off, `sandboxed()` is the function it was before (no extra runContract frame on a contract's stack). Known differences, hostile contracts only: setting `ActiveLogger.log` to a non-function or redefining it breaks the whole worker's logging in text mode but only the contract's in JSON mode, so mixed text/JSON networks can diverge on such a contract. Limit: contracts run in the node's process and can write the log file themselves; this design only keeps the logger from being the way to do it. An earlier version gave contracts a separate `ContractLogger` that put their text on one line; it changed what contracts could call and what `fatal()` returned, and was removed.
+- Decision: roll slots are a daily `roll.start` in `roll.timezone`, one `slotMinutes` slot per node in `roll.order`. The slot is checked at window-check and again right before apply, handlers get it as `{start, end}`, and a run is refused when it is asked for if no minute of the slot is inside the action windows.
+- Decision: the cancel window runs from the last signed grant and also from when the updater first saw the approval (the agent shows each completed update or rollback approval to the updater; first sight is recorded per nonce). A cancel reports whether the updater had already used the approval and stops that run when it has not reached apply; the agent keeps a cancelled record cancelled.
+- Decision: the config states `approvals.thresholds.update` and `.rollback`, bounds `approvals.cancelSeconds` to 0-240 inside the 300-second approval life, and refuses repeated signer ids or keys and repeated approver credential ids or public key hashes. On a loopback port (`socket: ""`) every request carries `tcpSecret` from the config as a bearer token; the agent reads it from `updaterSecretFile`.
+- Decision: catalog entries may carry `validFrom` and `validUntil` (ISO); an entry outside them is not offered or installed (`NOT_YET`, `EXPIRED`), inside the catalog's own expiry.
+- Decision: a release link (`?component=<id>#sha256=<hex>`, the entry's sha256 or the hex of its sha512 integrity) goes through `POST /o/updates/link`; the agent refuses `URL_CHECKSUM` unless it is the hash of the entry the signed catalog offers, the approval binds it as `params.linkSha256`, and the updater checks it again against the entry it installs.
+- Decision: an installed version that is unknown or not x.y.z is refused as `DOWNGRADE`, unless the root-owned config lists the component in `firstInstall` (a fresh host; removed after the first install). Every npm component needs a pinned `catalog.minVersions` entry (x.y.z).
+- Decision: return to previous for an external component has no release folder: the handler gets `apply` with `approval.action: "rollback"` and the `backup` it answered when it applied the release being replaced; that backup is recorded with the release.
+- Decision: the profile threshold must be a whole number from 1; the profile's sequence is stored like the catalog's (lower refused, the same sequence only with the same content).
+- Decision: revocations of the last verified catalog are kept in the state folder; return to previous uses them when the catalog cannot be read and is refused when no catalog was ever verified.
+- Decision: used and revoked nonces are kept 30 minutes and pruned by age; a full store (10000) refuses new nonces and never evicts one. A nonce must be 8 to 64 characters of `A-Za-z0-9_-`. `/seen` and `/revoke` take no owner proof and are limited to 120 a minute; an unreadable first-seen file is started again.
+- Decision: a halted run leaves `halted.json` in the state folder; no new run starts until `activeupdate clear-halt` is run on the host.
+- Decision: a tarball with an `.npmrc` or `.yarnrc*` anywhere is refused, and npm ci runs with `--replace-registry-host=never` (was `always` until 2026-12-21: npm then moved every https URL in the shrinkwrap, a codeload.github.com archive too, onto the registry host). The shrinkwrap is checked first, so every URL npm fetches is the registry's or on `registryExtraHosts`.
+- Decision: the config, npmrc, profile, catalog file, registry CA and every handler executable, and every folder above each up to `/`, must not be writable by the updater's user.
+- Decision: a handler request's `deadline` is the timeout the runner enforces (the profile's seconds, capped per phase).
+- Decision: preflight checks free disk, free memory (`preflight.minFreeMemBytes`), the node's health, store agreement and the run lock; `health.requireCommitted` requires a transaction committed since the start (an operator's test transaction on a quiet network); the health after a rollback checks the version and that the status comes from the node's own process.
+- Decision: the Updates page, opened from a release link carrying `sha256` (fragment or query), checks it with `/o/updates/link` before any approval; a `URL_CHECKSUM` refusal opens no approval, and an accepted link's hash goes into the approval as `params.linkSha256`.
+- Decision: trusted files (config, npmrc, profile, catalog file, registry CA, every absolute handler argument) are checked along the path as named, each symbolic link judged as itself and required to be root-owned, and along the folders above the resolved target. Every entry must be root-owned and not writable by the updater's user, its group or others; a sticky folder may be group or other writable.
+- Decision: `/seen` and `/revoke` have separate rate buckets (120 a minute each); the agent tries a rate-limited revoke again.
+- Decision: numeric config values must be numbers (whole numbers for bytes, counts and milliseconds); profile phase timeouts are whole seconds from 1 to the phase cap; free memory comes from `process.availableMemory()` where node has it.
+- Decision: only a run that reached apply halts the host; an unexpected error before apply ends the run `refused`. `halted.json` is written before the state, so a crash between them still leaves the host halted.
+- Decision: a handler's `backup` answer must be `{sha256: 64 hex, id: up to 256 characters}`; anything else is a protocol error.
+- Decision: used, revoked and first-seen nonces are kept until past both 30 minutes of store time (a stored mark that moves with the monotonic clock) and the approval's wall-clock expiry plus 5 minutes of skew. Each store keeps the highest wall-clock time it has seen; while the clock reads more than a minute below it, approvals are refused (`CLOCK`, in the update log). After a clock that ran ahead is set right, `activeupdate clear-clock` on the host lowers the marks.
+- Decision: the last verified catalog is kept signed and verified again (its expiry aside) before return to previous uses its revocations. Return to previous does not apply the previous entry's `validUntil`, and revocations published after the last successful fetch are not seen while the catalog cannot be read.
+- Decision: the trust walk fails closed: a dangling link, a loop or a component it may not examine is refused; a file not there yet is judged by the deepest folder above it that exists. CLI commands that change state (`clear-halt`, `clear-clock`) refuse root, need a real state folder owned by the user running them, and read and write only through the helpers that refuse links and use random temporary names.
+- Decision: the updater restarts the agent itself after an agent update and after its rollback, with `agent.restart` or `agent.stop`/`agent.start` from its root-owned config (argument arrays, no shell, the node commands' timeout and process-group kill); a config listing `components.agent` without them is refused. The agent's health stays its `/o/hello` version check.
+- Decision: `agent-share/` is made at install time as root, outside the node's folder because the node's user owns that folder and could replace anything in it (`install -d -o al-agent -g al-agent -m 0755 /var/lib/activeledger/agent-share`, with `updaterPasskeys` and `approvals.passkeys` pointing there; the slice 4 installer scripts will do it, with `agent/` and `owner/`). The agent writes the passkey copy there only when it owns the folder and no group or other can write it; otherwise it audits a refusal (once per reason). The node only checks the folder after writing its public config and logs a warning, never changing it; the check is never fatal. The updater reads the copy with its safe reader and refuses to start unless the copy and its folder are owned by root or `approvals.agentUser`, not by its own user, not writable by it, group or others (a link on the way must be root-owned), with every folder above root-owned and closed. The node-folder search permission stays as it is.
+- Not yet: an "ever installed" marker per component that warns in `/status` when a component listed in `firstInstall` already has an install on record.
+- Not yet (health): the counters, log and store-agreement checks after a rollback; a test transaction the updater sends itself; memory or ring checks in the node beyond free memory on the host.
+- Decision: on a loopback port the updater authenticates the agent with the shared secret, but the agent does not authenticate the updater: a process that takes the port while the updater is down receives the secret and the grants it is sent (grants are single-use and node-bound). The Unix socket (0660, the agent's group) is the recommended transport; peer credentials (SO_PEERCRED) are not read.
+- Not yet: the `compose-image` handler (built by the operator against the interface), neighbour-home and quorum checks in preflight, the catalog link and QR delivery, signed revocations (the owner's own assertion on cancel), and the live suites for the updater.
+
+## Slice 4 as built (install wizard and installers)
+
+`docs/guide/dashboard/wizard/` (the page), `scripts/dashboard-install/install.sh` and `install.ps1`, `scripts/make-installer-release.mjs`. Guide: `docs/guide/dashboard/install.md`.
+
+- Decision: the page is published on GitHub Pages with the docs; the installers, their signatures, the single-file page and `RELEASE-HASHES.md` are GitHub release assets. No other host or domain.
+- Decision: the page is static and runs only in the browser: `wizard.js` (pure logic, own sha256 and base64, randomness passed in) and `ui.js` (DOM only); the CSP allows no connections and nothing from elsewhere. Only the theme is stored (`wizard-theme`).
+- Decision: the release's installer sha256 (and, when signed, its Ed25519 public key) is stamped into `wizard.js`; unstamped, the page shows a preview strip and the all-zero hash never matches, so it fails closed.
+- Decision: the command downloads the installer from the GitHub release of that version over https only, checks its sha256 (and the `.sig` with `openssl pkeyutl -rawin` when signed), then runs it with the config by value: canonical JSON (keys sorted, no whitespace) in base64, with its sha256 beside it.
+- Decision: the config sha256 catches a damaged or cut paste only (a plain `sh` cuts a pasted line at 4095 bytes); it does not stop an edit of the whole command. The page shows it and the installer prints it first, for the owner to compare.
+- Decision: every embedded value goes through `shQuote` / `psQuote`, though user values are inside the base64; both are property-tested with hostile strings (shQuote through a real `sh`).
+- Decision: the claim secret is 120 bits as 24 Crockford base32 characters in six groups; only its sha256 is in the config. It is shown once; making a new one needs a new command; a new command keeps the current secret.
+- Decision: the config expires (1 hour, 24 hours by default, 7 days; never more than 30 days) and may pin the host name (full name or first label, any case).
+- Decision: the wizard and the installer's embedded node helper validate every field the same way and refuse, never fix up; a config JSON that is not canonical is refused.
+- Decision: `tls.mode` `self-signed` is accepted by the installer besides `off`, `local-ca` and `files`; the wizard offers local CA, files and off.
+- Decision: the installer needs the node installed and run once (`config.json` and `.identity` in the node folder) and never edits the node's config or data; turning the dashboard on in the node is a printed next step.
+- Decision: it refuses when `al-agent` is in the node user's group, when the node's group is `root` or `al-agent`, or when `/var/lib/activeledger` is not root-owned or is writable by group or others.
+- Decision: packages are fetched with `npm pack`, checked against the pinned sha512 integrity, and installed with `npm install -g --ignore-scripts <tarball>`; the release shrinkwrap pins the dependency tree.
+- Decision: `agent-share` is made, and put in the agent unit's `ReadWritePaths`, only with the updater.
+- Decision: the updater unit is installed but not enabled; `update.json` has `enabled: false`, `approvers: []`, `nodeId: ""` and covers the engine only, with target `linux-<arch>-node<major>`.
+- Decision: a re-run reports what is right as `unchanged`, replaces a file only when its bytes differ (keeping `.bak-<stamp>`), and restarts a running agent when its config or unit changed; a port moving to 1024 or above removes the socket unit it made.
+- Decision: the manifest records only what the installer made; it never records `owner/`, `agent/`, an existing `/var/lib/activeledger`, or a package that was there before at another version. `--uninstall` acts only on manifest paths from a fixed list, uses `rmdir` on empty folders only, and says what it kept.
+- Decision: a dry run prints `agent.json` and `update.json` in full and does not fetch the profile; `tls-info` is tried 5 times after a real run.
+- Decision: Windows gets configuration only (`%ProgramData%\Activeledger`, Administrators and SYSTEM only), no services: the agent's start checks are written for Unix. The Windows command checks the sha256 but no signature (PowerShell has no built-in Ed25519).
+- Decision: `make-installer-release.mjs` stamps the installers, `wizard.js` and the single-file page, signs when given a key, writes `RELEASE-HASHES.md`, and uploads nothing.
+- Decision: `install.sh` refuses when any folder on the way to `/etc/activeledger`, `/etc/systemd/system`, `/var/lib/activeledger` or `/opt/activeledger` (links resolved first) is not root-owned or is group- or other-writable; stricter than the agent, a group-writable folder is refused even when the group is root's.
+- Decision: it refuses a node folder that is a link, is not owned by the node user, or is group- or other-writable; and refuses links and hard-linked files at its targets.
+- Decision: every owner or mode change is made on an `O_NOFOLLOW` handle, checked by device and inode before and after.
+- Decision: an existing `owner/` or `agent/` with the wrong owner or mode is only reported (the run still succeeds); `--fix-modes` corrects them; `--uninstall --fix-modes` is refused.
+- Decision: the install log's folder (`/var/log`, group-writable on Ubuntu) is not checked; the log is guarded by `noclobber` and the link and hard-link checks.
+- Decision: `install.ps1` creates its folder and files with a protected Administrators+SYSTEM-only ACL at creation (a temporary file, then a move), and refuses an existing folder or file that is a link or junction, has another owner, inherits, or grants access to anyone else.
+- Decision: `install.ps1` needs Windows PowerShell 5.1 (it uses .NET Framework overloads), not pwsh 7.
+- Not yet: macOS (the wizard says so and gives no command); the first-boot startup script and QR codes; role, network and neighbourhood questions.
+- Not verified: a real systemd host, root, `useradd`, npm against the registry, `runuser ... tls-info` and the profile download (tested only with stand-in commands in a temporary root); Windows (`install.ps1` untested on any real Windows host, checked statically only, no PowerShell here); a real iPad or Safari (headless Chromium at iPad size only); `shellcheck` was not run.
+
+## Whole-design review: fixes and simplification (2026-12-22)
+
+A last independent review of the whole agent found no way past authentication or the approval thresholds from the
+network. What it asked for, as built:
+
+- Decision: at apply (and the updater routes' same check), a grant from an owner no longer listed is dropped; if the
+  people left are fewer than the approval needs, it goes back to `pending` and the refusal is written as `approval.refused`.
+- Decision: `owner.add` carries how the key came: `enrolled (claim)` or `enrolled (invite <id>)` for a passkey this
+  agent enrolled, `found in file, no enrolment` for one that appeared in `passkeys.json` any other way, `owners file`
+  for a signed key, `label changed` for a new label. The enrolment is passed through `ownersChanged`.
+- Decision: the docs state the limit plainly: whoever can write as the agent's user (or code inside the agent) can
+  add an `approve` owner, set `confirmedAt` and rewrite the unkeyed chain and its checkpoint consistently; only the
+  browser-held head is off the host. Operators compare the passkey copy with `owner.add` and `approval.use` before
+  `activeupdate approver-add`, and pin no unconfirmed invited owner, since the updater counts pinned approvers.
+- Decision: the one-hour sign-in failure lockout of a shared address is documented with restart as the way to clear
+  it; no `clear-limits` command.
+- Decision: a known address has one meaning: loopback, a trusted proxy, or an exact client address with a live
+  passkey session (`AgentServer.knownSource`, passed to the sign-in code), plus, for a signed-key request's signature
+  reserve only, `OwnerAuth.signedFrom(key, address)` within the last hour. The persisted `seenAddresses` (now with
+  the time last seen, 90 days) only sets `newAddress` in the log; the per-owner `seenFor` list and the audit
+  budget's seen allowances (`seenPerKeyPerMinute`, `seenPerAddressPerMinute`) are removed. Behind a trusted proxy the
+  known address is the client's, not the proxy's. This supersedes the two earlier security-review decisions on seen
+  addresses above.
+- Decision: the claim marker is still written before the first owner, and removed again when that owner cannot be
+  stored, so a failed write leaves the claim open; troubleshooting names `activeagent claim-reset` for a marker left
+  by a stop in between.
+- Decision: the `passkeys.json` lock removes a stale lock only if its inode is still the one judged, as the audit
+  log's lock does. The agent's path does not wait at all (not even an async 1 s): the sign-in and approval code is
+  synchronous, and the CLI holds the lock for milliseconds, so a held lock answers `503 busy, try again` with
+  `Retry-After: 1` at once. The CLI still waits up to 5 s.
+- Decision: `/ca.crt` and `/ca.mobileconfig` are built once when the certificate loads (and again when it changes),
+  not at each request, and take a token from the per-address request bucket like every other request (429 past it).
+- Decision: the audit budget keeps: the first of each reason per hour (per key, or naming none), a key's first per
+  minute, up to 3 per key and address an hour (256 addresses a key), up to 60 per reason an hour for entries naming
+  no key, the minute summary with counts and the most recent addresses and keys, and one byte cap a UTC day for each
+  pool (8 MiB naming a key, 8 MiB not, 1 KiB an entry) with `audit.ceiling` once an hour. Removed: the firsts'
+  quarter pool, the per-reason eighth, the per key and address day cap, the absolute ceiling (`overAbsolute`), the
+  per-key minute allowance (30) and the 200 a minute and 2000 an hour ceiling for unkeyed entries. Firsts are not
+  written past the cap: the reasons and keys are bounded, but their product a day is not small. Worst case a day:
+  16 MiB detailed, 1440 summaries of at most about 13 KB (measured with 300 long reasons, 128 keys and 64 Ki IPv6
+  prefixes), 24 ceiling entries of about 2 KB: about 35 MB. A flood naming one key can use up the keyed pool for the
+  day; other keys' failures are then in the summaries only (accepted for one cap).
+- Decision: the sign-in "crowded" mode (`AUTH_NEW_TRACKED_PER_MINUTE` 60, `AUTH_UNTRACKED_PER_MINUTE` 30) is folded
+  into the shared budgets: every failure enters the table, and the shared finish (120) and begin (240) budgets bound
+  how fast new addresses arrive. Kept: per-address begin, finish and failure limits, the challenge cap with half for
+  known sources, and the failure table's oldest-first eviction, counted. The flood tests still hold: a million
+  begins leave a known and (the next minute) a fresh owner able to sign in, and a full table locks out no new address.
+- Decision: the reserved connection pool (`reservedConnections`, 64) is removed. Kept: the local pool for loopback
+  and trusted proxies, `maxConnections`, the per-address cap (four times for an exact address with a live session),
+  the per-/48 cap, connection lifetimes and `maxRequestsPerSocket`. With the general pool full, a signed-in owner's
+  new connection waits like any other; `allowFrom` is the control for a reachable address.
+- Decision (FINAL design of the sign-in limits; judge later findings against this line): per client address key
+  (IPv6 by /64) 10 begins and 10 finishes a minute and 20 failures an hour (then refused to the end of the hour,
+  cleared only by a restart); begins from addresses that are not known share 240 a minute and at most 512 of the
+  1024 challenges; finishes share 120 a minute, with a second 120 for known sources (loopback, trusted proxies, exact
+  addresses with a live session); the failure table holds 4096 addresses, a new one replaces the entry with the fewest
+  failures (oldest first, counted as `failuresEvicted`), an entry at the failure limit is never evicted, and a table
+  full of lockouts takes no new address (which still meets the shared budgets, never a refusal). Known limits: new
+  addresses share budgets with an attacker during a large distributed flood, and a shared address is locked out with
+  whoever fails behind it; `allowFrom` or a front proxy or firewall is the control for a reachable node.
+- Decision (FINAL design of the audit budget; judge later findings against this line): unauthenticated refusals and
+  failed sign-ins are tallied per (reason, key, address); first entries (a reason's first in the hour, per key or
+  naming none, and a key's first in each minute) are written; others: per key, 3 per address an hour (256 addresses)
+  and 60 per key an hour; naming no key, the first per address and reason, 60 per reason an hour, 30 a minute and
+  250 an hour for all; then one cap a UTC day per pool (8 MiB keyed, 8 MiB not, 1 KiB an entry), of which 25% only
+  first entries may use; `audit.ceiling` once an hour when a cap stops an entry; a `refused.summary` each minute that
+  dropped anything. Worst case about 35 MB a day (16 MiB detailed, 1440 summaries of at most about 13 KB, 24 ceiling
+  entries). Known limits: naming several pinned keys every minute can use up the keyed reserve (1440 firsts a key a
+  day), then only summaries are written; a flood of one reason uses up its own hour; on the unkeyed pool one reason
+  can use up the shared 30 a minute and 250 an hour, so other reasons' per-address detail beyond their first is lost
+  in that time (accepted: firsts, a key's first per minute and the summaries still carry it). Supersedes the 2026-12-22 line
+  above that removed the firsts' reserve.
+- Decision (connection limits, as final): a distributed source can fill the general connection pool, and a signed-in
+  owner's new connection then waits like any other; connections already open keep working (sessions on them too),
+  and the local pool keeps loopback and trusted proxies reachable. `allowFrom`, or a front proxy or firewall, is the
+  stated requirement for a node reachable from the internet (remote.md and security.md use the same words). An
+  agent listening off loopback with `allowFrom` unset warns once at start on stderr, writes `listen.exposed` (address,
+  tls mode, allowFrom unset), and shows `exposedWithoutAllowFrom` in `/o/status` and an Access tile on Status.
+- Decision: the sign-in failure reasons the log names are a fixed list (`LOGGED_REASONS`: the sign-in code's own and
+  the WebAuthn checks an owner may need to tell apart); any other is `passkey not accepted`. The learned set of up to
+  128 reasons is removed.
+

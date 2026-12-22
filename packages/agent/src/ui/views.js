@@ -5,8 +5,8 @@
 
 // ---- tabs
 let view = "status";
-const VIEWS = ["status", "live", "explorer", "entry"];
-const SECTION = { status: "dash", live: "live", explorer: "explorer", entry: "entry" };
+const VIEWS = ["status", "live", "explorer", "entry", "updates"];
+const SECTION = { status: "dash", live: "live", explorer: "explorer", entry: "entry", updates: "updates" };
 
 function signedIn() {
   $("tabs").hidden = false;
@@ -16,6 +16,7 @@ function signedOut() {
   $("tabs").hidden = true;
   for (const v of VIEWS) $(SECTION[v]).hidden = true;
   liveStop();
+  updatesClose();
 }
 function showView(next, focus = true) {
   view = next;
@@ -27,6 +28,8 @@ function showView(next, focus = true) {
   if (view === "live") liveStart();
   else liveStop();
   if (view === "explorer") exOpen();
+  if (view === "updates") updatesOpen();
+  else updatesClose();
   if (focus) $(SECTION[view]).focus?.();
 }
 for (const v of VIEWS) $(SECTION[v]).tabIndex = -1;

@@ -23,7 +23,7 @@
 
 import { ActiveDSConnect, ActiveOptions } from "@activeledger/activeoptions";
 import { ActiveCrypto } from "@activeledger/activecrypto";
-import { ActiveLogger, ActiveTiming } from "@activeledger/activelogger";
+import { ActiveLogger, ActiveTiming, JsonLog } from "@activeledger/activelogger";
 import { Home } from "./home";
 import { Neighbour } from "./neighbour";
 import { ActiveProtocol } from "@activeledger/activeprotocol";
@@ -165,6 +165,10 @@ class Processor {
 
     // Now we can parse configuration
     ActiveOptions.parseConfig();
+
+    // The same log format as the host (log.format, decided once here, from the config file only); the host
+    // process has already warned about a value it does not use
+    JsonLog.configure(ActiveOptions.fetch(false)?.log, { warn: false });
 
     // Enable Extended Debugging
     ActiveLogger.enableDebug = ActiveOptions.get<boolean>("debug", false);
@@ -682,23 +686,30 @@ class Processor {
     if (this.unhandledRejectionListening) return;
     this.unhandledRejectionListening = true;
     process.on("unhandledRejection", (reason: Error) => {
-      const handlers = Object.values(this.unhandledRejection);
-      if (!handlers.length) {
-        // Nothing is in flight to blame (a contract's late rejection after its
-        // transaction was cleared, or one in idle time). Say so rather than
-        // swallow it.
-        ActiveLogger.error(reason, "UnhandledRejection (no transaction in flight)");
-        return;
-      }
-      for (const handler of handlers) {
-        // One transaction's handler failing must not stop the others hearing it
-        try {
-          handler(reason);
-        } catch (error) {
-          ActiveLogger.error(error, "UnhandledRejection handler failed");
-        }
-      }
+      // Most often a contract's: never a code in a JSON log line
+      JsonLog.fromContract(reason);
+      // Handled as the node, not inside the context of the code that rejected: the reason itself stays marked
+      JsonLog.asNode(() => this.onRejection(reason));
     });
+  }
+
+  private onRejection(reason: Error): void {
+    const handlers = Object.values(this.unhandledRejection);
+    if (!handlers.length) {
+      // Nothing is in flight to blame (a contract's late rejection after its
+      // transaction was cleared, or one in idle time). Say so rather than
+      // swallow it.
+      ActiveLogger.error(reason, "UnhandledRejection (no transaction in flight)");
+      return;
+    }
+    for (const handler of handlers) {
+      // One transaction's handler failing must not stop the others hearing it
+      try {
+        handler(reason);
+      } catch (error) {
+        ActiveLogger.error(error, "UnhandledRejection handler failed");
+      }
+    }
   }
 
   /**

@@ -160,8 +160,51 @@ See [Restoring a node](restore.md) for what these mean in practice.
 | `contractCheckTimeout` | How often a running contract is checked against its timeout, in ms. | `10000` |
 | `ipcBatching` | Experimental. Send runs of peer broadcasts to a worker as one message. Measured no gain on one machine; it may help where nodes are on separate machines. | `false` |
 | `ipcSerialization` | Experimental. `"advanced"` sends messages between a node and its workers as V8 structured clones instead of JSON. It keeps `undefined` keys and dates that JSON drops, so it is not a drop-in change. Measured no gain. Anything else means JSON. | `"json"` |
+| `log.format` | `"json"` writes the node's log as one JSON object per line instead of coloured text. See [JSON log lines](#json-log-lines). | `"text"` |
+| `log.file` | With `log.format` `"json"`: the file the lines are appended to, instead of standard output. | none |
+| `dashboard.enabled` | Writes the reduced `owner/config.public.json` that the node dashboard's agent reads. See [Turn it on](../dashboard/enable.md). | `false` |
+| `dashboard.exposeVolatile` | Lets the dashboard show volatile data, only while the node is running and its audit chain is intact. See [what is hidden](../dashboard/using.md#what-is-hidden-by-default). | `false` |
+| `dashboard.publicConfig` | Where the reduced config is written. | `owner/config.public.json` |
 
 The generated file also carries `CORS` and `experimental`. Nothing reads them; the node always allows cross-origin requests.
+
+## JSON log lines
+
+Off by default. With no `log` section, or `"format": "text"`, the node logs exactly as before: the same text, the same bytes, and no extra work per line. Contracts see no difference in either format: they get the same `ActiveLogger` as before, with the same methods, the same `fatal()` errors and the same exceptions. To turn it on:
+
+```json
+"log": { "format": "json", "file": "log/activeledger.jsonl" }
+```
+
+Each line is one JSON object:
+
+```json
+{"ts":"2026-12-21T10:15:02.114Z","level":"ERROR","pid":48211,"msg":"Failed to rebroadcast","code":"1610","data":{"code":1610,"umid":"..."}}
+```
+
+| Field | What it holds |
+|---|---|
+| `ts` | When, as an ISO 8601 time in UTC |
+| `level` | `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR` or `FATAL` |
+| `pid` | The process that wrote it: the node's main process or one of its workers, as the text line's `(Activeledger/<pid>)` |
+| `msg` | The message, as the text line has it (line breaks and quotes escaped by JSON, so a message cannot start a line of its own) |
+| `code` | Only when the logged object has a `code` (or `error.code`) that is one of the engine's own error codes (`950`, `1000` to `1800`, such as `"1610"`) or a system error name (such as `"EADDRINUSE"`), as a string. Never on a contract's line, and never from anything a contract threw or rejected with, even when engine code logs it. Many errors are logged without one, so a missing `code` does not mean a line is harmless |
+| `data` | The logged object, when a message is logged with it, as the text line prints it (an error shows only its own fields, such as `code`) |
+| `vm` | `true` when the line was written while contract code ran (or from a timer, promise or listener it started), with code from a contract's folder on the stack (a getter or `toJSON` of something a contract returned, run later by the node), or is about an error or rejection that came out of contract code. Such a line has no `code`, and neither has a line whose origin cannot be worked out; its object stays under `data`, so a contract cannot raise a code the updater's health gate or the dashboard counts |
+| `stack` | Trace lines only (`debug` on) |
+| `truncated` | When `msg` or `data` was longer than 65,536 characters and was cut there: `["msg"]`, `["data"]` or both. A cut `data` is kept as text |
+
+- The format is decided once, when each process starts, from the `log` section of the config file (never from a command line flag). A change needs a restart; `activeledger reload` does not change it.
+- A `log` value the node does not use (not an object, a `format` other than `"text"` or `"json"`, or `file` without `"format": "json"`) is ignored with one warning, and the node logs text. Only `"format": "json"` with a `file` that cannot be used stops the node from starting.
+- It covers the node's main process and its workers. The self-hosted database and the restore engine are separate programs and keep writing text to standard output.
+- Without `file`, the lines go to standard output. They never go through the start-up progress display, so during start-up they may be printed between its lines.
+- What the JSON lines need (where they are written, how a contract's line is told apart, the built-in functions they use) is fixed when the process starts and kept out of contract code's reach. Contract code that assigns `ActiveLogger.log`, `sink`, `isVMRuntime` or `enableDebug` changes what its own calls do, as it does with text lines, but not how the node's own lines are written. Replacing built-in methods (`Array.prototype`, `String.prototype`, `JSON`, `Error.captureStackTrace` and the like) does not change them either; while something is added to `Object.prototype` or `Array.prototype` that JSON could pick up (`toJSON`, `vm`, `code`, `error`), lines get no `code`.
+- One difference between the formats concerns hostile contracts only: with text lines, contract code that sets `ActiveLogger.log` to something that is not a function (`undefined`) breaks every later log call in that worker process, the node's own included, and one that redefines it with `Object.defineProperty` takes over every later call. With JSON lines, the first only breaks the contract's own calls, and the second throws in the contract. On a network where some nodes log JSON and others text, such a contract can therefore make the nodes behave differently. Honest contracts are not affected.
+- The node's own default namespace contracts (`default_contracts/`) are trusted: what they log keeps its `code`. Work the node does for a contract (reading a volatile or a stream it asked for, handling an unhandled rejection) also logs as the node. Contracts run in the node's process, so one that writes to the log file itself is not stopped by this; the updater reads codes only from lines in the engine's shape, and a node that runs contracts it does not trust should not rely on its log for the health gate.
+- With `file` (a path relative to the node's folder, or absolute), the node opens it for appending when it starts. A new file is created mode 0640, owned by the node's user; an existing file keeps its mode. It is never opened through a symbolic link, and anything other than a regular file (a folder, a FIFO, a device) is refused without waiting on it: the node does not start, and says why.
+- Each line is written whole, however many writes that takes. If a write fails part way (a full disk), the next line starts on a line of its own, so the cut line does not run into it; readers skip a line that is not JSON.
+- The node does not rotate the file, and any rotation works. With `logrotate`, both the default (the file renamed, with or without `create`) and `copytruncate` work: the node checks the path at most every 5 seconds, and after a failed write, and opens it again when another file (or none) is there, with the same checks. So within 5 seconds of a rotation the lines go to the new file, where the agent and the updater read them. A symbolic link put at the path is not followed; the node keeps writing to the file it has open.
+- The agent reads the lines as JSON only when the node's public config (written with `dashboard.enabled`) says `log.format` is `"json"`; the updater only when its config has `node.logFormat: "json"`. For the dashboard's agent to read it (`log` in `agent.json`), put the file in a folder the node's user owns with group `al-agent` and mode 2750 (setgid), as the `owner/` folder is in [Turn it on](../dashboard/enable.md). New files then take the group `al-agent`, and 0640 lets the agent read them. The updater's [health gate](../dashboard/updates.md#the-health-gate) reads the same file as `node.log`.
 
 ## After the network is asserted
 

@@ -1,0 +1,153 @@
+# Troubleshooting
+
+The refusals you are most likely to meet, with the cause and what to do. Each message is what the software prints or sends, so search this page for it.
+
+!!! note
+    Entries marked "5.15.0" apply only from that release, which added passkeys, approvals, HTTPS and the updater. 5.14.0 has the agent, its start checks and owner keys.
+
+## The agent will not start
+
+The agent checks the machine at start and refuses on any failure. The full list, with fixes, is in [What the agent checks at start](enable.md#what-the-agent-checks-at-start). The messages you will see most:
+
+| Message | Cause and fix |
+|---|---|
+| `activeagent is off. Set "enabled": true in its config file to start it.` | The config does not say `"enabled": true`, or the file was not found at the `--config` path. A missing file means the defaults, which are off |
+| `the agent must not run as root; run it as its own user (al-agent)` | Start it as `al-agent`: `sudo -u al-agent activeagent start ...` |
+| `the agent holds capabilities (...); it must hold none` | The service was started with capabilities. In systemd, set `CapabilityBoundingSet=` empty and run as a plain user |
+| `the agent's config file (...) or its folder is writable by the agent's user` | Own the config as root, mode 0640, in a folder `al-agent` cannot write |
+| `the agent's user is not in the al-agent group` | Add `al-agent` to the group; the owner folder is read through it |
+| `the node's identity file (.identity) is readable by the agent's user; it must not be` | `chmod 600 .identity` and keep `al-agent` out of the node's group. Same for `config.json` |
+| `the node's identity file (.identity) was not found, so it cannot be checked; check nodeDir` | Check `nodeDir`, and that `al-agent` can pass through the node's folder (search permission on it and the folders above). Also check the file's own modes. Only for a node that really has no such file use `--skip-identity-check`. It is a weaker setup, because the agent can then no longer show you that it cannot read the key |
+| `the owners file (...), or a folder above it (up to /) is writable by the agent's user` | Something above the owners file, as far up as `/`, is writable by `al-agent`. Fix its owner or mode |
+| `the owner folder (owner) was not found; check nodeDir` | Create `owner/`, or fix `nodeDir`. It is made by you in [step 1](enable.md#1-give-the-agent-its-own-user-and-folders) |
+| `host ... is not loopback; set allowPrivateBind to listen on a private address` | The agent listens on loopback only. A private address needs `allowPrivateBind: true`. A public address, or every interface, is never allowed |
+| `host ... is not loopback and tls is off` (5.15.0) | Off loopback the agent listens only over HTTPS. Turn on `tls`: see [HTTPS from the agent](remote.md#https-from-the-agent) |
+| `port in ... must be a number from 1 to 65535`, `allowHosts in ... must be an array of strings` | Fix the type in the config. A string for a list is refused |
+| `rpId must be a lower-case host name...`, `origin must be https`, `rpId is set but origins is empty` (5.15.0) | The passkey settings do not agree. See [Passkeys](signin.md#passkeys) |
+
+## The page will not open or read
+
+| What you see | Cause and fix |
+|---|---|
+| `421 unknown host` | The page was opened with a `Host` the agent does not know. Over a tunnel to a local port other than 5265, add it: `"allowHosts": ["localhost:9443"]` |
+| The sentence says "This browser has no key yet", or "This browser's key is not pinned at the node yet" | Make a key and run `owner-add`, as in [Pin your first owner key](enable.md#6-pin-your-first-owner-key). A different host name or port is a different browser origin, so a different key |
+| `401 {"error":"unauthorised"}` | The key is not pinned, or the request is stale. A signature is valid for 60 seconds. Check the clocks of the browser's device and the node, and that the key hash the page shows is in `owner/owners.json` |
+| `401`, with a signature for another agent | The page signed for a different agent id. You restored or copied the node folder. Delete `agent/agent-id` on the copy and press **Use this agent** |
+| A warning with **Use this agent** | The agent's id changed since this browser last saw it. Press it only if you know why |
+| `403 forbidden` | The request had an `Origin` other than the agent's own, or a body where none is allowed. From 5.15.0, also a request for which the owner's role is missing: for example, an update or approval route used by an owner without the `approve` role |
+| `403 volatile data is not exposed on this node` | The request names volatile data. See [what is hidden](using.md#what-is-hidden-by-default) |
+| `403 volatile data is not shown while the audit log's chain is broken` | The audit log's chain is broken. See below |
+| `404 not one of this node's databases` | The Explorer asked for a database that is not in the node's public config |
+| `409 the public config is from before the node's last start...` | The node was restarted and has not written the public config again, or is not running. Start the node |
+| `404 this node's own entry was not found in its neighbourhood` | Copy our entry found no neighbourhood entry whose `host:port` is the node's `host`. See [Copy our entry](using.md#copy-our-entry) |
+| `404 no public config; set dashboard.enabled in the node config` | `dashboard.enabled` is not `true` in the node's `config.json`, or the node has not been restarted since |
+| `429 too many copies in a minute` | At most 10 copies of the entry a minute for each owner |
+| `429` on Live | At most 8 viewers in all, at most 2 for one owner key, and at most 10 Live sessions started a minute for one owner. Close another tab, or wait |
+| `503 audit log is busy` | Another process holds the audit lock. Only the agent should write that file; check that two agents are not running on it |
+| Status says the node is down | The node's status could not be read, or the last good read is over 15 seconds old. Check the node, and that `node` in the agent config points at its API on loopback |
+| Live says "reconnecting" | The store did not answer within 10 seconds. It asks again while someone is watching |
+
+### The audit log's chain is broken
+
+A banner at the top says "The audit log's chain is broken". Volatile data is not shown and, from 5.15.0, no change can be approved (HTTP 423). On the host, run:
+
+```bash
+sudo -u al-agent activeagent audit-verify --config /etc/activeledger/agent.json
+```
+
+It names the file, line and sequence of each break. A break can mean a line was edited, a file was removed, or a segment was moved to an archive: see [Keeping it](security.md#size-and-keeping-it). Find out which before you carry on. If it was an archive move you did on purpose, the break at the first kept segment is expected.
+
+### The page warns about the head going backwards
+
+The page remembers the last head of the log it saw. A warning means the head went backwards, or the log starts from a different first entry: lines were removed from the end, or the agent's folder was restored from an older copy. Find out why, then press **Acknowledge**.
+
+## HTTPS
+
+| What you see | Cause and fix |
+|---|---|
+| `tls.hostnames must name at least one host name when tls is on`, `tls has unknown keys (...)`, `tls.hostnames entries must be lower-case DNS names...` | Fix the `tls` section. Names have no scheme, port or wildcard; IP addresses go in `addresses` |
+| `the tls folder (...) is open to group or others` or `does not belong to the agent's user` | `agent/tls` must be a folder of `al-agent`, mode 0700. Remove it to let the agent make it again |
+| `the key file (...) is readable or writable by group or others` | `"files"` mode: `chmod 600` the key, owned by `al-agent` |
+| `tls file refused: ... is writable by group or others` or `belongs to another user` | A certificate file, or a folder above it up to `/`, is not root's or `al-agent`'s, or others can write it. Fix its owner or mode |
+| `the key (...) does not match the certificate (...)`, `does not cover node.example`, `expired on ...` | The files do not belong together, or the certificate lacks a name in `hostnames` or `addresses`, or has expired. Install the right pair |
+| `tls certificate refused, the one in use is kept` | New files failed a check after `SIGHUP` or a change. The agent keeps serving the previous certificate; the audit log has a `tls.certificate` entry with the reason |
+| `systemd passed 2 sockets; the agent takes exactly one` | Give the `.socket` unit one `ListenStream=` |
+| `the socket systemd passed is not a TCP socket`, or the socket's address is refused | Use `ListenStream=<private address>:443`, not a bare port (that listens on every interface) |
+| The browser warns that the connection is not private, in `"local-ca"` mode | The device does not trust the CA yet, or trusts an older one. Install the CA (on iOS, also switch on full trust in **Certificate Trust Settings**), checking its fingerprint against `tls-info`. If the device already trusted this node's CA, look for a `tls.ca` entry in the audit log: a new CA means installing it again; none means something else is answering, so do not sign in |
+| `NEW LOCAL CA for HTTPS` at start, or a `tls.ca` entry in the audit log | The agent made a new CA: the first start, the CA near its end, a name outside its constraints, a `ca.key` it could not use, `caKey: "discard"`, or `tls-rotate-ca`. Install the new CA on every device and remove the old one |
+| `tls.caKey must be "keep" or "discard"`, `tls.caKey is used in local-ca mode only` | Fix the `tls` section |
+| `tls-ca-export needs tls.mode "local-ca"`, `no local CA yet` | Set `"mode": "local-ca"` and start the agent once, so it makes the CA |
+| `tls-ca-export` fails with `EEXIST` | It never writes over a file: choose another `--out` name or remove the old file |
+| The browser warns that the connection is not private, in `"self-signed"` mode | Expected with `"self-signed"` (use it on a network you control only). Compare the SHA-256 fingerprint in the browser's own certificate details (not the one on the page) with `activeagent tls-info` before you go on |
+| The browser warns again on a device that used to open the page | The certificate changed: renewed (30 days before expiry), or `hostnames` or `addresses` changed. Compare with `tls-info` and look for a `tls.certificate` entry in the audit log. If the fingerprints differ, do not sign in |
+| `421 unknown host` over HTTPS | The name or port in the address bar is not in `tls.hostnames` or `tls.addresses` on the port the agent listens on |
+| `403 forbidden` on sign-in over HTTPS | The page's origin is not `https://` on a configured name and port. Open the page by a name in `tls.hostnames` |
+| Passkeys are not offered on an IP address | Passkeys need a host name. Open the page by its name |
+| A browser refuses `https://...` for a year after you left `"files"` | `"files"` mode sends HSTS. Keep a trusted certificate on that name, or use another name |
+
+## Sign-in and approvals
+
+| What you see | Cause and fix |
+|---|---|
+| The page offers a browser key only | `rpId` and `origins` are not set. Over a tunnel: `"rpId": "localhost"` and `"origins": ["http://localhost:5265"]` |
+| Sign-in is refused after a few tries | The rate limit: 10 a minute for an address, and 20 failures in an hour refuses the address for that hour (for everyone behind a shared address). Wait, restart the agent to clear the counts, or fix the proxy so the agent sees the client's address (`trustedProxies`) |
+| `Claim this node` is not offered | The claim is open only while `claimHash` is set, no passkey owner exists, the secret has not been used, and `agent/claim.used` is absent. If the owners were lost (`passkeys.json` deleted), set a new `claimHash` and run `activeagent claim-reset` as the agent's user; see [Signing in](signin.md) |
+| The claim failed after the secret was accepted, and now the page says the owners were lost (`ownersLost`) | The first owner could not be written to `passkeys.json` (a full disk, a lock held too long). The agent removes `agent/claim.used` again when that write fails, so normally the claim stays open; if the marker is still there (the agent stopped in between), set a new `claimHash` and run `sudo -u al-agent activeagent claim-reset --config <agent config>`, then claim again with the new secret |
+| `503` busy, try again | Another writer (`activeagent owner-confirm`, `claim-reset`) held `passkeys.json` at that moment. Try again |
+| `401 sign in with a passkey first` | Approval and update routes need a passkey session, not an owner key |
+| `403 this owner does not have the approve role` | The owner was invited with `read` only |
+| Refused with `409` and a time | The action is outside every action window. The time is the next opening. Wait, or use [break-glass](signin.md#break-glass) |
+| An approval says it is not accepted any more | Approvals are used once and expire five minutes after the first grant. Begin a new one |
+| A second owner is needed | `approvalThresholds` (agent) or `approvals.thresholds` (updater) names more than one. Another owner with the `approve` role must approve. After the last grant, wait `approvalCancelSeconds` |
+| An action needs more approvers than the node has | The threshold is higher than the number of owners with `approve`. Lower it, or invite another owner |
+
+## The updater
+
+The updater's refusals have a code. They show in the Updates tab, in the updater's log, and in the agent's audit log as `update.step`.
+
+| Code | Cause and fix |
+|---|---|
+| `HALTED` | An earlier run could not finish or roll back. Check the node, then `activeupdate clear-halt` on the host: see [A halted updater](updates.md#a-halted-updater) |
+| `CLOCK` | The host's clock ran ahead and was set right. Wait until real time passes the highest time the updater saw, or run `activeupdate clear-clock` |
+| `BUSY` | Another update is running, or holds the run lock |
+| `DOWNGRADE` | The release is not newer than what is installed, or the installed version is unknown or not `x.y.z`. On a fresh host list the component in `firstInstall`, then remove it after |
+| `BELOW_MINIMUM` | The release is below `catalog.minVersions` |
+| `BUILD` | The release needs a higher `build` than the node runs, or return to previous would go to a release that cannot run at this build. A build raise is its own action, and is never done by the updater |
+| `NO_PREVIOUS` | There is no earlier release recorded for the component |
+| `NOT_IN_CATALOG` | The approved component, version, target and hash are not in the signed catalog |
+| `WRONG_TARGET` | The entry is for another platform than the config's `target` |
+| `REVOKED` | The release is in the catalog's `revoked` list |
+| `EXPIRED`, `NOT_YET` | The entry is outside its `validFrom` and `validUntil`, or the catalog has expired or is not yet valid |
+| `SEQUENCE` | The catalog's sequence is lower than one already seen, or the same sequence with other content. Publish a catalog with a higher sequence |
+| `SIGNATURE` | A catalog signature, or an operator attestation, does not verify. Check a catalog with `activeupdate catalog-verify` |
+| `THRESHOLD` | A catalog has fewer valid signatures from pinned signers than `catalog.threshold`, or an approval has fewer verified owners than `approvals.thresholds` needs. Only credentials pinned in `approvals.approvers` count |
+| `REPLAY`, `MISMATCH`, `CANCEL_WINDOW` | The approval was used already, differs from what the updater would run, or is still inside its cancel window. A used approval for a release that is now installed is refused as `DOWNGRADE` first: the catalog entry is checked before the approval |
+| `URL_CHECKSUM` | A release link's `#sha256=` is not the hash of an entry in the signed catalog. A link that is not in the catalog is never accepted |
+| `OUTSIDE_WINDOW`, `OUTSIDE_SLOT` | The action window, or this node's slot in the roll, is closed. Try in the window, or use break-glass (not for a slot) |
+| `NOT_APPROVED` | The approval is not in the approved state |
+| `TOO_LATE` | A cancel came after the update reached apply. It finishes, or rolls back, on its own |
+| `HEALTH_FAILED`, `APPLY_FAILED` | The new release did not come up, and the node was switched back. See the updater's log for the step |
+| `ROLLBACK_FAILED` | The node could not be switched back. The run is `halted` |
+| `FULL` (503) | The updater's nonce store is full or the disk is. Free space, and check `stateDir` |
+| `UNAUTHORISED` | An updater on a port needs the secret as a bearer token: check `updaterSecretFile` |
+| `INTEGRITY` | The downloaded tarball's sha512 is not the catalog entry's `integrity`. The run ends `refused` at stage, with nothing changed. Check the entry against `npm view <package>@<version> dist.integrity`, and that `registry` is the registry the catalog was made for |
+| `INSTALL` | `npm ci` failed in the new folder; the updater's log has the end of npm's output. `no npm-shrinkwrap.json`: the release does not ship one and cannot be installed by the updater. `does not resolve to`: a dependency in the shrinkwrap names another registry than `registry`; for an engine release naming `https://codeload.github.com/...`, add `"registryExtraHosts": ["codeload.github.com"]` to the config. `EINTEGRITY` on a codeload.github.com URL: GitHub's archive of that commit no longer has the bytes the shrinkwrap pinned; nothing changed on the node, and the release holder must make the shrinkwrap again. `self-signed certificate` or `unable to get local issuer`: the `npmrc` needs `cafile=` for a private registry's CA (`registryCa` is not read by npm). `double-loading config`: an older updater gave npm the `npmrc` as both user and global config, which npm 11 refuses; update the updater |
+
+### The updater will not start
+
+It checks its config before it starts, and prints the reason:
+
+| Message | Fix |
+|---|---|
+| `the updater must not run as root` | Run it as the node's user |
+| `approvals.approvers must pin at least one credential ...` | Run `activeupdate approver-add` and add the line to the config. If it answers `no credential <id>`, the agent has not written the passkey copy since that passkey was registered: an older agent wrote it only when it started, so restart the agent once |
+| `catalog.minVersions.engine must be x.y.z` | Every npm component needs a pinned minimum |
+| `node.log and at least one health.logFailCodes entry are required` | The health gate reads the node's log |
+| `node.logFormat must be "json" ...` | Set `log.format` `"json"` and `log.file` in the node's config, `node.log` to that file and `node.logFormat` to `"json"` |
+| `node.pidFile is required` | Set `node.pidFile`, or set `health.ownerCheck` to `false` and accept the weaker check |
+| `target is required`, `nodeId is required` | Both must be set |
+| `tcpSecret (32 characters or more) is required when no socket is set` | An updater on a port needs a secret. The Unix socket is recommended instead |
+| `registry must be https`, `catalog.url must be https` | Only HTTPS |
+| `registryExtraHosts must be a list of host names ...` | Host names only: `["codeload.github.com"]`, no `https://`, port or `*` |
+| Health gate never sees a code you listed | `node.log` must be the engine's JSON log file (`log.format` `"json"`, `log.file` in the node's config); text lines and lines a contract writes are not read |
+| A file or folder reported as unsafe | The config, `npmrc`, profile, catalog file, CA file or a handler, or a folder above it, is writable by the updater's user, or is not owned by root. Fix the owner and mode, as root |

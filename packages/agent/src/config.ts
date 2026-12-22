@@ -25,6 +25,8 @@ import * as fs from "fs";
 import * as net from "net";
 import * as path from "path";
 import { readPlainFile } from "./safefile";
+import { ActionWindows, parseActionWindows } from "./windows";
+import { TLS_DEFAULTS, TlsConfig, parseTls, tlsOn } from "./tls";
 
 /**
  * The agent's own settings, from `agent/config.json` next to the node. The
@@ -66,6 +68,66 @@ export interface AgentConfig {
   group: string;
   /** The file this config was read from; the agent's user must not be able to write it */
   configFile?: string;
+  /** Passkeys: the WebAuthn relying party id (the public hostname); "" turns passkey login off */
+  rpId: string;
+  /** Page origins a passkey may be used from, such as "https://node.example"; each host is also answered as a Host value */
+  origins: string[];
+  /** Loopback addresses of the TLS proxy in front of the agent: only from these is X-Forwarded-For read */
+  trustedProxies: string[];
+  /** When set, only client addresses or ranges listed here are answered; any other connection is closed before login */
+  allowFrom: string[];
+  /** When state-changing actions may be approved or applied (host config only) */
+  actionWindows?: ActionWindows;
+  /** A file next to this config that opens the windows until a time; the agent's user must not be able to write it */
+  actionWindowsBreakGlass: string;
+  /** Owners whose step-up approval an action needs, by action name; 1 when not listed */
+  approvalThresholds: Record<string, number>;
+  /** Time after a two-owner approval during which any owner can cancel it before it is applied */
+  approvalCancelSeconds: number;
+  /** Allows the harmless `test-noop` approval action */
+  enableTestNoop: boolean;
+  /** sha256 (hex) of the one-time claim secret the install step made; the first passkey is registered with it */
+  claimHash: string;
+  /** Passkey owners, their credentials and counters, written by the agent (in its own folder) */
+  passkeys: string;
+  /** The updater's Unix socket path, or its loopback URL (http://127.0.0.1:<port>); "" when there is no updater */
+  updater: string;
+  /** A copy of the passkey owners' public keys the agent writes for the updater (no counters, no sessions) */
+  updaterPasskeys: string;
+  /** How long a request to the updater may take */
+  updaterTimeoutMs: number;
+  /** For an updater on a loopback port: a file holding its shared secret, sent with every request */
+  updaterSecretFile: string;
+  /** HTTPS served by the agent itself (see tls.ts); off by default */
+  tls: TlsConfig;
+  /** Connections held at once, from all addresses; more are closed at once */
+  maxConnections: number;
+  /** Connections (and TLS handshakes) held at once from one client address key (an IPv6 prefix, see ipv6PrefixBits); four times this for an address with a live passkey session; loopback and trusted proxies are bounded by their pools instead */
+  maxConnectionsPerAddress: number;
+  /** Of maxConnections, kept for loopback and trusted proxies once the rest are taken; nothing else can use them */
+  localConnections: number;
+  /** IPv6 clients are counted by this prefix (one /64 is usually one site), for the connection and sign-in limits; IPv4 by the whole address */
+  ipv6PrefixBits: number;
+  /** IPv6 clients are also counted together by this shorter prefix (one /48 is usually one customer), against maxConnectionsPerAggregate */
+  ipv6AggregateBits: number;
+  /** Connections held at once from one ipv6AggregateBits prefix, except exact addresses with a live passkey session, loopback and trusted proxies */
+  maxConnectionsPerAggregate: number;
+  /** Requests answered on one connection before it is closed */
+  maxRequestsPerSocket: number;
+  /** A connection is closed after this long (once its request in hand is answered); Live streams are exempt, bounded by their own limits */
+  connectionLifetimeSeconds: number;
+  /** As connectionLifetimeSeconds, for an exact address with a live passkey session */
+  sessionConnectionLifetimeSeconds: number;
+  /** Authenticated requests (signed or with a session) from one client address key a second, on average, checked before the signature or session */
+  requestsPerSecond: number;
+  /** As many as this at once, before requestsPerSecond applies */
+  requestBurst: number;
+  /** Signature checks of all keys together a second; past it a signed request is answered 503 unchecked. Requests with an unpinned key, an old timestamp or a used one are refused before and never count */
+  signatureChecksPerSecond: number;
+  /** Signature checks for one pinned key a second */
+  signatureChecksPerKeyPerSecond: number;
+  /** When the audit log's segments and current file together pass this many bytes, an `audit.size` entry is written (once a day) and status shows it */
+  auditWarnBytes: number;
 }
 
 /** Skips the start check asks for; they come from command-line flags, never from the config file the agent can be given */
@@ -93,6 +155,129 @@ export const AGENT_DEFAULTS: AgentConfig = {
   windowSeconds: 60,
   acceptSignatureV1: false,
   group: "al-agent",
+  rpId: "",
+  origins: [],
+  trustedProxies: [],
+  allowFrom: [],
+  actionWindowsBreakGlass: "break-glass.json",
+  approvalThresholds: {},
+  approvalCancelSeconds: 60,
+  enableTestNoop: false,
+  claimHash: "",
+  passkeys: "agent/passkeys.json",
+  updater: "",
+  updaterPasskeys: "agent-share/passkeys.json",
+  updaterTimeoutMs: 10_000,
+  updaterSecretFile: "",
+  tls: TLS_DEFAULTS,
+  maxConnections: 1024,
+  maxConnectionsPerAddress: 32,
+  localConnections: 32,
+  ipv6PrefixBits: 64,
+  ipv6AggregateBits: 48,
+  maxConnectionsPerAggregate: 128,
+  maxRequestsPerSocket: 100,
+  connectionLifetimeSeconds: 60,
+  sessionConnectionLifetimeSeconds: 900,
+  requestsPerSecond: 20,
+  requestBurst: 40,
+  signatureChecksPerSecond: 500,
+  signatureChecksPerKeyPerSecond: 50,
+  auditWarnBytes: 256 * 1024 * 1024,
+};
+
+const isLocalHostname = (h: string) => h === "localhost" || h === "127.0.0.1" || h === "[::1]";
+
+/**
+ * The passkey and proxy settings: an rp id that is a host name, origins on
+ * https (http only on localhost) whose host is the rp id or under it,
+ * trusted proxies on loopback, allowFrom entries that are addresses or
+ * ranges, thresholds from 1 to 5. Returns the reason they cannot be used.
+ */
+export const loginConfigRefusal = (config: AgentConfig): string | undefined => {
+  const rpId = String(config.rpId ?? "");
+  if (rpId && !/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/.test(rpId)) {
+    return `rpId must be a lower-case host name without scheme or port (${rpId})`;
+  }
+  if (!Array.isArray(config.origins)) return "origins must be a list";
+  for (const origin of config.origins) {
+    let u: URL;
+    try {
+      u = new URL(origin);
+    } catch {
+      return `origin is not a URL (${origin})`;
+    }
+    if (u.origin !== origin) return `origin must be scheme, host and port only (${origin})`;
+    if (u.protocol !== "https:" && !(u.protocol === "http:" && isLocalHostname(u.hostname))) return `origin must be https (${origin})`;
+    if (!rpId || (u.hostname !== rpId && !u.hostname.endsWith(`.${rpId}`))) return `origin ${origin} is not on the rpId (${rpId || "not set"})`;
+  }
+  if (rpId && !config.origins.length) return "rpId is set but origins is empty";
+  if (!Array.isArray(config.trustedProxies) || !config.trustedProxies.every((a) => net.isIP(a) && isLoopbackAddress(a))) {
+    return "trustedProxies must list loopback addresses only";
+  }
+  if (!Array.isArray(config.allowFrom)) return "allowFrom must be a list";
+  try {
+    addressList(config.allowFrom);
+  } catch (e: any) {
+    return e.message;
+  }
+  for (const [action, n] of Object.entries(config.approvalThresholds ?? {})) {
+    if (!Number.isInteger(n) || n < 1 || n > 5) return `approvalThresholds.${action} must be a whole number from 1 to 5`;
+  }
+  const cancel = config.approvalCancelSeconds;
+  if (!Number.isInteger(cancel) || cancel < 0 || cancel > 3600) return "approvalCancelSeconds must be a whole number from 0 to 3600";
+  if (config.claimHash && !/^[0-9a-f]{64}$/.test(config.claimHash)) return "claimHash must be 64 lower-case hex characters";
+  if (!Number.isInteger(config.maxConnections) || config.maxConnections < 1 || config.maxConnections > 10000) return "maxConnections must be a whole number from 1 to 10000";
+  if (!Number.isInteger(config.maxConnectionsPerAddress) || config.maxConnectionsPerAddress < 1 || config.maxConnectionsPerAddress > config.maxConnections) {
+    return "maxConnectionsPerAddress must be a whole number from 1 to maxConnections";
+  }
+  if (!Number.isInteger(config.localConnections) || config.localConnections < 0 || config.localConnections >= config.maxConnections) {
+    return "localConnections must be a whole number from 0 to less than maxConnections";
+  }
+  if (!Number.isInteger(config.ipv6PrefixBits) || config.ipv6PrefixBits < 32 || config.ipv6PrefixBits > 128) return "ipv6PrefixBits must be a whole number from 32 to 128";
+  if (!Number.isInteger(config.ipv6AggregateBits) || config.ipv6AggregateBits < 16 || config.ipv6AggregateBits > config.ipv6PrefixBits) {
+    return "ipv6AggregateBits must be a whole number from 16 to ipv6PrefixBits";
+  }
+  if (!Number.isInteger(config.maxConnectionsPerAggregate) || config.maxConnectionsPerAggregate < config.maxConnectionsPerAddress || config.maxConnectionsPerAggregate > 10000) {
+    return "maxConnectionsPerAggregate must be a whole number from maxConnectionsPerAddress to 10000";
+  }
+  if (!Number.isInteger(config.maxRequestsPerSocket) || config.maxRequestsPerSocket < 1 || config.maxRequestsPerSocket > 10000) return "maxRequestsPerSocket must be a whole number from 1 to 10000";
+  if (!Number.isInteger(config.connectionLifetimeSeconds) || config.connectionLifetimeSeconds < 5 || config.connectionLifetimeSeconds > 3600) {
+    return "connectionLifetimeSeconds must be a whole number from 5 to 3600";
+  }
+  if (!Number.isInteger(config.sessionConnectionLifetimeSeconds) || config.sessionConnectionLifetimeSeconds < config.connectionLifetimeSeconds || config.sessionConnectionLifetimeSeconds > 28800) {
+    return "sessionConnectionLifetimeSeconds must be a whole number from connectionLifetimeSeconds to 28800";
+  }
+  if (!Number.isInteger(config.requestsPerSecond) || config.requestsPerSecond < 1 || config.requestsPerSecond > 1000) return "requestsPerSecond must be a whole number from 1 to 1000";
+  if (!Number.isInteger(config.requestBurst) || config.requestBurst < config.requestsPerSecond || config.requestBurst > 10000) return "requestBurst must be a whole number from requestsPerSecond to 10000";
+  if (!Number.isInteger(config.signatureChecksPerSecond) || config.signatureChecksPerSecond < 1 || config.signatureChecksPerSecond > 100000) {
+    return "signatureChecksPerSecond must be a whole number from 1 to 100000";
+  }
+  if (!Number.isInteger(config.signatureChecksPerKeyPerSecond) || config.signatureChecksPerKeyPerSecond < 1 || config.signatureChecksPerKeyPerSecond > config.signatureChecksPerSecond) {
+    return "signatureChecksPerKeyPerSecond must be a whole number from 1 to signatureChecksPerSecond";
+  }
+  if (!Number.isInteger(config.auditWarnBytes) || config.auditWarnBytes < 1024 * 1024) return "auditWarnBytes must be a whole number of at least 1048576";
+  const updater = String(config.updater ?? "");
+  if (updater && !path.isAbsolute(updater) && !/^http:\/\/(127\.0\.0\.1|\[::1\]):\d{1,5}$/.test(updater)) {
+    return "updater must be an absolute socket path or http://127.0.0.1:<port>";
+  }
+  return undefined;
+};
+
+/** Addresses and CIDR ranges as a BlockList; throws on an entry it cannot read */
+export const addressList = (entries: string[]): net.BlockList => {
+  const list = new net.BlockList();
+  for (const entry of entries) {
+    const [address, bits, extra] = String(entry).split("/");
+    const type = net.isIPv4(address) ? "ipv4" : net.isIPv6(address) ? "ipv6" : undefined;
+    const prefix = Number(bits);
+    if (!type || extra !== undefined || (bits !== undefined && !(Number.isInteger(prefix) && prefix >= 0 && prefix <= (type === "ipv4" ? 32 : 128)))) {
+      throw new Error(`allowFrom entry is not an address or range (${entry})`);
+    }
+    if (bits === undefined) list.addAddress(address, type);
+    else list.addSubnet(address, prefix, type);
+  }
+  return list;
 };
 
 /**
@@ -120,6 +305,15 @@ export const loadAgentConfig = (file: string, skips: ConfigSkips = {}): AgentCon
   config.enabled = raw.enabled === true;
   config.allowPrivateBind = raw.allowPrivateBind === true;
   config.acceptSignatureV1 = raw.acceptSignatureV1 === true;
+  config.enableTestNoop = raw.enableTestNoop === true;
+  config.actionWindows = parseActionWindows(raw.actionWindows);
+  try {
+    config.tls = parseTls(raw.tls);
+  } catch (e: any) {
+    throw new Error(`${e.message} in ${file}`);
+  }
+  const refusal = loginConfigRefusal(config);
+  if (refusal) throw new Error(`${refusal} in ${file}`);
   return config;
 };
 
@@ -149,11 +343,15 @@ export const isPrivateAddress = (host: string): boolean => {
 
 /**
  * Where the agent may listen: loopback, or a private address when the
- * config says so. Never every interface. Returns the reason it may not.
+ * config says so and the agent serves HTTPS itself. Never every interface.
+ * Returns the reason it may not.
  */
-export const bindRefusal = (config: Pick<AgentConfig, "host" | "allowPrivateBind">): string | undefined => {
+export const bindRefusal = (config: Pick<AgentConfig, "host" | "allowPrivateBind"> & { tls?: TlsConfig }): string | undefined => {
   const host = String(config.host ?? "");
   if (isLoopbackAddress(host)) return undefined;
+  if (!tlsOn(config.tls)) {
+    return `host ${host} is not loopback and tls is off; the agent listens off loopback only over HTTPS (set tls.mode)`;
+  }
   if (!config.allowPrivateBind) {
     return `host ${host} is not loopback; set allowPrivateBind to listen on a private address`;
   }

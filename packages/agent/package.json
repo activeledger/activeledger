@@ -45,7 +45,8 @@
   },
   "files": [
     "es",
-    "lib"
+    "lib",
+    "npm-shrinkwrap.json"
   ],
   "types": "./lib/agent.d.ts",
   "main": "./lib/agent.js",

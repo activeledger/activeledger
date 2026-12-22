@@ -7,14 +7,14 @@ import * as http from "http";
 import * as os from "os";
 import * as path from "path";
 import { ActiveCrypto } from "../packages/crypto/src";
-import { AGENT_DEFAULTS, AgentConfig, HostAccess, PROCESS_ACCESS, bindRefusal, loadAgentConfig, nodeRefusal, parseCaps, startRefusal } from "../packages/agent/src/config";
-import { OwnerAuth, addOwner, loadOwners } from "../packages/agent/src/auth";
-import { AuditLog, auditSegments } from "../packages/agent/src/audit";
+import { AGENT_DEFAULTS, AgentConfig, HostAccess, PROCESS_ACCESS, bindRefusal, loadAgentConfig, nodePath, nodeRefusal, parseCaps, startRefusal } from "../packages/agent/src/config";
+import { CALLER_FAILURES_PER_SECOND, OwnerAuth, SIGNATURE_RESERVE, addOwner, loadOwners } from "../packages/agent/src/auth";
+import { AuditBudget, AuditLog, auditSegments, ownersFromLog } from "../packages/agent/src/audit";
 import { Collectors, linuxStartMs, pidAlive } from "../packages/agent/src/collect";
 import { readPlainFile } from "../packages/agent/src/safefile";
 import { execFile, execFileSync } from "child_process";
 import { hash8, publicConfig, reduceConfig, reduceField, removePublicConfig, syncPublicConfig, writePublicConfig } from "../packages/agent/src/publicconfig";
-import { summariseLog } from "../packages/agent/src/logs";
+import { MAX_CODES, summariseLog } from "../packages/agent/src/logs";
 import { AGENT_ID_FILE, AgentServer, agentIdAt } from "../packages/agent/src/server";
 import { TxCounters } from "../packages/network/src/network/txcounters";
 
@@ -96,22 +96,26 @@ describe("Node agent (activeagent)", () => {
       expect(loadAgentConfig(file).port).to.equal(5266);
     });
 
-    it("listens on loopback by default and on a private address only when allowed", () => {
+    it("listens on loopback by default and on a private address only when allowed, and only over HTTPS", () => {
+      const tls = { ...AGENT_DEFAULTS.tls, mode: "self-signed" as const, hostnames: ["node.test"] };
       expect(AGENT_DEFAULTS.host).to.equal("127.0.0.1");
+      // Off loopback without tls: refused, allowPrivateBind or not
+      expect(bindRefusal({ host: "10.1.2.3", allowPrivateBind: true })).to.include("tls is off");
+      expect(bindRefusal({ host: "10.1.2.3", allowPrivateBind: true, tls: AGENT_DEFAULTS.tls })).to.include("tls is off");
       expect(bindRefusal({ host: "127.0.0.1", allowPrivateBind: false })).to.equal(undefined);
       expect(bindRefusal({ host: "::1", allowPrivateBind: false })).to.equal(undefined);
       expect(bindRefusal({ host: "localhost", allowPrivateBind: false })).to.equal(undefined);
       expect(bindRefusal({ host: "0.0.0.0", allowPrivateBind: false })).to.be.a("string");
-      expect(bindRefusal({ host: "0.0.0.0", allowPrivateBind: true })).to.be.a("string");
-      expect(bindRefusal({ host: "::", allowPrivateBind: true })).to.be.a("string");
-      expect(bindRefusal({ host: "10.1.2.3", allowPrivateBind: false })).to.be.a("string");
-      expect(bindRefusal({ host: "10.1.2.3", allowPrivateBind: true })).to.equal(undefined);
-      expect(bindRefusal({ host: "192.168.0.4", allowPrivateBind: true })).to.equal(undefined);
-      expect(bindRefusal({ host: "172.20.0.1", allowPrivateBind: true })).to.equal(undefined);
-      expect(bindRefusal({ host: "100.100.1.1", allowPrivateBind: true })).to.equal(undefined);
-      expect(bindRefusal({ host: "fd12:3456::1", allowPrivateBind: true })).to.equal(undefined);
-      expect(bindRefusal({ host: "172.32.0.1", allowPrivateBind: true })).to.be.a("string");
-      expect(bindRefusal({ host: "8.8.8.8", allowPrivateBind: true })).to.be.a("string");
+      expect(bindRefusal({ host: "0.0.0.0", allowPrivateBind: true, tls })).to.be.a("string");
+      expect(bindRefusal({ host: "::", allowPrivateBind: true, tls })).to.be.a("string");
+      expect(bindRefusal({ host: "10.1.2.3", allowPrivateBind: false, tls })).to.be.a("string");
+      expect(bindRefusal({ host: "10.1.2.3", allowPrivateBind: true, tls })).to.equal(undefined);
+      expect(bindRefusal({ host: "192.168.0.4", allowPrivateBind: true, tls })).to.equal(undefined);
+      expect(bindRefusal({ host: "172.20.0.1", allowPrivateBind: true, tls })).to.equal(undefined);
+      expect(bindRefusal({ host: "100.100.1.1", allowPrivateBind: true, tls })).to.equal(undefined);
+      expect(bindRefusal({ host: "fd12:3456::1", allowPrivateBind: true, tls })).to.equal(undefined);
+      expect(bindRefusal({ host: "172.32.0.1", allowPrivateBind: true, tls })).to.be.a("string");
+      expect(bindRefusal({ host: "8.8.8.8", allowPrivateBind: true, tls })).to.be.a("string");
     });
 
     it("reads the node on this machine only", () => {
@@ -241,6 +245,48 @@ describe("Node agent (activeagent)", () => {
       expect((again as any).reason).to.equal("request already used");
     });
 
+    it("counts only requests that reach the signature check; strangers naming a key cannot stop its owner at a known address", () => {
+      const a = ownerKey();
+      const owners = [{ label: "o", keyHash: a.keyHash, type: "ed25519", publicPem: a.publicPem, roles: ["read" as const] }];
+      let now = 9_000_000;
+      const auth = new OwnerAuth(() => owners, 60, () => now, true, { perKey: 12, all: 500 });
+      const owner = { address: "198.51.100.10", prefix: "198.51.100.10" };
+      const signed = (ts: number) => ({ key: a.keyHash, timestamp: String(ts), signature: ActiveCrypto.signBoundRequest(a.pair, a.keyHash, ts, binding) });
+      // Unpinned keys, old timestamps and garbage headers touch no budget
+      const stranger = ownerKey();
+      for (let i = 0; i < 1000; i++) {
+        auth.check({ key: stranger.keyHash, timestamp: String(now + i), signature: "x" }, binding, "read", { address: "203.0.113.1", prefix: "203.0.113.1" });
+        auth.check({ key: a.keyHash, timestamp: String(now - 120_000), signature: "x" }, binding, "read", { address: "203.0.113.1", prefix: "203.0.113.1" });
+      }
+      expect(auth.check(signed(now + 1), binding, "read", owner).ok).to.equal(true);
+      now += 1000;
+      // Strangers naming the owner's key: each prefix has CALLER_FAILURES_PER_SECOND failures, together they use the key's general budget
+      const strangers = Array.from({ length: 100 }, (_, i) => ({ address: `203.0.113.${i}`, prefix: `203.0.113.${i}` }));
+      let checked = 0;
+      for (const c of strangers) for (let i = 0; i < 10; i++) if ((auth.check({ key: a.keyHash, timestamp: String(now + i), signature: "x" }, binding, "read", c) as any).status === 401) checked++;
+      expect(checked).to.equal(12 - SIGNATURE_RESERVE);
+      // A new address is refused, but the owner's address (signed in the last hour) uses the reserve
+      expect((auth.check(signed(now + 50), binding, "read", { address: "192.0.2.1", prefix: "192.0.2.1" }) as any).status).to.equal(503);
+      expect(auth.check(signed(now + 51), binding, "read", owner).ok).to.equal(true);
+      expect(auth.check(signed(now + 52), binding, "read", { address: "192.0.2.2", prefix: "192.0.2.2", known: true }).ok).to.equal(true);
+      // One prefix's failures are capped on their own
+      const roomy = new OwnerAuth(() => owners, 60, () => now, true, { perKey: 100, all: 500 });
+      const one = Array.from({ length: 8 }, (_, i) => (roomy.check({ key: a.keyHash, timestamp: String(now + i), signature: "x" }, binding, "read", strangers[0]) as any).status);
+      expect(one.filter((x) => x === 401)).to.have.length(CALLER_FAILURES_PER_SECOND);
+      expect(roomy.check(signed(now + 60), binding, "read", strangers[1]).ok).to.equal(true);
+    });
+
+    it("refuses a key and time already used before checking the signature", () => {
+      const a = ownerKey();
+      const owners = [{ label: "a", keyHash: a.keyHash, type: "ed25519", publicPem: a.publicPem, roles: ["read" as const] }];
+      const now = 7_000_000;
+      const auth = new OwnerAuth(() => owners, 60, () => now, true);
+      const signature = ActiveCrypto.signBoundRequest(a.pair, a.keyHash, now, binding);
+      expect(auth.check({ key: a.keyHash, timestamp: String(now), signature }, binding).ok).to.equal(true);
+      // A signature that would not verify is refused as used: the check came first
+      expect((auth.check({ key: a.keyHash, timestamp: String(now), signature: "not-a-signature" }, binding) as any).reason).to.equal("request already used");
+    });
+
     it("refuses missing headers, unknown keys, old timestamps and timestamps from before the start", () => {
       const a = ownerKey();
       const owners = [{ label: "a", keyHash: a.keyHash, type: "ed25519", publicPem: a.publicPem, roles: ["read" as const] }];
@@ -290,6 +336,47 @@ describe("Node agent (activeagent)", () => {
   });
 
   describe("audit log", () => {
+    it("rebuilds the owners from the chained owners.snapshot forward, reading back only to it, and never from the checkpoint", () => {
+      const file = path.join(tmp(), "audit.jsonl");
+      const log = new AuditLog(file, { maxBytes: 600 });
+      const add = (action: string, label: string, c: string) => log.append({ owner: { keyHash: null }, action, result: "ok", subject: { label, keyHash: c.repeat(64) } });
+      add("owner.add", "a", "a");
+      for (let i = 0; i < 10; i++) log.append({ owner: { keyHash: null }, action: "read", result: 200 });
+      add("owner.add", "b", "b");
+      add("owner.remove", "a", "a");
+      const full = ownersFromLog(file);
+      expect([...full.logged.keys()]).to.deep.equal(["b".repeat(64)]);
+      expect(full.filesRead).to.equal(auditSegments(file).length + 1);
+      log.append({ owner: { keyHash: null }, action: "owners.snapshot", result: "ok", summary: { owners: [{ keyHash: "b".repeat(64), label: "b" }], confirms: [] } });
+      add("owner.confirm", "b", "b");
+      log.read(undefined, 1);
+      log.verifyIncremental(`${file}.verified`);
+      // A checkpoint someone edited changes nothing: owners are never read from it
+      fs.writeFileSync(`${file}.verified`, JSON.stringify({ x: { owners: [{ action: "owner.add", subject: { keyHash: "e".repeat(64), label: "evil" } }] } }));
+      const fromSnapshot = ownersFromLog(file);
+      expect([...fromSnapshot.logged]).to.deep.equal([...full.logged]);
+      expect([...fromSnapshot.confirms]).to.deep.equal(["b".repeat(64)]);
+      expect(fromSnapshot.filesRead).to.be.lessThan(full.filesRead);
+      expect(log.verifyIncremental(`${file}.verified`).ok).to.equal(AuditLog.verify(file).chain.ok);
+    });
+
+    it("writes audit.size once a day when the log passes auditWarnBytes, and shows it in status", () => {
+      const d = tmp();
+      let now = Date.parse("2026-12-22T10:00:00Z");
+      const config = { ...AGENT_DEFAULTS, enabled: true, nodeDir: d, auditWarnBytes: 1024 * 1024 };
+      const agent = new AgentServer(config, path.join(__dirname, "../packages/agent/src"), SEPARATE_USER, { now: () => now });
+      const file = nodePath(config, config.audit);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(`${file}.000000000001`, "x".repeat(1024 * 1024 + 1));
+      agent.checkAuditSize();
+      expect(agent.auditSize.over).to.equal(true);
+      now += 60_000;
+      agent.checkAuditSize();
+      const warnings = fs.readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((e: any) => e.action === "audit.size");
+      expect(warnings).to.have.length(1);
+      expect(warnings[0].detail).to.include("archive verified segments");
+    });
+
     it("carries the checkpoint through its own rotations without walking the segments again", () => {
       const file = path.join(tmp(), "audit.jsonl");
       const log = new AuditLog(file, { maxBytes: 600 });
@@ -744,7 +831,7 @@ describe("Node agent (activeagent)", () => {
       first.currentOwners();
       const added = first.audit.read(undefined, 10).entries.find((e: any) => e.action === "owner.add");
       expect(added.subject).to.deep.equal({ label: "a".repeat(64), keyHash: k.keyHash });
-      expect(added.detail).to.equal(undefined);
+      expect(added.detail).to.equal("owners file");
       // A detail string that looks like an entry for another key adds nothing to what is logged
       first.audit.append({ owner: { keyHash: null }, action: "owner.add", result: "ok", detail: `forged ${"f".repeat(64)}` });
       const second = make();
@@ -987,6 +1074,63 @@ describe("Node agent (activeagent)", () => {
       expect(out).to.not.include("body-not-for-output");
       expect(out).to.not.include("secret-body-text");
     });
+
+    it("reads JSON log lines (log.format json) by their level, ts and code fields", () => {
+      const text = [
+        JSON.stringify({ ts: "2025-12-21T07:33:20.000Z", level: "INFO", pid: 1, msg: "Started secret-body-text" }),
+        JSON.stringify({ ts: "2025-12-21T07:33:21.000Z", level: "ERROR", pid: 1, msg: "Failed to save", code: "1510", data: { code: 1510, tx: "body-not-for-output" } }),
+        JSON.stringify({ ts: "2025-12-21T07:33:22.000Z", level: "ERROR", pid: 1, msg: "P2P socket error", code: "EADDRINUSE" }),
+        "{not json",
+      ].join("\n");
+      const s = summariseLog(text, undefined, false, true);
+      expect(s.lines).to.equal(4);
+      expect(s.byLevel).to.deep.equal({ INFO: 1, ERROR: 2, OTHER: 1 });
+      expect(s.byCode).to.deep.equal({ "1510": 1, EADDRINUSE: 1 });
+      expect(s.patterns["Failed to save"]).to.equal(1);
+      expect(s.firstAt).to.equal(Date.parse("2025-12-21T07:33:20.000Z"));
+      expect(s.lastErrorAt).to.equal(Date.parse("2025-12-21T07:33:22.000Z"));
+      expect(JSON.stringify(s)).to.not.include("body-not-for-output");
+    });
+
+    it("on a node that logs JSON, counts no code from a line that starts with { but is not the engine's", () => {
+      const text = ['{"note":"code: 1510","code":1610', '{"ts":"x","level":"ERROR","pid":1,"msg":"m","code":"1610","data":"code: 1510"}', "[1766300000000] ERROR [1] Failed code: 1510"].join("\n");
+      expect(summariseLog(text, undefined, false, true).byCode).to.deep.equal({ "1510": 1 });
+      // A text node still reads them as text
+      expect(summariseLog(text).byCode).to.deep.equal({ "1510": 3, "1610": 1 });
+    });
+
+    it("reads no line as JSON unless the node logs JSON (log.format in its public config)", () => {
+      const forged = JSON.stringify({ ts: "2025-12-21T07:33:20.000Z", level: "FATAL", pid: 1, msg: "forged", code: "EADDRINUSE" });
+      const s = summariseLog(`[1766300000000] INFO  [1] a contract said:\n${forged}`);
+      expect(s.byLevel).to.deep.equal({ INFO: 1, OTHER: 1 });
+      expect(s.byCode).to.deep.equal({});
+      expect(s.lastErrorAt).to.equal(null);
+      expect(summariseLog(forged, undefined, false, true).byCode).to.deep.equal({ EADDRINUSE: 1 });
+      // The node says which in its public config; anything but "json" is text
+      expect(publicConfig({ log: { format: "json" } }).log).to.deep.equal({ format: "json" });
+      expect(publicConfig({ log: { format: "xml" } }).log).to.deep.equal({ format: "text" });
+      expect(publicConfig({}).log).to.deep.equal({ format: "text" });
+    });
+
+    it("counts no code from a contract's line or from JSON not in the engine's shape, only codes of the engine's form, and at most MAX_CODES of them", () => {
+      const ts = "2025-12-21T07:33:20.000Z";
+      const text = [
+        JSON.stringify({ ts, level: "ERROR", pid: 1, msg: "from a contract", vm: true, data: { code: 1510 } }),
+        JSON.stringify({ level: "ERROR", code: "E_FORGED" }),
+        JSON.stringify({ ts, level: "ERROR", pid: "1", msg: "pid not a number", code: "1610" }),
+        JSON.stringify({ ts, level: "ERROR", pid: 1, msg: "odd code", code: "<script>" }),
+        JSON.stringify({ ts, level: "ERROR", pid: 1, msg: "lower", code: "eaddrinuse" }),
+        JSON.stringify({ ts, level: "ERROR", pid: 1, msg: "ok", code: "EADDRINUSE" }),
+      ].join("\n");
+      const s = summariseLog(text, undefined, false, true);
+      expect(s.byCode).to.deep.equal({ EADDRINUSE: 1 });
+      expect(s.byLevel).to.deep.equal({ ERROR: 4, OTHER: 2 });
+      const many = Array.from({ length: MAX_CODES + 20 }, (_, i) => JSON.stringify({ ts, level: "ERROR", pid: 1, msg: "m", code: String(1000 + i) })).join("\n");
+      const m = summariseLog(many + "\n" + JSON.stringify({ ts, level: "ERROR", pid: 1, msg: "m", code: "1000" }), undefined, false, true);
+      expect(Object.keys(m.byCode)).to.have.length(MAX_CODES);
+      expect(m.byCode["1000"]).to.equal(2);
+      expect(m.byCode[String(1000 + MAX_CODES)]).to.equal(undefined);
+    });
   });
 
   describe("transaction counters", () => {
@@ -1065,6 +1209,16 @@ describe("Node agent (activeagent)", () => {
 
     const setVolatile = (on: boolean) =>
       writePublicConfig({ build: 51300, chain: { id: 7 }, dashboard: { enabled: true, exposeVolatile: on } }, path.join(dir, "owner", "config.public.json"));
+
+    // Each test starts with a fresh audit budget, so what one test refuses does not decide what the next writes
+    beforeEach(() => {
+      (agent as any).auditBudget = new AuditBudget(agent.audit);
+      // Nor what one test sends decide another's request rate
+      (agent as any).buckets.clear();
+      (agent as any).knownBuckets.clear();
+      // And signature checks start a new second
+      (agent as any).auth.checks.second = -1;
+    });
 
     before(async () => {
       dir = tmp();
@@ -1156,7 +1310,8 @@ describe("Node agent (activeagent)", () => {
       const before = auditTail(1)[0].seq;
       const hello = await request("/o/hello", { sign: false });
       expect(hello.status).to.equal(200);
-      expect(Object.keys(hello.body).sort()).to.deep.equal(["agentId", "time"]);
+      expect(Object.keys(hello.body).sort()).to.deep.equal(["agentId", "time", "version"]);
+      expect(hello.body.version).to.equal(JSON.parse(fs.readFileSync(path.join(__dirname, "..", "packages", "agent", "package.json"), "utf8")).version);
       expect(hello.body.agentId).to.equal(agent.agentId);
       expect(hello.headers["x-agent-id"]).to.equal(agent.agentId);
       expect(auditTail(1)[0].seq).to.equal(before);
@@ -1314,45 +1469,63 @@ describe("Node agent (activeagent)", () => {
 
     it("keeps a separate refusal budget for owners and summarises what it did not log", () => {
       const a = agent as any;
+      a.auditBudget = new AuditBudget(agent.audit);
       const count = (detail: string) => agent.audit.read(undefined, 1000).entries.filter((e) => e.detail === detail).length;
       const minute = Math.floor(Date.now() / 60000);
-      a.refusals = { minute, count: 0, ownerCount: 0, pinnedCount: 0, pinnedKeys: new Map(), dropped: 0, collapsed: new Map() };
-      for (let i = 0; i < 35; i++) a.refused({ keyHash: null }, "GET", "/o/x", 401, "budget-anon");
+      a.refusals = { minute, ownerCount: 0, dropped: 0, collapsed: new Map() };
+      // One address, one reason: the first in the hour is written, the rest tallied
+      for (let i = 0; i < 35; i++) a.refused({ keyHash: null }, "GET", "/o/x", 401, "budget-anon", "anonymous", "203.0.113.1");
       for (let i = 0; i < 130; i++) a.refused({ keyHash: owner.keyHash }, "POST", "/o/x", 405, "budget-owner", "owner");
-      expect(count("budget-anon")).to.equal(30);
+      expect(count("budget-anon")).to.equal(1);
       expect(count("budget-owner")).to.equal(120);
-      expect(a.refusals.dropped).to.equal(15);
-      // The next minute writes the summary once, with the budgets reset
+      expect(a.refusals.dropped).to.equal(10);
       a.refusals.minute = minute - 1;
       a.flushDropped();
-      expect(count("15 refusals not logged")).to.equal(1);
-      expect(a.refusals.count + a.refusals.ownerCount + a.refusals.pinnedCount + a.refusals.dropped + a.refusals.collapsed.size).to.equal(0);
+      expect(count("10 refusals not logged")).to.equal(1);
+      expect(a.refusals.ownerCount + a.refusals.dropped + a.refusals.collapsed.size).to.equal(0);
       a.flushDropped();
-      expect(count("15 refusals not logged")).to.equal(1);
+      expect(count("10 refusals not logged")).to.equal(1);
+      a.auditBudget.flush(true);
+      const summary = agent.audit.read(undefined, 1000).entries.filter((e) => e.action === "refused.summary").at(-1)!;
+      expect(summary.result).to.equal(34);
+      expect((summary.summary as any).notLogged).to.deep.equal({ "refused 401: budget-anon": 34 });
+      expect((summary.summary as any).recentAddresses).to.deep.equal(["203.0.113.1"]);
+      expect((summary.summary as any).top[0]).to.include({ count: 35, notLogged: 34, address: "203.0.113.1" });
     });
 
-    it("gives failed requests that name a pinned key a budget apart from the unauthenticated one", () => {
+    it("never lets unauthenticated junk hide a failure naming a pinned key or another reason", () => {
       const a = agent as any;
-      const count = (detail: string) => agent.audit.read(undefined, 1000).entries.filter((e) => e.detail === detail).length;
-      a.refusals = { minute: Math.floor(Date.now() / 60000), count: 0, ownerCount: 0, pinnedCount: 0, pinnedKeys: new Map(), dropped: 0, collapsed: new Map() };
-      for (let i = 0; i < 500; i++) a.refused({ keyHash: null, claimed: "unpinned" }, "GET", "/o/x", 401, "flood-anon");
-      for (let i = 0; i < 100; i++) a.refused({ keyHash: owner.keyHash }, "GET", "/o/x", 401, "login-failure", "pinned");
-      expect(count("flood-anon")).to.equal(30);
-      // One key has its own limit, so it cannot use the whole pinned budget
-      expect(count("login-failure")).to.equal(30);
-      for (let k = 0; k < 6; k++) for (let i = 0; i < 30; i++) a.refused({ keyHash: `key-${k}` }, "GET", "/o/x", 401, "other-failure", "pinned");
-      expect(count("other-failure")).to.equal(90);
-      a.refusals.minute -= 1;
-      a.flushDropped();
-      // 470 anonymous, 70 of the one key, and 90 of the others past the total
-      expect(count("630 refusals not logged")).to.equal(1);
+      a.auditBudget = new AuditBudget(agent.audit);
+      const written = (detail: string) => agent.audit.read(undefined, 5000).entries.filter((e) => e.detail === detail);
+      // A flood of one reason from 10,000 addresses: its first, then the minute's backstop for all reasons
+      for (let i = 0; i < 10000; i++) a.refused({ keyHash: null, claimed: "unpinned" }, "GET", "/o/x", 401, "flood-anon", "anonymous", `10.${i >> 8}.${i & 255}.1`);
+      expect(written("flood-anon")).to.have.length(1 + a.auditBudget.limits.unkeyedPerMinute);
+      // Another reason is untouched by it
+      a.refused({ keyHash: null }, "GET", "/o/x", 413, "other-reason", "anonymous", "10.0.0.1");
+      expect(written("other-reason")).to.have.length(1);
+      // A pinned key: one source gets its first few, and cannot use up the key for another source
+      for (let i = 0; i < 100; i++) a.refused({ keyHash: owner.keyHash }, "GET", "/o/x", 401, "login-failure", "pinned", "198.51.100.9");
+      expect(written("login-failure")).to.have.length(a.auditBudget.limits.perKeyAddressPerHour);
+      a.refused({ keyHash: owner.keyHash }, "GET", "/o/x", 401, "login-failure", "pinned", "192.0.2.44");
+      const pinned = written("login-failure");
+      expect(pinned.at(-1)!.client).to.deep.include({ address: "192.0.2.44" });
+      expect(pinned[0].owner.keyHash).to.equal(owner.keyHash);
+      expect(a.auditBudget.size.aggregates).to.be.at.most(a.auditBudget.limits.maxAggregates);
+      a.auditBudget.flush(true);
+      const summary = agent.audit.read(undefined, 5000).entries.filter((e) => e.action === "refused.summary").at(-1)!;
+      const s = summary.summary as any;
+      expect(s.notLogged["refused 401: flood-anon"]).to.equal(10000 - 1 - a.auditBudget.limits.unkeyedPerMinute);
+      expect(s.notLogged["refused 401: login-failure"]).to.equal(100 - a.auditBudget.limits.perKeyAddressPerHour);
+      expect(s.recentKeys).to.deep.equal([owner.keyHash]);
+      expect(s.recentAddresses[0]).to.equal("192.0.2.44");
+      expect(s.evicted).to.equal(10000 + 3 - a.auditBudget.limits.maxAggregates);
     });
 
     it("collapses repeated volatile refusals to a bounded number of lines whose counts add up", () => {
       const a = agent as any;
       const lines = () => agent.audit.read(undefined, 1000).entries.filter((e) => String(e.request?.path).startsWith("/o/vol"));
       const minute = Math.floor(Date.now() / 60000);
-      a.refusals = { minute, count: 0, ownerCount: 0, pinnedCount: 0, pinnedKeys: new Map(), dropped: 0, collapsed: new Map() };
+      a.refusals = { minute, count: 0, ownerCount: 0, dropped: 0, collapsed: new Map() };
       const before = lines().length;
       // 10,000 refusals: two routes for the owner, one for another key
       for (let i = 0; i < 10000; i++) {
@@ -1369,7 +1542,7 @@ describe("Node agent (activeagent)", () => {
       const repeats = written.map((e) => Number(/(\d+) more in the minute/.exec(String(e.detail))?.[1] ?? 0)).reduce((x, y) => x + y, 0);
       expect(3 + repeats).to.equal(10005);
       // Distinct routes past the cap are counted, not written
-      a.refusals = { minute: Math.floor(Date.now() / 60000), count: 0, ownerCount: 0, pinnedCount: 0, pinnedKeys: new Map(), dropped: 0, collapsed: new Map() };
+      a.refusals = { minute: Math.floor(Date.now() / 60000), count: 0, ownerCount: 0, dropped: 0, collapsed: new Map() };
       for (let i = 0; i < 200; i++) a.refused({ keyHash: owner.keyHash }, "GET", `/o/vol-${i}`, 403, "volatile data is not exposed", "collapse");
       expect(a.refusals.collapsed.size).to.equal(120);
       expect(a.refusals.dropped).to.equal(80);
@@ -1465,7 +1638,8 @@ describe("Node agent (activeagent)", () => {
       const bad = await request("/o/role", { signature: ActiveCrypto.signBoundRequest(owner.pair, owner.keyHash, 1, { method: "GET", host: "x", path: "/", body: "" }, 2) });
       expect(bad.status).to.equal(401);
       expect(auditTail(1)[0].owner).to.deep.equal({ keyHash: owner.keyHash });
-      // A key that is not pinned: its hash, chosen by the caller, is not stored
+      // A key that is not pinned: its hash, chosen by the caller, is not stored (a fresh budget, so this address's first refusal is written)
+      (agent as any).auditBudget = new AuditBudget(agent.audit);
       const other = ownerKey();
       const r = await request("/o/role", { key: other });
       expect(r.status).to.equal(401);
@@ -1513,6 +1687,33 @@ describe("Node agent (activeagent)", () => {
       expect(r.body.locks).to.include({ held: 1, running: 1 });
       expect(r.body.locks.queued).to.deep.equal({ internal: 1, external: 1 });
       expect(JSON.stringify(r.body)).to.not.include("not-for-output");
+    });
+
+    it("logs an owner's 404s under one route key, whatever the path", async () => {
+      const a = agent as any;
+      a.readsLogged = { hour: Math.floor(Date.now() / 3600000), keys: new Set() };
+      for (let i = 0; i < 20; i++) expect((await request(`/o/nothing-${i}`)).status).to.equal(404);
+      expect(a.readsLogged.keys.size).to.equal(1);
+      expect([...a.readsLogged.keys][0]).to.include("(unknown) 404");
+      expect(auditTail(20).filter((e: any) => e.action === "read" && e.result === 404)).to.have.length(1);
+    });
+
+    it("caps signature checks of all addresses together a second, before checking", async () => {
+      const a = agent as any;
+      const limits = a.auth.checkLimits;
+      a.auth.checkLimits = { perKey: 1, all: 1 };
+      // Not known (loopback is), and no reserve left from an earlier test's signature
+      a.knownSource = () => false;
+      a.auth.recent.clear();
+      try {
+        const codes = [];
+        for (let i = 0; i < 3; i++) codes.push((await request("/o/whoami")).status);
+        expect(codes).to.include(503);
+      } finally {
+        a.auth.checkLimits = limits;
+        delete a.knownSource;
+      }
+      expect(auditTail(10).some((e: any) => e.detail === "signature checks")).to.equal(true);
     });
 
     it("refuses the version 1 signature by default, records the version of a signature it accepts, and refuses an unknown version", async () => {

@@ -185,6 +185,8 @@ export interface PublicConfig {
   node: { build: number; chain: number | string | null; port: number | null };
   store: { port: number | null; databases: string[]; events?: string | null };
   dashboard: { exposeVolatile: boolean };
+  /** The node's log format (log.format): the agent reads JSON log lines only when this is "json" */
+  log?: { format: "json" | "text" };
   /** This node's own neighbourhood entry: what another node needs to add it */
   self?: NeighbourEntry | null;
 }
@@ -273,6 +275,7 @@ export const publicConfig = (config: any, fields: DriftField[] = DEFAULT_DRIFT_F
       events: plainName(db.event) ? db.event : null,
     },
     dashboard: { exposeVolatile: config?.dashboard?.exposeVolatile === true },
+    log: { format: config?.log?.format === "json" ? "json" : "text" },
     self: selfEntry(config),
   };
 };
@@ -303,8 +306,32 @@ export const removePublicConfig = (config: any, file: string = config?.dashboard
  * when the dashboard is off, writes it when on, and removes it when the
  * write fails (then throws), so a file from before is never left to be trusted.
  */
-export const syncPublicConfig = (config: any, file?: string): void => {
-  if (config?.dashboard?.enabled !== true) return removePublicConfig(config, file);
+/**
+ * The state of the folder the agent writes for the updater (its passkey
+ * copy), checked by the node without changing it: it is made at install
+ * time as root (`install -d -o al-agent -g al-agent -m 0755 agent-share`).
+ * Returns a warning, or undefined when it is in place.
+ */
+export const agentShareWarning = (config: any): string | undefined => {
+  const dir = config?.dashboard?.agentShare ?? "agent-share";
+  let st: fs.Stats;
+  try {
+    st = fs.lstatSync(dir);
+  } catch {
+    return `${dir} is missing; make it as root: install -d -o al-agent -g al-agent -m 0755 ${dir}`;
+  }
+  if (!st.isDirectory()) return `${dir} is not a folder`;
+  if (st.uid === process.getuid?.()) return `${dir} is owned by the node's user; it must be owned by the agent's user (or root) so the updater cannot write it`;
+  if (st.mode & 0o022) return `${dir} is writable by group or others; make it 0755`;
+  return undefined;
+};
+
+/** Writes (or removes) the public config, then checks agent-share without touching it; returns a warning to log, if any */
+export const syncPublicConfig = (config: any, file?: string): string | undefined => {
+  if (config?.dashboard?.enabled !== true) {
+    removePublicConfig(config, file);
+    return undefined;
+  }
   try {
     writePublicConfig(config, file);
   } catch (e) {
@@ -314,5 +341,11 @@ export const syncPublicConfig = (config: any, file?: string): void => {
       // The write error is the one to report
     }
     throw e;
+  }
+  // Only a check, after the write, and never fatal
+  try {
+    return agentShareWarning(config);
+  } catch (e: any) {
+    return `agent-share could not be checked: ${e?.message ?? e}`;
   }
 };

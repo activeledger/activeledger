@@ -55,6 +55,14 @@ export interface LogSummary {
 const ANSI = /\u001b\[[0-9;]*m/g;
 // ActiveLogger: "[<ms>] LEVEL [pid] message"
 const LINE = /^\[(\d{13})\]\s+(TRACE|DEBUG|INFO|WARN|ERROR|FATAL)\b/;
+const LEVELS = new Set(["TRACE", "DEBUG", "INFO", "WARN", "ERROR", "FATAL"]);
+// The codes the engine logs: its numeric error codes and system errors (EADDRINUSE)
+const CODE_SHAPE = /^(\d{3,5}|E[A-Z0-9_]{1,30})$/;
+/** At most this many distinct codes are counted; later new ones are dropped */
+export const MAX_CODES = 100;
+/** A line of the engine's JSON log (log.format "json"): ts, level, pid, msg, as JsonLog.line writes them */
+const engineJson = (j: any): boolean =>
+  !!j && typeof j === "object" && typeof j.ts === "string" && Number.isFinite(Date.parse(j.ts)) && LEVELS.has(j.level) && Number.isSafeInteger(j.pid) && typeof j.msg === "string";
 // An error code field in a logged object: "code":1510 or code: 1510
 const CODE = /["']?\bcode["']?\s*[:=]\s*(\d{3,5})\b/g;
 
@@ -65,7 +73,9 @@ const CODE = /["']?\bcode["']?\s*[:=]\s*(\d{3,5})\b/g;
 export const summariseLog = (
   text: string,
   patterns: string[] = DEFAULT_LOG_PATTERNS,
-  cut = false
+  cut = false,
+  /** The node logs JSON lines (log.format "json" in its public config); otherwise no line is read as JSON */
+  jsonLines = false
 ): Omit<LogSummary, "source" | "bytesRead"> => {
   const out: Omit<LogSummary, "source" | "bytesRead"> = {
     lines: 0,
@@ -85,8 +95,28 @@ export const summariseLog = (
     if (!line.trim()) continue;
     out.lines++;
     const m = LINE.exec(line);
-    const level = m ? m[2] : "OTHER";
-    const at = m ? Number(m[1]) : null;
+    let level = m ? m[2] : "OTHER";
+    let at: number | null = m ? Number(m[1]) : null;
+    // A JSON log line (log.format "json"): its level, ts and code fields
+    let json: any;
+    if (jsonLines && !m && line.startsWith("{")) {
+      try {
+        json = JSON.parse(line);
+      } catch {
+        // not JSON
+      }
+      // Anything else that looks like JSON is counted as a plain line
+      if (!engineJson(json)) json = undefined;
+      else {
+        level = json.level;
+        at = Date.parse(json.ts);
+      }
+    }
+    const count = (code: string) => {
+      if (!CODE_SHAPE.test(code)) return;
+      if (out.byCode[code] === undefined && Object.keys(out.byCode).length >= MAX_CODES) return;
+      out.byCode[code] = (out.byCode[code] ?? 0) + 1;
+    };
     out.byLevel[level] = (out.byLevel[level] ?? 0) + 1;
     if (at !== null) {
       out.firstAt = out.firstAt ?? at;
@@ -94,7 +124,11 @@ export const summariseLog = (
       if (level === "WARN") out.lastWarnAt = at;
       if (level === "ERROR" || level === "FATAL") out.lastErrorAt = at;
     }
-    for (const c of line.matchAll(CODE)) out.byCode[c[1]] = (out.byCode[c[1]] ?? 0) + 1;
+    // A contract's line (vm: true) counts no code; an engine JSON line only its code field
+    if (json) {
+      if (json.vm !== true && typeof json.code === "string") count(json.code);
+    } else if (!(jsonLines && line.startsWith("{"))) for (const c of line.matchAll(CODE)) count(c[1]);
+    // On a node that logs JSON, a line that starts with "{" but is not the engine's counts no code
     for (const p of patterns) if (line.includes(p)) out.patterns[p]++;
     if (/\bSPI\b/.test(line)) out.sync.spi++;
     if (/catch[- ]?up/i.test(line)) out.sync.catchUp++;
@@ -103,7 +137,7 @@ export const summariseLog = (
 };
 
 /** Reads at most `maxBytes` from the end of the file */
-export const readLogSummary = (file: string | undefined, maxBytes: number): LogSummary => {
+export const readLogSummary = (file: string | undefined, maxBytes: number, json = false): LogSummary => {
   if (!file) {
     return { source: "none", bytesRead: 0, ...summariseLog("") };
   }
@@ -116,7 +150,7 @@ export const readLogSummary = (file: string | undefined, maxBytes: number): LogS
     return {
       source: "file",
       bytesRead: length,
-      ...summariseLog(buffer.toString("utf8"), DEFAULT_LOG_PATTERNS, length < size),
+      ...summariseLog(buffer.toString("utf8"), DEFAULT_LOG_PATTERNS, length < size, json),
     };
   } finally {
     fs.closeSync(fd);

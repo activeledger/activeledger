@@ -45,7 +45,8 @@
   },
   "files": [
     "es",
-    "lib"
+    "lib",
+    "npm-shrinkwrap.json"
   ],
   "types": "./lib/index.d.ts",
   "jsnext:main": "./es/index.js",

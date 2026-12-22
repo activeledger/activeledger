@@ -23,6 +23,26 @@
 
 
 import * as fs from "fs";
+import { randomBytes } from "crypto";
+
+/**
+ * Replaces `file` with `text`: written to a new file with a random name in
+ * the same folder (O_EXCL, O_NOFOLLOW, `mode`), synced, then renamed over it.
+ */
+export const writePlainFile = (file: string, text: string, mode: number): void => {
+  const tmp = `${file}.${randomBytes(8).toString("hex")}.tmp`;
+  const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, mode);
+  try {
+    fs.writeSync(fd, text);
+    fs.fsyncSync(fd);
+  } catch (e) {
+    fs.closeSync(fd);
+    fs.rmSync(tmp, { force: true });
+    throw e;
+  }
+  fs.closeSync(fd);
+  fs.renameSync(tmp, file);
+};
 
 /** The most a file the agent reads from the node's folders may hold */
 export const MAX_READ_BYTES = 1024 * 1024;

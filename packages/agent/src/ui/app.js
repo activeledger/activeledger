@@ -109,11 +109,26 @@ const makeKey = async () => {
   return record;
 };
 
-// ---- signed GET
+// ---- signed GET, or a plain GET carrying the passkey session cookie
 let lastTs = 0;
 let skew = 0;
+/** Signed in with a passkey: requests carry the HttpOnly session cookie instead of a signature */
+let sessionMode = false;
+/** The owner chose this browser's own key (the SSH prototype) over a passkey */
+let useKey = false;
+// The owner's own use keeps a passkey session open; refreshes alone do not. A click, key or touch
+// since the last marked request marks the next one (at most every 30 s) with x-owner-activity
+let activeAt = 0;
+let activitySent = 0;
+for (const ev of ["pointerdown", "keydown", "touchstart"]) addEventListener(ev, () => (activeAt = Date.now()), { capture: true, passive: true });
+const activityHeaders = () => {
+  if (activeAt <= activitySent || Date.now() - activitySent < 30000) return {};
+  activitySent = Date.now();
+  return { "x-owner-activity": "1" };
+};
 // The response itself, so a caller can read a stream (EventSource cannot send these headers)
 const signedFetch = async (path, signal, retry = true) => {
+  if (sessionMode) return fetch(path, { cache: "no-store", credentials: "same-origin", signal, headers: activityHeaders() });
   // One timestamp per request: the agent accepts each key:timestamp once
   const ts = Math.max(Date.now() + skew, lastTs + 1);
   lastTs = ts;
@@ -190,6 +205,7 @@ const render = (d) => {
     tile("Memory available", bytes(memAvail), `Node uses ${bytes(r.rss?.node)}`),
     tile("Load", r.load ? r.load[0] : "–", r.cpus ? `${r.cpus} CPUs` : ""),
     tile("Restarts", r.restarts ? r.restarts.all : "–", r.restarts ? `${r.restarts.auto} automatic` : "No stats file", r.restarts && r.restarts.auto ? "warn" : ""),
+    ...(s.exposedWithoutAllowFrom ? [tile("Access", "Exposed without allowFrom", "Set allowFrom, or a firewall or front proxy", "warn")] : []),
     tile("Log errors", logs.source === "file" ? err : "–", logs.source === "file" ? `${logs.byLevel?.WARN || 0} warnings` : "No log file set", err ? "bad" : ""),
     tile("Uptime", duration(s.uptimeSeconds), "Node process"),
   ].join("");
@@ -300,13 +316,31 @@ document.addEventListener("click", async (e) => {
 
 const ROUTES = ["status", "role", "connections", "transactions", "store", "resources", "config", "logs/summary"];
 
+/** The certificate's fingerprint the agent reports, at the foot of the sign-in page and the Status page; text only */
+const showFingerprint = (fp) => {
+  for (const el of document.querySelectorAll(".tls-fp")) {
+    el.hidden = !fp;
+    el.querySelector("span").textContent = fp || "";
+  }
+};
+
 const refresh = async () => {
   $("agent-ack").hidden = true;
-  if (!owner && !(await loadKey())) return agentWarning ? showAgentWarning() : showSetup();
-  const who = await signedGet("/o/whoami");
-  if (who.status !== 200) return showSetup();
+  const state = await authState().catch(() => null);
+  showFingerprint(typeof state?.certificateFingerprint === "string" ? state.certificateFingerprint : "");
+  sessionMode = !!state?.signedIn;
+  if (!sessionMode) {
+    // Without a session: this browser's pinned key, or the sign-in screen when passkeys are on
+    const noAuth = () => (state?.passkeys && !useKey ? showLogin(state) : showSetup());
+    if (!owner && !(await loadKey())) return agentWarning ? showAgentWarning() : noAuth();
+    const who = await signedGet("/o/whoami");
+    if (who.status !== 200) return noAuth();
+  }
   $("setup").hidden = true;
+  $("login").hidden = true;
+  showSession(state);
   signedIn();
+  refreshApprovals().catch(() => {});
   const d = {};
   await Promise.all(ROUTES.map(async (r) => {
     const res = await signedGet(`/o/${r}`);
@@ -331,6 +365,8 @@ const showAgentWarning = () => {
 
 const showSetup = () => {
   $("dash").hidden = true;
+  $("login").hidden = true;
+  showSession(null);
   signedOut();
   $("setup").hidden = false;
   $("pill").textContent = "Not signed in";
@@ -358,6 +394,7 @@ $("make-key").addEventListener("click", async () => {
 $("copy-pem").addEventListener("click", () => navigator.clipboard?.writeText(owner.pem));
 $("refresh").addEventListener("click", () => refresh().catch((e) => ($("sentence").textContent = String(e.message || e))));
 
-refresh().catch((e) => ($("sentence").textContent = String(e.message || e)));
+// After every page script has run (login.js and views.js follow this one)
+document.addEventListener("DOMContentLoaded", () => refresh().catch((e) => ($("sentence").textContent = String(e.message || e))));
 // Refresh every 30 s while the page is visible
 setInterval(() => { if (document.visibilityState === "visible" && !$("dash").hidden) refresh().catch(() => {}); }, 30000);
