@@ -178,8 +178,11 @@ const pidRunning = (pid: number): boolean => {
   }
 };
 
-/** Takes the store's lock, waiting up to STORE_LOCK_WAIT_MS; returns its release. A stale lock is removed */
-export const lockStore = (file: string, now: () => number = Date.now): (() => void) => {
+/**
+ * Takes the store's lock, waiting up to `waitMs` (the CLI: STORE_LOCK_WAIT_MS; the agent: 0, so its event loop never
+ * waits); returns its release. A stale lock is removed, only if it is still the same file (inode) that was judged.
+ */
+export const lockStore = (file: string, now: () => number = Date.now, waitMs = STORE_LOCK_WAIT_MS): (() => void) => {
   const lock = file + STORE_LOCK_SUFFIX;
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const started = now();
@@ -193,18 +196,24 @@ export const lockStore = (file: string, now: () => number = Date.now): (() => vo
     } catch (e: any) {
       if (e?.code !== "EEXIST") throw e;
     }
-    let holder: { pid: number; at: number } | undefined;
+    let holder: { pid: number; at: number; ino: number } | undefined;
     try {
+      const ino = fs.statSync(lock).ino;
       const [pid, at] = fs.readFileSync(lock, "utf8").split(" ").map(Number);
-      holder = { pid, at };
+      holder = { pid, at, ino };
     } catch {
       continue; // Released while it was read
     }
     if (!Number.isInteger(holder.pid) || !pidRunning(holder.pid) || !(now() - holder.at < STORE_LOCK_STALE_MS)) {
-      fs.rmSync(lock, { force: true });
+      try {
+        // Only the lock that was judged stale: another writer may have replaced it since
+        if (fs.statSync(lock).ino === holder.ino) fs.rmSync(lock, { force: true });
+      } catch {
+        // Already gone
+      }
       continue;
     }
-    if (now() - started > STORE_LOCK_WAIT_MS) throw new Error(`passkey store is locked by pid ${holder.pid}; try again`);
+    if (now() - started >= waitMs) throw new Error(`passkey store is locked by pid ${holder.pid}; try again`);
     Atomics.wait(pause, 0, 0, 20);
   }
 };
@@ -257,7 +266,11 @@ export class PasskeyStore {
   private data: StoreData = emptyStore();
   private stamp = "";
 
-  constructor(public readonly file: string) {}
+  /** `lockWaitMs`: how long update waits for another writer's lock (see lockStore) */
+  constructor(
+    public readonly file: string,
+    private lockWaitMs = STORE_LOCK_WAIT_MS
+  ) {}
 
   /** Reads the file again when it changed; true when it did. Throws when it cannot be used */
   public reload(): boolean {
@@ -310,7 +323,7 @@ export class PasskeyStore {
    * neither writer overwrites the other's change.
    */
   public update(change: (data: StoreData) => void): void {
-    const release = lockStore(this.file);
+    const release = lockStore(this.file, Date.now, this.lockWaitMs);
     try {
       // Read again under the lock, whatever the stamp says
       this.stamp = "";
@@ -464,7 +477,8 @@ export class OwnerLogin {
       knownSource?: (address: string) => boolean;
     } = { ownersChanged: () => {} }
   ) {
-    this.store = new PasskeyStore(nodePath(config, config.passkeys));
+    // Never waits for the lock: a busy store answers 503 at once (see AgentServer.listen)
+    this.store = new PasskeyStore(nodePath(config, config.passkeys), 0);
     this.budget = hooks.budget ?? new AuditBudget(audit, () => this.now());
   }
 

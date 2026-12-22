@@ -949,4 +949,8 @@ network. What it asked for, as built:
 - Decision: the claim marker is still written before the first owner, and removed again when that owner cannot be
   stored, so a failed write leaves the claim open; troubleshooting names `activeagent claim-reset` for a marker left
   by a stop in between.
+- Decision: the `passkeys.json` lock removes a stale lock only if its inode is still the one judged, as the audit
+  log's lock does. The agent's path does not wait at all (not even an async 1 s): the sign-in and approval code is
+  synchronous, and the CLI holds the lock for milliseconds, so a held lock answers `503 busy, try again` with
+  `Retry-After: 1` at once. The CLI still waits up to 5 s.
 

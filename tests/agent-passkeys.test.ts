@@ -634,6 +634,20 @@ describe("Node agent passkeys and approvals", () => {
       const failed = audit().filter((e) => e.action === "login.failed");
       expect(failed.at(-1)!.detail).to.include("counter");
       expect(failed.at(-1)!.owner.keyHash).to.be.a("string");
+      // While another writer holds passkeys.json the agent answers 503 at once, without waiting for the lock
+      const lock = path.join(dir, "agent", "passkeys.json") + STORE_LOCK_SUFFIX;
+      fs.writeFileSync(lock, `${process.pid} ${Date.now()}`);
+      try {
+        const b = await call("/o/auth/login/begin", { body: {} });
+        const started = Date.now();
+        const busy = await call("/o/auth/login/finish", { body: { credential: owner1.get(b.body.publicKey) } });
+        expect(Date.now() - started).to.be.below(1000);
+        expect(busy.status).to.equal(503);
+        expect(busy.body.error).to.equal("busy, try again");
+        expect(busy.headers["retry-after"]).to.equal("1");
+      } finally {
+        fs.rmSync(lock, { force: true });
+      }
     });
 
     it("refuses a sign-in from another origin or without user verification, and marks a new address", async () => {
@@ -1363,6 +1377,18 @@ describe("Node agent passkeys and approvals", () => {
       fs.writeFileSync(file + STORE_LOCK_SUFFIX, `${process.pid} ${Date.now()}`);
       let t = Date.now();
       expect(() => lockStore(file, () => (t += 1000))).to.throw(/locked by pid/);
+      // A stale lock replaced by a live writer after it was judged is left alone (compared by inode before removal)
+      fs.writeFileSync(file + STORE_LOCK_SUFFIX, `${process.pid} 0`);
+      let calls = 0;
+      const swap = () => {
+        if (++calls === 2) {
+          fs.rmSync(file + STORE_LOCK_SUFFIX);
+          fs.writeFileSync(file + STORE_LOCK_SUFFIX, `${process.pid} ${Date.now()}`);
+        }
+        return Date.now();
+      };
+      expect(() => lockStore(file, swap, 0)).to.throw(/locked by pid/);
+      expect(fs.readFileSync(file + STORE_LOCK_SUFFIX, "utf8")).to.not.match(/ 0$/);
       // A lock left by a process that is gone, or too old, is taken over
       fs.writeFileSync(file + STORE_LOCK_SUFFIX, `2147483646 ${Date.now()}`);
       lockStore(file)();

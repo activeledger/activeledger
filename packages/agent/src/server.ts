@@ -501,6 +501,11 @@ export class AgentServer {
         try {
           // The audit log is held by a writer that is not this process: answer at once, wait for none
           if (/audit log is locked/.test(String(e?.message))) this.send(res, 503, { error: "audit log is busy" });
+          // Another writer (the CLI) holds passkeys.json: the agent does not wait for it
+          else if (/passkey store is locked/.test(String(e?.message))) {
+            res.setHeader("Retry-After", "1");
+            this.send(res, 503, { error: "busy, try again" });
+          }
           else this.send(res, 500, { error: "internal error" });
         } catch {
           res.destroy();
