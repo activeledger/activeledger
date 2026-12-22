@@ -170,7 +170,11 @@ tablet  --- https --->  reverse proxy (TLS)  --- http, same host --->  agent on 
 | `rpId` | `""` | The host name the page is reached on, lower case, with no scheme or port |
 | `origins` | `[]` | Exactly the page's origins. Each is `https` (`http` only on `localhost`), on the `rpId` or under it. The agent answers each origin's host as a `Host` value |
 | `trustedProxies` | `[]` | Loopback addresses of your proxy. Only from these is `X-Forwarded-For` read. Any other address in the list stops the agent starting |
-| `allowFrom` | `[]` | Optional. When set, only these client addresses and ranges (`203.0.113.0/24`, `2001:db8::/32`) are answered. Any other connection is closed before anything is read |
+| `allowFrom` | `[]` | Optional, and the main control you have. When set, only these client addresses and ranges (`203.0.113.0/24`, `2001:db8::/32`) are answered. Any other connection is closed before anything is read |
+| `maxConnections` | `256` | Connections the agent holds at once, from all addresses together. More are closed at once |
+| `maxConnectionsPerAddress` | `32` | Connections, and TLS handshakes in progress, held at once from one client address. Connections from a trusted proxy are not limited by this (the proxy limits its own clients) |
+
+Headers must arrive within 5 seconds, a whole request within 10, and a TLS handshake within 10.
 
 ### Trusted proxies
 
@@ -180,7 +184,17 @@ So your proxy must **replace** a client-sent `X-Forwarded-For`, not append to it
 
 ### An allow list
 
-`allowFrom` is the cheapest second lock: a tablet that is not on your office's range, or your VPN's, never reaches the sign-in page. It is not a replacement for passkeys. Leave it empty if people sign in from changing addresses.
+**`allowFrom` is the main control you have over who reaches the sign-in page.** Set it whenever the agent or its proxy can be reached from beyond your own network: a tablet that is not on your office's range, or your VPN's, never reaches the sign-in page, never uses up a sign-in limit, and never writes to the audit log. It is not a replacement for passkeys. Leave it empty only if people sign in from addresses you cannot list, and then expect the limits below to apply to strangers and owners alike.
+
+### Shared addresses and lockouts
+
+Sign-in limits count by client address: 10 attempts a minute, and an address with 20 failed attempts in an hour is refused for the rest of that hour. Many people can share one address: a mobile network's carrier NAT, a hotel or office Wi-Fi, a VPN exit. Anyone else on that address who fails 20 times, by accident or on purpose, locks out an owner using the same address until the hour ends.
+
+To avoid it:
+
+- set `allowFrom` to the ranges your owners use (your VPN's, your office's), so nobody else's failures count;
+- behind a proxy, set `trustedProxies`, so the agent counts each client's own address and not the proxy's (otherwise every owner shares the proxy's address and one bad client locks everyone out);
+- if an owner is locked out, they can sign in from another network (Wi-Fi instead of mobile data), or wait for the next hour.
 
 ## Caddy
 

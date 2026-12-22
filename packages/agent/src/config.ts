@@ -100,6 +100,10 @@ export interface AgentConfig {
   updaterSecretFile: string;
   /** HTTPS served by the agent itself (see tls.ts); off by default */
   tls: TlsConfig;
+  /** Connections held at once, from all addresses; more are closed at once */
+  maxConnections: number;
+  /** Connections (and TLS handshakes) held at once from one client address; a trusted proxy is not limited by this */
+  maxConnectionsPerAddress: number;
 }
 
 /** Skips the start check asks for; they come from command-line flags, never from the config file the agent can be given */
@@ -142,6 +146,8 @@ export const AGENT_DEFAULTS: AgentConfig = {
   updaterTimeoutMs: 10_000,
   updaterSecretFile: "",
   tls: TLS_DEFAULTS,
+  maxConnections: 256,
+  maxConnectionsPerAddress: 32,
 };
 
 const isLocalHostname = (h: string) => h === "localhost" || h === "127.0.0.1" || h === "[::1]";
@@ -185,6 +191,10 @@ export const loginConfigRefusal = (config: AgentConfig): string | undefined => {
   const cancel = config.approvalCancelSeconds;
   if (!Number.isInteger(cancel) || cancel < 0 || cancel > 3600) return "approvalCancelSeconds must be a whole number from 0 to 3600";
   if (config.claimHash && !/^[0-9a-f]{64}$/.test(config.claimHash)) return "claimHash must be 64 lower-case hex characters";
+  if (!Number.isInteger(config.maxConnections) || config.maxConnections < 1 || config.maxConnections > 10000) return "maxConnections must be a whole number from 1 to 10000";
+  if (!Number.isInteger(config.maxConnectionsPerAddress) || config.maxConnectionsPerAddress < 1 || config.maxConnectionsPerAddress > config.maxConnections) {
+    return "maxConnectionsPerAddress must be a whole number from 1 to maxConnections";
+  }
   const updater = String(config.updater ?? "");
   if (updater && !path.isAbsolute(updater) && !/^http:\/\/(127\.0\.0\.1|\[::1\]):\d{1,5}$/.test(updater)) {
     return "updater must be an absolute socket path or http://127.0.0.1:<port>";

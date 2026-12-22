@@ -27,6 +27,8 @@
 - A Live feed opened in a passkey session ends when that session ends (sign out, idle, 8 hours), not an hour later.
 - A passkey session's 15-minute idle limit now runs from the owner's last click, key press, touch or approval. The
   page's own refreshes no longer keep it open, so an unattended tab is signed out.
+- New agent settings `maxConnections` (default 256) and `maxConnectionsPerAddress` (default 32) cap the connections
+  and TLS handshakes the agent holds, in all and from one address.
 
 ## [5.14.0] - 2026-12-21
 

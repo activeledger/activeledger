@@ -882,6 +882,64 @@ describe("Node agent passkeys and approvals", () => {
     });
   });
 
+  describe("connection limits", () => {
+    const start = async (extra: Partial<AgentConfig>) => {
+      const dir = tmp();
+      writePublicConfig({ build: 51300, dashboard: { enabled: true } }, path.join(dir, "owner", "config.public.json"));
+      const agent = new AgentServer({ ...AGENT_DEFAULTS, enabled: true, port: 0, nodeDir: dir, node: "http://127.0.0.1:1", ...extra }, path.join(__dirname, "../packages/agent/src"), SEPARATE_USER);
+      const server = await agent.listen();
+      return { agent, port: (server.address() as any).port as number };
+    };
+    /** Opens `n` idle connections; for each, whether the agent closed it within 300 ms */
+    const open = async (port: number, n: number) => {
+      const sockets: net.Socket[] = [];
+      const closed: boolean[] = [];
+      for (let i = 0; i < n; i++) {
+        const s = net.connect(port, "127.0.0.1");
+        s.on("error", () => {});
+        closed.push(false);
+        s.on("close", () => (closed[i] = true));
+        await new Promise((r) => s.once("connect", r));
+        sockets.push(s);
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      await new Promise((r) => setTimeout(r, 300));
+      return { closed, done: () => sockets.forEach((s) => s.destroy()) };
+    };
+
+    it("refuses connection limits it cannot use", () => {
+      expect(loginConfigRefusal({ ...AGENT_DEFAULTS, maxConnections: 0 })).to.include("maxConnections");
+      expect(loginConfigRefusal({ ...AGENT_DEFAULTS, maxConnectionsPerAddress: 300 })).to.include("maxConnectionsPerAddress");
+      expect(loginConfigRefusal({ ...AGENT_DEFAULTS, maxConnections: 10, maxConnectionsPerAddress: 10 })).to.equal(undefined);
+    });
+
+    it("closes connections past the cap for one address, and frees a place when one closes", async () => {
+      const { agent, port } = await start({ maxConnections: 10, maxConnectionsPerAddress: 3 });
+      try {
+        const a = await open(port, 4);
+        expect(a.closed).to.deep.equal([false, false, false, true]);
+        a.done();
+        await new Promise((r) => setTimeout(r, 100));
+        const b = await open(port, 3);
+        expect(b.closed).to.deep.equal([false, false, false]);
+        b.done();
+      } finally {
+        await agent.close();
+      }
+    });
+
+    it("does not count a trusted proxy against one address, but keeps the cap for all connections", async () => {
+      const { agent, port } = await start({ trustedProxies: ["127.0.0.1"], maxConnections: 5, maxConnectionsPerAddress: 2 });
+      try {
+        const a = await open(port, 6);
+        expect(a.closed).to.deep.equal([false, false, false, false, false, true]);
+        a.done();
+      } finally {
+        await agent.close();
+      }
+    });
+  });
+
   describe("the updater's passkey copy", () => {
     it("lists a passkey as soon as it is registered, so the host operator can pin it without restarting the agent", async () => {
       const dir = tmp();

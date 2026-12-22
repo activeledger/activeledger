@@ -53,7 +53,9 @@ activeagent tls-info
   "enableTestNoop": false,
   "claimHash": "",
   "passkeys": "agent/passkeys.json",
-  "tls": { "mode": "off", "hostnames": [], "addresses": [], "certFile": "", "keyFile": "", "dir": "agent/tls" }
+  "tls": { "mode": "off", "hostnames": [], "addresses": [], "certFile": "", "keyFile": "", "dir": "agent/tls" },
+  "maxConnections": 256,
+  "maxConnectionsPerAddress": 32
 }
 ```
 
@@ -65,6 +67,7 @@ The passkey, proxy and window keys are described under "Passkeys, sessions and a
 - `node` must be a loopback URL.
 - It answers only requests whose `Host` is its own address, `localhost`, `127.0.0.1` or `[::1]` on its port, or one listed in `allowHosts`.
 - `listen()` refuses to start unless `enabled` is true, whoever calls it.
+- `maxConnections` (1 to 10000) caps the connections held at once; `maxConnectionsPerAddress` (1 to `maxConnections`) caps them, TLS handshakes included, for one socket address, and a new one past either cap is closed at once. A trusted proxy's connections are not limited per address. Headers must arrive in 5 s, the request in 10 s, a TLS handshake in 10 s.
 
 ### Reaching it over SSH
 
@@ -151,7 +154,7 @@ Passkey sign-in is on when the agent config sets `rpId` (the public host name th
 - `POST` routes need a JSON body of at most 64 KiB with a `Content-Length`, `Content-Type: application/json`, and an `Origin` header naming this agent.
 - Sign-in, claim and invite requests are limited per client address: 10 a minute, 120 a minute from all addresses (counting only requests within each address's own 10, so one address cannot use up the budget of the others), and an address with 20 failures in an hour is refused for the rest of the hour. Failures are written as `login.failed`, `claim.failed` or `invite.failed` (at most 60 a minute, the rest counted in one entry) with `client: {address, newAddress}`; `newAddress` is true when no owner has signed in from that address before. `login.ok`, `logout` and `session.end` are written too.
 - The client address is the socket's, or, when the socket is one of `trustedProxies` (loopback addresses only), the right-most `X-Forwarded-For` entry that is not a trusted proxy.
-- `allowFrom` (host config only), when set, lists the client addresses and ranges (`203.0.113.0/24`, `2001:db8::/32`) the agent answers; any other connection is closed before anything is read.
+- `allowFrom` (host config only), when set, lists the client addresses and ranges (`203.0.113.0/24`, `2001:db8::/32`) the agent answers; any other connection is closed before anything is read. It is the main control on any address others can reach: the per-address sign-in limits also lock out an owner who shares an address (carrier NAT, a VPN exit) with someone who fails 20 times.
 
 ### Claiming the node
 

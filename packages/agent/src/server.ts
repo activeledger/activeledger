@@ -236,6 +236,8 @@ export class AgentServer {
   /** The updater, over its socket */
   public readonly updates: UpdatesClient;
   private allowFrom?: net.BlockList;
+  /** Open connections by client address (see limitConnection) */
+  private connections = new Map<string, number>();
   /** Set by listen(): see agentIdAt */
   public agentId = "";
 
@@ -460,6 +462,9 @@ export class AgentServer {
     // A slow or idle client cannot hold a connection open
     this.server.headersTimeout = 5000;
     this.server.requestTimeout = 10000;
+    // Nor can one address, or all together, hold every connection: past a cap a new one is closed before its TLS handshake
+    this.server.maxConnections = this.config.maxConnections;
+    this.server.on("connection", (socket: net.Socket) => this.limitConnection(socket));
     if (this.tlsMaterial) {
       this.tlsTimer = setInterval(() => this.checkTls(false), TLS_CHECK_MS);
       this.tlsTimer.unref();
@@ -495,6 +500,25 @@ export class AgentServer {
       delete this.env.LISTEN_FDS;
       delete this.env.LISTEN_FDNAMES;
       server.listen({ fd }, listening);
+    });
+  }
+
+  /**
+   * Counts a new connection against its address (the socket's: behind a
+   * trusted proxy every connection is the proxy's, which is not limited
+   * here) and closes it when the address already holds
+   * maxConnectionsPerAddress.
+   */
+  private limitConnection(socket: net.Socket): void {
+    const address = String(socket.remoteAddress ?? "").replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/, "");
+    if (this.config.trustedProxies.includes(address)) return;
+    const n = (this.connections.get(address) ?? 0) + 1;
+    if (n > this.config.maxConnectionsPerAddress) return void socket.destroy();
+    this.connections.set(address, n);
+    socket.once("close", () => {
+      const left = (this.connections.get(address) ?? 1) - 1;
+      if (left > 0) this.connections.set(address, left);
+      else this.connections.delete(address);
     });
   }
 
