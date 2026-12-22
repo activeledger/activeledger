@@ -36,7 +36,7 @@ export interface AuditInput {
   detail?: string;
   /** The key an entry is about (`owner.add`, `owner.remove`), apart from the owner who acted */
   subject?: { label: string; keyHash: string };
-  /** The client address of a login, claim or invite, and whether an owner has signed in from it before */
+  /** The client address of a login, claim or invite, and whether an owner signed in from it in the last 90 days (informational) */
   client?: { address: string; newAddress: boolean };
   /** A step-up approval as granted, used or cancelled, with the assertion that granted it */
   approval?: Record<string, unknown>;
@@ -713,8 +713,6 @@ export const ownersFromLog = (file: string): { logged: Map<string, string>; conf
 export interface BudgetSubject {
   address?: string;
   key?: string;
-  /** The exact address was seen for that key (it signed for it, or that owner signed in from it): within a small allowance its failures are written ahead of the key's own */
-  seen?: boolean;
 }
 
 export interface BudgetLimits {
@@ -743,14 +741,11 @@ export interface BudgetLimits {
   entryBytes: number;
   /** Detailed entries naming one owner or key in a UTC day */
   perKeyPerDay: number;
-  /** Entries a minute for one key, ahead of its allowance, from sources seen for that key (all such addresses, and one) */
-  seenPerKeyPerMinute: number;
-  seenPerAddressPerMinute: number;
   /** Addresses counted for one key in an hour; past it a new address for that key counts as past its limit */
   addressesPerKey: number;
 }
 
-export const BUDGET_LIMITS: BudgetLimits = { perReasonPerHour: 60, perKeyAddressPerHour: 3, perKeyPerMinute: 30, maxAggregates: 2048, maxMarkers: 16384, maxCounters: 4096, unkeyedPerMinute: 200, unkeyedPerHour: 2000, maxReasons: 256, top: 20, dailyBytes: 8 * 1024 * 1024, entryBytes: 1024, perKeyPerDay: 1000, seenPerKeyPerMinute: 10, seenPerAddressPerMinute: 3, addressesPerKey: 256 };
+export const BUDGET_LIMITS: BudgetLimits = { perReasonPerHour: 60, perKeyAddressPerHour: 3, perKeyPerMinute: 30, maxAggregates: 2048, maxMarkers: 16384, maxCounters: 4096, unkeyedPerMinute: 200, unkeyedPerHour: 2000, maxReasons: 256, top: 20, dailyBytes: 8 * 1024 * 1024, entryBytes: 1024, perKeyPerDay: 1000, addressesPerKey: 256 };
 
 interface Aggregate {
   reason: string;
@@ -896,16 +891,8 @@ export class AuditBudget {
     if (key !== null) {
       firstOfReason = this.count(`r\u0000${key}\u0000${reason}`) === 1;
       fromAddress = this.fromKeyAddress(key, address ?? "");
-      // The key's minute allowance counts only entries a source's own limit let through
-      // Ahead of the allowance: the key's first in each minute, and any from an address seen before for it
-      const minute = Math.floor(now / 60_000);
-      const firstOfMinute = this.count(`f\u0000${key}\u0000${minute}`) === 1;
-      // A source seen for this key: a small allowance of its own per key a minute, and per address
-      const seenAhead =
-        who.seen === true &&
-        this.count(`s\u0000${key}\u0000${minute}`) <= this.limits.seenPerKeyPerMinute &&
-        this.count(`a\u0000${key}\u0000${address ?? ""}\u0000${minute}`) <= this.limits.seenPerAddressPerMinute;
-      ahead = firstOfMinute || seenAhead;
+      // Ahead of the allowance: the key's first in each minute
+      ahead = this.count(`f\u0000${key}\u0000${Math.floor(now / 60_000)}`) === 1;
       write = ahead || ((firstOfReason || fromAddress <= this.limits.perKeyAddressPerHour) && this.count(`m\u0000${key}\u0000${Math.floor(now / 60_000)}`) <= this.limits.perKeyPerMinute);
     } else {
       firstOfReason = this.count(`r\u0000\u0000${reason}`) === 1;

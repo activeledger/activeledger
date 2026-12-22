@@ -292,6 +292,7 @@ export class AgentServer {
         }
       },
       now: options.now,
+      knownSource: (address) => this.knownSource(address),
       // A live viewer opened in a session ends with it: logout, idle, 8 hours, or its owner removed
       sessionEnded: (idHash) => {
         this.live.endWhere((_key, _until, session) => session === idHash);
@@ -746,9 +747,13 @@ export class AgentServer {
     return false;
   }
 
-  /** Records the exact socket address of a sign-in that set a session, while that session lives (at most MAX_KNOWN addresses) */
-  private markKnown(req: http.IncomingMessage, cookie: string): void {
-    const raw = String(req.socket.remoteAddress ?? "").replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/i, "");
+  /**
+   * Records the exact client address of a sign-in that set a session, while that session lives (at most MAX_KNOWN
+   * addresses): the one meaning of a known address, for connections, request buckets, signature checks and sign-in
+   * limits. Behind a trusted proxy it is the client's address, not the proxy's.
+   */
+  private markKnown(address: string, cookie: string): void {
+    const raw = address;
     const value = /^[^=]+=([^;]*)/.exec(cookie)?.[1];
     if (!value) return;
     const sessions = this.known.get(raw) ?? new Set<string>();
@@ -927,12 +932,10 @@ export class AgentServer {
       // Unauthenticated (a pinned key is named, not proven)
       const why = `refused ${status}: ${reason.slice(0, 120)}`;
       const key = limit === "pinned" ? String(owner.keyHash) : undefined;
-      // Seen for this key only: it signed for the key from this exact address in the last hour
-      const seen = !!key && !!address && this.auth.signedFrom(key, address);
-      const who = { address: address ? addressKey(address, this.config.ipv6PrefixBits) : undefined, key, seen };
+      const who = { address: address ? addressKey(address, this.config.ipv6PrefixBits) : undefined, key };
       if (!this.auditBudget.take(why, who)) return;
     }
-    const client = address && limit !== "owner" && limit !== "collapse" ? { client: { address, newAddress: !this.login.signedInFrom(address) } } : {};
+    const client = address && limit !== "owner" && limit !== "collapse" ? { client: { address, newAddress: !this.login.seenBefore(address) } } : {};
     this.audit.append({ owner, action: "refused", request: { method, path: url.slice(0, 256) }, result: status, detail: reason, ...client });
   }
 
@@ -1250,7 +1253,7 @@ export class AgentServer {
     this.flushDropped();
     // A sign-in that set a session marks its address as known
     const signIn = (r: Reply) => {
-      if (r.status === 200 && r.cookie) this.markKnown(req, r.cookie);
+      if (r.status === 200 && r.cookie) this.markKnown(address, r.cookie);
       return this.reply(res, r);
     };
     switch (pathname) {

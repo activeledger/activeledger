@@ -59,7 +59,7 @@ export const SESSION_MAX_MS = 8 * 3600_000;
 export const INVITE_MS = 24 * 3600_000;
 /** Login, claim and invite begins, and finishes, each, from one client address (an IPv6 client by its ipv6PrefixBits prefix) in a minute */
 export const AUTH_ATTEMPTS_PER_MINUTE = 10;
-/** Sign-in finishes of all addresses together in a minute, counting only those within each address's own limit; addresses an owner signed in from, and loopback, have another of the same size */
+/** Sign-in finishes of all addresses together in a minute, counting only those within each address's own limit; exact addresses with a live passkey session, and loopback, have another of the same size */
 export const AUTH_ATTEMPTS_ALL_PER_MINUTE = 120;
 /** Failed logins, claims or invites from one address in an hour; past it the address is refused until the hour ends */
 export const AUTH_FAILURES_PER_HOUR = 20;
@@ -70,8 +70,6 @@ export const AUTH_NEW_TRACKED_PER_MINUTE = 60;
 /** Begins and finishes together, in a minute, of addresses that are neither known nor in the failure table, once AUTH_NEW_TRACKED_PER_MINUTE is reached */
 export const AUTH_UNTRACKED_PER_MINUTE = 30;
 const MAX_CHALLENGES = 1024;
-/** Addresses kept for each owner (see seenFor) */
-const SEEN_PER_KEY = 8;
 /** Distinct failure reasons kept for the audit log (see boundedReason) */
 const MAX_REASONS = 128;
 /** Of MAX_CHALLENGES, at most this many outstanding for addresses that are not known, so the rest are always there for known ones */
@@ -80,6 +78,8 @@ const MAX_SESSIONS = 256;
 const MAX_INVITES = 32;
 const MAX_TRACKED_ADDRESSES = 4096;
 const MAX_SEEN_ADDRESSES = 256;
+/** An address not signed in from for this long counts as new again in the audit log */
+const SEEN_ADDRESS_MAX_AGE_MS = 90 * 24 * 3600_000;
 const MAX_CREDENTIALS = 8;
 
 export interface PasskeyCredential {
@@ -114,8 +114,8 @@ interface StoreData {
   owners: PasskeyOwner[];
   /** Claim hashes already used: a claim works once */
   claimUsed: string[];
-  /** sha256 of client addresses that have signed in, so a failed login from a new one is marked */
-  seenAddresses: string[];
+  /** sha256 of client addresses an owner signed in from, and when last: for the audit log's `newAddress` only, never a privilege */
+  seenAddresses: { hash: string; at: string }[];
 }
 
 const emptyStore = (): StoreData => ({ owners: [], claimUsed: [], seenAddresses: [] });
@@ -151,7 +151,11 @@ const cleanStore = (raw: any): StoreData => {
     .filter((o: PasskeyOwner) => o.credentials.length > 0 && o.userId && o.keyHash === ActiveCrypto.keyHash(o.credentials[0].publicPem))
     .slice(0, MAX_OWNERS);
   const strings = (v: any, max: number) => (Array.isArray(v) ? v.filter((x) => typeof x === "string" && /^[0-9a-f]{64}$/.test(x)).slice(-max) : []);
-  return { owners, claimUsed: strings(raw?.claimUsed, 16), seenAddresses: strings(raw?.seenAddresses, MAX_SEEN_ADDRESSES) };
+  const seenAddresses = (Array.isArray(raw?.seenAddresses) ? raw.seenAddresses : [])
+    .filter((x: any) => x && typeof x.hash === "string" && /^[0-9a-f]{64}$/.test(x.hash) && typeof x.at === "string" && x.at.length <= 64)
+    .slice(-MAX_SEEN_ADDRESSES)
+    .map((x: any) => ({ hash: x.hash, at: x.at }));
+  return { owners, claimUsed: strings(raw?.claimUsed, 16), seenAddresses };
 };
 
 /**
@@ -287,8 +291,9 @@ export class PasskeyStore {
     return this.data.claimUsed.includes(hash);
   }
 
-  public seen(addressHash: string): boolean {
-    return this.data.seenAddresses.includes(addressHash);
+  /** When an owner last signed in from this address hash, in ms; 0 for never */
+  public seenAt(addressHash: string): number {
+    return Date.parse(this.data.seenAddresses.find((a) => a.hash === addressHash)?.at ?? "") || 0;
   }
 
   public find(credentialId: string): { owner: PasskeyOwner; credential: PasskeyCredential } | undefined {
@@ -437,8 +442,6 @@ const error = (status: number, message: string, extra: object = {}): Reply => ({
 export class OwnerLogin {
   public readonly store: PasskeyStore;
   private challenges = new Map<string, Issued>();
-  /** By owner key hash: the address hashes that owner signed in from, most recent last */
-  private seenByKey = new Map<string, Map<string, true>>();
   /** Failure reasons seen so far (see boundedReason) */
   private reasons = new Set<string>();
   private sessions = new Map<string, Session>();
@@ -452,7 +455,14 @@ export class OwnerLogin {
   constructor(
     private config: AgentConfig,
     private audit: AuditLog,
-    private hooks: { ownersChanged: (enrolled?: { keyHash: string; how: string }) => void; now?: () => number; sessionEnded?: (idHash: string) => void; budget?: AuditBudget } = { ownersChanged: () => {} }
+    private hooks: {
+      ownersChanged: (enrolled?: { keyHash: string; how: string }) => void;
+      now?: () => number;
+      sessionEnded?: (idHash: string) => void;
+      budget?: AuditBudget;
+      /** The agent's one test of a known address (an exact address with a live passkey session); loopback and trusted proxies are known here too */
+      knownSource?: (address: string) => boolean;
+    } = { ownersChanged: () => {} }
   ) {
     this.store = new PasskeyStore(nodePath(config, config.passkeys));
     this.budget = hooks.budget ?? new AuditBudget(audit, () => this.now());
@@ -537,9 +547,9 @@ export class OwnerLogin {
     return reason;
   }
 
-  /** Loopback, a trusted proxy, or an exact address an owner has a live session from */
+  /** Loopback, a trusted proxy, or an exact address with a live passkey session (the agent's knownSource) */
   private knownSource(client: string): boolean {
-    return isLoopbackAddress(client) || this.config.trustedProxies.includes(client) || this.signedInFrom(client);
+    return isLoopbackAddress(client) || this.config.trustedProxies.includes(client) || this.hooks.knownSource?.(client) === true;
   }
 
   /**
@@ -604,9 +614,8 @@ export class OwnerLogin {
       }
     }
     // One naming a real owner is judged within that owner's own allowance (AuditBudget)
-    const seen = !!owner && this.seenFor(owner.keyHash, address);
-    if (!this.budget.take(`${action}: ${reason.slice(0, 120)}`, { key: owner?.keyHash, address: key, seen })) return;
-    const newAddress = !this.store.seen(sha256hex(address));
+    if (!this.budget.take(`${action}: ${reason.slice(0, 120)}`, { key: owner?.keyHash, address: key })) return;
+    const newAddress = !this.seenBefore(address);
     this.audit.append({
       owner: owner ? { label: owner.label, keyHash: owner.keyHash } : { keyHash: null },
       action,
@@ -629,14 +638,12 @@ export class OwnerLogin {
     const session: Session = { idHash: sha256hex(value), ownerKeyHash: owner.keyHash, credentialId, label: owner.label, createdAt: now, lastSeen: now, address };
     this.sessions.set(session.idHash, session);
     const addressHash = sha256hex(address);
-    // This owner's own recent addresses (at most SEEN_PER_KEY), for its failures in the audit budget
-    const mine = this.seenByKey.get(owner.keyHash) ?? new Map<string, true>();
-    mine.delete(addressHash);
-    mine.set(addressHash, true);
-    if (mine.size > SEEN_PER_KEY) mine.delete(mine.keys().next().value!);
-    this.seenByKey.set(owner.keyHash, mine);
-    const newAddress = !this.store.seen(addressHash);
-    if (newAddress) this.store.update((d) => void (d.seenAddresses = [...d.seenAddresses.filter((a) => a !== addressHash), addressHash].slice(-MAX_SEEN_ADDRESSES)));
+    const newAddress = !this.seenBefore(address);
+    // Written again at most once a day for an address, so a sign-in does not always write the store
+    if (now - this.store.seenAt(addressHash) > 24 * 3600_000) {
+      const at = new Date(now).toISOString();
+      this.store.update((d) => void (d.seenAddresses = [...d.seenAddresses.filter((a) => a.hash !== addressHash), { hash: addressHash, at }].slice(-MAX_SEEN_ADDRESSES)));
+    }
     this.audit.append({ owner: { label: owner.label, keyHash: owner.keyHash }, action, result: "ok", client: { address, newAddress } });
     return sessionCookie(value, SESSION_MAX_MS / 1000);
   }
@@ -693,14 +700,9 @@ export class OwnerLogin {
     return this.sessions.size;
   }
 
-  /** True when an owner has signed in from this address before */
-  /** True when this owner itself signed in from this exact address (one of its last SEEN_PER_KEY, since the agent started) */
-  public seenFor(keyHash: string, address: string): boolean {
-    return this.seenByKey.get(keyHash)?.has(sha256hex(address)) === true;
-  }
-
-  public signedInFrom(address: string): boolean {
-    return this.store.seen(sha256hex(address));
+  /** True when an owner signed in from this exact address in the last 90 days: shown in the audit log as `newAddress`, never a privilege */
+  public seenBefore(address: string): boolean {
+    return this.now() - this.store.seenAt(sha256hex(address)) < SEEN_ADDRESS_MAX_AGE_MS;
   }
 
   /** True while the session with this id hash is held (it may still be past its time until the next sweep) */

@@ -41,8 +41,7 @@
 - Agent audit log: an owner's 404s are logged under one route key, `(unknown)`, once an hour.
 - Agent: sign-in failure reasons are logged from a bounded set; docs on node-wide Live places and shared NAT addresses.
 - Agent audit log: addresses for entries naming a key are counted apart from anonymous ones (256 a key an hour).
-- Agent audit log: a key's first failure each minute, and failures from an address seen for that key only (10 a
-  minute for the key, 3 from one address), are written ahead of its allowance.
+- Agent audit log: a key's first failure each minute is written ahead of its allowance.
 - Agent audit log: daily byte pools (8 MiB keyed, 8 MiB not, an eighth per reason) and a per key and address day cap
   (1000) on budgeted entries, firsts in their own quarter, an absolute 16 MiB a day for all, an `audit.ceiling` entry
   when reached, `auditWarnBytes` (256 MiB) with an `audit.size`
@@ -56,7 +55,7 @@
   passkey session) each, Live streams exempt; IPv6 clients capped per /48 too (`ipv6AggregateBits`,
   `maxConnectionsPerAggregate`).
 - Agent sign-in: `begin` requests have their own per-address limit and no longer count towards the shared
-  all-addresses budget; loopback and addresses an owner has signed in from have a separate shared budget. Begins
+  all-addresses budget; loopback, trusted proxies and exact addresses with a live passkey session have a separate shared budget. Begins
   from other addresses share 240 a minute and half the challenge store; a full failure table evicts its oldest
   entry (counted as `failuresEvicted`) instead of refusing new addresses.
 - The agent listens off loopback only with `tls` on, as well as `allowPrivateBind` and a private address.

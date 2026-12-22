@@ -168,10 +168,10 @@ describe("Node agent passkeys and approvals", () => {
   });
 
   describe("sign-in rate limits", () => {
-    const loginAt = (now: () => number) => {
+    const loginAt = (now: () => number, knownSource?: (address: string) => boolean) => {
       const d = tmp();
       const config: AgentConfig = { ...AGENT_DEFAULTS, nodeDir: d, rpId: "node.example", origins: ["https://node.example"] };
-      return new OwnerLogin(config, new AuditLog(path.join(d, "agent", "audit.jsonl")), { ownersChanged: () => {}, now });
+      return new OwnerLogin(config, new AuditLog(path.join(d, "agent", "audit.jsonl")), { ownersChanged: () => {}, now, knownSource });
     };
 
     it("does not let one address over its own limit use up the budget of every address", () => {
@@ -198,8 +198,8 @@ describe("Node agent passkeys and approvals", () => {
 
     it("lets a known owner and, the next minute, a new address sign in through a flood of a million begins", () => {
       let now = 60_000 * 5000 + 5;
-      const login = loginAt(() => now);
-      (login as any).signedInFrom = (a: string) => a === "198.51.100.50";
+      // Known: an exact address with a live passkey session, as the agent tells it
+      const login = loginAt(() => now, (a) => a === "198.51.100.50");
       let ok = 0;
       for (let i = 0; i < 1_000_000; i++) if (login.loginBegin(`10.${(i >> 16) & 255}.${(i >> 8) & 255}.${i & 255}`).status === 200) ok++;
       expect(ok).to.equal(AUTH_BEGINS_ALL_PER_MINUTE);
@@ -322,7 +322,7 @@ describe("Node agent passkeys and approvals", () => {
       expect(ceiling.summary.overAbsolute).to.be.greaterThan(0);
     });
 
-    it("writes a key's first failure in each minute, and any from an address seen for it, ahead of its allowance", () => {
+    it("writes a key's first failure in each minute ahead of its allowance", () => {
       const d = tmp();
       const clock = { now: Date.parse("2026-12-22T10:00:00Z") };
       const budget = new AuditBudget(new AuditLog(path.join(d, "audit.jsonl")), () => clock.now);
@@ -330,12 +330,6 @@ describe("Node agent passkeys and approvals", () => {
       // A flood from many addresses uses up the key's minute allowance
       for (let i = 0; i < 500; i++) budget.take("bad signature", { key, address: `203.0.113.${i % 250}` });
       expect(budget.take("bad signature", { key, address: "192.0.2.9" })).to.equal(false);
-      // The owner's own address is still written, within a small allowance of its own
-      const own = Array.from({ length: 10 }, () => budget.take("bad signature", { key, address: "198.51.100.1", seen: true }));
-      expect(own.filter(Boolean)).to.have.length(BUDGET_LIMITS.seenPerAddressPerMinute);
-      // Seen sources together have seenPerKeyPerMinute
-      const seenFlood = Array.from({ length: 40 }, (_, i) => budget.take("bad signature", { key, address: `198.51.100.${i + 2}`, seen: true }));
-      expect(seenFlood.filter(Boolean).length).to.be.at.most(BUDGET_LIMITS.seenPerKeyPerMinute);
       // And the first of the next minute, whoever it is from
       clock.now += 60_000;
       expect(budget.take("bad signature", { key, address: "203.0.113.1" })).to.equal(true);
@@ -366,13 +360,17 @@ describe("Node agent passkeys and approvals", () => {
       expect(out.has("passkey not accepted")).to.equal(true);
     });
 
-    it("treats an address as seen only for the owner that signed in from it", () => {
+    it("knows an address only through the agent's live sessions; an address signed in from before is not known, and counts as new after 90 days", () => {
+      let now = Date.parse("2026-12-22T10:00:00Z");
       const d = tmp();
-      const login = new OwnerLogin({ ...AGENT_DEFAULTS, nodeDir: d, rpId: "node.example", origins: ["https://node.example"] }, new AuditLog(path.join(d, "a.jsonl")), { ownersChanged: () => {} });
-      (login as any).seenByKey.set("a".repeat(64), new Map([[createHash("sha256").update("198.51.100.5").digest("hex"), true]]));
-      expect(login.seenFor("a".repeat(64), "198.51.100.5")).to.equal(true);
-      expect(login.seenFor("b".repeat(64), "198.51.100.5")).to.equal(false);
-      expect(login.seenFor("a".repeat(64), "198.51.100.6")).to.equal(false);
+      const login = new OwnerLogin({ ...AGENT_DEFAULTS, nodeDir: d, rpId: "node.example", origins: ["https://node.example"] }, new AuditLog(path.join(d, "a.jsonl")), { ownersChanged: () => {}, now: () => now });
+      const hash = createHash("sha256").update("198.51.100.5").digest("hex");
+      login.store.update((s) => void s.seenAddresses.push({ hash, at: new Date(now).toISOString() }));
+      expect(login.seenBefore("198.51.100.5")).to.equal(true);
+      expect((login as any).knownSource("198.51.100.5")).to.equal(false);
+      expect((login as any).knownSource("127.0.0.1")).to.equal(true);
+      now += 91 * 24 * 3600_000;
+      expect(login.seenBefore("198.51.100.5")).to.equal(false);
     });
 
     it("gives each reason its own allowance, so a flood of one does not suppress another", () => {
@@ -1277,7 +1275,7 @@ describe("Node agent passkeys and approvals", () => {
       const a = agent as any;
       const value = "v".repeat(43);
       const idHash = createHash("sha256").update(value).digest("hex");
-      a.markKnown({ socket: { remoteAddress: "2001:db8:ffff:1::5" } }, `__Host-al-session=${value}; Path=/`);
+      a.markKnown("2001:db8:ffff:1::5", `__Host-al-session=${value}; Path=/`);
       // The known address is not exempt from its prefix's cap: four times it, no more
       const knownGeneral = Array.from({ length: 10 }, () => agent.limitConnection(fake("2001:db8:ffff:1::5")));
       expect(knownGeneral.filter(Boolean)).to.have.length(8);
@@ -1288,11 +1286,11 @@ describe("Node agent passkeys and approvals", () => {
       expect(flood.filter(Boolean)).to.have.length(12);
       expect(agent.limitConnection(fake("198.51.100.4"))).to.equal(false);
       // A second known address takes reserved places, at most maxConnectionsPerAddress of them
-      a.markKnown({ socket: { remoteAddress: "198.51.100.77" } }, `__Host-al-session=${"w".repeat(43)}; Path=/`);
+      a.markKnown("198.51.100.77", `__Host-al-session=${"w".repeat(43)}; Path=/`);
       expect([1, 2, 3].map(() => agent.limitConnection(fake("198.51.100.77")))).to.deep.equal([true, true, false]);
       // Known sources fill the reserved pool; loopback and the proxy still have their own places
       for (let i = 0; i < 8; i++) {
-        a.markKnown({ socket: { remoteAddress: `192.0.2.${i}` } }, `__Host-al-session=${String(i).repeat(43)}; Path=/`);
+        a.markKnown(`192.0.2.${i}`, `__Host-al-session=${String(i).repeat(43)}; Path=/`);
         agent.limitConnection(fake(`192.0.2.${i}`));
       }
       expect(a.pools.reserved).to.equal(6);
@@ -1327,7 +1325,7 @@ describe("Node agent passkeys and approvals", () => {
       // A drained bucket is never evicted, so draining it and flooding cannot reset it
       for (let i = 0; i < burst; i++) a.rateLimited("198.51.100.66");
       expect(a.rateLimited("198.51.100.66")).to.equal(true);
-      a.markKnown({ socket: { remoteAddress: "198.51.100.77" } }, `__Host-al-session=${"q".repeat(43)}; Path=/`);
+      a.markKnown("198.51.100.77", `__Host-al-session=${"q".repeat(43)}; Path=/`);
       // A flood of a million addresses, each draining its bucket: the table stays bounded (plus the shared buckets)
       for (let i = 0; i < 1_000_000; i++) {
         const addr = `10.${(i >> 16) & 255}.${(i >> 8) & 255}.${i & 255}`;
@@ -1356,10 +1354,10 @@ describe("Node agent passkeys and approvals", () => {
       // Interleaved: each holds what it read before the other wrote
       agentSide.update((d) => void d.claimUsed.push("a".repeat(64)));
       cliSide.update((d) => void d.claimUsed.push("b".repeat(64)));
-      agentSide.update((d) => void d.seenAddresses.push("c".repeat(64)));
+      agentSide.update((d) => void d.seenAddresses.push({ hash: "c".repeat(64), at: new Date().toISOString() }));
       const final = new PasskeyStore(file);
       final.reload();
-      expect(final.claimUsed("a".repeat(64)) && final.claimUsed("b".repeat(64)) && final.seen("c".repeat(64))).to.equal(true);
+      expect(final.claimUsed("a".repeat(64)) && final.claimUsed("b".repeat(64)) && final.seenAt("c".repeat(64)) > 0).to.equal(true);
       expect(fs.existsSync(file + STORE_LOCK_SUFFIX)).to.equal(false);
       // A lock held by a running process is waited for, then refused
       fs.writeFileSync(file + STORE_LOCK_SUFFIX, `${process.pid} ${Date.now()}`);
@@ -1381,7 +1379,7 @@ describe("Node agent passkeys and approvals", () => {
       expect(agent.limitConnection(fake("203.0.113.1"))).to.equal(true);
       // A known exact address in that /48 is not held back by its neighbours
       const a = agent as any;
-      a.markKnown({ socket: { remoteAddress: "2001:db8:7:ff::9" } }, `__Host-al-session=${"k".repeat(43)}; Path=/`);
+      a.markKnown("2001:db8:7:ff::9", `__Host-al-session=${"k".repeat(43)}; Path=/`);
       expect(agent.limitConnection(fake("2001:db8:7:ff::9"))).to.equal(true);
     });
 
@@ -1395,7 +1393,7 @@ describe("Node agent passkeys and approvals", () => {
       const live = fake("198.51.100.3");
       const owner = fake("198.51.100.4");
       for (const s of [idle, busy, live, owner]) expect(agent.limitConnection(s)).to.equal(true);
-      a.markKnown({ socket: { remoteAddress: "198.51.100.4" } }, `__Host-al-session=${"o".repeat(43)}; Path=/`);
+      a.markKnown("198.51.100.4", `__Host-al-session=${"o".repeat(43)}; Path=/`);
       const res = new EventEmitter() as any;
       a.trackRequest({ socket: busy }, res);
       a.sockets.get(idOf(live)).streaming = true;
