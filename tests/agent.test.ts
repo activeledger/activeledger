@@ -1262,6 +1262,8 @@ describe("Node agent (activeagent)", () => {
         label: "tablet",
         type: "ed25519",
         publicPem: owner.publicPem,
+        // The owners role: the audit log with its hashes, as the page checks it
+        roles: ["read", "entry", "owners"],
       });
       setVolatile(false);
       fs.writeFileSync(path.join(dir, ".PID"), JSON.stringify({ activeledger: process.pid }));

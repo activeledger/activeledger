@@ -1,6 +1,6 @@
 # Sign-in and approvals
 
-Who can open the dashboard, how they prove it, and how a change is approved. Reading and changing are separate: anyone listed as an owner can read, and only an owner with the `approve` role can approve a change.
+Who can open the dashboard, how they prove it, and how a change is approved. Reading and changing are separate: anyone listed as an owner can read, and only an owner with the `approve` role can approve a change. What each role allows, and the Owners card, are in [Owners and permissions](owners.md).
 
 !!! note "Mostly 5.15.0"
     Only [owner keys](#owner-keys) are in 5.14.0. Passkeys, sessions, invites, approvals, thresholds and action windows came in 5.15.0. A 5.14.0 agent ignores the settings on this page.
@@ -48,13 +48,13 @@ echo "Give this to the owner: $SECRET"
 printf %s "$SECRET" | sha256sum
 ```
 
-Put the 64 hex characters (without the trailing ` -`) in the agent's config as `"claimHash"` and restart it. The page then offers to claim the node. The owner enters the secret in **Claim code** and a device name, and presses **Create passkey and claim this node**. That passkey is the first owner, with `read` and `approve`.
+Put the 64 hex characters (without the trailing ` -`) in the agent's config as `"claimHash"` and restart it. The page then offers to claim the node. The owner enters the secret in **Claim code** and a device name, and presses **Create passkey and claim this node**. That passkey is the first owner, with every role (`read`, `entry`, `update`, `approve` and `owners`; in 5.15.0, `read` and `approve`).
 
 The claim is open only while `claimHash` is set, no passkey owner exists, and the secret has not been used. Once used, the agent records it in `agent/claim.used` (kept apart from `passkeys.json`, so losing that file does not open the claim again) and the secret never works again. Remove `claimHash` from the config at the next edit.
 
 ### Invites: more owners
 
-An existing owner with `approve` approves an `owner.invite` action, naming the new owner's label and roles (`["read"]` by default, or `["read", "approve"]`). The approval returns a one-time code, valid for 24 hours and shown once; the agent keeps only its hash, in memory. The new owner opens the page, chooses **I have an invite code**, enters it and creates a passkey.
+An owner with the `owners` role makes an invite from the **Owners** card: a name, the roles (view only unless more are ticked), and how long it is valid: 8 hours unless another time is chosen, up to 24. It needs an `owner.invite` approval by owners with `approve`. The code is shown once, as a link and as text; the agent keeps only its hash, in memory. The new owner opens the link, or chooses **I have an invite code** and enters it, and creates a passkey. Open invites are listed in the card and can be revoked. See [Owners and permissions](owners.md#inviting-an-owner).
 
 An invite that gives `approve` needs more care, because one owner could otherwise invite a second passkey for themselves and then act as two people:
 
@@ -70,12 +70,9 @@ An invite that gives `approve` needs more care, because one owner could otherwis
 
 The updater makes its own count for `update` and `rollback`: only passkeys pinned in its root-owned config count, which is already a step on the host.
 
-!!! note
-    The page can begin a test approval, but this build has no invite button. An invite is begun with `POST /o/approve/begin` in a signed-in session. Expect a button in a later release.
-
 ### Removing a passkey owner
 
-Stop the agent, take the owner out of `agent/passkeys.json`, and start the agent again. The `agent/` folder is `0700` and belongs to `al-agent`, so make the edit as that user (`sudo -u al-agent`). If the updater is in use, also remove the owner's line from `approvals.approvers` in the updater's config, and restart the updater: a passkey stays pinned there until you do. Sessions of an owner removed from the file end at once, and `owner.remove` is logged.
+From the dashboard: **Change** on the owner in the Owners card, then **Remove owner**, approved like any change (see [Owners and permissions](owners.md#changing-roles-and-removing-an-owner)). From the host, when no owner can: stop the agent, take the owner out of `agent/passkeys.json`, and start the agent again. The `agent/` folder is `0700` and belongs to `al-agent`, so make the edit as that user (`sudo -u al-agent`). If the updater is in use, also remove the owner's line from `approvals.approvers` in the updater's config, and restart the updater: a passkey stays pinned there until you do. Sessions of an owner removed from the file end at once, and `owner.remove` is logged.
 
 ## Sessions
 
@@ -92,7 +89,7 @@ Each end is written to the audit log as `session.end` with the reason. These tim
 
 What counts as use: the page refreshes itself every 30 seconds while it is open, and those refreshes keep the numbers current but do **not** keep the session open. Only a request the page sends after a click, key press or touch (it marks one with the header `x-owner-activity: 1`, at most every 30 seconds), or any `POST` such as an approval, starts the 15 minutes again. A tablet left open on a stand is signed out 15 minutes after it was last touched, even though it kept refreshing. A Live feed does not count as use either.
 
-Roles: a passkey owner made by the claim gets `read` and `approve`. An invited owner gets `read`, and `approve` only if the invite said so.
+Roles: a passkey owner made by the claim gets every role. An invited owner gets `read`, and the other roles the invite named. See [Owners and permissions](owners.md).
 
 ## Approvals
 
@@ -116,7 +113,8 @@ The dashboard shows pending approvals, and those ended in the last 10 minutes, t
 ```
 
 - A threshold is a whole number from 1 to 5. An action that needs more people with `approve` than the node has is refused at the start.
-- After the last owner approves, `approvalCancelSeconds` (default 60, 0 to 3600) must pass before the action can run, and **any owner with `approve` can cancel** during it (a read-only owner cannot). A change from two people is therefore never instant.
+- Only owners with `approve` count. An owner whose role lets them begin an action but who lacks `approve` (an `update` or `owners` owner) signs it, but adds no one.
+- After the last owner approves, `approvalCancelSeconds` (default 60, 0 to 3600) must pass before the action can run, and **any owner with `approve`, or with the role the action needs, can cancel** during it (a view-only owner cannot). A change from two people is therefore never instant.
 
 ### Action windows
 
@@ -126,7 +124,7 @@ The dashboard shows pending approvals, and those ended in the last 10 minutes, t
 "actionWindows": {
   "timezone": "Europe/London",
   "windows": [{ "days": ["Tue", "Wed", "Thu"], "hours": "09:00-16:00" }],
-  "actions": ["update", "rollback", "pause", "restart", "config.change", "build.raise", "owner.invite", "test-noop"]
+  "actions": ["update", "rollback", "pause", "restart", "config.change", "build.raise", "owner.invite", "owner.remove", "owner.roles", "test-noop"]
 }
 ```
 

@@ -13,6 +13,7 @@
 <script src="login.js" defer></script>
 <script src="views.js" defer></script>
 <script src="updates.js" defer></script>
+<script src="owners.js" defer></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -123,10 +124,43 @@
 
     <section class="card pad" id="approvals-card" hidden aria-labelledby="appr-h">
       <h2 id="appr-h">Approvals</h2>
-      <p class="muted small">Every change needs a passkey approval for that change alone. Any owner with the approve role can cancel one that is waiting.</p>
+      <p class="muted small">Every change needs a passkey approval for that change alone. An owner with the approve role, or with the role the action needs, can cancel one that is waiting.</p>
       <ul class="apprs" id="approvals" aria-live="polite"></ul>
       <p id="approvals-msg" role="status" class="muted small mono hash"></p>
       <div class="row"><button type="button" class="btn ghost" id="approvals-test" hidden>Try a test approval</button></div>
+    </section>
+
+    <section class="card pad" id="owners-card" hidden aria-labelledby="owners-h">
+      <h2 id="owners-h">Owners</h2>
+      <p class="muted small">Who can open this node's page, and what each may do. Every change here needs a passkey approval, and as many owners with the approve role as the change needs.</p>
+      <div class="scroll"><table class="stack"><thead><tr><th scope="col">Owner</th><th scope="col">Roles</th><th scope="col">Last sign-in</th><th scope="col">Confirmed on the host</th><th scope="col"><span class="sr">Change</span></th></tr></thead><tbody id="owners-list"></tbody></table></div>
+      <p class="muted small" id="owners-keys" hidden></p>
+      <div class="sub" id="owner-edit" hidden>
+        <h3 id="owner-edit-h">Change owner</h3>
+        <fieldset class="roles"><legend class="field">Roles</legend><div id="owner-edit-roles"></div></fieldset>
+        <div class="row"><button type="button" class="btn" id="owner-edit-save">Approve new roles</button><button type="button" class="btn ghost" id="owner-edit-remove">Remove owner</button><button type="button" class="btn ghost" id="owner-edit-close">Close</button></div>
+      </div>
+      <h3>Invites</h3>
+      <ul class="apprs" id="invites" aria-live="polite"></ul>
+      <div class="sub" id="inv-out" hidden role="status">
+        <h3>Invite code</h3>
+        <p class="small">Shown once: copy it now and give it to the new owner by a channel you trust. <span id="inv-when"></span></p>
+        <p class="field">Link</p>
+        <pre class="mono box" id="inv-link"></pre>
+        <p class="field">Code, to type in under "I have an invite code"</p>
+        <pre class="mono box" id="inv-code"></pre>
+        <div class="row"><button type="button" class="btn" id="inv-copy-link">Copy link</button><button type="button" class="btn ghost" id="inv-copy-code">Copy code</button><button type="button" class="btn ghost" id="inv-done">Done</button></div>
+      </div>
+      <details class="more" id="invite-new">
+        <summary>Invite an owner</summary>
+        <label class="field" for="inv-label">Name for the new owner's device</label>
+        <input id="inv-label" class="input full" type="text" autocomplete="off" maxlength="64" placeholder="for example: Sam's phone">
+        <fieldset class="roles"><legend class="field">Roles (View is always given)</legend><div id="inv-roles"></div></fieldset>
+        <label class="field" for="inv-hours">Valid for</label>
+        <select id="inv-hours" class="input"><option value="1">1 hour</option><option value="4">4 hours</option><option value="8" selected>8 hours</option><option value="24">24 hours</option></select>
+        <div class="row"><button type="button" class="btn" id="inv-go">Approve and make the invite</button></div>
+      </details>
+      <p id="owners-msg" role="status" class="muted small"></p>
     </section>
 
     <section class="card" aria-labelledby="audit-h">

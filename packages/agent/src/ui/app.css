@@ -126,7 +126,7 @@ pre.box { background: var(--bg); border: 1px solid var(--line); border-radius: 8
 }
 /* Views: in the header row on wide screens, along the bottom below 900 px */
 .tabs { display: flex; gap: 2px; margin-left: 8px; }
-.tabs[hidden] { display: none; }
+.tabs[hidden], .tabs button[hidden] { display: none; }
 .tabs button { border: 0; background: none; min-height: 44px; min-width: 64px; padding: 0 14px; border-radius: 10px; cursor: pointer; color: var(--muted); display: inline-flex; align-items: center; gap: 8px; }
 .tabs button:hover { color: var(--ink); }
 .tabs button[aria-current="page"] { background: var(--soft); color: var(--ink); font-weight: 600; }
@@ -193,6 +193,11 @@ details.more summary { min-height: 44px; display: flex; align-items: center; cur
 .appr { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; padding: 8px 0; border-bottom: 1px solid var(--line); }
 .appr:last-child { border-bottom: 0; }
 .appr .row { margin: 0; }
+fieldset.roles { border: 0; margin: 0; padding: 0; min-width: 0; }
+.check { display: flex; gap: 10px; align-items: flex-start; min-height: 44px; padding: 6px 0; }
+.check input { width: 20px; height: 20px; margin: 2px 0 0; flex: none; }
+.sub { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 4px; }
+.sub h3, #owners-card h3 { font-size: 15px; margin: 14px 0 6px; }
 .modal { position: fixed; z-index: 31; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(560px, calc(100% - 32px)); max-height: calc(100% - 32px); overflow-y: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 6px 20px 14px; box-shadow: 0 12px 40px #0006; }
 .modal[hidden] { display: none; }
 .modal h2 { font-size: 18px; margin: 14px 0 12px; }

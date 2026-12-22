@@ -8,6 +8,11 @@ const b64uToBuf = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g,
 const bufToB64u = (b) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 
 let authInfo = null;
+/** The signed-in owner holds `role`; the agent checks it again on every request */
+const hasRole = (role) => !!authInfo?.session?.roles?.includes(role);
+/** The role that may begin, run and cancel each action (the agent's ACTION_PERMISSION) */
+const ACTION_ROLE = { "owner.invite": "owners", "owner.remove": "owners", "owner.roles": "owners", update: "update", rollback: "update", "test-noop": "approve" };
+const actionRole = (action) => ACTION_ROLE[action] || "approve";
 
 const postJson = async (path, body) => {
   const res = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body || {}), credentials: "same-origin", cache: "no-store" });
@@ -104,6 +109,22 @@ $("invite-go").addEventListener("click", run(async () => {
   await register("/o/auth/invite/begin", "/o/auth/invite/finish", { code });
   $("invite-code").value = "";
 }));
+// An invite link: the code is in the fragment, which is never sent to the agent; taken out of the address at once
+const takeInviteLink = () => {
+  if (!/^#invite=/.test(location.hash)) return;
+  const raw = location.hash.slice("#invite=".length);
+  let code = raw;
+  try {
+    code = decodeURIComponent(raw);
+  } catch {
+    // A link cut short or mistyped: the field takes it as it is, and the node says if it is wrong
+  }
+  $("invite-code").value = code;
+  $("invite-code").closest("details").open = true;
+  history.replaceState(null, "", location.pathname + location.search);
+};
+takeInviteLink();
+addEventListener("hashchange", takeInviteLink);
 $("use-key").addEventListener("click", () => {
   useKey = true;
   $("login").hidden = true;
@@ -143,12 +164,20 @@ const showSession = (state) => {
 let approveReturn = null;
 let approveSpec = null;
 const diffCell = (label, v) => `<div class="side"><div class="label">${esc(label)}</div><div class="mono">${esc(v ?? "–")}</div></div>`;
+const roleList = (v) => (Array.isArray(v) ? v.join(", ") || "none" : null);
+// An owner change shows what the node holds for it (the record's params once
+// begun, or the pending list's), not words the page that began it chose
 const renderApprove = (spec, bound) => {
-  const p = spec.params || {};
+  const p = { ...(spec.params || {}), ...(bound?.params || {}) };
+  const owner = /^owner\./.test(spec.action);
   $("approve-h").textContent = spec.title || `Approve: ${spec.action}`;
   const rows = [
     ["Action", spec.action],
-    ["Target", spec.target],
+    ["Target", bound?.target ?? spec.target],
+    ["Owner key", owner && p.keyHash ? `<span class="mono hash" title="${esc(p.keyHash)}">${esc(short(p.keyHash))}</span>` : null],
+    ["Roles now", owner ? roleList(p.from) : null],
+    [spec.action === "owner.roles" ? "Roles after" : "Roles", owner ? roleList(p.roles) : null],
+    ["Valid for", owner && p.hours ? `${Number(p.hours)} hours` : null],
     ["Component", p.component],
     ["Version", p.version],
     ["Integrity (sha512)", p.integrity ? `<span class="mono hash" title="${esc(p.integrity)}">${esc(short(p.integrity, 24))}</span> <button type="button" class="btn ghost small" data-copy="${esc(p.integrity)}">Copy</button>` : null],
@@ -156,9 +185,9 @@ const renderApprove = (spec, bound) => {
     ["Node", bound?.node ? `<span class="mono">${esc(short(bound.node))}</span>` : null],
     ["Owners needed", bound ? `${bound.owners.length} of ${bound.needed} approved` : null],
   ].filter(([, v]) => v !== undefined && v !== null && v !== "");
-  const raw = new Set(["Hash (sha256)", "Integrity (sha512)", "Node"]);
+  const raw = new Set(["Hash (sha256)", "Integrity (sha512)", "Node", "Owner key"]);
   $("approve-what").innerHTML = rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${raw.has(k) ? v : esc(v)}</dd>`).join("");
-  $("approve-diff").hidden = p.before === undefined && p.after === undefined;
+  $("approve-diff").hidden = (owner && !!(bound || spec.id)) || (p.before === undefined && p.after === undefined);
   $("approve-diff").innerHTML = diffCell("Before", p.before) + `<div class="arrow" aria-hidden="true">→</div>` + diffCell("After", p.after);
   $("approve-notes").innerHTML = [["Release notes", spec.notes], ["Verified", spec.verified], ["Risk", spec.risk], ["Undo", spec.undo]].filter(([, v]) => v).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("");
 };
@@ -208,7 +237,7 @@ $("approve-go").addEventListener("click", async () => {
     if (f.status !== 200) throw new Error(f.body.error || `refused (${f.status})`);
     const a = f.body.approval;
     $("approve-msg").className = "ok";
-    $("approve-msg").textContent = a.state === "approved" ? "Approved." : `Approved by you; ${a.needed - a.owners.length} more owner must approve before it can run.`;
+    $("approve-msg").textContent = a.state === "approved" ? "Approved." : `Approved by you; ${a.needed - (f.body.people ?? a.owners.length)} more owner with the approve role must approve before it can run.`;
     setTimeout(() => closeApprove(a), 900);
     refreshApprovals().catch(() => {});
   } catch (e) {
@@ -223,7 +252,7 @@ const refreshApprovals = async () => {
   const r = await signedGet("/o/approve/pending");
   const list = r.status === 200 ? r.body : null;
   const open = (list?.approvals || []).filter((a) => a.state === "pending" || a.state === "approved");
-  const testable = sessionMode && (list?.actions || []).some((a) => a.action === "test-noop");
+  const testable = sessionMode && hasRole("approve") && (list?.actions || []).some((a) => a.action === "test-noop");
   $("approvals-card").hidden = !open.length && !testable;
   $("approvals-test").hidden = !testable;
   $("approvals").innerHTML = open.length
@@ -231,9 +260,9 @@ const refreshApprovals = async () => {
         const mine = authInfo?.session && a.owners.some((o) => o.keyHash === authInfo.session.keyHash);
         const ready = a.state === "approved" && Date.parse(a.applyAfter) <= Date.now();
         const buttons = !sessionMode ? "" : [
-          a.state === "pending" && !mine ? `<button type="button" class="btn small" data-approve-id="${esc(a.id)}">Approve</button>` : "",
-          ready ? `<button type="button" class="btn small" data-apply-id="${esc(a.id)}" data-apply-action="${esc(a.action)}">Run now</button>` : "",
-          `<button type="button" class="btn ghost small" data-cancel-id="${esc(a.id)}">Cancel</button>`,
+          a.state === "pending" && !mine && hasRole("approve") ? `<button type="button" class="btn small" data-approve-id="${esc(a.id)}">Approve</button>` : "",
+          ready && hasRole(actionRole(a.action)) ? `<button type="button" class="btn small" data-apply-id="${esc(a.id)}" data-apply-action="${esc(a.action)}">Run now</button>` : "",
+          hasRole("approve") || hasRole(actionRole(a.action)) ? `<button type="button" class="btn ghost small" data-cancel-id="${esc(a.id)}">Cancel</button>` : "",
         ].join("");
         const state = a.state === "pending" ? `${a.owners.length} of ${a.needed} owners` : ready ? "Approved" : `Cancel window until ${new Date(a.applyAfter).toLocaleTimeString()}`;
         return `<li class="appr"><div><strong>${esc(a.action)}</strong> <span class="muted">${esc(a.target)}${a.version ? ` · ${esc(a.version)}` : ""}</span><div class="small muted">${esc(state)} · expires ${esc(new Date(a.expiresAt).toLocaleTimeString())}</div></div><div class="row">${buttons}</div></li>`;
@@ -256,7 +285,10 @@ document.addEventListener("click", async (e) => {
     const ok = r.status === 200 || (viaUpdater && r.status === 202);
     const u = r.body && r.body.updater;
     const cancelled = !u || !u.used ? "Cancelled." : u.runCancelled ? `Cancelled. The updater had started run ${u.runId}; it stops before apply.` : u.runId ? `Cancelled, but the updater's run ${u.runId} has reached apply: it finishes or rolls back on its own.` : "Cancelled, but the updater had already used this approval: see the Updates tab.";
-    $("approvals-msg").textContent = ok ? (r.body.inviteCode ? `Invite code (shown once, valid 24 hours): ${r.body.inviteCode}` : viaUpdater ? "Started: see the Updates tab." : apply ? "Done." : cancelled) : r.body.error;
+    // An invite's code is shown once, in the Owners card
+    if (ok && r.body.inviteCode) showInvite(r.body.inviteCode, r.body.inviteExpiresAt);
+    $("approvals-msg").textContent = ok ? (r.body.inviteCode ? "Invite made: its code is in the Owners card, shown once." : viaUpdater ? "Started: see the Updates tab." : apply ? "Done." : cancelled) : r.body.error;
+    if (ok && apply) refreshOwners().catch(() => {});
   }
   refreshApprovals().catch(() => {});
 });

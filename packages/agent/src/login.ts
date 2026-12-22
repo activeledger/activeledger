@@ -28,7 +28,7 @@ import { createHash, randomBytes, timingSafeEqual } from "crypto";
 import { ActiveCrypto } from "@activeledger/activecrypto";
 import { AgentConfig, isLoopbackAddress, nodePath } from "./config";
 import { AuditBudget, AuditLog } from "./audit";
-import { MAX_OWNERS, Owner, OwnerRole, cleanLabel } from "./auth";
+import { MAX_OWNERS, OWNER_ROLES, Owner, OwnerRole, ROLES_VERSION, cleanLabel, cleanRoles } from "./auth";
 import { readPlainFile } from "./safefile";
 import {
   ACCEPTED_ALGS,
@@ -57,6 +57,9 @@ export const SESSION_IDLE_MS = 15 * 60_000;
 export const SESSION_MAX_MS = 8 * 3600_000;
 /** An invite code is valid this long after the approval that made it */
 export const INVITE_MS = 24 * 3600_000;
+/** The validity an approved invite may ask for, in hours: at most INVITE_MS */
+/** How long a dashboard invite is valid: 8 hours unless the owner chooses, from 1 to 24 */
+export const INVITE_HOURS = { min: 1, max: INVITE_MS / 3600_000, default: 8 };
 /** Login, claim and invite begins, and finishes, each, from one client address (an IPv6 client by its ipv6PrefixBits prefix) in a minute */
 export const AUTH_ATTEMPTS_PER_MINUTE = 10;
 /** Sign-in finishes of all addresses together in a minute, counting only those within each address's own limit; exact addresses with a live passkey session, and loopback, have another of the same size */
@@ -132,6 +135,8 @@ export interface PasskeyOwner {
 }
 
 interface StoreData {
+  /** ROLES_VERSION; a file without it is read with the rights its roles had before (see cleanRoles) */
+  rolesVersion: number;
   owners: PasskeyOwner[];
   /** Claim hashes already used: a claim works once */
   claimUsed: string[];
@@ -139,18 +144,19 @@ interface StoreData {
   seenAddresses: { hash: string; at: string }[];
 }
 
-const emptyStore = (): StoreData => ({ owners: [], claimUsed: [], seenAddresses: [] });
+const emptyStore = (): StoreData => ({ rolesVersion: ROLES_VERSION, owners: [], claimUsed: [], seenAddresses: [] });
 
 const sha256hex = (text: string | Buffer) => createHash("sha256").update(text).digest("hex");
 
 /** Keeps only well-formed entries; an owner whose keyHash is not its first key's hash is left out */
 const cleanStore = (raw: any): StoreData => {
+  const legacy = raw?.rolesVersion !== ROLES_VERSION;
   const owners: PasskeyOwner[] = (Array.isArray(raw?.owners) ? raw.owners : [])
     .map((o: any) => ({
       label: cleanLabel(o?.label),
       keyHash: String(o?.keyHash ?? ""),
       userId: String(o?.userId ?? ""),
-      roles: (Array.isArray(o?.roles) ? o.roles : ["read"]).filter((r: string): r is OwnerRole => r === "read" || r === "approve"),
+      roles: cleanRoles(o?.roles, legacy),
       created: String(o?.created ?? ""),
       credentials: (Array.isArray(o?.credentials) ? o.credentials : [])
         .filter((c: any) => c && typeof c.id === "string" && /^[A-Za-z0-9_-]{16,1400}$/.test(c.id) && typeof c.publicPem === "string" && ACCEPTED_ALGS.includes(c.alg))
@@ -176,7 +182,7 @@ const cleanStore = (raw: any): StoreData => {
     .filter((x: any) => x && typeof x.hash === "string" && /^[0-9a-f]{64}$/.test(x.hash) && typeof x.at === "string" && x.at.length <= 64)
     .slice(-MAX_SEEN_ADDRESSES)
     .map((x: any) => ({ hash: x.hash, at: x.at }));
-  return { owners, claimUsed: strings(raw?.claimUsed, 16), seenAddresses };
+  return { rolesVersion: ROLES_VERSION, owners, claimUsed: strings(raw?.claimUsed, 16), seenAddresses };
 };
 
 /**
@@ -405,13 +411,27 @@ interface Issued {
 }
 
 interface Invite {
+  /** The approval that made it: names the invite in the list and for revoke, never the code */
+  id: string;
   label: string;
   roles: OwnerRole[];
   approvalId: string;
   /** keyHash of the owner who began the invite's approval */
   invitedBy: string;
+  createdAt: number;
   expiresAt: number;
 }
+
+/**
+ * A client address as the Owners list shows it: an IPv4 address with its
+ * last two parts hidden, an IPv6 address by its first 32 bits only.
+ */
+export const redactAddress = (address: string): string => {
+  const a = address.trim().replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/i, "");
+  if (net.isIPv4(a)) return `${a.split(".").slice(0, 2).join(".")}.x.x`;
+  if (net.isIPv6(a)) return `${addressKey(a, 32).split(":").slice(0, 2).join(":")}::/32`;
+  return "unknown";
+};
 
 /**
  * The client address of a request: the socket's, or, when the socket is a
@@ -480,6 +500,8 @@ export class OwnerLogin {
   private challenges = new Map<string, Issued>();
   private sessions = new Map<string, Session>();
   private invites = new Map<string, Invite>();
+  /** The last sign-in of each owner since the agent started: kept in memory only, shown redacted */
+  private lastSignIn = new Map<string, { address: string; at: number }>();
   private attempts = { minute: 0, all: 0, known: 0, begins: 0, begin: new Map<string, number>(), finish: new Map<string, number>() };
   private failures = { hour: 0, perAddress: new Map<string, number>() };
   private storeError = "";
@@ -556,6 +578,12 @@ export class OwnerLogin {
     const expiresAt = now + CHALLENGE_MS;
     this.challenges.set(challenge, { kind, expiresAt, bound, unknown });
     return { challenge, expiresAt };
+  }
+
+  /** A challenge still held for `kind`, without taking it */
+  public peek(challenge: string | undefined, kind: Issued["kind"]): Issued | undefined {
+    const issued = challenge ? this.challenges.get(challenge) : undefined;
+    return issued && issued.kind === kind && issued.expiresAt > this.now() ? issued : undefined;
   }
 
   /** Takes a challenge: it is gone after this, whether it was still valid or not */
@@ -671,6 +699,8 @@ export class OwnerLogin {
     const value = b64url(randomBytes(32));
     const session: Session = { idHash: sha256hex(value), ownerKeyHash: owner.keyHash, credentialId, label: owner.label, createdAt: now, lastSeen: now, address };
     this.sessions.set(session.idHash, session);
+    this.lastSignIn.set(owner.keyHash, { address, at: now });
+    if (this.lastSignIn.size > MAX_SESSIONS) this.lastSignIn.delete(this.lastSignIn.keys().next().value!);
     const addressHash = sha256hex(address);
     const newAddress = !this.seenBefore(address);
     // Written again at most once a day for an address, so a sign-in does not always write the store
@@ -808,9 +838,11 @@ export class OwnerLogin {
 
   private inviteFor(code: unknown): { hash: string; invite: Invite } | undefined {
     if (typeof code !== "string" || code.length < 16 || code.length > 128) return undefined;
-    const hash = sha256hex(code);
-    const invite = this.invites.get(hash);
-    return invite && invite.expiresAt > this.now() ? { hash, invite } : undefined;
+    // Compared with every held hash in constant time (at most MAX_INVITES), not looked up
+    const given = Buffer.from(sha256hex(code));
+    let found: { hash: string; invite: Invite } | undefined;
+    for (const [hash, invite] of this.invites) if (timingSafeEqual(given, Buffer.from(hash))) found = { hash, invite };
+    return found && found.invite.expiresAt > this.now() ? found : undefined;
   }
 
   /** The first owner: the install step's claim secret, then a new passkey */
@@ -846,7 +878,7 @@ export class OwnerLogin {
       body,
       address,
       issued,
-      ["read", "approve"],
+      [...OWNER_ROLES],
       null,
       "claim",
       () => {
@@ -1018,15 +1050,69 @@ export class OwnerLogin {
 
   // ---- invites
 
-  /** A one-time invite code for a new owner, made by an applied `owner.invite` approval. Only its hash is kept */
-  public createInvite(label: string, roles: OwnerRole[], approvalId: string, invitedBy: string): { code: string; expiresAt: string } | undefined {
+  /**
+   * A one-time invite code for a new owner, made by an applied `owner.invite`
+   * approval, valid `hours` (at most INVITE_MS). Only its sha256 is kept, in
+   * memory; the code is returned this once.
+   */
+  public createInvite(label: string, roles: OwnerRole[], approvalId: string, invitedBy: string, hours = INVITE_HOURS.max): { code: string; expiresAt: string } | undefined {
     const now = this.now();
     for (const [h, i] of this.invites) if (i.expiresAt <= now) this.invites.delete(h);
     if (this.invites.size >= MAX_INVITES) return undefined;
     const code = b64url(randomBytes(18));
-    const expiresAt = now + INVITE_MS;
-    this.invites.set(sha256hex(code), { label: cleanLabel(label) || "owner", roles, approvalId, invitedBy, expiresAt });
+    const expiresAt = now + Math.min(INVITE_MS, Math.max(INVITE_HOURS.min, hours) * 3600_000);
+    this.invites.set(sha256hex(code), { id: approvalId, label: cleanLabel(label) || "owner", roles, approvalId, invitedBy, createdAt: now, expiresAt });
     return { code, expiresAt: new Date(expiresAt).toISOString() };
+  }
+
+  /** Invites not yet used or expired, without their codes or hashes */
+  public pendingInvites(): { id: string; label: string; roles: OwnerRole[]; invitedBy: string; createdAt: string; expiresAt: string }[] {
+    const now = this.now();
+    return [...this.invites.values()]
+      .filter((i) => i.expiresAt > now)
+      .map((i) => ({ id: i.id, label: i.label, roles: i.roles, invitedBy: i.invitedBy, createdAt: new Date(i.createdAt).toISOString(), expiresAt: new Date(i.expiresAt).toISOString() }));
+  }
+
+  /** Ends an unused invite by its id (the approval that made it); its code no longer works */
+  public revokeInvite(id: unknown): Invite | undefined {
+    for (const [h, i] of this.invites) {
+      if (i.id === id) {
+        this.invites.delete(h);
+        return i;
+      }
+    }
+    return undefined;
+  }
+
+  /** Removes a passkey owner (an applied `owner.remove`): its sessions end at once, and the agent logs `owner.remove` */
+  public removeOwner(keyHash: string): void {
+    this.store.update((d) => {
+      // Who the removed owner counted as goes on counting for those it invited: an
+      // unconfirmed invitee, or an invite not used yet, would otherwise count as a
+      // person of its own once its inviter is gone
+      const person = personOf(d.owners, keyHash);
+      for (const o of d.owners) if (o.invitedBy === keyHash && !o.confirmedAt) o.invitedBy = person;
+      for (const i of this.invites.values()) if (i.invitedBy === keyHash) i.invitedBy = person;
+      d.owners = d.owners.filter((o) => o.keyHash !== keyHash);
+    });
+    for (const s of [...this.sessions.values()]) if (s.ownerKeyHash === keyHash) this.end(s, "owner or passkey removed");
+    this.lastSignIn.delete(keyHash);
+    this.hooks.ownersChanged();
+  }
+
+  /** Sets a passkey owner's roles (an applied `owner.roles`); its sessions keep going with the new roles from the next request */
+  public setRoles(keyHash: string, roles: OwnerRole[]): void {
+    this.store.update((d) => {
+      const o = d.owners.find((x) => x.keyHash === keyHash);
+      if (o) o.roles = OWNER_ROLES.filter((r) => roles.includes(r));
+    });
+    this.hooks.ownersChanged();
+  }
+
+  /** The owner's last sign-in since the agent started, its address redacted */
+  public lastSeen(keyHash: string): { address: string; at: string } | null {
+    const s = this.lastSignIn.get(keyHash);
+    return s ? { address: redactAddress(s.address), at: new Date(s.at).toISOString() } : null;
   }
 }
 
@@ -1034,7 +1120,8 @@ export class OwnerLogin {
  * The person an owner counts as when owners are counted for a threshold:
  * itself, unless an invite made it and the host has not confirmed it, when
  * it counts as the owner who began the invite (followed back to a claimed
- * or confirmed owner, or to an inviter no longer listed).
+ * or confirmed owner, or to an inviter no longer listed, which is then the
+ * root of the chain).
  */
 export const personOf = (owners: PasskeyOwner[], keyHash: string): string => {
   const seen = new Set<string>();

@@ -30,11 +30,11 @@ import { ContractScope } from "@activeledger/activeutilities";
 import * as net from "net";
 import { ActiveCrypto } from "@activeledger/activecrypto";
 import { AgentConfig, HostAccess, PROCESS_ACCESS, addressList, bindRefusal, isLoopbackAddress, loginConfigRefusal, nodePath, nodeRefusal, startRefusal } from "./config";
-import { Owner, OwnerAuth, cleanLabel, loadOwners } from "./auth";
-import { CLAIM_RESET, OwnerLogin, Reply, SESSION_MAX_MS, Session, addressKey, clientAddress, readSessionCookie, sessionCookie } from "./login";
-import { Approvals } from "./approve";
+import { OWNER_ROLES, Owner, OwnerAuth, OwnerRole, cleanLabel, loadOwners } from "./auth";
+import { CLAIM_RESET, INVITE_HOURS, OwnerLogin, Reply, SESSION_MAX_MS, Session, addressKey, clientAddress, redactAddress, readSessionCookie, sessionCookie } from "./login";
+import { Approvals, permissionText } from "./approve";
 import { UpdatesClient } from "./updates";
-import { AuditBudget, AuditInput, AuditLog, ChainCheck, auditSegments, ownersFromLog } from "./audit";
+import { AuditBudget, AuditEntry, AuditInput, AuditLog, ChainCheck, auditSegments, ownersFromLog } from "./audit";
 import { Cached, Collectors } from "./collect";
 import { HUB_LIMITS, HubLimits, LiveHub, UpstreamOpener, Viewer, storageUpstream } from "./live";
 import { PROXY_PREFIX, filterProxied, proxyTarget, storeGet } from "./proxy";
@@ -72,6 +72,7 @@ const UI_FILES: Record<string, string> = {
   "/login.js": "login.js",
   "/views.js": "views.js",
   "/updates.js": "updates.js",
+  "/owners.js": "owners.js",
   "/audithead.js": "audithead.js",
   "/app.css": "app.css",
   "/logo.png": "logo.png",
@@ -130,7 +131,7 @@ const MAX_POST_BYTES = 64 * 1024;
 const BREAK_GLASS_MAX_MS = 24 * 3600_000;
 
 /** Routes that take a JSON body by POST: passkey login, claim, invite, and step-up approvals */
-const POST_ROUTES = new Set([
+export const POST_ROUTES = new Set([
   "/o/auth/claim/begin",
   "/o/auth/claim/finish",
   "/o/auth/invite/begin",
@@ -146,6 +147,7 @@ const POST_ROUTES = new Set([
   "/o/updates/link",
   "/o/updates/start",
   "/o/updates/cancel",
+  "/o/owners/invite/revoke",
 ]);
 
 /** Name of the file holding the agent id, in the audit log's folder */
@@ -175,8 +177,8 @@ export const agentIdAt = (file: string): string => {
   return id;
 };
 
-/** Routes that need an owner with the approve role */
-const APPROVE_ROUTES = new Set([...POST_ROUTES].filter((r) => r.startsWith("/o/approve/") || r.startsWith("/o/updates/")));
+/** The role each GET route needs; every other one needs `read` (view) */
+const READ_PERMISSION: Record<string, OwnerRole> = { "/o/entry": "entry", "/o/owners": "owners" };
 
 /** Test seams: the live upstream and its limits, and the clock for passkeys and approvals */
 export interface AgentOptions {
@@ -229,7 +231,7 @@ export class AgentServer {
     minute: 0,
     ownerCount: 0,
     dropped: 0,
-    collapsed: new Map<string, { owner: AuditInput["owner"]; route: string; status: number; reason: string; repeats: number }>(),
+    collapsed: new Map<string, { owner: AuditInput["owner"]; route: string; status: number; reason: string; repeats: number; action: string; method: string }>(),
   };
   private readsLogged = { hour: 0, keys: new Set<string>() };
   /** The chain check made at start */
@@ -952,19 +954,20 @@ export class AgentServer {
     status: number,
     reason: string,
     limit: "anonymous" | "owner" | "pinned" | "collapse" = "anonymous",
-    address = ""
+    address = "",
+    action = "refused"
   ): void {
     this.flushDropped();
     if (limit === "collapse") {
       const route = url.split("?")[0].slice(0, 256);
-      const key = `${owner.keyHash}|${route}|${reason}`;
+      const key = `${owner.keyHash}|${method}|${route}|${reason}`;
       const seen = this.refusals.collapsed.get(key);
       if (seen) {
         seen.repeats++;
         return;
       }
       if (this.refusals.collapsed.size >= COLLAPSED_PER_MINUTE) return void this.refusals.dropped++;
-      this.refusals.collapsed.set(key, { owner, route, status, reason, repeats: 0 });
+      this.refusals.collapsed.set(key, { owner, route, status, reason, repeats: 0, action, method });
     } else if (limit === "owner") {
       if (++this.refusals.ownerCount > OWNER_REFUSALS_PER_MINUTE) return void this.refusals.dropped++;
     } else {
@@ -975,7 +978,19 @@ export class AgentServer {
       if (!this.auditBudget.take(why, who)) return;
     }
     const client = address && limit !== "owner" && limit !== "collapse" ? { client: { address, newAddress: !this.login.seenBefore(address) } } : {};
-    this.audit.append({ owner, action: "refused", request: { method, path: url.slice(0, 256) }, result: status, detail: reason, ...client });
+    this.audit.append({ owner, action, request: { method, path: url.slice(0, 256) }, result: status, detail: reason, ...client });
+  }
+
+  /**
+   * A signed-in owner asked for what its roles do not allow: 403 with the
+   * reason, and `permission.denied` in the audit log, collapsed as volatile
+   * refusals are (the first of an owner, route and reason in a minute, then
+   * the count of repeats).
+   */
+  private denied(res: http.ServerResponse, owner: AuditInput["owner"], method: string, url: string, allowed: OwnerRole[]): void {
+    const reason = permissionText(allowed);
+    this.refused(owner, method, url, 403, reason, "collapse", "", "permission.denied");
+    this.send(res, 403, { error: reason, permission: allowed });
   }
 
   /**
@@ -991,8 +1006,8 @@ export class AgentServer {
       if (c.repeats > 0) {
         this.audit.append({
           owner: c.owner,
-          action: "refused",
-          request: { method: "GET", path: c.route },
+          action: c.action,
+          request: { method: c.method, path: c.route },
           result: c.status,
           detail: `${c.reason}, ${c.repeats} more in the minute`,
         });
@@ -1230,6 +1245,8 @@ export class AgentServer {
       this.refused(owner, method, url, 405, "read only", "owner");
       return this.send(res, 405, { error: "read only" });
     }
+    const needed = READ_PERMISSION[pathname] ?? "read";
+    if (!authOwner.roles.includes(needed)) return this.denied(res, owner, method, url, [needed]);
 
     if (ContractScope.mentionsVolatileSquashed(url)) {
       if (this.chainBroken()) {
@@ -1268,6 +1285,18 @@ export class AgentServer {
       this.audit.append({ owner, action: "read", request: { method, path: url.slice(0, 256) }, result: status });
     }
     this.send(res, status, { asOf: new Date().toISOString(), ...content });
+  }
+
+  /**
+   * The roles, any one of which lets a signed-in owner use a POST route with
+   * this body. Empty only for the sign-in routes and logout, which change no
+   * more than the caller's own session.
+   */
+  public postPermission(pathname: string, body: any): OwnerRole[] {
+    if (pathname.startsWith("/o/approve/")) return this.approvals.permission(pathname, body);
+    if (pathname.startsWith("/o/updates/")) return ["update"];
+    if (pathname.startsWith("/o/owners/")) return ["owners"];
+    return [];
   }
 
   /**
@@ -1320,10 +1349,10 @@ export class AgentServer {
       this.refused({ keyHash: null }, method, pathname, 401, "no valid session", "anonymous", address);
       return this.send(res, 401, { error: "sign in with a passkey first" });
     }
-    // One gate for every route that begins, grants, cancels or runs an approval or an update
-    if (APPROVE_ROUTES.has(pathname) && !s.owner.roles.includes("approve")) {
-      this.refused({ label: s.owner.label, keyHash: s.owner.keyHash, via: "session" }, method, pathname, 403, "no approve role", "owner");
-      return this.send(res, 403, { error: "this owner does not have the approve role" });
+    // One gate for every route that begins, grants, cancels or runs an approval or an update, or manages invites
+    const allowed = this.postPermission(pathname, body);
+    if (allowed.length && !allowed.some((r) => s.owner.roles.includes(r))) {
+      return this.denied(res, { label: s.owner.label, keyHash: s.owner.keyHash, via: "session" }, method, pathname, allowed);
     }
     switch (pathname) {
       case "/o/auth/logout":
@@ -1354,6 +1383,12 @@ export class AgentServer {
       case "/o/updates/start":
       case "/o/updates/cancel":
         return this.reply(res, await this.updates.post(pathname, s.owner, body));
+      case "/o/owners/invite/revoke": {
+        const gone = this.login.revokeInvite(body?.id);
+        if (!gone) return this.send(res, 404, { error: "no open invite has this id" });
+        this.audit.append({ owner: { label: s.owner.label, keyHash: s.owner.keyHash, via: "session" }, action: "invite.revoke", result: "ok", detail: `invite ${gone.id} for ${gone.label}` });
+        return this.reply(res, { status: 200, body: { revoked: true, id: gone.id } });
+      }
       default:
         return this.reply(res, this.approvals.apply(s.owner, body));
     }
@@ -1503,6 +1538,37 @@ export class AgentServer {
     this.send(res, 200, { asOf: new Date().toISOString(), writtenAt: pub!.writtenAt, entry: self });
   }
 
+  /**
+   * The Owners page: passkey owners with their roles, whether the host
+   * confirmed them, and their last sign-in since the agent started (address
+   * redacted); keys pinned in the owners file (changed on the host only);
+   * and invites not yet used, without their codes.
+   */
+  public ownersView(): any {
+    const owners = this.login.owners();
+    const labelOf = (k: string | null) => (k ? (owners.find((o) => o.keyHash === k)?.label ?? null) : null);
+    const lastUsed = (o: (typeof owners)[number]) => o.credentials.map((c) => c.lastUsed ?? "").sort().at(-1) || null;
+    return {
+      roles: OWNER_ROLES,
+      inviteHours: INVITE_HOURS,
+      owners: owners.map((o) => ({
+        label: o.label,
+        keyHash: o.keyHash,
+        roles: o.roles,
+        created: o.created,
+        invitedBy: o.invitedBy,
+        invitedByLabel: labelOf(o.invitedBy),
+        confirmed: !o.invitedBy || !!o.confirmedAt,
+        passkeys: o.credentials.length,
+        backedUp: o.credentials.some((c) => c.backedUp),
+        lastUsed: lastUsed(o),
+        lastSeen: this.login.lastSeen(o.keyHash),
+      })),
+      keys: this.currentOwners().map((o) => ({ label: o.label, keyHash: o.keyHash, roles: o.roles, type: o.type })),
+      invites: this.login.pendingInvites().map((i) => ({ ...i, invitedByLabel: labelOf(i.invitedBy) })),
+    };
+  }
+
   /** `/a/status` reduced: never the node's key, only what the page shows */
   public async status(): Promise<any> {
     let s: any;
@@ -1567,6 +1633,19 @@ const readBody = (req: http.IncomingMessage, length: number): Promise<string> =>
   });
 
 type Route = (agent: AgentServer, query: URLSearchParams, owner: Owner) => Promise<any>;
+
+/** An audit entry with the client addresses it holds redacted (redactAddress), and without its hash and prev */
+export const redactEntry = (e: AuditEntry): Omit<AuditEntry, "hash" | "prev"> => {
+  const { hash: _hash, prev: _prev, ...out } = e;
+  if (e.client) out.client = { ...e.client, address: redactAddress(e.client.address) };
+  if (e.summary) {
+    const s: Record<string, any> = { ...e.summary };
+    if (Array.isArray(s.top)) s.top = s.top.map((a: any) => (a && typeof a.address === "string" ? { ...a, address: redactAddress(a.address) } : a));
+    if (Array.isArray(s.recentAddresses)) s.recentAddresses = s.recentAddresses.map((a: unknown) => redactAddress(String(a)));
+    out.summary = s;
+  }
+  return out;
+};
 
 /** What each route reads is documented on Collectors and in the package README */
 const ROUTES: Record<string, Route> = {
@@ -1694,12 +1773,29 @@ const ROUTES: Record<string, Route> = {
   /** The host's action windows, read only */
   "/o/windows": async (agent) => agent.windowsView(),
 
-  "/o/audit": async (agent, q) => {
+  /** Owners, their roles and open invites: for owners with the owners role */
+  "/o/owners": async (agent) => agent.ownersView(),
+
+  "/o/audit": async (agent, q, owner) => {
     const after = q.has("after") ? Math.max(0, Number(q.get("after")) || 0) : undefined;
     const limit = Math.min(500, Math.max(1, Number(q.get("limit")) || 100));
     const read = agent.audit.read(after, limit);
     agent.lastChain = read.chain;
-    return { ...read, fullVerify: agent.fullVerify, chainBroken: agent.chainBroken(), auditSize: agent.auditSize };
+    const base = { chainBroken: agent.chainBroken(), auditSize: agent.auditSize };
+    // Owners with the owners role get the entries as written, with their hashes, so the page can keep the head
+    if (owner.roles.includes("owners")) return { ...read, addressesRedacted: false, fullVerify: agent.fullVerify, ...base };
+    // Others get client addresses with their end hidden, as on the Owners card, and no hash, prev or head: each hash
+    // covers the full address (and every entry before it), so with it the hidden part could be found by trying each
+    // value. They get the agent's own chain check instead
+    const chain = (c: ChainCheck) => ({ ok: c.ok, count: c.count, breaks: c.breaks });
+    return {
+      entries: read.entries.map(redactEntry),
+      chain: chain(read.chain),
+      addressesRedacted: true,
+      verifiedBy: "agent",
+      fullVerify: agent.fullVerify ? { time: agent.fullVerify.time, chain: chain(agent.fullVerify.chain) } : undefined,
+      ...base,
+    };
   },
 };
 

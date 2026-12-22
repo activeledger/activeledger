@@ -1006,3 +1006,65 @@ network. What it asked for, as built:
   the WebAuthn checks an owner may need to tell apart); any other is `passkey not accepted`. The learned set of up to
   128 reasons is removed.
 
+
+## Owner roles, invites and owner changes from the dashboard (unreleased)
+
+Owners asked for invite codes from the page and for basic permissions (read only, no updates). Built in
+`packages/agent` with an Owners card on Status; the guide page is `docs/guide/dashboard/owners.md`.
+
+- Decision: the roles extend the existing `roles` list rather than adding a second permission model: `read` (shown as
+  view), `entry`, `update`, `approve`, `owners`. They are flags, not levels; `read` is every owner's floor. The pinned
+  owner line above (`roles: read|approve`) now takes these five.
+- Decision: every route is checked by the agent, sessions and signed requests alike; a refusal is `403` with the
+  reason and the roles that would do, and `permission.denied` in the audit log through the existing collapsed class
+  (first of an owner, route and reason in a minute, then the repeat count). No new limiter.
+- Decision: only `approve` counts towards a threshold. `update` and `owners` let an owner begin (and run, and cancel)
+  the actions of their kind; their own grant is signed and kept but adds no person. An approver who loses `approve`
+  during the cancel window no longer counts at apply.
+- Decision: `entry` gates `GET /o/entry` (copy our entry). No route writes an entry; one added later takes this role.
+- Decision: backward compatibility by a file marker, `rolesVersion: 2`, in `passkeys.json` and `owners.json`. Without
+  it, `read` reads as `read`+`entry`, and `approve` as `update`+`approve`+`owners`, which is what those roles allowed;
+  the new names are not taken from such a file. An older agent drops the new names and the marker.
+- Decision: the claim gives every role; a new invite gives `read` only unless it names more.
+- Decision: invites take `params.hours` (1 to 24, 8 by default), carry the approval id as their id, are listed without code or hash,
+  are revoked without an approval (it only takes access away; `invite.revoke` is logged), and the code is compared with
+  each held hash in constant time. They stay in memory; a restart ends them.
+- Decision: the invite code is shown once in the page as `/#invite=<code>`: the fragment is not sent to the agent, and
+  the page takes it out of the address bar on load.
+- Decision: `owner.remove` and `owner.roles` are approval actions with the `owners` role, refused when they would leave
+  no owner with `approve` or none with `owners`, checked at begin and at apply. Giving `approve` follows the invite rule
+  (highest threshold, capped at the approvers there are); taking it away, or removing an approver, needs the same,
+  with the target counted (their own grant is their consent), so no fewer approvals than configured can take an
+  approver out. A lost approver the rest cannot outvote is removed on the host. (A first version capped this at the
+  approvers other than the target; review found that let fewer approvals than configured remove an approver who could
+  still sign.)
+- Decision: `owner.remove` and `owner.roles` always get the cancel window, even with one approval needed.
+- Decision: at apply an owner change is checked against the owners as they are then: for `owner.roles` the target's
+  roles must still be `params.from`, and for every owner action the threshold computed now must not exceed the one the
+  approval was given; otherwise 409 and a new approval.
+- Decision: `owner.remove` and `owner.roles` join `owner.invite` in the action windows' default list.
+- Decision: the Owners card shows the last sign-in address redacted (IPv4 /16, IPv6 /32), from memory since the agent
+  started; no address is written to disk for it.
+- Decision: an invite's `invitedBy` is the person its beginner counts as (`personOf`), and `removeOwner` points the
+  removed owner's unconfirmed invitees and open invites at the person it counted as, so removing an owner in the middle
+  of a chain never splits one approver into two people.
+- Decision: the Approve dialog shows owner changes from the approval record's params (roles, from, hours, key hash),
+  not the before and after text the page that began it sent.
+- Decision: `ready()` gives the updater a copy holding only the grants of owners who hold `approve` now; the updater
+  stays without roles.
+- Decision: an owner change that would leave fewer approver people than the highest owner-action threshold is refused,
+  unless there were fewer already.
+- Decision: the cancel window of a removal or role change is for the other owners (`approve` or `owners`); the owner it
+  is about cannot cancel it on that ground, so nobody can veto their own removal or reduction. Such a change has a
+  cancel window of at least 10 seconds. The floor is applied at use, not in config validation, so an agent with
+  `approvalCancelSeconds: 0` still starts.
+- Decision: going back to an older agent and forward again maps roles as for an older file; this is documented, not
+  avoided. Keeping the new roles under another key does not help, since an older agent rewrites each owner from the
+  fields it knows.
+- Decision: invites are valid 8 hours by default (1 to 24); revoking an invite stays direct, without an approval.
+- Decision: `/o/audit` redacts client addresses (as on the Owners card) for owners without `owners`, and gives them no
+  `hash`, `prev`, head or first hash (each covers the full address, so 16 hidden bits could be tried), only the agent's
+  own chain check. They cannot verify the chain themselves, and their browser keeps no audit head.
+- Decision: `entry` is a convenience role, not a confidentiality boundary: the entry adds only the host address and
+  public keys to what `/o/config` and the approval records show.
+- Not yet: adding a second passkey to an owner from the dashboard; `owners.json` keys are still changed on the host.

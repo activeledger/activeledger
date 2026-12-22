@@ -42,7 +42,8 @@ runs only in your browser, asks about your node and gives you one command for a 
 ## Signing in
 
 - **Passkeys.** The first owner claims the node with a one-time claim code (only its hash is stored) and creates a
-  passkey. More owners join by an invite another owner approves. Sessions end after 15 minutes idle or 8 hours.
+  passkey. More owners join by an invite link another owner approves, each with roles: view, entry, update, approve,
+  owners (see "Roles" below). Sessions end after 15 minutes idle or 8 hours.
 - **Browser key.** Or the page makes a key in the browser and you pin it on the host with `activeagent owner-add`.
 - **Approvals.** Every action that changes something (an invite, an update, a rollback) needs a fresh passkey
   assertion made for that action alone. You can require two owners, and limit actions to set hours.
@@ -247,7 +248,7 @@ Passkey sign-in is on when the agent config sets `rpId` (the public host name th
 - A sign-in sets one cookie, `__Host-al-session`: `HttpOnly`, `Secure`, `SameSite=Strict`, `Path=/`. Its value is 32 random bytes; the agent keeps only its sha256, bound to the passkey that signed in. Sessions are held in memory, so a restart signs everyone out.
 - A session ends after 15 minutes without the owner's own use and 8 hours after sign-in, and at once when its owner or passkey is removed. Each end is written as `session.end` with the reason.
 - Own use is a `POST`, or a `GET` (including `/o/auth/state`) with `x-owner-activity: 1`, which the page sends on the next request after a click, key or touch, at most every 30 s. The page's 30 s refreshes and a Live stream renew what it shows but do not move the idle end; `/o/auth/state` reports it as `session.idleEndsAt`.
-- Read routes accept a session or an owner-signed request. Passkey owners get the `read` and `approve` roles at the claim; invited owners get `read`, and `approve` when the invite says so.
+- Read routes accept a session or an owner-signed request. Passkey owners get every role at the claim; invited owners get `read` and the roles the invite names (see "Roles").
 - Sign-in routes, all `POST`: `/o/auth/login/begin` and `/finish`, `/o/auth/claim/begin` and `/finish`, `/o/auth/invite/begin` and `/finish` (no session needed), and `/o/auth/logout`.
 - `POST` routes need a JSON body of at most 64 KiB with a `Content-Length`, `Content-Type: application/json`, and an `Origin` header naming this agent.
 - Sign-in, claim and invite requests are limited per client address: 10 begins and 10 finishes a minute each; finishes only also count towards 120 a minute from all addresses (counting only those within each address's own 10), and loopback, trusted proxies and exact addresses with a live passkey session have a separate 120, so begins and other addresses cannot lock a known owner out. Begins from all other addresses together are capped at 240 a minute and may hold at most 512 of the 1024 challenges in progress, so known sources always have the rest. Failures are tracked for at most 4096 addresses (when full, the entry with the fewest failures, oldest first, makes room, counted as `failuresEvicted` in `refused.summary`; an address at its limit is never dropped) (how fast new ones arrive is bounded by the shared budgets above). A full table never refuses an address, and an address with 20 failures in an hour is refused for the rest of the hour. Failures are written as `login.failed`, `claim.failed` or `invite.failed` (within the audit budget below: one naming a real owner within that owner's own allowance; what is not written in full is in the minute's `refused.summary`) with `client: {address, newAddress}`; `newAddress` is true when no owner has signed in from that address in the last 90 days (for reading only: it gives no extra allowance). `login.ok`, `logout` and `session.end` are written too.
@@ -256,11 +257,11 @@ Passkey sign-in is on when the agent config sets `rpId` (the public host name th
 
 ### Claiming the node
 
-The install step makes a one-time claim secret, gives it to the owner, and writes only its sha256 into the agent config as `claimHash`. The page then shows "Claim this node": the owner enters the secret and a device name and creates a passkey, which becomes the first owner (`read` and `approve`). The claim is open only while `claimHash` is set, no passkey owner exists, and that hash has not been used; once used it is recorded in `agent/claim.used` (the agent cannot write its own config), so the secret never works again. Remove `claimHash` from the config at the next edit.
+The install step makes a one-time claim secret, gives it to the owner, and writes only its sha256 into the agent config as `claimHash`. The page then shows "Claim this node": the owner enters the secret and a device name and creates a passkey, which becomes the first owner (every role). The claim is open only while `claimHash` is set, no passkey owner exists, and that hash has not been used; once used it is recorded in `agent/claim.used` (the agent cannot write its own config), so the secret never works again. Remove `claimHash` from the config at the next edit.
 
 ### Adding owners
 
-An owner approves `owner.invite` with the new owner's label as the target and `params.roles` (`["read"]` by default, or `["read", "approve"]`). Running the approved invite returns a one-time code, valid 24 hours and shown once; only its hash is kept, in memory. The new owner opens the page, chooses "I have an invite code", and creates a passkey.
+An owner with the `owners` role begins `owner.invite` with the new owner's label as the target, `params.roles` (any of the roles below; `read` is always added; `["read"]` by default) and `params.hours` (1 to 24, default 8). Running the approved invite returns a one-time code, valid that long and shown once; only its sha256 is kept, in memory, and compared in constant time. The page shows it as a link, `https://<origin>/#invite=<code>` (the fragment is not sent to the agent, and the page takes it out of the address bar), and as text. The new owner opens the link, or chooses "I have an invite code", and creates a passkey. `GET /o/owners` lists open invites without their codes; `POST /o/owners/invite/revoke {id}` ends one (`invite.revoke`).
 
 One owner must not be able to make a second approver and then act as two people:
 
@@ -270,6 +271,20 @@ One owner must not be able to make a second approver and then act as two people:
 - The claim leaves `agent/claim.used` (the claim hash and time), written before the first owner is stored. While it is there the claim stays closed, even if `passkeys.json` is deleted: a node with the marker and no passkey owner shows `ownersLost` and cannot be claimed with the old secret. To recover, put the sha256 of a NEW claim secret in `claimHash` and run `sudo -u al-agent activeagent claim-reset --config <agent config>` as the agent's user (never as root). It refuses while any owner is stored and refuses the old hash; it removes the marker and leaves `agent/claim.reset`, which the agent enters in its audit log as `claim.reset` at its next start.
 - The updater's own count is separate: it counts only credentials pinned in its root-owned config (`approvals.approvers`), which is already a host step.
 
+### Roles
+
+Each owner has roles; the agent checks them on every route, for a session and a signed request alike. A route the owner's roles do not allow answers `403 {"error": "this owner does not have the <role> role", "permission": [...]}` and writes `permission.denied` to the audit log (the first of an owner, route and reason in a minute, then the count of repeats, as volatile refusals are).
+
+| Role | Allows |
+|---|---|
+| `read` | every `GET /o/*` read except the two below; every owner has it |
+| `entry` | `GET /o/entry` |
+| `update` | `/o/updates/*`; beginning, running and cancelling `update` and `rollback` approvals |
+| `approve` | granting approvals (joining with `{id}`), `test-noop`; the only role counted towards a threshold |
+| `owners` | `GET /o/owners`, `POST /o/owners/invite/revoke`; beginning, running and cancelling `owner.invite`, `owner.remove` and `owner.roles` |
+
+An owner without `approve` who begins an action signs it; the grant is kept but counts for no one. `agent/passkeys.json` and `owner/owners.json` carry `"rolesVersion": 2`; a file without it is read with the rights its roles had before (`read` gives `read` and `entry`; `approve` also gives `update` and `owners`), and the agent writes the full roles back at its next write. See `docs/guide/dashboard/owners.md`.
+
 ### Step-up approvals
 
 Every state-changing action needs a fresh passkey assertion with user verification, made for that action alone.
@@ -278,14 +293,14 @@ Every state-changing action needs a fresh passkey assertion with user verificati
 |---|---|---|
 | `POST /o/approve/begin` | `{action, target, params, breakGlass}` or `{id}` | returns the approval as it will be bound and the WebAuthn request; the challenge is the sha256 of the canonical JSON of `{id, action, node, target, version, sha256, params, nonce}` with a random salt, used once, within 60 s, in this session only |
 | `POST /o/approve/finish` | `{credential}` | verifies the assertion by one of this owner's passkeys and records the owner's approval |
-| `POST /o/approve/cancel` | `{id}` | any owner with the approve role, while the approval waits for owners or is in its cancel window |
+| `POST /o/approve/cancel` | `{id}` | an owner with the approve role or the action's role, while the approval waits for owners or is in its cancel window |
 | `POST /o/approve/apply` | `{id}` | runs an approved action once |
 | `GET /o/approve/pending` | | open approvals and those ended in the last 10 minutes, for every owner |
 
 - An approval is `{id, action, target, version, sha256, params, node, nonce, issuedAt, expiresAt, needed, breakGlass, owners, state, applyAfter, usedAt}`. It must be applied within 5 minutes of its first grant and works once. Each grant is written to the audit log as `approval.grant`, with the approval and the assertion that granted it (credential id, authenticator data, client data and signature), so it can be checked again later; `approval.use`, `approval.cancel`, `approval.expire` and refusals are written too.
-- `approvalThresholds` sets how many different people an action needs (1 when not listed); an unconfirmed invited owner counts as its inviter (see "Adding owners"). An action that needs more people with the `approve` role than the node has is refused at begin. The `/o/approve/finish` answer carries `people`, the people counted so far. Once the last owner approves, `approvalCancelSeconds` (default 60) must pass before apply, and any owner with the approve role can cancel during it.
+- `approvalThresholds` sets how many different people an action needs (1 when not listed); an unconfirmed invited owner counts as its inviter (see "Adding owners"). An action that needs more people with the `approve` role than the node has is refused at begin. The `/o/approve/finish` answer carries `people`, the people counted so far. Once the last owner approves, `approvalCancelSeconds` (default 60) must pass before apply, and an owner with the approve role, or the action's role, can cancel during it. Only owners with `approve` count towards a threshold.
 - Nothing is approved or applied while the audit log's chain is broken (423).
-- The actions the agent applies itself are `owner.invite` and `test-noop`. `test-noop` changes nothing; it exists so the step-up can be tried and tested, and is accepted only when `"enableTestNoop": true`. `update` and `rollback` approvals are passed to the updater (see Updates).
+- The actions the agent applies itself are `owner.invite`, `owner.remove` (`params.keyHash`), `owner.roles` (`params.keyHash`, `params.roles`) and `test-noop`. `owner.remove` and `owner.roles` are refused when they would leave no owner with `approve` or none with `owners`, or fewer people with `approve` than the highest threshold set for an owner action. They always have a cancel window of at least 10 seconds, for the other owners: cancelling takes `approve` or `owners`, and the owner a change is about has no extra right to cancel it. An invite records the person its beginner counts as; removing an owner points its unconfirmed invitees and open invites at the person it counted as. The updater is passed only the grants of owners who hold `approve`. `test-noop` changes nothing; it exists so the step-up can be tried and tested, and is accepted only when `"enableTestNoop": true`. `update` and `rollback` approvals are passed to the updater (see Updates).
 
 ### Action windows
 
@@ -295,7 +310,7 @@ Every state-changing action needs a fresh passkey assertion with user verificati
 "actionWindows": {
   "timezone": "Europe/London",
   "windows": [{ "days": ["Tue", "Wed", "Thu"], "hours": "09:00-16:00" }],
-  "actions": ["update", "pause", "restart", "config.change", "build.raise", "owner.invite", "test-noop"]
+  "actions": ["update", "rollback", "pause", "restart", "config.change", "build.raise", "owner.invite", "owner.remove", "owner.roles", "test-noop"]
 }
 ```
 
@@ -366,7 +381,7 @@ With `"updater"` set in the agent config, the Updates tab shows the running and 
 - Config: `updater` (the updater's socket path, or `http://127.0.0.1:<port>`; "" turns updates off), `updaterPasskeys` (default `agent-share/passkeys.json`: the passkey owners' public keys, written by the agent for the updater, without counters), `updaterTimeoutMs` (10000), `updaterSecretFile` (for an updater on a loopback port: a file holding its `tcpSecret`, sent as a bearer token).
 - `GET /o/updates`: the updater's status and its log; each new log entry is checked against the chain and written to this audit log as `update.step`.
 - `POST /o/updates/link {url}`: a release link `?component=<id>#sha256=<hex>`; refused `URL_CHECKSUM` unless the hash is the one of the release the signed catalog offers. The answer is the proposal with `linkSha256`, which the approval then binds.
-- `POST /o/updates/propose {component, action}`, `/o/updates/start {id}`, `/o/updates/cancel {runId}`: for a passkey session of an owner with the approve role, as every `/o/approve/*` route.
+- `POST /o/updates/propose {component, action}`, `/o/updates/start {id}`, `/o/updates/cancel {runId}`: for a passkey session of an owner with the `update` role. The approval itself still needs owners with `approve`.
 - `update` and `rollback` approvals keep each owner's grant (salt, grant time and assertion); the updater verifies them again and counts only credentials pinned in its own config. `/o/approve/apply` does not run them; the Updates tab passes them to the updater. Cancelling one tells the updater, which refuses it from then on.
 - Login and approval challenges carry their own prefix (`al-login-v1`, `al-approve-v1`), so an assertion made for one is not accepted as the other.
 
@@ -407,10 +422,11 @@ All routes return `asOf`, the time of the answer. Routes that read through a cac
 | `/o/resources` | `os`, `/proc/meminfo`, `/proc/<pid>/status` for the pids in `.PID`, `statfs` of the node folder, restarts from `.STATS` | per request; never touches the node |
 | `/o/config` | the public config: fingerprint and reduced fields | per request |
 | `/o/logs/summary` | the last `logTailBytes` of the log file: counts by level, error code and known message; never line text | 10 s cache |
-| `/o/audit?after=&limit=` | the audit log, with the chain check from the last checkpoint | per request (new lines only) |
+| `/o/audit?after=&limit=` | the audit log, with the chain check from the last checkpoint; client addresses in full only for owners with `owners`, otherwise with their end hidden (`addressesRedacted: true`, `verifiedBy: "agent"`) and without `hash`, `prev`, `chain.head` or `chain.first`, which would let the hidden part be recovered by trying each value: the agent's chain check only | per request (new lines only) |
 | `/o/live` | store `GET /<events db>/events?also=umid,fail,resent` on its loopback port, live only, reduced to summaries (below) | one upstream while at least one viewer watches; streamed |
 | `/o/db/...` | store reads on its loopback port, allow-listed (below); the explorer view | per request, capped |
-| `/o/entry` | the public config: this node's own neighbourhood entry | on a tap; every copy is written to the audit log |
+| `/o/entry` | the public config: this node's own neighbourhood entry (`entry` role) | on a tap; every copy is written to the audit log |
+| `/o/owners` | the passkey store, the owners file and open invites (`owners` role): labels, key hashes, roles, confirmation, last sign-in since the agent started with the address redacted; never a code, hash of a code, public key or full address | per request |
 
 The node's local status details (version, quorum, pending, transaction counts) are given only to a caller on the node's machine, and only with the admin token when `security.adminToken` is set. The agent does not hold that token, so on such a node it shows the reduced status.
 

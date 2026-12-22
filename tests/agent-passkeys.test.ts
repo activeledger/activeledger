@@ -686,7 +686,8 @@ describe("Node agent passkeys and approvals", () => {
       const who = await call("/o/whoami", { cookie: cookie1 });
       expect(who.status).to.equal(200);
       expect(who.body).to.include({ label: "tablet", via: "session" });
-      expect(who.body.roles).to.deep.equal(["read", "approve"]);
+      // The claim gives every role
+      expect(who.body.roles).to.deep.equal(["read", "entry", "update", "approve", "owners"]);
       const bad = await call("/o/whoami", { cookie: `__Host-al-session=${"A".repeat(43)}` });
       expect(bad.status).to.equal(401);
       expect(String(bad.headers["set-cookie"])).to.include("Max-Age=0");
@@ -818,7 +819,7 @@ describe("Node agent passkeys and approvals", () => {
     });
 
     it("adds a second owner by an approved invite and a one-time code", async () => {
-      const r = await approve(cookie1, owner1, { action: "owner.invite", target: "phone", params: { roles: ["approve"] } });
+      const r = await approve(cookie1, owner1, { action: "owner.invite", target: "phone", params: { roles: ["approve", "owners"] } });
       expect(r.status, JSON.stringify(r.body)).to.equal(200);
       const applied = await call("/o/approve/apply", { body: { id: r.body.approval.id }, cookie: cookie1 });
       expect(applied.status).to.equal(200);
@@ -831,7 +832,7 @@ describe("Node agent passkeys and approvals", () => {
       const finish = await call("/o/auth/invite/finish", { body: { code, credential: owner2.create(begin.body.publicKey) } });
       expect(finish.status, JSON.stringify(finish.body)).to.equal(200);
       expect(finish.body).to.include({ label: "phone" });
-      expect(finish.body.roles).to.deep.equal(["read", "approve"]);
+      expect(finish.body.roles).to.deep.equal(["read", "approve", "owners"]);
       cookie2 = cookieOf(finish);
       // The code works once
       expect((await call("/o/auth/invite/begin", { body: { code } })).status).to.equal(403);
@@ -1155,7 +1156,7 @@ describe("Node agent passkeys and approvals", () => {
         for (const route of routes) {
           const r = await call(route, { body: { id: "ap_x", action: "test-noop", target: "node", component: "engine", runId: "r" }, cookie: cookie2 });
           expect(r.status, route).to.equal(403);
-          expect(r.body.error).to.include("approve role");
+          expect(r.body.error).to.match(route.startsWith("/o/updates/") ? /does not have the update role/ : /does not have the approve role/);
         }
         expect(audit().filter((e) => e.result === 403 && String(e.detail ?? e.request?.path ?? "").length >= 0 && e.owner.keyHash === o2.keyHash).length).to.be.at.least(1);
         // Reading stays open to every owner
