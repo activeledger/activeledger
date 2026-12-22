@@ -103,6 +103,18 @@ The agent's unit runs as `al-agent` with `NoNewPrivileges`, no capabilities, `Pr
 
 It never touches the node's `config.json`, its data, or the node's own service. It refuses to go on when `al-agent` is in the node user's group, when the node's group is `root` or `al-agent`, or when `/var/lib/activeledger` is not owned by root or is writable by its group or others.
 
+It also refuses, so that nobody else can swap a path under it:
+
+- when any folder on the way to `/etc/activeledger`, `/etc/systemd/system`, `/var/lib/activeledger` or `/opt/activeledger` is not owned by root or is writable by its group or others. Links are resolved first. This is stricter than the agent: a group-writable folder is refused even when the group is root's;
+- when the node folder is a link, is not owned by the node user, or is writable by its group or others;
+- when a folder or file it would write is a link, or a file has other hard links.
+
+Every owner or mode change is made on an open handle that does not follow links (`O_NOFOLLOW`), and the object must have the same device and inode before and after.
+
+An existing `owner/` or `agent/` with the wrong owner or mode is only reported, and the run still succeeds. Check them, then run the command again with `--fix-modes` added after `--config-sha256 <hex>` to correct them. `--uninstall --fix-modes` is refused.
+
+The folder holding the install log (`/var/log`, writable by its group on Ubuntu) is not checked. The log itself is created without overwriting (`noclobber`), and refused when it is a link or has other hard links.
+
 ## The updater is installed but not started
 
 The updater needs the node's id and an approver pinned after the claim, so its unit is installed but not enabled, and `update.json` has `"enabled": false`, `"approvers": []` and `"nodeId": ""`. After you have claimed the node:
@@ -138,6 +150,8 @@ It stops and removes the units, removes the files and packages it recorded as ma
 
 The Windows command downloads `activeledger-dashboard-install.ps1`, checks its sha256, and runs it with `-Config` and `-ConfigSha256`. It makes the same checks as the Linux installer, then writes `agent.json` (and `update.json` with the updater) under `%ProgramData%\Activeledger`, readable by Administrators and SYSTEM only, with a manifest. `-Uninstall` removes what that manifest lists.
 
+The folder and each file are created with that access list already in place, protected from inheritance (a file is written to a temporary file with the access list, then moved). An existing folder or file that is a link, is owned by anyone but Administrators or SYSTEM, inherits access, or grants access to anyone else is refused.
+
 It installs no services. The agent's start checks (users, groups, capabilities, file modes) are written for Unix, and running the agent or the updater as a Windows service is not supported or tested in this release. The Windows command does not check a signature: PowerShell has no built-in Ed25519.
 
 ## macOS
@@ -148,7 +162,7 @@ Not yet. The wizard says so and gives no command. Follow [Turn it on](enable.md)
 
 - The installers have been tested only with stand-in commands (for `id`, `useradd`, `systemctl`, `npm` and others) in a temporary folder, and the page only in headless Chromium. They have never run on a real systemd host, on Windows or on macOS. Use `--dry-run` first.
 - `shellcheck` was not run on `install.sh`.
-- `install.ps1` was checked by reading it only: PowerShell was not available.
+- `install.ps1` is untested on any real Windows host: it was checked by reading it and by static tests only, as PowerShell was not available. It uses .NET overloads of Windows PowerShell 5.1 (`powershell.exe`) and needs that, not PowerShell 7 (`pwsh`).
 
 ## For the release holder
 
