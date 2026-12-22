@@ -736,9 +736,16 @@ export interface BudgetLimits {
   entryBytes: number;
   /** Addresses counted for one key in an hour; past it a new address for that key counts as past its limit */
   addressesPerKey: number;
+  /** Of each pool's dailyBytes, the share only first entries may use: other entries stop at the rest */
+  firstsReserve: number;
+  /** Entries other than firsts naming one key in an hour, so naming one key cannot use up the keyed pool for others */
+  perKeyPerHour: number;
+  /** Entries other than firsts naming no key, of every reason together, in a minute and in an hour, so the pool fills gradually */
+  unkeyedPerMinute: number;
+  unkeyedPerHour: number;
 }
 
-export const BUDGET_LIMITS: BudgetLimits = { perReasonPerHour: 60, perKeyAddressPerHour: 3, maxAggregates: 2048, maxMarkers: 16384, maxCounters: 4096, maxReasons: 256, top: 20, dailyBytes: 8 * 1024 * 1024, entryBytes: 1024, addressesPerKey: 256 };
+export const BUDGET_LIMITS: BudgetLimits = { perReasonPerHour: 60, perKeyAddressPerHour: 3, maxAggregates: 2048, maxMarkers: 16384, maxCounters: 4096, maxReasons: 256, top: 20, dailyBytes: 8 * 1024 * 1024, entryBytes: 1024, addressesPerKey: 256, firstsReserve: 0.25, perKeyPerHour: 60, unkeyedPerMinute: 30, unkeyedPerHour: 250 };
 
 interface Aggregate {
   reason: string;
@@ -768,18 +775,20 @@ const touch = <V>(m: Map<string, V>, k: string, v: V, max: number): number => {
  * bounded aggregate. A detailed entry is written for:
  *
  * - one naming an owner or pinned key: the first of each reason for that
- *   key in an hour, the key's first in each minute, and up to
- *   perKeyAddressPerHour from each address for that key in an hour (at most
- *   addressesPerKey addresses). Nothing that names no key, or another key,
- *   uses these;
- * - any other: the first of the reason in an hour, and the first from each
- *   address for that reason in an hour, up to perReasonPerHour for that
- *   reason alone, so a flood of one reason leaves every other its own.
+ *   key in an hour and the key's first in each minute (first entries), and
+ *   up to perKeyAddressPerHour from each address for that key in an hour (at
+ *   most addressesPerKey addresses), perKeyPerHour for the key. Nothing that
+ *   names no key, or another key, uses these;
+ * - any other: the first of the reason in an hour (a first entry), and the
+ *   first from each address for that reason in an hour, up to
+ *   perReasonPerHour for that reason alone, and unkeyedPerMinute and
+ *   unkeyedPerHour for every reason together.
  *
  * Both are then held to one byte cap a UTC day for their pool (entries
- * naming a key, and the rest), so neither pool can use up the other; the
- * first time a pool's cap stops an entry in an hour, an `audit.ceiling`
- * entry names the largest sources.
+ * naming a key, and the rest), so neither pool can use up the other, and
+ * firstsReserve of each is kept for first entries alone; the first time a
+ * pool's cap stops an entry in an hour, an `audit.ceiling` entry names the
+ * largest sources.
  *
  * The limit counters are keyed by reason and by owner or key only, so a
  * flood of addresses cannot reset them. Per-address counts are never
@@ -845,7 +854,7 @@ export class AuditBudget {
       action: "audit.ceiling",
       result: "reached",
       detail: "a day's ceiling for detailed entries was reached; the rest of the day is in the minute summaries",
-      summary: { bytes: { ...this.day.bytes }, dailyBytes: this.limits.dailyBytes, top },
+      summary: { bytes: { ...this.day.bytes }, dailyBytes: this.limits.dailyBytes, firstsReserve: this.limits.firstsReserve, top },
     });
   }
 
@@ -881,24 +890,34 @@ export class AuditBudget {
     if (address !== null) touch(this.recentAddresses, address, true, this.limits.top);
     if (key !== null) touch(this.recentKeys, key, true, this.limits.top);
 
+    // A first entry: the first of a reason in the hour (for a key, or naming none), or a key's first in the minute
+    let first: boolean;
     let write: boolean;
+    const minute = Math.floor(now / 60_000);
     if (key !== null) {
       const firstOfReason = this.count(`r\u0000${key}\u0000${reason}`) === 1;
       const fromAddress = this.fromKeyAddress(key, address ?? "");
-      const minute = Math.floor(now / 60_000);
       const firstOfMinute = this.keyMinute.get(key) !== minute;
-      write = firstOfReason || firstOfMinute || fromAddress <= this.limits.perKeyAddressPerHour;
+      first = firstOfReason || firstOfMinute;
+      write = first || (fromAddress <= this.limits.perKeyAddressPerHour && this.count(`h\u0000${key}`) <= this.limits.perKeyPerHour);
       if (write && firstOfMinute) this.keyMinute.set(key, minute);
     } else {
-      const firstOfReason = this.count(`r\u0000\u0000${reason}`) === 1;
+      first = this.count(`r\u0000\u0000${reason}`) === 1;
       const newAddress = this.fromAddress(`\u0000${reason}\u0000${address ?? ""}`) === 1;
-      write = (firstOfReason || newAddress) && this.count(`n\u0000${reason}`) <= this.limits.perReasonPerHour;
+      write =
+        first ||
+        (newAddress &&
+          this.count(`n\u0000${reason}`) <= this.limits.perReasonPerHour &&
+          this.count(`m\u0000${minute}`) <= this.limits.unkeyedPerMinute &&
+          this.count("u\u0000hour") <= this.limits.unkeyedPerHour);
     }
-    // One byte cap a UTC day for each pool: entries naming a key, and the rest, so neither uses up the other
+    // One byte cap a UTC day for each pool: entries naming a key, and the rest, so neither uses up the other. Of
+    // each, firstsReserve is for first entries only: other entries stop short of it, so a flood cannot use it
     const today = Math.floor(now / 86_400_000);
     if (this.day.day !== today) this.day = { day: today, bytes: { keyed: 0, unkeyed: 0 } };
     const pool = key !== null ? "keyed" : "unkeyed";
-    if (write && this.day.bytes[pool] + this.limits.entryBytes > this.limits.dailyBytes) {
+    const cap = first ? this.limits.dailyBytes : this.limits.dailyBytes * (1 - this.limits.firstsReserve);
+    if (write && this.day.bytes[pool] + this.limits.entryBytes > cap) {
       this.overCeiling++;
       write = false;
       this.ceilingReached(now);

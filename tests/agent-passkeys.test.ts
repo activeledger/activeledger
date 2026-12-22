@@ -307,14 +307,17 @@ describe("Node agent passkeys and approvals", () => {
       const clock = { now: Date.parse("2026-12-22T00:00:00Z") };
       const budget = new AuditBudget(new AuditLog(file), () => clock.now, { ...BUDGET_LIMITS, dailyBytes: 8 * 1024, perKeyAddressPerHour: 100 });
       const take = (reason: string, who: { key?: string; address?: string }) => ((clock.now += 1000), budget.take(reason, who));
-      // One reason from new addresses: the pool's 8 entries a day
+      // One reason from new addresses: the pool's 8 entries a day, less the quarter kept for first entries
       const flood = Array.from({ length: 50 }, (_, i) => take("flood", { address: `192.0.2.${i}` }));
-      expect(flood.filter(Boolean)).to.have.length(8);
-      expect(take("other", { address: "192.0.2.200" })).to.equal(false);
+      expect(flood.filter(Boolean)).to.have.length(6);
+      // The first of another reason uses the reserve; another from it does not
+      expect(take("other", { address: "192.0.2.200" })).to.equal(true);
+      expect(take("other", { address: "192.0.2.201" })).to.equal(false);
       // Entries naming a key have a pool of their own the flood did not touch
       const key = "k".repeat(64);
       const keyed = Array.from({ length: 12 }, (_, i) => take("bad signature", { key, address: `198.51.100.${i}` }));
-      expect(keyed.filter(Boolean)).to.have.length(8);
+      // Six, and the key's first in the next minute from the reserve
+      expect(keyed.filter(Boolean)).to.have.length(7);
       budget.flush(true);
       const entries = AuditLog.verify(file).entries as any[];
       // One ceiling entry in the hour, whichever pool reached it
@@ -403,13 +406,51 @@ describe("Node agent passkeys and approvals", () => {
       expect(login.seenBefore("198.51.100.5")).to.equal(false);
     });
 
-    it("gives each reason its own allowance, so a flood of one does not suppress another", () => {
-      const { budget } = at("2026-12-22T10:00:00Z");
+    it("gives each reason its own first entry and hourly allowance, with a backstop for all together each minute", () => {
+      const { budget, clock } = at("2026-12-22T10:00:00Z");
       const flood = Array.from({ length: 500 }, (_, i) => budget.take("flood", { address: `a${i}` })).filter(Boolean).length;
-      expect(flood).to.equal(BUDGET_LIMITS.perReasonPerHour);
+      // Its first, then the minute's backstop for every reason together
+      expect(flood).to.equal(1 + BUDGET_LIMITS.unkeyedPerMinute);
       expect(budget.take("other", { address: "a1" })).to.equal(true);
-      expect(budget.take("other", { address: "b1" })).to.equal(true);
       expect(budget.take("other", { address: "b1" })).to.equal(false);
+      // The next minute, the other reason has room again; the flooded one only up to its own hour's allowance
+      clock.now += 60_000;
+      expect(budget.take("other", { address: "b2" })).to.equal(true);
+      expect(budget.take("other", { address: "b2" })).to.equal(false);
+      const more = Array.from({ length: 500 }, (_, i) => budget.take("flood", { address: `c${i}` })).filter(Boolean).length;
+      // Every attempt from a new address counts towards its reason's hour, so the flooded one has used its allowance
+      expect(more).to.equal(0);
+    });
+
+    it("keeps a quarter of each pool for first entries: a flood that fills the rest in the first hour leaves the day's firsts written", function () {
+      this.timeout(60_000);
+      const d = tmp();
+      const file = path.join(d, "audit.jsonl");
+      const clock = { now: Date.parse("2026-12-22T00:00:00Z") };
+      // A small pool, and allowances wide enough for the flood to fill its ordinary three quarters within the hour
+      const limits = { ...BUDGET_LIMITS, dailyBytes: 400 * 1024, perReasonPerHour: 100_000, unkeyedPerMinute: 100_000, unkeyedPerHour: 100_000, perKeyPerHour: 100_000, perKeyAddressPerHour: 100_000 };
+      const budget = new AuditBudget(new AuditLog(file, { maxBytes: 64 * 1024 * 1024 }), () => clock.now, limits);
+      const attacker = "a".repeat(64);
+      for (let i = 0; i < 5000; i++) {
+        clock.now += 100;
+        budget.take("flood", { address: `10.0.${i >> 8}.${i & 255}` });
+        budget.take("bad signature", { key: attacker, address: `10.1.${i >> 8}.${i & 255}` });
+      }
+      expect(budget.take("flood", { address: "192.0.2.1" })).to.equal(false);
+      // For the rest of the day: a real owner's first failure in a minute, and the first entry of a new reason, are written
+      const owner = "o".repeat(64);
+      for (let hour = 1; hour < 24; hour++) {
+        clock.now = Date.parse("2026-12-22T00:00:00Z") + hour * 3600_000 + 5000;
+        // The attacker keeps flooding, by key and without one
+        for (let i = 0; i < 200; i++) {
+          budget.take("bad signature", { key: attacker, address: `10.2.${hour}.${i}` });
+          budget.take("flood", { address: `10.3.${hour}.${i}` });
+        }
+        expect(budget.take("bad signature", { key: owner, address: "198.51.100.7" }), `owner hour ${hour}`).to.equal(true);
+        expect(budget.take(`new reason ${hour}`, { address: "203.0.113.5" }), `reason hour ${hour}`).to.equal(true);
+        // Ordinary entries stay out of the reserve
+        expect(budget.take("flood", { address: `192.0.2.${hour + 1}` })).to.equal(false);
+      }
     });
 
     it("does not let one source use up a key's allowance for other sources", () => {
@@ -435,7 +476,8 @@ describe("Node agent passkeys and approvals", () => {
       expect(s.recentAddresses[0]).to.equal("real-owner");
       expect(s.recentAddresses).to.have.length(BUDGET_LIMITS.top);
       expect(s.recentKeys).to.deep.equal(["K"]);
-      expect(s.notLogged).to.deep.equal({ bad: 1000 - BUDGET_LIMITS.perReasonPerHour + 1 });
+      // 1 + unkeyedPerMinute of the attacker's written, and the real owner's fourth from one address in the hour not
+      expect(s.notLogged).to.deep.equal({ bad: 1000 - (1 + BUDGET_LIMITS.unkeyedPerMinute) + 1 });
       // Nothing more was dropped: no summary for the next minute
       clock.now += 60_000;
       budget.flush();
@@ -483,7 +525,8 @@ describe("Node agent passkeys and approvals", () => {
       login.budget.flush();
       const entries = AuditLog.verify(path.join(d, "agent", "audit.jsonl")).entries;
       const anon = entries.filter((e) => e.action === "login.failed" && e.owner.keyHash === null);
-      expect(anon.length).to.equal(BUDGET_LIMITS.perReasonPerHour);
+      expect(anon.length).to.be.greaterThan(0);
+      expect(anon.length).to.be.at.most(1 + BUDGET_LIMITS.perReasonPerHour);
       expect(entries.some((e) => e.action === "login.failed" && e.owner.keyHash === owner.keyHash)).to.equal(true);
       const notLogged = entries.filter((e) => e.action === "refused.summary").reduce((n, e) => n + Number(e.result), 0);
       expect(anon.length + notLogged).to.equal(failed);

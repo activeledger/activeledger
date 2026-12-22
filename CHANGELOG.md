@@ -48,8 +48,8 @@
 - Agent: sign-in failure reasons are logged from a bounded set; docs on node-wide Live places and shared NAT addresses.
 - Agent audit log: addresses for entries naming a key are counted apart from anonymous ones (256 a key an hour).
 - Agent audit log: a key's first failure each minute is written ahead of its allowance.
-- Agent audit log: one daily byte cap for each pool of budgeted entries (8 MiB naming a key, 8 MiB not), an
-  `audit.ceiling` entry when one is reached (once an hour), `auditWarnBytes` (256 MiB) with an `audit.size`
+- Agent audit log: one daily byte cap for each pool of budgeted entries (8 MiB naming a key, 8 MiB not), a quarter
+  of each kept for first entries, an `audit.ceiling` entry when one is reached (once an hour), `auditWarnBytes` (256 MiB) with an `audit.size`
   entry and `auditSize` in status, and a chained `owners.snapshot` entry so the start reads back only to it.
   `activeagent audit-prune` is not planned.
 - Agent authenticated requests: a per-address token bucket (`requestsPerSecond` 20, `requestBurst` 40) before the

@@ -983,4 +983,14 @@ network. What it asked for, as built:
   full of lockouts takes no new address (which still meets the shared budgets, never a refusal). Known limits: new
   addresses share budgets with an attacker during a large distributed flood, and a shared address is locked out with
   whoever fails behind it; `allowFrom` or a front proxy or firewall is the control for a reachable node.
+- Decision (FINAL design of the audit budget; judge later findings against this line): unauthenticated refusals and
+  failed sign-ins are tallied per (reason, key, address); first entries (a reason's first in the hour, per key or
+  naming none, and a key's first in each minute) are written; others: per key, 3 per address an hour (256 addresses)
+  and 60 per key an hour; naming no key, the first per address and reason, 60 per reason an hour, 30 a minute and
+  250 an hour for all; then one cap a UTC day per pool (8 MiB keyed, 8 MiB not, 1 KiB an entry), of which 25% only
+  first entries may use; `audit.ceiling` once an hour when a cap stops an entry; a `refused.summary` each minute that
+  dropped anything. Worst case about 35 MB a day (16 MiB detailed, 1440 summaries of at most about 13 KB, 24 ceiling
+  entries). Known limits: naming several pinned keys every minute can use up the keyed reserve (1440 firsts a key a
+  day), then only summaries are written; a flood of one reason uses up its own hour. Supersedes the 2026-12-22 line
+  above that removed the firsts' reserve.
 

@@ -1497,9 +1497,9 @@ describe("Node agent (activeagent)", () => {
       const a = agent as any;
       a.auditBudget = new AuditBudget(agent.audit);
       const written = (detail: string) => agent.audit.read(undefined, 5000).entries.filter((e) => e.detail === detail);
-      // A flood of one reason from 10,000 addresses: up to that reason's own hourly allowance
+      // A flood of one reason from 10,000 addresses: its first, then the minute's backstop for all reasons
       for (let i = 0; i < 10000; i++) a.refused({ keyHash: null, claimed: "unpinned" }, "GET", "/o/x", 401, "flood-anon", "anonymous", `10.${i >> 8}.${i & 255}.1`);
-      expect(written("flood-anon")).to.have.length(a.auditBudget.limits.perReasonPerHour);
+      expect(written("flood-anon")).to.have.length(1 + a.auditBudget.limits.unkeyedPerMinute);
       // Another reason is untouched by it
       a.refused({ keyHash: null }, "GET", "/o/x", 413, "other-reason", "anonymous", "10.0.0.1");
       expect(written("other-reason")).to.have.length(1);
@@ -1514,7 +1514,7 @@ describe("Node agent (activeagent)", () => {
       a.auditBudget.flush(true);
       const summary = agent.audit.read(undefined, 5000).entries.filter((e) => e.action === "refused.summary").at(-1)!;
       const s = summary.summary as any;
-      expect(s.notLogged["refused 401: flood-anon"]).to.equal(10000 - a.auditBudget.limits.perReasonPerHour);
+      expect(s.notLogged["refused 401: flood-anon"]).to.equal(10000 - 1 - a.auditBudget.limits.unkeyedPerMinute);
       expect(s.notLogged["refused 401: login-failure"]).to.equal(100 - a.auditBudget.limits.perKeyAddressPerHour);
       expect(s.recentKeys).to.deep.equal([owner.keyHash]);
       expect(s.recentAddresses[0]).to.equal("192.0.2.44");
