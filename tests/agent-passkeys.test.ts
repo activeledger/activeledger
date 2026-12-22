@@ -299,6 +299,29 @@ describe("Node agent passkeys and approvals", () => {
       expect(take("flood", { address: "192.0.2.1" })).to.equal(true);
     });
 
+    it("keeps a flood built for first entries (new addresses and reasons every hour, 48 hours) under the absolute daily ceiling", function () {
+      this.timeout(60_000);
+      const d = tmp();
+      const file = path.join(d, "audit.jsonl");
+      const clock = { now: Date.parse("2026-12-22T00:00:00Z") };
+      const limits = { ...BUDGET_LIMITS, dailyBytes: 256 * 1024 };
+      const budget = new AuditBudget(new AuditLog(file, { maxBytes: 64 * 1024 * 1024 }), () => clock.now, limits);
+      const perDay = new Map<number, number>();
+      for (let hour = 0; hour < 48; hour++) {
+        for (let i = 0; i < 2000; i++) {
+          clock.now = Date.parse("2026-12-22T00:00:00Z") + hour * 3600_000 + i * 1500;
+          const day = Math.floor(clock.now / 86_400_000);
+          const key = i % 2 ? "k".repeat(64) : undefined;
+          if (budget.take(`reason ${hour} ${i % 50}`, { key, address: `10.${hour}.${i >> 8}.${i & 255}` })) perDay.set(day, (perDay.get(day) ?? 0) + 1);
+        }
+      }
+      for (const n of perDay.values()) expect(n * limits.entryBytes).to.be.at.most(2 * limits.dailyBytes);
+      expect(Math.max(...perDay.values()) * limits.entryBytes).to.equal(2 * limits.dailyBytes);
+      budget.flush(true);
+      const ceiling = (AuditLog.verify(file).entries as any[]).filter((e) => e.action === "audit.ceiling").pop();
+      expect(ceiling.summary.overAbsolute).to.be.greaterThan(0);
+    });
+
     it("gives each reason its own allowance, so a flood of one does not suppress another", () => {
       const { budget } = at("2026-12-22T10:00:00Z");
       const flood = Array.from({ length: 500 }, (_, i) => budget.take("flood", { address: `a${i}` })).filter(Boolean).length;

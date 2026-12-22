@@ -796,7 +796,9 @@ export class AuditBudget {
   private minute = -1;
   private hour = -1;
   /** Detailed entries' bytes by pool, and by pool and reason, and each key and address pair's count, in the current UTC day; never evicted (a full map counts as past the cap) */
-  private day = { day: -1, bytes: { keyed: 0, unkeyed: 0 }, counts: new Map<string, number>() };
+  private day = { day: -1, bytes: { keyed: 0, unkeyed: 0 }, priority: { keyed: 0, unkeyed: 0 }, counts: new Map<string, number>() };
+  /** Entries refused by the absolute daily ceiling this day */
+  private overAbsolute = 0;
   /** The hour an `audit.ceiling` entry was last written */
   private ceilingHour = -1;
   private aggregates = new Map<string, Aggregate>();
@@ -842,7 +844,7 @@ export class AuditBudget {
       action: "audit.ceiling",
       result: "reached",
       detail: "a day's ceiling for detailed entries was reached; the rest of the day is in the minute summaries",
-      summary: { bytes: { ...this.day.bytes }, dailyBytes: this.limits.dailyBytes, top },
+      summary: { bytes: { ...this.day.bytes }, firsts: { ...this.day.priority }, dailyBytes: this.limits.dailyBytes, absoluteBytes: 2 * this.limits.dailyBytes, overAbsolute: this.overAbsolute, top },
     });
   }
 
@@ -891,9 +893,21 @@ export class AuditBudget {
     // a reason in the hour (for a key, or for none), and a key's first from an address in the hour, are written
     // whatever the day's ceilings: they are bounded by the reasons and the hour's address markers.
     const today = Math.floor(now / 86_400_000);
-    if (this.day.day !== today) this.day = { day: today, bytes: { keyed: 0, unkeyed: 0 }, counts: new Map() };
+    if (this.day.day !== today) {
+      this.day = { day: today, bytes: { keyed: 0, unkeyed: 0 }, priority: { keyed: 0, unkeyed: 0 }, counts: new Map() };
+      this.overAbsolute = 0;
+    }
     const pool = key !== null ? "keyed" : "unkeyed";
-    const priority = firstOfReason || fromAddress === 1;
+    // The firsts have a budget of their own, a quarter of the pool; past it they are judged like any other
+    let priority = (firstOfReason || fromAddress === 1) && this.day.priority[pool] + this.limits.entryBytes <= this.limits.dailyBytes / 4;
+    // And nothing passes the absolute ceiling, twice dailyBytes for both pools together
+    if (write && this.day.bytes.keyed + this.day.bytes.unkeyed + this.limits.entryBytes > 2 * this.limits.dailyBytes) {
+      this.overAbsolute++;
+      this.overCeiling++;
+      write = false;
+      priority = false;
+      this.ceilingReached(now);
+    }
     const dayCount = (k: string, add: number): number => {
       const m = this.day.counts;
       if (!m.has(k) && m.size >= this.limits.maxCounters) return Infinity;
@@ -913,6 +927,7 @@ export class AuditBudget {
     }
     if (write) {
       this.day.bytes[pool] += this.limits.entryBytes;
+      if (priority) this.day.priority[pool] += this.limits.entryBytes;
       dayCount(`${pool}\u0000${reason}`, this.limits.entryBytes);
     }
     if (!write) {
@@ -954,6 +969,7 @@ export class AuditBudget {
           failuresEvicted: this.evictedFailures,
           bucketsEvicted: this.evictedBuckets,
           overCeiling: this.overCeiling,
+          overAbsoluteToday: this.overAbsolute,
           top,
           recentAddresses: [...this.recentAddresses.keys()].reverse(),
           recentKeys: [...this.recentKeys.keys()].reverse(),
