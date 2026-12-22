@@ -177,6 +177,9 @@ describe("Live in node mode (the node's store view)", () => {
       expect(liveDoc({ _id: "x", name: "n", data: { a: 1 }, $tx: {}, nodes: { a: { vote: true, sig: "s" }, b: {} } })).to.deep.equal({ name: "n", nodes: { 0: { vote: true }, 1: { vote: null } } });
       expect(liveDoc(null)).to.deep.equal({});
       expect(Object.keys((liveDoc({ revsOut: Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`s${i}`, "1-a"])) }) as any).revsOut)).to.have.length(64);
+      // A name too long to keep whole is left out, not cut (cutting could take off a ":volatile" mark)
+      const long = `${"s".repeat(600)}:volatile`;
+      expect(liveDoc({ to: long, revsOut: { [long]: "1-a", short: "1-b" } })).to.deep.equal({ revsOut: { short: 1 } });
     });
 
     it("reads only a cursor it gave", () => {

@@ -384,9 +384,16 @@ export const liveSince = (query: string): { epoch: string; seq: number } | undef
 export const liveDoc = (doc: any): Record<string, unknown> => {
   const out: Record<string, unknown> = {};
   if (!doc || typeof doc !== "object") return out;
-  for (const k of ["name", "event", "contract", "phase", "to"]) if (typeof doc[k] === "string") out[k] = doc[k].slice(0, LIVE_TEXT);
+  for (const k of ["name", "event", "contract", "phase"]) if (typeof doc[k] === "string") out[k] = doc[k].slice(0, LIVE_TEXT);
+  // Names checked for volatile data later are left out when too long, never cut (a cut could drop the mark)
+  if (typeof doc.to === "string" && doc.to.length <= LIVE_TEXT) out.to = doc.to;
   if (doc.revsOut && typeof doc.revsOut === "object") {
-    out.revsOut = Object.fromEntries(Object.keys(doc.revsOut).slice(0, LIVE_STREAMS).map((s) => [s.slice(0, LIVE_TEXT), 1]));
+    out.revsOut = Object.fromEntries(
+      Object.keys(doc.revsOut)
+        .filter((s) => s.length <= LIVE_TEXT)
+        .slice(0, LIVE_STREAMS)
+        .map((s) => [s, 1])
+    );
   }
   if (doc.nodes && typeof doc.nodes === "object") {
     out.nodes = Object.fromEntries(Object.values(doc.nodes).slice(0, LIVE_NODES).map((n: any, i) => [String(i), { vote: n?.vote === true ? true : n?.vote === false ? false : null }]));
