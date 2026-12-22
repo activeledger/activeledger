@@ -7,6 +7,7 @@
 "use strict";
 
 const up = { timer: null, data: null };
+const UPDATES_GUIDE = "https://activeledger.github.io/activeledger/guide/dashboard/updates/";
 const STEPS = ["approved", "window-check", "preflight", "stage", "apply", "health", "done"];
 const STEP_TEXT = {
   approved: "Approved",
@@ -98,8 +99,9 @@ const renderRun = (run) => {
 
 const renderLog = (d) => {
   const rows = (d.log || []).slice().reverse();
+  $("up-log-chain").hidden = !d.logChain;
   $("up-log-chain").className = `tag ${d.logChain?.ok && !d.logChain?.mirrorBroken ? "ok" : "bad"}`;
-  $("up-log-chain").textContent = d.logChain?.ok && !d.logChain?.mirrorBroken ? `chain intact · ${d.logChain.count} entries` : "chain broken";
+  $("up-log-chain").textContent = !d.logChain ? "" : d.logChain.ok && !d.logChain.mirrorBroken ? `chain intact · ${d.logChain.count} entries` : "chain broken";
   $("up-log").innerHTML = rows.length
     ? rows.map((e) => `<tr><td data-label="Time">${esc(new Date(e.time).toLocaleString())}</td><td data-label="Step" class="mono">${esc(e.action)}</td><td data-label="Result">${esc(e.result)}</td><td data-label="Detail">${esc(e.detail || "")}</td></tr>`).join("")
     : `<tr><td colspan="4" class="muted">Nothing yet.</td></tr>`;
@@ -109,9 +111,13 @@ const updatesRefresh = async () => {
   const r = await signedGet("/o/updates");
   const d = r.status === 200 ? r.body : null;
   up.data = d;
+  // No updater (or none answering): one short line and the guide, and no empty log
+  $("up-log-card").hidden = $("up-intro").hidden = !d || d.enabled === false;
   if (!d || d.enabled === false || d.reachable === false) {
     $("up-catalog").innerHTML = "";
-    $("up-list").innerHTML = `<p class="muted">${esc(d?.reason || "The updater cannot be read.")}</p>`;
+    $("up-list").innerHTML = d?.enabled === false
+      ? `<p class="muted">No updater is set up for this node, so releases are installed at the machine. <a href="${UPDATES_GUIDE}" target="_blank" rel="noopener noreferrer">Set one up</a>.</p>`
+      : `<p class="muted">${esc(d?.reason || "The updater cannot be read.")}</p>`;
     $("up-run-card").hidden = true;
     return;
   }

@@ -27,6 +27,21 @@ document.addEventListener("click", (e) => {
   applyTheme(b.dataset.themeChoice);
 });
 
+// ---- the header menu: theme, who is signed in, Sign out. Escape or a click outside closes it
+const menuOpen = (open, focusButton) => {
+  $("menu").hidden = !open;
+  $("menu-btn").setAttribute("aria-expanded", String(open));
+  if (open) $("menu").querySelector("button:not([hidden])")?.focus();
+  else if (focusButton) $("menu-btn").focus();
+};
+$("menu-btn").addEventListener("click", () => menuOpen($("menu").hidden));
+document.addEventListener("click", (e) => {
+  if (!$("menu").hidden && !e.target.closest(".menu-wrap")) menuOpen(false);
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !$("menu").hidden) menuOpen(false, true);
+});
+
 // ---- small helpers
 const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
 const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
@@ -217,9 +232,14 @@ const render = (d) => {
 
   const st = d.store || {};
   $("store-age").textContent = st.readAt ? `read ${ago(Date.parse(st.readAt))}` : "";
-  $("store").innerHTML = (st.databases || []).length
-    ? st.databases.map((x) => `<tr>${td("Database", esc(x.name), "mono")}${td("Documents", x.error ? `<span class="bad">${esc(x.error)}</span>` : (x.docCount === null || x.docCount === undefined ? `<span class="muted">unknown</span>` : esc(x.docCount)))}${td("Size", x.error ? "" : bytes(x.dataSize))}</tr>`).join("")
-    : `<tr><td colspan="3" class="muted">${esc(st.reason || "No store information.")}</td></tr>`;
+  // One failure for every database is said once, with what to set
+  $("store-note").hidden = !st.error;
+  $("store-note").innerHTML = st.error ? `<span class="bad">${esc(storeText(st))}</span>${st.hint ? ` <span class="muted">${esc(st.hint)}</span>` : ""}` : "";
+  $("store").innerHTML = st.error
+    ? (st.databases || []).map((x) => `<tr>${td("Database", esc(x.name), "mono")}${td("Documents", `<span class="muted">–</span>`)}${td("Size", "")}</tr>`).join("")
+    : (st.databases || []).length
+      ? st.databases.map((x) => `<tr>${td("Database", esc(x.name), "mono")}${td("Documents", x.error ? `<span class="bad">${esc(x.error)}</span>` : (x.docCount === null || x.docCount === undefined ? `<span class="muted">unknown</span>` : esc(x.docCount)))}${td("Size", x.error ? "" : bytes(x.dataSize))}</tr>`).join("")
+      : `<tr><td colspan="3" class="muted">${esc(st.reason || st.error || "No store information.")}</td></tr>`;
 
   const cfg = d.config || {};
   // Written by the node at start and on admin-reload: the value as of then
@@ -255,6 +275,11 @@ const render = (d) => {
       const path = e.request?.path ? e.request.path.split("?")[0] : e.detail || "";
       return `<tr class="${e.action === "read" ? "" : "event"}">${td("Last time", esc(new Date(e.time).toLocaleTimeString()))}${td("Owner key", `<span title="${esc(e.owner?.keyHash || "")}">${esc(who)}</span>`, "mono")}${td("Action", `${esc(e.action)}${count > 1 ? `<span class="count" aria-label="${count} times">×${count}</span>` : ""}`)}${td("Path", esc(path), "mono")}${td("Result", esc(e.result))}</tr>`;
     }).join("");
+};
+
+/** The store panel's one line: a failure shared by every database (its hint follows, muted) */
+const storeText = (st) => {
+  return st.error ? `${st.error[0].toUpperCase()}${st.error.slice(1)}.` : "";
 };
 
 // Repeated reads of one route by one owner with one result fold into one
@@ -329,6 +354,11 @@ const refresh = async () => {
   const state = await authState().catch(() => null);
   showFingerprint(typeof state?.certificateFingerprint === "string" ? state.certificateFingerprint : "");
   sessionMode = !!state?.signedIn;
+  // A page opened again with a session still open: the agent id scopes this browser's saved state (the audit head)
+  if (sessionMode && !agentId) {
+    await hello();
+    if (agentWarning) return showAgentWarning();
+  }
   if (!sessionMode) {
     // Without a session: this browser's pinned key, or the sign-in screen when passkeys are on
     const noAuth = () => (state?.passkeys && !useKey ? showLogin(state) : showSetup());
