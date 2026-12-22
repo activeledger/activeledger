@@ -70,6 +70,8 @@ export const AUTH_NEW_TRACKED_PER_MINUTE = 60;
 /** Begins and finishes together, in a minute, of addresses that are neither known nor in the failure table, once AUTH_NEW_TRACKED_PER_MINUTE is reached */
 export const AUTH_UNTRACKED_PER_MINUTE = 30;
 const MAX_CHALLENGES = 1024;
+/** Addresses kept for each owner (see seenFor) */
+const SEEN_PER_KEY = 8;
 /** Of MAX_CHALLENGES, at most this many outstanding for addresses that are not known, so the rest are always there for known ones */
 const UNKNOWN_CHALLENGES = 512;
 const MAX_SESSIONS = 256;
@@ -433,6 +435,8 @@ const error = (status: number, message: string, extra: object = {}): Reply => ({
 export class OwnerLogin {
   public readonly store: PasskeyStore;
   private challenges = new Map<string, Issued>();
+  /** By owner key hash: the address hashes that owner signed in from, most recent last */
+  private seenByKey = new Map<string, Map<string, true>>();
   private sessions = new Map<string, Session>();
   private invites = new Map<string, Invite>();
   private attempts = { minute: 0, all: 0, known: 0, begins: 0, untracked: 0, begin: new Map<string, number>(), finish: new Map<string, number>() };
@@ -582,7 +586,7 @@ export class OwnerLogin {
       }
     }
     // One naming a real owner is judged within that owner's own allowance (AuditBudget)
-    const seen = !!owner && this.store.seen(sha256hex(address));
+    const seen = !!owner && this.seenFor(owner.keyHash, address);
     if (!this.budget.take(`${action}: ${reason.slice(0, 120)}`, { key: owner?.keyHash, address: key, seen })) return;
     const newAddress = !this.store.seen(sha256hex(address));
     this.audit.append({
@@ -607,6 +611,12 @@ export class OwnerLogin {
     const session: Session = { idHash: sha256hex(value), ownerKeyHash: owner.keyHash, credentialId, label: owner.label, createdAt: now, lastSeen: now, address };
     this.sessions.set(session.idHash, session);
     const addressHash = sha256hex(address);
+    // This owner's own recent addresses (at most SEEN_PER_KEY), for its failures in the audit budget
+    const mine = this.seenByKey.get(owner.keyHash) ?? new Map<string, true>();
+    mine.delete(addressHash);
+    mine.set(addressHash, true);
+    if (mine.size > SEEN_PER_KEY) mine.delete(mine.keys().next().value!);
+    this.seenByKey.set(owner.keyHash, mine);
     const newAddress = !this.store.seen(addressHash);
     if (newAddress) this.store.update((d) => void (d.seenAddresses = [...d.seenAddresses.filter((a) => a !== addressHash), addressHash].slice(-MAX_SEEN_ADDRESSES)));
     this.audit.append({ owner: { label: owner.label, keyHash: owner.keyHash }, action, result: "ok", client: { address, newAddress } });
@@ -666,6 +676,11 @@ export class OwnerLogin {
   }
 
   /** True when an owner has signed in from this address before */
+  /** True when this owner itself signed in from this exact address (one of its last SEEN_PER_KEY, since the agent started) */
+  public seenFor(keyHash: string, address: string): boolean {
+    return this.seenByKey.get(keyHash)?.has(sha256hex(address)) === true;
+  }
+
   public signedInFrom(address: string): boolean {
     return this.store.seen(sha256hex(address));
   }

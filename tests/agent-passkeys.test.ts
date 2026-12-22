@@ -284,8 +284,8 @@ describe("Node agent passkeys and approvals", () => {
       expect(take("other", { address: "192.0.2.200" })).to.equal(true);
       const key = "k".repeat(64);
       const keyed = Array.from({ length: 6 }, () => take("bad signature", { key, address: "198.51.100.1" }));
-      // The first, then perKeyPerDay for this key and address
-      expect(keyed.filter(Boolean)).to.have.length(1 + 2);
+      // perKeyPerDay for this key and address, the first among them
+      expect(keyed.filter(Boolean)).to.have.length(2);
       // Naming the key from another address does not use up that allowance, and the first from an address is written
       expect(take("bad signature", { key, address: "198.51.100.2" })).to.equal(true);
       budget.flush(true);
@@ -330,12 +330,25 @@ describe("Node agent passkeys and approvals", () => {
       // A flood from many addresses uses up the key's minute allowance
       for (let i = 0; i < 500; i++) budget.take("bad signature", { key, address: `203.0.113.${i % 250}` });
       expect(budget.take("bad signature", { key, address: "192.0.2.9" })).to.equal(false);
-      // The owner's own address is still written
-      expect(budget.take("bad signature", { key, address: "198.51.100.1", seen: true })).to.equal(true);
+      // The owner's own address is still written, within a small allowance of its own
+      const own = Array.from({ length: 10 }, () => budget.take("bad signature", { key, address: "198.51.100.1", seen: true }));
+      expect(own.filter(Boolean)).to.have.length(BUDGET_LIMITS.seenPerAddressPerMinute);
+      // Seen sources together have seenPerKeyPerMinute
+      const seenFlood = Array.from({ length: 40 }, (_, i) => budget.take("bad signature", { key, address: `198.51.100.${i + 2}`, seen: true }));
+      expect(seenFlood.filter(Boolean).length).to.be.at.most(BUDGET_LIMITS.seenPerKeyPerMinute);
       // And the first of the next minute, whoever it is from
       clock.now += 60_000;
       expect(budget.take("bad signature", { key, address: "203.0.113.1" })).to.equal(true);
       expect(budget.take("bad signature", { key, address: "203.0.113.1" })).to.equal(false);
+    });
+
+    it("treats an address as seen only for the owner that signed in from it", () => {
+      const d = tmp();
+      const login = new OwnerLogin({ ...AGENT_DEFAULTS, nodeDir: d, rpId: "node.example", origins: ["https://node.example"] }, new AuditLog(path.join(d, "a.jsonl")), { ownersChanged: () => {} });
+      (login as any).seenByKey.set("a".repeat(64), new Map([[createHash("sha256").update("198.51.100.5").digest("hex"), true]]));
+      expect(login.seenFor("a".repeat(64), "198.51.100.5")).to.equal(true);
+      expect(login.seenFor("b".repeat(64), "198.51.100.5")).to.equal(false);
+      expect(login.seenFor("a".repeat(64), "198.51.100.6")).to.equal(false);
     });
 
     it("gives each reason its own allowance, so a flood of one does not suppress another", () => {

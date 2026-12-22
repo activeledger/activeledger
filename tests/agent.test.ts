@@ -1216,6 +1216,8 @@ describe("Node agent (activeagent)", () => {
       // Nor what one test sends decide another's request rate
       (agent as any).buckets.clear();
       (agent as any).knownBuckets.clear();
+      // And signature checks start a new second
+      (agent as any).auth.checks.second = -1;
     });
 
     before(async () => {

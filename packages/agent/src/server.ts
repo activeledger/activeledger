@@ -916,7 +916,8 @@ export class AgentServer {
       // Unauthenticated (a pinned key is named, not proven)
       const why = `refused ${status}: ${reason.slice(0, 120)}`;
       const key = limit === "pinned" ? String(owner.keyHash) : undefined;
-      const seen = !!key && !!address && (this.auth.signedFrom(key, address) || this.login.signedInFrom(address));
+      // Seen for this key only: it signed for the key from this exact address in the last hour
+      const seen = !!key && !!address && this.auth.signedFrom(key, address);
       const who = { address: address ? addressKey(address, this.config.ipv6PrefixBits) : undefined, key, seen };
       if (!this.auditBudget.take(why, who)) return;
     }

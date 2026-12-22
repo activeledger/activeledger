@@ -28,8 +28,8 @@
   `activeagent claim-reset` (with a new `claimHash`, never as root) recovers, entered as `claim.reset` at next start.
 - Agent: the agent and `owner-confirm` write `passkeys.json` under a shared lock, reading it again under the lock.
 - Agent audit log: an owner's 404s are logged under one route key, `(unknown)`, once an hour.
-- Agent audit log: a key's first failure each minute, and failures from an address seen for that key, are written
-  ahead of its allowance.
+- Agent audit log: a key's first failure each minute, and failures from an address seen for that key only (10 a
+  minute for the key, 3 from one address), are written ahead of its allowance.
 - Agent audit log: daily byte pools (8 MiB keyed, 8 MiB not, an eighth per reason) and a per key and address day cap
   (1000) on budgeted entries, firsts in their own quarter, an absolute 16 MiB a day for all, an `audit.ceiling` entry
   when reached, `auditWarnBytes` (256 MiB) with an `audit.size`
