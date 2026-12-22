@@ -151,9 +151,9 @@ export const filterProxied = (kind: "dbs" | "info" | "list" | "doc", body: any, 
 };
 
 /** GET from the store on loopback: status and parsed JSON, refused past MAX_RESPONSE_BYTES */
-export const storeGet = (port: number, path: string, timeoutMs = 10000): Promise<{ status: number; body: any }> =>
+export const storeGet = (port: number, path: string, timeoutMs = 10000, host = "127.0.0.1"): Promise<{ status: number; body: any }> =>
   new Promise((resolve, reject) => {
-    const req = http.get({ host: "127.0.0.1", port, path, timeout: timeoutMs }, (res) => {
+    const req = http.get({ host, port, path, timeout: timeoutMs }, (res) => {
       const chunks: Buffer[] = [];
       let size = 0;
       res.on("data", (c: Buffer) => {

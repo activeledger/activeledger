@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>Activeledger dashboard install wizard</title>
 <style>
@@ -31,7 +31,7 @@ button, input, textarea { font: inherit; color: inherit; }
 header { display: flex; align-items: center; gap: 12px; padding: 8px 20px; background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; flex-wrap: wrap; }
 .brand { font-weight: 650; letter-spacing: -.01em; display: flex; align-items: center; gap: 9px; }
 .brand span { color: var(--accent); }
-.logo { width: 22px; height: 22px; border-radius: 6px; background: linear-gradient(135deg, var(--accent), var(--ok)); display: inline-block; }
+.logo { width: 26px; height: 26px; object-fit: contain; display: inline-block; }
 .grow { flex: 1; }
 .seg { display: inline-flex; flex-wrap: wrap; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 2px; max-width: 100%; }
 .seg button { border: 0; background: none; min-height: 44px; min-width: 44px; padding: 0 14px; border-radius: 8px; cursor: pointer; color: var(--muted); }
@@ -91,7 +91,7 @@ pre.cmd { background: var(--bg); border: 1px solid var(--line); border-radius: 8
 </head>
 <body>
 <header>
-  <div class="brand"><i class="logo" aria-hidden="true"></i>Activeledger <span>install wizard</span></div>
+  <div class="brand"><img class="logo" src="../../assets/activeledger-mark.png" alt="" width="26" height="26">Activeledger <span>install wizard</span></div>
   <div class="grow"></div>
   <div class="seg" role="group" aria-label="Theme">
     <button type="button" data-theme-choice="auto" aria-pressed="false">Auto</button>

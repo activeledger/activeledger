@@ -110,6 +110,7 @@ activeagent tls-rotate-ca
   "allowHosts": [],
   "nodeDir": ".",
   "node": "http://127.0.0.1:5260",
+  "storage": { "mode": "direct", "host": "", "port": 0 },
   "publicConfig": "owner/config.public.json",
   "owners": "owner/owners.json",
   "identity": ".identity",
@@ -202,6 +203,12 @@ In the node's `config.json`, the node writes the public config the agent reads o
 ```json
 "dashboard": { "enabled": true, "exposeVolatile": false }
 ```
+
+### Store access
+
+`storage.mode` `"direct"` (the default) reads the store on its own port: `storage.host`/`storage.port` when set, otherwise `db.selfhost.port` from the public config on 127.0.0.1, or on `db.selfhost.host` when the store listens on one other address. A failed read is reported once for all databases, naming the address tried and what to set, and written to stderr at most every 5 minutes.
+
+`storage.mode` `"node"` reads through the node's read-only store view (`GET /a/storeview/...` on the node API, loopback only, off unless the node config sets `dashboard.storeView: true`), for a store fenced to the node's user. Requests are HMAC-signed with `owner/storeview.key`, which the node writes (0640), bound to a time, a one-time nonce and the node's API port; the node signs each answer back and the agent refuses an answer it did not sign. The node refuses requests with proxy headers or the PROXY protocol, so `node` must be the node's own loopback address. The view returns documents unredacted (the agent redacts), so the key file is an owner credential: the node keeps it 0640, does not use a link or another user's file, and gives it `dashboard.storeViewGroup` when set; delete it and reload the node to change it. Live is not available in this mode. Design: `docs/design/2026-12-22-node-store-view.md`.
 
 ## Owner keys
 

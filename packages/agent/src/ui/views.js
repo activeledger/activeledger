@@ -79,9 +79,14 @@ const MAX_TREES = 100;
 const live = { ctl: null, paused: false, trees: new Map(), node: [], open: new Set(), dropped: 0, seen: 0, retry: null, drawn: false, wait: 0 };
 
 const chip = (state, text) => {
-  const names = { live: "Live", reconnecting: "Reconnecting…", paused: "Paused", closed: "Paused" };
+  const names = { live: "Live", reconnecting: "Reconnecting…", paused: "Paused", closed: "Paused", unavailable: "Not available" };
   $("live-chip").textContent = text || names[state] || state;
   $("live-chip").className = `tag ${state === "live" ? "ok" : state === "reconnecting" ? "warn" : ""}`;
+};
+/** Why Live is not showing rows, under the bar; hidden while it is live */
+const liveWhy = (text) => {
+  $("live-why").hidden = !text;
+  $("live-why").textContent = text ? `${text[0].toUpperCase()}${text.slice(1)}` : "";
 };
 
 async function liveStart() {
@@ -94,9 +99,17 @@ async function liveStart() {
     const res = await signedFetch("/o/live", ctl.signal);
     if (res.status !== 200) {
       const body = await res.json().catch(() => ({}));
+      if (body.unavailable) {
+        // Not available with this agent's settings (node mode): said once, not asked again until the tab is opened again
+        chip("unavailable");
+        liveWhy(body.error || "Live is not available.");
+        if (live.ctl === ctl) live.ctl = null;
+        return;
+      }
       // Refused (a limit, or the store is not there): wait longer each time, up to 2 minutes
       live.wait = Math.min(live.wait ? live.wait * 2 : 5000, 120000);
-      chip("reconnecting", body.error ? `Waiting: ${body.error}` : `Waiting (${res.status})`);
+      chip("reconnecting", `Waiting (${res.status})`);
+      liveWhy(`${body.error || `The agent answered ${res.status}`}; trying again in ${Math.round(live.wait / 1000)} s.`);
     } else {
       // A session the agent ended (its length, or a key removed) is asked for again soon, newly signed
       live.wait = 1000;
@@ -115,10 +128,15 @@ async function liveStart() {
         }
       }
       chip("reconnecting");
+      liveWhy("The stream ended (the agent, or a proxy in front of it, closed it); connecting again.");
     }
-  } catch {
+  } catch (e) {
     // Aborted, or the connection dropped: retried below unless stopped, waiting longer each time
     live.wait = Math.min(live.wait ? live.wait * 2 : 5000, 120000);
+    if (!ctl.signal.aborted) {
+      chip("reconnecting");
+      liveWhy(`The connection to the agent dropped (${e?.message || "network error"}); trying again in ${Math.round(live.wait / 1000)} s. Behind a proxy, check that it does not buffer or cut the stream.`);
+    }
   }
   if (live.ctl === ctl) live.ctl = null;
   if (!ctl.signal.aborted && !live.paused && view === "live") live.retry = setTimeout(liveStart, live.wait || 5000);
@@ -131,7 +149,10 @@ function liveStop() {
 document.addEventListener("visibilitychange", () => (document.visibilityState === "visible" ? liveStart() : liveStop()));
 
 const onLive = (m) => {
-  if (m.type === "state") chip(m.state);
+  if (m.type === "state") {
+    chip(m.state);
+    liveWhy(m.state === "live" ? "" : m.reason ? `The node's events cannot be read: ${m.reason}.` : "");
+  }
   else if (m.type === "dropped") live.dropped += m.count;
   else if (m.type === "node") {
     live.seen++;
@@ -222,18 +243,31 @@ $("live-clear").addEventListener("click", () => {
 // ---- Explorer: read only, through the agent's allow-listed proxy
 const ex = { dbs: null, db: "", mode: "", cursor: [null], page: 0, rows: [], roles: {} };
 const MODES = { ledger: [["streams", "Streams"], ["docs", "All documents"]], events: [["umid", "Transactions"], ["fail", "Failed"], ["docs", "All documents"]], other: [["docs", "Documents"]] };
+
+/** A failed read as one sentence: the agent's error, the address it tried, and what to set */
+const readError = (r) => {
+  const b = r.body || {};
+  const what = b.detail ? `${b.detail[0].toUpperCase()}${b.detail.slice(1)}.` : b.error ? `${b.error[0].toUpperCase()}${b.error.slice(1)}${/[.!?]$/.test(b.error) ? "" : "."}` : `Not readable (${r.status}).`;
+  return `${what}${b.hint ? ` ${b.hint}` : ""}`;
+};
 const PAGE = 50;
 
 async function exOpen() {
   if (ex.dbs) return;
   const [dbs, cfg] = await Promise.all([signedGet("/o/db/_all_dbs"), signedGet("/o/config")]);
   if (dbs.status !== 200 || !Array.isArray(dbs.body)) {
-    $("ex-note").textContent = dbs.body?.error ? `The store cannot be read: ${dbs.body.error}` : "The store cannot be read.";
+    $("ex-db").hidden = true;
+    $("ex-note").className = "small bad";
+    $("ex-note").textContent = `The store cannot be read. ${readError(dbs)}`;
+    $("ex-rows").innerHTML = "";
     return;
   }
+  $("ex-note").className = "muted small";
   ex.dbs = dbs.body;
   const store = cfg.body?.store || {};
   ex.roles = { [store.databases?.[0] ?? "activeledger"]: "ledger", [store.events ?? "activeledgerevents"]: "events" };
+  // A choice only when there is one to make
+  $("ex-db").hidden = ex.dbs.length < 2;
   $("ex-db").innerHTML = ex.dbs.map((d) => `<option value="${esc(d)}">${esc(d)}</option>`).join("");
   ex.db = ex.dbs.includes(store.databases?.[0]) ? store.databases[0] : ex.dbs[0] || "";
   $("ex-db").value = ex.db;
@@ -254,6 +288,7 @@ const exRange = () => {
   return start ? { startkey: start, endkey: `${start}~` } : {};
 };
 async function exLoad() {
+  $("ex-clear").hidden = !$("ex-q").value;
   if (!ex.db) return;
   const range = exRange();
   const p = new URLSearchParams({ include_docs: "true", limit: String(ex.mode === "streams" ? 201 : PAGE + 1) });
@@ -262,7 +297,7 @@ async function exLoad() {
   if (range.endkey) p.set("endkey", JSON.stringify(range.endkey));
   const r = await signedGet(`/o/db/${encodeURIComponent(ex.db)}/_all_docs?${p}`);
   if (r.status !== 200) {
-    $("ex-rows").innerHTML = `<tr><td colspan="3" class="bad">${esc(r.body?.error || `Not readable (${r.status})`)}</td></tr>`;
+    $("ex-rows").innerHTML = `<tr><td colspan="3" class="bad">${esc(readError(r))}</td></tr>`;
     return;
   }
   let rows = (r.body.rows || []).map((x) => ({ id: x._id ?? x.id, doc: x._id ? x : x.doc }));
@@ -279,6 +314,13 @@ async function exLoad() {
   $("ex-prev").disabled = ex.page === 0;
   $("ex-next").disabled = !more;
 }
+$("ex-clear").addEventListener("click", () => {
+  $("ex-q").value = "";
+  ex.cursor = [null];
+  ex.page = 0;
+  exLoad();
+  $("ex-q").focus();
+});
 $("ex-db").addEventListener("change", (e) => { ex.db = e.target.value; exSelect(); });
 $("ex-modes").addEventListener("click", (e) => {
   const b = e.target.closest("[data-mode]");
@@ -287,7 +329,7 @@ $("ex-modes").addEventListener("click", (e) => {
   exSelect();
 });
 let exTimer;
-$("ex-q").addEventListener("input", () => { clearTimeout(exTimer); exTimer = setTimeout(() => { ex.cursor = [null]; ex.page = 0; exLoad(); }, 300); });
+$("ex-q").addEventListener("input", () => { $("ex-clear").hidden = !$("ex-q").value; clearTimeout(exTimer); exTimer = setTimeout(() => { ex.cursor = [null]; ex.page = 0; exLoad(); }, 300); });
 $("ex-prev").addEventListener("click", () => { if (ex.page > 0) { ex.page--; exLoad(); } });
 $("ex-next").addEventListener("click", () => { ex.page++; exLoad(); });
 $("ex-rows").addEventListener("click", (e) => {

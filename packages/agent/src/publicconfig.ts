@@ -23,7 +23,8 @@
 
 import * as fs from "fs";
 import * as path from "path";
-import { createHash, createPublicKey } from "crypto";
+import * as net from "net";
+import { createHash, createPublicKey, randomBytes } from "crypto";
 import { ActiveCrypto } from "@activeledger/activecrypto";
 
 /**
@@ -183,8 +184,10 @@ export interface PublicConfig {
     p2pStream: boolean;
   };
   node: { build: number; chain: number | string | null; port: number | null };
-  store: { port: number | null; databases: string[]; events?: string | null };
-  dashboard: { exposeVolatile: boolean };
+  /** `host`: the address the store listens on when it is one address other than loopback or every interface (db.selfhost.host); absent from files older nodes wrote */
+  store: { port: number | null; host?: string | null; databases: string[]; events?: string | null };
+  /** `storeView`: the node serves the agent's read-only store view (dashboard.storeView); absent from files older nodes wrote */
+  dashboard: { exposeVolatile: boolean; storeView?: boolean };
   /** The node's log format (log.format): the agent reads JSON log lines only when this is "json" */
   log?: { format: "json" | "text" };
   /** This node's own neighbourhood entry: what another node needs to add it */
@@ -234,6 +237,18 @@ export const selfEntry = (config: any): NeighbourEntry | null => {
   return { identity, ...(attest ? { attest } : {}), host: String(own.host), port: String(own.port) };
 };
 
+/**
+ * The address to reach the store on this machine when it listens on one
+ * address the agent's loopback default would miss (db.selfhost.host). Null
+ * for 127.0.0.1, every interface ("0.0.0.0", "::") or a value that is not an
+ * address or plain host name, so the agent keeps 127.0.0.1.
+ */
+const storeHost = (host: unknown): string | null => {
+  const h = typeof host === "string" ? host.trim().replace(/^\[|\]$/g, "") : "";
+  if (!h || h === "0.0.0.0" || h === "::" || h === "127.0.0.1") return null;
+  return net.isIP(h) || /^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$/.test(h) ? h : null;
+};
+
 const portOf = (hostPort: unknown): number | null => {
   const m = /:(\d+)$/.exec(String(hostPort ?? ""));
   return m ? Number(m[1]) : null;
@@ -271,10 +286,11 @@ export const publicConfig = (config: any, fields: DriftField[] = DEFAULT_DRIFT_F
     },
     store: {
       port: selfhost && Number(selfhost.port) ? Number(selfhost.port) : null,
+      ...(storeHost(selfhost?.host) ? { host: storeHost(selfhost?.host) } : {}),
       databases: [db.database, db.event, db.error].filter(plainName),
       events: plainName(db.event) ? db.event : null,
     },
-    dashboard: { exposeVolatile: config?.dashboard?.exposeVolatile === true },
+    dashboard: { exposeVolatile: config?.dashboard?.exposeVolatile === true, storeView: config?.dashboard?.storeView === true },
     log: { format: config?.log?.format === "json" ? "json" : "text" },
     self: selfEntry(config),
   };
@@ -326,11 +342,78 @@ export const agentShareWarning = (config: any): string | undefined => {
   return undefined;
 };
 
-/** Writes (or removes) the public config, then checks agent-share without touching it; returns a warning to log, if any */
+/** Where the node keeps the store view's secret, relative to its folder */
+export const STOREVIEW_KEY_FILE = "owner/storeview.key";
+
+/** A group named by number or by name (read from /etc/group); undefined when it is not known */
+const groupId = (group: unknown): number | undefined => {
+  if (typeof group === "number" && Number.isInteger(group) && group >= 0) return group;
+  if (typeof group !== "string" || !group) return undefined;
+  if (/^\d+$/.test(group)) return Number(group);
+  try {
+    const line = fs.readFileSync("/etc/group", "utf8").split("\n").find((l) => l.split(":")[0] === group);
+    const gid = line ? Number(line.split(":")[2]) : NaN;
+    return Number.isInteger(gid) ? gid : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * The secret the agent signs store view requests with (see
+ * docs/design/2026-12-22-node-store-view.md): 32 random bytes as hex, made
+ * once when dashboard.enabled and dashboard.storeView are both true and kept
+ * after, mode 0640 (set again at every sync) so the agent reads it through
+ * its group; dashboard.storeViewGroup, when set, is given the file. Removed
+ * when the view is off, so an old key is never left usable. A file that is
+ * not plain, or not the node's user's, is left alone and a warning returned:
+ * the node does not use it either. To change the key, delete the file and
+ * restart or reload the node.
+ */
+export const syncStoreViewKey = (config: any, file: string = config?.dashboard?.storeViewKey ?? STOREVIEW_KEY_FILE): string | undefined => {
+  if (config?.dashboard?.enabled !== true || config?.dashboard?.storeView !== true) {
+    fs.rmSync(file, { force: true });
+    return undefined;
+  }
+  let st: fs.Stats | undefined;
+  try {
+    st = fs.lstatSync(file);
+  } catch {
+    // None yet: made below
+  }
+  if (st && !st.isFile()) return `${file} is not a plain file; the store view stays off until it is removed`;
+  if (st && typeof process.getuid === "function" && st.uid !== process.getuid()) return `${file} is not owned by the node's user; the store view stays off until it is removed`;
+  let valid = false;
+  if (st) {
+    fs.chmodSync(file, 0o640);
+    valid = /^[0-9a-f]{64}$/.test(fs.readFileSync(file, "utf8").trim());
+  }
+  if (!valid) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.rmSync(tmp, { force: true });
+    fs.writeFileSync(tmp, `${randomBytes(32).toString("hex")}\n`, { mode: 0o640, flag: "wx" });
+    fs.chmodSync(tmp, 0o640);
+    fs.renameSync(tmp, file);
+  }
+  const group = config?.dashboard?.storeViewGroup;
+  if (group === undefined || group === null || group === "") return undefined;
+  const gid = groupId(group);
+  if (gid === undefined) return `dashboard.storeViewGroup ${JSON.stringify(group)} is not a known group; ${file} keeps its group`;
+  try {
+    fs.chownSync(file, -1, gid);
+  } catch (e: any) {
+    return `${file} could not be given group ${group} (${e?.code ?? e?.message ?? e}); it keeps its group`;
+  }
+  return undefined;
+};
+
+/** Writes (or removes) the public config and the store view key, then checks agent-share without touching it; returns a warning to log, if any */
 export const syncPublicConfig = (config: any, file?: string): string | undefined => {
+  const keyWarning = syncStoreViewKey(config);
   if (config?.dashboard?.enabled !== true) {
     removePublicConfig(config, file);
-    return undefined;
+    return keyWarning;
   }
   try {
     writePublicConfig(config, file);
@@ -343,9 +426,11 @@ export const syncPublicConfig = (config: any, file?: string): string | undefined
     throw e;
   }
   // Only a check, after the write, and never fatal
+  let shareWarning: string | undefined;
   try {
-    return agentShareWarning(config);
+    shareWarning = agentShareWarning(config);
   } catch (e: any) {
-    return `agent-share could not be checked: ${e?.message ?? e}`;
+    shareWarning = `agent-share could not be checked: ${e?.message ?? e}`;
   }
+  return [keyWarning, shareWarning].filter(Boolean).join("; ") || undefined;
 };

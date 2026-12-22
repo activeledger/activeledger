@@ -29,6 +29,7 @@ import { AgentConfig, nodePath } from "./config";
 import { PublicConfig } from "./publicconfig";
 import { readPlainFile } from "./safefile";
 import { LogSummary, readLogSummary } from "./logs";
+import { STORAGE_DEFAULTS, STOREVIEW_KEY, StoreAddress, StoreErrorLog, nodeErrorText, nodeViewGet, storeAddress, storeErrorText } from "./storage";
 
 /** A value read at most once per `ttlMs`; callers inside that share one read. `readAt` says when the value was read */
 export class Cached<T> {
@@ -116,8 +117,8 @@ const memAvailable = (): number | null => {
  * Everything the agent shows, read cheaply:
  * - node: `GET /a/status` on loopback, at most every 5 s;
  * - locks: `GET /a/locks` on loopback, at most every 5 s (counts kept only);
- * - store: `GET /<db>` on the store's loopback port, at most every 5 min
- *   (its data_size walks the folder);
+ * - store: `GET /<db>` on the store's port (see storage.ts), at most every
+ *   5 min (its data_size walks the folder); nothing in node mode;
  * - public config, .PID, .STATS: small files in the node folder;
  * - host: os, /proc and statfs, which never touch the node;
  * - log: the end of a log file, at most every 10 s.
@@ -172,6 +173,8 @@ export class Collectors {
   public readonly locks: Cached<any>;
   public readonly store: Cached<StoreReport>;
   public readonly log: Cached<LogSummary>;
+  /** Store read failures, written to the agent's output at most every few minutes */
+  public readonly storeLog = new StoreErrorLog();
 
   constructor(private config: AgentConfig) {
     const base = config.node.replace(/\/$/, "");
@@ -241,15 +244,48 @@ export class Collectors {
     };
   }
 
+  /**
+   * A GET through the node's read-only store view (node mode), signed with
+   * the key the node writes; read each time, so a new key applies at once
+   */
+  public viewGet(path: string): Promise<{ status: number; body: any }> {
+    let secret: string;
+    try {
+      secret = readPlainFile(nodePath(this.config, STOREVIEW_KEY), 256).trim();
+    } catch (e) {
+      return Promise.reject(e);
+    }
+    return nodeViewGet(this.config.node, secret, path);
+  }
+
+  /** A database's info through the store view; a refusal is thrown with its reason */
+  private async viewInfo(name: string): Promise<any> {
+    const r = await this.viewGet(`/${encodeURIComponent(name)}`);
+    if (r.status !== 200) throw Object.assign(new Error(r.body?.error ?? `status ${r.status}`), { viewError: r.body?.error ?? `the node's store view answered ${r.status}` });
+    return r.body;
+  }
+
+  /** Where the store is read, from the agent's storage setting and the public config */
+  public storeAddress(): StoreAddress {
+    return storeAddress(this.config.storage ?? STORAGE_DEFAULTS, this.publicConfig()?.store);
+  }
+
+  /**
+   * Each database's info. When every database fails the same way, the
+   * failure is reported once (`error`, with the address tried and a `hint`),
+   * not once a database.
+   */
   private async readStore(): Promise<StoreReport> {
     const pub = this.publicConfig();
-    const port = pub?.store?.port;
-    if (!port) return { reachable: null, reason: "no self-hosted store in the public config", databases: [] };
+    const at = this.storeAddress();
+    if (at.mode === "none") return { reachable: null, reason: at.reason, databases: [] };
+    const address = at.mode === "node" ? `the node's store view at ${this.config.node}` : at.address;
     const databases: StoreReport["databases"] = [];
     let reachable = false;
-    for (const name of pub!.store.databases) {
+    let failure: { error: string; hint?: string } | undefined;
+    for (const name of pub?.store?.databases ?? []) {
       try {
-        const info = await getJson(`http://127.0.0.1:${port}/${encodeURIComponent(name)}`, 10000);
+        const info = at.mode === "node" ? await this.viewInfo(name) : await getJson(`http://${at.address}/${encodeURIComponent(name)}`, 10000);
         reachable = true;
         databases.push({
           name,
@@ -258,10 +294,20 @@ export class Collectors {
           dataSize: Number(info.data_size) || 0,
         });
       } catch (e: any) {
-        databases.push({ name, error: String(e?.message ?? e) });
+        const text = e?.viewError ? { error: e.viewError } : at.mode === "node" ? nodeErrorText(e, this.config.node) : storeErrorText(e, at.address);
+        failure = failure ?? text;
+        databases.push({ name, error: text.error });
       }
     }
-    return { reachable, databases };
+    if (reachable) this.storeLog.ok(address);
+    if (failure) this.storeLog.failed(failure);
+    const same = !reachable && databases.length > 0 && databases.every((d) => d.error === databases[0].error);
+    return {
+      reachable,
+      mode: at.mode,
+      address,
+      ...(same ? { error: failure!.error, ...(failure!.hint ? { hint: failure!.hint } : {}), databases: databases.map((d) => ({ name: d.name })) } : { databases }),
+    };
   }
 }
 
@@ -278,5 +324,12 @@ export interface ResourceReport {
 export interface StoreReport {
   reachable: boolean | null;
   reason?: string;
+  /** How the store is read (agent config storage.mode) and, in direct mode, the address tried */
+  mode?: "direct" | "node";
+  address?: string;
+  /** Set once when every database failed the same way */
+  error?: string;
+  /** What to set in the agent config when that can help */
+  hint?: string;
   databases: Array<{ name: string; docCount?: number | null; dataSize?: number; error?: string }>;
 }

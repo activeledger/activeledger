@@ -12,6 +12,8 @@ import * as fs from "fs";
 import * as http from "http";
 import * as path from "path";
 import { ActiveCrypto } from "@activeledger/activecrypto";
+import * as crypto from "crypto";
+import { StoreViewAuth } from "@activeledger/activeutilities";
 import { AGENT_DEFAULTS, AgentServer, AuditLog, HostAccess, addOwner } from "@activeledger/activeagent";
 import { onboard } from "./actions";
 import { withNetwork } from "../stress/lib/workload";
@@ -52,13 +54,14 @@ const get = (port: number, urlPath: string, sign = true): Promise<{ status: numb
   });
 
 async function main(): Promise<number> {
-  await withNetwork({ nodeCount: 4, basePort: 5910, readyTimeoutMs: 60000, config: { dashboard: { enabled: true } } }, async (_h, nodes) => {
+  await withNetwork({ nodeCount: 4, basePort: 5910, readyTimeoutMs: 60000, config: { dashboard: { enabled: true, storeView: true } } }, async (_h, nodes) => {
     const agents: Array<{ agent: AgentServer; port: number }> = [];
     for (const node of nodes) {
       addOwner(path.join(node.dataDir, "owner", "owners.json"), { label: "owner", type: "ed25519", publicPem });
       const separateUser: HostAccess = { uid: () => 1001, exists: () => true, canRead: (f) => f.endsWith("config.public.json"), canWrite: () => false, groups: () => ["al-agent"], platform: () => "linux", status: () => "Name:\tactiveagent\nCapPrm:\t0000000000000000\nCapEff:\t0000000000000000\nCapAmb:\t0000000000000000\n" };
       const agent = new AgentServer(
-        { ...AGENT_DEFAULTS, enabled: true, port: 0, nodeDir: node.dataDir, node: node.baseUrl, log: node.logPath },
+        // The second agent reads through the node's store view (storage.mode "node"), the others the store's port
+        { ...AGENT_DEFAULTS, enabled: true, port: 0, nodeDir: node.dataDir, node: node.baseUrl, log: node.logPath, ...(node.index === 1 ? { storage: { mode: "node", host: "", port: 0 } } : {}) },
         path.join(__dirname, "../../packages/agent/lib"),
         separateUser
       );
@@ -109,6 +112,43 @@ async function main(): Promise<number> {
       check(store.reachable === true && store.databases.length > 0 && store.databases.every((d: any) => d.docCount === null && typeof d.dataSize === "number"), "/o/store reads the store");
 
       check((await get(port, "/o/status?id=a:volatile")).status === 403, "volatile paths are refused with the flag off");
+
+      // Node mode: the same reads through the node's signed, read-only store view
+      const viaNode = agents[1].port;
+      const nodeStore = (await get(viaNode, "/o/store")).body;
+      check(nodeStore.mode === "node" && nodeStore.reachable === true && nodeStore.databases.length === 3 && nodeStore.databases.every((d: any) => typeof d.dataSize === "number" && !d.error), `/o/store in node mode reads through the view (${JSON.stringify(nodeStore.databases)})`);
+      const dbs = (await get(viaNode, "/o/db/_all_dbs")).body;
+      check(Array.isArray(dbs) && dbs.length === 3, `the view lists the node's three databases (${dbs})`);
+      const page = await get(viaNode, `/o/db/${encodeURIComponent(dbs[0])}/_all_docs?limit=5&include_docs=true`);
+      check(page.status === 200 && Array.isArray(page.body.rows) && page.body.rows.length > 0, `a page of rows through the view (${page.status}, ${page.body.rows?.length} rows)`);
+      const firstId = page.body.rows?.[0]?.id ?? page.body.rows?.[0]?._id;
+      const one = await get(viaNode, `/o/db/${encodeURIComponent(dbs[0])}/${encodeURIComponent(firstId)}`);
+      check(one.status === 200 && one.body._id === firstId, `one document through the view (${firstId})`);
+      const missing = await get(viaNode, `/o/db/${encodeURIComponent(dbs[0])}/nope-not-here`);
+      check(missing.status === 404, `a missing document is 404 through the view (${missing.status} ${JSON.stringify(missing.body)})`);
+      const raw = (pathAndQuery: string, headers: Record<string, string> = {}) =>
+        new Promise<number>((resolve, reject) => http.get(`${nodes[1].baseUrl}${pathAndQuery}`, { headers }, (res) => (res.resume(), resolve(res.statusCode!))).on("error", reject));
+      check((await raw("/a/storeview/_all_dbs")) === 401, "the node's view refuses an unsigned request");
+      check((await raw("/a/storeview/_all_dbs", { "x-storeview-time": String(Date.now()), "x-storeview-nonce": "00".repeat(16), "x-storeview-signature": "00".repeat(32) })) === 401, "the node's view refuses a wrong signature");
+      const key = fs.readFileSync(path.join(nodes[1].dataDir, "owner", "storeview.key"), "utf8").trim();
+      check(/^[0-9a-f]{64}$/.test(key) && (fs.statSync(path.join(nodes[1].dataDir, "owner", "storeview.key")).mode & 0o777) === 0o640, "the node wrote its store view key, mode 0640");
+      // Signed as the agent signs, straight to the node: what the node itself refuses
+      const port1 = new URL(nodes[1].baseUrl).port;
+      const signedRaw = (target: string, extra: Record<string, string> = {}) => {
+        const time = Date.now();
+        const nonce = crypto.randomBytes(16).toString("hex");
+        return raw(target, { "x-storeview-time": String(time), "x-storeview-nonce": nonce, "x-storeview-signature": StoreViewAuth.signRequest(key, StoreViewAuth.audience(port1), time, nonce, "GET", target), ...extra });
+      };
+      check((await signedRaw("/a/storeview/_all_dbs")) === 200, "a request signed with the key is answered");
+      for (const header of ["x-forwarded-for", "forwarded", "x-real-ip", "via"]) {
+        check((await signedRaw("/a/storeview/_all_dbs", { [header]: header === "forwarded" ? "for=127.0.0.1" : "127.0.0.1" })) === 403, `the node's view refuses a request carrying ${header}`);
+      }
+      for (const id of ["events", "umids", "transactions", "%2Fevents", "a%23b", "a%3Fb"]) {
+        const started = Date.now();
+        const status = await signedRaw(`/a/storeview/${encodeURIComponent(dbs[1])}/${id}`);
+        check(status === 400 && Date.now() - started < 2000, `the node's view refuses the store route ${id} at once (${status})`);
+      }
+      check((await get(viaNode, "/o/live")).status === 503, "Live says it is not available in node mode");
 
       const file = path.join(nodes[0].dataDir, "agent", "audit.jsonl");
       check(AuditLog.verify(file).chain.ok, "the audit chain is intact");
