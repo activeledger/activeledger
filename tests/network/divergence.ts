@@ -17,9 +17,11 @@
  *  7. seeded rounds of two transfers at once on separate wallets, declared
  *     writers and readers mixed, with every node's documents compared at the end
  *
- * KNOWN LIMIT (measured, printed, not failed): four transfers at once on
- * overlapping wallets, one through each node, can form a lock cycle; see
- * docs/design/2026-12-20-lock-cycle-ordering.md. DIVERGENCE_ONLY=3 runs it alone.
+ *  3. four transfers at once on overlapping wallets, one through each node:
+ *     below build 51400 a known limit (measured, printed, not failed), they
+ *     can form a lock cycle; with AL_TEST_BUILD=51400 no round may diverge.
+ *     See docs/design/2026-12-20-lock-cycle-ordering.md. DIVERGENCE_ONLY=3
+ *     runs it alone, CYCLE_ROUNDS sets its rounds.
  *
  *   npm run test:network:divergence
  *   (HEAL_MS, DIVERGENCE_ROUNDS and DIVERGENCE_SEEDS adjust it)
@@ -276,29 +278,50 @@ async function main(): Promise<number> {
       check(balances.reduce((a, b) => a + b, 0) === 6000, `node ${i}: the wallets hold 6000 between them (${balances.join(", ")})`);
     }
 
-    // KNOWN LIMIT: three or more transactions on overlapping streams entered at
-    // different nodes can form a lock cycle that every node gives up on, and
-    // the resends meet the same cycle (also on 5.12.2). Measured, not failed;
-    // see docs/design/2026-12-20-lock-cycle-ordering.md.
+    // Three or more transactions on overlapping streams entered at different
+    // nodes can form a lock cycle that every node gives up on, and the resends
+    // meet the same cycle (also on 5.12.2); see
+    // docs/design/2026-12-20-lock-cycle-ordering.md. Below build 51400 this is
+    // a known limit: measured, printed, not failed. From 51400 (AL_TEST_BUILD=51400)
+    // the nodes order contended transactions by umid and no round may diverge.
+    // CYCLE_ROUNDS sets the rounds (3 by default, at most DIVERGENCE_ROUNDS
+    // when that is set lower).
     if (runs(3)) {
-      console.log("== known limit: four transfers at once on overlapping wallets, one through each node");
+      const ordered = Number(process.env.AL_TEST_BUILD || 0) >= 51400;
+      console.log(`== ${ordered ? "" : "known limit: "}four transfers at once on overlapping wallets, one through each node`);
+      const logSizes = nodes.map((n) => fs.statSync(n.logPath).size);
       let diverged = 0;
       let slowest = 0;
-      const rounds = Math.min(ROUNDS, 3);
+      let refused = 0;
+      const answers: number[] = [];
+      const rounds = Number(process.env.CYCLE_ROUNDS || Math.min(ROUNDS, 3));
       for (let round = 1; round <= rounds; round++) {
         const pairs = [[0, 1], [1, 2], [2, 0], [3, 1]];
         const started = Date.now();
-        await Promise.all(pairs.map(([f, t], n) => send(n, f, t, { op: "transfer", amount: 1, cycle: round }, false)));
+        const rs = await Promise.all(pairs.map(([f, t], n) => send(n, f, t, { op: "transfer", amount: 1, cycle: round }, false)));
         const answered = Date.now() - started;
+        answers.push(answered);
+        refused += rs.filter((r) => !committed(r)).length;
         const took = await identical(`overlapping transfers, round ${round} (answered in ${answered} ms)`, HEAL_MS, true);
         if (took < 0) {
           diverged++;
           await settle();
         } else slowest = Math.max(slowest, took);
       }
+      // From the node logs: transactions a node gave up waiting for (IBL01) and SPI lines
+      const logs = nodes.map((n, i) => fs.readFileSync(n.logPath, "utf8").slice(logSizes[i]).replace(/\x1b\[[0-9;]*m/g, ""));
+      const givenUp = logs.reduce((a, t) => a + (t.match(/Given up [0-9a-f]{64} waiting for its locks/g) || []).length, 0);
+      const spi = logs.reduce((a, t) => a + (t.match(/SPI /g) || []).length, 0);
+      const sorted = [...answers].sort((a, b) => a - b);
       console.log(
-        `KNOWN LIMIT: 4-way overlapping transfers diverged in ${diverged} of ${rounds} rounds past ${HEAL_MS} ms (slowest heal otherwise ${slowest} ms); ordering fix in docs/design/2026-12-20-lock-cycle-ordering.md`
+        `     build ${process.env.AL_TEST_BUILD || "default"}: ${rounds} rounds, answered median ${sorted[Math.floor(sorted.length / 2)]} ms, max ${sorted[sorted.length - 1]} ms; ` +
+          `${refused} of ${rounds * 4} refused; ${givenUp} given up (IBL01) across nodes; ${spi} SPI log lines; ${diverged} rounds diverged past ${HEAL_MS} ms (slowest heal otherwise ${slowest} ms)`
       );
+      if (ordered) check(!diverged, `4-way overlapping transfers: no round diverged (${diverged} of ${rounds})`);
+      else
+        console.log(
+          `KNOWN LIMIT: 4-way overlapping transfers diverged in ${diverged} of ${rounds} rounds past ${HEAL_MS} ms (slowest heal otherwise ${slowest} ms); ordering fix from build 51400, docs/design/2026-12-20-lock-cycle-ordering.md`
+        );
     }
   });
   console.log(failures ? `${failures} CHECKS FAILED` : "ALL CHECKS PASSED");
