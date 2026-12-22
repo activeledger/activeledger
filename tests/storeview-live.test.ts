@@ -8,6 +8,7 @@ import * as path from "path";
 import {
   LiveOpener,
   STOREVIEW_LIVE_EVENT_BYTES,
+  STOREVIEW_LIVE_IDLE_MS,
   STOREVIEW_LIVE_PAGE,
   STOREVIEW_LIVE_ROWS,
   StoreView,
@@ -172,6 +173,80 @@ describe("Live in node mode (the node's store view)", () => {
         live.close();
       }
       expect(live.streaming).to.equal(false);
+    });
+
+    /** Timers the test fires by hand */
+    const fakeTimers = () => {
+      const list: Array<{ fn: () => void; ms: number; cleared: boolean }> = [];
+      return {
+        list,
+        live: () => list.filter((t) => !t.cleared),
+        set: (fn: () => void, ms: number) => (list.push({ fn, ms, cleared: false }), list[list.length - 1]),
+        clear: (t: any) => void (t && (t.cleared = true)),
+        fire: (t: { fn: () => void; cleared: boolean }) => ((t.cleared = true), t.fn()),
+      };
+    };
+
+    it("closes the store's stream 30 s after the agent last asked", () => {
+      const { f, opener } = fakeStream();
+      const timers = fakeTimers();
+      const live = new StoreViewLive(opener, () => "", timers);
+      live.read(undefined, false);
+      f.state("open");
+      expect(timers.live().map((t) => t.ms)).to.deep.equal([STOREVIEW_LIVE_IDLE_MS]);
+      // Another ask starts the 30 s again
+      live.read(undefined, false);
+      expect(timers.live()).to.have.length(1);
+      expect(timers.list).to.have.length(2);
+      f.row("umid:1795000000000,x", "{}");
+      timers.fire(timers.live()[0]);
+      expect(live.streaming).to.equal(false);
+      expect(f.closes).to.equal(1);
+      // The next ask opens it again, with nothing kept from before
+      const again = live.read(undefined, false);
+      expect(f.opens).to.equal(2);
+      expect(again.open).to.equal(false);
+      live.close();
+    });
+
+    it("waits twice as long each time the store's stream fails, up to 30 s, and from 3 s again once it opened", () => {
+      const { f, opener } = fakeStream();
+      const timers = fakeTimers();
+      const live = new StoreViewLive(opener, () => "", timers);
+      live.read(undefined, false);
+      const waits: number[] = [];
+      for (let i = 0; i < 6; i++) {
+        f.state("error", "the store answered 500");
+        // The idle timer was set by the ask; the retry is the one set since
+        const retry = timers.live().slice(-1)[0];
+        waits.push(retry.ms);
+        timers.fire(retry);
+      }
+      expect(waits).to.deep.equal([3000, 6000, 12000, 24000, 30000, 30000]);
+      expect(f.opens).to.equal(7);
+      f.state("open");
+      f.state("error", "the store ended its event stream");
+      expect(timers.live().slice(-1)[0].ms).to.equal(3000);
+      live.close();
+      expect(timers.live()).to.deep.equal([]);
+    });
+
+    it("opens the stream again when a reload moves the store or renames the events database", () => {
+      const { f, opener } = fakeStream();
+      let target = "http://127.0.0.1:5259|activeledgerevents";
+      const live = new StoreViewLive(opener, () => target, fakeTimers());
+      const start = live.read(undefined, false).cursor;
+      f.state("open");
+      f.row("umid:1795000000000,old", "{}");
+      live.read(undefined, false);
+      expect([f.opens, f.closes]).to.deep.equal([1, 0]);
+      target = "http://127.0.0.1:5259|eventsrenamed";
+      const after = live.read(liveSince(`since=${start}`)!, false) as any;
+      expect([f.opens, f.closes]).to.deep.equal([2, 1]);
+      // Rows read from the old database are dropped
+      expect(after.rows).to.deep.equal([]);
+      expect(after.open).to.equal(false);
+      live.close();
     });
 
     it("keeps only what Live shows of a document", () => {

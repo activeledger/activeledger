@@ -417,10 +417,21 @@ export class StoreViewLive {
   private open = false;
   private reason = "";
   private failures = 0;
-  private retry?: NodeJS.Timeout;
-  private idle?: NodeJS.Timeout;
+  private retry?: any;
+  private idle?: any;
+  /** What the stream was opened for (the store's address and the events database) */
+  private openedFor = "";
 
-  constructor(private opener: LiveOpener) {}
+  /**
+   * `target` names what the stream reads (db.url and db.event); when it
+   * changes (a reload), the stream is closed and opened again for the new
+   * one. `timers` is there for tests.
+   */
+  constructor(
+    private opener: LiveOpener,
+    private target: () => string = () => "",
+    private timers: { set: (fn: () => void, ms: number) => any; clear: (t: any) => void } = { set: setTimeout, clear: clearTimeout }
+  ) {}
 
   /** Whether the store's stream is held open now (for tests and the node's status) */
   public get streaming(): boolean {
@@ -469,24 +480,35 @@ export class StoreViewLive {
 
   /** Closes the stream and drops the rows */
   public close(): void {
-    if (this.idle) clearTimeout(this.idle);
-    if (this.retry) clearTimeout(this.retry);
-    this.idle = this.retry = undefined;
+    if (this.idle) this.timers.clear(this.idle);
+    this.idle = undefined;
+    this.closeStream();
+  }
+
+  /** Closes the store's stream (and any retry) and drops the rows; the idle timer is left alone */
+  private closeStream(): void {
+    if (this.retry) this.timers.clear(this.retry);
+    this.retry = undefined;
     this.stream?.close();
     this.stream = undefined;
     this.open = false;
+    this.reason = "";
+    this.failures = 0;
     this.rows = [];
   }
 
   private touch(): void {
-    if (this.idle) clearTimeout(this.idle);
-    this.idle = setTimeout(() => this.close(), STOREVIEW_LIVE_IDLE_MS);
-    this.idle.unref?.();
+    if (this.idle) this.timers.clear(this.idle);
+    this.idle = this.timers.set(() => this.close(), STOREVIEW_LIVE_IDLE_MS);
+    this.idle?.unref?.();
+    // After a reload that moved the store or renamed the events database, the old stream reads the wrong one
+    if ((this.stream || this.retry) && this.target() !== this.openedFor) this.closeStream();
     if (!this.stream && !this.retry) this.connect();
   }
 
   private connect(): void {
     this.retry = undefined;
+    this.openedFor = this.target();
     const stream = this.opener(
       (id, data) => {
         if (this.stream !== stream || !id || id.length > LIVE_TEXT) return;
@@ -515,8 +537,8 @@ export class StoreViewLive {
         this.reason = reason || "the store ended its event stream";
         // Opened again while the agent keeps asking; the idle timer stops this
         const wait = Math.min(STOREVIEW_LIVE_RETRY_MAX_MS, STOREVIEW_LIVE_RETRY_MS * 2 ** this.failures++);
-        this.retry = setTimeout(() => this.connect(), wait);
-        this.retry.unref?.();
+        this.retry = this.timers.set(() => this.connect(), wait);
+        this.retry?.unref?.();
       }
     );
     this.stream = stream;

@@ -416,7 +416,11 @@ export class Host extends Home {
         storeEventStream(
           () => ActiveOptions.get<any>("db", {})?.url ?? "",
           () => ActiveOptions.get<any>("db", {})?.event ?? ""
-        )
+        ),
+        () => {
+          const db = ActiveOptions.get<any>("db", {});
+          return `${db?.url ?? ""}|${db?.event ?? ""}`;
+        }
       ),
     },
   });
