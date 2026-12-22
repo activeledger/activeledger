@@ -42,6 +42,7 @@ import { FeedClient, registerHybridRoutes } from "./hybridRoutes";
 import { startHybridP2P } from "./hybridP2P";
 import { TxCounters } from "./txcounters";
 import { HybridBans, adminTokenOk, feedsStatus, hybridStatus, isLocalAdmin, listHybrids } from "./hybridAdmin";
+import { STOREVIEW_PREFIX, StoreView } from "./storeview";
 import { Neighbour } from "./neighbour";
 import { ActiveInterfaces } from "./utils";
 import { Endpoints, Maintain } from "./index";
@@ -375,6 +376,28 @@ export class Host extends Home {
    * @type ActiveDSConnect
    */
   public dbEventConnection: ActiveDSConnect;
+
+  /**
+   * The dashboard agent's read-only view of this node's databases
+   * (/a/storeview/, off unless dashboard.storeView is true; see storeview.ts)
+   */
+  private storeView = new StoreView({
+    dbs: () => {
+      const db = ActiveOptions.get<any>("db", {});
+      const out: Record<string, ActiveDSConnect> = {};
+      if (db.database && this.dbConnection) out[db.database] = this.dbConnection;
+      if (db.event && this.dbEventConnection) out[db.event] = this.dbEventConnection;
+      if (db.error && this.dbErrorConnection) out[db.error] = this.dbErrorConnection;
+      return out;
+    },
+    enabled: () => {
+      const d = ActiveOptions.get<any>("dashboard", {});
+      return d?.enabled === true && d?.storeView === true;
+    },
+    volatile: () => ActiveOptions.get<any>("dashboard", {})?.exposeVolatile === true,
+    keyFile: () => ActiveOptions.get<any>("dashboard", {})?.storeViewKey ?? "owner/storeview.key",
+    port: () => /:(\d+)$/.exec(String(ActiveOptions.get<string>("host", "")))?.[1] ?? "",
+  });
 
   /**
    * Has this node already decided it will NOT commit a transaction?
@@ -1388,6 +1411,11 @@ export class Host extends Home {
         "x-activeledger-admin": req.getHeader("x-activeledger-admin"),
         "content-encoding": req.getHeader("content-encoding"),
         "X-Bundle": req.getHeader("x-bundle"),
+        // Read only for /a/storeview/: its signature covers the query
+        "x-storeview-time": req.getHeader("x-storeview-time"),
+        "x-storeview-nonce": req.getHeader("x-storeview-nonce"),
+        "x-storeview-signature": req.getHeader("x-storeview-signature"),
+        "x-storeview-query": req.getQuery() || "",
       };
 
       const method = req.getMethod().toUpperCase();
@@ -3609,6 +3637,20 @@ export class Host extends Home {
               );
             }          
           default:
+            // The dashboard agent's store view: loopback and its own signature, never the neighbour firewall
+            if (req.url && req.url.startsWith(STOREVIEW_PREFIX)) {
+              return this.storeView
+                .handle({
+                  method: "GET",
+                  path: req.url.slice(STOREVIEW_PREFIX.length),
+                  query: String(req.headers["x-storeview-query"] || ""),
+                  remoteLoopback: this.isLoopback(req.connection.remoteAddress),
+                  time: req.headers["x-storeview-time"],
+                  nonce: req.headers["x-storeview-nonce"],
+                  signature: req.headers["x-storeview-signature"],
+                })
+                .then((a) => this.writeResponse(res, a.status, a.body, "", false, a.headers));
+            }
             // All Stream Management with start point
             if (this.firewallCheck(requester, req.connection.remoteAddress)) {
               if (req.url) {
@@ -3812,7 +3854,8 @@ export class Host extends Home {
     statusCode: number,
     content: string | Buffer,
     encoding: string,
-    cors = false
+    cors = false,
+    extraHeaders: Record<string, string> = {}
   ) {
     if (!res || !res.writable) {
       // Most likely P2P, Need to make knockright use http
@@ -3842,6 +3885,7 @@ export class Host extends Home {
       res.writeHeader("Strict-Transport-Security", "max-age=63072000; includeSubDomains; preload");
       res.writeHeader("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none';");
 
+      for (const [name, value] of Object.entries(extraHeaders)) res.writeHeader(name, value);
       if (cors) {
         res.writeHeader("Access-Control-Allow-Methods", "GET, POST");
         res.writeHeader("Access-Control-Allow-Headers", "*");

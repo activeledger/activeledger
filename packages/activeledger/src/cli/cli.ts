@@ -749,6 +749,8 @@ export class CLIHandler {
         // Off: the agent package is not loaded, and a file from before is removed
         try {
           fs.rmSync(config?.dashboard?.publicConfig ?? "owner/config.public.json", { force: true });
+          // And the agent's store view key, so an old one is never left usable
+          fs.rmSync(config?.dashboard?.storeViewKey ?? "owner/storeview.key", { force: true });
         } catch (e: any) {
           ActiveLogger.warn(`Stale public config for the node agent not removed: ${e?.message ?? e}`);
         }
