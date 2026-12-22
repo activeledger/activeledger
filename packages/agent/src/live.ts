@@ -259,7 +259,12 @@ export interface Upstream {
  * text, parsed only once the row is within the rate) and `state` when it
  * opens or fails (with the reason, when it fails)
  */
-export type UpstreamOpener = (row: (id: string, data: string | object) => void, state: (s: "open" | "error", reason?: string) => void) => Upstream;
+export type UpstreamOpener = (
+  row: (id: string, data: string | object) => void,
+  state: (s: "open" | "error", reason?: string) => void,
+  /** Rows the upstream knows it lost (node mode: dropped from the node's ring before they were asked for) */
+  lost?: (count: number) => void
+) => Upstream;
 
 export interface Viewer {
   /** Sends one message; false when the viewer cannot take more now */
@@ -420,6 +425,10 @@ export class LiveHub {
           this.retryTimer = setTimeout(() => this.connect(), this.limits.retryMs);
           this.retryTimer.unref?.();
         }
+      },
+      (count) => {
+        // Told to viewers like rows over the rate, so the owner sees the loss
+        if (count > 0 && this.viewers.size) this.broadcast(() => ({ type: "dropped", count }));
       }
     );
   }
@@ -594,7 +603,7 @@ export const viewUpstream = (
   intervalMs = LIVE_POLL_MS
 ): UpstreamOpener => {
   let failures = 0;
-  return (row, state) => {
+  return (row, state, lost) => {
     let closed = false;
     let opened = false;
     let cursor = "";
@@ -626,6 +635,7 @@ export const viewUpstream = (
         opened = true;
         state("open");
       }
+      if (Number.isInteger(body.missed) && body.missed > 0) lost?.(body.missed);
       for (const x of body.rows) if (x && typeof x.id === "string") row(x.id, x.doc && typeof x.doc === "object" ? x.doc : {});
       if (!closed) {
         // Asked again soon while the node holds more, or is still opening its store's stream

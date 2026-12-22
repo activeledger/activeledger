@@ -387,6 +387,20 @@ describe("Live in node mode (the node's store view)", () => {
         expect(sent).to.not.include(":volatile");
       });
 
+      it("tells viewers how many rows the node dropped before they were asked for", async () => {
+        let asks = 0;
+        const answers = [
+          { cursor: "0123456789abcdef-0", rows: [], open: true },
+          { cursor: "0123456789abcdef-40", rows: [{ id: `umid:1795000000000,${UMID_A}`, doc: {} }], open: true, missed: 39 },
+        ];
+        const hub = new LiveHub(viewUpstream(async () => ({ status: 200, body: answers[Math.min(asks++, 1)] }), () => "activeledgerevents", 50), () => false);
+        hubs.push(hub);
+        const v = viewer();
+        hub.join(v, "k");
+        await until(() => v.messages.some((m) => m.type === "dropped"));
+        expect(v.messages.filter((m) => m.type === "dropped")[0]).to.deep.equal({ type: "dropped", count: 39 });
+      });
+
       it("says why when the view refuses, and waits longer before each new try", async () => {
         const states: Array<[string, string | undefined]> = [];
         const asks: number[] = [];

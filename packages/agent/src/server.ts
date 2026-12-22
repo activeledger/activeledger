@@ -354,7 +354,7 @@ export class AgentServer {
       return store?.events ?? store?.databases?.[1];
     };
     const viaNode = viewUpstream((path) => this.collect.viewGet(path), eventsDb);
-    return (row, state) => {
+    return (row, state, lost) => {
       const events = eventsDb();
       const at = this.collect.storeAddress();
       if (at.mode === "node") {
@@ -363,7 +363,7 @@ export class AgentServer {
           if (s === "open") this.collect.storeLog.ok(where);
           else this.collect.storeLog.failed({ error: reason ?? `${where} failed` });
           state(s, reason);
-        });
+        }, lost);
       }
       if (at.mode !== "direct" || !events) {
         const reason = at.mode === "none" ? at.reason : "no events database in the public config";
