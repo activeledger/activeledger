@@ -8,9 +8,9 @@
   checks the roles on every route and answers `403` with the reason, written as `permission.denied`; the page hides what
   an owner cannot use. Only owners with `approve` count towards a threshold. See `docs/guide/dashboard/owners.md`.
 - **Owners card.** Lists owners with their roles, whether the host confirmed them, and their last sign-in (address
-  redacted); makes invites with chosen roles and a validity of 1 to 24 hours (8 by default), shows the code once as a link and as text,
-  lists open invites and revokes them; changes an owner's roles and removes an owner (`owner.roles`, `owner.remove`),
-  each through an approval.
+  redacted); makes invites with chosen roles and a validity of 1 to 24 hours (8 by default), shows the code once as a
+  link and as text, lists open invites and revokes them; changes an owner's roles and removes an owner (`owner.roles`,
+  `owner.remove`), each through an approval.
 
 ### Changed
 - The claim gives every role. A new invite gives `read` only unless it names more roles.
@@ -18,8 +18,15 @@
   (`read` reads as `read` and `entry`; `approve` also as `update` and `owners`).
 - `/o/updates/*` need the `update` role instead of `approve`; cancelling an approval takes `approve` or the action's
   role.
-- `owner.remove` and `owner.roles` are in the action windows' default list, always have the cancel window, and are
-  checked again against the current owners when they run.
+- `owner.remove` and `owner.roles` are in the action windows' default list, always have the cancel window (at least 10
+  seconds, whatever `approvalCancelSeconds` says), and are checked again against the current owners when they run. The
+  owner such a change is about may cancel it. A change that would leave fewer people with `approve` than an owner
+  change needs is refused.
+- An invite records the person its beginner counts as, and removing an owner points the unconfirmed owners and open
+  invites it made at that person, so one approver never counts as two.
+- The updater is passed only the grants of owners who hold `approve` when an update starts.
+- The Approve dialog shows an owner change as the node holds it (roles before and after, hours, key hash).
+- `/o/audit` shows client addresses in full only to owners with `owners`; others see them with the end hidden.
 
 ### Fixed
 - **An unhandled rejection fails only the transaction it came from.** A contract phase written as

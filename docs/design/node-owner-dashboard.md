@@ -1045,4 +1045,24 @@ Owners asked for invite codes from the page and for basic permissions (read only
 - Decision: `owner.remove` and `owner.roles` join `owner.invite` in the action windows' default list.
 - Decision: the Owners card shows the last sign-in address redacted (IPv4 /16, IPv6 /32), from memory since the agent
   started; no address is written to disk for it.
+- Decision: an invite's `invitedBy` is the person its beginner counts as (`personOf`), and `removeOwner` points the
+  removed owner's unconfirmed invitees and open invites at the person it counted as, so removing an owner in the middle
+  of a chain never splits one approver into two people.
+- Decision: the Approve dialog shows owner changes from the approval record's params (roles, from, hours, key hash),
+  not the before and after text the page that began it sent.
+- Decision: `ready()` gives the updater a copy holding only the grants of owners who hold `approve` now; the updater
+  stays without roles.
+- Decision: an owner change that would leave fewer approver people than the highest owner-action threshold is refused,
+  unless there were fewer already.
+- Decision: the owner a removal or role change is about may cancel it with any roles; such a change has a cancel window
+  of at least 10 seconds. The floor is applied at use, not in config validation, so an agent with
+  `approvalCancelSeconds: 0` still starts.
+- Decision: going back to an older agent and forward again maps roles as for an older file; this is documented, not
+  avoided. Keeping the new roles under another key does not help, since an older agent rewrites each owner from the
+  fields it knows.
+- Decision: invites are valid 8 hours by default (1 to 24); revoking an invite stays direct, without an approval.
+- Decision: `/o/audit` redacts client addresses (as on the Owners card) for owners without `owners`; entries keep the
+  hash of the entry as written.
+- Decision: `entry` is a convenience role, not a confidentiality boundary: the entry adds only the host address and
+  public keys to what `/o/config` and the approval records show.
 - Not yet: adding a second passkey to an owner from the dashboard; `owners.json` keys are still changed on the host.

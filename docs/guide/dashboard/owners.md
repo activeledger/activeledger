@@ -12,7 +12,7 @@ Each owner has one or more roles. The agent checks them on every request, whatev
 | Role | Shown as | What it allows |
 |---|---|---|
 | `read` | View | Every read: Status, Live, Explorer, the logs summary, the audit log, the approvals list, the Updates tab's state and log, the action windows. Every owner has it |
-| `entry` | Entry | **Copy our entry**: this node's neighbourhood entry (`GET /o/entry`). The dashboard has no route that writes an entry; if one is added it will need this role |
+| `entry` | Entry | **Copy our entry**: this node's neighbourhood entry (`GET /o/entry`). The dashboard has no route that writes an entry; if one is added it will need this role. A convenience, not a secret: see below |
 | `update` | Update | Propose, start and cancel updates and rollbacks (`/o/updates/*`), begin and run `update` and `rollback` approvals, and cancel them |
 | `approve` | Approve | Grant approvals. **Only owners with `approve` count towards a threshold.** Also begins and runs the test approval |
 | `owners` | Owners | See the **Owners** card (`GET /o/owners`), revoke invites, and begin and run `owner.invite`, `owner.remove` and `owner.roles` approvals |
@@ -48,7 +48,9 @@ An owner with `read` only cannot change anything, but sees a lot. Give `read` to
 - the approvals list: every open approval's action, target, version, hash and the labels of the owners who granted it;
 - the Updates tab: installed and offered releases and the updater's log.
 
-They do not see the Owners card, invite codes, or the entry; they cannot begin, grant, cancel or run anything.
+They do not see the Owners card, invite codes, or the entry; they cannot begin, grant, cancel or run anything, except cancel a removal or role change about themselves.
+
+`entry` is a convenience role, not a confidentiality boundary. What `GET /o/entry` adds to what a view-only owner sees is the node's host address as its neighbours know it and the full public keys (identity and attest). The node's port, build and role are in `GET /o/config`, and the hash of its identity key is in every approval record. Public keys are public by design, and the address is the one the node's neighbours already use; `entry` keeps the **Copy our entry** button for those who hand the entry on.
 
 ### Existing owners keep what they had
 
@@ -60,6 +62,8 @@ The roles were `read` and `approve` before. `agent/passkeys.json` and `owner/own
 | `read`, `approve` | `read`, `entry`, `update`, `approve`, `owners` |
 
 Nothing changes for an owner until someone changes their roles. The agent writes `rolesVersion` and the full roles the next time it writes `passkeys.json` (at the next sign-in, say); `activeagent owner-add` does the same for `owners.json`. An older agent reading the new file keeps only `read` and `approve` and ignores the rest.
+
+**Going back to an older agent and forward again does not keep the roles.** An older agent rewrites `passkeys.json` without `rolesVersion` and without the new roles; when this agent reads it again it maps the roles as it does for any older file (the table above). An owner with `read` and `update` comes back with `read` and `entry`, one with `read` and `owners` with `read` and `entry`, and one with `approve` but not `owners` comes back with every role. Before going back, copy `agent/passkeys.json`; after coming forward again, if no owner was added, removed or changed in between, stop the agent, put the copy back and start it. Otherwise check every owner's roles in the Owners card and change them by approval.
 
 A browser key pinned with `owner-add` gets `read` and `entry`, as before. It can only read: approvals need a passkey.
 
@@ -83,7 +87,8 @@ In the Owners card, **Change** on an owner opens its roles. **Approve new roles*
 
 - New roles apply from the owner's next request; their sessions stay open.
 - A removed owner's passkey stops working, and their sessions and Live views end at once. If the updater pins that passkey (`approvals.approvers`), remove it there on the host as well.
-- A change that would leave no owner with `approve`, or none with `owners`, is refused (409), at begin and again when it runs. Recover from the host if every such owner is lost: see [Lost owners](signin.md#lost-owners-and-claim-reset).
+- A change that would leave no owner with `approve`, or none with `owners`, is refused (409), at begin and again when it runs. So is one that would leave fewer different people with `approve` than the highest threshold set for `owner.invite`, `owner.remove` or `owner.roles` (unless there were fewer already), so the dashboard can still invite and change owners afterwards. To take out an approver in that case, add another first, or remove them on the host. Recover from the host if every such owner is lost: see [Lost owners](signin.md#lost-owners-and-claim-reset).
+- The owner a removal or role change is about may cancel it, whatever their roles.
 - Browser keys in `owner/owners.json` are listed but changed on the host only.
 
 ## Thresholds
@@ -92,10 +97,12 @@ The rules for how many owners an action needs are those of [Two owners](signin.m
 
 - An `owner.invite` or `owner.roles` that **gives** `approve` needs the highest threshold configured for any action (2 when `actionWindows` is set), but never more than the number of different people with `approve`.
 - An `owner.remove`, or an `owner.roles` that **takes** `approve` away, needs the same. The owner it is about counts among the people, and their own grant counts too, so they can consent to it. No fewer approvals than configured can take an approver out. If that number cannot be reached because an approver's device is lost, remove them on the host (see [Removing a passkey owner](signin.md#removing-a-passkey-owner)).
-- `owner.remove` and `owner.roles` always have the cancel window (`approvalCancelSeconds`), even when one approval is enough, so the owner they are about, or any other owner who may cancel, can see the change and cancel it.
+- `owner.remove` and `owner.roles` always have the cancel window (`approvalCancelSeconds`), even when one approval is enough, and never less than 10 seconds even when `approvalCancelSeconds` is lower, so the owner they are about, or any other owner who may cancel, can see the change and cancel it.
 - An approved owner change is checked again when it runs. If the owner's roles are no longer those the approval showed, the owner is gone, or the change would now need more approvals (an approver was added, say), it is refused (409) and needs a new approval.
 - Other changes to roles, and invites without `approve`, need their own threshold (`approvalThresholds["owner.roles"]`, `["owner.invite"]`, 1 when not set).
 - If an approver loses `approve` (or is removed) after granting, while an approval waits in its cancel window, their grant no longer counts and the approval waits for another.
+- An invited owner the host has not confirmed counts as the person who invited them. An invite records that person (not an unconfirmed owner who began it), and removing an owner points the unconfirmed owners and open invites they made at the person they counted as, so removing someone in the middle never turns one approver into two.
+- An update or rollback is passed to the updater with only the grants of owners who hold `approve` when it starts. A grant by an owner who began it with `update` alone stays in the agent's record but is not passed on.
 
 `owner.invite`, `owner.remove` and `owner.roles` keep to the [action windows](signin.md#action-windows) by default.
 
