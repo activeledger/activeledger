@@ -157,12 +157,20 @@ const showSession = (state) => {
 let approveReturn = null;
 let approveSpec = null;
 const diffCell = (label, v) => `<div class="side"><div class="label">${esc(label)}</div><div class="mono">${esc(v ?? "–")}</div></div>`;
+const roleList = (v) => (Array.isArray(v) ? v.join(", ") || "none" : null);
+// An owner change shows what the node holds for it (the record's params once
+// begun, or the pending list's), not words the page that began it chose
 const renderApprove = (spec, bound) => {
-  const p = spec.params || {};
+  const p = { ...(spec.params || {}), ...(bound?.params || {}) };
+  const owner = /^owner\./.test(spec.action);
   $("approve-h").textContent = spec.title || `Approve: ${spec.action}`;
   const rows = [
     ["Action", spec.action],
-    ["Target", spec.target],
+    ["Target", bound?.target ?? spec.target],
+    ["Owner key", owner && p.keyHash ? `<span class="mono hash" title="${esc(p.keyHash)}">${esc(short(p.keyHash))}</span>` : null],
+    ["Roles now", owner ? roleList(p.from) : null],
+    [spec.action === "owner.roles" ? "Roles after" : "Roles", owner ? roleList(p.roles) : null],
+    ["Valid for", owner && p.hours ? `${Number(p.hours)} hours` : null],
     ["Component", p.component],
     ["Version", p.version],
     ["Integrity (sha512)", p.integrity ? `<span class="mono hash" title="${esc(p.integrity)}">${esc(short(p.integrity, 24))}</span> <button type="button" class="btn ghost small" data-copy="${esc(p.integrity)}">Copy</button>` : null],
@@ -170,9 +178,9 @@ const renderApprove = (spec, bound) => {
     ["Node", bound?.node ? `<span class="mono">${esc(short(bound.node))}</span>` : null],
     ["Owners needed", bound ? `${bound.owners.length} of ${bound.needed} approved` : null],
   ].filter(([, v]) => v !== undefined && v !== null && v !== "");
-  const raw = new Set(["Hash (sha256)", "Integrity (sha512)", "Node"]);
+  const raw = new Set(["Hash (sha256)", "Integrity (sha512)", "Node", "Owner key"]);
   $("approve-what").innerHTML = rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${raw.has(k) ? v : esc(v)}</dd>`).join("");
-  $("approve-diff").hidden = p.before === undefined && p.after === undefined;
+  $("approve-diff").hidden = (owner && !!(bound || spec.id)) || (p.before === undefined && p.after === undefined);
   $("approve-diff").innerHTML = diffCell("Before", p.before) + `<div class="arrow" aria-hidden="true">→</div>` + diffCell("After", p.after);
   $("approve-notes").innerHTML = [["Release notes", spec.notes], ["Verified", spec.verified], ["Risk", spec.risk], ["Undo", spec.undo]].filter(([, v]) => v).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("");
 };
