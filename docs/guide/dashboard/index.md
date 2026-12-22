@@ -58,6 +58,7 @@ Both refuse to start as root. The agent also refuses to start with any capabilit
 ## Where to go next
 
 1. [Turn it on](enable.md): one setting on the node, the agent's user and folders, your first key.
+   Next release: [Install with one command](install.md) sets up the agent and the updater from a wizard page.
 2. [Using the dashboard](using.md): what each tab shows and what it leaves out.
 3. [Sign-in and approvals](signin.md): owner keys, passkeys, sessions and approvals.
 4. [Updates](updates.md): the signed catalog, the update steps, rollback.

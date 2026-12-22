@@ -2,6 +2,8 @@
 
 How to enable the dashboard on a node, start the agent, and sign in for the first time. You need shell access to the node's host, and `sudo`.
 
+*Next release.* The [install wizard](install.md) makes one command that does steps 1, 3 and 4 for you, and prints step 2 for you to do: it never edits the node's config.
+
 !!! note "5.14.0 preview"
     This page covers what 5.14.0 has: the agent, owner keys, and the SSH tunnel. Passkeys, the reverse proxy, action windows and the updater come with the next release and have their own pages, linked below. The `agent.json` keys for them are ignored by 5.14.0.
 

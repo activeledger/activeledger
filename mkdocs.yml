@@ -72,6 +72,7 @@ nav:
   - Node dashboard:
       - What the dashboard is: dashboard/index.md
       - Turn it on: dashboard/enable.md
+      - Install with one command: dashboard/install.md
       - Using the dashboard: dashboard/using.md
       - Sign-in and approvals: dashboard/signin.md
       - Updates: dashboard/updates.md
