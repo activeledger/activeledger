@@ -114,6 +114,24 @@ export const proxyTarget = (url: string): ProxyTarget => {
 };
 
 /**
+ * A request path as the audit log keeps it while volatile data is not
+ * exposed: each part, and the query, that names volatile data replaced by
+ * "[blocked]", or the whole path when what is left still names it. A path
+ * that does not name volatile data is returned as it is.
+ */
+export const withoutVolatile = (url: string): string => {
+  if (!ContractScope.mentionsVolatileSquashed(url)) return url;
+  const q = url.indexOf("?");
+  const path = q >= 0 ? url.slice(0, q) : url;
+  const query = q >= 0 ? url.slice(q + 1) : undefined;
+  const out = path
+    .split("/")
+    .map((seg) => (ContractScope.mentionsVolatileSquashed(seg) ? "[blocked]" : seg))
+    .join("/") + (query === undefined ? "" : ContractScope.mentionsVolatileSquashed(query) ? "?[blocked]" : `?${query}`);
+  return ContractScope.mentionsVolatileSquashed(out) ? "[path blocked]" : out;
+};
+
+/**
  * Field names whose values are left out of every document the explorer view
  * passes on, at any depth, case ignored, whether or not volatile data is
  * shown: the client address a transaction arrived from.

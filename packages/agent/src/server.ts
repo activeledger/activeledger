@@ -37,7 +37,7 @@ import { UpdatesClient } from "./updates";
 import { AuditBudget, AuditEntry, AuditInput, AuditLog, ChainCheck, auditSegments, ownersFromLog } from "./audit";
 import { Cached, Collectors } from "./collect";
 import { HUB_LIMITS, HubLimits, LIVE_POLLING_NOTE, LiveHub, UpstreamOpener, Viewer, storageUpstream, viewUpstream } from "./live";
-import { PROXY_PREFIX, filterProxied, proxyTarget, storeGet } from "./proxy";
+import { PROXY_PREFIX, filterProxied, proxyTarget, storeGet, withoutVolatile } from "./proxy";
 import { NODE_MODE_HINT, nodeErrorText, storeErrorText } from "./storage";
 import { readPlainFile } from "./safefile";
 import { nextOpening, windowOpen } from "./windows";
@@ -971,6 +971,8 @@ export class AgentServer {
     action = "refused"
   ): void {
     this.flushDropped();
+    // The log never names volatile data the node does not expose, even as a path someone asked for
+    if (!this.volatileExposed()) url = withoutVolatile(url);
     if (limit === "collapse") {
       const route = url.split("?")[0].slice(0, 256);
       const key = `${owner.keyHash}|${method}|${route}|${reason}`;
