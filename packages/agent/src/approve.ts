@@ -35,7 +35,8 @@ import { windowRefusal } from "./windows";
  * assertion with user verification, made for that action alone: the
  * challenge is derived from the action, this node, the target (and version
  * and hash) and a nonce, is single-use and expires in under 60 s. An action
- * may need more than one owner; once it has them, any owner can cancel it
+ * may need more than one owner; once it has them, any owner with the
+ * approve role can cancel it
  * during the cancel window. The action window is checked at begin and at
  * apply, and nothing is approved or applied while the audit chain is broken.
  *
@@ -403,7 +404,7 @@ export class Approvals {
     return { status: 200, body: { approval: this.snapshot(record), people } };
   }
 
-  /** POST /o/approve/cancel {id}: any owner, while it waits for owners or for its cancel window */
+  /** POST /o/approve/cancel {id}: any owner with the approve role, while it waits for owners or for its cancel window */
   public cancel(owner: PasskeyOwner, body: any): Reply {
     const refused = this.ownerRefusal(owner);
     if (refused) return refused;

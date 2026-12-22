@@ -12,7 +12,7 @@ import { AuditBudget, AuditLog, BUDGET_LIMITS } from "../packages/agent/src/audi
 import { writePublicConfig } from "../packages/agent/src/publicconfig";
 import { AgentServer } from "../packages/agent/src/server";
 import { AUTH_ATTEMPTS_ALL_PER_MINUTE, AUTH_ATTEMPTS_PER_MINUTE, OwnerLogin, addressKey, PasskeyOwner, PasskeyStore, SESSION_IDLE_MS, clientAddress, confirmOwner, personOf } from "../packages/agent/src/login";
-import { decodeCbor, verifyAssertion, verifyRegistration } from "../packages/agent/src/webauthn";
+import { coseToPublicKey, decodeCbor, verifyAssertion, verifyRegistration } from "../packages/agent/src/webauthn";
 import { nextOpening, parseActionWindows, windowOpen, windowRefusal } from "../packages/agent/src/windows";
 import { ActiveCrypto } from "@activeledger/activecrypto";
 import { UPDATER_DEFAULTS, Updater, UpdaterServer, signCatalog, switchPointer } from "../packages/updater/src/updater";
@@ -57,6 +57,18 @@ describe("Node agent passkeys and approvals", () => {
         expect(() => verifyAssertion(again as any, { ...EXPECTED, challenge: "c3" }, { ...stored, signCount: 1 })).to.throw("counter");
       });
     }
+
+    it("takes an RSA key only with a 2048 to 4096-bit modulus and an odd exponent of at least 3", () => {
+      const jwk = generateKeyPairSync("rsa", { modulusLength: 2048 }).publicKey.export({ format: "jwk" }) as any;
+      const n = Buffer.from(jwk.n, "base64url");
+      const cose = (mod: Buffer, e: Buffer) => new Map<unknown, unknown>([[1, 3], [3, -257], [-1, mod], [-2, e]]);
+      expect(coseToPublicKey(cose(n, Buffer.from([1, 0, 1]))).alg).to.equal(-257);
+      expect(coseToPublicKey(cose(n, Buffer.from([3]))).alg).to.equal(-257);
+      for (const e of [[1], [2], [1, 0, 0], [0], []]) expect(() => coseToPublicKey(cose(n, Buffer.from(e))), String(e)).to.throw("exponent");
+      // Leading zero bytes do not make a short modulus long enough
+      expect(() => coseToPublicKey(cose(Buffer.concat([Buffer.alloc(200), n.subarray(0, 128)]), Buffer.from([1, 0, 1])))).to.throw("size");
+      expect(() => coseToPublicKey(cose(Buffer.alloc(600, 0xff), Buffer.from([1, 0, 1])))).to.throw("size");
+    });
 
     it("refuses a wrong origin, rp id, challenge or type, missing user verification or presence, cross-origin, and other attestation formats", () => {
       const a = new SoftAuthenticator();

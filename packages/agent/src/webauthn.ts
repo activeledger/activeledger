@@ -238,7 +238,11 @@ export const coseToPublicKey = (key: Map<unknown, unknown>): { alg: number; key:
   } else if (kty === 3 && alg === ALG_RS256) {
     const n = bytesOf(key, -1);
     const e = bytesOf(key, -2);
-    if (n.length < 256 || n.length > 512 || e.length > 8) fail("RSA key size not accepted");
+    // The modulus 2048 to 4096 bits (leading zero bytes not counted); the exponent odd and at least 3
+    const bits = BigInt(`0x${n.toString("hex") || "0"}`).toString(2).length;
+    if (bits < 2048 || bits > 4096) fail("RSA key size not accepted");
+    const exponent = e.length && e.length <= 8 ? BigInt(`0x${e.toString("hex")}`) : 0n;
+    if (exponent < 3n || exponent % 2n === 0n) fail("RSA exponent not accepted");
     jwk = { kty: "RSA", n: b64url(n), e: b64url(e) };
   } else {
     return fail("key type or algorithm not accepted (ES256, EdDSA or RS256)");

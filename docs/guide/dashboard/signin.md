@@ -36,6 +36,8 @@ Over an SSH tunnel you can use `"rpId": "localhost"` with `"origins": ["http://l
 
 When passkeys are off, the `/o/auth/*` routes answer 404 and the page offers the browser key only.
 
+**Synced passkeys are accepted.** Most phones and laptops keep passkeys in a platform account (iCloud Keychain, Google Password Manager, a password manager) and copy them to every device signed in to it. The agent accepts these, and records whether a passkey is backed up, but does not refuse either kind. What it means for you: anyone who can sign in to that account on a new device gets the passkey too, so the account's own password, second factor and recovery settings protect your node as well. An owner who wants a passkey bound to one device can use a security key or a device-bound passkey instead.
+
 ### Claim the node: the first owner
 
 The first passkey owner claims the node with a one-time secret that you, the host operator, make:
@@ -114,7 +116,7 @@ The dashboard shows pending approvals, and those ended in the last 10 minutes, t
 ```
 
 - A threshold is a whole number from 1 to 5. An action that needs more people with `approve` than the node has is refused at the start.
-- After the last owner approves, `approvalCancelSeconds` (default 60, 0 to 3600) must pass before the action can run, and **any owner can cancel** during it. A change from two people is therefore never instant.
+- After the last owner approves, `approvalCancelSeconds` (default 60, 0 to 3600) must pass before the action can run, and **any owner with `approve` can cancel** during it (a read-only owner cannot). A change from two people is therefore never instant.
 
 ### Action windows
 

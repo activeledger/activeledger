@@ -139,7 +139,8 @@ Passkey sign-in is on when the agent config sets `rpId` (the public host name th
 
 ### Passkeys
 
-- Verified with node's own `crypto` (no other library): a CBOR decoder for what WebAuthn uses, authenticator data (rp id hash, flags, signature counter, attested credential data), and COSE keys ES256 (P-256), EdDSA (Ed25519) and RS256 (2048 to 4096 bits).
+- Verified with node's own `crypto` (no other library): a CBOR decoder for what WebAuthn uses, authenticator data (rp id hash, flags, signature counter, attested credential data), and COSE keys ES256 (P-256), EdDSA (Ed25519) and RS256 (a 2048 to 4096-bit modulus and an odd exponent of at least 3).
+- Synced passkeys are accepted: the backup-eligible and backed-up flags are recorded (`backupEligible`, `backedUp`) but not required either way. A synced passkey can be used from every device signed in to the same platform account (an Apple, Google or password-manager account), so that account's security is part of the owner's.
 - Attestation `none` only; any other format is refused (the page asks for `none`).
 - Client data must have the right `type`, the challenge issued, an origin in `origins`, and no cross-origin flag.
 - User presence and user verification are required on every registration and assertion.
@@ -182,12 +183,12 @@ Every state-changing action needs a fresh passkey assertion with user verificati
 |---|---|---|
 | `POST /o/approve/begin` | `{action, target, params, breakGlass}` or `{id}` | returns the approval as it will be bound and the WebAuthn request; the challenge is the sha256 of the canonical JSON of `{id, action, node, target, version, sha256, params, nonce}` with a random salt, used once, within 60 s, in this session only |
 | `POST /o/approve/finish` | `{credential}` | verifies the assertion by one of this owner's passkeys and records the owner's approval |
-| `POST /o/approve/cancel` | `{id}` | any owner, while the approval waits for owners or is in its cancel window |
+| `POST /o/approve/cancel` | `{id}` | any owner with the approve role, while the approval waits for owners or is in its cancel window |
 | `POST /o/approve/apply` | `{id}` | runs an approved action once |
 | `GET /o/approve/pending` | | open approvals and those ended in the last 10 minutes, for every owner |
 
 - An approval is `{id, action, target, version, sha256, params, node, nonce, issuedAt, expiresAt, needed, breakGlass, owners, state, applyAfter, usedAt}`. It must be applied within 5 minutes of its first grant and works once. Each grant is written to the audit log as `approval.grant`, with the approval and the assertion that granted it (credential id, authenticator data, client data and signature), so it can be checked again later; `approval.use`, `approval.cancel`, `approval.expire` and refusals are written too.
-- `approvalThresholds` sets how many different people an action needs (1 when not listed); an unconfirmed invited owner counts as its inviter (see "Adding owners"). An action that needs more people with the `approve` role than the node has is refused at begin. The `/o/approve/finish` answer carries `people`, the people counted so far. Once the last owner approves, `approvalCancelSeconds` (default 60) must pass before apply, and any owner can cancel during it.
+- `approvalThresholds` sets how many different people an action needs (1 when not listed); an unconfirmed invited owner counts as its inviter (see "Adding owners"). An action that needs more people with the `approve` role than the node has is refused at begin. The `/o/approve/finish` answer carries `people`, the people counted so far. Once the last owner approves, `approvalCancelSeconds` (default 60) must pass before apply, and any owner with the approve role can cancel during it.
 - Nothing is approved or applied while the audit log's chain is broken (423).
 - The actions in this version are `owner.invite` and `test-noop`. `test-noop` changes nothing; it exists so the step-up can be tried and tested, and is accepted only when `"enableTestNoop": true`. The updater takes approvals for its own actions in a later version.
 

@@ -35,6 +35,8 @@
   writes the first of each in full within allowances no other reason or key can use, and puts the rest in a
   `refused.summary` entry each minute with exact totals, the largest sources and the most recent addresses and keys.
   A flood cannot write an entry per request, nor hide a failure against an owner.
+- The agent accepts an RS256 passkey only with an odd public exponent of at least 3, and counts the modulus size
+  without leading zero bytes.
 
 ## [5.14.0] - 2026-12-21
 
