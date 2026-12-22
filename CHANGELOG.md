@@ -25,6 +25,8 @@
   passkey and meet a two-owner threshold or break-glass alone. An invite that gives `approve` needs the highest
   configured threshold, up to the number of people with `approve`.
 - A Live feed opened in a passkey session ends when that session ends (sign out, idle, 8 hours), not an hour later.
+- A passkey session's 15-minute idle limit now runs from the owner's last click, key press, touch or approval. The
+  page's own refreshes no longer keep it open, so an unattended tab is signed out.
 
 ## [5.14.0] - 2026-12-21
 

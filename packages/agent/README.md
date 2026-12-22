@@ -144,7 +144,8 @@ Passkey sign-in is on when the agent config sets `rpId` (the public host name th
 ### Sessions
 
 - A sign-in sets one cookie, `__Host-al-session`: `HttpOnly`, `Secure`, `SameSite=Strict`, `Path=/`. Its value is 32 random bytes; the agent keeps only its sha256, bound to the passkey that signed in. Sessions are held in memory, so a restart signs everyone out.
-- A session ends after 15 minutes without a request and 8 hours after sign-in, and at once when its owner or passkey is removed. Each end is written as `session.end` with the reason.
+- A session ends after 15 minutes without the owner's own use and 8 hours after sign-in, and at once when its owner or passkey is removed. Each end is written as `session.end` with the reason.
+- Own use is a `POST`, or a `GET` (including `/o/auth/state`) with `x-owner-activity: 1`, which the page sends on the next request after a click, key or touch, at most every 30 s. The page's 30 s refreshes and a Live stream renew what it shows but do not move the idle end; `/o/auth/state` reports it as `session.idleEndsAt`.
 - Read routes accept a session or an owner-signed request. Passkey owners get the `read` and `approve` roles at the claim; invited owners get `read`, and `approve` when the invite says so.
 - Sign-in routes, all `POST`: `/o/auth/login/begin` and `/finish`, `/o/auth/claim/begin` and `/finish`, `/o/auth/invite/begin` and `/finish` (no session needed), and `/o/auth/logout`.
 - `POST` routes need a JSON body of at most 64 KiB with a `Content-Length`, `Content-Type: application/json`, and an `Origin` header naming this agent.

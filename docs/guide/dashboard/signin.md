@@ -81,12 +81,14 @@ Stop the agent, take the owner out of `agent/passkeys.json`, and start the agent
 
 | | |
 |---|---|
-| Ends after idle | 15 minutes without a request |
+| Ends after idle | 15 minutes without your own use of the page: a click, key or touch, or an approval |
 | Ends after sign-in | 8 hours, however active |
 | Ends at once | when its owner or passkey is removed, or on **Sign out** |
 | Agent restarts | everyone is signed out |
 
 Each end is written to the audit log as `session.end` with the reason. These times are fixed in 5.x; they are not settings.
+
+What counts as use: the page refreshes itself every 30 seconds while it is open, and those refreshes keep the numbers current but do **not** keep the session open. Only a request the page sends after a click, key press or touch (it marks one with the header `x-owner-activity: 1`, at most every 30 seconds), or any `POST` such as an approval, starts the 15 minutes again. A tablet left open on a stand is signed out 15 minutes after it was last touched, even though it kept refreshing. A Live feed does not count as use either.
 
 Roles: a passkey owner made by the claim gets `read` and `approve`. An invited owner gets `read`, and `approve` only if the invite said so.
 

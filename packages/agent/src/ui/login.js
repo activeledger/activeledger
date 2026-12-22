@@ -16,7 +16,7 @@ const postJson = async (path, body) => {
 
 /** The agent's sign-in state: passkeys on, claim open, signed in (and as whom) */
 const authState = async () => {
-  const res = await fetch("/o/auth/state", { cache: "no-store", credentials: "same-origin" });
+  const res = await fetch("/o/auth/state", { cache: "no-store", credentials: "same-origin", headers: activityHeaders() });
   authInfo = res.ok ? await res.json() : null;
   return authInfo;
 };

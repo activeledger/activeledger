@@ -789,7 +789,7 @@ export class AgentServer {
     }
     // The page's sign-in state: needs no session, and says only whether one is open
     if (pathname === "/o/auth/state" && method === "GET") {
-      const r = this.login.state(header(req, "cookie"));
+      const r = this.login.state(header(req, "cookie"), activity(req));
       // Public: a browser is shown the same certificate in the handshake
       (r.body as any).certificateFingerprint = this.tlsMaterial?.fingerprint ?? null;
       return this.reply(res, r);
@@ -814,7 +814,7 @@ export class AgentServer {
     this.flushDropped();
     // A passkey session (the cookie) when the request is not signed
     if (header(req, "x-owner-key") === undefined && readSessionCookie(header(req, "cookie"))) {
-      const s = this.login.session(header(req, "cookie"));
+      const s = this.login.session(header(req, "cookie"), activity(req));
       if (!s) {
         this.refused({ keyHash: null }, method, url, 401, "session not valid");
         res.setHeader("Set-Cookie", sessionCookie("", 0));
@@ -943,7 +943,8 @@ export class AgentServer {
       case "/o/auth/login/finish":
         return this.reply(res, this.login.loginFinish(body, address));
     }
-    const s = this.login.session(header(req, "cookie"));
+    // A POST is always the owner's own action
+    const s = this.login.session(header(req, "cookie"), true);
     if (!s) {
       this.refused({ keyHash: null }, method, pathname, 401, "no valid session");
       return this.send(res, 401, { error: "sign in with a passkey first" });
@@ -1159,6 +1160,9 @@ const header = (req: http.IncomingMessage, name: string): string | undefined => 
   const v = req.headers[name];
   return typeof v === "string" ? v : undefined;
 };
+
+/** The page marks a request made after the owner's click, key or touch; only those keep a passkey session from going idle */
+const activity = (req: http.IncomingMessage): boolean => header(req, "x-owner-activity") === "1";
 
 /** Reads exactly `length` bytes of a request body; more is refused */
 const readBody = (req: http.IncomingMessage, length: number): Promise<string> =>

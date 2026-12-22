@@ -214,7 +214,7 @@ describe("Node agent passkeys and approvals", () => {
 
     const call = (
       urlPath: string,
-      opts: { method?: string; body?: any; cookie?: string; origin?: string | null; from?: string; contentType?: string; host?: string } = {}
+      opts: { method?: string; body?: any; cookie?: string; origin?: string | null; from?: string; contentType?: string; host?: string; activity?: boolean } = {}
     ): Promise<{ status: number; body: any; headers: http.IncomingHttpHeaders }> =>
       new Promise((resolve, reject) => {
         const method = opts.method ?? (opts.body !== undefined ? "POST" : "GET");
@@ -223,6 +223,7 @@ describe("Node agent passkeys and approvals", () => {
         const headers: Record<string, string> = { host: opts.host ?? `localhost:${port}`, "x-forwarded-for": opts.from ?? `198.51.100.${(++calls % 250) + 1}` };
         if (opts.origin !== null) headers.origin = opts.origin ?? `http://localhost:${port}`;
         if (opts.cookie) headers.cookie = opts.cookie;
+        if (opts.activity) headers["x-owner-activity"] = "1";
         if (text !== undefined) {
           headers["content-type"] = opts.contentType ?? "application/json";
           headers["content-length"] = String(Buffer.byteLength(text));
@@ -567,6 +568,36 @@ describe("Node agent passkeys and approvals", () => {
       cookie2 = cookieOf(await call("/o/auth/login/finish", { body: { credential: owner2.get(l2.body.publicKey) } }));
     });
 
+    it("keeps a session open only for requests the page marks as the owner's own use, or a POST", async () => {
+      const login = await call("/o/auth/login/begin", { body: {} });
+      const c = cookieOf(await call("/o/auth/login/finish", { body: { credential: owner1.get(login.body.publicKey) } }));
+      const start = offset;
+      try {
+        // Refreshes alone: valid, and they do not move the idle end
+        offset += 10 * 60_000;
+        expect((await call("/o/whoami", { cookie: c })).status).to.equal(200);
+        const state = await call("/o/auth/state", { cookie: c });
+        // Still 15 minutes from sign-in, so about 5 from now
+        expect(Date.parse(state.body.session.idleEndsAt) - (Date.now() + offset)).to.be.within(4 * 60_000, 5 * 60_000 + 1000);
+        // A marked request moves it
+        expect((await call("/o/whoami", { cookie: c, activity: true })).status).to.equal(200);
+        offset += 10 * 60_000;
+        expect((await call("/o/status", { cookie: c })).status).to.equal(200);
+        // A POST counts as use
+        expect((await call("/o/approve/begin", { body: { action: "test-noop", target: "node" }, cookie: c })).status).to.equal(200);
+        offset += 10 * 60_000;
+        expect((await call("/o/whoami", { cookie: c })).status).to.equal(200);
+        // Then 15 minutes of refreshes only: the session ends
+        offset += 6 * 60_000;
+        expect((await call("/o/whoami", { cookie: c })).status).to.equal(401);
+        expect(audit().filter((e) => e.action === "session.end").at(-1)!.detail).to.equal("15 minutes idle");
+      } finally {
+        offset = start;
+      }
+      const l1 = await call("/o/auth/login/begin", { body: {} });
+      cookie1 = cookieOf(await call("/o/auth/login/finish", { body: { credential: owner1.get(l1.body.publicKey) } }));
+    });
+
     it("ends a session 8 hours after login, however it is used", async () => {
       const login = await call("/o/auth/login/begin", { body: {} });
       const c = cookieOf(await call("/o/auth/login/finish", { body: { credential: owner1.get(login.body.publicKey) } }));
@@ -574,7 +605,7 @@ describe("Node agent passkeys and approvals", () => {
       let status = 200;
       while (status === 200 && offset - start < 9 * 3600_000) {
         offset += 14 * 60_000;
-        status = (await call("/o/whoami", { cookie: c })).status;
+        status = (await call("/o/whoami", { cookie: c, activity: true })).status;
       }
       const ran = offset - start;
       offset = start;

@@ -51,7 +51,7 @@ import {
 export const SESSION_COOKIE = "__Host-al-session";
 /** A challenge is used once and only within this time */
 export const CHALLENGE_MS = 60_000;
-/** A session ends after this long without a request */
+/** A session ends after this long without a request the page marks as the owner's own (`x-owner-activity: 1`), or a POST */
 export const SESSION_IDLE_MS = 15 * 60_000;
 /** A session ends this long after login, whatever its use */
 export const SESSION_MAX_MS = 8 * 3600_000;
@@ -451,8 +451,13 @@ export class OwnerLogin {
     return undefined;
   }
 
-  /** The session a request's cookie names, while it is valid; its idle time starts again */
-  public session(cookieHeader: string | undefined): { session: Session; owner: PasskeyOwner } | undefined {
+  /**
+   * The session a request's cookie names, while it is valid. Its idle time
+   * starts again only for `active` requests: a POST, or a GET the page
+   * marks as following a click, key or touch, so a page that only polls
+   * does not keep a session open.
+   */
+  public session(cookieHeader: string | undefined, active = false): { session: Session; owner: PasskeyOwner } | undefined {
     const value = readSessionCookie(cookieHeader);
     if (!value || !this.enabled()) return undefined;
     const session = this.sessions.get(sha256hex(value));
@@ -463,7 +468,7 @@ export class OwnerLogin {
       this.end(session, reason);
       return undefined;
     }
-    session.lastSeen = this.now();
+    if (active) session.lastSeen = this.now();
     return { session, owner: this.store.find(session.credentialId)!.owner };
   }
 
@@ -501,8 +506,8 @@ export class OwnerLogin {
     return this.enabled() && !!this.config.claimHash && !this.store.claimUsed(this.config.claimHash) && this.owners().length === 0;
   }
 
-  public state(cookieHeader: string | undefined): Reply {
-    const s = this.session(cookieHeader);
+  public state(cookieHeader: string | undefined, active = false): Reply {
+    const s = this.session(cookieHeader, active);
     return {
       status: 200,
       body: {
@@ -516,6 +521,7 @@ export class OwnerLogin {
               roles: s.owner.roles,
               expiresAt: new Date(s.session.createdAt + SESSION_MAX_MS).toISOString(),
               idleMinutes: SESSION_IDLE_MS / 60000,
+              idleEndsAt: new Date(s.session.lastSeen + SESSION_IDLE_MS).toISOString(),
             }
           : null,
       },

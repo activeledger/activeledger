@@ -116,9 +116,19 @@ let skew = 0;
 let sessionMode = false;
 /** The owner chose this browser's own key (the SSH prototype) over a passkey */
 let useKey = false;
+// The owner's own use keeps a passkey session open; refreshes alone do not. A click, key or touch
+// since the last marked request marks the next one (at most every 30 s) with x-owner-activity
+let activeAt = 0;
+let activitySent = 0;
+for (const ev of ["pointerdown", "keydown", "touchstart"]) addEventListener(ev, () => (activeAt = Date.now()), { capture: true, passive: true });
+const activityHeaders = () => {
+  if (activeAt <= activitySent || Date.now() - activitySent < 30000) return {};
+  activitySent = Date.now();
+  return { "x-owner-activity": "1" };
+};
 // The response itself, so a caller can read a stream (EventSource cannot send these headers)
 const signedFetch = async (path, signal, retry = true) => {
-  if (sessionMode) return fetch(path, { cache: "no-store", credentials: "same-origin", signal });
+  if (sessionMode) return fetch(path, { cache: "no-store", credentials: "same-origin", signal, headers: activityHeaders() });
   // One timestamp per request: the agent accepts each key:timestamp once
   const ts = Math.max(Date.now() + skew, lastTs + 1);
   lastTs = ts;
