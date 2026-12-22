@@ -29,9 +29,9 @@ import { randomBytes } from "crypto";
 import { ContractScope } from "@activeledger/activeutilities";
 import * as net from "net";
 import { ActiveCrypto } from "@activeledger/activecrypto";
-import { AgentConfig, HostAccess, PROCESS_ACCESS, addressList, bindRefusal, loginConfigRefusal, nodePath, nodeRefusal, startRefusal } from "./config";
+import { AgentConfig, HostAccess, PROCESS_ACCESS, addressList, bindRefusal, isLoopbackAddress, loginConfigRefusal, nodePath, nodeRefusal, startRefusal } from "./config";
 import { Owner, OwnerAuth, cleanLabel, loadOwners } from "./auth";
-import { OwnerLogin, Reply, SESSION_MAX_MS, Session, clientAddress, readSessionCookie, sessionCookie } from "./login";
+import { OwnerLogin, Reply, SESSION_MAX_MS, Session, addressKey, clientAddress, readSessionCookie, sessionCookie } from "./login";
 import { Approvals } from "./approve";
 import { UpdatesClient } from "./updates";
 import { AuditBudget, AuditInput, AuditLog, ChainCheck } from "./audit";
@@ -117,6 +117,8 @@ const LIVE_WATCHES_PER_MINUTE = 10;
 /** A blank line to each live viewer this often, so a quiet feed is not taken for a dead one */
 const LIVE_HEARTBEAT_MS = 15000;
 
+/** Address keys remembered as recently signed in, for the reserved connections */
+const MAX_KNOWN = 1024;
 /** The largest JSON body a passkey or approval route reads */
 const MAX_POST_BYTES = 64 * 1024;
 /** A host break-glass file may open the action windows at most this far ahead */
@@ -238,8 +240,11 @@ export class AgentServer {
   /** The updater, over its socket */
   public readonly updates: UpdatesClient;
   private allowFrom?: net.BlockList;
-  /** Open connections by client address (see limitConnection) */
+  /** Open connections by client address key, and in all (see limitConnection) */
   private connections = new Map<string, number>();
+  private openConnections = 0;
+  /** Address keys that authenticated recently, with when (see markKnown) */
+  private known = new Map<string, number>();
   /** Set by listen(): see agentIdAt */
   public agentId = "";
 
@@ -470,7 +475,7 @@ export class AgentServer {
     this.server.requestTimeout = 10000;
     // Nor can one address, or all together, hold every connection: past a cap a new one is closed before its TLS handshake
     this.server.maxConnections = this.config.maxConnections;
-    this.server.on("connection", (socket: net.Socket) => this.limitConnection(socket));
+    this.server.on("connection", (socket: net.Socket) => void this.limitConnection(socket));
     if (this.tlsMaterial) {
       this.tlsTimer = setInterval(() => this.checkTls(false), TLS_CHECK_MS);
       this.tlsTimer.unref();
@@ -510,22 +515,45 @@ export class AgentServer {
   }
 
   /**
-   * Counts a new connection against its address (the socket's: behind a
-   * trusted proxy every connection is the proxy's, which is not limited
-   * here) and closes it when the address already holds
-   * maxConnectionsPerAddress.
+   * Counts a new connection. Loopback, a trusted proxy (whose clients the
+   * proxy limits), and an address that signed in within SESSION_MAX_MS may
+   * use every place up to maxConnections; any other address is closed once
+   * the agent holds maxConnections - reservedConnections, or once its own
+   * address (an IPv6 client by its ipv6PrefixBits prefix) holds
+   * maxConnectionsPerAddress. Before the TLS handshake.
    */
-  private limitConnection(socket: net.Socket): void {
-    const address = String(socket.remoteAddress ?? "").replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/, "");
-    if (this.config.trustedProxies.includes(address)) return;
-    const n = (this.connections.get(address) ?? 0) + 1;
-    if (n > this.config.maxConnectionsPerAddress) return void socket.destroy();
-    this.connections.set(address, n);
+  public limitConnection(socket: Pick<net.Socket, "remoteAddress" | "destroy" | "once">): boolean {
+    const raw = String(socket.remoteAddress ?? "").replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/i, "");
+    const key = addressKey(raw, this.config.ipv6PrefixBits);
+    const reserved = isLoopbackAddress(raw) || this.config.trustedProxies.includes(raw) || this.knownRecently(key);
+    const held = this.connections.get(key) ?? 0;
+    if (!reserved && (this.openConnections >= this.config.maxConnections - this.config.reservedConnections || held >= this.config.maxConnectionsPerAddress)) {
+      socket.destroy();
+      return false;
+    }
+    this.openConnections++;
+    this.connections.set(key, held + 1);
     socket.once("close", () => {
-      const left = (this.connections.get(address) ?? 1) - 1;
-      if (left > 0) this.connections.set(address, left);
-      else this.connections.delete(address);
+      this.openConnections--;
+      const left = (this.connections.get(key) ?? 1) - 1;
+      if (left > 0) this.connections.set(key, left);
+      else this.connections.delete(key);
     });
+    return true;
+  }
+
+  /** True when this address key signed in (or made an authenticated request) within SESSION_MAX_MS */
+  private knownRecently(key: string): boolean {
+    const at = this.known.get(key);
+    return at !== undefined && Date.now() - at < SESSION_MAX_MS;
+  }
+
+  /** Records the request's socket address as one that has just authenticated (at most MAX_KNOWN, the oldest forgotten) */
+  private markKnown(req: http.IncomingMessage): void {
+    const key = addressKey(String(req.socket.remoteAddress ?? ""), this.config.ipv6PrefixBits);
+    this.known.delete(key);
+    this.known.set(key, Date.now());
+    if (this.known.size > MAX_KNOWN) this.known.delete(this.known.keys().next().value!);
   }
 
   /** The port the agent listens on: from the socket when it is open */
@@ -895,6 +923,7 @@ export class AgentServer {
     owner: AuditInput["owner"] & { keyHash: string },
     session?: Session
   ): Promise<void> {
+    this.markKnown(req);
     const proxied = pathname.startsWith(PROXY_PREFIX);
     if (method !== "GET" && !(method === "HEAD" && proxied)) {
       this.refused(owner, method, url, 405, "read only", "owner");
@@ -964,19 +993,24 @@ export class AgentServer {
       return this.send(res, 400, { error: "the body is not JSON" });
     }
     this.flushDropped();
+    // A sign-in that set a session marks its address as known
+    const signIn = (r: Reply) => {
+      if (r.status === 200 && r.cookie) this.markKnown(req);
+      return this.reply(res, r);
+    };
     switch (pathname) {
       case "/o/auth/claim/begin":
         return this.reply(res, this.login.claimBegin(body, address));
       case "/o/auth/claim/finish":
-        return this.reply(res, this.login.claimFinish(body, address));
+        return signIn(this.login.claimFinish(body, address));
       case "/o/auth/invite/begin":
         return this.reply(res, this.login.inviteBegin(body, address));
       case "/o/auth/invite/finish":
-        return this.reply(res, this.login.inviteFinish(body, address));
+        return signIn(this.login.inviteFinish(body, address));
       case "/o/auth/login/begin":
         return this.reply(res, this.login.loginBegin(address));
       case "/o/auth/login/finish":
-        return this.reply(res, this.login.loginFinish(body, address));
+        return signIn(this.login.loginFinish(body, address));
     }
     // A POST is always the owner's own action
     const s = this.login.session(header(req, "cookie"), true);
@@ -984,6 +1018,7 @@ export class AgentServer {
       this.refused({ keyHash: null }, method, pathname, 401, "no valid session");
       return this.send(res, 401, { error: "sign in with a passkey first" });
     }
+    this.markKnown(req);
     // One gate for every route that begins, grants, cancels or runs an approval or an update
     if (APPROVE_ROUTES.has(pathname) && !s.owner.roles.includes("approve")) {
       this.refused({ label: s.owner.label, keyHash: s.owner.keyHash, via: "session" }, method, pathname, 403, "no approve role", "owner");

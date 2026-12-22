@@ -1,6 +1,7 @@
 import { expect } from "chai";
 import "mocha";
 import * as fs from "fs";
+import { EventEmitter } from "events";
 import * as http from "http";
 import * as net from "net";
 import * as os from "os";
@@ -10,7 +11,7 @@ import { AGENT_DEFAULTS, AgentConfig, HostAccess, loadAgentConfig, loginConfigRe
 import { AuditBudget, AuditLog } from "../packages/agent/src/audit";
 import { writePublicConfig } from "../packages/agent/src/publicconfig";
 import { AgentServer } from "../packages/agent/src/server";
-import { AUTH_ATTEMPTS_ALL_PER_MINUTE, AUTH_ATTEMPTS_PER_MINUTE, OwnerLogin, PasskeyOwner, PasskeyStore, SESSION_IDLE_MS, clientAddress, confirmOwner, personOf } from "../packages/agent/src/login";
+import { AUTH_ATTEMPTS_ALL_PER_MINUTE, AUTH_ATTEMPTS_PER_MINUTE, OwnerLogin, addressKey, PasskeyOwner, PasskeyStore, SESSION_IDLE_MS, clientAddress, confirmOwner, personOf } from "../packages/agent/src/login";
 import { decodeCbor, verifyAssertion, verifyRegistration } from "../packages/agent/src/webauthn";
 import { nextOpening, parseActionWindows, windowOpen, windowRefusal } from "../packages/agent/src/windows";
 import { ActiveCrypto } from "@activeledger/activecrypto";
@@ -957,30 +958,77 @@ describe("Node agent passkeys and approvals", () => {
 
     it("refuses connection limits it cannot use", () => {
       expect(loginConfigRefusal({ ...AGENT_DEFAULTS, maxConnections: 0 })).to.include("maxConnections");
-      expect(loginConfigRefusal({ ...AGENT_DEFAULTS, maxConnectionsPerAddress: 300 })).to.include("maxConnectionsPerAddress");
-      expect(loginConfigRefusal({ ...AGENT_DEFAULTS, maxConnections: 10, maxConnectionsPerAddress: 10 })).to.equal(undefined);
+      expect(loginConfigRefusal({ ...AGENT_DEFAULTS, maxConnectionsPerAddress: 2000 })).to.include("maxConnectionsPerAddress");
+      expect(loginConfigRefusal({ ...AGENT_DEFAULTS, maxConnections: 10, maxConnectionsPerAddress: 10, reservedConnections: 2 })).to.equal(undefined);
+      expect(loginConfigRefusal({ ...AGENT_DEFAULTS, reservedConnections: 1024 })).to.include("reservedConnections");
+      expect(loginConfigRefusal({ ...AGENT_DEFAULTS, ipv6PrefixBits: 16 })).to.include("ipv6PrefixBits");
     });
 
-    it("closes connections past the cap for one address, and frees a place when one closes", async () => {
-      const { agent, port } = await start({ maxConnections: 10, maxConnectionsPerAddress: 3 });
+    /** A socket from `address` as limitConnection sees it */
+    const fake = (address: string) => {
+      const e = new EventEmitter() as any;
+      e.remoteAddress = address;
+      e.destroyed = false;
+      e.destroy = () => (e.destroyed = true);
+      return e;
+    };
+    const agentWith = (extra: Partial<AgentConfig>) => new AgentServer({ ...AGENT_DEFAULTS, enabled: true, nodeDir: tmp(), ...extra }, path.join(__dirname, "../packages/agent/src"), SEPARATE_USER);
+
+    it("counts IPv4 by address, IPv4-mapped IPv6 as IPv4, and IPv6 by its prefix", () => {
+      expect(addressKey("203.0.113.9", 64)).to.equal("203.0.113.9");
+      expect(addressKey("::ffff:203.0.113.9", 64)).to.equal("203.0.113.9");
+      expect(addressKey("::FFFF:203.0.113.9", 64)).to.equal("203.0.113.9");
+      expect(addressKey("2001:db8:1:2:aaaa:bbbb:cccc:dddd", 64)).to.equal("2001:db8:1:2:0:0:0:0/64");
+      expect(addressKey("2001:db8:1:2::1", 64)).to.equal(addressKey("2001:db8:1:2:ffff::9", 64));
+      expect(addressKey("2001:db8:1:3::1", 64)).to.not.equal(addressKey("2001:db8:1:2::1", 64));
+      expect(addressKey("2001:db8:1:2::1", 48)).to.equal("2001:db8:1:0:0:0:0:0/48");
+      expect(addressKey("2001:db8::1", 128)).to.equal("2001:db8:0:0:0:0:0:1/128");
+      expect(addressKey("2001:db8:1:2::1", 60)).to.equal("2001:db8:1:0:0:0:0:0/60");
+      expect(addressKey("2001:db8:1:1f::1", 60)).to.equal("2001:db8:1:10:0:0:0:0/60");
+      expect(addressKey("fe80::1%eth0", 64)).to.equal("fe80:0:0:0:0:0:0:0/64");
+      expect(addressKey("unknown", 64)).to.equal("unknown");
+    });
+
+    it("caps one IPv6 /64 however many addresses it uses, and one IPv4 address, and frees a place when one closes", () => {
+      const agent = agentWith({ maxConnections: 100, maxConnectionsPerAddress: 3, reservedConnections: 10 });
+      const v6 = Array.from({ length: 5 }, (_, i) => fake(`2001:db8:1:2::${i + 1}`));
+      expect(v6.map((s) => agent.limitConnection(s))).to.deep.equal([true, true, true, false, false]);
+      expect(agent.limitConnection(fake("2001:db8:1:3::1"))).to.equal(true);
+      const v4 = ["203.0.113.9", "::ffff:203.0.113.9", "203.0.113.9", "203.0.113.9"].map(fake);
+      expect(v4.map((s) => agent.limitConnection(s))).to.deep.equal([true, true, true, false]);
+      v6[0].emit("close");
+      expect(agent.limitConnection(fake("2001:db8:1:2::77"))).to.equal(true);
+    });
+
+    it("keeps reserved places for loopback, trusted proxies and addresses that signed in when others fill the pool", () => {
+      const agent = agentWith({ maxConnections: 20, maxConnectionsPerAddress: 2, reservedConnections: 5, trustedProxies: ["127.0.0.1"] });
+      // Many /64s fill the general pool (20 - 5)
+      const flood = Array.from({ length: 30 }, (_, i) => agent.limitConnection(fake(`2001:db8:${i.toString(16)}::1`)));
+      expect(flood.filter(Boolean)).to.have.length(15);
+      expect(agent.limitConnection(fake("198.51.100.4"))).to.equal(false);
+      // An owner's address that signed in a moment ago, loopback and the proxy still get in
+      (agent as any).markKnown({ socket: { remoteAddress: "2001:db8:ffff:1::5" } });
+      expect(agent.limitConnection(fake("2001:db8:ffff:1::9"))).to.equal(true);
+      expect(agent.limitConnection(fake("::1"))).to.equal(true);
+      expect(agent.limitConnection(fake("::ffff:127.0.0.1"))).to.equal(true);
+      // Not limited per address either
+      for (let i = 0; i < 2; i++) expect(agent.limitConnection(fake("127.0.0.1"))).to.equal(true);
+    });
+
+    it("counts sign-in limits by IPv6 prefix, so one /64 cannot spread its attempts over many addresses", () => {
+      const d = tmp();
+      const login = new OwnerLogin({ ...AGENT_DEFAULTS, nodeDir: d, rpId: "node.example", origins: ["https://node.example"] }, new AuditLog(path.join(d, "a.jsonl")), { ownersChanged: () => {}, now: () => 60_000 * 3000 + 5 });
+      const codes = Array.from({ length: AUTH_ATTEMPTS_PER_MINUTE + 3 }, (_, i) => login.loginBegin(`2001:db8:5:6::${(i + 1).toString(16)}`).status);
+      expect(codes.slice(0, AUTH_ATTEMPTS_PER_MINUTE).every((c) => c === 200)).to.equal(true);
+      expect(codes.slice(AUTH_ATTEMPTS_PER_MINUTE)).to.deep.equal([429, 429, 429]);
+      expect(login.loginBegin("2001:db8:5:7::1").status).to.equal(200);
+    });
+
+    it("still closes connections past maxConnections on a real socket", async () => {
+      const { agent, port } = await start({ maxConnections: 3, maxConnectionsPerAddress: 2, reservedConnections: 1 });
       try {
         const a = await open(port, 4);
         expect(a.closed).to.deep.equal([false, false, false, true]);
-        a.done();
-        await new Promise((r) => setTimeout(r, 100));
-        const b = await open(port, 3);
-        expect(b.closed).to.deep.equal([false, false, false]);
-        b.done();
-      } finally {
-        await agent.close();
-      }
-    });
-
-    it("does not count a trusted proxy against one address, but keeps the cap for all connections", async () => {
-      const { agent, port } = await start({ trustedProxies: ["127.0.0.1"], maxConnections: 5, maxConnectionsPerAddress: 2 });
-      try {
-        const a = await open(port, 6);
-        expect(a.closed).to.deep.equal([false, false, false, false, false, true]);
         a.done();
       } finally {
         await agent.close();

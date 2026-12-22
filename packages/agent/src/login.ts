@@ -57,7 +57,7 @@ export const SESSION_IDLE_MS = 15 * 60_000;
 export const SESSION_MAX_MS = 8 * 3600_000;
 /** An invite code is valid this long after the approval that made it */
 export const INVITE_MS = 24 * 3600_000;
-/** Login, claim and invite requests from one client address in a minute */
+/** Login, claim and invite requests from one client address (an IPv6 client by its ipv6PrefixBits prefix) in a minute */
 export const AUTH_ATTEMPTS_PER_MINUTE = 10;
 /** Of all addresses together in a minute, counting only attempts within each address's own limit */
 export const AUTH_ATTEMPTS_ALL_PER_MINUTE = 120;
@@ -273,6 +273,35 @@ export const clientAddress = (socketAddress: string | undefined, forwarded: stri
   return socket;
 };
 
+/**
+ * The key a client address is counted under for limits: an IPv4 address
+ * (an IPv4-mapped IPv6 address as IPv4) as it is, an IPv6 address by its
+ * first `ipv6PrefixBits` bits, as one client usually holds a whole /64.
+ * Anything else as it is.
+ */
+export const addressKey = (address: string, ipv6PrefixBits: number): string => {
+  const a = address.trim().replace(/%.*$/, "").replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/i, "");
+  if (!net.isIPv6(a)) return a;
+  let text = a;
+  // A trailing dotted IPv4 part is two words
+  const v4 = /(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(text);
+  if (v4) {
+    const [, b0, b1, b2, b3] = v4.map(Number);
+    text = text.slice(0, v4.index) + `${((b0 << 8) | b1).toString(16)}:${((b2 << 8) | b3).toString(16)}`;
+  }
+  const [head, tail] = text.split("::");
+  const part = (p: string | undefined) => (p ? p.split(":").map((w) => parseInt(w, 16)) : []);
+  const h = part(head);
+  const t = part(tail);
+  const words = tail === undefined ? h : [...h, ...new Array(8 - h.length - t.length).fill(0), ...t];
+  const bits = Math.max(0, Math.min(128, ipv6PrefixBits));
+  const masked = words.map((w, i) => {
+    const keep = Math.max(0, Math.min(16, bits - i * 16));
+    return keep === 0 ? 0 : w & (0xffff << (16 - keep)) & 0xffff;
+  });
+  return `${masked.map((w) => w.toString(16)).join(":")}/${bits}`;
+};
+
 export const sessionCookie = (value: string, maxAgeSeconds: number) =>
   `${SESSION_COOKIE}=${value}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${maxAgeSeconds}`;
 
@@ -372,11 +401,12 @@ export class OwnerLogin {
   // ---- rate limits
 
   /**
-   * Counts an attempt from `address`; the reason it is refused, if it is.
+   * Counts an attempt from `client` (by addressKey: an IPv6 client by its prefix); the reason it is refused, if it is.
    * The all-addresses budget counts only attempts the address's own limit
    * let through, so one address over its limit cannot use it up for others.
    */
-  private limited(address: string): string | undefined {
+  private limited(client: string): string | undefined {
+    const address = addressKey(client, this.config.ipv6PrefixBits);
     const now = this.now();
     const minute = Math.floor(now / 60000);
     if (this.attempts.minute !== minute) this.attempts = { minute, all: 0, perAddress: new Map() };
@@ -398,8 +428,9 @@ export class OwnerLogin {
    * (action and reason) in a day; the rest are counted (AuditBudget).
    */
   private failed(action: string, address: string, reason: string, owner?: PasskeyOwner): void {
-    if (this.failures.perAddress.size < MAX_TRACKED_ADDRESSES || this.failures.perAddress.has(address)) {
-      this.failures.perAddress.set(address, (this.failures.perAddress.get(address) ?? 0) + 1);
+    const key = addressKey(address, this.config.ipv6PrefixBits);
+    if (this.failures.perAddress.size < MAX_TRACKED_ADDRESSES || this.failures.perAddress.has(key)) {
+      this.failures.perAddress.set(key, (this.failures.perAddress.get(key) ?? 0) + 1);
     }
     const minute = Math.floor(this.now() / 60000);
     if (this.failuresLogged.minute !== minute) this.failuresLogged = { minute, count: 0 };

@@ -54,8 +54,10 @@ activeagent tls-info
   "claimHash": "",
   "passkeys": "agent/passkeys.json",
   "tls": { "mode": "off", "hostnames": [], "addresses": [], "certFile": "", "keyFile": "", "dir": "agent/tls" },
-  "maxConnections": 256,
-  "maxConnectionsPerAddress": 32
+  "maxConnections": 1024,
+  "maxConnectionsPerAddress": 32,
+  "reservedConnections": 64,
+  "ipv6PrefixBits": 64
 }
 ```
 
@@ -67,7 +69,7 @@ The passkey, proxy and window keys are described under "Passkeys, sessions and a
 - `node` must be a loopback URL.
 - It answers only requests whose `Host` is its own address, `localhost`, `127.0.0.1` or `[::1]` on its port, or one listed in `allowHosts`.
 - `listen()` refuses to start unless `enabled` is true, whoever calls it.
-- `maxConnections` (1 to 10000) caps the connections held at once; `maxConnectionsPerAddress` (1 to `maxConnections`) caps them, TLS handshakes included, for one socket address, and a new one past either cap is closed at once. A trusted proxy's connections are not limited per address. Headers must arrive in 5 s, the request in 10 s, a TLS handshake in 10 s.
+- `maxConnections` (1 to 10000) caps the connections held at once; `maxConnectionsPerAddress` (1 to `maxConnections`) caps them, TLS handshakes included, for one socket address, and a new one past either cap is closed at once. `reservedConnections` (default 64, below `maxConnections`) of them are kept for loopback, trusted proxies and addresses that authenticated within 8 hours, which are also not limited per address. `ipv6PrefixBits` (32 to 128, default 64): an IPv6 client is counted by that prefix, here and in the sign-in limits; IPv4 (and IPv4-mapped IPv6) by the whole address. Headers must arrive in 5 s, the request in 10 s, a TLS handshake in 10 s.
 
 ### Reaching it over SSH
 

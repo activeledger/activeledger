@@ -102,8 +102,12 @@ export interface AgentConfig {
   tls: TlsConfig;
   /** Connections held at once, from all addresses; more are closed at once */
   maxConnections: number;
-  /** Connections (and TLS handshakes) held at once from one client address; a trusted proxy is not limited by this */
+  /** Connections (and TLS handshakes) held at once from one client address (an IPv6 prefix, see ipv6PrefixBits); loopback, a trusted proxy and an address that recently signed in are not limited by this */
   maxConnectionsPerAddress: number;
+  /** Of maxConnections, kept for loopback, trusted proxies and addresses that recently signed in */
+  reservedConnections: number;
+  /** IPv6 clients are counted by this prefix (one /64 is usually one site), for the connection and sign-in limits; IPv4 by the whole address */
+  ipv6PrefixBits: number;
 }
 
 /** Skips the start check asks for; they come from command-line flags, never from the config file the agent can be given */
@@ -146,8 +150,10 @@ export const AGENT_DEFAULTS: AgentConfig = {
   updaterTimeoutMs: 10_000,
   updaterSecretFile: "",
   tls: TLS_DEFAULTS,
-  maxConnections: 256,
+  maxConnections: 1024,
   maxConnectionsPerAddress: 32,
+  reservedConnections: 64,
+  ipv6PrefixBits: 64,
 };
 
 const isLocalHostname = (h: string) => h === "localhost" || h === "127.0.0.1" || h === "[::1]";
@@ -195,6 +201,10 @@ export const loginConfigRefusal = (config: AgentConfig): string | undefined => {
   if (!Number.isInteger(config.maxConnectionsPerAddress) || config.maxConnectionsPerAddress < 1 || config.maxConnectionsPerAddress > config.maxConnections) {
     return "maxConnectionsPerAddress must be a whole number from 1 to maxConnections";
   }
+  if (!Number.isInteger(config.reservedConnections) || config.reservedConnections < 0 || config.reservedConnections >= config.maxConnections) {
+    return "reservedConnections must be a whole number from 0 to less than maxConnections";
+  }
+  if (!Number.isInteger(config.ipv6PrefixBits) || config.ipv6PrefixBits < 32 || config.ipv6PrefixBits > 128) return "ipv6PrefixBits must be a whole number from 32 to 128";
   const updater = String(config.updater ?? "");
   if (updater && !path.isAbsolute(updater) && !/^http:\/\/(127\.0\.0\.1|\[::1\]):\d{1,5}$/.test(updater)) {
     return "updater must be an absolute socket path or http://127.0.0.1:<port>";

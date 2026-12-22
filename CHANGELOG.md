@@ -27,8 +27,10 @@
 - A Live feed opened in a passkey session ends when that session ends (sign out, idle, 8 hours), not an hour later.
 - A passkey session's 15-minute idle limit now runs from the owner's last click, key press, touch or approval. The
   page's own refreshes no longer keep it open, so an unattended tab is signed out.
-- New agent settings `maxConnections` (default 256) and `maxConnectionsPerAddress` (default 32) cap the connections
-  and TLS handshakes the agent holds, in all and from one address.
+- New agent settings `maxConnections` (default 1024) and `maxConnectionsPerAddress` (default 32) cap the connections
+  and TLS handshakes the agent holds, in all and from one address; `reservedConnections` (64) keeps places for
+  loopback, trusted proxies and addresses that signed in recently. IPv6 clients are counted by prefix
+  (`ipv6PrefixBits`, default 64) for these and the sign-in limits.
 - The agent's audit log keeps the first 20 of each kind of unauthenticated refusal and failed sign-in a day and counts
   the rest in an hourly `refused.count` entry, so a flood cannot write an entry per request.
 
