@@ -24,20 +24,25 @@
 import { AsyncLocalStorage } from "async_hooks";
 
 /**
- * Which transaction's contract code is running, so an unhandled rejection can
- * be put down to the one transaction whose contract caused it.
+ * Which transaction's work is running, so an unhandled rejection can be put
+ * down to the one transaction that made it.
  *
- * The VM runs every call into a contract (constructor, verify, vote, commit,
- * reconcile, post process, read, and every property the host reads from it)
- * inside runAsTransaction. The umid then follows the contract's own promises,
- * awaits and timers. Node runs an unhandledRejection listener in the async
- * context the promise was rejected in (created in, with
- * --no-async-context-frame), so the listener reads the umid with
- * transactionOfRejection(). A promise from a contract in another realm is the
- * same: the context is Node's, not the realm's.
+ * The network worker runs each transaction's protocol (start, and the
+ * broadcasts it takes) inside runAsTransaction, and the VM runs every call
+ * into a contract (constructor, verify, vote, commit, reconcile, post process,
+ * read, and every property the host reads from it) inside it too. A listener a
+ * contract adds to the shared event emitter runs under the umid of the
+ * transaction that added it, whichever transaction emits (vm.ts
+ * contractEmitter). The umid then follows promises, awaits, timers and I/O
+ * callbacks. Node runs an unhandledRejection listener in the async context the
+ * promise was rejected in (created in, with --no-async-context-frame), so the
+ * listener reads the umid with transactionOfRejection(). A promise from a
+ * contract in another realm is the same: the context is Node's, not the realm's.
  *
- * The store is this module's own and is not on globalThis: contract code runs
- * in this process and must not be able to name another transaction.
+ * The store is private to this module and not on globalThis, so contract code
+ * cannot reach it. The contract security scan refuses changes to built-ins
+ * (prototype, Promise, Object and the like); code it does not scan (the
+ * default namespace, modules a namespace policy allows) is not covered by that.
  */
 const owner = new AsyncLocalStorage<string>();
 
