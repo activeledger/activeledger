@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+### Added
+- **Owner roles in the node dashboard.** Besides `read` (view) and `approve`, an owner can have `entry` (copy this
+  node's entry), `update` (propose, start and cancel updates) and `owners` (invite, remove and change owners). The agent
+  checks the roles on every route and answers `403` with the reason, written as `permission.denied`; the page hides what
+  an owner cannot use. Only owners with `approve` count towards a threshold. See `docs/guide/dashboard/owners.md`.
+- **Owners card.** Lists owners with their roles, whether the host confirmed them, and their last sign-in (address
+  redacted); makes invites with chosen roles and a validity of 1 to 24 hours, shows the code once as a link and as text,
+  lists open invites and revokes them; changes an owner's roles and removes an owner (`owner.roles`, `owner.remove`),
+  each through an approval.
+
+### Changed
+- The claim gives every role. A new invite gives `read` only unless it names more roles.
+- `agent/passkeys.json` and `owner/owners.json` gain `"rolesVersion": 2`. A file without it keeps its owners' rights
+  (`read` reads as `read` and `entry`; `approve` also as `update` and `owners`).
+- `/o/updates/*` need the `update` role instead of `approve`; cancelling an approval takes `approve` or the action's
+  role.
+- `owner.remove` and `owner.roles` are in the action windows' default list.
+
 ### Fixed
 - **An unhandled rejection fails only the transaction it came from.** A contract phase written as
   `new Promise(async (resolve, reject) => { ... throw ... })` turns the throw into an unhandled rejection, and that phase

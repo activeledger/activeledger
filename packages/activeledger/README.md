@@ -172,8 +172,9 @@ owners approve in the page.
 
 - **Off by default.** Nothing runs until you set `dashboard.enabled` in the node's config and start the agent.
 - **Owner-signed.** Owners sign in with a passkey (face, fingerprint or device code), or a key kept in the browser.
-  The first owner claims the node with a one-time code; more owners join by invite. Every request is checked and
-  written to a hash-chained audit log.
+  The first owner claims the node with a one-time code; more owners join by an invite link, with roles such as view
+  only, or view and updates ([Owners and permissions](https://activeledger.github.io/activeledger/dashboard/owners/)). Every request is checked
+  against the owner's roles and written to a hash-chained audit log.
 - **HTTPS with a local CA.** The agent can make its own small certificate authority, limited to the node's own names
   and addresses. You trust it once on each device and the page opens with no warning, with no domain or proxy needed.
   Or keep it on loopback and use an SSH tunnel.

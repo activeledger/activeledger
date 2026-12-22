@@ -1006,3 +1006,37 @@ network. What it asked for, as built:
   the WebAuthn checks an owner may need to tell apart); any other is `passkey not accepted`. The learned set of up to
   128 reasons is removed.
 
+
+## Owner roles, invites and owner changes from the dashboard (unreleased)
+
+Owners asked for invite codes from the page and for basic permissions (read only, no updates). Built in
+`packages/agent` with an Owners card on Status; the guide page is `docs/guide/dashboard/owners.md`.
+
+- Decision: the roles extend the existing `roles` list rather than adding a second permission model: `read` (shown as
+  view), `entry`, `update`, `approve`, `owners`. They are flags, not levels; `read` is every owner's floor. The pinned
+  owner line above (`roles: read|approve`) now takes these five.
+- Decision: every route is checked by the agent, sessions and signed requests alike; a refusal is `403` with the
+  reason and the roles that would do, and `permission.denied` in the audit log through the existing collapsed class
+  (first of an owner, route and reason in a minute, then the repeat count). No new limiter.
+- Decision: only `approve` counts towards a threshold. `update` and `owners` let an owner begin (and run, and cancel)
+  the actions of their kind; their own grant is signed and kept but adds no person. An approver who loses `approve`
+  during the cancel window no longer counts at apply.
+- Decision: `entry` gates `GET /o/entry` (copy our entry). No route writes an entry; one added later takes this role.
+- Decision: backward compatibility by a file marker, `rolesVersion: 2`, in `passkeys.json` and `owners.json`. Without
+  it, `read` reads as `read`+`entry`, and `approve` as `update`+`approve`+`owners`, which is what those roles allowed;
+  the new names are not taken from such a file. An older agent drops the new names and the marker.
+- Decision: the claim gives every role; a new invite gives `read` only unless it names more.
+- Decision: invites take `params.hours` (1 to 24), carry the approval id as their id, are listed without code or hash,
+  are revoked without an approval (it only takes access away; `invite.revoke` is logged), and the code is compared with
+  each held hash in constant time. They stay in memory; a restart ends them.
+- Decision: the invite code is shown once in the page as `/#invite=<code>`: the fragment is not sent to the agent, and
+  the page takes it out of the address bar on load.
+- Decision: `owner.remove` and `owner.roles` are approval actions with the `owners` role, refused when they would leave
+  no owner with `approve` or none with `owners`, checked at begin and at apply. Giving `approve` follows the invite rule
+  (highest threshold, capped at the approvers there are); taking it away, or removing an approver, is capped at the
+  approvers other than the target, so a lost approver can be removed. With two approvers either can remove the other;
+  this is an accepted trade, noted in the security page.
+- Decision: `owner.remove` and `owner.roles` join `owner.invite` in the action windows' default list.
+- Decision: the Owners card shows the last sign-in address redacted (IPv4 /16, IPv6 /32), from memory since the agent
+  started; no address is written to disk for it.
+- Not yet: adding a second passkey to an owner from the dashboard; `owners.json` keys are still changed on the host.

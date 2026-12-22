@@ -75,6 +75,7 @@ nav:
       - Install with one command: dashboard/install.md
       - Using the dashboard: dashboard/using.md
       - Sign-in and approvals: dashboard/signin.md
+      - Owners and permissions: dashboard/owners.md
       - Updates: dashboard/updates.md
       - Reaching it from another device: dashboard/remote.md
       - What it can and cannot do: dashboard/security.md
