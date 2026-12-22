@@ -1445,7 +1445,7 @@ describe("Node agent passkeys and approvals", () => {
       fs.writeFileSync(file + STORE_LOCK_SUFFIX, `${process.pid} ${Date.now()}`);
       let t = Date.now();
       expect(() => lockStore(file, () => (t += 1000))).to.throw(/locked by pid/);
-      // A stale lock replaced by a live writer after it was judged is left alone (compared by inode before removal)
+      // A stale lock replaced by a live writer after it was judged is left alone (compared by inode and content before removal, as ext4 reuses inodes)
       fs.writeFileSync(file + STORE_LOCK_SUFFIX, `${process.pid} 0`);
       let calls = 0;
       const swap = () => {

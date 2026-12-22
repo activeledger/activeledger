@@ -201,7 +201,8 @@ const pidRunning = (pid: number): boolean => {
 
 /**
  * Takes the store's lock, waiting up to `waitMs` (the CLI: STORE_LOCK_WAIT_MS; the agent: 0, so its event loop never
- * waits); returns its release. A stale lock is removed, only if it is still the same file (inode) that was judged.
+ * waits); returns its release. A stale lock is removed, only if it is still the same file (inode and content) that was
+ * judged: a file system such as ext4 can give a lock created after the judged one was removed the same inode.
  */
 export const lockStore = (file: string, now: () => number = Date.now, waitMs = STORE_LOCK_WAIT_MS): (() => void) => {
   const lock = file + STORE_LOCK_SUFFIX;
@@ -217,18 +218,19 @@ export const lockStore = (file: string, now: () => number = Date.now, waitMs = S
     } catch (e: any) {
       if (e?.code !== "EEXIST") throw e;
     }
-    let holder: { pid: number; at: number; ino: number } | undefined;
+    let holder: { pid: number; at: number; ino: number; text: string } | undefined;
     try {
       const ino = fs.statSync(lock).ino;
-      const [pid, at] = fs.readFileSync(lock, "utf8").split(" ").map(Number);
-      holder = { pid, at, ino };
+      const text = fs.readFileSync(lock, "utf8");
+      const [pid, at] = text.split(" ").map(Number);
+      holder = { pid, at, ino, text };
     } catch {
       continue; // Released while it was read
     }
     if (!Number.isInteger(holder.pid) || !pidRunning(holder.pid) || !(now() - holder.at < STORE_LOCK_STALE_MS)) {
       try {
         // Only the lock that was judged stale: another writer may have replaced it since
-        if (fs.statSync(lock).ino === holder.ino) fs.rmSync(lock, { force: true });
+        if (fs.statSync(lock).ino === holder.ino && fs.readFileSync(lock, "utf8") === holder.text) fs.rmSync(lock, { force: true });
       } catch {
         // Already gone
       }
