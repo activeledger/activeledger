@@ -209,7 +209,7 @@ describe("Lock queue order (build 51400)", () => {
     });
 
     describe("waiting on a higher umid from another entry node", () => {
-      // A holder from node n1, and a waiter that has queued for 1.5 s
+      // A holder from node n1, and a waiter that has queued for 4 s
       const scenario = (build: number, holderUmid: number, waiterUmid: number, waiterOrigin: string) => {
         for (const [stream, lock] of Object.entries(Locker.getLocks())) Locker.release(stream, lock.umid);
         ActiveOptions.set("build", build);
@@ -220,13 +220,13 @@ describe("Lock queue order (build 51400)", () => {
         arrive(host, { ...transfer(umid(holderUmid), 0, 1), $origin: "n1" });
         const waiter = { ...transfer(umid(waiterUmid), 1, 2), $origin: waiterOrigin, $broadcast: true };
         arrive(host, waiter);
-        host.busyLocksQueue.internal[0].queuedAt = Date.now() - 1500;
+        host.busyLocksQueue.internal[0].queuedAt = Date.now() - 4000;
         host.lastQueueScan = 0;
         host.processQueue();
         return { queued: host.busyLocksQueue.internal.length, error: waiter.$nodes?.me?.error };
       };
 
-      it("gives up after 1 s from 51400 (IBL01), so waits cannot form a cycle", () => {
+      it("gives up after lockOrder.yieldMs (3 s) from 51400 (IBL01), so waits cannot form a cycle", () => {
         expect(scenario(Host.LOCK_ORDER_BUILD, 0x90, 0x10, "n2")).to.deep.equal({ queued: 0, error: "IBL01" });
       });
 
@@ -261,7 +261,7 @@ describe("Lock queue order (build 51400)", () => {
         arrive(host, { ...transfer(umid(0x90), 0, 1), $origin: "n1" });
         const own = { ...transfer(umid(0x10), 1, 2, { internal: false }), $origin: "me", $nodes: { n2: { vote: true } } };
         arrive(host, own);
-        host.busyLocksQueue.internal[0].queuedAt = Date.now() - 1500;
+        host.busyLocksQueue.internal[0].queuedAt = Date.now() - 4000;
         host.lastQueueScan = 0;
         host.processQueue();
         expect(host.busyLocksQueue.internal.length).to.equal(0);
@@ -321,7 +321,7 @@ describe("Lock queue order (build 51400)", () => {
 
     it("reads lockOrder.yieldMs and lockOrder.overtakeMs, with defaults", () => {
       ActiveOptions.set("lockOrder", undefined);
-      expect(lockOrderTimings()).to.deep.equal({ yieldMs: 1000, overtakeMs: 3500 });
+      expect(lockOrderTimings()).to.deep.equal({ yieldMs: 3000, overtakeMs: 3500 });
       ActiveOptions.set("lockOrder", { yieldMs: 2000, overtakeMs: 4000 });
       expect(lockOrderTimings()).to.deep.equal({ yieldMs: 2000, overtakeMs: 4000 });
     });

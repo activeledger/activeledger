@@ -140,7 +140,7 @@ const QUEUE_MAX_WAIT_MS = Number(process.env.AL_QUEUE_MAX_WAIT_MS || 7_000);
 // this, it waits the full time only for a lower umid holder too, so every
 // long wait points from a higher umid to a lower one and waits cannot go
 // round between nodes.
-const LOCK_ORDER_YIELD_DEFAULT_MS = 1_000;
+const LOCK_ORDER_YIELD_DEFAULT_MS = 3_000;
 const LOCK_ORDER_OVERTAKE_DEFAULT_MS = QUEUE_MAX_WAIT_MS / 2;
 
 /**
