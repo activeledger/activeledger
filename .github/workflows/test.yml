@@ -50,7 +50,7 @@ jobs:
         run: |
           for target in definitions logger utilities httpd options storage \
                         crypto activesync activep2p query contracts protocol \
-                        network toolkits ledger restore hybrid; do
+                        network toolkits ledger restore hybrid agent updater; do
             echo "::group::build:$target"
             npm run "build:$target"
             echo "::endgroup::"
