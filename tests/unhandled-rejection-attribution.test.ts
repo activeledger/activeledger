@@ -143,6 +143,9 @@ describe("Unhandled rejection attribution (Activeprotocol)", () => {
               const kind = this.transactions.$entry;
               if (kind === "throw") throw new Error("thrown in vote executor");
               if (kind === "reject") return reject("rejected properly");
+              // A listener on the shared emitter that rejects when it runs; "ping" makes another contract run it
+              if (kind === "listen") this.eventEmitter.on("rej-test-ping", () => Promise.reject(new Error("listener of " + this.umid)));
+              if (kind === "ping") this.eventEmitter.emit("rej-test-ping");
               resolve(true);
             });
           }
@@ -202,6 +205,22 @@ describe("Unhandled rejection attribution (Activeprotocol)", () => {
         { ok: true },
       ]);
       umids.forEach((umid) => machine.destroy(umid));
+    });
+
+    it("runs a contract's listener as its own transaction whoever emits, and drops it when destroyed", async () => {
+      const machine = new VirtualMachine("localhost:5259", {} as any, {} as any);
+      const emitter: any = (machine as any).emitter;
+      const before = emitter.listenerCount("rej-test-ping");
+      await start(machine, "la", "listen");
+      await start(machine, "lb", "ping");
+      expect(await outcome(machine.vote({}, "la") as Promise<unknown>)).to.deep.equal({ ok: true });
+      expect(emitter.listenerCount("rej-test-ping")).to.equal(before + 1);
+      // lb's contract emits; the rejection is la's listener's, so it is la's
+      expect(await outcome(machine.vote({}, "lb") as Promise<unknown>)).to.deep.equal({ ok: true });
+      expect(await rejections(1)).to.deep.equal([{ umid: "la", message: "listener of la" }]);
+      machine.destroy("la");
+      expect(emitter.listenerCount("rej-test-ping")).to.equal(before);
+      machine.destroy("lb");
     });
 
     it("puts a throw in a commit executor down to that transaction only", async () => {

@@ -587,6 +587,8 @@ export class VirtualMachine
       }
       const execution = this.executions[umid];
       const instance = this.smartContracts[umid];
+      // The listeners this contract added go with it (a newer run of the same umid keeps its own)
+      if (instance) this.dropListeners(this.contractListeners.get(instance));
       setTimeout(() => {
         if (execution) {
           // A hybrid may run the same umid again (dry-run vote, then the
@@ -746,6 +748,9 @@ export class VirtualMachine
         ActiveLogger.error({ umid: payload.umid, id, error }, "Event row not written")
     );
 
+    // The listeners this contract adds to the shared emitter, removed when it is destroyed
+    const listeners: Array<[string, (...args: any[]) => void]> = [];
+
     return Promise.resolve()
       .then(async () => {
         // Initialise Contract into VM
@@ -774,7 +779,7 @@ export class VirtualMachine
           contractData,
           payload.signatures,
           payload.key,
-          this.contractEmitter(),
+          this.contractEmitter(payload.umid, listeners),
           this.selfHost,
         ];
 
@@ -863,6 +868,7 @@ export class VirtualMachine
           payload.umid,
           this.smartContracts[payload.umid]
         );
+        this.contractListeners.set(this.smartContracts[payload.umid], listeners);
 
         // Set the maximum timeout for this contract execution
         this.maxTimeout = new Date();
@@ -871,6 +877,8 @@ export class VirtualMachine
         );
       })
       .catch(async (e) => {
+        // A contract that did not start keeps no listeners
+        this.dropListeners(listeners);
         // What contract code threw or rejected with: a JSON log line takes no code from it
         JsonLog.fromContract(e);
         // Rethrow a formatted exception
@@ -1270,22 +1278,33 @@ export class VirtualMachine
    *
    * @private
    */
-  private contractEmitter(): EventEmitter {
+  private contractEmitter(umid?: string, listeners: Array<[string, (...args: any[]) => void]> = []): EventEmitter {
     const emitter = this.emitter;
     const bound = new WeakMap<Function, Function[]>();
     const add = (method: "on" | "once") => (event: string, listener: (...args: any[]) => void) => {
-      // With JSON log lines on, a listener added by contract code also logs as the contract's
-      const wrapped = JsonLog.bind(bindToContext(listener));
+      // Not a function: refused by the emitter as it always was
+      if (typeof listener !== "function") return emitter[method](event, listener), facade;
+      // With JSON log lines on, a listener added by contract code also logs as the contract's.
+      // Whichever transaction emits, the listener runs as the one that added it, so what it
+      // leaves unhandled is put down to that transaction (see rejections.ts)
+      const wrapped = JsonLog.bind(
+        bindToContext(umid === undefined ? listener : (...args: any[]) => runAsTransaction(umid, () => listener(...args)))
+      );
       const list = bound.get(listener) || [];
       list.push(wrapped);
       bound.set(listener, list);
+      listeners.push([event, wrapped]);
       emitter[method](event, wrapped);
       return facade;
     };
     const remove = (event: string, listener: (...args: any[]) => void) => {
       // One registration, the latest, as an EventEmitter does
       const wrapped = (bound.get(listener) || []).pop();
-      if (wrapped) emitter.removeListener(event, wrapped as any);
+      if (wrapped) {
+        emitter.removeListener(event, wrapped as any);
+        const at = listeners.findIndex(([e, w]) => e === event && w === wrapped);
+        if (at !== -1) listeners.splice(at, 1);
+      }
       return facade;
     };
     const facade: any = Object.freeze({
@@ -1297,6 +1316,14 @@ export class VirtualMachine
       emit: (event: string, ...args: unknown[]) => emitter.emit(event, ...args),
     });
     return facade;
+  }
+
+  /** Listeners a contract added to the shared emitter, by the contract as the VM holds it */
+  private contractListeners = new WeakMap<object, Array<[string, (...args: any[]) => void]>>();
+
+  private dropListeners(listeners?: Array<[string, (...args: any[]) => void]>): void {
+    if (!listeners) return;
+    for (const [event, wrapped] of listeners.splice(0)) this.emitter.removeListener(event, wrapped);
   }
 
   /**
