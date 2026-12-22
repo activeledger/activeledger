@@ -131,7 +131,7 @@ const MAX_POST_BYTES = 64 * 1024;
 const BREAK_GLASS_MAX_MS = 24 * 3600_000;
 
 /** Routes that take a JSON body by POST: passkey login, claim, invite, and step-up approvals */
-const POST_ROUTES = new Set([
+export const POST_ROUTES = new Set([
   "/o/auth/claim/begin",
   "/o/auth/claim/finish",
   "/o/auth/invite/begin",
@@ -1288,6 +1288,18 @@ export class AgentServer {
   }
 
   /**
+   * The roles, any one of which lets a signed-in owner use a POST route with
+   * this body. Empty only for the sign-in routes and logout, which change no
+   * more than the caller's own session.
+   */
+  public postPermission(pathname: string, body: any): OwnerRole[] {
+    if (pathname.startsWith("/o/approve/")) return this.approvals.permission(pathname, body);
+    if (pathname.startsWith("/o/updates/")) return ["update"];
+    if (pathname.startsWith("/o/owners/")) return ["owners"];
+    return [];
+  }
+
+  /**
    * The passkey and approval routes: POST with a JSON body of at most
    * MAX_POST_BYTES, sent with a Content-Length, from a page of this agent
    * (an Origin header is required). Login, claim and invite need no
@@ -1338,13 +1350,7 @@ export class AgentServer {
       return this.send(res, 401, { error: "sign in with a passkey first" });
     }
     // One gate for every route that begins, grants, cancels or runs an approval or an update, or manages invites
-    const allowed: OwnerRole[] = pathname.startsWith("/o/approve/")
-      ? this.approvals.permission(pathname, body, s.owner)
-      : pathname.startsWith("/o/updates/")
-        ? ["update"]
-        : pathname.startsWith("/o/owners/")
-          ? ["owners"]
-          : [];
+    const allowed = this.postPermission(pathname, body);
     if (allowed.length && !allowed.some((r) => s.owner.roles.includes(r))) {
       return this.denied(res, { label: s.owner.label, keyHash: s.owner.keyHash, via: "session" }, method, pathname, allowed);
     }

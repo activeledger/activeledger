@@ -11,7 +11,7 @@ import { OwnerRole } from "../packages/agent/src/auth";
 import { PasskeyStore } from "../packages/agent/src/login";
 import { OWNER_CANCEL_SECONDS } from "../packages/agent/src/approve";
 import { writePublicConfig } from "../packages/agent/src/publicconfig";
-import { AgentServer, redactEntry } from "../packages/agent/src/server";
+import { AgentServer, POST_ROUTES, redactEntry } from "../packages/agent/src/server";
 import { SoftAuthenticator } from "./helpers/soft-authenticator";
 import { parseActionWindows } from "../packages/agent/src/windows";
 
@@ -233,23 +233,20 @@ describe("Node agent owner chains", () => {
     expect((await call("/o/approve/begin", { body: { action: "owner.remove", target: "B", params: { keyHash: B.keyHash } }, cookie: A.cookie })).status).to.equal(200);
   });
 
-  it("lets the owner a removal or role change is about cancel it, and gives it a cancel window of at least ten seconds", async function () {
+  it("does not let the owner a removal or role change is about cancel it, and gives it a cancel window of at least ten seconds", async function () {
     this.timeout(20000);
     const A = { cookie: aCookie, auth: a };
-    const R = await invite(A, "R", ["read"]);
-    const S = await invite(A, "S", ["read"]);
+    const R = await invite(A, "R", ["read", "entry"]);
     config.approvalCancelSeconds = 0;
     try {
-      const change = await approve(A.cookie, A.auth, { action: "owner.roles", target: "R", params: { keyHash: R.keyHash, roles: ["read", "entry"] } });
+      const change = await approve(A.cookie, A.auth, { action: "owner.roles", target: "R", params: { keyHash: R.keyHash, roles: ["read"] } });
       expect(change.body.approval.state).to.equal("approved");
       expect(Date.parse(change.body.approval.applyAfter) - Date.now()).to.be.within((OWNER_CANCEL_SECONDS - 2) * 1000, (OWNER_CANCEL_SECONDS + 2) * 1000);
-      // Another view-only owner may not cancel it
-      const other = await call("/o/approve/cancel", { body: { id: change.body.approval.id }, cookie: S.cookie });
-      expect(other.status).to.equal(403);
-      // The owner it is about may
+      // The window is for the other owners: the owner it is about cannot veto it
       const own = await call("/o/approve/cancel", { body: { id: change.body.approval.id }, cookie: R.cookie });
-      expect(own.status, JSON.stringify(own.body)).to.equal(200);
-      expect(own.body.approval).to.deep.include({ state: "cancelled", endedBy: { keyHash: R.keyHash, label: "R" } });
+      expect(own.status).to.equal(403);
+      const removal = await approve(A.cookie, A.auth, { action: "owner.remove", target: "R", params: { keyHash: R.keyHash } });
+      expect((await call("/o/approve/cancel", { body: { id: removal.body.approval.id }, cookie: R.cookie })).status).to.equal(403);
       // An action that is not an owner change keeps the configured window
       const noop = await approve(A.cookie, A.auth, { action: "test-noop", target: "node" });
       expect(Date.parse(noop.body.approval.applyAfter)).to.be.at.most(Date.now() + 1000);
@@ -258,6 +255,17 @@ describe("Node agent owner chains", () => {
     }
   });
 
+  it("names at least one role for every POST route that changes more than the caller's own session", async function () {
+    this.timeout(20000);
+    const A = { cookie: aCookie, auth: a };
+    const R = await invite(A, "R", ["read"]);
+    const removal = await approve(A.cookie, A.auth, { action: "owner.remove", target: "R", params: { keyHash: R.keyHash } });
+    const id = removal.body.approval.id;
+    const bodies = [undefined, {}, { id }, { id: "ap_unknown" }, { action: "owner.remove" }, { action: "nonsense" }, { credential: {} }];
+    const routes = [...POST_ROUTES].filter((r) => !r.startsWith("/o/auth/"));
+    expect(routes).to.include.members(["/o/approve/begin", "/o/approve/finish", "/o/approve/cancel", "/o/approve/apply", "/o/updates/start", "/o/owners/invite/revoke"]);
+    for (const route of routes) for (const body of bodies) expect(agent.postPermission(route, body), `${route} ${JSON.stringify(body)}`).to.not.be.empty;
+  });
   it("shows client addresses in the audit log in full only to owners with the owners role", async function () {
     this.timeout(20000);
     const A = { cookie: aCookie, auth: a };

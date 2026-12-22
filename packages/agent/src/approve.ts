@@ -57,7 +57,7 @@ const MAX_RECORDS = 64;
 /** Ended approvals stay in the list this long */
 const ENDED_SHOWN_MS = 10 * 60_000;
 const MAX_PARAMS_BYTES = 2048;
-/** The shortest cancel window an owner removal or role change has, whatever approvalCancelSeconds says, so the owner it is about has time to cancel it */
+/** The shortest cancel window an owner removal or role change has, whatever approvalCancelSeconds says, so the other owners have time to see it and cancel it */
 export const OWNER_CANCEL_SECONDS = 10;
 
 export type ApprovalState = "pending" | "approved" | "cancelled" | "used" | "expired";
@@ -308,7 +308,7 @@ export class Approvals {
    * body: beginning or applying an action needs the action's own permission
    * (ACTION_PERMISSION); joining one, `approve`; cancelling, either.
    */
-  public permission(route: string, body: any, owner?: PasskeyOwner): OwnerRole[] {
+  public permission(route: string, body: any): OwnerRole[] {
     const record = typeof body?.id === "string" ? this.records.get(body.id) : undefined;
     switch (route) {
       case "/o/approve/begin":
@@ -318,8 +318,6 @@ export class Approvals {
         return issued?.bound.record ? [actionPermission(issued.bound.record.action)] : ["approve"];
       }
       case "/o/approve/cancel":
-        // The owner a removal or role change is about may cancel it whatever its roles: none needed
-        if (record && (record.action === "owner.remove" || record.action === "owner.roles") && owner && record.params.keyHash === owner.keyHash) return [];
         return record ? [...new Set<OwnerRole>(["approve", actionPermission(record.action)])] : ["approve"];
       default:
         return [record ? actionPermission(record.action) : "approve"];
@@ -374,8 +372,8 @@ export class Approvals {
 
   /** The role check for a route (see permission); the agent's gate makes the same check first, and audits it */
   private ownerRefusal(owner: PasskeyOwner, route: string, body: any): Reply | undefined {
-    const allowed = this.permission(route, body, owner);
-    if (allowed.length && !allowed.some((r) => owner.roles.includes(r))) return error(403, permissionText(allowed), { permission: allowed });
+    const allowed = this.permission(route, body);
+    if (!allowed.some((r) => owner.roles.includes(r))) return error(403, permissionText(allowed), { permission: allowed });
     return undefined;
   }
 

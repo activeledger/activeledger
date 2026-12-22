@@ -48,7 +48,7 @@ An owner with `read` only cannot change anything, but sees a lot. Give `read` to
 - the approvals list: every open approval's action, target, version, hash and the labels of the owners who granted it;
 - the Updates tab: installed and offered releases and the updater's log.
 
-They do not see the Owners card, invite codes, or the entry; they cannot begin, grant, cancel or run anything, except cancel a removal or role change about themselves.
+They do not see the Owners card, invite codes, or the entry; they cannot begin, grant, cancel or run anything.
 
 `entry` is a convenience role, not a confidentiality boundary. What `GET /o/entry` adds to what a view-only owner sees is the node's host address as its neighbours know it and the full public keys (identity and attest). The node's port, build and role are in `GET /o/config`, and the hash of its identity key is in every approval record. Public keys are public by design, and the address is the one the node's neighbours already use; `entry` keeps the **Copy our entry** button for those who hand the entry on.
 
@@ -88,7 +88,7 @@ In the Owners card, **Change** on an owner opens its roles. **Approve new roles*
 - New roles apply from the owner's next request; their sessions stay open.
 - A removed owner's passkey stops working, and their sessions and Live views end at once. If the updater pins that passkey (`approvals.approvers`), remove it there on the host as well.
 - A change that would leave no owner with `approve`, or none with `owners`, is refused (409), at begin and again when it runs. So is one that would leave fewer different people with `approve` than the highest threshold set for `owner.invite`, `owner.remove` or `owner.roles` (unless there were fewer already), so the dashboard can still invite and change owners afterwards. To take out an approver in that case, add another first, or remove them on the host. Recover from the host if every such owner is lost: see [Lost owners](signin.md#lost-owners-and-claim-reset).
-- The owner a removal or role change is about may cancel it, whatever their roles.
+- The owner a removal or role change is about cannot cancel it with that standing alone: the cancel window is for the other owners (those with `approve` or `owners`). Otherwise an owner could veto their own removal.
 - Browser keys in `owner/owners.json` are listed but changed on the host only.
 
 ## Thresholds
@@ -97,7 +97,7 @@ The rules for how many owners an action needs are those of [Two owners](signin.m
 
 - An `owner.invite` or `owner.roles` that **gives** `approve` needs the highest threshold configured for any action (2 when `actionWindows` is set), but never more than the number of different people with `approve`.
 - An `owner.remove`, or an `owner.roles` that **takes** `approve` away, needs the same. The owner it is about counts among the people, and their own grant counts too, so they can consent to it. No fewer approvals than configured can take an approver out. If that number cannot be reached because an approver's device is lost, remove them on the host (see [Removing a passkey owner](signin.md#removing-a-passkey-owner)).
-- `owner.remove` and `owner.roles` always have the cancel window (`approvalCancelSeconds`), even when one approval is enough, and never less than 10 seconds even when `approvalCancelSeconds` is lower, so the owner they are about, or any other owner who may cancel, can see the change and cancel it.
+- `owner.remove` and `owner.roles` always have the cancel window (`approvalCancelSeconds`), even when one approval is enough, and never less than 10 seconds even when `approvalCancelSeconds` is lower, so the other owners who may cancel (with `approve` or `owners`) can see the change and cancel it.
 - An approved owner change is checked again when it runs. If the owner's roles are no longer those the approval showed, the owner is gone, or the change would now need more approvals (an approver was added, say), it is refused (409) and needs a new approval.
 - Other changes to roles, and invites without `approve`, need their own threshold (`approvalThresholds["owner.roles"]`, `["owner.invite"]`, 1 when not set).
 - If an approver loses `approve` (or is removed) after granting, while an approval waits in its cancel window, their grant no longer counts and the approval waits for another.

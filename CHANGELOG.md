@@ -19,8 +19,7 @@
 - `/o/updates/*` need the `update` role instead of `approve`; cancelling an approval takes `approve` or the action's
   role.
 - `owner.remove` and `owner.roles` are in the action windows' default list, always have the cancel window (at least 10
-  seconds, whatever `approvalCancelSeconds` says), and are checked again against the current owners when they run. The
-  owner such a change is about may cancel it. A change that would leave fewer people with `approve` than an owner
+  seconds, whatever `approvalCancelSeconds` says), and are checked again against the current owners when they run. A change that would leave fewer people with `approve` than an owner
   change needs is refused.
 - An invite records the person its beginner counts as, and removing an owner points the unconfirmed owners and open
   invites it made at that person, so one approver never counts as two.

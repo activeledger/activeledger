@@ -1054,8 +1054,9 @@ Owners asked for invite codes from the page and for basic permissions (read only
   stays without roles.
 - Decision: an owner change that would leave fewer approver people than the highest owner-action threshold is refused,
   unless there were fewer already.
-- Decision: the owner a removal or role change is about may cancel it with any roles; such a change has a cancel window
-  of at least 10 seconds. The floor is applied at use, not in config validation, so an agent with
+- Decision: the cancel window of a removal or role change is for the other owners (`approve` or `owners`); the owner it
+  is about cannot cancel it on that ground, so nobody can veto their own removal or reduction. Such a change has a
+  cancel window of at least 10 seconds. The floor is applied at use, not in config validation, so an agent with
   `approvalCancelSeconds: 0` still starts.
 - Decision: going back to an older agent and forward again maps roles as for an older file; this is documented, not
   avoided. Keeping the new roles under another key does not help, since an older agent rewrites each owner from the
