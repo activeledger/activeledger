@@ -235,6 +235,98 @@ describe("Host HTTP listener (Activeledger)", () => {
     });
   });
 
+  describe("build notice at start", () => {
+    it("names the build and the level to raise it to when below 51103", () => {
+      const Host = host.constructor;
+      const notice = Host.transactionIdBuildNotice(51000);
+      expect(notice).to.contain("build 51000");
+      expect(notice).to.contain("raise build to 51103 or later");
+      expect(Host.transactionIdBuildNotice(0)).to.contain("build 0");
+    });
+
+    it("says nothing at 51103 or later", () => {
+      const Host = host.constructor;
+      for (const build of [51103, 51300, 51700]) expect(Host.transactionIdBuildNotice(build)).to.equal("");
+    });
+  });
+
+  describe("CORS", () => {
+    let savedCors: any;
+    beforeEach(() => {
+      savedCors = ActiveOptions.get<any>("CORS", undefined);
+    });
+    afterEach(() => {
+      ActiveOptions.set("CORS", savedCors);
+    });
+
+    it("answers * with no Vary while CORS is the default", async () => {
+      for (const value of [undefined, ["*"]]) {
+        ActiveOptions.set("CORS", value);
+        const reply = await request("GET", "/a/locks/check", undefined, { Origin: "https://app.example" });
+        expect(reply.headers["access-control-allow-origin"]).to.equal("*");
+        expect(reply.headers["vary"]).to.equal(undefined);
+      }
+    });
+
+    it("echoes a listed Origin with Vary: Origin", async () => {
+      ActiveOptions.set("CORS", ["https://app.example/", "https://other.example"]);
+      const reply = await request("GET", "/a/locks/check", undefined, { Origin: "https://app.example" });
+      expect(reply.status).to.equal(200);
+      expect(reply.headers["access-control-allow-origin"]).to.equal("https://app.example");
+      expect(reply.headers["vary"]).to.equal("Origin");
+      const preflight = await request("OPTIONS", "/", undefined, { Origin: "https://other.example" });
+      expect(preflight.headers["access-control-allow-origin"]).to.equal("https://other.example");
+      expect(preflight.headers["access-control-allow-methods"]).to.equal("GET, POST");
+    });
+
+    it("allows no origin and warns at start for an empty list or one with no usable origin", async () => {
+      const Host = host.constructor;
+      for (const value of [[], [5, null], [""]]) {
+        ActiveOptions.set("CORS", value);
+        const reply = await request("GET", "/a/locks/check", undefined, { Origin: "https://app.example" });
+        expect(reply.status, JSON.stringify(value)).to.equal(200);
+        expect(reply.headers["access-control-allow-origin"], JSON.stringify(value)).to.equal(undefined);
+        expect(reply.headers["vary"], JSON.stringify(value)).to.equal("Origin");
+        const preflight = await request("OPTIONS", "/", undefined, { Origin: "https://app.example" });
+        expect(preflight.headers["access-control-allow-methods"], JSON.stringify(value)).to.equal(undefined);
+        expect(Host.checkCors().join(" "), JSON.stringify(value)).to.contain("CORS lists no origin");
+      }
+    });
+
+    it("keeps * with no warning when the key is missing or null", async () => {
+      const Host = host.constructor;
+      for (const value of [undefined, null]) {
+        ActiveOptions.set("CORS", value);
+        const reply = await request("GET", "/a/locks/check", undefined, { Origin: "https://app.example" });
+        expect(reply.headers["access-control-allow-origin"], String(value)).to.equal("*");
+        expect(Host.checkCors(), String(value)).to.deep.equal([]);
+      }
+    });
+
+    it("ignores entries that are not origins, with a warning, and uses the rest", async () => {
+      const Host = host.constructor;
+      ActiveOptions.set("CORS", [42, "https://app.example"]);
+      expect(Host.checkCors()).to.deep.equal(["CORS entry 42 is not an origin and is not used"]);
+      const reply = await request("GET", "/a/locks/check", undefined, { Origin: "https://app.example" });
+      expect(reply.headers["access-control-allow-origin"]).to.equal("https://app.example");
+      ActiveOptions.set("CORS", ["*"]);
+      expect(Host.checkCors()).to.deep.equal([]);
+    });
+
+    it("sends no allowance for an Origin that is not listed, or no Origin", async () => {
+      ActiveOptions.set("CORS", ["https://app.example"]);
+      for (const headers of [{ Origin: "https://elsewhere.example" }, {}]) {
+        const reply = await request("GET", "/a/locks/check", undefined, headers);
+        expect(reply.status).to.equal(200);
+        expect(reply.headers["access-control-allow-origin"]).to.equal(undefined);
+        expect(reply.headers["vary"]).to.equal("Origin");
+      }
+      const preflight = await request("OPTIONS", "/", undefined, { Origin: "https://elsewhere.example" });
+      expect(preflight.headers["access-control-allow-origin"]).to.equal(undefined);
+      expect(preflight.headers["access-control-allow-methods"]).to.equal(undefined);
+    });
+  });
+
   describe("GET routing", () => {
     it("lists the held locks and the busy-lock queue", async () => {
       const stream = "L".repeat(64);
@@ -422,6 +514,105 @@ describe("Host HTTP listener (Activeledger)", () => {
         (await request("GET", "/a/status", undefined, { "X-Activeledger-Admin": TOKEN })).text
       );
       expect(withToken).to.have.property("node");
+    });
+  });
+
+  describe("admin routes through a proxy", () => {
+    let savedSecurity: any;
+    beforeEach(() => {
+      savedSecurity = ActiveOptions.get<any>("security", undefined);
+      ActiveOptions.set("security", { ...(savedSecurity || {}), adminToken: undefined });
+    });
+    afterEach(() => {
+      ActiveOptions.set("security", savedSecurity);
+    });
+
+    it("answers a direct loopback call without proxy headers as before", async () => {
+      expect((await request("GET", "/a/hybrid/feeds")).status).to.equal(200);
+    });
+
+    it("refuses a call with proxy headers when no token is set, naming the setting", async () => {
+      for (const header of [
+        "X-Forwarded-For",
+        "X-Forwarded-Host",
+        "X-Forwarded-Proto",
+        "X-Real-IP",
+        "X-Client-IP",
+        "True-Client-IP",
+        "CF-Connecting-IP",
+        "Forwarded",
+        "Via",
+      ]) {
+        const reply = await request("GET", "/a/hybrid/feeds", undefined, { [header]: "203.0.113.9" });
+        expect(reply.status, header).to.equal(403);
+        expect(reply.text, header).to.contain("security.adminToken");
+      }
+      const ban = await request("POST", "/a/hybrid/ban", JSON.stringify({ keyHash: "x" }), {
+        "Content-Type": "application/json",
+        "X-Forwarded-For": "203.0.113.9",
+      });
+      expect(ban.status).to.equal(403);
+    });
+
+    it("refuses a reload with proxy headers when no token is set", async () => {
+      ActiveOptions.set("remote", true);
+      try {
+        const reply = await request("GET", "/a/admin-reload", undefined, { "X-Forwarded-For": "203.0.113.9" });
+        expect(reply.status).to.equal(403);
+        expect(reply.text).to.contain("security.adminToken");
+      } finally {
+        ActiveOptions.set("remote", false);
+      }
+    });
+
+    it("gives the status detail to a direct local reader with trustedProxies set, not with proxy headers", async () => {
+      ActiveOptions.set("security", { ...(savedSecurity || {}), adminToken: undefined, trustedProxies: ["127.0.0.2"] });
+      expect((await request("GET", "/a/hybrid/feeds")).status).to.equal(403);
+      expect(JSON.parse((await request("GET", "/a/status")).text)).to.have.property("node");
+      const proxied = await request("GET", "/a/status", undefined, { "X-Forwarded-For": "203.0.113.9" });
+      expect(JSON.parse(proxied.text)).to.not.have.property("node");
+    });
+
+    it("gives the /a/locks detail with X-Forwarded-For only with the token", async () => {
+      const queued = {
+        running: false,
+        entry: { $umid: "proxied-umid", $tx: { $i: {} }, $sigs: { a: "sig" } },
+        retry: 0,
+        queuedAt: 1,
+      };
+      const saved = host.busyLocksQueue;
+      host.busyLocksQueue = { internal: [], external: [queued] };
+      try {
+        const xff = { "X-Forwarded-For": "203.0.113.9" };
+        const without = JSON.parse((await request("GET", "/a/locks", undefined, xff)).text);
+        expect(without.Q.external[0]).to.deep.equal({ umid: "proxied-umid", running: false, retry: 0, queuedAt: 1 });
+        ActiveOptions.set("security", { ...(savedSecurity || {}), adminToken: "proxy-token" });
+        const withToken = JSON.parse(
+          (await request("GET", "/a/locks", undefined, { ...xff, "X-Activeledger-Admin": "proxy-token" })).text
+        );
+        expect(withToken.Q.external[0].entry.$sigs).to.deep.equal({ a: "sig" });
+      } finally {
+        host.busyLocksQueue = saved;
+      }
+    });
+
+    it("reads any /a/stream document with X-Forwarded-For only with the token", async () => {
+      const body = JSON.stringify({ $streams: ["_design/x"] });
+      const json = { "Content-Type": "application/json", "X-Forwarded-For": "203.0.113.9" };
+      const without = await request("POST", "/a/stream", body, json);
+      expect(without.status).to.equal(403);
+      expect(JSON.parse(without.text)).to.equal("Request not allowed");
+      ActiveOptions.set("security", { ...(savedSecurity || {}), adminToken: "proxy-token" });
+      const wrong = await request("POST", "/a/stream", body, { ...json, "X-Activeledger-Admin": "nope" });
+      expect(wrong.status).to.equal(403);
+      const withToken = await request("POST", "/a/stream", body, { ...json, "X-Activeledger-Admin": "proxy-token" });
+      expect(withToken.status).to.not.equal(403);
+    });
+
+    it("answers a call with proxy headers and the configured token", async () => {
+      ActiveOptions.set("security", { ...(savedSecurity || {}), adminToken: "proxy-token" });
+      const headers = { "X-Forwarded-For": "203.0.113.9", "X-Activeledger-Admin": "proxy-token" };
+      expect((await request("GET", "/a/hybrid/feeds", undefined, headers)).status).to.equal(200);
     });
   });
 

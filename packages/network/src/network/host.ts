@@ -41,7 +41,19 @@ import { HybridApi, LedgerHybridRegistry, recordFailed } from "./hybridApi";
 import { FeedClient, registerHybridRoutes } from "./hybridRoutes";
 import { startHybridP2P } from "./hybridP2P";
 import { TxCounters } from "./txcounters";
-import { HybridBans, adminTokenOk, feedsStatus, hybridStatus, isLocalAdmin, listHybrids } from "./hybridAdmin";
+import {
+  PROXY_HEADERS,
+  HybridBans,
+  adminDetailOk,
+  adminRefusal,
+  adminTokenOk,
+  feedsStatus,
+  hybridStatus,
+  isLocalAdmin,
+  listHybrids,
+  proxyMarked,
+  warnAdminTokenNeeded,
+} from "./hybridAdmin";
 import { STOREVIEW_PREFIX, StoreView } from "./storeview";
 import { Neighbour } from "./neighbour";
 import { ActiveInterfaces } from "./utils";
@@ -1145,6 +1157,23 @@ export class Host extends Home {
   }
 
   /**
+   * The start-up notice for a node whose build is below the level this
+   * release expects (TransactionId.BUILD), or "" when it is at or above it.
+   *
+   * @static
+   * @param {number} build the configured build
+   * @returns {string}
+   */
+  public static transactionIdBuildNotice(build: number): string {
+    const needed = ActiveCrypto.TransactionId.BUILD;
+    if (Number(build) >= needed) return "";
+    return (
+      `build ${build} is below ${needed}: raise build to ${needed} or later on every node ` +
+      `once every node runs 5.11.3 or later (see "Builds" and "Upgrading" in the operator guide)`
+    );
+  }
+
+  /**
    * Should this node run the P2P TCP server (`p2pStreamServer`)
    *
    * @private
@@ -1304,6 +1333,10 @@ export class Host extends Home {
     Neighbour.onHome = (reference) => this.peerHome(reference);
 
     Host.checkTrustedProxies();
+    warnAdminTokenNeeded();
+    Host.checkCors();
+    const buildNotice = Host.transactionIdBuildNotice(ActiveOptions.get<number>("build", 0));
+    if (buildNotice) ActiveLogger.warn(buildNotice);
 
     if (Host.p2pServerWanted()) {
       // Start P2P TCP Server
@@ -1404,6 +1437,8 @@ export class Host extends Home {
         res.writable = false;
       });
       res.writable = true;
+      // For the CORS answer (see corsOrigin); req is only readable here
+      res.origin = req.getHeader("origin");
 
       const headers = {
         "Accept-Encoding": req.getHeader("accept-encoding"),
@@ -1420,7 +1455,7 @@ export class Host extends Home {
         "x-storeview-signature": req.getHeader("x-storeview-signature"),
         "x-storeview-query": req.getQuery() || "",
         // Not a header: which proxy mark the request carried, for /a/storeview/ to refuse it (set below)
-        "x-storeview-via": ["forwarded", "x-forwarded-for", "x-real-ip", "via"].find((h) => req.getHeader(h) !== "") ?? "",
+        "x-storeview-via": PROXY_HEADERS.find((h) => req.getHeader(h) !== "") ?? "",
       };
 
       const method = req.getMethod().toUpperCase();
@@ -3490,7 +3525,7 @@ export class Host extends Home {
             // Network Status Request. This machine and neighbours see the
             // queued entries whole; anyone else sees each one's umid only.
             const full =
-              (this.isLoopback(req.connection.remoteAddress) && adminTokenOk(req.headers)) ||
+              (this.isLoopback(req.connection.remoteAddress) && adminDetailOk(req.headers)) ||
               this.firewallCheck(requester, req.connection.remoteAddress);
             const brief = (q: BusyLockQueue[]) =>
               q.map((v) => ({
@@ -3528,7 +3563,7 @@ export class Host extends Home {
               requester,
               req.headers["x-activeledger-chain"] as string,
               req.connection.remoteAddress,
-              adminTokenOk(req.headers)
+              adminDetailOk(req.headers)
             );
             break;
           case "/a/hello": // Signed neighbour hello
@@ -3548,7 +3583,7 @@ export class Host extends Home {
           case "/a/hybrid/list": // activeledger hybrid list
           case "/a/hybrid/feeds": // activeledger hybrid feeds
             if (!isLocalAdmin(req.connection.remoteAddress, req.headers)) {
-              return this.writeResponse(res, 403, "Forbidden", gzipAccepted);
+              return this.writeResponse(res, 403, adminRefusal(req.connection.remoteAddress, req.headers), gzipAccepted);
             }
             if (req.url === "/a/hybrid/status") {
               const attest = ActiveProtocol.Attestation;
@@ -3598,7 +3633,7 @@ export class Host extends Home {
               !(this.isLoopback(req.connection.remoteAddress) && adminTokenOk(req.headers)) &&
               !this.firewallCheck(requester, req.connection.remoteAddress)
             ) {
-              return this.writeResponse(res, 403, "Forbidden", gzipAccepted);
+              return this.writeResponse(res, 403, adminRefusal(req.connection.remoteAddress, req.headers), gzipAccepted);
             }
             if(!ActiveOptions.get<boolean>("remote", false)) {
               return this.writeResponse(
@@ -3740,7 +3775,7 @@ export class Host extends Home {
           case "/a/hybrid/ban": // activeledger hybrid ban|unban <keyhash>
           case "/a/hybrid/unban": {
             if (!isLocalAdmin(req.connection.remoteAddress, req.headers)) {
-              return this.writeResponse(res, 403, "Forbidden", gzipAccepted);
+              return this.writeResponse(res, 403, adminRefusal(req.connection.remoteAddress, req.headers), gzipAccepted);
             }
             const hash = body?.keyHash;
             const changed =
@@ -3761,12 +3796,14 @@ export class Host extends Home {
           }
           case "/a/stream": // Stream Data Management (Activerestore)
             // This machine and neighbours read any document, as for /a/locks
+            // (a request with proxy headers, only with the admin token)
             response = Endpoints.streams(
               this.dbConnection,
               body,
               this,
               !(
-                this.isLoopback(req.connection.remoteAddress) ||
+                (this.isLoopback(req.connection.remoteAddress) &&
+                  (!proxyMarked(req.headers) || adminTokenOk(req.headers))) ||
                 this.firewallCheck(requester, req.connection.remoteAddress)
               )
             );
@@ -3890,14 +3927,16 @@ export class Host extends Home {
 
     res.cork(() => {
       res.writeStatus(`${statusCode}`);
-      res.writeHeader("Access-Control-Allow-Origin", "*");
+      const allowOrigin = Host.corsOrigin(res.origin);
+      if (allowOrigin) res.writeHeader("Access-Control-Allow-Origin", allowOrigin);
+      if (allowOrigin !== "*") res.writeHeader("Vary", "Origin");
       res.writeHeader("X-Content-Type-Options", "nosniff");
       res.writeHeader("X-Frame-Options", "DENY");
       res.writeHeader("Strict-Transport-Security", "max-age=63072000; includeSubDomains; preload");
       res.writeHeader("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none';");
 
       for (const [name, value] of Object.entries(extraHeaders)) res.writeHeader(name, value);
-      if (cors) {
+      if (cors && allowOrigin) {
         res.writeHeader("Access-Control-Allow-Methods", "GET, POST");
         res.writeHeader("Access-Control-Allow-Headers", "*");
       }
@@ -3911,6 +3950,57 @@ export class Host extends Home {
         res.writable = false;
       }
     });
+  }
+
+  /**
+   * The usable origins of the `CORS` list in the configuration, normalised
+   * (trimmed, lower case, no trailing "/"). A missing or null key counts as
+   * ["*"]; entries that are not text are not used, and a list with no usable
+   * entry allows no origin.
+   *
+   * @private
+   * @static
+   * @returns {{ allowed: string[]; unused: unknown[]; empty: boolean }}
+   */
+  private static corsList(): { allowed: string[]; unused: unknown[]; empty: boolean } {
+    const configured = ActiveOptions.get<any>("CORS", null) ?? ["*"];
+    const entries: unknown[] = Array.isArray(configured) ? configured : [configured];
+    const usable = entries.filter((o): o is string => typeof o === "string" && o.trim() !== "");
+    const unused = entries.filter((o) => !usable.includes(o as string));
+    const allowed = usable.map((o) => o.trim().replace(/\/+$/, "").toLowerCase());
+    return { allowed, unused, empty: allowed.length === 0 };
+  }
+
+  /**
+   * Warns at start about `CORS` entries that are not used, and about a list
+   * with no usable entry (which allows no origin).
+   *
+   * @static
+   * @returns {string[]} the warnings logged
+   */
+  public static checkCors(): string[] {
+    const { unused, empty } = Host.corsList();
+    const warnings = unused.map(
+      (entry) => `CORS entry ${JSON.stringify(entry)} is not an origin and is not used`
+    );
+    if (empty) warnings.push('CORS lists no origin, so no origin is allowed cross-origin; list the origins to allow, or ["*"] for every origin');
+    for (const warning of warnings) ActiveLogger.warn(warning);
+    return warnings;
+  }
+
+  /**
+   * The Access-Control-Allow-Origin to answer with, from the `CORS` list in
+   * the configuration: "*" while the list holds "*" (the default, and a
+   * missing or null key), else the request's Origin when it is listed, else
+   * "" (no header).
+   *
+   * @param {string} [origin] the request's Origin header
+   * @returns {string}
+   */
+  public static corsOrigin(origin?: string): string {
+    const { allowed } = Host.corsList();
+    if (allowed.includes("*")) return "*";
+    return origin && allowed.includes(origin.trim().replace(/\/+$/, "").toLowerCase()) ? origin : "";
   }
 
   /**

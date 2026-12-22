@@ -4,7 +4,19 @@ import * as fs from "fs";
 import * as http from "http";
 import * as os from "os";
 import * as path from "path";
-import { HybridBans, adminTokenOk, feedsStatus, isLocalAdmin, isLoopback, listHybrids } from "../packages/network/src/network/hybridAdmin";
+import {
+  HybridBans,
+  PROXY_HEADERS,
+  adminDetailOk,
+  adminRefusal,
+  adminTokenOk,
+  feedsStatus,
+  isLocalAdmin,
+  isLoopback,
+  listHybrids,
+  viaProxy,
+  warnAdminTokenNeeded,
+} from "../packages/network/src/network/hybridAdmin";
 import { adminHeaders, hybridCommand } from "../packages/activeledger/src/cli/hybrid";
 import { reloadCommand } from "../packages/activeledger/src/cli/reload";
 import { ActiveOptions } from "@activeledger/activeoptions";
@@ -262,5 +274,83 @@ describe("security.adminToken (hybrid admin)", () => {
   it("has the CLI send the token from the configuration", () => {
     ActiveOptions.set("security", { adminToken: "t0ken" });
     expect(adminHeaders()).to.deep.equal(["X-Activeledger-Admin:t0ken"]);
+  });
+});
+
+describe("security.adminToken behind a proxy", () => {
+  let saved: any;
+  beforeEach(() => {
+    saved = ActiveOptions.get<any>("security", undefined);
+  });
+  afterEach(() => {
+    ActiveOptions.set("security", saved);
+  });
+
+  it("keeps direct loopback calls with no proxy mark as before", () => {
+    ActiveOptions.set("security", {});
+    expect(viaProxy({})).to.equal(false);
+    expect(isLocalAdmin("127.0.0.1", {})).to.equal(true);
+    expect(adminRefusal("127.0.0.1", {})).to.equal("Forbidden");
+    expect(warnAdminTokenNeeded()).to.equal(false);
+  });
+
+  it("requires a configured token when the request carries a proxy mark", () => {
+    ActiveOptions.set("security", {});
+    for (const mark of [...PROXY_HEADERS, "PROXY protocol"]) {
+      const headers = { "x-storeview-via": mark };
+      expect(viaProxy(headers), mark).to.equal(true);
+      expect(isLocalAdmin("127.0.0.1", headers), mark).to.equal(false);
+      expect(adminRefusal("127.0.0.1", headers), mark).to.contain("security.adminToken");
+    }
+  });
+
+  it("names the setting only to a loopback caller", () => {
+    ActiveOptions.set("security", { trustedProxies: ["127.0.0.1"] });
+    const headers = { "x-storeview-via": "x-forwarded-for" };
+    expect(adminRefusal("127.0.0.1", headers)).to.contain("security.adminToken");
+    expect(adminRefusal("::1", headers)).to.contain("security.adminToken");
+    expect(adminRefusal("10.0.0.2", headers)).to.equal("Forbidden");
+    expect(adminRefusal(undefined, headers)).to.equal("Forbidden");
+  });
+
+  it("lists the proxy headers it looks for", () => {
+    expect(PROXY_HEADERS).to.include.members([
+      "forwarded",
+      "x-forwarded-for",
+      "x-forwarded-host",
+      "x-forwarded-proto",
+      "x-real-ip",
+      "x-client-ip",
+      "true-client-ip",
+      "cf-connecting-ip",
+      "via",
+    ]);
+  });
+
+  it("requires a configured token when trustedProxies lists a proxy", () => {
+    ActiveOptions.set("security", { trustedProxies: ["127.0.0.1"] });
+    expect(isLocalAdmin("127.0.0.1", {})).to.equal(false);
+    expect(adminRefusal("127.0.0.1", {})).to.contain("security.adminToken");
+    expect(warnAdminTokenNeeded()).to.equal(true);
+    ActiveOptions.set("security", { trustedProxies: [] });
+    expect(isLocalAdmin("127.0.0.1", {})).to.equal(true);
+  });
+
+  it("keeps the status detail for a local reader with trustedProxies set, not for a proxy-marked request", () => {
+    ActiveOptions.set("security", { trustedProxies: ["127.0.0.1"] });
+    expect(adminDetailOk({})).to.equal(true);
+    expect(adminDetailOk({ "x-storeview-via": "x-forwarded-for" })).to.equal(false);
+    ActiveOptions.set("security", { adminToken: "t0ken" });
+    expect(adminDetailOk({})).to.equal(false);
+    expect(adminDetailOk({ "x-activeledger-admin": "t0ken" })).to.equal(true);
+  });
+
+  it("answers a proxied loopback call that sends the configured token", () => {
+    ActiveOptions.set("security", { adminToken: "t0ken", trustedProxies: ["127.0.0.1"] });
+    const headers = { "x-storeview-via": "x-forwarded-for" };
+    expect(isLocalAdmin("127.0.0.1", headers)).to.equal(false);
+    expect(adminRefusal("127.0.0.1", headers)).to.equal("Forbidden");
+    expect(isLocalAdmin("127.0.0.1", { ...headers, "x-activeledger-admin": "t0ken" })).to.equal(true);
+    expect(warnAdminTokenNeeded()).to.equal(false);
   });
 });

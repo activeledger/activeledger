@@ -1052,6 +1052,8 @@ describe("CLIHandler (in-process)", () => {
     const config = (extra: any = {}) => ({
       host: "127.0.0.1:5260",
       configVersion: 1,
+      // At or above 51103, so boot logs no build notice
+      build: 51103,
       chain: { id: 1 },
       cpus: 1,
       neighbourhood: [

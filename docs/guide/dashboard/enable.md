@@ -121,7 +121,7 @@ The browser still talks only to the agent, and every answer still passes the age
 Things to get right:
 
 - **The key is worth an owner key.** The view gives documents as they are stored; the agent takes out client addresses and the like before a browser sees them. Whoever can read `owner/storeview.key` can read the node's databases. The node sets it to mode 0640 at every start and reload, and does not use it if it is a link, belongs to another user, or others can read it. Its group is shared by everyone in that group: where a group id is shared with other users or containers (a common default group, a volume mounted into several containers), set `dashboard.storeViewGroup` to a group only the agent's user is in.
-- **No proxy in between.** The agent's `node` setting must be the node's own loopback address (such as `http://127.0.0.1:5260`). The view refuses a request carrying `Forwarded`, `X-Forwarded-For`, `X-Real-IP` or `Via`, or a PROXY protocol header, and a reverse proxy on the same machine in front of the node API must not pass on `/a/storeview/`.
+- **No proxy in between.** The agent's `node` setting must be the node's own loopback address (such as `http://127.0.0.1:5260`). The view refuses a request carrying `Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Real-IP`, `X-Client-IP`, `True-Client-IP`, `CF-Connecting-IP` or `Via`, or a PROXY protocol header, and a reverse proxy on the same machine in front of the node API must not pass on `/a/storeview/`.
 - **To change the key**, delete `owner/storeview.key` and restart or reload the node. The agent reads the new file on its next request.
 
 ## 4. Start the agent

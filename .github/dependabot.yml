@@ -37,9 +37,10 @@ updates:
         patterns:
           - "@types/*"
 
-  # The workflows pin actions by major version, and a deprecation only
-  # surfaces as a runner warning until the day it becomes an error - Node 20
-  # is already warning on actions/checkout@v4 and actions/setup-node@v4.
+  # The workflows pin each action to a full commit sha, with its version in a
+  # comment; dependabot moves the sha and the comment together. A deprecation
+  # only surfaces as a runner warning until the day it becomes an error, so
+  # these updates are not optional.
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
