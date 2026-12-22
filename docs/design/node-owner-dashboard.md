@@ -993,4 +993,10 @@ network. What it asked for, as built:
   entries). Known limits: naming several pinned keys every minute can use up the keyed reserve (1440 firsts a key a
   day), then only summaries are written; a flood of one reason uses up its own hour. Supersedes the 2026-12-22 line
   above that removed the firsts' reserve.
+- Decision (connection limits, as final): a distributed source can fill the general connection pool, and a signed-in
+  owner's new connection then waits like any other; connections already open keep working (sessions on them too),
+  and the local pool keeps loopback and trusted proxies reachable. `allowFrom`, or a front proxy or firewall, is the
+  stated requirement for a node reachable from the internet (remote.md and security.md use the same words). An
+  agent listening off loopback with `allowFrom` unset warns once at start on stderr, writes `listen.exposed` (address,
+  tls mode, allowFrom unset), and shows `exposedWithoutAllowFrom` in `/o/status` and an Access tile on Status.
 

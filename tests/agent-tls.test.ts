@@ -268,6 +268,35 @@ describe("Node agent HTTPS", () => {
       expect(tlsLogin(tls, 443)).to.deep.equal({ rpId: "node.test", origins: ["https://node.test", "https://tab.node.test"] });
     });
 
+    it("warns once, in the audit log and in status, when it listens off loopback with allowFrom unset", async () => {
+      const dir = nodeDir();
+      const config: AgentConfig = { ...AGENT_DEFAULTS, enabled: true, nodeDir: dir, tls: { ...AGENT_DEFAULTS.tls, mode: "local-ca" } };
+      const agent = new AgentServer(config, UI, SEPARATE_USER);
+      const a = agent as any;
+      const errors: string[] = [];
+      const original = console.error;
+      console.error = (m: string) => void errors.push(m);
+      try {
+        a.listenExposed("127.0.0.1");
+        expect(agent.exposed).to.equal(false);
+        a.listenExposed("192.0.2.10");
+      } finally {
+        console.error = original;
+      }
+      expect(agent.exposed).to.equal(true);
+      expect(errors).to.have.length(1);
+      expect(errors[0]).to.include("WARNING").and.include("192.0.2.10").and.include("allowFrom not set");
+      const entry = agent.audit.read(undefined, 10).entries.find((e) => e.action === "listen.exposed")!;
+      expect(entry.detail).to.include("192.0.2.10").and.include("tls local-ca").and.include("allowFrom not set");
+      // /o/status carries it as exposedWithoutAllowFrom, and the Status page shows it as a tile
+      expect(fs.readFileSync(path.join(__dirname, "../packages/agent/src/server.ts"), "utf8")).to.include("exposedWithoutAllowFrom: agent.exposed");
+      expect(fs.readFileSync(path.join(__dirname, "../packages/agent/src/ui/app.js"), "utf8")).to.include("s.exposedWithoutAllowFrom");
+      // With allowFrom set it is not exposed
+      a.allowFrom = new net.BlockList();
+      a.listenExposed("192.0.2.10");
+      expect(agent.exposed).to.equal(false);
+    });
+
     it("refuses to listen off loopback without tls, even with allowPrivateBind", async () => {
       const dir = nodeDir();
       const config: AgentConfig = { ...AGENT_DEFAULTS, enabled: true, nodeDir: dir, host: "192.168.77.1", allowPrivateBind: true };

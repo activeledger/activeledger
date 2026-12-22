@@ -205,6 +205,7 @@ const render = (d) => {
     tile("Memory available", bytes(memAvail), `Node uses ${bytes(r.rss?.node)}`),
     tile("Load", r.load ? r.load[0] : "–", r.cpus ? `${r.cpus} CPUs` : ""),
     tile("Restarts", r.restarts ? r.restarts.all : "–", r.restarts ? `${r.restarts.auto} automatic` : "No stats file", r.restarts && r.restarts.auto ? "warn" : ""),
+    ...(s.exposedWithoutAllowFrom ? [tile("Access", "Exposed without allowFrom", "Set allowFrom, or a firewall or front proxy", "warn")] : []),
     tile("Log errors", logs.source === "file" ? err : "–", logs.source === "file" ? `${logs.byLevel?.WARN || 0} warnings` : "No log file set", err ? "bad" : ""),
     tile("Uptime", duration(s.uptimeSeconds), "Node process"),
   ].join("");

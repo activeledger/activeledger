@@ -31,6 +31,8 @@
   Status pages. It can take port 443 from a systemd socket.
 
 ### Changed
+- Agent: listening off loopback with `allowFrom` unset prints a warning at start, writes `listen.exposed` to the
+  audit log, and shows `exposedWithoutAllowFrom` in `/o/status` and on the Status page.
 - Agent audit log: `owner.add` says how the key came (`enrolled (claim)`, `enrolled (invite <id>)`,
   `found in file, no enrolment`, `owners file`), so a passkey written into `passkeys.json` directly stands out.
 - Agent approvals: a grant from an owner removed before apply (in the cancel window) no longer counts; the

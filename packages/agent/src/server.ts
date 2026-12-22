@@ -248,6 +248,8 @@ export class AgentServer {
   private aggregates = new Map<string, number>();
   /** The audit log's total size (segments and current file) at the last check, and whether it is past auditWarnBytes */
   public auditSize = { bytes: 0, warnBytes: 0, over: false, checkedAt: null as string | null };
+  /** Listening on an address other than loopback with allowFrom unset (see listenExposed) */
+  public exposed = false;
   private auditSizeChecked = { minute: -1, warnedDay: -1 };
   /** Request tokens by client address key (see rateLimited) */
   private buckets = new Map<string, { tokens: number; at: number }>();
@@ -545,6 +547,7 @@ export class AgentServer {
         }
         // Passkeys follow the name and port the page is reached on, unless the config names them
         if (this.tlsMaterial && !this.config.rpId) Object.assign(this.config, tlsLogin(this.config.tls, addr.port));
+        this.listenExposed(addr.address);
         resolve(server);
       };
       if (fd === undefined) return void server.listen(this.config.port, this.config.host, listening);
@@ -766,6 +769,18 @@ export class AgentServer {
     for (const [address, sessions] of this.known) {
       if (sessions.delete(idHash) && sessions.size === 0) this.known.delete(address);
     }
+  }
+
+  /**
+   * Off loopback with allowFrom unset, the general connection pool, the sign-in budgets and the audit budget can be
+   * filled by a distributed source: say so once at start (stderr and a `listen.exposed` entry) and in /o/status.
+   */
+  private listenExposed(address: string): void {
+    this.exposed = !isLoopbackAddress(address) && !this.allowFrom;
+    if (!this.exposed) return;
+    const detail = `listening on ${address} with tls ${this.config.tls.mode} and allowFrom not set; set allowFrom, or a firewall or front proxy, on any address others can reach`;
+    console.error(`WARNING: activeagent is ${detail}`);
+    this.audit.append({ owner: { label: "agent", keyHash: null }, action: "listen.exposed", result: "warning", detail });
   }
 
   /** The certificate in use, and in local-ca mode the CA's downloads, built here once rather than at each request */
@@ -1534,7 +1549,7 @@ const ROUTES: Record<string, Route> = {
     chainBroken: agent.chainBroken(),
   }),
 
-  "/o/status": async (agent) => ({ ...(await agent.status()), certificateFingerprint: agent.tlsMaterial?.fingerprint ?? null, auditSize: agent.auditSize }),
+  "/o/status": async (agent) => ({ ...(await agent.status()), certificateFingerprint: agent.tlsMaterial?.fingerprint ?? null, auditSize: agent.auditSize, exposedWithoutAllowFrom: agent.exposed }),
 
   "/o/version": async (agent) => {
     const s = await agent.status();
