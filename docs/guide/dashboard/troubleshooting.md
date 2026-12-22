@@ -5,6 +5,19 @@ The refusals you are most likely to meet, with the cause and what to do. Each me
 !!! note
     Entries marked "5.15.0" apply only from that release, which added passkeys, approvals, HTTPS and the updater. 5.14.0 has the agent, its start checks and owner keys.
 
+On this page:
+
+- [The agent will not start](#the-agent-will-not-start)
+- [The page will not open or read](#the-page-will-not-open-or-read)
+- [The store cannot be read](#the-store-cannot-be-read): `ECONNREFUSED 127.0.0.1:5259` in the Store panel or Explorer
+- [Live stays on "Reconnecting…"](#live-stays-on-reconnecting)
+- [The agent in a container of its own](#the-agent-in-a-container-of-its-own)
+- [Where the agent writes its errors](#where-the-agent-writes-its-errors)
+- [HTTPS](#https)
+- [Sign-in and approvals](#sign-in-and-approvals)
+- [The updater](#the-updater), and [Updates says no updater is set up](#updates-says-no-updater-is-set-up)
+- [On a phone](#on-a-phone)
+
 ## The agent will not start
 
 The agent checks the machine at start and refuses on any failure. The full list, with fixes, is in [What the agent checks at start](enable.md#what-the-agent-checks-at-start). The messages you will see most:
@@ -45,7 +58,7 @@ The agent checks the machine at start and refuses on any failure. The full list,
 | `429` on Live | At most 8 viewers in all, at most 2 for one owner key, and at most 10 Live sessions started a minute for one owner. Close another tab, or wait |
 | `503 audit log is busy` | Another process holds the audit lock. Only the agent should write that file; check that two agents are not running on it |
 | Status says the node is down | The node's status could not be read, or the last good read is over 15 seconds old. Check the node, and that `node` in the agent config points at its API on loopback |
-| Live says "reconnecting" | The store did not answer within 10 seconds. It asks again while someone is watching |
+| Live says "Reconnecting…" | The line under the Live heading says why. See [Live stays on "Reconnecting…"](#live-stays-on-reconnecting) |
 
 ### The audit log's chain is broken
 
@@ -60,6 +73,80 @@ It names the file, line and sequence of each break. A break can mean a line was 
 ### The page warns about the head going backwards
 
 The page remembers the last head of the log it saw. A warning means the head went backwards, or the log starts from a different first entry: lines were removed from the end, or the agent's folder was restored from an older copy. Find out why, then press **Acknowledge**.
+
+## The store cannot be read
+
+**What you see.** The Store panel says `The store at 127.0.0.1:5259 refused the agent's connection (ECONNREFUSED)` (before this release: `connect ECONNREFUSED 127.0.0.1:5259` on every database), the Explorer says `The store cannot be read`, and Live keeps reconnecting. The node itself is up and commits transactions.
+
+**Cause.** The agent reads the store on its own port, but nothing there accepts the agent's connection. Either:
+
+- the store accepts only the node's own user: a firewall rule by user id (other users' connections get a reset, even on loopback), or the agent runs as another user in a container of its own that shares the node's network; or
+- the store listens on another address or port than the agent tries (`db.selfhost.host` set to one address that is not loopback, a different `db.selfhost.port`, or a store run on its own elsewhere).
+
+**Check**, on the node's machine:
+
+```bash
+# What listens on the store's port, and on which address
+ss -ltnp | grep 5259
+# Can the agent's user connect? (bash's /dev/tcp; use the address and port the message names)
+sudo -u al-agent bash -c 'exec 3<>/dev/tcp/127.0.0.1/5259 && echo connected'
+# The same as the node's user, for comparison
+sudo -u <node user> bash -c 'exec 3<>/dev/tcp/127.0.0.1/5259 && echo connected'
+```
+
+In a container, run the connect test inside the agent's container (`docker exec <agent container> ...`) with its own user.
+
+**Fix**, one of:
+
+- **Read through the node** (for a store fenced to the node's user): set `"dashboard": { "enabled": true, "storeView": true }` in the node's config and `"storage": { "mode": "node" }` in the agent's config, then reload the node and restart the agent. See [Reading the store through the node](enable.md#reading-the-store-through-the-node). Live is not available in this mode.
+- **Let the agent's user connect**, if your security rules allow it: for example, a firewall rule like `-p tcp --dport 5259 -m owner --uid-owner <agent uid> -j ACCEPT` before the rule that rejects everyone else. The store has no authentication, so anything allowed to connect can also write.
+- **Point the agent at the store's address**: `"storage": { "host": "10.0.0.5", "port": 5259 }` in the agent's config, when the store listens on one address that is not loopback.
+
+## Live stays on "Reconnecting…"
+
+The line under the Live heading says why. The usual reasons:
+
+| What the line says | Cause and fix |
+|---|---|
+| `The node's events cannot be read: the store at ... refused the agent's connection` | The agent cannot read the store's event stream. See [The store cannot be read](#the-store-cannot-be-read) |
+| `Live is not available in node mode` | The agent reads through the node's store view, which does not give the event stream. The Store panel and Explorer work |
+| `The connection to the agent dropped`, or `The stream ended` | Something between the browser and the agent closed the stream. Behind a proxy or CDN: turn buffering off (`proxy_buffering off` in nginx; the agent also sends `X-Accel-Buffering: no`), keep the read timeout above 15 seconds (the agent sends a blank line every 15 seconds), and do not compress or cache `/o/live`. A CDN that cuts idle connections at 100 seconds is fine. The stream is a plain long HTTP answer, not a WebSocket, so no WebSocket setting is needed. See [Live behind a proxy or CDN](remote.md#live-behind-a-proxy-or-cdn) |
+| `Waiting (429)` | Too many Live viewers: at most 8 in all and 2 for one owner. Close another tab |
+
+## The agent in a container of its own
+
+The agent can run in its own container, as its own user, sharing the node container's network (so `127.0.0.1` is the node's loopback) and with the node's folder mounted read-only. Things that differ from a host install:
+
+- **The store.** If the node's store is fenced to the node's user, use node mode: `"storage": { "mode": "node" }` in the agent and `"dashboard": { "storeView": true }` in the node. Without a fence, direct mode works over the shared network.
+- **The group check.** The agent checks that its user is in the `al-agent` group. In a container whose user has no such group by name, but which can read `owner/` through its group id, start it with `--skip-group-check`. Leave the other checks on.
+- **The proxy.** A proxy in another container reaches the agent through a small relay on the shared loopback, or by the agent listening on a private address (`allowPrivateBind`, with `tls` on). Put the address the agent sees the proxy connect from in `trustedProxies` (loopback only), and set `rpId` and `origins` to the public name, as in [Agent settings](remote.md#agent-settings).
+
+An example agent config for this shape:
+
+```json
+{
+  "enabled": true,
+  "nodeDir": "/node",
+  "node": "http://127.0.0.1:5260",
+  "storage": { "mode": "node" },
+  "rpId": "node.example",
+  "origins": ["https://node.example"],
+  "trustedProxies": ["127.0.0.1"],
+  "allowFrom": ["203.0.113.0/24"]
+}
+```
+
+A loopback relay in the agent's network, for a proxy that can only reach a port the relay listens on (here with `socat`):
+
+```bash
+socat TCP-LISTEN:8443,bind=0.0.0.0,reuseaddr,fork TCP:127.0.0.1:5265
+```
+
+The agent then sees every client as `127.0.0.1`, so the proxy must send `X-Forwarded-For` and `127.0.0.1` must be in `trustedProxies`.
+
+## Where the agent writes its errors
+
+The agent writes to its standard error: start refusals, TLS changes, and from this release a line when the store cannot be read, which names the address and the setting to change. That line is written at start and then at most once every five minutes while the store stays unreadable, with how many failures were not written, and once when it can read the store again. Read it with `journalctl -u activeagent` under systemd, or `docker logs <agent container>` in a container.
 
 ## HTTPS
 
@@ -133,6 +220,10 @@ The updater's refusals have a code. They show in the Updates tab, in the updater
 | `INTEGRITY` | The downloaded tarball's sha512 is not the catalog entry's `integrity`. The run ends `refused` at stage, with nothing changed. Check the entry against `npm view <package>@<version> dist.integrity`, and that `registry` is the registry the catalog was made for |
 | `INSTALL` | `npm ci` failed in the new folder; the updater's log has the end of npm's output. `no npm-shrinkwrap.json`: the release does not ship one and cannot be installed by the updater. `does not resolve to`: a dependency in the shrinkwrap names another registry than `registry`; for an engine release naming `https://codeload.github.com/...`, add `"registryExtraHosts": ["codeload.github.com"]` to the config. `EINTEGRITY` on a codeload.github.com URL: GitHub's archive of that commit no longer has the bytes the shrinkwrap pinned; nothing changed on the node, and the release holder must make the shrinkwrap again. `self-signed certificate` or `unable to get local issuer`: the `npmrc` needs `cafile=` for a private registry's CA (`registryCa` is not read by npm). `double-loading config`: an older updater gave npm the `npmrc` as both user and global config, which npm 11 refuses; update the updater |
 
+### Updates says no updater is set up
+
+The Updates tab says `No updater is set up for this node` when the agent's config has no `updater`. That is the normal state without the updater: install releases on the machine as before. To approve updates from the dashboard, install and configure the updater: see [Updates](updates.md#install-the-updater).
+
 ### The updater will not start
 
 It checks its config before it starts, and prints the reason:
@@ -151,3 +242,9 @@ It checks its config before it starts, and prints the reason:
 | `registryExtraHosts must be a list of host names ...` | Host names only: `["codeload.github.com"]`, no `https://`, port or `*` |
 | Health gate never sees a code you listed | `node.log` must be the engine's JSON log file (`log.format` `"json"`, `log.file` in the node's config); text lines and lines a contract writes are not read |
 | A file or folder reported as unsafe | The config, `npmrc`, profile, catalog file, CA file or a handler, or a folder above it, is writable by the updater's user, or is not owned by root. Fix the owner and mode, as root |
+
+## On a phone
+
+- The views are along the bottom of the screen; **Refresh** is the round arrow at the top right, and the **⋮** menu holds the theme and **Sign out**.
+- A long table (connections, audit log) shows each row as a block of labelled lines.
+- Passkeys need the page on `https` with a real host name (or this machine's own address). Add the page to the home screen to keep it one tap away.

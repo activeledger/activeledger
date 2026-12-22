@@ -248,7 +248,12 @@ The page is then `https://node.lan/`, and the passkey origin follows the socket'
 
 ```text
 tablet  --- https --->  reverse proxy (TLS)  --- http, same host --->  agent on 127.0.0.1:5265
+                                                                        |  loopback only
+                                                                        v
+                                                    store port, or the node's signed store view
 ```
+
+The browser never reaches the node or its store: the agent reads them for it, after its own sign-in, role and limit checks.
 
 - The agent keeps listening on `127.0.0.1`. It never listens on every interface.
 - The proxy ends TLS, passes the `Host` header unchanged, and sets `X-Forwarded-For` and `X-Forwarded-Proto`.
@@ -337,6 +342,16 @@ server {
 ```
 
 `proxy_buffering off` keeps the Live tab's stream flowing. These two configs are from the agent's README and have not been run for this guide.
+
+## Live behind a proxy or CDN
+
+The Live tab is one long `GET /o/live` answer, a JSON message a line (not a WebSocket). The agent sends a blank line every 15 seconds while nothing else happens, and marks the answer `Cache-Control: no-store, no-transform` and `X-Accel-Buffering: no`, so nginx does not buffer it even where `proxy_buffering` is on. Anything in front must:
+
+- pass the answer through as it comes: no buffering (`proxy_buffering off` in nginx), no compression or other change of the body;
+- keep an idle connection open for longer than 15 seconds: nginx's `proxy_read_timeout` (60 s by default) is enough; a CDN that cuts idle connections after 100 seconds is too;
+- not cache it.
+
+When the stream drops, the page says why under the Live heading and connects again, waiting longer each time up to two minutes. If the reason names the store (for example `the store at 127.0.0.1:5259 refused the agent's connection`), the proxy is fine and the agent cannot read the node's events: see [troubleshooting](troubleshooting.md#the-store-cannot-be-read).
 
 ## Why there is no third-party relay
 

@@ -63,6 +63,8 @@ Do this after step 1, so the folder and its group are already in place. Then res
 | `dashboard.enabled` | `false` | Writes the public config. With it off the node removes the file and does not load the dashboard code at all. |
 | `dashboard.exposeVolatile` | `false` | Lets the dashboard show volatile data. Leave it off unless you have a reason. See [what is hidden](using.md#what-is-hidden-by-default). |
 | `dashboard.publicConfig` | `owner/config.public.json` | Where the file is written, relative to the node's folder. |
+| `dashboard.storeView` | `false` | Serves the agent a read-only, signed view of the node's three databases on the node's API, from loopback only, for an agent that cannot reach the store's port. The node then writes `owner/storeview.key` (mode 0640) for the agent to sign with, and removes it when this is off. See [Reading the store through the node](#reading-the-store-through-the-node). |
+| `dashboard.storeViewKey` | `owner/storeview.key` | Where that key is written, relative to the node's folder. |
 
 ## 3. Write the agent's config
 
@@ -90,6 +92,7 @@ Every other key has a default. The ones you might change:
 | `allowHosts` | `[]` | Extra `Host` names it answers, such as a tunnel's name (see [the tunnel](#5-reach-the-page-with-an-ssh-tunnel)) |
 | `nodeDir` | `.` | The node's folder. Every other relative path is read from here |
 | `node` | `http://127.0.0.1:5260` | The node's API. Must be on loopback |
+| `storage` | `{ "mode": "direct" }` | How the Store panel, Explorer and Live read the node's data. `"direct"` reads the store's own port on this machine (`db.selfhost.port` from the public config, on 127.0.0.1, or on `db.selfhost.host` when the store listens on one other address); `storage.host` and `storage.port` override that address. `"node"` reads through the node's store view instead (below) |
 | `owners` | `owner/owners.json` | The pinned owner keys |
 | `audit` | `agent/audit.jsonl` | The audit log |
 | `log` | none | The node's log file, for the log summary |
@@ -100,6 +103,19 @@ Every other key has a default. The ones you might change:
 `port` must be a number from 1 to 65535 and `allowHosts` a list of strings, or the agent will not start.
 
 Settings for [passkeys](signin.md), the [reverse proxy](remote.md) and [updates](updates.md) are described on those pages.
+
+### Reading the store through the node
+
+The agent reads the store on its own port by default. The store has no authentication, so a hardened node may let only its own user connect to that port: a firewall rule by user id, or the agent in a container of its own that shares the node's network. The agent then sees `ECONNREFUSED` (see [troubleshooting](troubleshooting.md#the-store-cannot-be-read)). The node itself can still reach its store, so it can read for the agent:
+
+```text
+Browser --HTTPS--> Agent --loopback, signed--> Node API /a/storeview/ --> Store
+```
+
+1. In the node's `config.json`: `"dashboard": { "enabled": true, "storeView": true }`, then restart or reload the node. It writes `owner/storeview.key`, readable by the agent through the `al-agent` group like the public config.
+2. In the agent's config: `"storage": { "mode": "node" }`, then restart the agent.
+
+The browser still talks only to the agent, and every answer still passes the agent's sign-in, roles, limits, volatile filter and audit log. The node's view answers only loopback requests signed with that key (with a time, a one-time nonce and the node's port), signs its own answers so the agent knows it reads its own node, has no write of any kind, rebuilds every query value, caps a page at 201 rows and an answer at 4 MiB, allows 20 requests a second, and keeps volatile documents out unless `dashboard.exposeVolatile` is on. The Store panel and Explorer work the same in both modes. **Live is not available in node mode**: it reads the store's event stream, which the view does not give, and the Live tab says so.
 
 ## 4. Start the agent
 
