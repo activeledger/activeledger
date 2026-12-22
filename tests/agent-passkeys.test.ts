@@ -10,7 +10,7 @@ import { AGENT_DEFAULTS, AgentConfig, HostAccess, loadAgentConfig, loginConfigRe
 import { AuditLog } from "../packages/agent/src/audit";
 import { writePublicConfig } from "../packages/agent/src/publicconfig";
 import { AgentServer } from "../packages/agent/src/server";
-import { AUTH_ATTEMPTS_ALL_PER_MINUTE, AUTH_ATTEMPTS_PER_MINUTE, OwnerLogin, SESSION_IDLE_MS, clientAddress } from "../packages/agent/src/login";
+import { AUTH_ATTEMPTS_ALL_PER_MINUTE, AUTH_ATTEMPTS_PER_MINUTE, OwnerLogin, PasskeyOwner, PasskeyStore, SESSION_IDLE_MS, clientAddress, confirmOwner, personOf } from "../packages/agent/src/login";
 import { decodeCbor, verifyAssertion, verifyRegistration } from "../packages/agent/src/webauthn";
 import { nextOpening, parseActionWindows, windowOpen, windowRefusal } from "../packages/agent/src/windows";
 import { ActiveCrypto } from "@activeledger/activecrypto";
@@ -174,6 +174,19 @@ describe("Node agent passkeys and approvals", () => {
       for (let i = 0; i < AUTH_ATTEMPTS_ALL_PER_MINUTE + 5; i++) codes.push(login.loginBegin(`10.0.${Math.floor(i / 250)}.${(i % 250) + 1}`).status);
       expect(codes.slice(0, AUTH_ATTEMPTS_ALL_PER_MINUTE).every((s) => s === 200)).to.equal(true);
       expect(codes.slice(AUTH_ATTEMPTS_ALL_PER_MINUTE)).to.deep.equal([429, 429, 429, 429, 429]);
+    });
+  });
+
+  describe("people for thresholds", () => {
+    const o = (keyHash: string, invitedBy: string | null, confirmedAt: string | null = null) => ({ keyHash, invitedBy, confirmedAt }) as PasskeyOwner;
+    it("follows unconfirmed invites back to a claimed or confirmed owner, or to an inviter no longer listed", () => {
+      const owners = [o("a", null), o("b", "a"), o("c", "b"), o("d", "a", "2026-12-22T00:00:00Z"), o("e", "d"), o("f", "gone"), o("x", "y"), o("y", "x")];
+      expect(["a", "b", "c"].map((k) => personOf(owners, k))).to.deep.equal(["a", "a", "a"]);
+      expect(personOf(owners, "d")).to.equal("d");
+      expect(personOf(owners, "e")).to.equal("d");
+      expect(personOf(owners, "f")).to.equal("gone");
+      // A loop cannot hang it
+      expect(["x", "y"]).to.include(personOf(owners, "x"));
     });
   });
 
@@ -435,6 +448,66 @@ describe("Node agent passkeys and approvals", () => {
       cookie2 = cookieOf(finish);
       // The code works once
       expect((await call("/o/auth/invite/begin", { body: { code } })).status).to.equal(403);
+    });
+
+    it("does not count an owner one owner invited as another person until the host confirms it", async () => {
+      const store = path.join(dir, "agent", "passkeys.json");
+      const phone = () => JSON.parse(fs.readFileSync(store, "utf8")).owners.find((o: any) => o.label === "phone");
+      const tablet = JSON.parse(fs.readFileSync(store, "utf8")).owners.find((o: any) => o.label === "tablet");
+      expect(phone()).to.include({ invitedBy: tablet.keyHash, confirmedAt: null });
+      expect(tablet).to.include({ invitedBy: null });
+      const yesterday = ["Sat", "Sun", "Mon", "Tue", "Wed", "Thu", "Fri"][new Date().getUTCDay()];
+      config.approvalThresholds = { "test-noop": 2 };
+      try {
+        // The owner and the approver it invited for itself are one person: two-owner actions and break-glass stay out of reach
+        const two = await call("/o/approve/begin", { body: { action: "test-noop", target: "node" }, cookie: cookie1 });
+        expect(two.status).to.equal(409);
+        expect(two.body.error).to.include("this node has 1").and.include("owner-confirm");
+        expect((await call("/o/approve/begin", { body: { action: "test-noop", target: "node" }, cookie: cookie2 })).status).to.equal(409);
+        config.actionWindows = parseActionWindows({ timezone: "UTC", windows: [{ days: [yesterday], hours: "00:00-00:01" }] });
+        expect((await call("/o/approve/begin", { body: { action: "test-noop", target: "node", breakGlass: true }, cookie: cookie1 })).status).to.equal(409);
+        config.actionWindows = undefined;
+        // With one person, an approver invite needs that one person only, and the new owner counts as them too
+        const invite = await approve(cookie2, owner2, { action: "owner.invite", target: "laptop", params: { roles: ["approve"] } });
+        expect(invite.body.approval).to.include({ state: "approved", needed: 1 });
+        // The host confirms the phone as another person
+        expect(() => confirmOwner(new PasskeyStore(store), "tablet", undefined, new Date())).to.throw("claimed");
+        expect(() => confirmOwner(new PasskeyStore(store), "nobody", undefined, new Date())).to.throw("no passkey owner");
+        const confirmed = confirmOwner(new PasskeyStore(store), "phone", undefined, new Date());
+        expect(confirmed.confirmedAt).to.be.a("string");
+        expect(() => confirmOwner(new PasskeyStore(store), "phone", undefined, new Date())).to.throw("already confirmed");
+        (agent as any).ownersRead = 0;
+        (agent as any).currentOwners();
+        expect(audit().filter((e) => e.action === "owner.confirm").map((e) => e.subject?.label)).to.deep.equal(["phone"]);
+        // Two people now: an approver invite needs both, as test-noop does
+        const pair = await approve(cookie1, owner1, { action: "owner.invite", target: "laptop", params: { roles: ["approve"] } });
+        expect(pair.body.approval).to.include({ state: "pending", needed: 2 });
+        const readOnly = await approve(cookie1, owner1, { action: "owner.invite", target: "viewer", params: { roles: ["read"] } });
+        expect(readOnly.body.approval).to.include({ state: "approved", needed: 1 });
+        const both = await approve(cookie2, owner2, { id: pair.body.approval.id });
+        expect(both.body.approval.state).to.equal("approved");
+        offset += 31_000;
+        const applied = await call("/o/approve/apply", { body: { id: pair.body.approval.id }, cookie: cookie1 });
+        offset -= 31_000;
+        const owner3 = new SoftAuthenticator("es256");
+        owner3.origin = owner1.origin;
+        owner3.rpId = "localhost";
+        const code = applied.body.inviteCode;
+        const begin = await call("/o/auth/invite/begin", { body: { code } });
+        const cookie3 = cookieOf(await call("/o/auth/invite/finish", { body: { code, credential: owner3.create(begin.body.publicKey) } }));
+        // The laptop was begun by the tablet: it may sign, but counts as the tablet until confirmed
+        const noop = await approve(cookie1, owner1, { action: "test-noop", target: "node" });
+        const laptop = await approve(cookie3, owner3, { id: noop.body.approval.id });
+        expect(laptop.status).to.equal(200);
+        expect(laptop.body).to.include({ people: 1 });
+        expect(laptop.body.approval.state).to.equal("pending");
+        const phoneToo = await approve(cookie2, owner2, { id: noop.body.approval.id });
+        expect(phoneToo.body).to.include({ people: 2 });
+        expect(phoneToo.body.approval.state).to.equal("approved");
+      } finally {
+        config.approvalThresholds = {};
+        config.actionWindows = undefined;
+      }
     });
 
     it("needs two different owners when the threshold says so, with a cancel window any owner can use", async () => {

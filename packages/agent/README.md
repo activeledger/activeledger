@@ -18,6 +18,7 @@ At the node, in the node's folder:
 activeagent [start] [--config agent.json] [--skip-identity-check] [--skip-config-check] [--skip-group-check]
 activeagent owner-add --label <name> --pem <public key PEM file> [--type ed25519] [--node-dir <dir> | --owners <path>/owners.json]
 activeagent key-hash <public key PEM file>
+activeagent owner-confirm <label> [--key-hash <hash>] [--config agent.json]
 activeagent audit-verify
 activeagent tls-info
 ```
@@ -138,7 +139,7 @@ Passkey sign-in is on when the agent config sets `rpId` (the public host name th
 - User presence and user verification are required on every registration and assertion.
 - The signature counter must rise unless the stored and new counters are both 0.
 - Challenges are random, held by the agent, used once, and expire in 60 s.
-- Passkey owners are kept in `agent/passkeys.json`, written by the agent alone (0600, a new file renamed over the old): label, key hash, user handle, roles, and per passkey its credential id, public key (SPKI), algorithm, counter, backup flags, created and last used. The agent reads it again whenever it changes, enters each owner added or removed as `owner.add` / `owner.remove`, and ends the sessions of an owner removed from it. To remove a passkey owner, stop the agent, take the owner out of the file, and start it again.
+- Passkey owners are kept in `agent/passkeys.json`, written by the agent (0600, a new file renamed over the old; `owner-confirm` on the host also writes it, the same way): label, key hash, user handle, roles, `invitedBy` (the key hash of the owner who began the invite; null for the claim), `confirmedAt` (see "Adding owners"), and per passkey its credential id, public key (SPKI), algorithm, counter, backup flags, created and last used. The agent reads it again whenever it changes, enters each owner added or removed as `owner.add` / `owner.remove`, and ends the sessions of an owner removed from it. To remove a passkey owner, stop the agent, take the owner out of the file, and start it again.
 
 ### Sessions
 
@@ -159,6 +160,13 @@ The install step makes a one-time claim secret, gives it to the owner, and write
 
 An owner approves `owner.invite` with the new owner's label as the target and `params.roles` (`["read"]` by default, or `["read", "approve"]`). Running the approved invite returns a one-time code, valid 24 hours and shown once; only its hash is kept, in memory. The new owner opens the page, chooses "I have an invite code", and creates a passkey.
 
+One owner must not be able to make a second approver and then act as two people:
+
+- An invite that gives `approve` needs as many owners as the highest threshold in `approvalThresholds` (2 when `actionWindows` is set, for break-glass), but never more than the number of different people with `approve` the node has. A node with one owner can therefore still add a second approver.
+- An invited owner counts as the owner who began its invite (followed back to the claimed owner) until the host confirms it as another person. Until then it can sign in, read and sign approvals, but its grant does not add a person towards a threshold or break-glass, and it does not count when the agent checks whether the node has enough approvers.
+- The host confirms with `sudo -u al-agent activeagent owner-confirm <label> --config <agent config>` (as the agent's user, never as root; `--key-hash` when two owners share a label). It sets `confirmedAt` in `agent/passkeys.json`; the running agent reads it within 2 s and writes `owner.confirm` to its audit log. Confirm only after checking, outside the dashboard, that the new owner is the person you meant.
+- The updater's own count is separate: it counts only credentials pinned in its root-owned config (`approvals.approvers`), which is already a host step.
+
 ### Step-up approvals
 
 Every state-changing action needs a fresh passkey assertion with user verification, made for that action alone.
@@ -172,7 +180,7 @@ Every state-changing action needs a fresh passkey assertion with user verificati
 | `GET /o/approve/pending` | | open approvals and those ended in the last 10 minutes, for every owner |
 
 - An approval is `{id, action, target, version, sha256, params, node, nonce, issuedAt, expiresAt, needed, breakGlass, owners, state, applyAfter, usedAt}`. It must be applied within 5 minutes of its first grant and works once. Each grant is written to the audit log as `approval.grant`, with the approval and the assertion that granted it (credential id, authenticator data, client data and signature), so it can be checked again later; `approval.use`, `approval.cancel`, `approval.expire` and refusals are written too.
-- `approvalThresholds` sets how many different owners an action needs (1 when not listed). An action that needs more owners with the `approve` role than the node has is refused at begin. Once the last owner approves, `approvalCancelSeconds` (default 60) must pass before apply, and any owner can cancel during it.
+- `approvalThresholds` sets how many different people an action needs (1 when not listed); an unconfirmed invited owner counts as its inviter (see "Adding owners"). An action that needs more people with the `approve` role than the node has is refused at begin. The `/o/approve/finish` answer carries `people`, the people counted so far. Once the last owner approves, `approvalCancelSeconds` (default 60) must pass before apply, and any owner can cancel during it.
 - Nothing is approved or applied while the audit log's chain is broken (423).
 - The actions in this version are `owner.invite` and `test-noop`. `test-noop` changes nothing; it exists so the step-up can be tried and tested, and is accepted only when `"enableTestNoop": true`. The updater takes approvals for its own actions in a later version.
 

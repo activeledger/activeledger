@@ -26,7 +26,7 @@ import { ActiveCrypto } from "@activeledger/activecrypto";
 import { AgentConfig } from "./config";
 import { AuditLog } from "./audit";
 import { OwnerRole, cleanLabel } from "./auth";
-import { OwnerLogin, PasskeyOwner, Reply, Session } from "./login";
+import { OwnerLogin, PasskeyOwner, Reply, Session, peopleAmong } from "./login";
 import { CHALLENGE_APPROVE, b64url, clientDataChallenge } from "./webauthn";
 import { windowRefusal } from "./windows";
 
@@ -155,8 +155,23 @@ export class Approvals {
     return ["owner.invite", ...(this.config.enableTestNoop ? ["test-noop"] : []), ...(this.config.updater ? UPDATER_ACTIONS : [])];
   }
 
-  public threshold(action: string): number {
-    return this.config.approvalThresholds?.[action] ?? 1;
+  /**
+   * The owners an action needs. An `owner.invite` that gives the `approve`
+   * role needs as many as the highest threshold configured for any action
+   * (2 for break-glass when action windows are set), up to the number of
+   * people with `approve` the node has: one owner cannot make a second
+   * approver to stand in for another person.
+   */
+  public threshold(action: string, params?: Record<string, unknown>): number {
+    const own = this.config.approvalThresholds?.[action] ?? 1;
+    if (action !== "owner.invite" || !(Array.isArray(params?.roles) && params.roles.includes("approve"))) return own;
+    const highest = Math.max(1, ...Object.values(this.config.approvalThresholds ?? {}), this.config.actionWindows ? 2 : 1);
+    return Math.max(own, Math.min(highest, this.approvers()));
+  }
+
+  /** The different people among the owners who granted `record`: an invited owner the host has not confirmed counts as its inviter */
+  private people(record: ApprovalRecord): number {
+    return peopleAmong(this.login.owners(), record.owners.map((o) => o.keyHash));
   }
 
   /** Ends approvals past their time, and forgets those ended long ago */
@@ -188,7 +203,7 @@ export class Approvals {
       this.audit.append({ owner: { label: owner.label, keyHash: owner.keyHash }, action: "window.break-glass", result: "host", detail: `${action}: ${glass.reason} (until ${glass.until})`.slice(0, 240) });
       return { breakGlass: false };
     }
-    if (record?.breakGlass && record.owners.length >= 2) {
+    if (record?.breakGlass && this.people(record) >= 2) {
       this.audit.append({
         owner: { label: owner.label, keyHash: owner.keyHash },
         action: "window.break-glass",
@@ -201,8 +216,10 @@ export class Approvals {
     return { refusal, breakGlass: false };
   }
 
+  /** The different people with the approve role (see people) */
   private approvers(): number {
-    return this.login.owners().filter((o) => o.roles.includes("approve")).length;
+    const owners = this.login.owners();
+    return peopleAmong(owners, owners.filter((o) => o.roles.includes("approve")).map((o) => o.keyHash));
   }
 
   private readParams(action: string, raw: any): { params: Record<string, unknown>; version: string | null; sha256: string | null } | string {
@@ -277,7 +294,7 @@ export class Approvals {
         nonce: b64url(randomBytes(16)),
         issuedAt: new Date(now).toISOString(),
         expiresAt: new Date(now + APPROVAL_TTL_MS).toISOString(),
-        needed: this.threshold(action),
+        needed: this.threshold(action, read.params),
         breakGlass: false,
         cancelSeconds: this.config.approvalCancelSeconds,
         owners: [],
@@ -297,7 +314,7 @@ export class Approvals {
       record.needed = Math.max(record.needed, 2);
     }
     if (record.needed > this.approvers()) {
-      return error(409, `${record.action} needs ${record.needed} owners with the approve role; this node has ${this.approvers()}`);
+      return error(409, `${record.action} needs ${record.needed} owners with the approve role; this node has ${this.approvers()} (an invited owner counts as the owner who invited it until the host runs activeagent owner-confirm)`);
     }
     const salt = b64url(randomBytes(16));
     const at = new Date(this.now()).toISOString();
@@ -365,7 +382,9 @@ export class Approvals {
       this.audit.append({ owner: { label: owner.label, keyHash: owner.keyHash, via: "session" }, action: "approval.refused", result: 409, detail: `${record.action}: ${window.refusal.reason}` });
       return error(409, window.refusal.reason, { next: window.refusal.next });
     }
-    if (record.owners.length >= record.needed) {
+    // Every owner may sign; only different people count towards the threshold
+    const people = this.people(record);
+    if (people >= record.needed) {
       record.state = "approved";
       record.applyAfter = new Date(nowMs + (record.needed > 1 ? record.cancelSeconds * 1000 : 0)).toISOString();
     }
@@ -376,11 +395,12 @@ export class Approvals {
       result: record.state,
       approval: {
         ...this.snapshot(record),
+        people,
         owner: owner.keyHash,
         assertion: { credentialId: asserted.credentialId, challenge, authenticatorData: c.authenticatorData, clientDataJSON: c.clientDataJSON, signature: c.signature },
       },
     });
-    return { status: 200, body: { approval: this.snapshot(record) } };
+    return { status: 200, body: { approval: this.snapshot(record), people } };
   }
 
   /** POST /o/approve/cancel {id}: any owner, while it waits for owners or for its cancel window */
@@ -418,7 +438,7 @@ export class Approvals {
     if (UPDATER_ACTIONS.includes(record.action)) return error(409, `${record.action} is started from the Updates tab, which passes it to the updater`);
     let result: Record<string, unknown> = {};
     if (record.action === "owner.invite") {
-      const invite = this.login.createInvite(record.target, record.params.roles as OwnerRole[], record.id);
+      const invite = this.login.createInvite(record.target, record.params.roles as OwnerRole[], record.id, record.owners[0].keyHash);
       if (!invite) return error(503, "too many invites open; wait for one to be used or to expire");
       result = { inviteCode: invite.code, inviteExpiresAt: invite.expiresAt };
     }

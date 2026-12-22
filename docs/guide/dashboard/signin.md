@@ -54,6 +54,20 @@ The claim is open only while `claimHash` is set, no passkey owner exists, and th
 
 An existing owner with `approve` approves an `owner.invite` action, naming the new owner's label and roles (`["read"]` by default, or `["read", "approve"]`). The approval returns a one-time code, valid for 24 hours and shown once; the agent keeps only its hash, in memory. The new owner opens the page, chooses **I have an invite code**, enters it and creates a passkey.
 
+An invite that gives `approve` needs more care, because one owner could otherwise invite a second passkey for themselves and then act as two people:
+
+- **The invite needs as many owners as your strictest action.** It needs the highest threshold set in `approvalThresholds`, or 2 when `actionWindows` is set (break-glass needs two people), but never more than the number of different people with `approve` the node has. A node with one owner can still invite a second approver.
+- **An invited owner counts as the owner who invited them until you confirm them on the host.** Until then they can sign in, read and sign approvals, but they do not count as a separate person for a threshold or for break-glass.
+- **You confirm them on the host**, after checking outside the dashboard (in person, by phone) that the new owner is the person you meant:
+
+    ```bash
+    sudo -u al-agent activeagent owner-confirm phone --config /path/to/agent.json
+    ```
+
+    It runs as the agent's user, never as root. Add `--key-hash <hash>` when two owners share a label. The agent writes `owner.confirm` to its audit log within 2 seconds.
+
+The updater makes its own count for `update` and `rollback`: only passkeys pinned in its root-owned config count, which is already a step on the host.
+
 !!! note
     The page can begin a test approval, but this build has no invite button. An invite is begun with `POST /o/approve/begin` in a signed-in session. Expect a button in a later release.
 
@@ -91,13 +105,13 @@ The dashboard shows pending approvals, and those ended in the last 10 minutes, t
 
 ### Two owners
 
-`approvalThresholds` in the agent's config sets how many different owners an action needs. A name not listed needs 1. The updater has its own thresholds for `update` and `rollback`; see [Updates](updates.md).
+`approvalThresholds` in the agent's config sets how many different people an action needs; an invited owner not yet confirmed on the host counts as the owner who invited them (see [Invites](#invites-more-owners)). A name not listed needs 1. The updater has its own thresholds for `update` and `rollback`; see [Updates](updates.md).
 
 ```json
 "approvalThresholds": { "owner.invite": 2 }
 ```
 
-- A threshold is a whole number from 1 to 5. An action that needs more owners with `approve` than the node has is refused at the start.
+- A threshold is a whole number from 1 to 5. An action that needs more people with `approve` than the node has is refused at the start.
 - After the last owner approves, `approvalCancelSeconds` (default 60, 0 to 3600) must pass before the action can run, and **any owner can cancel** during it. A change from two people is therefore never instant.
 
 ### Action windows
@@ -123,7 +137,7 @@ The page shows the windows and the next opening (`GET /o/windows`).
 An action outside its window is allowed only in one of two ways:
 
 - **From the host.** A file next to the agent's config, `break-glass.json` by default (`actionWindowsBreakGlass`), holding `{"until": "2026-12-22T18:00:00Z", "reason": "urgent fix"}`. It opens the windows until `until`, which can be at most 24 hours ahead. The agent's user must not be able to write the file.
-- **With two owners.** An approval begun with break-glass outside a window needs two different owners, whatever the action's own threshold.
+- **With two owners.** An approval begun with break-glass outside a window needs two different people, whatever the action's own threshold.
 
 Each use is written to the audit log as `window.break-glass`, with the reason.
 

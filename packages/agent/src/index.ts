@@ -29,6 +29,7 @@ import { ActiveCrypto } from "@activeledger/activecrypto";
 import { AgentConfig, loadAgentConfig, nodePath } from "./config";
 import { addOwner, normalisePem } from "./auth";
 import { AuditLog } from "./audit";
+import { PasskeyStore, confirmOwner } from "./login";
 import { AgentServer } from "./server";
 import { tlsInfo } from "./tls";
 
@@ -37,11 +38,14 @@ const USAGE = `activeagent: read-only node agent for the node owner
   activeagent [start] [--config agent.json] [--skip-identity-check] [--skip-config-check] [--skip-group-check]
   activeagent key-hash <public key PEM file>
   activeagent owner-add --label <name> --pem <public key PEM file> [--type ed25519] [--node-dir <dir> | --owners <path>/owners.json]
+  activeagent owner-confirm <label> [--key-hash <hash>] [--config ...]
   activeagent audit-verify [--config ...]
   activeagent tls-info [--config ...]
 
 The agent is off unless "enabled": true is set in its config file.
-owner-add runs as the node user (sudo -u <node user>), never as root, and does not read the agent config.`;
+owner-add runs as the node user (sudo -u <node user>), never as root, and does not read the agent config.
+owner-confirm runs as the agent's user (sudo -u al-agent), never as root: it marks an invited passkey owner as
+another person, so its approvals count apart from the owner who invited it.`;
 
 const flag = (args: string[], name: string): string | undefined => {
   const i = args.indexOf(`--${name}`);
@@ -89,6 +93,21 @@ const main = async (args: string[]): Promise<number> => {
       });
       // The audit log is the agent's alone: it enters the new key at its next read of the owners file
       console.log(`pinned ${owner.label}: ${owner.keyHash}`);
+      return 0;
+    }
+    case "owner-confirm": {
+      const label = args[1] && !args[1].startsWith("--") ? args[1] : undefined;
+      if (!label) {
+        console.error(USAGE);
+        return 2;
+      }
+      if (process.geteuid?.() === 0) {
+        console.error("owner-confirm must not run as root; run it as the agent's user: sudo -u al-agent activeagent owner-confirm ...");
+        return 2;
+      }
+      const owner = confirmOwner(new PasskeyStore(nodePath(config, config.passkeys)), label, flag(args, "key-hash"), new Date());
+      // The audit log is the agent's alone: it enters owner.confirm when it next reads the store
+      console.log(`confirmed ${owner.label}: ${owner.keyHash} now counts as its own person for approvals`);
       return 0;
     }
     case "audit-verify": {

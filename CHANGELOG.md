@@ -20,6 +20,10 @@
 - The agent listens off loopback only with `tls` on, as well as `allowPrivateBind` and a private address.
 - Agent sign-in limits: one client address over its own limit (10 a minute) no longer uses up the 120 a minute shared
   by all addresses, so it cannot lock other owners out.
+- Agent approvals count different people. An owner made by an invite counts as the owner who invited it until the
+  host runs the new `activeagent owner-confirm <label>` (as the agent's user), so one owner cannot invite a second
+  passkey and meet a two-owner threshold or break-glass alone. An invite that gives `approve` needs the highest
+  configured threshold, up to the number of people with `approve`.
 
 ## [5.14.0] - 2026-12-21
 

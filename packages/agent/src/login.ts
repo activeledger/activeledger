@@ -94,6 +94,10 @@ export interface PasskeyOwner {
   roles: OwnerRole[];
   created: string;
   credentials: PasskeyCredential[];
+  /** keyHash of the owner who began the `owner.invite` that made this one; null for the claim */
+  invitedBy: string | null;
+  /** When the host confirmed an invited owner as another person (`activeagent owner-confirm`); null until then */
+  confirmedAt: string | null;
 }
 
 interface StoreData {
@@ -131,6 +135,8 @@ const cleanStore = (raw: any): StoreData => {
           backupEligible: c.backupEligible === true,
           backedUp: c.backedUp === true,
         })),
+      invitedBy: typeof o?.invitedBy === "string" && o.invitedBy.length <= 256 ? o.invitedBy : null,
+      confirmedAt: typeof o?.confirmedAt === "string" && o.confirmedAt.length <= 64 ? o.confirmedAt : null,
     }))
     .filter((o: PasskeyOwner) => o.credentials.length > 0 && o.userId && o.keyHash === ActiveCrypto.keyHash(o.credentials[0].publicPem))
     .slice(0, MAX_OWNERS);
@@ -244,6 +250,8 @@ interface Invite {
   label: string;
   roles: OwnerRole[];
   approvalId: string;
+  /** keyHash of the owner who began the invite's approval */
+  invitedBy: string;
   expiresAt: number;
 }
 
@@ -564,7 +572,7 @@ export class OwnerLogin {
       this.failed("claim.failed", address, "claim secret not valid or claim closed");
       return error(403, "the claim secret is not valid, or this node is already claimed");
     }
-    return this.enrol(body, address, issued, ["read", "approve"], "claim", () => {
+    return this.enrol(body, address, issued, ["read", "approve"], null, "claim", () => {
       this.store.update((d) => void d.claimUsed.push(this.config.claimHash));
       this.audit.append({ owner: { label: "agent", keyHash: null }, action: "claim.used", result: "ok", detail: "the claim secret cannot be used again" });
     });
@@ -596,11 +604,11 @@ export class OwnerLogin {
       this.failed("invite.failed", address, issued ? "invite code not valid or expired" : "challenge not issued, already used or expired");
       return error(issued ? 403 : 400, issued ? "the invite code is not valid or has expired" : "the challenge was not issued, was already used or has expired; start again");
     }
-    return this.enrol(body, address, issued, found.invite.roles, `invite ${found.invite.approvalId}`, () => this.invites.delete(found.hash));
+    return this.enrol(body, address, issued, found.invite.roles, found.invite.invitedBy, `invite ${found.invite.approvalId}`, () => this.invites.delete(found.hash));
   }
 
   /** Verifies the new credential, stores the owner, starts a session */
-  private enrol(body: any, address: string, issued: Issued, roles: OwnerRole[], how: string, done: () => void): Reply {
+  private enrol(body: any, address: string, issued: Issued, roles: OwnerRole[], invitedBy: string | null, how: string, done: () => void): Reply {
     let cred;
     try {
       cred = verifyRegistration(body?.credential as RegistrationResponse, this.expected(this.challengeOf(body)));
@@ -630,6 +638,8 @@ export class OwnerLogin {
           backedUp: cred.backedUp,
         },
       ],
+      invitedBy,
+      confirmedAt: null,
     };
     this.store.update((d) => void d.owners.push(owner));
     done();
@@ -717,14 +727,57 @@ export class OwnerLogin {
   // ---- invites
 
   /** A one-time invite code for a new owner, made by an applied `owner.invite` approval. Only its hash is kept */
-  public createInvite(label: string, roles: OwnerRole[], approvalId: string): { code: string; expiresAt: string } | undefined {
+  public createInvite(label: string, roles: OwnerRole[], approvalId: string, invitedBy: string): { code: string; expiresAt: string } | undefined {
     const now = this.now();
     for (const [h, i] of this.invites) if (i.expiresAt <= now) this.invites.delete(h);
     if (this.invites.size >= MAX_INVITES) return undefined;
     const code = b64url(randomBytes(18));
     const expiresAt = now + INVITE_MS;
-    this.invites.set(sha256hex(code), { label: cleanLabel(label) || "owner", roles, approvalId, expiresAt });
+    this.invites.set(sha256hex(code), { label: cleanLabel(label) || "owner", roles, approvalId, invitedBy, expiresAt });
     return { code, expiresAt: new Date(expiresAt).toISOString() };
   }
 }
 
+/**
+ * The person an owner counts as when owners are counted for a threshold:
+ * itself, unless an invite made it and the host has not confirmed it, when
+ * it counts as the owner who began the invite (followed back to a claimed
+ * or confirmed owner, or to an inviter no longer listed).
+ */
+export const personOf = (owners: PasskeyOwner[], keyHash: string): string => {
+  const seen = new Set<string>();
+  let k = keyHash;
+  while (!seen.has(k)) {
+    seen.add(k);
+    const o = owners.find((x) => x.keyHash === k);
+    if (!o || !o.invitedBy || o.confirmedAt) return k;
+    k = o.invitedBy;
+  }
+  return k;
+};
+
+/** How many different people `keyHashes` are, by personOf */
+export const peopleAmong = (owners: PasskeyOwner[], keyHashes: string[]): number => new Set(keyHashes.map((k) => personOf(owners, k))).size;
+
+/**
+ * `activeagent owner-confirm`: marks the invited owner with `label` (or with
+ * `keyHash`, when two share the label) as confirmed by the host to be
+ * another person, so it counts on its own for thresholds. Run on the host
+ * as the agent's user. Returns the owner confirmed, or throws why not.
+ */
+export const confirmOwner = (store: PasskeyStore, label: string, keyHash: string | undefined, now: Date): PasskeyOwner => {
+  store.reload();
+  const matches = store.owners().filter((o) => o.label === label && (keyHash === undefined || o.keyHash === keyHash));
+  if (matches.length === 0) throw new Error(`no passkey owner is labelled ${JSON.stringify(label)}${keyHash ? ` with key hash ${keyHash}` : ""}`);
+  if (matches.length > 1) throw new Error(`${matches.length} owners are labelled ${JSON.stringify(label)}; name one with --key-hash (${matches.map((o) => o.keyHash).join(", ")})`);
+  const owner = matches[0];
+  if (!owner.invitedBy) throw new Error(`${label} claimed the node; only an invited owner needs confirming`);
+  if (owner.confirmedAt) throw new Error(`${label} was already confirmed at ${owner.confirmedAt}`);
+  store.update((d) => {
+    const o = d.owners.find((x) => x.keyHash === owner.keyHash);
+    if (o) o.confirmedAt = now.toISOString();
+  });
+  const confirmed = store.owners().find((o) => o.keyHash === owner.keyHash);
+  if (!confirmed?.confirmedAt) throw new Error(`${label} could not be marked; check agent/passkeys.json`);
+  return confirmed;
+};

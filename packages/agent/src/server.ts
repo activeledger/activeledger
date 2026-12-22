@@ -206,6 +206,8 @@ export class AgentServer {
   private ownersError = { at: 0, reason: "" };
   /** Pinned keys (hash to label) as the audit log last records them; read from the log on first use */
   private logged?: Map<string, string>;
+  /** Passkey owners whose host confirmation the audit log records (`owner.confirm`) */
+  private loggedConfirms?: Set<string>;
   /** The last full check of the audit log, run at start and each hour */
   public fullVerify?: { time: string; chain: ChainCheck };
   private verifyTimer?: NodeJS.Timeout;
@@ -367,15 +369,19 @@ export class AgentServer {
   private recordOwnerChanges(): void {
     if (!this.logged) {
       const logged = new Map<string, string>();
+      const confirms = new Set<string>();
       // Only owner entries are kept: nothing else of the log is held in memory
       AuditLog.verify(nodePath(this.config, this.config.audit), 0, (e) => {
         if (!e.subject || typeof e.subject.keyHash !== "string") return;
         if (e.action === "owner.add") logged.set(e.subject.keyHash, String(e.subject.label));
         else if (e.action === "owner.remove") logged.delete(e.subject.keyHash);
+        else if (e.action === "owner.confirm") confirms.add(e.subject.keyHash);
       });
       this.logged = logged;
+      this.loggedConfirms = confirms;
     }
     const logged = this.logged;
+    const confirms = this.loggedConfirms!;
     const pinned = new Map([...this.owners, ...this.login.owners()].map((o) => [o.keyHash, o.label]));
     let written = 0;
     const write = (action: string, keyHash: string, label: string): boolean => {
@@ -389,6 +395,10 @@ export class AgentServer {
     }
     for (const [hash, label] of [...logged]) {
       if (!pinned.has(hash) && write("owner.remove", hash, label)) logged.delete(hash);
+    }
+    // An invited owner the host confirmed (activeagent owner-confirm) as another person
+    for (const o of this.login.owners()) {
+      if (o.confirmedAt && !confirms.has(o.keyHash) && write("owner.confirm", o.keyHash, o.label)) confirms.add(o.keyHash);
     }
   }
 
