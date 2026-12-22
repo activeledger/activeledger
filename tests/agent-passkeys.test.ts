@@ -271,25 +271,23 @@ describe("Node agent passkeys and approvals", () => {
       return { clock, log, read, budget: new AuditBudget(log, () => clock.now) };
     };
 
-    it("bounds detailed entries by day in separate pools, per reason and per key and address, writing the firsts and a ceiling entry", () => {
+    it("bounds detailed entries by day with one cap for each pool, writing a ceiling entry once an hour", () => {
       const d = tmp();
       const file = path.join(d, "audit.jsonl");
       const clock = { now: Date.parse("2026-12-22T00:00:00Z") };
-      const budget = new AuditBudget(new AuditLog(file), () => clock.now, { ...BUDGET_LIMITS, dailyBytes: 64 * 1024, perKeyPerDay: 2, perKeyAddressPerHour: 100 });
+      const budget = new AuditBudget(new AuditLog(file), () => clock.now, { ...BUDGET_LIMITS, dailyBytes: 8 * 1024, perKeyAddressPerHour: 100 });
       const take = (reason: string, who: { key?: string; address?: string }) => ((clock.now += 1000), budget.take(reason, who));
-      // One reason from new addresses: an eighth of the pool (8 entries, its first among them)
+      // One reason from new addresses: the pool's 8 entries a day
       const flood = Array.from({ length: 50 }, (_, i) => take("flood", { address: `192.0.2.${i}` }));
       expect(flood.filter(Boolean)).to.have.length(8);
-      // Another reason, and entries naming a key, are not held back by it
-      expect(take("other", { address: "192.0.2.200" })).to.equal(true);
+      expect(take("other", { address: "192.0.2.200" })).to.equal(false);
+      // Entries naming a key have a pool of their own the flood did not touch
       const key = "k".repeat(64);
-      const keyed = Array.from({ length: 6 }, () => take("bad signature", { key, address: "198.51.100.1" }));
-      // perKeyPerDay for this key and address, the first among them
-      expect(keyed.filter(Boolean)).to.have.length(2);
-      // Naming the key from another address does not use up that allowance, and the first from an address is written
-      expect(take("bad signature", { key, address: "198.51.100.2" })).to.equal(true);
+      const keyed = Array.from({ length: 12 }, (_, i) => take("bad signature", { key, address: `198.51.100.${i}` }));
+      expect(keyed.filter(Boolean)).to.have.length(8);
       budget.flush(true);
       const entries = AuditLog.verify(file).entries as any[];
+      // One ceiling entry in the hour, whichever pool reached it
       const ceilings = entries.filter((e) => e.action === "audit.ceiling");
       expect(ceilings).to.have.length(1);
       expect(ceilings[0].summary.top[0].reason).to.equal("flood");
@@ -299,27 +297,29 @@ describe("Node agent passkeys and approvals", () => {
       expect(take("flood", { address: "192.0.2.1" })).to.equal(true);
     });
 
-    it("keeps a flood built for first entries (new addresses and reasons every hour, 48 hours) under the absolute daily ceiling", function () {
+    it("keeps a flood built for first entries (new addresses and reasons every hour, 48 hours) under each pool's daily cap", function () {
       this.timeout(60_000);
       const d = tmp();
       const file = path.join(d, "audit.jsonl");
       const clock = { now: Date.parse("2026-12-22T00:00:00Z") };
       const limits = { ...BUDGET_LIMITS, dailyBytes: 256 * 1024 };
       const budget = new AuditBudget(new AuditLog(file, { maxBytes: 64 * 1024 * 1024 }), () => clock.now, limits);
-      const perDay = new Map<number, number>();
+      const perDay = new Map<string, number>();
       for (let hour = 0; hour < 48; hour++) {
         for (let i = 0; i < 2000; i++) {
           clock.now = Date.parse("2026-12-22T00:00:00Z") + hour * 3600_000 + i * 1500;
-          const day = Math.floor(clock.now / 86_400_000);
           const key = i % 2 ? "k".repeat(64) : undefined;
-          if (budget.take(`reason ${hour} ${i % 50}`, { key, address: `10.${hour}.${i >> 8}.${i & 255}` })) perDay.set(day, (perDay.get(day) ?? 0) + 1);
+          const at = `${Math.floor(clock.now / 86_400_000)} ${key ? "keyed" : "unkeyed"}`;
+          if (budget.take(`reason ${hour} ${i % 50}`, { key, address: `10.${hour}.${i >> 8}.${i & 255}` })) perDay.set(at, (perDay.get(at) ?? 0) + 1);
         }
       }
-      for (const n of perDay.values()) expect(n * limits.entryBytes).to.be.at.most(2 * limits.dailyBytes);
-      expect(Math.max(...perDay.values()) * limits.entryBytes).to.equal(2 * limits.dailyBytes);
+      for (const n of perDay.values()) expect(n * limits.entryBytes).to.be.at.most(limits.dailyBytes);
+      expect(Math.max(...perDay.values()) * limits.entryBytes).to.equal(limits.dailyBytes);
       budget.flush(true);
-      const ceiling = (AuditLog.verify(file).entries as any[]).filter((e) => e.action === "audit.ceiling").pop();
-      expect(ceiling.summary.overAbsolute).to.be.greaterThan(0);
+      const entries = AuditLog.verify(file).entries as any[];
+      expect(entries.filter((e) => e.action === "audit.ceiling").length).to.be.at.least(2);
+      // Within the cap, every minute's summary accounts for what was not written
+      expect(entries.filter((e) => e.action === "refused.summary").reduce((n, e) => n + e.summary.overCeiling, 0)).to.be.greaterThan(0);
     });
 
     it("writes a key's first failure in each minute ahead of its allowance", () => {
@@ -327,9 +327,9 @@ describe("Node agent passkeys and approvals", () => {
       const clock = { now: Date.parse("2026-12-22T10:00:00Z") };
       const budget = new AuditBudget(new AuditLog(path.join(d, "audit.jsonl")), () => clock.now);
       const key = "k".repeat(64);
-      // A flood from many addresses uses up the key's minute allowance
-      for (let i = 0; i < 500; i++) budget.take("bad signature", { key, address: `203.0.113.${i % 250}` });
-      expect(budget.take("bad signature", { key, address: "192.0.2.9" })).to.equal(false);
+      // One address past its allowance for the key in the hour
+      for (let i = 0; i < 10; i++) budget.take("bad signature", { key, address: "203.0.113.1" });
+      expect(budget.take("bad signature", { key, address: "203.0.113.1" })).to.equal(false);
       // And the first of the next minute, whoever it is from
       clock.now += 60_000;
       expect(budget.take("bad signature", { key, address: "203.0.113.1" })).to.equal(true);
@@ -412,7 +412,7 @@ describe("Node agent passkeys and approvals", () => {
       expect(read().filter((e) => e.action === "refused.summary")).to.have.length(1);
     });
 
-    it("stays bounded under a flood of a million addresses without resetting a limit or passing the ceiling", function () {
+    it("stays bounded under a flood of a million addresses without resetting a limit or passing the daily cap", function () {
       this.timeout(60000);
       const { budget, clock, read } = at("2026-12-22T10:00:00Z");
       let written = 0;
@@ -424,8 +424,9 @@ describe("Node agent passkeys and approvals", () => {
       expect(size.aggregates).to.be.at.most(BUDGET_LIMITS.maxAggregates);
       expect(size.markers).to.be.at.most(BUDGET_LIMITS.maxMarkers);
       expect(size.counters).to.be.at.most(BUDGET_LIMITS.maxCounters);
-      // 50 reasons of 60 an hour would be 3000: the ceiling holds, and no reason got past its own 60
-      expect(written).to.be.at.most(BUDGET_LIMITS.unkeyedPerHour);
+      // No reason got past its own 60 in the hour, and the day's cap holds
+      expect(written).to.be.at.most(50 * BUDGET_LIMITS.perReasonPerHour);
+      expect(written * BUDGET_LIMITS.entryBytes).to.be.at.most(BUDGET_LIMITS.dailyBytes);
       expect(budget.take("flood-0", { address: "fresh" })).to.equal(false);
       // A real owner's key still has its own allowance
       expect(budget.take("bad signature", { key: "K", address: "owner-phone" })).to.equal(true);
@@ -433,7 +434,6 @@ describe("Node agent passkeys and approvals", () => {
       budget.flush();
       const last = read().filter((e) => e.action === "refused.summary").at(-1)!.summary as any;
       expect(last.overCeiling).to.be.a("number");
-      expect(read().filter((e) => e.action === "refused.summary").reduce((n, e) => n + (e.summary as any).overCeiling, 0)).to.be.greaterThan(0);
     });
 
     it("writes failures against a real owner however much else floods the log, and accounts for every one", () => {

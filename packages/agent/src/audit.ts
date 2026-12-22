@@ -720,32 +720,25 @@ export interface BudgetLimits {
   perReasonPerHour: number;
   /** Detailed entries for one owner or key and one address in an hour */
   perKeyAddressPerHour: number;
-  /** Detailed entries for one owner or key in a minute */
-  perKeyPerMinute: number;
   /** Tallies held at once (least recent evicted, and the eviction counted) */
   maxAggregates: number;
   /** First-seen address markers held at once; when full, no new address gets a detailed entry (fail closed) */
   maxMarkers: number;
   /** Limit counters (per reason, per key) held at once; when full, nothing new is written in detail */
   maxCounters: number;
-  /** Detailed entries naming no owner or key, of every reason together, in a minute and in an hour */
-  unkeyedPerMinute: number;
-  unkeyedPerHour: number;
   /** Reasons whose dropped totals are told apart in a minute; the rest are "other" */
   maxReasons: number;
   /** Aggregates, reasons not written, and most recent addresses and keys, in each summary */
   top: number;
-  /** Bytes of detailed entries in a UTC day, counting each as entryBytes; past it only the minute summaries are written */
+  /** Bytes of detailed entries in a UTC day for each pool (naming a key, and not), counting each as entryBytes; past it only the minute summaries are written */
   dailyBytes: number;
   /** What one detailed entry is counted as against dailyBytes: more than any is (their fields are cut to length) */
   entryBytes: number;
-  /** Detailed entries naming one owner or key in a UTC day */
-  perKeyPerDay: number;
   /** Addresses counted for one key in an hour; past it a new address for that key counts as past its limit */
   addressesPerKey: number;
 }
 
-export const BUDGET_LIMITS: BudgetLimits = { perReasonPerHour: 60, perKeyAddressPerHour: 3, perKeyPerMinute: 30, maxAggregates: 2048, maxMarkers: 16384, maxCounters: 4096, unkeyedPerMinute: 200, unkeyedPerHour: 2000, maxReasons: 256, top: 20, dailyBytes: 8 * 1024 * 1024, entryBytes: 1024, perKeyPerDay: 1000, addressesPerKey: 256 };
+export const BUDGET_LIMITS: BudgetLimits = { perReasonPerHour: 60, perKeyAddressPerHour: 3, maxAggregates: 2048, maxMarkers: 16384, maxCounters: 4096, maxReasons: 256, top: 20, dailyBytes: 8 * 1024 * 1024, entryBytes: 1024, addressesPerKey: 256 };
 
 interface Aggregate {
   reason: string;
@@ -775,14 +768,18 @@ const touch = <V>(m: Map<string, V>, k: string, v: V, max: number): number => {
  * bounded aggregate. A detailed entry is written for:
  *
  * - one naming an owner or pinned key: the first of each reason for that
- *   key in an hour, and the first from each address for that key in an
- *   hour, up to perKeyAddressPerHour for one address and perKeyPerMinute
- *   for the key. Nothing that names no key, or another key, uses these;
+ *   key in an hour, the key's first in each minute, and up to
+ *   perKeyAddressPerHour from each address for that key in an hour (at most
+ *   addressesPerKey addresses). Nothing that names no key, or another key,
+ *   uses these;
  * - any other: the first of the reason in an hour, and the first from each
  *   address for that reason in an hour, up to perReasonPerHour for that
- *   reason alone, so a flood of one reason leaves every other its own;
- *   and, as a backstop, at most unkeyedPerMinute and unkeyedPerHour of
- *   every reason together (the rest counted as `overCeiling`).
+ *   reason alone, so a flood of one reason leaves every other its own.
+ *
+ * Both are then held to one byte cap a UTC day for their pool (entries
+ * naming a key, and the rest), so neither pool can use up the other; the
+ * first time a pool's cap stops an entry in an hour, an `audit.ceiling`
+ * entry names the largest sources.
  *
  * The limit counters are keyed by reason and by owner or key only, so a
  * flood of addresses cannot reset them. Per-address counts are never
@@ -797,12 +794,12 @@ const touch = <V>(m: Map<string, V>, k: string, v: V, max: number): number => {
 export class AuditBudget {
   private minute = -1;
   private hour = -1;
-  /** Detailed entries' bytes by pool, and by pool and reason, and each key and address pair's count, in the current UTC day; never evicted (a full map counts as past the cap) */
-  private day = { day: -1, bytes: { keyed: 0, unkeyed: 0 }, priority: { keyed: 0, unkeyed: 0 }, counts: new Map<string, number>() };
-  /** Entries refused by the absolute daily ceiling this day */
-  private overAbsolute = 0;
+  /** Detailed entries' bytes by pool in the current UTC day */
+  private day = { day: -1, bytes: { keyed: 0, unkeyed: 0 } };
   /** Per-address counts for entries naming a key, by key (keys are pinned ones, so bounded by them times addressesPerKey); apart from the anonymous markers */
   private keyedMarkers = new Map<string, Map<string, number>>();
+  /** The minute each key last had an entry written as its first of the minute (bounded by the pinned keys) */
+  private keyMinute = new Map<string, number>();
   /** The hour an `audit.ceiling` entry was last written */
   private ceilingHour = -1;
   private aggregates = new Map<string, Aggregate>();
@@ -834,7 +831,7 @@ export class AuditBudget {
     return n;
   }
 
-  /** A day's ceiling was reached: one detailed entry at once (once an hour) naming the largest sources, beside the minute's summary */
+  /** A pool's day cap stopped an entry: one detailed entry at once (once an hour) naming the largest sources, beside the minute's summary */
   private ceilingReached(now: number): void {
     const hour = Math.floor(now / 3600_000);
     if (this.ceilingHour === hour) return;
@@ -848,7 +845,7 @@ export class AuditBudget {
       action: "audit.ceiling",
       result: "reached",
       detail: "a day's ceiling for detailed entries was reached; the rest of the day is in the minute summaries",
-      summary: { bytes: { ...this.day.bytes }, firsts: { ...this.day.priority }, dailyBytes: this.limits.dailyBytes, absoluteBytes: 2 * this.limits.dailyBytes, overAbsolute: this.overAbsolute, top },
+      summary: { bytes: { ...this.day.bytes }, dailyBytes: this.limits.dailyBytes, top },
     });
   }
 
@@ -885,68 +882,29 @@ export class AuditBudget {
     if (key !== null) touch(this.recentKeys, key, true, this.limits.top);
 
     let write: boolean;
-    let firstOfReason: boolean;
-    let fromAddress = Infinity;
-    let ahead = false;
     if (key !== null) {
-      firstOfReason = this.count(`r\u0000${key}\u0000${reason}`) === 1;
-      fromAddress = this.fromKeyAddress(key, address ?? "");
-      // Ahead of the allowance: the key's first in each minute
-      ahead = this.count(`f\u0000${key}\u0000${Math.floor(now / 60_000)}`) === 1;
-      write = ahead || ((firstOfReason || fromAddress <= this.limits.perKeyAddressPerHour) && this.count(`m\u0000${key}\u0000${Math.floor(now / 60_000)}`) <= this.limits.perKeyPerMinute);
+      const firstOfReason = this.count(`r\u0000${key}\u0000${reason}`) === 1;
+      const fromAddress = this.fromKeyAddress(key, address ?? "");
+      const minute = Math.floor(now / 60_000);
+      const firstOfMinute = this.keyMinute.get(key) !== minute;
+      write = firstOfReason || firstOfMinute || fromAddress <= this.limits.perKeyAddressPerHour;
+      if (write && firstOfMinute) this.keyMinute.set(key, minute);
     } else {
-      firstOfReason = this.count(`r\u0000\u0000${reason}`) === 1;
+      const firstOfReason = this.count(`r\u0000\u0000${reason}`) === 1;
       const newAddress = this.fromAddress(`\u0000${reason}\u0000${address ?? ""}`) === 1;
       write = (firstOfReason || newAddress) && this.count(`n\u0000${reason}`) <= this.limits.perReasonPerHour;
-      // A ceiling for every reason together, beside each reason's own
-      if (write && (this.count(`g\u0000${Math.floor(now / 60_000)}`) > this.limits.unkeyedPerMinute || this.count("g\u0000hour") > this.limits.unkeyedPerHour)) {
-        this.overCeiling++;
-        write = false;
-      }
     }
-    // A day's byte ceilings: one pool for entries naming a key and one for the rest, so neither uses up the other,
-    // each reason at most an eighth of its pool, and each key and address pair perKeyPerDay entries. The first of
-    // a reason in the hour (for a key, or for none), and a key's first from an address in the hour, are written
-    // whatever the day's ceilings: they are bounded by the reasons and the hour's address markers.
+    // One byte cap a UTC day for each pool: entries naming a key, and the rest, so neither uses up the other
     const today = Math.floor(now / 86_400_000);
-    if (this.day.day !== today) {
-      this.day = { day: today, bytes: { keyed: 0, unkeyed: 0 }, priority: { keyed: 0, unkeyed: 0 }, counts: new Map() };
-      this.overAbsolute = 0;
-    }
+    if (this.day.day !== today) this.day = { day: today, bytes: { keyed: 0, unkeyed: 0 } };
     const pool = key !== null ? "keyed" : "unkeyed";
-    // The firsts have a budget of their own, a quarter of the pool; past it they are judged like any other
-    let priority = (firstOfReason || fromAddress === 1 || ahead) && this.day.priority[pool] + this.limits.entryBytes <= this.limits.dailyBytes / 4;
-    // And nothing passes the absolute ceiling, twice dailyBytes for both pools together
-    if (write && this.day.bytes.keyed + this.day.bytes.unkeyed + this.limits.entryBytes > 2 * this.limits.dailyBytes) {
-      this.overAbsolute++;
+    if (write && this.day.bytes[pool] + this.limits.entryBytes > this.limits.dailyBytes) {
       this.overCeiling++;
       write = false;
-      priority = false;
       this.ceilingReached(now);
     }
-    const dayCount = (k: string, add: number): number => {
-      const m = this.day.counts;
-      if (!m.has(k) && m.size >= this.limits.maxCounters) return Infinity;
-      const n = (m.get(k) ?? 0) + add;
-      m.set(k, n);
-      return n;
-    };
-    if (write && !priority) {
-      const reasonKey = `${pool}\u0000${reason}`;
-      if (this.day.bytes[pool] + this.limits.entryBytes > this.limits.dailyBytes || dayCount(reasonKey, 0) + this.limits.entryBytes > this.limits.dailyBytes / 8) {
-        this.overCeiling++;
-        write = false;
-        this.ceilingReached(now);
-      }
-    }
-    // Every entry naming a key counts towards its day's cap for the address, firsts and seen sources too
-    if (write && key !== null && dayCount(`k\u0000${key}\u0000${address ?? ""}`, 1) > this.limits.perKeyPerDay) write = false;
-    if (write) {
-      this.day.bytes[pool] += this.limits.entryBytes;
-      if (priority) this.day.priority[pool] += this.limits.entryBytes;
-      dayCount(`${pool}\u0000${reason}`, this.limits.entryBytes);
-    }
-    if (!write) {
+    if (write) this.day.bytes[pool] += this.limits.entryBytes;
+    else {
       agg.dropped++;
       const name = this.dropped.has(reason) || this.dropped.size < this.limits.maxReasons ? reason : "other";
       this.dropped.set(name, (this.dropped.get(name) ?? 0) + 1);
@@ -985,7 +943,6 @@ export class AuditBudget {
           failuresEvicted: this.evictedFailures,
           bucketsEvicted: this.evictedBuckets,
           overCeiling: this.overCeiling,
-          overAbsoluteToday: this.overAbsolute,
           top,
           recentAddresses: [...this.recentAddresses.keys()].reverse(),
           recentKeys: [...this.recentKeys.keys()].reverse(),
@@ -1007,6 +964,7 @@ export class AuditBudget {
       this.markers.clear();
       this.keyedMarkers.clear();
       this.counters.clear();
+      this.keyMinute.clear();
     }
   }
 
