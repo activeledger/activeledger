@@ -353,4 +353,48 @@ describe("Lock queue order (build 51400)", () => {
       expect(Host.lockOrderMismatch("peer-e", 51400)).to.equal(true);
     });
   });
+
+  describe("re-check after a transaction ends here without its commit", () => {
+    const ended = (nodes: any, over: any = {}): any => ({
+      ...transfer(umid(0x42), 0, 1),
+      $revs: { $i: { [W[0]]: "5-a" }, $o: { [W[1]]: "7-b", [W[2]]: "" } },
+      $nodes: nodes,
+      ...over,
+    });
+    const run = (build: number, entry: any) => {
+      ActiveOptions.set("build", build);
+      const host = makeHost();
+      const calls: any[] = [];
+      host.repairAfterGivingUp = (e: any, why: boolean) => calls.push([e.$umid, why]);
+      host.streamRecheck = new Map();
+      host.recheckAfterEnd(entry);
+      return { calls, host };
+    };
+
+    it("re-checks when this node voted yes, another node said yes, or its error is a position error", () => {
+      expect(run(Host.LOCK_ORDER_BUILD, ended({ me: { vote: true, commit: false } })).calls).to.have.length(1);
+      expect(run(Host.LOCK_ORDER_BUILD, ended({ me: { vote: false }, n1: { vote: true } })).calls).to.have.length(1);
+      expect(
+        run(Host.LOCK_ORDER_BUILD, ended({ me: { vote: false, error: "Output Stream Position Incorrect (5-a !== 6-c)" } })).calls
+      ).to.have.length(1);
+    });
+
+    it("does nothing for a transaction every node refused, one committed here, an instant one, or below 51400", () => {
+      expect(run(Host.LOCK_ORDER_BUILD, ended({ me: { vote: false, error: "contract said no" }, n1: { vote: false } })).calls).to.have.length(0);
+      expect(run(Host.LOCK_ORDER_BUILD, ended({ me: { vote: true, commit: true } })).calls).to.have.length(0);
+      expect(run(Host.LOCK_ORDER_BUILD, ended({ me: { vote: true } }, { $instant: true })).calls).to.have.length(0);
+      expect(run(51300, ended({ me: { vote: true } })).calls).to.have.length(0);
+    });
+
+    it("compares only streams this node has a revision for, and clears them from the status once committed here", () => {
+      expect(Host.revisionedStreams(ended({}), ["c:data"]).sort()).to.deep.equal([W[0], W[1], "c:data"].sort());
+      ActiveOptions.set("build", Host.LOCK_ORDER_BUILD);
+      const host = makeHost();
+      host.streamRecheck = new Map();
+      host.noteRecheck(W[0], "u", "unsettled");
+      expect(host.streamRecheckStatus().unsettled.map((u: any) => u.stream)).to.deep.equal([W[0]]);
+      host.recheckAfterEnd(ended({ me: { vote: true, commit: true } }));
+      expect(host.streamRecheckStatus()).to.deep.equal({ checking: 0, unsettled: [] });
+    });
+  });
 });

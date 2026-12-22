@@ -341,7 +341,8 @@ export async function repairGivenUp(
   deps: CatchupDeps,
   umid: string,
   extra: string[] = [],
-  delays: number[] = GIVEN_UP_DELAYS
+  delays: number[] = GIVEN_UP_DELAYS,
+  known: string[] = []
 ): Promise<CatchupResult | null> {
   let streams: string[] | null = null;
   for (const delay of delays) {
@@ -355,12 +356,16 @@ export async function repairGivenUp(
         umidsSince: async () => ({ rows: [{ umid, timestamp: "0" }], more: false }),
         // Adopted on an earlier look: only its streams are left to settle
         holds: async () => false,
+        // `known` (from build 51400): the streams to compare with the network
+        // when the network never committed this umid, so a stream this node
+        // is behind on through another transaction is still brought level.
+        // Not kept, so a umid that commits later still adds its own streams.
         adopt: async (id) => {
           if (!streams) {
             const adopted = await deps.adopt(id);
             if (adopted) streams = [...new Set([...adopted, ...extra])];
           }
-          return streams;
+          return streams ?? (known.length ? known : null);
         },
       },
       { ...CATCHUP_DEFAULTS, margin: 0 },
@@ -369,7 +374,11 @@ export async function repairGivenUp(
     const result = await one.run(0);
     if (result?.settled) {
       if (result.rewritten) {
-        ActiveLogger.warn(`Given up ${umid}: the network committed it, ${result.rewritten} stream(s) adopted`);
+        ActiveLogger.warn(
+          streams
+            ? `Given up ${umid}: the network committed it, ${result.rewritten} stream(s) adopted`
+            : `Re-checked the streams of ${umid}: ${result.rewritten} stream(s) brought level with the network`
+        );
       }
       return result;
     }

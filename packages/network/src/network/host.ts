@@ -59,7 +59,7 @@ import { Neighbour } from "./neighbour";
 import { ActiveInterfaces } from "./utils";
 import { Endpoints, Maintain } from "./index";
 import { Locker } from "./locker";
-import { Catchup, CatchupDeps, CatchupDriver, CatchupDriverDeps, CatchupMarker, catchupLockKeys, repairGivenUp, umidDocStreams } from "./catchup";
+import { Catchup, CatchupDeps, CatchupDriver, CatchupDriverDeps, CatchupMarker, catchupLockKeys, GIVEN_UP_DELAYS, repairGivenUp, umidDocStreams } from "./catchup";
 import { withJsonFallback } from "./ipc";
 import { PhysicalCores } from "./cpus";
 import { DEFAULT_WORKER_COUNT, workerCount } from "./workercount";
@@ -589,7 +589,7 @@ export class Host extends Home {
    * out QUEUE_MAX_WAIT_MS, and the one that wins commits without the nodes that
    * timed out on it. Purely local: reads what SPI and the catch-up read.
    */
-  private repairAfterGivingUp(entry: ActiveDefinitions.LedgerEntry): void {
+  private repairAfterGivingUp(entry: ActiveDefinitions.LedgerEntry, ended = false): void {
     const deps = this.catchupDeps;
     if (!deps || !entry?.$umid || !entry.$tx || this.givenUp.has(entry.$umid)) return;
     if (this.givenUp.size >= Host.GIVEN_UP_MAX) {
@@ -597,15 +597,127 @@ export class Host extends Home {
       return;
     }
     this.givenUp.add(entry.$umid);
-    ActiveLogger.info(`Given up ${entry.$umid} waiting for its locks (IBL01), checking whether the network commits it`);
+    if (ended) {
+      ActiveLogger.info(`${entry.$umid} ended on this node without its commit, re-checking its streams against the network`);
+    } else {
+      ActiveLogger.info(`Given up ${entry.$umid} waiting for its locks (IBL01), checking whether the network commits it`);
+    }
     const extra = ActiveDefinitions.declaresContractData(entry.$tx)
       ? [ActiveDefinitions.contractDataId(entry.$tx.$contract)!]
       : [];
-    repairGivenUp({ ...deps, sleep: (ms) => this.givenUpSleep(ms) }, entry.$umid, extra)
-      .catch((error) => {
-        if (error?.message !== "stopped") ActiveLogger.warn(error, `Given up ${entry.$umid}: repair failed`);
+    // From LOCK_ORDER_BUILD its streams are compared with the network even
+    // when the network never commits this transaction, for longer, and what
+    // is still undecided is shown in the local status (streamRecheck)
+    const known = ActiveOptions.get<number>("build", 0) >= Host.LOCK_ORDER_BUILD ? Host.revisionedStreams(entry, extra) : [];
+    const umid = entry.$umid;
+    for (const stream of known) this.noteRecheck(stream, umid, "checking");
+    repairGivenUp(
+      { ...deps, sleep: (ms) => this.givenUpSleep(ms) },
+      umid,
+      extra,
+      known.length ? [...GIVEN_UP_DELAYS, ...Host.RECHECK_LATER] : GIVEN_UP_DELAYS,
+      known
+    )
+      .then((result) => {
+        for (const stream of known) {
+          if (this.streamRecheck.get(stream)?.umid !== umid) continue;
+          if (result?.settled) this.streamRecheck.delete(stream);
+          else this.noteRecheck(stream, umid, "unsettled");
+        }
       })
-      .finally(() => this.givenUp.delete(entry.$umid));
+      .catch((error) => {
+        if (error?.message !== "stopped") ActiveLogger.warn(error, `Given up ${umid}: repair failed`);
+      })
+      .finally(() => this.givenUp.delete(umid));
+  }
+
+  /** From LOCK_ORDER_BUILD, the looks after the given-up ones, for a stream still undecided (ms, each from the one before) */
+  public static RECHECK_LATER = [30000, 60000];
+
+  /** Most streams kept in streamRecheck; past it the oldest is dropped */
+  public static RECHECK_SHOWN_MAX = 1000;
+
+  /**
+   * Streams being looked at again after a transaction on them ended on this
+   * node without its commit (from LOCK_ORDER_BUILD). "unsettled" means the
+   * looks ended without the network agreeing on a revision (for example two
+   * nodes against two that could not answer): nothing was chosen, and the
+   * next transaction on the stream, SPI or the catch-up settles it.
+   */
+  private streamRecheck = new Map<string, { umid: string; since: number; state: "checking" | "unsettled" }>();
+
+  private noteRecheck(stream: string, umid: string, state: "checking" | "unsettled"): void {
+    const since = this.streamRecheck.get(stream)?.since ?? Date.now();
+    this.streamRecheck.delete(stream);
+    this.streamRecheck.set(stream, { umid, since, state });
+    if (this.streamRecheck.size > Host.RECHECK_SHOWN_MAX) {
+      this.streamRecheck.delete(this.streamRecheck.keys().next().value!);
+    }
+  }
+
+  /** For the local status: streams being re-checked and those left unsettled */
+  public streamRecheckStatus(): { checking: number; unsettled: { stream: string; umid: string; since: number }[] } {
+    const unsettled: { stream: string; umid: string; since: number }[] = [];
+    let checking = 0;
+    for (const [stream, r] of this.streamRecheck) {
+      if (r.state === "checking") checking++;
+      else unsettled.push({ stream, umid: r.umid, since: r.since });
+    }
+    return { checking, unsettled };
+  }
+
+  /**
+   * The streams of a transaction this node has a revision for ($revs), and
+   * `extra`. A new output has no revision anywhere to compare with.
+   */
+  public static revisionedStreams(entry: ActiveDefinitions.LedgerEntry, extra: string[] = []): string[] {
+    const revs = entry.$revs;
+    const ids = [
+      ...Object.keys(revs?.$i || {}).filter((id) => revs!.$i[id]),
+      ...Object.keys(revs?.$o || {}).filter((id) => revs!.$o[id]),
+    ];
+    return [...new Set([...ids, ...extra])];
+  }
+
+  /**
+   * From LOCK_ORDER_BUILD: a transaction that ended on this node without its
+   * commit is re-checked (repairAfterGivingUp) when this node could be behind
+   * on its streams: it voted yes, another node voted or committed yes, or its
+   * own error is a position or missing stream error. A transaction every node
+   * refused (a contract rejecting it) meets none of these and costs nothing.
+   */
+  private recheckAfterEnd(entry: ActiveDefinitions.LedgerEntry): void {
+    if (ActiveOptions.get<number>("build", 0) < Host.LOCK_ORDER_BUILD) return;
+    if (!entry || (entry as any).$instant) return;
+    const own = entry.$nodes?.[this.reference];
+    if (!own) return;
+    if (own.commit === true) {
+      // Committed here: a stream shown as unsettled is current again
+      if (this.streamRecheck.size) for (const stream of Host.revisionedStreams(entry)) this.streamRecheck.delete(stream);
+      return;
+    }
+    const reason = String((own as any).error ?? "");
+    const othersYes = Object.entries(entry.$nodes || {}).some(
+      ([reference, node]: [string, any]) => reference !== this.reference && (node?.vote === true || node?.commit === true)
+    );
+    if (own.vote === true || othersYes || /Position Incorrect|Stream\(s\) not found/.test(reason)) {
+      this.repairAfterGivingUp(entry, true);
+    }
+  }
+
+  /**
+   * From LOCK_ORDER_BUILD: SPI could not decide a stream because as many
+   * nodes could not report as agreed (see Endpoints.logAbstention). Look at
+   * it again later rather than leave it unsaid.
+   */
+  public recheckInconclusive(stream: string, umid: string): void {
+    if (ActiveOptions.get<number>("build", 0) < Host.LOCK_ORDER_BUILD) return;
+    const entry = this.processPending[umid]?.entry;
+    if (!entry?.$tx) return;
+    this.repairAfterGivingUp(
+      { ...entry, $revs: { $i: { [stream]: "1" }, $o: {} } } as ActiveDefinitions.LedgerEntry,
+      true
+    );
   }
 
   /**
@@ -1457,6 +1569,7 @@ export class Host extends Home {
     // A neighbour on the other side of the lock order build orders contended
     // transactions differently, see Host.lockOrderMismatch
     Neighbour.onPeerBuild = (reference, build) => Host.lockOrderMismatch(reference, build);
+    Endpoints.onInconclusive = (stream, umid) => this.recheckInconclusive(stream, umid);
 
     if (Host.p2pServerWanted()) {
       // Start P2P TCP Server
@@ -2140,6 +2253,7 @@ export class Host extends Home {
           });
 
           this.spiFromOwnFailure(pending.entry);
+          this.recheckAfterEnd(m.data.entry ? { ...pending.entry, ...m.data.entry } : pending.entry);
 
           // Keep it for hybrids when a supernode voted yes (build 40300)
           recordFailed(
@@ -2171,6 +2285,7 @@ export class Host extends Home {
             status: 200,
             data: { ...pending.entry, ...m.data.entry },
           });
+          this.recheckAfterEnd({ ...pending.entry, ...m.data.entry });
           // The client has its answer (resolve above), so this costs it
           // nothing. A node that was behind can adopt the network's state
           // through an ordinary commit without SPI ever running - correct,

@@ -316,6 +316,25 @@ describe("Catchup (a node finds the commits it missed)", () => {
       expect(rewrites).to.have.length(0);
     });
 
+    it("with known streams (build 51400), brings a stream level that another transaction moved on", async () => {
+      // "lost" was never committed; the network moved w0 on through another transaction
+      stream("w0", "11-new");
+      for (const id of ["w0", "w0:stream"]) local[id] = { _id: id, _rev: "10-old" };
+      const result = (await repairGivenUp(deps(), "lost", [], delays, ["w0"]))!;
+      expect(result.settled).to.equal(true);
+      expect(result.rewritten).to.equal(1);
+      expect(local["w0"]._rev).to.equal("11-new");
+      expect(held.has("lost")).to.equal(false);
+    });
+
+    it("with known streams, writes nothing when this node is already current", async () => {
+      stream("w0", "11-new");
+      for (const id of ["w0", "w0:stream"]) local[id] = { _id: id, _rev: "11-new" };
+      const result = (await repairGivenUp(deps(), "lost", [], delays, ["w0"]))!;
+      expect(result.current).to.equal(1);
+      expect(rewrites).to.have.length(0);
+    });
+
     it("waits for a stream this node still holds, then adopts it on a later look", async () => {
       stream("w0", "11-new");
       for (const id of ["w0", "w0:stream"]) local[id] = { _id: id, _rev: "10-old" };
