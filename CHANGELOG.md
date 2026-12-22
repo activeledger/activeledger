@@ -11,9 +11,9 @@
   ahead of a transaction that has waited 3.5 s (`lockOrder.overtakeMs`), so a run of lower umids cannot keep one
   waiting until it gives up. A transaction waiting for a stream held by one with a higher `$umid` from another entry
   node gives up after 3 s (`lockOrder.yieldMs`) instead of 7 s, so every longer wait is for a lower `$umid` and the
-  waits cannot form a cycle. The entry node's own transaction that no other node has answered keeps the full 7 s. On for a
-  new node (`default.config.json` has `51400`); an existing network keeps its `build` through the upgrade and switches it
-  on by raising `build` to `51400` on every node together. A node at `51400` does not start unless 0 < `yieldMs` < `overtakeMs` <
+  waits cannot form a cycle. The entry node's own transaction that no other node has answered keeps the full 7 s. Opt-in and not yet recommended for networks with delay between
+  nodes: a new node still starts at `51300`; raise `build` to `51400` on every node together once every node runs this
+  release. A node at `51400` does not start unless 0 < `yieldMs` < `overtakeMs` <
   7000, and warns once per neighbour whose hello reports a build on the other side of `51400`. From `51400` a queued
   transaction behind another on its streams is given up on time instead of once it reaches the front. Below `51400` the
   queue and its waits are as before. From `51400` a node that could be behind after a transaction ends there without its
@@ -21,6 +21,8 @@
   with the network for up to about two minutes and adopts a later revision a majority holds; streams it could not
   decide are shown to a local admin in the node status (`streamRecheck`). See
   `docs/design/2026-12-20-lock-cycle-ordering.md`.
+  Known limit, being worked on: a transaction that lost its place in the lock queue on one node can be written there on
+  a different revision than the one it was voted on.
 
 ## [5.16.0] - 2026-12-22
 

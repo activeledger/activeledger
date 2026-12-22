@@ -1,6 +1,6 @@
 # Lock cycles between transactions entered at different nodes
 
-Status: on for new installs from `51400` (an existing network keeps its build until it raises it). Not recommended for wide-area networks: with 80 to 150 ms between nodes some rounds leave a node behind until the next transaction on the stream (measured below) · 2026-12-20, updated 2026-12-22 · measured by `tests/network/divergence.ts` (step 3)
+Status: built, opt-in (`build` 51400; a new node still starts at 51300). Not yet recommended for networks with delay between nodes: with 80 to 150 ms between nodes some rounds leave nodes on different copies of a stream (measured below). Known limit, being worked on: a transaction that lost its place in the lock queue on one node can be written there on a different revision than the one it was voted on · 2026-12-20, updated 2026-12-22 · measured by `tests/network/divergence.ts` (step 3)
 
 ## What happens
 

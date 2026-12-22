@@ -24,7 +24,9 @@ A node whose `build` is below `51103` logs a warning at start naming its build. 
 
 ## Moving to build 51400
 
-A new node starts at `51400`. An existing network keeps its `build` through the upgrade (nothing rewrites it). To switch the lock order on, upgrade every node, then raise `build` to `51400` on every node together. While some nodes are below `51400` the network has two lock orders: the fix is lost, transactions on shared streams entered at different nodes can again hold each other up until they are given up (`IBL01`, then repaired), and each node logs a warning for every neighbour on the other side. What is committed does not change. The lock order timings are `lockOrder.yieldMs` and `lockOrder.overtakeMs` (see [Configuration](configuration.md)); on a network with long delays between nodes, see the measurements in `docs/design/2026-12-20-lock-cycle-ordering.md` before raising it.
+Build `51400` (the lock order) is opt-in. It is not yet recommended for networks with delay between nodes. A new node starts at `51300`, and an existing network keeps its `build` through the upgrade (nothing rewrites it). To switch the lock order on, upgrade every node, then raise `build` to `51400` on every node together. While some nodes are below `51400` the network has two lock orders: the fix is lost, transactions on shared streams entered at different nodes can again hold each other up until they are given up (`IBL01`, then repaired), and each node logs a warning for every neighbour on the other side. The lock order timings are `lockOrder.yieldMs` and `lockOrder.overtakeMs` (see [Configuration](configuration.md)).
+
+Known limit, being worked on: a transaction that lost its place in the lock queue on one node can be written there on a different revision than the one it was voted on, leaving that node's copy of a stream different from the others. This happens more often at `51400` with delay between nodes. See `docs/design/2026-12-20-lock-cycle-ordering.md` for the measurements.
 
 ## Moving to build 51300
 
