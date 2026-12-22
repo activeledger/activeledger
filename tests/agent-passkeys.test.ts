@@ -10,7 +10,7 @@ import { AGENT_DEFAULTS, AgentConfig, HostAccess, loadAgentConfig, loginConfigRe
 import { AuditLog } from "../packages/agent/src/audit";
 import { writePublicConfig } from "../packages/agent/src/publicconfig";
 import { AgentServer } from "../packages/agent/src/server";
-import { SESSION_IDLE_MS, clientAddress } from "../packages/agent/src/login";
+import { AUTH_ATTEMPTS_ALL_PER_MINUTE, AUTH_ATTEMPTS_PER_MINUTE, OwnerLogin, SESSION_IDLE_MS, clientAddress } from "../packages/agent/src/login";
 import { decodeCbor, verifyAssertion, verifyRegistration } from "../packages/agent/src/webauthn";
 import { nextOpening, parseActionWindows, windowOpen, windowRefusal } from "../packages/agent/src/windows";
 import { ActiveCrypto } from "@activeledger/activecrypto";
@@ -150,6 +150,30 @@ describe("Node agent passkeys and approvals", () => {
       expect(() => loadAgentConfig(path.join(dir, "c.json"))).to.throw("https");
       fs.writeFileSync(path.join(dir, "c.json"), JSON.stringify({ actionWindows: { timezone: "UTC", windows: [{ days: ["Mon"], hours: "25:00-26:00" }] } }));
       expect(() => loadAgentConfig(path.join(dir, "c.json"))).to.throw("HH:MM");
+    });
+  });
+
+  describe("sign-in rate limits", () => {
+    const loginAt = (now: () => number) => {
+      const d = tmp();
+      const config: AgentConfig = { ...AGENT_DEFAULTS, nodeDir: d, rpId: "node.example", origins: ["https://node.example"] };
+      return new OwnerLogin(config, new AuditLog(path.join(d, "agent", "audit.jsonl")), { ownersChanged: () => {}, now });
+    };
+
+    it("does not let one address over its own limit use up the budget of every address", () => {
+      const login = loginAt(() => 60_000 * 1000 + 5);
+      const flood = Array.from({ length: AUTH_ATTEMPTS_ALL_PER_MINUTE + 30 }, () => login.loginBegin("192.0.2.1").status);
+      expect(flood.slice(0, AUTH_ATTEMPTS_PER_MINUTE).every((s) => s === 200)).to.equal(true);
+      expect(flood.slice(AUTH_ATTEMPTS_PER_MINUTE).every((s) => s === 429)).to.equal(true);
+      for (let i = 2; i < 40; i++) expect(login.loginBegin(`192.0.2.${i}`).status, `192.0.2.${i}`).to.equal(200);
+    });
+
+    it("still caps many addresses together", () => {
+      const login = loginAt(() => 60_000 * 2000 + 5);
+      const codes: number[] = [];
+      for (let i = 0; i < AUTH_ATTEMPTS_ALL_PER_MINUTE + 5; i++) codes.push(login.loginBegin(`10.0.${Math.floor(i / 250)}.${(i % 250) + 1}`).status);
+      expect(codes.slice(0, AUTH_ATTEMPTS_ALL_PER_MINUTE).every((s) => s === 200)).to.equal(true);
+      expect(codes.slice(AUTH_ATTEMPTS_ALL_PER_MINUTE)).to.deep.equal([429, 429, 429, 429, 429]);
     });
   });
 

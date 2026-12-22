@@ -808,6 +808,7 @@ The page has a tab bar (Status, Live, Explorer, Entry), along the bottom below 9
 - Decision: break-glass from the host is a file next to the agent config, honoured at most 24 hours ahead and only when the agent's user cannot write it; from the dashboard it is two owners on the approval.
 - Decision: the windows apply by default to `update`, `pause`, `restart`, `config.change`, `build.raise`, `owner.invite` and `test-noop`.
 - Decision: SSH-prototype owner keys can read but cannot approve; step-up needs a passkey.
+- Decision (security review): the all-addresses sign-in budget (120 a minute) counts only attempts within an address's own limit (10 a minute), so one address flooding `login/begin` cannot lock every other address out; many addresses together are still capped.
 - Not yet: the host-side helper for container runtimes (handler interface v0 above), `owner.remove` and adding a second passkey to an owner from the dashboard, an off-host anchor for the audit head, and the dedicated security review of the login code before any public address.
 
 ## Slice 3 as built (the updater)

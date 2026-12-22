@@ -18,6 +18,8 @@
 
 ### Changed
 - The agent listens off loopback only with `tls` on, as well as `allowPrivateBind` and a private address.
+- Agent sign-in limits: one client address over its own limit (10 a minute) no longer uses up the 120 a minute shared
+  by all addresses, so it cannot lock other owners out.
 
 ## [5.14.0] - 2026-12-21
 

@@ -131,7 +131,7 @@ Each use is written to the audit log as `window.break-glass`, with the reason.
 
 *Next release.* Sign-in, claim and invite requests are limited for each client address:
 
-- 10 a minute for one address, and 120 a minute from all addresses together;
+- 10 a minute for one address, and 120 a minute from all addresses together. Only requests within an address's own 10 count towards the 120, so one address sending many cannot use up everyone's budget;
 - an address with 20 failures in an hour is refused for the rest of that hour.
 
 Failures are written as `login.failed`, `claim.failed` or `invite.failed`, with the address and whether any owner has signed in from it before. Behind a proxy, set `trustedProxies` so the agent sees the client's address and not the proxy's: see [Reaching it from another device](remote.md#trusted-proxies).

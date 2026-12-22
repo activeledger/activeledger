@@ -59,7 +59,7 @@ export const SESSION_MAX_MS = 8 * 3600_000;
 export const INVITE_MS = 24 * 3600_000;
 /** Login, claim and invite requests from one client address in a minute */
 export const AUTH_ATTEMPTS_PER_MINUTE = 10;
-/** Of all addresses together in a minute */
+/** Of all addresses together in a minute, counting only attempts within each address's own limit */
 export const AUTH_ATTEMPTS_ALL_PER_MINUTE = 120;
 /** Failed logins, claims or invites from one address in an hour; past it the address is refused until the hour ends */
 export const AUTH_FAILURES_PER_HOUR = 20;
@@ -360,7 +360,11 @@ export class OwnerLogin {
 
   // ---- rate limits
 
-  /** Counts an attempt from `address`; the reason it is refused, if it is */
+  /**
+   * Counts an attempt from `address`; the reason it is refused, if it is.
+   * The all-addresses budget counts only attempts the address's own limit
+   * let through, so one address over its limit cannot use it up for others.
+   */
   private limited(address: string): string | undefined {
     const now = this.now();
     const minute = Math.floor(now / 60000);
@@ -368,11 +372,11 @@ export class OwnerLogin {
     const hour = Math.floor(now / 3600000);
     if (this.failures.hour !== hour) this.failures = { hour, perAddress: new Map() };
     if ((this.failures.perAddress.get(address) ?? 0) >= AUTH_FAILURES_PER_HOUR) return "too many failed attempts from this address; try again next hour";
-    if (++this.attempts.all > AUTH_ATTEMPTS_ALL_PER_MINUTE) return "too many sign-in attempts; try again in a minute";
     if (this.attempts.perAddress.size >= MAX_TRACKED_ADDRESSES && !this.attempts.perAddress.has(address)) return "too many sign-in attempts; try again in a minute";
     const n = (this.attempts.perAddress.get(address) ?? 0) + 1;
     this.attempts.perAddress.set(address, n);
     if (n > AUTH_ATTEMPTS_PER_MINUTE) return "too many sign-in attempts from this address; try again in a minute";
+    if (++this.attempts.all > AUTH_ATTEMPTS_ALL_PER_MINUTE) return "too many sign-in attempts; try again in a minute";
     return undefined;
   }
 
