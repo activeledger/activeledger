@@ -1,5 +1,20 @@
 # Activeledger Changelog
 
+## [Unreleased]
+
+### Fixed
+- **An unhandled rejection fails only the transaction it came from.** A contract phase written as
+  `new Promise(async (resolve, reject) => { ... throw ... })` turns the throw into an unhandled rejection, and that phase
+  never settles. The worker used to fail every transaction it had in flight when that happened. It now finds which
+  transaction the rejection came from and fails only that one. Each transaction's work in the worker (its protocol
+  steps and every call into its contract) runs with its umid in an `AsyncLocalStorage` store (`runAsTransaction`). A
+  listener a contract adds to the shared event emitter runs under the umid of the transaction that added it, whichever
+  transaction emits, and is removed when that transaction is destroyed (before, it stayed for the life of the worker).
+  A rejection that came from no transaction's work, or from a transaction that has already finished, is logged and
+  fails nothing. Such rejections are counted: `unattributedRejections` in the node's local status. Contracts that
+  reject with `reject(e)` behave exactly as before. No wire change and no new build level. Live check:
+  `npm run test:network:unhandled-rejection`.
+
 ## [5.15.0] - 2026-12-22
 
 The node dashboard's second step. The agent gains passkey sign-in, approvals and HTTPS from a local certificate

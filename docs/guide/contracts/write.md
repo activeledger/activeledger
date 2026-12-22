@@ -214,6 +214,21 @@ When a contract is deployed, the node scans the source before compiling it. Anyt
 
 **What the engine does for you.** Each step has a time limit, checked every `contractCheckTimeout` milliseconds (default 10000). A contract that needs longer calls `this.setTimeout(ms)` to push its deadline, never beyond `contractMaxTimeout` minutes (default 20). A contract cannot read or write the ledger database directly; it sees the streams named in `$i`, `$o` and `$r` of the transaction, plus any it asks for with `getAnyStreamReadOnly`.
 
+**Errors inside `new Promise(async ...)`.** Inside an `async` executor, a `throw` or a failed `await` does not reject the promise you returned. It becomes an unhandled rejection, and your step never finishes. The node fails that transaction, and only that one: transactions running beside it are not failed with it. Prefer a plain executor, or catch the error and pass it on:
+
+```typescript
+return new Promise<boolean>(async (resolve, reject) => {
+  try {
+    const data = await this.getAnyStreamReadOnly(id);
+    resolve(!!data);
+  } catch (e) {
+    reject(e);
+  }
+});
+```
+
+A rejection passed to `reject` reaches the caller with its message. An unhandled one is reported only as `(Unhandled Contract Error)`. A step that never finishes is not always caught at once. In that case it fails when its time limit runs out.
+
 !!! warning
     Commit runs on every node on its own. Writing `Date.now()`, `new Date()` or `Math.random()` into a stream gives each node a different result and the network fails to agree. Keep everything you store a pure function of the transaction and the streams.
 

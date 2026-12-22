@@ -1285,6 +1285,13 @@ describe("Host HTTP listener (Activeledger)", () => {
       restore();
     });
 
+    it("counts a rejection a worker put down to no transaction, for the node's status", () => {
+      const before = host.unattributedRejections;
+      message(children[0], { type: "unattributedRejection", data: { umid: null } });
+      message(children[0], { type: "unattributedRejection", data: { umid: "finished" } });
+      expect(host.unattributedRejections).to.equal(before + 2);
+    });
+
     it("logs, and carries on, for a message type it does not know", () => {
       expect(() =>
         message(children[0], { type: "mystery", data: { umid: "x" } })

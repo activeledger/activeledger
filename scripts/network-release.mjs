@@ -41,6 +41,7 @@ const SUITES = [
   ["project", "npm run test:network:project"],
   ["transaction-id", "npm run test:network:transaction-id"],
   ["prefix", "npm run test:network:prefix"],
+  ["unhandled-rejection", "npm run test:network:unhandled-rejection"],
   ["prune", "npm run test:network:prune"],
   ["resend-replay", "npm run test:network:resend-replay"],
   ["resend-replay-canonical", "npm run test:network:resend-replay-canonical"],

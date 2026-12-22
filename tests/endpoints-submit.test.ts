@@ -1293,11 +1293,13 @@ describe("Endpoints transaction submission (Activeledger)", () => {
         txCounters: new TxCounters(),
       };
       host.txCounters.note("committed");
+      host.unattributedRejections = 2;
       // A caller from this machine gets the detail: counts, and since
       const reply = await Endpoints.status(host, "NA", undefined, "127.0.0.1");
       expect(reply.statusCode).to.equal(200);
-      const { node, quorum, pending, transactions, ...content } = reply.content;
+      const { node, quorum, pending, transactions, unattributedRejections, ...content } = reply.content;
       expect(transactions.sinceStart).to.deep.equal({ committed: 1, failed: 0 });
+      expect(unattributedRejections).to.equal(2);
       expect(node).to.have.all.keys("chain", "build", "version", "uptimeSeconds");
       expect(quorum).to.have.all.keys("configured", "home", "needed", "reached");
       expect(pending).to.equal(0);
@@ -1321,7 +1323,7 @@ describe("Endpoints transaction submission (Activeledger)", () => {
       });
       // Anyone else gets only whether each is home, and the state
       const anon = await Endpoints.status(host, "NA", undefined, "203.0.113.9");
-      expect(anon.content).to.not.have.any.keys("node", "quorum", "pending", "transactions");
+      expect(anon.content).to.not.have.any.keys("node", "quorum", "pending", "transactions", "unattributedRejections");
       expect(anon.content.neighbourhood).to.deep.equal({
         neighbours: {
           a: { isHome: true, state: "home" },

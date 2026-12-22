@@ -25,6 +25,7 @@ export * from "./process"
 export * from "./attest"
 export * from "./adopt"
 export { SupernodeOnlyError } from "./sandbox"
+export { runAsTransaction, transactionOfRejection } from "./rejections"
 export type {
   TProcessMode,
   IProcessOptions,

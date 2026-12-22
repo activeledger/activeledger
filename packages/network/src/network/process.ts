@@ -123,6 +123,9 @@ class Processor {
 
   private unhandledRejectionListening = false;
 
+  /** Unhandled rejections that failed no transaction, since this worker started */
+  private unattributedRejections = 0;
+
   /**
    *
    *
@@ -232,8 +235,7 @@ class Processor {
             this.dbev
           );
 
-          // Listen for unhandledRejects (Most likely thrown by Contract but its a global)
-          // While it is global we need to manage it here to keep the encapsulation
+          // An unhandled rejection from this transaction's contract code fails it (and no other)
           this.unhandledRejection[m.entry.$umid] = (reason: Error) => {
             // Make sure the object exists
             if (
@@ -323,17 +325,23 @@ class Processor {
             }
           );
 
-          // Start the process
+          // Start the process. Everything it does runs as this transaction, the
+          // node's own steps as well as the contract's, so what it leaves
+          // unhandled fails this transaction and no other.
           ActiveTiming.mark(m.entry.$umid, "worker.start");
-          this.protocols[m.entry.$umid].start(
-            this.latestContractVersion[m.entry.$tx.$contract],
-            this.latestContractData[m.entry.$tx.$contract.substring(0, 64)]
+          ActiveProtocol.runAsTransaction(m.entry.$umid, () =>
+            this.protocols[m.entry.$umid].start(
+              this.latestContractVersion[m.entry.$tx.$contract],
+              this.latestContractData[m.entry.$tx.$contract.substring(0, 64)]
+            )
           );
           break;
         case "broadcast":
           if (this.protocols[m.data.umid]) {
-            // Update Protocol with network values
-            this.protocols[m.data.umid].updatedFromBroadcast(m.data.nodes);
+            // Update Protocol with network values (as this transaction, as start)
+            ActiveProtocol.runAsTransaction(m.data.umid, () =>
+              this.protocols[m.data.umid].updatedFromBroadcast(m.data.nodes)
+            );
           }
           break;
         case "destory":
@@ -679,36 +687,46 @@ class Processor {
   /**
    * One listener for every transaction in flight, not one added and removed
    * per transaction (thousands live at once under load, each add/remove
-   * walking the list). A rejection reaches each in-flight transaction's
-   * handler in the order they arrived, as it did with a listener each.
+   * walking the list). A rejection reaches only the transaction whose
+   * contract code it came from.
    */
   private listenForRejections(): void {
     if (this.unhandledRejectionListening) return;
     this.unhandledRejectionListening = true;
     process.on("unhandledRejection", (reason: Error) => {
+      // Read first, in the context Node runs this listener in: the rejection's
+      const umid = ActiveProtocol.transactionOfRejection();
       // Most often a contract's: never a code in a JSON log line
       JsonLog.fromContract(reason);
       // Handled as the node, not inside the context of the code that rejected: the reason itself stays marked
-      JsonLog.asNode(() => this.onRejection(reason));
+      JsonLog.asNode(() => this.onRejection(reason, umid));
     });
   }
 
-  private onRejection(reason: Error): void {
-    const handlers = Object.values(this.unhandledRejection);
-    if (!handlers.length) {
-      // Nothing is in flight to blame (a contract's late rejection after its
-      // transaction was cleared, or one in idle time). Say so rather than
-      // swallow it.
-      ActiveLogger.error(reason, "UnhandledRejection (no transaction in flight)");
+  private onRejection(reason: Error, umid?: string): void {
+    const handler = umid === undefined ? undefined : this.unhandledRejection[umid];
+    if (!handler) {
+      // Nothing to blame: not from a transaction's work (its contract's or the
+      // node's), or from a transaction that has finished. Other transactions had no part in it, so
+      // none is failed. A contract that left its own phase unsettled this
+      // way still fails it, by the phase timeout. Say so rather than swallow it,
+      // and let the host count it (the node's status shows the count).
+      this.unattributedRejections++;
+      ActiveLogger.error(
+        reason,
+        (umid === undefined
+          ? "UnhandledRejection (not from a transaction's work)"
+          : `UnhandledRejection (transaction ${umid} no longer in flight)`) +
+          ` - ${this.unattributedRejections} in this worker`
+      );
+      // Only in a worker: with no host to tell (process.send is missing), the log line is all
+      if (typeof (process as any).send === "function") this.send("unattributedRejection", { umid: umid ?? null });
       return;
     }
-    for (const handler of handlers) {
-      // One transaction's handler failing must not stop the others hearing it
-      try {
-        handler(reason);
-      } catch (error) {
-        ActiveLogger.error(error, "UnhandledRejection handler failed");
-      }
+    try {
+      handler(reason);
+    } catch (error) {
+      ActiveLogger.error(error, "UnhandledRejection handler failed");
     }
   }
 

@@ -2754,6 +2754,8 @@ export class Endpoints {
       quorum,
       pending: typeof (host as any).pendingCount === "function" ? (host as any).pendingCount() : 0,
       transactions: (host as any).txCounters?.summary?.() ?? null,
+      // Unhandled rejections that failed no transaction (see process.ts onRejection)
+      unattributedRejections: (host as any).unattributedRejections ?? 0,
     };
   }
 
