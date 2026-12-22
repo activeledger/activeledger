@@ -4,7 +4,7 @@
 
 It needs Node.js 24 or later. Install it as root, with `npm install -g @activeledger/activeupdate`, so the updater cannot change its own program; it then runs as the node's user.
 
-!!! warning "Next release"
+!!! note "Added in 5.15.0"
     `activeupdate` is not in 5.14.0.
 
 ## Commands

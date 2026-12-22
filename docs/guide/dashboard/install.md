@@ -1,6 +1,6 @@
 # Install with one command
 
-*Next release.* A page that asks a few questions about your node and gives you one command. Run the command on the node's host and it sets up the agent, and the updater if you want it, as [Turn it on](enable.md) and [Updates](updates.md) describe by hand.
+*5.15.0.* A page that asks a few questions about your node and gives you one command. Run the command on the node's host and it sets up the agent, and the updater if you want it, as [Turn it on](enable.md) and [Updates](updates.md) describe by hand.
 
 **[Open the install wizard](wizard/index.html)**
 

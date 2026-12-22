@@ -2,17 +2,17 @@
 
 How to open the dashboard from a tablet or phone without an SSH tunnel. There are two ways:
 
-- **The agent serves HTTPS itself** (next release). The quick start has the agent make a small certificate authority of its own, a **local CA**, that can sign certificates for this node's names only. You trust it once on each device (iPad, phone, laptop); from then on the page opens with no warning, and passkeys work. You need no domain and no other program. See [HTTPS from the agent](#https-from-the-agent).
+- **The agent serves HTTPS itself** (5.15.0). The quick start has the agent make a small certificate authority of its own, a **local CA**, that can sign certificates for this node's names only. You trust it once on each device (iPad, phone, laptop); from then on the page opens with no warning, and passkeys work. You need no domain and no other program. See [HTTPS from the agent](#https-from-the-agent).
 - **A reverse proxy with TLS** in front of the agent, which stays on loopback. See [The shape](#the-shape) below.
 
-!!! warning "Next release, and not yet for the open internet"
-    The proxy settings (`trustedProxies`, `allowFrom`) and passkeys arrive with the next release. 5.14.0 is reached through an SSH tunnel only: see [Turn it on](enable.md#5-reach-the-page-with-an-ssh-tunnel).
+!!! warning "5.15.0, and not yet for the open internet"
+    HTTPS, the proxy settings (`trustedProxies`, `allowFrom`) and passkeys came in 5.15.0. 5.14.0 is reached through an SSH tunnel only: see [Turn it on](enable.md#5-reach-the-page-with-an-ssh-tunnel).
 
     The agent has had one independent review of its whole design (see [Known limits](security.md#known-limits)). It judged it acceptable on an address others can reach only with `allowFrom`, or a firewall or front proxy, limiting who can connect. Otherwise keep the dashboard on a private network (a VPN or a company network), or keep using the tunnel.
 
 ## HTTPS from the agent
 
-*Next release.* Passkeys and the page's own key need a secure page: HTTPS, or `localhost`. The agent can serve HTTPS itself, with a certificate from one of these sources (`tls.mode`):
+*5.15.0.* Passkeys and the page's own key need a secure page: HTTPS, or `localhost`. The agent can serve HTTPS itself, with a certificate from one of these sources (`tls.mode`):
 
 | `tls.mode` | Certificate | For |
 |---|---|---|

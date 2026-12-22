@@ -5,7 +5,7 @@
 It needs Node.js 24 or later. Install it with `npm install -g @activeledger/activeagent`.
 
 !!! note "Added in 5.14.0"
-    The commands below are in 5.14.0. The agent keys for passkeys, approvals, windows, proxies and the updater arrive with the next release.
+    The agent came in 5.14.0. The commands marked *5.15.0*, and the agent keys for passkeys, approvals, windows, HTTPS, proxies and the updater, came in 5.15.0.
 
 ## Commands
 
@@ -70,7 +70,7 @@ See [The audit log](../dashboard/security.md#the-audit-log).
 
 ### tls-info
 
-*Next release.* Prints what the agent serves over HTTPS: the mode, the configured names and addresses, the certificate's names, its validity and days left, its SHA-256 fingerprint, the page's URL (on the config's `port`; with a systemd socket, the socket's port instead), and how to compare the fingerprint in a browser. It reads the certificate only, never the key, and makes nothing: before the agent's first start with `tls` on there is no certificate yet. With `tls` off it says so. Run it as `al-agent`:
+*5.15.0.* Prints what the agent serves over HTTPS: the mode, the configured names and addresses, the certificate's names, its validity and days left, its SHA-256 fingerprint, the page's URL (on the config's `port`; with a systemd socket, the socket's port instead), and how to compare the fingerprint in a browser. It reads the certificate only, never the key, and makes nothing: before the agent's first start with `tls` on there is no certificate yet. With `tls` off it says so. Run it as `al-agent`:
 
 ```text
 mode: self-signed
@@ -103,7 +103,7 @@ At start, with `tls` on, the agent also prints `tls <mode> certificate sha256 <f
 
 ### tls-ca-export
 
-*Next release.* Writes the local CA's certificate, which is public, so you can install it on a device. `"local-ca"` mode only, after the agent's first start. Run it as `al-agent`.
+*5.15.0.* Writes the local CA's certificate, which is public, so you can install it on a device. `"local-ca"` mode only, after the agent's first start. Run it as `al-agent`.
 
 | Flag | What it does |
 |---|---|
@@ -116,4 +116,4 @@ It prints the CA's SHA-256 fingerprint on its error output. Compare it on the de
 
 ### tls-rotate-ca
 
-*Next release.* Replaces the local CA and the certificate it signed, for example after `ca.key` may have leaked. Run it as `al-agent`, never as root, then reload the agent (`systemctl kill -s HUP activeagent`; it also takes it within the hour). The agent writes a `tls.ca` entry in its audit log. Remove the old CA from every device and trust the new one.
+*5.15.0.* Replaces the local CA and the certificate it signed, for example after `ca.key` may have leaked. Run it as `al-agent`, never as root, then reload the agent (`systemctl kill -s HUP activeagent`; it also takes it within the hour). The agent writes a `tls.ca` entry in its audit log. Remove the old CA from every device and trust the new one.

@@ -2,10 +2,10 @@
 
 How to enable the dashboard on a node, start the agent, and sign in for the first time. You need shell access to the node's host, and `sudo`.
 
-*Next release.* The [install wizard](install.md) makes one command that does steps 1, 3 and 4 for you, and prints step 2 for you to do: it never edits the node's config.
+*5.15.0.* The [install wizard](install.md) makes one command that does steps 1, 3 and 4 for you, and prints step 2 for you to do: it never edits the node's config.
 
-!!! note "5.14.0 preview"
-    This page covers what 5.14.0 has: the agent, owner keys, and the SSH tunnel. Passkeys, the reverse proxy, action windows and the updater come with the next release and have their own pages, linked below. The `agent.json` keys for them are ignored by 5.14.0.
+!!! note "5.14.0 and 5.15.0"
+    This page covers the agent, owner keys and the SSH tunnel, which 5.14.0 has. Passkeys, HTTPS, the reverse proxy, action windows and the updater came in 5.15.0 and have their own pages, linked below. A 5.14.0 agent ignores the `agent.json` keys for them.
 
 The agent needs Node.js 24 or later. Folder names below assume a node in `/var/lib/activeledger/node`, run by a user called `activeledger`. Change them to yours.
 
@@ -20,7 +20,7 @@ cd /var/lib/activeledger/node
 # The owner folder: written by the node, read by the agent (setgid keeps the group)
 sudo install -d -o activeledger -g al-agent -m 2750 owner
 
-# The agent's own folder: audit log (and, next release, passkeys)
+# The agent's own folder: audit log (and, from 5.15.0, passkeys)
 sudo install -d -o al-agent -g al-agent -m 0700 agent
 
 # With the updater: the folder the agent writes the passkey copy in. Made as root and
@@ -85,8 +85,8 @@ Every other key has a default. The ones you might change:
 | Key | Default | What it does |
 |---|---|---|
 | `enabled` | `false` | The agent does not start unless this is `true` |
-| `host`, `port` | `127.0.0.1`, `5265` | Where it listens. Loopback only; a private address needs `allowPrivateBind: true` and `tls` on (next release). It never listens on every interface |
-| `tls` | off | Next release: HTTPS served by the agent, with a certificate signed by a local CA it makes (trusted once on each device), a self-signed one, or one you supply. See [HTTPS from the agent](remote.md#https-from-the-agent) |
+| `host`, `port` | `127.0.0.1`, `5265` | Where it listens. Loopback only; a private address needs `allowPrivateBind: true` and `tls` on (5.15.0). It never listens on every interface |
+| `tls` | off | 5.15.0: HTTPS served by the agent, with a certificate signed by a local CA it makes (trusted once on each device), a self-signed one, or one you supply. See [HTTPS from the agent](remote.md#https-from-the-agent) |
 | `allowHosts` | `[]` | Extra `Host` names it answers, such as a tunnel's name (see [the tunnel](#5-reach-the-page-with-an-ssh-tunnel)) |
 | `nodeDir` | `.` | The node's folder. Every other relative path is read from here |
 | `node` | `http://127.0.0.1:5260` | The node's API. Must be on loopback |
@@ -141,7 +141,7 @@ WantedBy=multi-user.target
 
 `<path to activeagent>` is the result of `command -v activeagent`. A systemd unit needs the full path, and `/usr/bin/activeagent` may not be where npm put it.
 
-**With the updater (next release),** the updater switches a link, `/opt/activeledger/current/agent`, to the new release and waits for the agent's `/o/hello` to answer with the new version. So the agent's own unit must start the agent from that link. The updater then restarts the agent with the commands in its config: see [Updating the agent](updates.md#updating-the-agent). The updater's release folder holds the program at `node_modules/@activeledger/activeagent/lib/index.js`:
+**With the updater (5.15.0),** the updater switches a link, `/opt/activeledger/current/agent`, to the new release and waits for the agent's `/o/hello` to answer with the new version. So the agent's own unit must start the agent from that link. The updater then restarts the agent with the commands in its config: see [Updating the agent](updates.md#updating-the-agent). The updater's release folder holds the program at `node_modules/@activeledger/activeagent/lib/index.js`:
 
 ```ini
 ExecStart=/usr/bin/node /opt/activeledger/current/agent/node_modules/@activeledger/activeagent/lib/index.js start --config /etc/activeledger/agent.json
@@ -151,7 +151,7 @@ If the agent exits at once, read its message and see [What the agent checks at s
 
 ## 5. Reach the page with an SSH tunnel
 
-In 5.14.0 the agent has no TLS and is reached only through an SSH tunnel from your own machine:
+The simplest way, and the only one in 5.14.0, is an SSH tunnel from your own machine:
 
 ```bash
 ssh -L 5265:127.0.0.1:5265 <node host>
@@ -171,7 +171,7 @@ ssh -L 9443:127.0.0.1:5265 <node host>
 
 The key the page makes and the audit head it remembers belong to the page's origin (scheme, host and port) in that browser. If you run more than one node, give each its own name, such as `nodea.localhost:9443` and `nodeb.localhost:9444` (browsers resolve `*.localhost` to your own machine), and list each in its own node's `allowHosts`. A different host name or port is a different origin, so a different key to pin.
 
-For access from other devices, see [Reaching it from another device](remote.md) (next release): the agent can serve HTTPS itself with a certificate signed by a small CA of its own, limited to the node's names. You trust that CA once on each device, and a tablet on your network then reaches the page with no warning, no domain and no other program.
+For access from other devices, see [Reaching it from another device](remote.md) (5.15.0): the agent can serve HTTPS itself with a certificate signed by a small CA of its own, limited to the node's names. You trust that CA once on each device, and a tablet on your network then reaches the page with no warning, no domain and no other program.
 
 ## 6. Pin your first owner key
 
@@ -209,8 +209,8 @@ The agent checks the machine before it opens a port, and refuses to start if any
 | it can write the owners file, or any folder from the owners file up to `/` | Remove its write access. A sticky folder owned by someone else does not count as writable. |
 | the owner folder is missing | Create it, or fix `nodeDir`. |
 | the public config exists and it cannot read it | Check the group and mode of `owner/`. |
-| `host` is not loopback | Set `host` to `127.0.0.1`, or a private address with `allowPrivateBind: true` and (next release) `tls` on. |
-| next release: the `tls` section cannot be used, or its certificate is refused | See [HTTPS from the agent](remote.md#https-from-the-agent) and [Troubleshooting](troubleshooting.md#https-next-release). |
+| `host` is not loopback | Set `host` to `127.0.0.1`, or a private address with `allowPrivateBind: true` and (5.15.0) `tls` on. |
+| 5.15.0: the `tls` section cannot be used, or its certificate is refused | See [HTTPS from the agent](remote.md#https-from-the-agent) and [Troubleshooting](troubleshooting.md#https). |
 | `node` is not a loopback URL | The node's API must be on the same machine. |
 
 `--skip-group-check` skips the group check. Use none of the skip flags unless you know why.

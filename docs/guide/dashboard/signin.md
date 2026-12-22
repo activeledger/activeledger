@@ -2,12 +2,12 @@
 
 Who can open the dashboard, how they prove it, and how a change is approved. Reading and changing are separate: anyone listed as an owner can read, and only an owner with the `approve` role can approve a change.
 
-!!! warning "Mostly the next release"
-    Only [owner keys](#owner-keys) are in 5.14.0. Passkeys, sessions, invites, approvals, thresholds and action windows come with the next release. A 5.14.0 agent ignores the settings on this page.
+!!! note "Mostly 5.15.0"
+    Only [owner keys](#owner-keys) are in 5.14.0. Passkeys, sessions, invites, approvals, thresholds and action windows came in 5.15.0. A 5.14.0 agent ignores the settings on this page.
 
 ## Owner keys
 
-*In 5.14.0.* An owner key is an Ed25519 key the page makes in the browser. It cannot be copied out of it. You pin its public half at the node with `activeagent owner-add` (see [Turn it on](enable.md#6-pin-your-first-owner-key)), and from then on the page signs each request with it.
+*Since 5.14.0.* An owner key is an Ed25519 key the page makes in the browser. It cannot be copied out of it. You pin its public half at the node with `activeagent owner-add` (see [Turn it on](enable.md#6-pin-your-first-owner-key)), and from then on the page signs each request with it.
 
 What a signature covers: the key, the time, the method, the `Host`, the path and query, a hash of the body, and the agent's id. So:
 
@@ -22,7 +22,7 @@ Keys that are lost or exposed: remove the entry from `owner/owners.json`. The ag
 
 ## Passkeys
 
-*Next release.* A passkey is the sign-in your phone, tablet or laptop already offers: a fingerprint, a face, a PIN, or a security key. It is the way to sign in from a device where you cannot run `ssh`. Passkeys need HTTPS, or `localhost`.
+*5.15.0.* A passkey is the sign-in your phone, tablet or laptop already offers: a fingerprint, a face, a PIN, or a security key. It is the way to sign in from a device where you cannot run `ssh`. Passkeys need HTTPS, or `localhost`.
 
 Turn them on in the agent's config:
 
@@ -79,7 +79,7 @@ Stop the agent, take the owner out of `agent/passkeys.json`, and start the agent
 
 ## Sessions
 
-*Next release.* A passkey sign-in sets one cookie, `__Host-al-session`: `HttpOnly`, `Secure`, `SameSite=Strict`. Its value is random, and the agent keeps only a hash of it, in memory. So:
+*5.15.0.* A passkey sign-in sets one cookie, `__Host-al-session`: `HttpOnly`, `Secure`, `SameSite=Strict`. Its value is random, and the agent keeps only a hash of it, in memory. So:
 
 | | |
 |---|---|
@@ -96,7 +96,7 @@ Roles: a passkey owner made by the claim gets `read` and `approve`. An invited o
 
 ## Approvals
 
-*Next release.* Every action that changes something needs an approval: a **fresh passkey check, with fingerprint, face or PIN, for that one action**. Being signed in is not enough, and an approval for one action cannot be used for another.
+*5.15.0.* Every action that changes something needs an approval: a **fresh passkey check, with fingerprint, face or PIN, for that one action**. Being signed in is not enough, and an approval for one action cannot be used for another.
 
 An approval:
 
@@ -120,7 +120,7 @@ The dashboard shows pending approvals, and those ended in the last 10 minutes, t
 
 ### Action windows
 
-*Next release.* The host can limit **when** changes may be approved or run. Reading is never limited. The windows are set only in the agent's config on the host, which the agent cannot write; no page or route changes them.
+*5.15.0.* The host can limit **when** changes may be approved or run. Reading is never limited. The windows are set only in the agent's config on the host, which the agent cannot write; no page or route changes them.
 
 ```json
 "actionWindows": {
@@ -147,7 +147,7 @@ Each use is written to the audit log as `window.break-glass`, with the reason.
 
 ## Rate limits
 
-*Next release.* Sign-in, claim and invite requests are limited for each client address:
+*5.15.0.* Sign-in, claim and invite requests are limited for each client address:
 
 - 10 starts (begin) and 10 completions (finish) a minute for one address. Only completions count towards a budget of 120 a minute from all addresses together, and only those within each address's own 10, so starting sign-ins cannot use it up. Starts from all other addresses together are capped at 240 a minute, and they may hold at most half the 1024 sign-ins in progress, so a flood of starts cannot use up the rest. Loopback, trusted proxies and an exact address with a live passkey session have budgets of their own (120 completions a minute, and the other half of the sign-ins in progress), so other addresses cannot lock a known owner out. Under a flood, a new address may have to wait for the next minute;
 - failures are tracked for up to 4096 addresses an hour (how fast new ones arrive is bounded by the shared budgets above), and when the table is full a new address takes the place of the entry with the fewest failures (the oldest of those). An address at its failure limit is never dropped, so a flood cannot lift a lockout; a table full of locked-out addresses takes no new one, and new addresses are still not refused for it; the count dropped is in the minute's `refused.summary` as `failuresEvicted`;

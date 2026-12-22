@@ -2,8 +2,8 @@
 
 How a release gets from the release holder to a node: a signed catalog, an approval by the node's owners, and an updater that checks everything itself and switches back if the new release does not come up.
 
-!!! warning "Next release"
-    Nothing on this page is in 5.14.0. `activeupdate` and the Updates tab come with the next release. Until then update the node as described in [Nodes, consensus and upgrades](../operate/nodes.md).
+!!! note "5.15.0"
+    Nothing on this page is in 5.14.0: `activeupdate` and the Updates tab came in 5.15.0. Without them, update the node as described in [Nodes, consensus and upgrades](../operate/nodes.md).
 
 ## The pieces
 

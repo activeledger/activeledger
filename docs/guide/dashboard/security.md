@@ -2,8 +2,8 @@
 
 A plain-language account of what the dashboard protects, what each program is able to do, and what it does not cover. Read it before you give anyone an owner key.
 
-!!! note "Preview and next release"
-    In 5.14.0 the agent can only read, and is reached through an SSH tunnel. The updater, passkeys and approvals come with the next release, and the parts about them below describe how that release behaves.
+!!! note "5.14.0 and 5.15.0"
+    In 5.14.0 the agent can only read, and is reached through an SSH tunnel. The updater, passkeys, approvals and HTTPS came in 5.15.0; the parts about them below describe that release.
 
 ## What each program can do
 
@@ -11,7 +11,7 @@ A plain-language account of what the dashboard protects, what each program is ab
 |---|---|---|
 | Runs as | `al-agent`, never root, no capabilities | The node's user, never root |
 | Reads | The reduced public config, the owners file, the node's status and its stores on loopback, `/proc` for the node's processes, the end of the log | Its own config and state, the agent's passkey copy, the catalog |
-| Writes | Its own folder (`agent/`): the audit log, and in the next release the passkeys | Its own state folder and the install folder |
+| Writes | Its own folder (`agent/`): the audit log, and from 5.15.0 the passkeys | Its own state folder and the install folder |
 | Can read the node's `.identity` or `config.json` | No. It refuses to start if it can | It runs as the node's user, so file permissions do not separate it from them |
 | Can change the node | **No.** There is no route that writes to the node or the store | Only by installing a release an approval named, then starting the node |
 | Can run what it is sent | No | Only a release listed in the signed catalog, checked by hash |
@@ -23,7 +23,7 @@ A plain-language account of what the dashboard protects, what each program is ab
 - It never reads the secrets: the node's key, `security.adminToken`, the credentials in `db.url`, or volatile documents (unless you set `exposeVolatile`).
 - It only listens on loopback, or a private address when you allow it.
 - It does not answer a request from a browser page on any other origin, or with a `Host` it does not know.
-- It refuses to start if it could write its own config, the owners file or any folder above it, so it cannot add an owner key to `owners.json`. (In the next release it does write its own `passkeys.json`, for passkey owners it enrolls through a claim or an approved invite.)
+- It refuses to start if it could write its own config, the owners file or any folder above it, so it cannot add an owner key to `owners.json`. (From 5.15.0 it does write its own `passkeys.json`, for passkey owners it enrolls through a claim or an approved invite.)
 
 ### What the updater checks itself
 
@@ -50,7 +50,7 @@ What is written:
 - every refusal, limited so a flood cannot fill the disk, but never so that a flood hides what matters. A failed sign-in or request that names one of your owners or pinned keys has an allowance of its own that nothing else can use: the first of each kind in an hour, and the first few from each address, are written in full. Anything else from someone not signed in is written in full the first time each kind is seen in an hour, and the first time from each address, up to a limit for each kind on its own. Everything else is counted: for each minute in which something was not written in full, one `refused.summary` entry gives the exact number for each kind, the largest sources, and the most recent addresses and keys seen. So you still see that a flood happened, how big it was and where from, and a real owner's failure is never lost in it;
 - owner changes (`owner.add`, `owner.remove`, and `owner.confirm` when the host confirms an invited owner), written by the agent when it sees the file change;
 - at each start, a `start` entry with the result of a full check;
-- in the next release: sign-ins and failures, session ends, each approval grant with the passkey assertion that made it, cancels, window refusals, break-glass use, and each step the updater reports (`update.step`).
+- from 5.15.0: sign-ins and failures, session ends, each approval grant with the passkey assertion that made it, cancels, window refusals, break-glass use, and each step the updater reports (`update.step`).
 
 A refusal records a key hash only when that key is pinned on this node. A request naming any other key is recorded as `claimed: "unpinned"`.
 
@@ -78,7 +78,7 @@ When the chain is broken:
 
 - the page shows a warning at the top;
 - volatile reads are refused;
-- (next release) no approval can be made or applied (HTTP 423).
+- (5.15.0) no approval can be made or applied (HTTP 423).
 
 Check the node, find where the chain breaks in the audit table, and decide what happened. Only the host operator can put it right.
 
@@ -108,9 +108,9 @@ Other changes the design describes (editing the node's config, pause, restart, a
 
 These are things the dashboard does not do, or does only in part.
 
-- **5.14.0 has no TLS and no passkeys.** It is reached by an SSH tunnel and an owner key. A key kept in a browser is as safe as that browser's profile on that device.
-- **The local CA** (next release, the quick start for HTTPS) is trusted on each device you install it on, for this node's names only (name constraints). A client that ignores name constraints would trust it for any name, so keep `agent/tls/ca.key` secret; if it may have leaked, run `activeagent tls-rotate-ca` and replace the CA on every device. Verify the CA's fingerprint against `activeagent tls-info` before you trust it, however the file reached the device. The install steps for iPad, iPhone and Android have not been tried on a real device. See [What the local CA can and cannot sign](remote.md#what-the-local-ca-can-and-cannot-sign).
-- **A self-signed certificate is for a network you control only** (next release). On a LAN or your own VPN, compare the certificate in the browser's own details with `activeagent tls-info` on the host, on first visit and after each change. On any address others can reach, do not use it: someone on the network path can present their own certificate, the browser warns the same way, and the fingerprint shown on the page comes from whoever answered, so it proves nothing. An intercepted session could then turn your passkey tap on an approval, such as an `owner.invite`, to its own ends. Use `"local-ca"` with the CA installed on the device, or `"files"` with a public certificate. Passkeys on iPad and iPhone Safari with a self-signed certificate have not been tested. See [What "self-signed" means here](remote.md#what-self-signed-means-here).
+- **A key kept in a browser** is as safe as that browser's profile on that device. 5.14.0 has only these keys and the SSH tunnel; 5.15.0 adds passkeys and HTTPS.
+- **The local CA** (5.15.0, the quick start for HTTPS) is trusted on each device you install it on, for this node's names only (name constraints). A client that ignores name constraints would trust it for any name, so keep `agent/tls/ca.key` secret; if it may have leaked, run `activeagent tls-rotate-ca` and replace the CA on every device. Verify the CA's fingerprint against `activeagent tls-info` before you trust it, however the file reached the device. The install steps for iPad, iPhone and Android have not been tried on a real device. See [What the local CA can and cannot sign](remote.md#what-the-local-ca-can-and-cannot-sign).
+- **A self-signed certificate is for a network you control only** (5.15.0). On a LAN or your own VPN, compare the certificate in the browser's own details with `activeagent tls-info` on the host, on first visit and after each change. On any address others can reach, do not use it: someone on the network path can present their own certificate, the browser warns the same way, and the fingerprint shown on the page comes from whoever answered, so it proves nothing. An intercepted session could then turn your passkey tap on an approval, such as an `owner.invite`, to its own ends. Use `"local-ca"` with the CA installed on the device, or `"files"` with a public certificate. Passkeys on iPad and iPhone Safari with a self-signed certificate have not been tested. See [What "self-signed" means here](remote.md#what-self-signed-means-here).
 - **The agent's TLS keys are on the host**, in `agent/tls/` (the server key, and the local CA's key with `caKey: "keep"`) or the key file you supply. Root, and the `al-agent` user, can read them.
 - **The sign-in code has had one independent review**, of the whole agent: passkey sign-in, sessions, approvals and their thresholds, the updater's own checks, the limits and the audit log. It found no way from the network past sign-in or an approval threshold, and judged the agent acceptable on a reachable address only with `allowFrom` (or a firewall or front proxy) limiting who can connect. Its open points are the limits below: what someone with the agent user's access can do, and what the floods section cannot promise. One review is not a proof; keep `allowFrom` on any address others can reach. See [Reaching it from another device](remote.md).
 - **Whoever can write as the agent's user can make an owner.** `agent/passkeys.json`, the audit log and the checkpoint beside it (`audit.jsonl.verified`) are all files the agent's user (`al-agent`) can write. Someone with that access, or code running inside the agent, can add a passkey owner with `approve`, set its `confirmedAt` so it counts as another person, and rewrite the whole audit log with a hash chain that checks: the chain has no key, and the checkpoint is on the same host. The only copy off the host is the audit head a signed-in page keeps, which notices a log that went backwards or started again, not one rewritten consistently from before that head. What makes an inserted owner stand out: its `owner.add` entry says `found in file, no enrolment` (an owner enrolled through a claim or an invite says `enrolled (claim)` or `enrolled (invite <id>)`), and it has no `claim.used` or approved `owner.invite` before it. Keep the agent's user to the agent alone, and before you pin a passkey in the updater compare it with the log (see [Pinning approvers](updates.md#pin-who-may-approve)).
@@ -119,7 +119,7 @@ These are things the dashboard does not do, or does only in part.
 - **Volatile data.** `exposeVolatile` lets owners see it. A contract's developer decides what is volatile.
 - **The updater on a port.** If you run the updater on a loopback port, not the Unix socket, it authenticates the agent with a shared secret, but the agent does not authenticate the updater. Use the Unix socket.
 - **The audit log's tail.** See above.
-- **Partly built.** The design describes a signed operator profile that can limit the explorer's databases and fields. 5.14.0 reads none of it: the databases and the fields left out are fixed as described in [Using the dashboard](using.md#explorer). A check that warns when a component in `firstInstall` already has an install on record is not built, so remove the id yourself.
+- **Partly built.** The design describes a signed operator profile that can limit the explorer's databases and fields. No release reads it yet: the databases and the fields left out are fixed as described in [Using the dashboard](using.md#explorer). A check that warns when a component in `firstInstall` already has an install on record is not built, so remove the id yourself.
 - **The config fingerprint is not secret.** It is eight characters of a hash. If fingerprints are ever sent off the node, they must be keyed by the network's profile.
 - **Requests signed in the older style.** `acceptSignatureV1` (default `false`) accepts signatures that are not bound to one agent. Leave it off. The agent warns at start when it is on.
 

@@ -3,7 +3,7 @@
 The refusals you are most likely to meet, with the cause and what to do. Each message is what the software prints or sends, so search this page for it.
 
 !!! note
-    Entries marked "next release" apply only once passkeys, approvals or the updater are in your version. 5.14.0 has the agent, its start checks and owner keys.
+    Entries marked "5.15.0" apply only from that release, which added passkeys, approvals, HTTPS and the updater. 5.14.0 has the agent, its start checks and owner keys.
 
 ## The agent will not start
 
@@ -21,9 +21,9 @@ The agent checks the machine at start and refuses on any failure. The full list,
 | `the owners file (...), or a folder above it (up to /) is writable by the agent's user` | Something above the owners file, as far up as `/`, is writable by `al-agent`. Fix its owner or mode |
 | `the owner folder (owner) was not found; check nodeDir` | Create `owner/`, or fix `nodeDir`. It is made by you in [step 1](enable.md#1-give-the-agent-its-own-user-and-folders) |
 | `host ... is not loopback; set allowPrivateBind to listen on a private address` | The agent listens on loopback only. A private address needs `allowPrivateBind: true`. A public address, or every interface, is never allowed |
-| `host ... is not loopback and tls is off` (next release) | Off loopback the agent listens only over HTTPS. Turn on `tls`: see [HTTPS from the agent](remote.md#https-from-the-agent) |
+| `host ... is not loopback and tls is off` (5.15.0) | Off loopback the agent listens only over HTTPS. Turn on `tls`: see [HTTPS from the agent](remote.md#https-from-the-agent) |
 | `port in ... must be a number from 1 to 65535`, `allowHosts in ... must be an array of strings` | Fix the type in the config. A string for a list is refused |
-| `rpId must be a lower-case host name...`, `origin must be https`, `rpId is set but origins is empty` (next release) | The passkey settings do not agree. See [Passkeys](signin.md#passkeys) |
+| `rpId must be a lower-case host name...`, `origin must be https`, `rpId is set but origins is empty` (5.15.0) | The passkey settings do not agree. See [Passkeys](signin.md#passkeys) |
 
 ## The page will not open or read
 
@@ -34,7 +34,7 @@ The agent checks the machine at start and refuses on any failure. The full list,
 | `401 {"error":"unauthorised"}` | The key is not pinned, or the request is stale. A signature is valid for 60 seconds. Check the clocks of the browser's device and the node, and that the key hash the page shows is in `owner/owners.json` |
 | `401`, with a signature for another agent | The page signed for a different agent id. You restored or copied the node folder. Delete `agent/agent-id` on the copy and press **Use this agent** |
 | A warning with **Use this agent** | The agent's id changed since this browser last saw it. Press it only if you know why |
-| `403 forbidden` | The request had an `Origin` other than the agent's own, or a body where none is allowed. In the next release, also a request for which the owner's role is missing: for example, an update or approval route used by an owner without the `approve` role |
+| `403 forbidden` | The request had an `Origin` other than the agent's own, or a body where none is allowed. From 5.15.0, also a request for which the owner's role is missing: for example, an update or approval route used by an owner without the `approve` role |
 | `403 volatile data is not exposed on this node` | The request names volatile data. See [what is hidden](using.md#what-is-hidden-by-default) |
 | `403 volatile data is not shown while the audit log's chain is broken` | The audit log's chain is broken. See below |
 | `404 not one of this node's databases` | The Explorer asked for a database that is not in the node's public config |
@@ -49,7 +49,7 @@ The agent checks the machine at start and refuses on any failure. The full list,
 
 ### The audit log's chain is broken
 
-A banner at the top says "The audit log's chain is broken". Volatile data is not shown and, in the next release, no change can be approved (HTTP 423). On the host, run:
+A banner at the top says "The audit log's chain is broken". Volatile data is not shown and, from 5.15.0, no change can be approved (HTTP 423). On the host, run:
 
 ```bash
 sudo -u al-agent activeagent audit-verify --config /etc/activeledger/agent.json
@@ -61,7 +61,7 @@ It names the file, line and sequence of each break. A break can mean a line was 
 
 The page remembers the last head of the log it saw. A warning means the head went backwards, or the log starts from a different first entry: lines were removed from the end, or the agent's folder was restored from an older copy. Find out why, then press **Acknowledge**.
 
-## HTTPS (next release)
+## HTTPS
 
 | What you see | Cause and fix |
 |---|---|
@@ -85,7 +85,7 @@ The page remembers the last head of the log it saw. A warning means the head wen
 | Passkeys are not offered on an IP address | Passkeys need a host name. Open the page by its name |
 | A browser refuses `https://...` for a year after you left `"files"` | `"files"` mode sends HSTS. Keep a trusted certificate on that name, or use another name |
 
-## Sign-in and approvals (next release)
+## Sign-in and approvals
 
 | What you see | Cause and fix |
 |---|---|
@@ -101,7 +101,7 @@ The page remembers the last head of the log it saw. A warning means the head wen
 | A second owner is needed | `approvalThresholds` (agent) or `approvals.thresholds` (updater) names more than one. Another owner with the `approve` role must approve. After the last grant, wait `approvalCancelSeconds` |
 | An action needs more approvers than the node has | The threshold is higher than the number of owners with `approve`. Lower it, or invite another owner |
 
-## The updater (next release)
+## The updater
 
 The updater's refusals have a code. They show in the Updates tab, in the updater's log, and in the agent's audit log as `update.step`.
 

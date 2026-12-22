@@ -2,8 +2,8 @@
 
 What each tab shows, and what the dashboard leaves out on purpose. Everything here is read only.
 
-!!! note "5.14.0 preview"
-    Status, Live, Explorer and Entry are in 5.14.0. The Updates tab, and the Approvals card on Status, arrive with the next release. See [Updates](updates.md).
+!!! note "5.14.0 and 5.15.0"
+    Status, Live, Explorer and Entry are in 5.14.0. The Updates tab, and the Approvals card on Status, came in 5.15.0. See [Updates](updates.md).
 
 ## Status
 
@@ -85,4 +85,4 @@ Each volatile read is written to the audit log as `volatile.read`. A contract's 
 
 The page is built for touch. Below 900 pixels wide the tab bar moves to the bottom of the screen. Tables stack their rows on a narrow screen instead of scrolling sideways. There is an **Auto**, **Light** and **Dark** switch at the top.
 
-To use it from a tablet in the 5.14.0 preview you need an SSH client that can forward a port, or one of the tunnel apps for your device. The browser must be able to make an Ed25519 key, which every current browser can on `localhost` or over HTTPS. From the next release a tablet can sign in with a passkey over HTTPS instead: see [Sign-in and approvals](signin.md) and [Reaching it from another device](remote.md).
+To use it from a tablet over an SSH tunnel (the only way in 5.14.0) you need an SSH client that can forward a port, or one of the tunnel apps for your device. The browser must be able to make an Ed25519 key, which every current browser can on `localhost` or over HTTPS. From 5.15.0 a tablet can sign in with a passkey over HTTPS instead: see [Sign-in and approvals](signin.md) and [Reaching it from another device](remote.md).
