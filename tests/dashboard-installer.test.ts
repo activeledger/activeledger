@@ -515,6 +515,20 @@ describe("dashboard installer (install.ps1, static checks only: pwsh is not inst
     expect(ps).to.include("$c.os -cne 'windows'");
     expect(ps).to.match(/# RELEASE-PINS-BEGIN\n\$AlReleaseVersion = '0\.0\.0'\n# RELEASE-PINS-END/);
   });
+  it("creates folders and files with an Administrators and SYSTEM only ACL from the start", () => {
+    expect(ps).to.include("[IO.Directory]::CreateDirectory($Dir, (New-DirSecurity))");
+    expect(ps).to.include("[IO.File]::Create($tmp, 4096, [IO.FileOptions]::None, (New-FileSecurity))");
+    expect(ps).to.include("Move-Item -LiteralPath $tmp -Destination $f -Force");
+    expect(ps.match(/SetAccessRuleProtection\(\$true, \$false\)/g)).to.have.length(2);
+    expect(ps).to.include("'S-1-5-32-544'");
+    expect(ps).to.include("'S-1-5-18'");
+    expect(ps).not.to.match(/WriteAllText|Set-Content|Out-File|New-Item/);
+    expect(ps).not.to.include("Set-Acl");
+    for (const m of ["is a link or junction; refused", "not Administrators or SYSTEM; refused", "inherits access from its parent; refused", "grants access to"]) expect(ps).to.include(m);
+    expect(ps).to.match(/Assert-AdminOnly \$Dir/);
+    expect(ps).to.match(/Assert-AdminOnly \$f\n/);
+    expect(ps).to.include("UNTESTED: this script has never been run on a real Windows host");
+  });
   it("never evaluates strings and registers no service", () => {
     expect(ps).not.to.match(/Invoke-Expression|\biex\b|New-Service|sc\.exe|Start-Process/i);
     expect(ps).to.include("not supported or tested");

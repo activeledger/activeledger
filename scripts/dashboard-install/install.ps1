@@ -10,7 +10,10 @@
 # It does NOT install packages or register services. The agent's start checks
 # (users, groups, capabilities, file modes) are written for Unix, and running
 # the agent or the updater as Windows services is not supported or tested in
-# this release. This script itself has not been run on Windows.
+# this release.
+#
+# UNTESTED: this script has never been run on a real Windows host. It was
+# only checked by reading it and by static tests on Linux (no PowerShell there).
 [CmdletBinding()]
 param(
   [string]$Config = '',
@@ -155,36 +158,80 @@ if ($wantUpdater) {
   $files['update.json'] = ($u | ConvertTo-Json -Depth 8)
 }
 
-if (-not (Test-Path -LiteralPath $Dir -PathType Container)) {
-  Step "create folder $Dir"
-  if (-not $DryRun) { New-Item -ItemType Directory -Path $Dir | Out-Null }
+# Folders and files are created with their final ACL: Administrators and
+# SYSTEM only, nothing inherited. Nothing is written before that ACL is set.
+# This uses the .NET Framework overloads of Windows PowerShell 5.1.
+$Admins = New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544')
+$System = New-Object Security.Principal.SecurityIdentifier('S-1-5-18')
+function New-DirSecurity {
+  $s = New-Object Security.AccessControl.DirectorySecurity
+  $s.SetAccessRuleProtection($true, $false)
+  $s.SetOwner($Admins)
+  foreach ($id in @($Admins, $System)) {
+    $s.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($id, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
+  }
+  return $s
+}
+function New-FileSecurity {
+  $s = New-Object Security.AccessControl.FileSecurity
+  $s.SetAccessRuleProtection($true, $false)
+  $s.SetOwner($Admins)
+  foreach ($id in @($Admins, $System)) {
+    $s.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($id, 'FullControl', 'Allow')))
+  }
+  return $s
+}
+# An existing folder or file must be owned by Administrators or SYSTEM, not
+# inherit, and grant access to nobody else, or it is refused.
+function Assert-AdminOnly([string]$p) {
+  $item = Get-Item -LiteralPath $p -Force
+  if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { Fail "$p is a link or junction; refused" }
+  $acl = Get-Acl -LiteralPath $p
+  $owner = (New-Object Security.Principal.NTAccount($acl.Owner)).Translate([Security.Principal.SecurityIdentifier])
+  if ($owner -ne $Admins -and $owner -ne $System) { Fail "$p is owned by $($acl.Owner), not Administrators or SYSTEM; refused" }
+  if (-not $acl.AreAccessRulesProtected) { Fail "$p inherits access from its parent; refused" }
+  foreach ($r in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+    if ($r.AccessControlType -eq 'Allow' -and $r.IdentityReference -ne $Admins -and $r.IdentityReference -ne $System) { Fail "$p grants access to $($r.IdentityReference); refused" }
+  }
+}
+
+if (Test-Path -LiteralPath $Dir) {
+  if (-not (Test-Path -LiteralPath $Dir -PathType Container)) { Fail "$Dir exists and is not a folder" }
+  Assert-AdminOnly $Dir
+} else {
+  Step "create folder $Dir (Administrators and SYSTEM only)"
+  if (-not $DryRun) { [IO.Directory]::CreateDirectory($Dir, (New-DirSecurity)) | Out-Null; Assert-AdminOnly $Dir }
 }
 $made = @()
-if (Test-Path -LiteralPath $Manifest -PathType Leaf) { $made = @(Get-Content -LiteralPath $Manifest) }
+if (Test-Path -LiteralPath $Manifest -PathType Leaf) { Assert-AdminOnly $Manifest; $made = @(Get-Content -LiteralPath $Manifest) }
+# Writes a temp file created with the ACL, then moves it into place
+function Write-Protected([string]$f, [string]$body) {
+  $tmp = "$f.tmp-$([Guid]::NewGuid().ToString('N'))"
+  $stream = [IO.File]::Create($tmp, 4096, [IO.FileOptions]::None, (New-FileSecurity))
+  try {
+    $b = (New-Object Text.UTF8Encoding($false)).GetBytes($body)
+    $stream.Write($b, 0, $b.Length)
+  } finally { $stream.Dispose() }
+  Move-Item -LiteralPath $tmp -Destination $f -Force
+  Assert-AdminOnly $f
+}
 foreach ($name in $files.Keys) {
   $f = Join-Path $Dir $name
   $body = $files[$name] + "`n"
-  if (Test-Path -LiteralPath $f -PathType Leaf) {
+  if (Test-Path -LiteralPath $f) {
+    Assert-AdminOnly $f
     if ((Get-Content -LiteralPath $f -Raw) -ceq $body) { Write-Output "+ unchanged file $f"; continue }
     $stamp = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ')
     Step "replace file $f (old one kept as $f.bak-$stamp)"
     if (-not $DryRun) { Copy-Item -LiteralPath $f -Destination "$f.bak-$stamp" }
   } else {
-    Step "create file $f"
+    Step "create file $f (Administrators and SYSTEM only)"
     if ($made -notcontains $name) { $made += $name }
   }
   if ($DryRun) { Write-Output $body; continue }
-  [IO.File]::WriteAllText($f, $body, (New-Object Text.UTF8Encoding($false)))
-  # Administrators and SYSTEM only, nothing inherited
-  $acl = New-Object Security.AccessControl.FileSecurity
-  $acl.SetAccessRuleProtection($true, $false)
-  foreach ($sid in @('S-1-5-32-544', 'S-1-5-18')) {
-    $id = New-Object Security.Principal.SecurityIdentifier($sid)
-    $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($id, 'FullControl', 'Allow')))
-  }
-  Set-Acl -LiteralPath $f -AclObject $acl
+  Write-Protected $f $body
 }
-if (-not $DryRun) { Set-Content -LiteralPath $Manifest -Value $made -Encoding ASCII }
+if (-not $DryRun) { Write-Protected $Manifest (($made -join "`n") + "`n") }
 
 Write-Output ''
 Write-Output 'Next steps'
