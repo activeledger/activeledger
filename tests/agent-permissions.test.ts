@@ -469,6 +469,14 @@ describe("Node agent owner roles and invites", () => {
       expect(audit().some((e) => e.action === "owner.remove" && e.subject?.keyHash === gone.keyHash)).to.equal(true);
     });
 
+    it("serves the Owners card's script, and the page loads it", async () => {
+      const page = await call("/");
+      expect(String(page.body)).to.include('<script src="owners.js" defer></script>').and.include('id="owners-card"');
+      const script = await call("/owners.js");
+      expect(script.status).to.equal(200);
+      expect(script.headers["content-type"]).to.include("text/javascript");
+    });
+
     it("tells the page each owner's roles in the sign-in state", async () => {
       const s = await call("/o/auth/state", { cookie: people.entry.cookie });
       expect(s.body.session.roles).to.deep.equal(["read", "entry"]);

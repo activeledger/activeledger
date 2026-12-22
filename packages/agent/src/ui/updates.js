@@ -58,7 +58,7 @@ const componentCard = (c) => {
   const inst = c.installed ? c.installed.version : "not installed";
   const prev = c.previous;
   const busy = up.data?.run?.outcome === "running";
-  const can = sessionMode && !busy;
+  const can = sessionMode && hasRole("update") && !busy;
   return `<article class="release" aria-label="${esc(c.id)}">
     <div class="bar"><h3>${esc(c.id)}</h3><span class="tag">${esc(c.kind)}</span><div class="grow"></div><span class="tag ${a ? "warn" : "ok"}">${a ? "Update available" : "Up to date"}</span></div>
     <dl class="kv">
@@ -94,7 +94,7 @@ const renderRun = (run) => {
   const [cls, text] = OUTCOME[run.outcome] || ["", run.outcome];
   $("up-run-result").className = cls;
   $("up-run-result").textContent = run.outcome === "running" ? `In progress: ${STEP_TEXT[run.phase] || run.phase}` : `${text}${run.error ? ` (${run.error.code}: ${run.error.message})` : ""}`;
-  $("up-cancel").hidden = !(sessionMode && run.outcome === "running" && ["approved", "window-check", "preflight", "stage"].includes(run.phase));
+  $("up-cancel").hidden = !(sessionMode && hasRole("update") && run.outcome === "running" && ["approved", "window-check", "preflight", "stage"].includes(run.phase));
 };
 
 const renderLog = (d) => {

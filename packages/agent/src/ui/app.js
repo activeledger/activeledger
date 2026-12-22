@@ -371,6 +371,7 @@ const refresh = async () => {
   showSession(state);
   signedIn();
   refreshApprovals().catch(() => {});
+  refreshOwners().catch(() => {});
   const d = {};
   await Promise.all(ROUTES.map(async (r) => {
     const res = await signedGet(`/o/${r}`);
