@@ -700,6 +700,9 @@ export class Host extends Home {
   /** Committed and failed per minute over the last hour (for the local status view) */
   public readonly txCounters = new TxCounters();
 
+  /** Unhandled rejections a worker put down to no transaction in flight, since the node started */
+  public unattributedRejections = 0;
+
   /** How many transactions this node is holding in flight (for the local status view) */
   public pendingCount(): number {
     return Object.keys(this.processPending).length;
@@ -2057,6 +2060,10 @@ export class Host extends Home {
             processor.send(m);
           });
           // No need to send to standby it hasn't processed the transaction
+          break;
+        case "unattributedRejection":
+          // Logged by the worker; counted here for the node's status
+          this.unattributedRejections++;
           break;
         case "memory":
           // End process and create new subprocess
