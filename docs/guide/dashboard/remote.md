@@ -279,6 +279,9 @@ tablet  --- https --->  reverse proxy (TLS)  --- http, same host --->  agent on 
 | `maxRequestsPerSocket` | `100` | Requests answered on one connection before it is closed; the browser opens another. |
 | `connectionLifetimeSeconds` | `60` | A connection is closed after this long, once its request in hand is answered, so slow keep-alive clients cannot hold the pool forever. A Live stream is not closed by this; it ends by its own limits (one hour, or the session's end). From 5 to 3600. |
 | `sessionConnectionLifetimeSeconds` | `900` | The same for an exact address with a live passkey session. From `connectionLifetimeSeconds` to 28800. |
+| `requestsPerSecond` | `20` | Authenticated requests (signed, or with a passkey session) from one client address (an IPv6 client by its prefix) a second on average, counted before the signature or session is checked; past it the answer is 429. From 1 to 1000. |
+| `requestBurst` | `40` | As many as this at once before `requestsPerSecond` applies. From `requestsPerSecond` to 10000. |
+| `signatureChecksPerSecond` | `500` | Signature checks of all addresses together a second; past it a signed request is answered 503 without being checked. Signature checks run one at a time (they are synchronous), so this caps their total cost. From 1 to 100000. |
 
 Headers must arrive within 5 seconds, a whole request within 10, and a TLS handshake within 10.
 

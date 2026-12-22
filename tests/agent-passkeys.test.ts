@@ -1099,6 +1099,9 @@ describe("Node agent passkeys and approvals", () => {
       expect(loginConfigRefusal({ ...AGENT_DEFAULTS, maxRequestsPerSocket: 0 })).to.include("maxRequestsPerSocket");
       expect(loginConfigRefusal({ ...AGENT_DEFAULTS, connectionLifetimeSeconds: 1 })).to.include("connectionLifetimeSeconds");
       expect(loginConfigRefusal({ ...AGENT_DEFAULTS, sessionConnectionLifetimeSeconds: 30 })).to.include("sessionConnectionLifetimeSeconds");
+      expect(loginConfigRefusal({ ...AGENT_DEFAULTS, requestsPerSecond: 0 })).to.include("requestsPerSecond");
+      expect(loginConfigRefusal({ ...AGENT_DEFAULTS, requestBurst: 5 })).to.include("requestBurst");
+      expect(loginConfigRefusal({ ...AGENT_DEFAULTS, signatureChecksPerSecond: 0 })).to.include("signatureChecksPerSecond");
     });
 
     let fakePort = 1000;
@@ -1172,6 +1175,28 @@ describe("Node agent passkeys and approvals", () => {
       a.login.hooks.sessionEnded(idHash);
       expect(a.known.has("2001:db8:ffff:1::5")).to.equal(false);
       expect(agent.limitConnection(fake("2001:db8:ffff:1::5"))).to.equal(false);
+    });
+
+    it("limits authenticated requests per address with a token bucket, and a flood of addresses shares one bucket", () => {
+      let now = 2_000_000;
+      const agent = new AgentServer({ ...AGENT_DEFAULTS, enabled: true, nodeDir: tmp() }, path.join(__dirname, "../packages/agent/src"), SEPARATE_USER, { now: () => now });
+      const a = agent as any;
+      const burst = Array.from({ length: AGENT_DEFAULTS.requestBurst + 1 }, () => a.rateLimited("198.51.100.1"));
+      expect(burst.filter((x: boolean) => !x)).to.have.length(AGENT_DEFAULTS.requestBurst);
+      expect(a.rateLimited("198.51.100.2")).to.equal(false);
+      // The same /64 shares a bucket
+      for (let i = 0; i < AGENT_DEFAULTS.requestBurst; i++) a.rateLimited(`2001:db8:9:9::${i + 1}`);
+      expect(a.rateLimited("2001:db8:9:9::ffff")).to.equal(true);
+      now += 1000;
+      const refilled = Array.from({ length: AGENT_DEFAULTS.requestsPerSecond + 1 }, () => a.rateLimited("198.51.100.1"));
+      expect(refilled.filter((x: boolean) => !x)).to.have.length(AGENT_DEFAULTS.requestsPerSecond);
+      // Buckets in use are kept; past the table's size new addresses share one, never a fresh one each
+      for (let i = 0; i < 5000; i++) a.rateLimited(`10.2.${i >> 8}.${i & 255}`);
+      expect(a.buckets.size).to.equal(4096 + 1); // and the shared one
+      expect(a.rateLimited("203.0.113.9")).to.equal(true);
+      // A drained bucket is kept (it would be a fresh one otherwise); an idle, full one is dropped
+      expect(a.buckets.has("198.51.100.1")).to.equal(true);
+      expect(a.buckets.has("198.51.100.2")).to.equal(false);
     });
 
     it("caps one IPv6 /48 however many /64s it uses", () => {

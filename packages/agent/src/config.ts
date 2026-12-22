@@ -120,6 +120,12 @@ export interface AgentConfig {
   connectionLifetimeSeconds: number;
   /** As connectionLifetimeSeconds, for an exact address with a live passkey session */
   sessionConnectionLifetimeSeconds: number;
+  /** Authenticated requests (signed or with a session) from one client address key a second, on average, checked before the signature or session */
+  requestsPerSecond: number;
+  /** As many as this at once, before requestsPerSecond applies */
+  requestBurst: number;
+  /** Signature checks of all addresses together a second; past it a signed request is answered 503 unchecked */
+  signatureChecksPerSecond: number;
 }
 
 /** Skips the start check asks for; they come from command-line flags, never from the config file the agent can be given */
@@ -172,6 +178,9 @@ export const AGENT_DEFAULTS: AgentConfig = {
   maxRequestsPerSocket: 100,
   connectionLifetimeSeconds: 60,
   sessionConnectionLifetimeSeconds: 900,
+  requestsPerSecond: 20,
+  requestBurst: 40,
+  signatureChecksPerSecond: 500,
 };
 
 const isLocalHostname = (h: string) => h === "localhost" || h === "127.0.0.1" || h === "[::1]";
@@ -236,6 +245,11 @@ export const loginConfigRefusal = (config: AgentConfig): string | undefined => {
   }
   if (!Number.isInteger(config.sessionConnectionLifetimeSeconds) || config.sessionConnectionLifetimeSeconds < config.connectionLifetimeSeconds || config.sessionConnectionLifetimeSeconds > 28800) {
     return "sessionConnectionLifetimeSeconds must be a whole number from connectionLifetimeSeconds to 28800";
+  }
+  if (!Number.isInteger(config.requestsPerSecond) || config.requestsPerSecond < 1 || config.requestsPerSecond > 1000) return "requestsPerSecond must be a whole number from 1 to 1000";
+  if (!Number.isInteger(config.requestBurst) || config.requestBurst < config.requestsPerSecond || config.requestBurst > 10000) return "requestBurst must be a whole number from requestsPerSecond to 10000";
+  if (!Number.isInteger(config.signatureChecksPerSecond) || config.signatureChecksPerSecond < 1 || config.signatureChecksPerSecond > 100000) {
+    return "signatureChecksPerSecond must be a whole number from 1 to 100000";
   }
   const updater = String(config.updater ?? "");
   if (updater && !path.isAbsolute(updater) && !/^http:\/\/(127\.0\.0\.1|\[::1\]):\d{1,5}$/.test(updater)) {

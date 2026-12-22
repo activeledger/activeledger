@@ -112,6 +112,9 @@ const LIVE_WATCHES_PER_MINUTE = 10;
 const LIVE_HEARTBEAT_MS = 15000;
 
 /** Addresses remembered as holding a live passkey session, for the reserved connections */
+/** Request buckets kept at once (see rateLimited) */
+const MAX_BUCKETS = 4096;
+const OVERFLOW_BUCKET = "(overflow)";
 const MAX_KNOWN = 1024;
 /** The largest JSON body a passkey or approval route reads */
 const MAX_POST_BYTES = 64 * 1024;
@@ -238,6 +241,10 @@ export class AgentServer {
   private reservedHeld = new Map<string, number>();
   /** Open connections by IPv6 aggregate prefix (see ipv6AggregateBits) */
   private aggregates = new Map<string, number>();
+  /** Request tokens by client address key (see rateLimited) */
+  private buckets = new Map<string, { tokens: number; at: number }>();
+  /** Signature checks in the current second */
+  private checks = { second: 0, count: 0 };
   /** Admitted connections by remote address and port (the same for a TLS socket and the one under it) */
   private sockets = new Map<string, { opened: number; inFlight: number; streaming: boolean; expired: boolean; end: () => void }>();
   /** Exact client addresses with live passkey sessions, by session id hash (see markKnown) */
@@ -613,6 +620,30 @@ export class AgentServer {
     });
   }
 
+  /**
+   * Takes a token from the address key's bucket (requestBurst, refilled at
+   * requestsPerSecond); true when it is empty. At MAX_BUCKETS, full buckets
+   * are dropped (they hold nothing), and if none is full a new address
+   * shares one overflow bucket, so a flood of addresses cannot reset a limit.
+   */
+  private rateLimited(address: string): boolean {
+    const now = this.clock();
+    const { requestsPerSecond: rate, requestBurst: burst } = this.config;
+    const level = (b: { tokens: number; at: number }) => Math.min(burst, b.tokens + ((now - b.at) / 1000) * rate);
+    let key = addressKey(address, this.config.ipv6PrefixBits);
+    if (!this.buckets.has(key) && this.buckets.size >= MAX_BUCKETS) {
+      for (const [k, b] of this.buckets) if (k !== OVERFLOW_BUCKET && level(b) >= burst) this.buckets.delete(k);
+      if (this.buckets.size >= MAX_BUCKETS) key = OVERFLOW_BUCKET;
+    }
+    const b = this.buckets.get(key) ?? { tokens: burst, at: now };
+    b.tokens = level(b);
+    b.at = now;
+    this.buckets.set(key, b);
+    if (b.tokens < 1) return true;
+    b.tokens--;
+    return false;
+  }
+
   /** Records the exact socket address of a sign-in that set a session, while that session lives (at most MAX_KNOWN addresses) */
   private markKnown(req: http.IncomingMessage, cookie: string): void {
     const raw = String(req.socket.remoteAddress ?? "").replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/i, "");
@@ -981,6 +1012,12 @@ export class AgentServer {
     }
 
     this.flushDropped();
+    // Before the session or signature is checked: one address cannot make the agent check without end
+    if (this.rateLimited(address)) {
+      this.refused({ keyHash: null }, method, url, 429, "request rate", "anonymous", address);
+      res.setHeader("Retry-After", "1");
+      return this.send(res, 429, { error: "too many requests; slow down" });
+    }
     // A passkey session (the cookie) when the request is not signed
     if (header(req, "x-owner-key") === undefined && readSessionCookie(header(req, "cookie"))) {
       const s = this.login.session(header(req, "cookie"), activity(req));
@@ -990,6 +1027,14 @@ export class AgentServer {
         return this.send(res, 401, { error: "unauthorised" });
       }
       return this.serve(req, res, method, url, pathname, OwnerLogin.asOwner(s.owner), { label: s.owner.label, keyHash: s.owner.keyHash, via: "session" }, s.session);
+    }
+    // Signature checks of all addresses together are capped too
+    const second = Math.floor(this.clock() / 1000);
+    if (this.checks.second !== second) this.checks = { second, count: 0 };
+    if (header(req, "x-owner-key") !== undefined && ++this.checks.count > this.config.signatureChecksPerSecond) {
+      this.refused({ keyHash: null }, method, url, 503, "signature checks", "anonymous", address);
+      res.setHeader("Retry-After", "1");
+      return this.send(res, 503, { error: "busy; try again in a second" });
     }
     // Authenticate before anything else, so an unsigned caller learns nothing
     const result = this.auth.check(

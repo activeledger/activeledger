@@ -24,6 +24,8 @@
   Status pages. It can take port 443 from a systemd socket.
 
 ### Changed
+- Agent authenticated requests: a per-address token bucket (`requestsPerSecond` 20, `requestBurst` 40) before the
+  signature or session is checked, and `signatureChecksPerSecond` (500) for all addresses together.
 - Agent connections: at most `maxRequestsPerSocket` (100) requests and `connectionLifetimeSeconds` (60; 900 with a
   passkey session) each, Live streams exempt; IPv6 clients capped per /48 too (`ipv6AggregateBits`,
   `maxConnectionsPerAggregate`).

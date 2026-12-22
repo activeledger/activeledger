@@ -245,6 +245,17 @@ describe("Node agent (activeagent)", () => {
       expect((again as any).reason).to.equal("request already used");
     });
 
+    it("refuses a key and time already used before checking the signature", () => {
+      const a = ownerKey();
+      const owners = [{ label: "a", keyHash: a.keyHash, type: "ed25519", publicPem: a.publicPem, roles: ["read" as const] }];
+      const now = 7_000_000;
+      const auth = new OwnerAuth(() => owners, 60, () => now, true);
+      const signature = ActiveCrypto.signBoundRequest(a.pair, a.keyHash, now, binding);
+      expect(auth.check({ key: a.keyHash, timestamp: String(now), signature }, binding).ok).to.equal(true);
+      // A signature that would not verify is refused as used: the check came first
+      expect((auth.check({ key: a.keyHash, timestamp: String(now), signature: "not-a-signature" }, binding) as any).reason).to.equal("request already used");
+    });
+
     it("refuses missing headers, unknown keys, old timestamps and timestamps from before the start", () => {
       const a = ownerKey();
       const owners = [{ label: "a", keyHash: a.keyHash, type: "ed25519", publicPem: a.publicPem, roles: ["read" as const] }];
@@ -1128,7 +1139,11 @@ describe("Node agent (activeagent)", () => {
       writePublicConfig({ build: 51300, chain: { id: 7 }, dashboard: { enabled: true, exposeVolatile: on } }, path.join(dir, "owner", "config.public.json"));
 
     // Each test starts with a fresh audit budget, so what one test refuses does not decide what the next writes
-    beforeEach(() => void ((agent as any).auditBudget = new AuditBudget(agent.audit)));
+    beforeEach(() => {
+      (agent as any).auditBudget = new AuditBudget(agent.audit);
+      // Nor what one test sends decide another's request rate
+      (agent as any).buckets.clear();
+    });
 
     before(async () => {
       dir = tmp();
@@ -1597,6 +1612,20 @@ describe("Node agent (activeagent)", () => {
       expect(r.body.locks).to.include({ held: 1, running: 1 });
       expect(r.body.locks.queued).to.deep.equal({ internal: 1, external: 1 });
       expect(JSON.stringify(r.body)).to.not.include("not-for-output");
+    });
+
+    it("caps signature checks of all addresses together a second, before checking", async () => {
+      const a = agent as any;
+      const config = a.config;
+      a.config = { ...config, signatureChecksPerSecond: 1 };
+      try {
+        const codes = [];
+        for (let i = 0; i < 3; i++) codes.push((await request("/o/whoami")).status);
+        expect(codes).to.include(503);
+      } finally {
+        a.config = config;
+      }
+      expect(auditTail(10).some((e: any) => e.detail === "signature checks")).to.equal(true);
     });
 
     it("refuses the version 1 signature by default, records the version of a signature it accepts, and refuses an unknown version", async () => {

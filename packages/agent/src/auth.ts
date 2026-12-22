@@ -174,6 +174,13 @@ export class OwnerAuth {
       return { ok: false, status: 401, reason: "timestamp before the agent started", keyHash: key };
     }
     const now = this.now();
+    // Cheap refusals before the signature is checked: outside the window, or a key and time already used
+    if (Math.abs(now - ts) > this.windowSeconds * 1000) {
+      return { ok: false, status: 401, reason: "bad signature or timestamp", keyHash: key };
+    }
+    if ((this.used.get(`${key}:${ts}`) ?? 0) >= now) {
+      return { ok: false, status: 401, reason: "request already used", keyHash: key };
+    }
     const verified = ActiveCrypto.verifyBoundRequest(
       owner.publicPem,
       owner.type,
