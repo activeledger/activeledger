@@ -120,25 +120,41 @@ const KILL_PROC_SHUTDOWN = 2.5 * 1000;
 // well inside the 60s broadcast timeouts.
 const QUEUE_MAX_WAIT_MS = Number(process.env.AL_QUEUE_MAX_WAIT_MS || 7_000);
 
-// From Host.LOCK_ORDER_BUILD a newly queued transaction goes ahead of queued
-// ones on the same streams with a higher umid, but not ahead of one that has
-// already waited this long. Without the bound a steady run of lower umids
-// could keep a transaction at the back until it gave up; with it, nothing
-// joins ahead of a transaction once it has waited this long, so it is served
-// or given up (QUEUE_MAX_WAIT_MS) as before.
-const LOCK_ORDER_OVERTAKE_MS = Number(process.env.AL_LOCK_ORDER_OVERTAKE_MS || QUEUE_MAX_WAIT_MS / 2);
+// The lock order timings from Host.LOCK_ORDER_BUILD, in config.json as
+// `lockOrder: { yieldMs, overtakeMs }`. Every node must use the same values,
+// like `build`. Read only when a transaction has to wait.
+//
+// overtakeMs: a newly queued transaction goes ahead of queued ones on the
+// same streams with a higher umid, but not ahead of one that has already
+// waited this long. Without the bound a steady run of lower umids could keep
+// a transaction at the back until it gave up; with it, nothing joins ahead of
+// a transaction once it has waited this long, so it is served or given up
+// (QUEUE_MAX_WAIT_MS) as before.
+//
+// yieldMs: a transaction waiting for a stream held by one with a higher umid
+// that entered at another node gives up after this long instead of
+// QUEUE_MAX_WAIT_MS. The queue order alone does not break a cycle: each
+// node's first holder keeps its streams until the network decides it, and
+// that needs votes from nodes where it waits behind another node's holder.
+// In the umid-ordered queue a transaction only waits behind lower umids; with
+// this, it waits the full time only for a lower umid holder too, so every
+// long wait points from a higher umid to a lower one and waits cannot go
+// round between nodes.
+const LOCK_ORDER_YIELD_DEFAULT_MS = 1_000;
+const LOCK_ORDER_OVERTAKE_DEFAULT_MS = QUEUE_MAX_WAIT_MS / 2;
 
-// From Host.LOCK_ORDER_BUILD a transaction waiting for a stream held by one
-// with a higher umid that entered at another node gives up after this long
-// instead of QUEUE_MAX_WAIT_MS. The queue order alone does not break a cycle:
-// each node's first holder keeps its streams until the network decides it,
-// and that needs votes from nodes where it waits behind another node's
-// holder. In the umid-ordered queue a transaction only waits behind lower
-// umids; with this, it waits the full time only for a lower umid holder too,
-// so every long wait points from a higher umid to a lower one and waits
-// cannot go round between nodes. Long enough for a holder to commit on a
-// healthy network (tens of ms).
-const LOCK_ORDER_YIELD_MS = Number(process.env.AL_LOCK_ORDER_YIELD_MS || 1_000);
+/**
+ * The lock order timings in use: config.json `lockOrder`, or the defaults.
+ * AL_LOCK_ORDER_YIELD_MS and AL_LOCK_ORDER_OVERTAKE_MS override them, for
+ * tests only.
+ */
+export function lockOrderTimings(): { yieldMs: number; overtakeMs: number } {
+  const config = ActiveOptions.get<any>("lockOrder", {}) || {};
+  return {
+    yieldMs: Number(process.env.AL_LOCK_ORDER_YIELD_MS ?? config.yieldMs ?? LOCK_ORDER_YIELD_DEFAULT_MS),
+    overtakeMs: Number(process.env.AL_LOCK_ORDER_OVERTAKE_MS ?? config.overtakeMs ?? LOCK_ORDER_OVERTAKE_DEFAULT_MS),
+  };
+}
 
 /**
  * Where a transaction joins the lock queue from Host.LOCK_ORDER_BUILD: ahead
@@ -1193,6 +1209,50 @@ export class Host extends Home {
    * @static
    * @returns {string[]} the entries that are not used
    */
+  /**
+   * From Host.LOCK_ORDER_BUILD the lock order timings must hold
+   * 0 < yieldMs < overtakeMs < QUEUE_MAX_WAIT_MS, or the node does not start.
+   * Below it they are not used and not checked.
+   *
+   * @static
+   */
+  public static checkLockOrder(): void {
+    if (ActiveOptions.get<number>("build", 0) < Host.LOCK_ORDER_BUILD) return;
+    const { yieldMs, overtakeMs } = lockOrderTimings();
+    if (!(yieldMs > 0 && yieldMs < overtakeMs && overtakeMs < QUEUE_MAX_WAIT_MS)) {
+      const message =
+        `lockOrder in config.json: yieldMs (${yieldMs}) must be above 0 and below overtakeMs (${overtakeMs}), ` +
+        `and overtakeMs below the lock queue wait (${QUEUE_MAX_WAIT_MS} ms). Not starting.`;
+      ActiveLogger.error(message);
+      throw new Error(message);
+    }
+  }
+
+  /** Neighbours already warned about, see lockOrderMismatch */
+  private static lockOrderWarned = new Set<string>();
+
+  /**
+   * Warns once per neighbour whose hello reports a build on the other side
+   * of Host.LOCK_ORDER_BUILD from this node's. Such a network has two lock
+   * orders: the cycles between transactions entered at different nodes come
+   * back, as below the build.
+   *
+   * @static
+   * @returns {boolean} whether it warned
+   */
+  public static lockOrderMismatch(reference: string, build: number | null): boolean {
+    if (typeof build !== "number" || Host.lockOrderWarned.has(reference)) return false;
+    const own = ActiveOptions.get<number>("build", 0);
+    if (own >= Host.LOCK_ORDER_BUILD === build >= Host.LOCK_ORDER_BUILD) return false;
+    Host.lockOrderWarned.add(reference);
+    ActiveLogger.warn(
+      `Neighbour ${reference} runs at build ${build} and this node at ${own}: only nodes at ${Host.LOCK_ORDER_BUILD} or above ` +
+        `order contended transactions by umid, so transactions on shared streams entered at different nodes can hold each ` +
+        `other up until they are given up (IBL01). Raise build on every node to the same level.`
+    );
+    return true;
+  }
+
   private static checkTrustedProxies(): string[] {
     const list = ActiveOptions.get<any>("security", {})?.trustedProxies;
     if (list === undefined) return [];
@@ -1392,6 +1452,11 @@ export class Host extends Home {
     Host.checkCors();
     const buildNotice = Host.transactionIdBuildNotice(ActiveOptions.get<number>("build", 0));
     if (buildNotice) ActiveLogger.warn(buildNotice);
+    Host.checkLockOrder();
+
+    // A neighbour on the other side of the lock order build orders contended
+    // transactions differently, see Host.lockOrderMismatch
+    Neighbour.onPeerBuild = (reference, build) => Host.lockOrderMismatch(reference, build);
 
     if (Host.p2pServerWanted()) {
       // Start P2P TCP Server
@@ -2794,7 +2859,7 @@ export class Host extends Home {
             // order every other node does (the entry node's own transactions
             // would otherwise wait in the external queue, behind its peers')
             const queue = this.busyLocksQueue.internal;
-            queue.splice(lockOrderPosition(queue, v, waiting.queuedAt, LOCK_ORDER_OVERTAKE_MS), 0, waiting);
+            queue.splice(lockOrderPosition(queue, v, waiting.queuedAt, lockOrderTimings().overtakeMs), 0, waiting);
           } else {
             // Push to the end of the queue
             (v.$revs
@@ -2802,95 +2867,9 @@ export class Host extends Home {
               : this.busyLocksQueue.external
             ).push(waiting);
           }
-        } else {
-          // Detect internal transaction read below for more information
-          const internal = v.$revs ? true : false;
-          // const maxRetries = internal
-          //   ? 2
-          //   : ActiveOptions.get<number>("queue_retry", 5);
-
-          // We could set this really high as every new transaction (unrelated) will increase
-          // the counter. So it will eventually send (unless crashed) no matter how high
-          // so possibly a safe timeout should be used.
-          // queue_retry, if someone explicitly set it, still means what it
-          // always did. Left unset, how long this has waited decides - see
-          // QUEUE_MAX_WAIT_MS.
-          const configuredRetryCap = ActiveOptions.get<number>("queue_retry", 0);
-          const waited = queuedAt ? Date.now() - queuedAt : 0;
-          const giveUp = configuredRetryCap
-            ? retries > configuredRetryCap
-            : waited > QUEUE_MAX_WAIT_MS ||
-              (waited > LOCK_ORDER_YIELD_MS &&
-                ActiveOptions.get<number>("build", 0) >= Host.LOCK_ORDER_BUILD &&
-                this.waitsOnHigherElsewhere(v));
-          if (giveUp) {
-            // $origin check will mean if this is the entry node and is locked it will
-            // still send around the network. Broadcast will fail. So for now if entry is locked
-            // defaulting to queue attempt to unlock. Otherwise busy locks could be spammed. Doesn't mean
-            // in the future we can enable it. For now if entry node isn't locked then it will continue regardless
-            if (/*v.$origin || */ internal) {
-              // Internal Request (So need to respond as expected + forward on if not broadcast)
-              // Some network conditions wont have this set
-              if (!v.$nodes) {
-                v.$nodes = {};
-              }
-              v.$nodes[this.reference] = {
-                vote: false,
-                commit: false,
-                error: "IBL01",
-              };
-              this.repairAfterGivingUp(v);
-
-              // Internal Busy Locks, Safe to track
-              // const doc = {
-              //   code: 1100,
-              //   processed: false,
-              //   umid: v.$umid,
-              //   transaction: v,
-              //   locker: Locker.getLocks(),
-              //   reason: "Internal Busy Locks",
-              // };
-
-              // // Return
-              // this.dbErrorConnection.post(doc);
-
-              // Not Broadcast & Not Last
-              if (!v.$broadcast && Home.right.reference != v.$origin) {
-                // Forward on to the next node and compile responses back
-                (async () => {
-                  let next: any;
-                  try {
-                    next = await Home.right.knock("init", v);
-                  } catch (e) {
-                    // Right is unreachable, respond with our failure alone
-                    next = { data: {} };
-                  }
-                  this.processPending[v.$umid].resolve({
-                    status: 200,
-                    data: { ...v, ...next.data },
-                  });
-                })();
-              } else {
-                this.broadcast(v.$umid, false, true);
-                // Respond back with our failure
-                this.processPending[v.$umid].resolve({
-                  status: 200,
-                  data: v,
-                });
-              }
-            } else {
-              // External Request
-              this.processPending[v.$umid].reject({
-                status: 100,
-                error: "Busy Locks",
-              });
-            }
-
-            // Not always safe but i/o position incorrect will help
-            //this.release(this.processPending[v.$umid]);
-            // True so it is "handled" and removed from the queue in a single location
-            return true;
-          }
+        } else if (this.giveUpIfDue(v, retries, queuedAt)) {
+          // True so it is "handled" and removed from the queue in a single location
+          return true;
         }
       }
       return false;
@@ -2898,9 +2877,113 @@ export class Host extends Home {
   }
 
   /**
+   * Gives a queued transaction up (IBL01 to the network, or Busy Locks to
+   * the client on its entry node) once it has waited too long; see
+   * QUEUE_MAX_WAIT_MS and, from Host.LOCK_ORDER_BUILD, lockOrderTimings.
+   *
+   * @private
+   * @returns {boolean} true when it was given up
+   */
+  private giveUpIfDue(v: ActiveDefinitions.LedgerEntry, retries: number, queuedAt: number): boolean {
+    // Detect internal transaction read below for more information
+    const internal = v.$revs ? true : false;
+    // const maxRetries = internal
+    //   ? 2
+    //   : ActiveOptions.get<number>("queue_retry", 5);
+
+    // We could set this really high as every new transaction (unrelated) will increase
+    // the counter. So it will eventually send (unless crashed) no matter how high
+    // so possibly a safe timeout should be used.
+    // queue_retry, if someone explicitly set it, still means what it
+    // always did. Left unset, how long this has waited decides - see
+    // QUEUE_MAX_WAIT_MS.
+    const configuredRetryCap = ActiveOptions.get<number>("queue_retry", 0);
+    const waited = queuedAt ? Date.now() - queuedAt : 0;
+    const timedOut = configuredRetryCap ? retries > configuredRetryCap : waited > QUEUE_MAX_WAIT_MS;
+    const yielded =
+      !configuredRetryCap &&
+      !timedOut &&
+      ActiveOptions.get<number>("build", 0) >= Host.LOCK_ORDER_BUILD &&
+      waited > lockOrderTimings().yieldMs &&
+      this.waitsOnHigherElsewhere(v);
+    if (yielded) {
+      ActiveLogger.info(`Yielding ${v.$umid} after ${waited} ms: a stream it waits for is held by a higher umid from another entry node`);
+    }
+    if (timedOut || yielded) {
+      // $origin check will mean if this is the entry node and is locked it will
+      // still send around the network. Broadcast will fail. So for now if entry is locked
+      // defaulting to queue attempt to unlock. Otherwise busy locks could be spammed. Doesn't mean
+      // in the future we can enable it. For now if entry node isn't locked then it will continue regardless
+      if (/*v.$origin || */ internal) {
+        // Internal Request (So need to respond as expected + forward on if not broadcast)
+        // Some network conditions wont have this set
+        if (!v.$nodes) {
+          v.$nodes = {};
+        }
+        v.$nodes[this.reference] = {
+          vote: false,
+          commit: false,
+          error: "IBL01",
+        };
+        this.repairAfterGivingUp(v);
+
+        // Internal Busy Locks, Safe to track
+        // const doc = {
+        //   code: 1100,
+        //   processed: false,
+        //   umid: v.$umid,
+        //   transaction: v,
+        //   locker: Locker.getLocks(),
+        //   reason: "Internal Busy Locks",
+        // };
+
+        // // Return
+        // this.dbErrorConnection.post(doc);
+
+        // Not Broadcast & Not Last
+        if (!v.$broadcast && Home.right.reference != v.$origin) {
+          // Forward on to the next node and compile responses back
+          (async () => {
+            let next: any;
+            try {
+              next = await Home.right.knock("init", v);
+            } catch (e) {
+              // Right is unreachable, respond with our failure alone
+              next = { data: {} };
+            }
+            this.processPending[v.$umid].resolve({
+              status: 200,
+              data: { ...v, ...next.data },
+            });
+          })();
+        } else {
+          this.broadcast(v.$umid, false, true);
+          // Respond back with our failure
+          this.processPending[v.$umid].resolve({
+            status: 200,
+            data: v,
+          });
+        }
+      } else {
+        // External Request
+        this.processPending[v.$umid].reject({
+          status: 100,
+          error: "Busy Locks",
+        });
+      }
+
+      // Not always safe but i/o position incorrect will help
+      //this.release(this.processPending[v.$umid]);
+      // True so it is "handled" and removed from the queue in a single location
+      return true;
+    }
+    return false;
+  }
+
+  /**
    * From Host.LOCK_ORDER_BUILD: is one of the streams this transaction waits
    * for held by a transaction with a higher umid that entered at another node?
-   * Then this one gives up after LOCK_ORDER_YIELD_MS rather than
+   * Then this one gives up after lockOrder.yieldMs rather than
    * QUEUE_MAX_WAIT_MS. Transactions from one entry node reach every node in
    * the same order, so a wait between those cannot be part of a cycle and
    * keeps the full time.
@@ -2910,6 +2993,13 @@ export class Host extends Home {
    * @returns {boolean}
    */
   private waitsOnHigherElsewhere(v: ActiveDefinitions.LedgerEntry): boolean {
+    // This node's own transaction, not yet answered by any other node: it has
+    // not been sent anywhere (a transaction is broadcast or passed on only
+    // once its entry node runs it), holds nothing elsewhere and cannot be on
+    // a cycle. Giving it up early would only refuse its client sooner.
+    if (v.$origin === this.reference && !Object.keys(v.$nodes || {}).some((r) => r !== this.reference)) {
+      return false;
+    }
     for (const stream of v.$$labelOrKey || []) {
       const holder = Locker.holder(stream);
       if (holder && holder > v.$umid) {
@@ -3508,10 +3598,19 @@ export class Host extends Home {
       // Process internal queue first
       if (this.busyLocksQueue.internal.length) {
         const stillPending: BusyLockQueue[] = [];
+        // From LOCK_ORDER_BUILD this queue also holds the entry node's own
+        // transactions, so one behind another on its streams is still given
+        // up on time rather than only once it reaches the front
+        const ordered = ActiveOptions.get<number>("build", 0) >= Host.LOCK_ORDER_BUILD;
         busyQueueInternal: for (let i = 0; i < this.busyLocksQueue.internal.length; i++) {
           const labelOrKey = this.busyLocksQueue.internal[i].entry.$$labelOrKey;
           if (labelOrKey?.length) {
             if (labelOrKey.some((io) => checked.has(io))) {
+              const skipped = this.busyLocksQueue.internal[i];
+              if (ordered && this.giveUpIfDue(skipped.entry, skipped.retry, skipped.queuedAt)) {
+                this.queuedRemove(labelOrKey);
+                continue busyQueueInternal;
+              }
               // Not tried this pass (an earlier entry owns the stream), but
               // still waiting: keep it, in order, for the next pass.
               stillPending.push(this.busyLocksQueue.internal[i]);

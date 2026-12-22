@@ -221,6 +221,9 @@ export class Neighbour implements ActiveDefinitions.INeighbourBase {
    */
   public static onHome?: (reference: string) => void;
 
+  /** Told the build a neighbour reported in its hello (set by the host) */
+  public static onPeerBuild?: (reference: string, build: number | null) => void;
+
   /** Neighbours already warned about for being on another chain */
   private static chainWarned = new Set<string>();
   private static identityWarned = new Set<string>();
@@ -392,6 +395,7 @@ export class Neighbour implements ActiveDefinitions.INeighbourBase {
       build: typeof hello.build === "number" ? hello.build : null,
       features: Array.isArray(hello.features) ? hello.features.map(String) : [],
     };
+    Neighbour.onPeerBuild?.(this.reference, this.peer.build);
     return { data: hello };
   }
 

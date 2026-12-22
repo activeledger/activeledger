@@ -1,6 +1,6 @@
 import { expect } from "chai";
 import "mocha";
-import { Host, lockOrderPosition } from "../packages/network/src/network/host";
+import { Host, lockOrderPosition, lockOrderTimings } from "../packages/network/src/network/host";
 import { Home } from "../packages/network/src/network/home";
 import { Locker } from "../packages/network/src/network/locker";
 import { ActiveOptions } from "@activeledger/activeoptions";
@@ -235,9 +235,65 @@ describe("Lock queue order (build 51400)", () => {
         expect(scenario(Host.LOCK_ORDER_BUILD, 0x90, 0x10, "n1")).to.deep.equal({ queued: 1, error: undefined });
       });
 
+      it("keeps the full wait for this node's own transaction that no other node has answered", () => {
+        // Not sent anywhere yet: it holds nothing elsewhere and cannot be on a cycle
+        expect(scenario(Host.LOCK_ORDER_BUILD, 0x90, 0x10, "me")).to.deep.equal({ queued: 1, error: undefined });
+      });
+
+      it("still gives up this node's own transaction after the full queue wait", () => {
+        ActiveOptions.set("build", Host.LOCK_ORDER_BUILD);
+        const host = makeHost();
+        const rejected: any[] = [];
+        arrive(host, { ...transfer(umid(0x90), 0, 1), $origin: "n1" });
+        const own = { ...transfer(umid(0x10), 1, 2, { internal: false }), $origin: "me" };
+        arrive(host, own);
+        host.processPending[own.$umid].reject = (r: any) => rejected.push(r);
+        host.busyLocksQueue.internal[0].queuedAt = Date.now() - 8000;
+        host.lastQueueScan = 0;
+        host.processQueue();
+        expect(host.busyLocksQueue.internal.length).to.equal(0);
+        expect(rejected).to.deep.equal([{ status: 100, error: "Busy Locks" }]);
+      });
+
+      it("gives up this node's own transaction early once another node has answered it", () => {
+        ActiveOptions.set("build", Host.LOCK_ORDER_BUILD);
+        const host = makeHost();
+        arrive(host, { ...transfer(umid(0x90), 0, 1), $origin: "n1" });
+        const own = { ...transfer(umid(0x10), 1, 2, { internal: false }), $origin: "me", $nodes: { n2: { vote: true } } };
+        arrive(host, own);
+        host.busyLocksQueue.internal[0].queuedAt = Date.now() - 1500;
+        host.lastQueueScan = 0;
+        host.processQueue();
+        expect(host.busyLocksQueue.internal.length).to.equal(0);
+      });
+
       it("keeps waiting the full queue time below 51400, as before", () => {
         expect(scenario(51300, 0x90, 0x10, "n2")).to.deep.equal({ queued: 1, error: undefined });
       });
+    });
+
+    it("from 51400 gives up on time a transaction queued behind another on its streams", () => {
+      const run = (build: number) => {
+        for (const [stream, lock] of Object.entries(Locker.getLocks())) Locker.release(stream, lock.umid);
+        ActiveOptions.set("build", build);
+        const host = makeHost();
+        host.broadcast = () => undefined;
+        host.repairAfterGivingUp = () => undefined;
+        Home.right = { reference: "me" } as any;
+        arrive(host, { ...transfer(umid(0x50), 0, 1), $origin: "me" });
+        const front = { ...transfer(umid(0x10), 0, 1), $origin: "n1", $broadcast: true };
+        const behind = { ...transfer(umid(0x30), 1, 2), $origin: "n1", $broadcast: true };
+        arrive(host, front);
+        arrive(host, behind);
+        // The one behind has waited past the queue wait, the one in front has not
+        host.busyLocksQueue.internal.find((q: any) => q.entry === behind).queuedAt = Date.now() - 8000;
+        host.lastQueueScan = 0;
+        host.processQueue();
+        return { left: host.busyLocksQueue.internal.map((q: any) => q.entry.$umid.slice(-2)), error: (behind as any).$nodes?.me?.error };
+      };
+      expect(run(Host.LOCK_ORDER_BUILD)).to.deep.equal({ left: ["10"], error: "IBL01" });
+      // Below 51400 it is left for when it reaches the front, as before
+      expect(run(51300)).to.deep.equal({ left: ["10", "30"], error: undefined });
     });
 
     it("a queued transaction still gives up after the queue wait, at 51400", () => {
@@ -256,6 +312,45 @@ describe("Lock queue order (build 51400)", () => {
       host.processQueue();
       expect(host.busyLocksQueue.internal.length).to.equal(0);
       expect(late.$nodes.me.error).to.equal("IBL01");
+    });
+  });
+
+  describe("lockOrder settings", () => {
+    const realLockOrder = ActiveOptions.get<any>("lockOrder", undefined);
+    afterEach(() => ActiveOptions.set("lockOrder", realLockOrder));
+
+    it("reads lockOrder.yieldMs and lockOrder.overtakeMs, with defaults", () => {
+      ActiveOptions.set("lockOrder", undefined);
+      expect(lockOrderTimings()).to.deep.equal({ yieldMs: 1000, overtakeMs: 3500 });
+      ActiveOptions.set("lockOrder", { yieldMs: 2000, overtakeMs: 4000 });
+      expect(lockOrderTimings()).to.deep.equal({ yieldMs: 2000, overtakeMs: 4000 });
+    });
+
+    it("refuses to start at 51400 unless 0 < yieldMs < overtakeMs < the queue wait", () => {
+      ActiveOptions.set("build", Host.LOCK_ORDER_BUILD);
+      for (const bad of [{ yieldMs: 0 }, { yieldMs: 4000 }, { overtakeMs: 7000 }, { yieldMs: "x" }]) {
+        ActiveOptions.set("lockOrder", bad);
+        expect(() => Host.checkLockOrder(), JSON.stringify(bad)).to.throw(/lockOrder in config.json/);
+      }
+      ActiveOptions.set("lockOrder", { yieldMs: 2000, overtakeMs: 3500 });
+      expect(() => Host.checkLockOrder()).to.not.throw();
+    });
+
+    it("does not check them below 51400", () => {
+      ActiveOptions.set("build", 51300);
+      ActiveOptions.set("lockOrder", { yieldMs: 0 });
+      expect(() => Host.checkLockOrder()).to.not.throw();
+    });
+
+    it("warns once about a neighbour on the other side of 51400", () => {
+      ActiveOptions.set("build", Host.LOCK_ORDER_BUILD);
+      expect(Host.lockOrderMismatch("peer-a", 51300)).to.equal(true);
+      expect(Host.lockOrderMismatch("peer-a", 51300)).to.equal(false);
+      expect(Host.lockOrderMismatch("peer-b", 51400)).to.equal(false);
+      expect(Host.lockOrderMismatch("peer-c", null)).to.equal(false);
+      ActiveOptions.set("build", 51300);
+      expect(Host.lockOrderMismatch("peer-d", 51300)).to.equal(false);
+      expect(Host.lockOrderMismatch("peer-e", 51400)).to.equal(true);
     });
   });
 });

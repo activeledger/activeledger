@@ -312,10 +312,11 @@ async function main(): Promise<number> {
       const logs = nodes.map((n, i) => fs.readFileSync(n.logPath, "utf8").slice(logSizes[i]).replace(/\x1b\[[0-9;]*m/g, ""));
       const givenUp = logs.reduce((a, t) => a + (t.match(/Given up [0-9a-f]{64} waiting for its locks/g) || []).length, 0);
       const spi = logs.reduce((a, t) => a + (t.match(/SPI /g) || []).length, 0);
+      const yielded = logs.reduce((a, t) => a + (t.match(/Yielding [0-9a-f]{64} after/g) || []).length, 0);
       const sorted = [...answers].sort((a, b) => a - b);
       console.log(
         `     build ${process.env.AL_TEST_BUILD || "default"}: ${rounds} rounds, answered median ${sorted[Math.floor(sorted.length / 2)]} ms, max ${sorted[sorted.length - 1]} ms; ` +
-          `${refused} of ${rounds * 4} refused; ${givenUp} given up (IBL01) across nodes; ${spi} SPI log lines; ${diverged} rounds diverged past ${HEAL_MS} ms (slowest heal otherwise ${slowest} ms)`
+          `${refused} of ${rounds * 4} refused; ${givenUp} given up (IBL01) across nodes, ${yielded} of them early (lockOrder.yieldMs); ${spi} SPI log lines; ${diverged} rounds diverged past ${HEAL_MS} ms (slowest heal otherwise ${slowest} ms)`
       );
       if (ordered) check(!diverged, `4-way overlapping transfers: no round diverged (${diverged} of ${rounds})`);
       else
