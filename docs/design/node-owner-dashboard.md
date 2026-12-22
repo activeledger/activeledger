@@ -974,4 +974,13 @@ network. What it asked for, as built:
   and trusted proxies, `maxConnections`, the per-address cap (four times for an exact address with a live session),
   the per-/48 cap, connection lifetimes and `maxRequestsPerSocket`. With the general pool full, a signed-in owner's
   new connection waits like any other; `allowFrom` is the control for a reachable address.
+- Decision (FINAL design of the sign-in limits; judge later findings against this line): per client address key
+  (IPv6 by /64) 10 begins and 10 finishes a minute and 20 failures an hour (then refused to the end of the hour,
+  cleared only by a restart); begins from addresses that are not known share 240 a minute and at most 512 of the
+  1024 challenges; finishes share 120 a minute, with a second 120 for known sources (loopback, trusted proxies, exact
+  addresses with a live session); the failure table holds 4096 addresses, a new one replaces the entry with the fewest
+  failures (oldest first, counted as `failuresEvicted`), an entry at the failure limit is never evicted, and a table
+  full of lockouts takes no new address (which still meets the shared budgets, never a refusal). Known limits: new
+  addresses share budgets with an attacker during a large distributed flood, and a shared address is locked out with
+  whoever fails behind it; `allowFrom` or a front proxy or firewall is the control for a reachable node.
 

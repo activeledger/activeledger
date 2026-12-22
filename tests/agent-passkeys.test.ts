@@ -251,6 +251,35 @@ describe("Node agent passkeys and approvals", () => {
       expect(login.loginBegin("203.0.113.202").status).to.equal(200);
     });
 
+    it("never evicts a locked-out address from the failure table, whatever floods it", function () {
+      this.timeout(60_000);
+      let now = 60_000 * 5300 + 5;
+      const login = loginAt(() => now);
+      const fail = (a: string) => (login as any).failed("login.failed", a, "passkey not registered on this node");
+      // The hour's table starts at the first sign-in step
+      expect(login.loginBegin("198.51.100.1").status).to.equal(200);
+      // The oldest entry is an address at its failure limit
+      for (let i = 0; i < AUTH_FAILURES_PER_HOUR; i++) fail("192.0.2.66");
+      // 100k distinct addresses turn the rest of the table over
+      for (let i = 0; i < 100_000; i++) fail(`10.${(i >> 16) & 255}.${(i >> 8) & 255}.${i & 255}`);
+      const table: Map<string, number> = (login as any).failures.perAddress;
+      expect(table.size).to.equal(4096);
+      expect(table.get("192.0.2.66")).to.equal(AUTH_FAILURES_PER_HOUR);
+      expect(login.budget.evictedFailures).to.equal(100_000 - 4095);
+      expect(login.loginBegin("192.0.2.66").status).to.equal(429);
+      // A new real address still begins and finishes within the shared budgets
+      expect(login.loginBegin("203.0.113.9").status).to.equal(200);
+      expect(login.loginFinish({ credential: { id: "x" } }, "203.0.113.9").status).to.equal(401);
+      // A table full of lockouts takes no new address and evicts none, and new addresses are not refused for it
+      for (const k of [...table.keys()]) table.set(k, AUTH_FAILURES_PER_HOUR);
+      const evicted = login.budget.evictedFailures;
+      fail("203.0.113.10");
+      expect(table.has("203.0.113.10")).to.equal(false);
+      expect(login.budget.evictedFailures).to.equal(evicted);
+      now += 60_000;
+      expect(login.loginBegin("203.0.113.10").status).to.equal(200);
+    });
+
     it("still caps many addresses together", () => {
       const login = loginAt(() => 60_000 * 2000 + 5);
       const codes: number[] = [];

@@ -606,14 +606,29 @@ export class OwnerLogin {
     const reason = this.boundedReason(why);
     const key = addressKey(address, this.config.ipv6PrefixBits);
     this.budget.flush();
-    // Most recent last; when full the oldest is evicted (and counted). How fast new addresses arrive is bounded by the shared begin and finish budgets
+    // Most recent last. When full, a new address takes the place of the entry with the fewest failures (the oldest
+    // of those), counted; an address at AUTH_FAILURES_PER_HOUR is never evicted, so a flood cannot lift a lockout.
+    // A table full of lockouts takes no new address: it is still held to the shared begin and finish budgets.
     const table = this.failures.perAddress;
     const n = table.get(key);
-    table.delete(key);
-    table.set(key, (n ?? 0) + 1);
-    if (table.size > MAX_TRACKED_ADDRESSES) {
-      table.delete(table.keys().next().value!);
-      this.budget.evictedFailures++;
+    if (n === undefined && table.size >= MAX_TRACKED_ADDRESSES) {
+      let victim: string | undefined;
+      let fewest = AUTH_FAILURES_PER_HOUR;
+      for (const [k, c] of table) {
+        if (c < fewest) {
+          victim = k;
+          fewest = c;
+          if (c === 1) break;
+        }
+      }
+      if (victim !== undefined) {
+        table.delete(victim);
+        this.budget.evictedFailures++;
+      }
+    }
+    if (n !== undefined || table.size < MAX_TRACKED_ADDRESSES) {
+      table.delete(key);
+      table.set(key, (n ?? 0) + 1);
     }
     // One naming a real owner is judged within that owner's own allowance (AuditBudget)
     if (!this.budget.take(`${action}: ${reason.slice(0, 120)}`, { key: owner?.keyHash, address: key })) return;
