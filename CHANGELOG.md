@@ -1,6 +1,10 @@
 # Activeledger Changelog
 
-## [Unreleased]
+## [5.16.0] - 2026-12-22
+
+A contract that throws inside an async executor now fails only its own transaction, not every transaction in flight on the worker.
+The dashboard gains owner roles, invites, a compact header with the Activeledger mark, a read-only store view served by the node
+(`storage.mode: "node"`, off by default) and troubleshooting pages for hardened and containerised setups.
 
 ### Added
 - **Owner roles in the node dashboard.** Besides `read` (view) and `approve`, an owner can have `entry` (copy this
