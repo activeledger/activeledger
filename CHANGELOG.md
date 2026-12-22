@@ -47,7 +47,7 @@
   The agent never waits for it (a held lock answers `503 busy, try again`); the CLI waits up to 5 s. A stale lock
   is removed only if it is still the file that was judged (by inode).
 - Agent audit log: an owner's 404s are logged under one route key, `(unknown)`, once an hour.
-- Agent: sign-in failure reasons are logged from a bounded set; docs on node-wide Live places and shared NAT addresses.
+- Agent: sign-in failure reasons are logged from a fixed list (any other is `passkey not accepted`); docs on node-wide Live places and shared NAT addresses.
 - Agent audit log: addresses for entries naming a key are counted apart from anonymous ones (256 a key an hour).
 - Agent audit log: a key's first failure each minute is written ahead of its allowance.
 - Agent audit log: one daily byte cap for each pool of budgeted entries (8 MiB naming a key, 8 MiB not), a quarter

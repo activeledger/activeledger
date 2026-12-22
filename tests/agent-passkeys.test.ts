@@ -383,14 +383,16 @@ describe("Node agent passkeys and approvals", () => {
       expect(budget.take("bad signature", { key: "j".repeat(64), address: "198.51.100.200" })).to.equal(true);
     });
 
-    it("logs failure reasons from a bounded set, so a client's text cannot create reason keys", () => {
+    it("logs failure reasons from a fixed list, so a client's text cannot create reason keys", () => {
       const d = tmp();
       const login = new OwnerLogin({ ...AGENT_DEFAULTS, nodeDir: d, rpId: "node.example", origins: ["https://node.example"] }, new AuditLog(path.join(d, "a.jsonl")), { ownersChanged: () => {} }) as any;
-      expect(login.boundedReason("signature not valid")).to.equal("signature not valid");
+      expect(login.boundedReason("signature does not verify")).to.equal("signature does not verify");
+      expect(login.boundedReason("passkey not registered on this node")).to.equal("passkey not registered on this node");
       expect(login.boundedReason("<script>\u0000")).to.equal("passkey not accepted");
+      // A WebAuthn reason not on the list, and anything else, is one reason
+      expect(login.boundedReason("CBOR map key repeated")).to.equal("passkey not accepted");
       const out = new Set(Array.from({ length: 500 }, (_, i) => login.boundedReason(`reason ${i}`)));
-      expect(out.size).to.be.at.most(128 + 1);
-      expect(out.has("passkey not accepted")).to.equal(true);
+      expect([...out]).to.deep.equal(["passkey not accepted"]);
     });
 
     it("knows an address only through the agent's live sessions; an address signed in from before is not known, and counts as new after 90 days", () => {

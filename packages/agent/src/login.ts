@@ -66,8 +66,33 @@ export const AUTH_FAILURES_PER_HOUR = 20;
 /** Begins from addresses that are not known (see limited) of all such addresses together in a minute: well below UNKNOWN_CHALLENGES, as a challenge lives CHALLENGE_MS */
 export const AUTH_BEGINS_ALL_PER_MINUTE = 240;
 const MAX_CHALLENGES = 1024;
-/** Distinct failure reasons kept for the audit log (see boundedReason) */
-const MAX_REASONS = 128;
+/**
+ * The failure reasons the audit log names (see boundedReason): the sign-in code's own, and the WebAuthn checks an
+ * owner may need to tell apart. Any other is written as "passkey not accepted".
+ */
+const LOGGED_REASONS = new Set([
+  "claim secret not valid or claim closed",
+  "challenge not issued, already used or expired",
+  "invite code not valid or expired",
+  "passkey not registered on this node",
+  "registration not readable",
+  "assertion not readable",
+  "passkey not accepted",
+  "signature does not verify",
+  "signature counter did not increase",
+  "user verification flag not set",
+  "user presence flag not set",
+  "user handle does not match",
+  "credential id does not match",
+  "challenge does not match",
+  "origin not allowed",
+  "rp id hash does not match",
+  "client data type is wrong",
+  "cross-origin request",
+  "top origin set",
+  "attestation format not accepted (none only)",
+  "key type or algorithm not accepted (ES256, EdDSA or RS256)",
+]);
 /** Of MAX_CHALLENGES, at most this many outstanding for addresses that are not known, so the rest are always there for known ones */
 const UNKNOWN_CHALLENGES = 512;
 const MAX_SESSIONS = 256;
@@ -451,8 +476,6 @@ const error = (status: number, message: string, extra: object = {}): Reply => ({
 export class OwnerLogin {
   public readonly store: PasskeyStore;
   private challenges = new Map<string, Issued>();
-  /** Failure reasons seen so far (see boundedReason) */
-  private reasons = new Set<string>();
   private sessions = new Map<string, Session>();
   private invites = new Map<string, Invite>();
   private attempts = { minute: 0, all: 0, known: 0, begins: 0, begin: new Map<string, number>(), finish: new Map<string, number>() };
@@ -544,17 +567,9 @@ export class OwnerLogin {
 
   // ---- rate limits
 
-  /**
-   * A failure's reason as logged: the reasons are the code's own fixed
-   * texts (WebAuthnError messages are literals), and as a guard against one
-   * ever carrying a client's text, only MAX_REASONS distinct ones are kept,
-   * and only in a plain form; anything else is "passkey not accepted".
-   */
+  /** A failure's reason as logged: one of LOGGED_REASONS, so no client's text can reach the log or the budget's keys */
   private boundedReason(reason: string): string {
-    if (this.reasons.has(reason)) return reason;
-    if (!/^[A-Za-z0-9 ,.;:()'_\-]{1,120}$/.test(reason) || this.reasons.size >= MAX_REASONS) return "passkey not accepted";
-    this.reasons.add(reason);
-    return reason;
+    return LOGGED_REASONS.has(reason) ? reason : "passkey not accepted";
   }
 
   /** Loopback, a trusted proxy, or an exact address with a live passkey session (the agent's knownSource) */

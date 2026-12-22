@@ -991,7 +991,9 @@ network. What it asked for, as built:
   first entries may use; `audit.ceiling` once an hour when a cap stops an entry; a `refused.summary` each minute that
   dropped anything. Worst case about 35 MB a day (16 MiB detailed, 1440 summaries of at most about 13 KB, 24 ceiling
   entries). Known limits: naming several pinned keys every minute can use up the keyed reserve (1440 firsts a key a
-  day), then only summaries are written; a flood of one reason uses up its own hour. Supersedes the 2026-12-22 line
+  day), then only summaries are written; a flood of one reason uses up its own hour; on the unkeyed pool one reason
+  can use up the shared 30 a minute and 250 an hour, so other reasons' per-address detail beyond their first is lost
+  in that time (accepted: firsts, a key's first per minute and the summaries still carry it). Supersedes the 2026-12-22 line
   above that removed the firsts' reserve.
 - Decision (connection limits, as final): a distributed source can fill the general connection pool, and a signed-in
   owner's new connection then waits like any other; connections already open keep working (sessions on them too),
@@ -999,4 +1001,7 @@ network. What it asked for, as built:
   stated requirement for a node reachable from the internet (remote.md and security.md use the same words). An
   agent listening off loopback with `allowFrom` unset warns once at start on stderr, writes `listen.exposed` (address,
   tls mode, allowFrom unset), and shows `exposedWithoutAllowFrom` in `/o/status` and an Access tile on Status.
+- Decision: the sign-in failure reasons the log names are a fixed list (`LOGGED_REASONS`: the sign-in code's own and
+  the WebAuthn checks an owner may need to tell apart); any other is `passkey not accepted`. The learned set of up to
+  128 reasons is removed.
 
