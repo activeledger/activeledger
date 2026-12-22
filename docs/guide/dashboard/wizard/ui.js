@@ -1,0 +1,213 @@
+/* The install wizard page: reads the form, shows errors or the command. The logic is in wizard.js. */
+(function () {
+  "use strict";
+  var W = window.ALWizard;
+  var $ = function (id) { return document.getElementById(id); };
+  var root = document.documentElement;
+
+  // Theme, as in the dashboard
+  var applyTheme = function (choice) {
+    if (choice === "auto") root.removeAttribute("data-theme");
+    else root.setAttribute("data-theme", choice);
+    document.querySelectorAll("[data-theme-choice]").forEach(function (b) {
+      b.setAttribute("aria-pressed", String(b.getAttribute("data-theme-choice") === choice));
+    });
+  };
+  var savedTheme = "dark";
+  try { savedTheme = localStorage.getItem("wizard-theme") || "dark"; } catch (e) { /* storage off: keep dark */ }
+  applyTheme(savedTheme);
+  document.querySelectorAll("[data-theme-choice]").forEach(function (b) {
+    b.addEventListener("click", function () {
+      var c = b.getAttribute("data-theme-choice");
+      applyTheme(c);
+      try { localStorage.setItem("wizard-theme", c); } catch (e) { /* storage off */ }
+    });
+  });
+
+  var zone = "UTC";
+  try { zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"; } catch (e) { /* keep UTC */ }
+  var answers = W.defaults(zone);
+
+  if (!W.RELEASE.stamped) $("unstamped").hidden = false;
+  $("relver").textContent = W.RELEASE.stamped ? "Installer release " + W.RELEASE.version + "." : "";
+
+  // Fill the inputs from the answers
+  document.querySelectorAll("[data-f]").forEach(function (el) {
+    var k = el.getAttribute("data-f");
+    if (el.type === "checkbox") el.checked = !!answers[k];
+    else el.value = answers[k];
+  });
+
+  var secret = null; // shown once, then dropped
+  var hash = null;
+  var newClaim = function () {
+    secret = W.claimSecret(function (n) { return crypto.getRandomValues(new Uint8Array(n)); });
+    hash = W.claimHash(secret);
+    $("secret").textContent = secret;
+    $("claimshow").hidden = false;
+    $("claimhidden").hidden = true;
+  };
+
+  var syncSegs = function () {
+    document.querySelectorAll("[data-seg]").forEach(function (g) {
+      var k = g.getAttribute("data-seg");
+      g.querySelectorAll("button").forEach(function (b) {
+        b.setAttribute("aria-pressed", String(b.getAttribute("data-v") === answers[k]));
+      });
+    });
+    var os = answers.os;
+    $("note-macos").hidden = os !== "macos";
+    $("note-windows").hidden = os !== "windows";
+    $("rest").hidden = os === "macos";
+    $("updates").hidden = answers.components === "agent";
+    $("names").hidden = answers.tlsMode === "off";
+    $("files").hidden = answers.tlsMode !== "files";
+    $("tzbox").hidden = answers.windowPreset === "none";
+    $("hint-tls").textContent = {
+      "local-ca": "The agent makes its own CA and certificate. You trust the CA once on each device.",
+      files: "Your own certificate and key, for example from your company CA. The agent reads them.",
+      off: "No HTTPS: the agent listens on 127.0.0.1 only and you reach it over an SSH tunnel.",
+    }[answers.tlsMode] || "";
+  };
+
+  var markStale = function () {
+    if (!$("cmdcard").hidden) $("stale").hidden = false;
+    $("cmdcard").hidden = true;
+    $("sumcard").hidden = true;
+  };
+
+  document.querySelectorAll("[data-seg]").forEach(function (g) {
+    var k = g.getAttribute("data-seg");
+    g.addEventListener("click", function (e) {
+      var b = e.target.closest("button[data-v]");
+      if (!b) return;
+      var v = b.getAttribute("data-v");
+      if (k === "os" && v !== answers.os) {
+        // Swap the default folder for the other system's, never a typed one
+        var unixDir = W.defaults().nodeDir, winDir = "C:\\activeledger\\node";
+        if (v === "windows" && answers.nodeDir === unixDir) answers.nodeDir = winDir;
+        if (v !== "windows" && answers.nodeDir === winDir) answers.nodeDir = unixDir;
+        $("f-nodeDir").value = answers.nodeDir;
+      }
+      if (k === "tlsMode" && v === "off") {
+        answers.listenHost = "127.0.0.1";
+        $("f-listenHost").value = answers.listenHost;
+      }
+      answers[k] = v;
+      syncSegs();
+      markStale();
+    });
+  });
+  document.querySelectorAll("[data-f]").forEach(function (el) {
+    var k = el.getAttribute("data-f");
+    el.addEventListener(el.type === "checkbox" ? "change" : "input", function () {
+      answers[k] = el.type === "checkbox" ? el.checked : el.value;
+      markStale();
+    });
+  });
+
+  var showErrors = function (errors) {
+    document.querySelectorAll(".err[id^='e-']").forEach(function (p) { p.textContent = ""; });
+    document.querySelectorAll("[aria-invalid]").forEach(function (i) { i.removeAttribute("aria-invalid"); });
+    var first = null;
+    Object.keys(errors).forEach(function (k) {
+      var p = $("e-" + k);
+      if (p) p.textContent = errors[k];
+      var input = $("f-" + k);
+      if (input) {
+        input.setAttribute("aria-invalid", "true");
+        if (!first || (first.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_PRECEDING)) first = input;
+      }
+    });
+    return first;
+  };
+
+  var render = function () {
+    var out = W.plan(answers, { now: Date.now(), claimHash: hash });
+    $("stale").hidden = true;
+    if (out.errors) {
+      var first = showErrors(out.errors);
+      var n = Object.keys(out.errors).length;
+      $("formerr").textContent = n === 1 ? "One answer needs fixing." : n + " answers need fixing.";
+      $("cmdcard").hidden = true;
+      $("sumcard").hidden = true;
+      if (first) first.focus();
+      return;
+    }
+    showErrors({});
+    $("formerr").textContent = "";
+    $("cmd").textContent = out.command;
+    $("cfgsha").textContent = out.sha256;
+    $("expires").textContent = new Date(out.expires).toLocaleString() + " (" + out.expires + ")";
+    $("cmdhint").textContent = answers.os === "windows"
+      ? "In PowerShell run as Administrator. One line."
+      : "In a shell on the host (it uses sudo when you are not root). One line.";
+    $("copied").textContent = "";
+    var sum = $("summary");
+    sum.textContent = "";
+    out.summary.forEach(function (s) {
+      var h = document.createElement("h3");
+      h.textContent = s.title;
+      var ul = document.createElement("ul");
+      s.items.forEach(function (t) {
+        var li = document.createElement("li");
+        li.textContent = t;
+        ul.appendChild(li);
+      });
+      sum.appendChild(h);
+      sum.appendChild(ul);
+    });
+    $("cmdcard").hidden = false;
+    $("sumcard").hidden = false;
+    $("claimcard").hidden = false;
+    if (window.matchMedia("(max-width: 1099px)").matches) $("claimcard").scrollIntoView({ block: "start" });
+  };
+
+  $("form").addEventListener("submit", function (e) {
+    e.preventDefault();
+    if (answers.os === "macos") return;
+    if (!hash) newClaim();
+    render();
+  });
+
+  $("wrote").addEventListener("click", function () {
+    secret = null;
+    $("secret").textContent = "";
+    $("claimshow").hidden = true;
+    $("claimhidden").hidden = false;
+  });
+
+  $("newclaim").addEventListener("click", function () {
+    newClaim();
+    render();
+  });
+
+  var fallbackCopy = function (text) {
+    var t = document.createElement("textarea");
+    t.value = text;
+    t.setAttribute("readonly", "");
+    t.style.position = "fixed";
+    t.style.top = "-1000px";
+    document.body.appendChild(t);
+    t.select();
+    var ok = false;
+    try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+    document.body.removeChild(t);
+    return ok;
+  };
+
+  $("copy").addEventListener("click", function () {
+    var text = $("cmd").textContent;
+    var done = function (ok) {
+      $("copied").textContent = ok ? "Copied." : "Copy did not work: select the command and copy it.";
+      $("copied").className = "small " + (ok ? "ok" : "bad");
+    };
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(text).then(function () { done(true); }, function () { done(fallbackCopy(text)); });
+    } else {
+      done(fallbackCopy(text));
+    }
+  });
+
+  syncSegs();
+})();
