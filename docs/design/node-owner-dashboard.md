@@ -953,4 +953,6 @@ network. What it asked for, as built:
   log's lock does. The agent's path does not wait at all (not even an async 1 s): the sign-in and approval code is
   synchronous, and the CLI holds the lock for milliseconds, so a held lock answers `503 busy, try again` with
   `Retry-After: 1` at once. The CLI still waits up to 5 s.
+- Decision: `/ca.crt` and `/ca.mobileconfig` are built once when the certificate loads (and again when it changes),
+  not at each request, and take a token from the per-address request bucket like every other request (429 past it).
 

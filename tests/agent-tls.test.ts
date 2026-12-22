@@ -987,7 +987,8 @@ describe("Node agent HTTPS", () => {
       expect(page.headers["strict-transport-security"]).to.equal(undefined);
     });
 
-    it("serves the CA certificate, unauthenticated, as DER and as an Apple profile", async () => {
+    it("serves the CA certificate, unauthenticated, as DER and as an Apple profile, within the request rate", async function () {
+      this.timeout(10_000);
       const crt = await new Promise<{ status: number; type?: string; body: Buffer }>((resolve, reject) => {
         https
           .get({ host: "127.0.0.1", port, servername: "node.test", ca, path: "/ca.crt", headers: { host: `node.test:${port}` }, agent: false }, (res) => {
@@ -1008,6 +1009,13 @@ describe("Node agent HTTPS", () => {
       expect((await ask("/ca.crt", { origin: null, host: `evil.example:${port}` })).status).to.equal(421);
       expect((await ask("/ca.key", { origin: null })).status).to.equal(404);
       expect((await ask("/ca.crt", { method: "POST", body: {} })).status).to.not.equal(200);
+      // Made once when the certificate was loaded, and limited by the per-address request bucket like any request
+      expect((agent as any).caDownloads.mobileconfig.toString()).to.equal(profile.body);
+      const burst = await Promise.all(Array.from({ length: 3 * AGENT_DEFAULTS.requestBurst }, () => ask("/ca.mobileconfig", { origin: null })));
+      expect(burst.some((r) => r.status === 429)).to.equal(true);
+      expect(burst.filter((r) => r.status === 200).length).to.be.at.least(AGENT_DEFAULTS.requestBurst - 1);
+      // The bucket refills before the next test
+      await new Promise((r) => setTimeout(r, (AGENT_DEFAULTS.requestBurst / AGENT_DEFAULTS.requestsPerSecond) * 1000 + 200));
     });
 
     it("claims the node with a passkey over a connection the client trusts through the CA, and signs in again", async () => {

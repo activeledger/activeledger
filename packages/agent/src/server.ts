@@ -199,6 +199,8 @@ export class AgentServer {
   private server?: http.Server | https.Server;
   /** The certificate served when tls is on: never the key outside the TLS context */
   public tlsMaterial?: TlsMaterial;
+  /** In local-ca mode, the CA certificate's two downloads, made once when the certificate is loaded */
+  private caDownloads?: { crt: Buffer; mobileconfig: Buffer };
   private tlsTimer?: NodeJS.Timeout;
   private env: NodeJS.ProcessEnv;
   private owners: Owner[] = [];
@@ -488,7 +490,7 @@ export class AgentServer {
     // The certificate is read or made before the port opens: one that cannot be used stops the start
     if (tlsOn(this.config.tls)) {
       const { material, made, caMade } = loadTls(this.config.tls, nodePath(this.config, this.config.tls.dir));
-      this.tlsMaterial = material;
+      this.useTls(material);
       if (caMade) this.caAudit(caMade);
       if (made) this.tlsAudit("made", made);
     }
@@ -774,6 +776,12 @@ export class AgentServer {
     }
   }
 
+  /** The certificate in use, and in local-ca mode the CA's downloads, built here once rather than at each request */
+  private useTls(material: TlsMaterial): void {
+    this.tlsMaterial = material;
+    this.caDownloads = material.ca ? { crt: new X509Certificate(material.ca.certPem).raw, mobileconfig: Buffer.from(mobileconfig(material.ca.certPem, this.config.tls.hostnames[0])) } : undefined;
+  }
+
   /** The port the agent listens on: from the socket when it is open */
   public port(): number {
     return (this.server?.address() as net.AddressInfo | null)?.port ?? this.config.port;
@@ -830,7 +838,7 @@ export class AgentServer {
         const caChanged = material.ca?.fingerprint !== m.ca?.fingerprint;
         if (!made && !caMade && !caChanged && material.fingerprint === m.fingerprint) return;
         server.setSecureContext({ cert: material.certPem, key: material.keyPem });
-        this.tlsMaterial = material;
+        this.useTls(material);
         // A CA replaced by tls-rotate-ca shows here as changed on disk
         if (caMade || caChanged) this.caAudit(caMade ?? "changed on disk (tls-rotate-ca)");
         if (made || material.fingerprint !== m.fingerprint) this.tlsAudit("made", made ?? "changed on disk");
@@ -843,7 +851,7 @@ export class AgentServer {
     try {
       const material = ownerFiles(this.config.tls);
       server.setSecureContext({ cert: material.certPem, key: material.keyPem });
-      this.tlsMaterial = material;
+      this.useTls(material);
       this.tlsAudit("reloaded", force ? "reload asked for (SIGHUP)" : "the files changed");
     } catch (e: any) {
       const reason = String(e?.message ?? e).slice(0, 300);
@@ -1071,10 +1079,15 @@ export class AgentServer {
     const pathname = url.split("?")[0];
     // The local CA's certificate: public, unauthenticated, over this HTTPS listener in local-ca mode only. Fetched over a
     // connection the device does not trust yet, so the fingerprint from tls-info on the host is what proves it
-    const ca = this.tlsMaterial?.ca;
+    const ca = this.caDownloads;
     if (ca && method === "GET" && (pathname === "/ca.crt" || pathname === "/ca.mobileconfig")) {
+      // Unauthenticated, so the same per-address request bucket as every other request
+      if (this.rateLimited(address)) {
+        res.setHeader("Retry-After", "1");
+        return this.send(res, 429, { error: "too many requests; slow down" });
+      }
       const crt = pathname === "/ca.crt";
-      const body = crt ? new X509Certificate(ca.certPem).raw : Buffer.from(mobileconfig(ca.certPem, this.config.tls.hostnames[0]));
+      const body = crt ? ca.crt : ca.mobileconfig;
       res.writeHead(200, {
         ...SECURITY_HEADERS,
         "Content-Type": crt ? "application/x-x509-ca-cert" : "application/x-apple-aspen-config",

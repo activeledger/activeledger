@@ -101,7 +101,7 @@ This is the setup we tested. **Firefox** (any system) keeps its own list: **Sett
 
 ### Getting the CA onto the device
 
-The agent also serves the CA certificate, with no sign-in, at `https://node.lan:5265/ca.crt` and `https://node.lan:5265/ca.mobileconfig` (in `"local-ca"` mode only, and only over HTTPS). That is convenient, and it is exactly the moment someone in the middle could hand you their own CA instead: the device does not trust the connection yet, so it cannot tell. **The fingerprint check is what makes either path safe.** Whichever way the file arrives, compare its SHA-256 fingerprint on the device with the `CA SHA-256 fingerprint` that `tls-info` prints on the host, over a channel you trust (an SSH session, the host's console). Prefer moving the file yourself (AirDrop, USB, your own share) over downloading it from the node.
+The agent also serves the CA certificate, with no sign-in, at `https://node.lan:5265/ca.crt` and `https://node.lan:5265/ca.mobileconfig` (in `"local-ca"` mode only, and only over HTTPS; within the same per-address request rate as any request). That is convenient, and it is exactly the moment someone in the middle could hand you their own CA instead: the device does not trust the connection yet, so it cannot tell. **The fingerprint check is what makes either path safe.** Whichever way the file arrives, compare its SHA-256 fingerprint on the device with the `CA SHA-256 fingerprint` that `tls-info` prints on the host, over a channel you trust (an SSH session, the host's console). Prefer moving the file yourself (AirDrop, USB, your own share) over downloading it from the node.
 
 ### What the local CA can and cannot sign
 
