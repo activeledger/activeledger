@@ -92,8 +92,6 @@ const SECURITY_HEADERS = {
 /** Sent in "files" mode only: a self-signed certificate that changes would lock browsers out */
 const HSTS = "max-age=31536000";
 
-/** Refusals of unauthenticated requests written to the audit log per minute, so a flood cannot fill the disk */
-const REFUSALS_PER_MINUTE = 30;
 /** Refusals of authenticated owners written per minute, counted apart from the unauthenticated ones */
 const OWNER_REFUSALS_PER_MINUTE = 120;
 /** Owner-file changes entered in the audit log per read of the owners file */
@@ -182,9 +180,9 @@ export interface AgentOptions {
  * The read-only agent. Every `/o/*` route needs an owner-signed request
  * (OwnerAuth) and answers GET only. The audit log gets each owner's first
  * read of a route (and result) in each hour, every volatile read, and
- * refusals: unauthenticated ones up to REFUSALS_PER_MINUTE and within the
- * AuditBudget (per address, and per pinned key for a failed request naming
- * one), authenticated owners' up to OWNER_REFUSALS_PER_MINUTE. Volatile refusals are
+ * refusals: unauthenticated ones as the AuditBudget decides (per reason,
+ * address and pinned key), authenticated owners' up to
+ * OWNER_REFUSALS_PER_MINUTE. Volatile refusals are
  * collapsed: the first of each owner, route and reason in a minute is
  * written, and a later entry carries the count of the repeats (at most
  * COLLAPSED_PER_MINUTE combinations a minute). A minute that dropped
@@ -212,7 +210,6 @@ export class AgentServer {
   private ownersTimer?: NodeJS.Timeout;
   private refusals = {
     minute: 0,
-    count: 0,
     ownerCount: 0,
     dropped: 0,
     collapsed: new Map<string, { owner: AuditInput["owner"]; route: string; status: number; reason: string; repeats: number }>(),
@@ -436,7 +433,7 @@ export class AgentServer {
         this.currentOwners();
         // Sessions past their time, or of an owner removed, end here
         this.login.sweep();
-        // Each kind's count of entries not written, once an hour
+        // The minute's summary of entries not written in full
         this.auditBudget.flush();
       } catch {
         // Retried at the next tick
@@ -694,11 +691,10 @@ export class AgentServer {
    * OWNER_REFUSALS_PER_MINUTE (`limit` "owner"); "collapse" writes the first
    * of an owner, route and reason in the minute and counts the repeats;
    * those past a limit are summarised once the minute has passed. A failed
-   * request naming a pinned key ("pinned") is written within the
-   * AuditBudget for that key, which no other traffic can use up; other
-   * unauthenticated refusals up to REFUSALS_PER_MINUTE and within the
-   * budget for `address`. What the budget does not write it counts, with
-   * samples, in an hourly `refused.count`.
+   * request naming a pinned key ("pinned") and other unauthenticated
+   * refusals are written as the AuditBudget decides, by reason, key and
+   * `address`; what it does not write is in its minute's
+   * `refused.summary`.
    */
   private refused(
     owner: AuditInput["owner"],
@@ -726,7 +722,6 @@ export class AgentServer {
       // Unauthenticated (a pinned key is named, not proven)
       const why = `refused ${status}: ${reason.slice(0, 120)}`;
       const who = { address: address ? addressKey(address, this.config.ipv6PrefixBits) : undefined, key: limit === "pinned" ? String(owner.keyHash) : undefined };
-      if (limit !== "pinned" && ++this.refusals.count > REFUSALS_PER_MINUTE) return this.auditBudget.miss(why, who);
       if (!this.auditBudget.take(why, who)) return;
     }
     const client = address && limit !== "owner" && limit !== "collapse" ? { client: { address, newAddress: !this.login.signedInFrom(address) } } : {};
@@ -741,7 +736,7 @@ export class AgentServer {
     const minute = Math.floor(Date.now() / 60000);
     if (this.refusals.minute === minute) return;
     const { dropped, collapsed } = this.refusals;
-    this.refusals = { minute, count: 0, ownerCount: 0, dropped: 0, collapsed: new Map() };
+    this.refusals = { minute, ownerCount: 0, dropped: 0, collapsed: new Map() };
     for (const c of collapsed.values()) {
       if (c.repeats > 0) {
         this.audit.append({

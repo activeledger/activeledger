@@ -63,8 +63,6 @@ export const AUTH_ATTEMPTS_PER_MINUTE = 10;
 export const AUTH_ATTEMPTS_ALL_PER_MINUTE = 120;
 /** Failed logins, claims or invites from one address in an hour; past it the address is refused until the hour ends */
 export const AUTH_FAILURES_PER_HOUR = 20;
-/** Failed logins written to the audit log in a minute; the rest are counted (see AuditBudget) */
-const FAILURES_LOGGED_PER_MINUTE = 60;
 const MAX_CHALLENGES = 1024;
 const MAX_SESSIONS = 256;
 const MAX_INVITES = 32;
@@ -324,7 +322,6 @@ export class OwnerLogin {
   private invites = new Map<string, Invite>();
   private attempts = { minute: 0, all: 0, perAddress: new Map<string, number>() };
   private failures = { hour: 0, perAddress: new Map<string, number>() };
-  private failuresLogged = { minute: 0, count: 0 };
   private storeError = "";
   /** The daily budget for failures in the audit log, shared with the agent's refusals */
   public readonly budget: AuditBudget;
@@ -424,25 +421,16 @@ export class OwnerLogin {
   /**
    * A failed login, claim or invite: counted against the address, and
    * written to the audit log with whether the address has signed in before.
-   * One naming a real owner is written within that owner's AuditBudget;
-   * any other at most FAILURES_LOGGED_PER_MINUTE a minute and within the
-   * budget for its address. The rest are counted, with samples.
+   * What is written in full is the AuditBudget's choice (by reason, owner
+   * and address); the rest are in its minute's `refused.summary`.
    */
   private failed(action: string, address: string, reason: string, owner?: PasskeyOwner): void {
     const key = addressKey(address, this.config.ipv6PrefixBits);
     if (this.failures.perAddress.size < MAX_TRACKED_ADDRESSES || this.failures.perAddress.has(key)) {
       this.failures.perAddress.set(key, (this.failures.perAddress.get(key) ?? 0) + 1);
     }
-    const why = `${action}: ${reason.slice(0, 120)}`;
-    if (owner) {
-      // Names a real owner: within that owner's own budget, which no other traffic can use up
-      if (!this.budget.take(why, { key: owner.keyHash, address: key })) return;
-    } else {
-      const minute = Math.floor(this.now() / 60000);
-      if (this.failuresLogged.minute !== minute) this.failuresLogged = { minute, count: 0 };
-      if (++this.failuresLogged.count > FAILURES_LOGGED_PER_MINUTE) return this.budget.miss(why, { address: key });
-      if (!this.budget.take(why, { address: key })) return;
-    }
+    // One naming a real owner is judged within that owner's own allowance (AuditBudget)
+    if (!this.budget.take(`${action}: ${reason.slice(0, 120)}`, { key: owner?.keyHash, address: key })) return;
     const newAddress = !this.store.seen(sha256hex(address));
     this.audit.append({
       owner: owner ? { label: owner.label, keyHash: owner.keyHash } : { keyHash: null },

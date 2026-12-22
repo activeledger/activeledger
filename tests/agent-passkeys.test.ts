@@ -180,34 +180,64 @@ describe("Node agent passkeys and approvals", () => {
   });
 
   describe("audit budget for unauthenticated entries", () => {
-    it("writes the first per new address and per key, counts the rest by reason with samples, and starts again each hour", () => {
+    const at = (t: string) => {
       const d = tmp();
+      const clock = { now: Date.parse(t) };
       const log = new AuditLog(path.join(d, "audit.jsonl"));
-      let now = Date.parse("2026-12-22T10:00:00Z");
-      const budget = new AuditBudget(log, () => now, { ...BUDGET_LIMITS, newAddressesPerMinute: 3, newAddressesPerHour: 5, maxReasons: 2, maxTracked: 50 });
-      expect([1, 2, 3, 4].map((i) => budget.take("r1", { address: `a${i}` }))).to.deep.equal([true, true, true, false]);
-      expect(budget.take("r1", { address: "a1" })).to.equal(false);
-      now += 60_000;
-      expect([5, 6, 7].map((i) => budget.take("r2", { address: `a${i}` }))).to.deep.equal([true, true, false]);
-      // A key has its own budget whatever the addresses did
-      expect(Array.from({ length: 12 }, () => budget.take("k", { key: "K", address: "a9" })).filter(Boolean)).to.have.length(10);
-      // Reasons past the cap share "other"
-      budget.miss("r4", { address: "z" });
-      for (let i = 0; i < 100; i++) budget.take("r1", { address: `b${i}` });
-      expect(budget.size.seen).to.be.at.most(50);
-      const counts = () => AuditLog.verify(path.join(d, "audit.jsonl")).entries.filter((e) => e.action === "refused.count");
-      budget.flush();
-      expect(counts()).to.have.length(0);
-      now += 3600_000;
-      budget.flush();
-      const c = counts();
-      expect(c.map((e) => [e.result, String(e.detail).split(": ")[1]])).to.deep.equal([[102, "r1"], [1, "r2"], [3, "other"]]);
-      expect(c[0].samples!.addresses).to.deep.equal(["a4", "a1", "b0", "b1", "b2"]);
-      expect(c[2].samples).to.deep.equal({ addresses: ["a9", "z"], keys: ["K"] });
-      expect(budget.take("r1", { address: "a1" })).to.equal(true);
+      const read = () => AuditLog.verify(path.join(d, "audit.jsonl")).entries;
+      return { clock, log, read, budget: new AuditBudget(log, () => clock.now) };
+    };
+
+    it("gives each reason its own allowance, so a flood of one does not suppress another", () => {
+      const { budget } = at("2026-12-22T10:00:00Z");
+      const flood = Array.from({ length: 500 }, (_, i) => budget.take("flood", { address: `a${i}` })).filter(Boolean).length;
+      expect(flood).to.equal(BUDGET_LIMITS.perReasonPerHour);
+      expect(budget.take("other", { address: "a1" })).to.equal(true);
+      expect(budget.take("other", { address: "b1" })).to.equal(true);
+      expect(budget.take("other", { address: "b1" })).to.equal(false);
     });
 
-    it("writes failures against a real owner however much else floods the log", () => {
+    it("does not let one source use up a key's allowance for other sources", () => {
+      const { budget } = at("2026-12-22T10:00:00Z");
+      const one = Array.from({ length: 200 }, () => budget.take("bad signature", { key: "K", address: "evil" })).filter(Boolean).length;
+      expect(one).to.equal(BUDGET_LIMITS.perKeyAddressPerHour);
+      expect(budget.take("bad signature", { key: "K", address: "owner-phone" })).to.equal(true);
+      // A new reason for the key is written whatever the source did
+      expect(budget.take("counter went back", { key: "K", address: "evil" })).to.equal(true);
+      // Nor can traffic naming no key, or another key, touch it
+      for (let i = 0; i < 1000; i++) budget.take("bad signature", { key: "J", address: `x${i}` });
+      expect(budget.take("bad signature", { key: "K", address: "owner-laptop" })).to.equal(true);
+    });
+
+    it("names the most recent sources in the summary, so an attacker filling it first does not hide a real one", () => {
+      const { budget, clock, read } = at("2026-12-22T10:00:00Z");
+      for (let i = 0; i < 1000; i++) budget.take("bad", { address: `attacker-${i}` });
+      for (let i = 0; i < 3; i++) budget.take("bad", { key: "K", address: "real-owner" });
+      budget.take("bad", { key: "K", address: "real-owner" });
+      clock.now += 60_000;
+      budget.flush();
+      const s = read().filter((e) => e.action === "refused.summary")[0].summary as any;
+      expect(s.recentAddresses[0]).to.equal("real-owner");
+      expect(s.recentAddresses).to.have.length(BUDGET_LIMITS.top);
+      expect(s.recentKeys).to.deep.equal(["K"]);
+      expect(s.notLogged).to.deep.equal({ bad: 1000 - BUDGET_LIMITS.perReasonPerHour + 1 });
+      // Nothing more was dropped: no summary for the next minute
+      clock.now += 60_000;
+      budget.flush();
+      expect(read().filter((e) => e.action === "refused.summary")).to.have.length(1);
+    });
+
+    it("stays bounded in memory under a flood of a million addresses", function () {
+      this.timeout(60000);
+      const { budget } = at("2026-12-22T10:00:00Z");
+      for (let i = 0; i < 1_000_000; i++) budget.take("flood", { address: `2001:db8:${(i >> 16).toString(16)}:${(i & 0xffff).toString(16)}::/64` });
+      const size = budget.size;
+      expect(size.aggregates).to.be.at.most(BUDGET_LIMITS.maxAggregates);
+      expect(size.markers).to.be.at.most(BUDGET_LIMITS.maxMarkers);
+      expect(size.reasons).to.equal(1);
+    });
+
+    it("writes failures against a real owner however much else floods the log, and accounts for every one", () => {
       let now = Date.parse("2026-12-22T10:00:00Z");
       const d = tmp();
       const config: AgentConfig = { ...AGENT_DEFAULTS, nodeDir: d, rpId: "node.example", origins: ["https://node.example"] };
@@ -220,14 +250,14 @@ describe("Node agent passkeys and approvals", () => {
       }
       const owner = { label: "o", keyHash: "K".repeat(10) } as PasskeyOwner;
       (login as any).failed("login.failed", "198.51.100.7", "bad signature", owner);
-      now += 3600_000;
+      now += 60_000;
       login.budget.flush();
       const entries = AuditLog.verify(path.join(d, "agent", "audit.jsonl")).entries;
       const anon = entries.filter((e) => e.action === "login.failed" && e.owner.keyHash === null);
-      expect(anon.length).to.be.at.most(BUDGET_LIMITS.newAddressesPerHour);
+      expect(anon.length).to.equal(BUDGET_LIMITS.perReasonPerHour);
       expect(entries.some((e) => e.action === "login.failed" && e.owner.keyHash === owner.keyHash)).to.equal(true);
-      const counted = entries.filter((e) => e.action === "refused.count").reduce((n, e) => n + Number(e.result), 0);
-      expect(anon.length + counted).to.equal(failed);
+      const notLogged = entries.filter((e) => e.action === "refused.summary").reduce((n, e) => n + Number(e.result), 0);
+      expect(anon.length + notLogged).to.equal(failed);
     });
   });
 

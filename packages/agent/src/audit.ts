@@ -40,8 +40,8 @@ export interface AuditInput {
   client?: { address: string; newAddress: boolean };
   /** A step-up approval as granted, used or cancelled, with the assertion that granted it */
   approval?: Record<string, unknown>;
-  /** A `refused.count` entry's sample of the addresses and keys it counted */
-  samples?: { addresses: string[]; keys: string[] };
+  /** A `refused.summary` entry: what was not written in full in its minute (see AuditBudget) */
+  summary?: Record<string, unknown>;
 }
 
 export interface AuditEntry extends AuditInput {
@@ -662,49 +662,80 @@ const recoveredEntry = (bytes: number): AuditInput => ({
   detail: `${bytes} bytes`,
 });
 
-/** Who an entry anyone could cause is about: the client's address (key), or the owner or pinned key it names */
+/** Who an entry anyone could cause is about: the client's address key (an IPv6 client by prefix), and the owner or pinned key it names */
 export interface BudgetSubject {
   address?: string;
   key?: string;
 }
 
 export interface BudgetLimits {
-  /** Entries naming one owner or pinned key written in an hour; the first is always written */
-  perKeyPerHour: number;
-  /** New addresses whose first entry is written, in a minute and in an hour */
-  newAddressesPerMinute: number;
-  newAddressesPerHour: number;
-  /** Addresses, keys and reasons held at once (memory bound) */
-  maxTracked: number;
+  /** Detailed entries for one reason in an hour, when they name no owner or key */
+  perReasonPerHour: number;
+  /** Detailed entries for one owner or key and one address in an hour */
+  perKeyAddressPerHour: number;
+  /** Detailed entries for one owner or key in a minute */
+  perKeyPerMinute: number;
+  /** Tallies held at once (least recent evicted, and the eviction counted) */
+  maxAggregates: number;
+  /** Hourly markers held at once (least recent evicted) */
+  maxMarkers: number;
+  /** Reasons whose dropped totals are told apart in a minute; the rest are "other" */
   maxReasons: number;
-  /** Addresses and keys sampled in each count entry */
-  samples: number;
+  /** Aggregates, and most recent addresses and keys, in each summary */
+  top: number;
 }
 
-export const BUDGET_LIMITS: BudgetLimits = { perKeyPerHour: 10, newAddressesPerMinute: 10, newAddressesPerHour: 200, maxTracked: 4096, maxReasons: 64, samples: 5 };
+export const BUDGET_LIMITS: BudgetLimits = { perReasonPerHour: 60, perKeyAddressPerHour: 3, perKeyPerMinute: 30, maxAggregates: 2048, maxMarkers: 16384, maxReasons: 256, top: 20 };
+
+interface Aggregate {
+  reason: string;
+  key: string | null;
+  address: string | null;
+  count: number;
+  dropped: number;
+  first: number;
+  last: number;
+}
+
+/** Moves `k` to the most recent end of `m`, and drops the least recent past `max`; how many were dropped */
+const touch = <V>(m: Map<string, V>, k: string, v: V, max: number): number => {
+  m.delete(k);
+  m.set(k, v);
+  let evicted = 0;
+  while (m.size > max) {
+    m.delete(m.keys().next().value!);
+    evicted++;
+  }
+  return evicted;
+};
 
 /**
- * The budget for entries anyone can cause without signing in (refused
- * requests, failed sign-ins), kept per address and per owner key rather
- * than per reason, so a flood cannot hide a failure that matters:
+ * What the agent writes of refusals and failures anyone can cause without
+ * signing in. Each is tallied per (reason, owner or key, address) in a
+ * bounded aggregate. A detailed entry is written for:
  *
- * - one that names an owner or pinned key: the first for that key in an
- *   hour is always written, then up to perKeyPerHour;
- * - any other: the first from each new address (an IPv6 client by its
- *   prefix, as the caller gives it) in an hour is written, up to
- *   newAddressesPerMinute and newAddressesPerHour new addresses.
+ * - one naming an owner or pinned key: the first of each reason for that
+ *   key in an hour, and the first from each address for that key in an
+ *   hour, up to perKeyAddressPerHour for one address and perKeyPerMinute
+ *   for the key. Nothing that names no key, or another key, uses these;
+ * - any other: the first of the reason in an hour, and the first from each
+ *   address for that reason in an hour, up to perReasonPerHour for that
+ *   reason alone, so a flood of one reason leaves every other its own.
  *
- * The rest are counted by reason and written once an hour as
- * `refused.count`, with the count and a few sample addresses and keys.
+ * For a minute in which anything was not written, one `refused.summary`
+ * entry gives the exact count not written for each reason, the largest
+ * aggregates, the most recent addresses and keys seen, and how many
+ * aggregates were evicted. Every map is bounded.
  */
 export class AuditBudget {
-  private hour = -1;
   private minute = -1;
-  private newThisMinute = 0;
-  private newThisHour = 0;
-  private seen = new Set<string>();
-  private keys = new Map<string, number>();
-  private counts = new Map<string, { n: number; since: number; addresses: string[]; keys: string[] }>();
+  private hour = -1;
+  private aggregates = new Map<string, Aggregate>();
+  private markers = new Map<string, number>();
+  private dropped = new Map<string, number>();
+  private recentAddresses = new Map<string, true>();
+  private recentKeys = new Map<string, true>();
+  private evicted = 0;
 
   constructor(
     private audit: AuditLog,
@@ -712,70 +743,91 @@ export class AuditBudget {
     public readonly limits: BudgetLimits = BUDGET_LIMITS
   ) {}
 
-  /** True when this entry is to be written now; otherwise it is counted */
+  /** Counts one marker; the count after */
+  private mark(k: string): number {
+    const n = (this.markers.get(k) ?? 0) + 1;
+    touch(this.markers, k, n, this.limits.maxMarkers);
+    return n;
+  }
+
+  /** Tallies an entry; true when a detailed entry is to be written for it */
   public take(reason: string, who: BudgetSubject): boolean {
     this.flush();
-    if (who.key !== undefined) {
-      const n = (this.keys.get(who.key) ?? 0) + 1;
-      if (n === 1 && this.keys.size >= this.limits.maxTracked) return this.counted(reason, who);
-      this.keys.set(who.key, n);
-      return n <= this.limits.perKeyPerHour || this.counted(reason, who);
+    const now = this.now();
+    const key = who.key ?? null;
+    const address = who.address ?? null;
+    const id = `${reason}\u0000${key ?? ""}\u0000${address ?? ""}`;
+    const agg = this.aggregates.get(id) ?? { reason, key, address, count: 0, dropped: 0, first: now, last: now };
+    agg.count++;
+    agg.last = now;
+    this.evicted += touch(this.aggregates, id, agg, this.limits.maxAggregates);
+    if (address !== null) touch(this.recentAddresses, address, true, this.limits.top);
+    if (key !== null) touch(this.recentKeys, key, true, this.limits.top);
+
+    let write: boolean;
+    if (key !== null) {
+      const firstOfReason = this.mark(`r\u0000${key}\u0000${reason}`) === 1;
+      const fromAddress = this.mark(`a\u0000${key}\u0000${address ?? ""}`);
+      // The key's minute allowance counts only entries a source's own limit let through
+      write = (firstOfReason || fromAddress <= this.limits.perKeyAddressPerHour) && this.mark(`m\u0000${key}\u0000${Math.floor(now / 60_000)}`) <= this.limits.perKeyPerMinute;
+    } else {
+      const firstOfReason = this.mark(`r\u0000\u0000${reason}`) === 1;
+      const newAddress = this.mark(`a\u0000\u0000${reason}\u0000${address ?? ""}`) === 1;
+      write = (firstOfReason || newAddress) && this.mark(`n\u0000${reason}`) <= this.limits.perReasonPerHour;
     }
-    const address = who.address || "unknown";
-    const minute = Math.floor(this.now() / 60_000);
-    if (minute !== this.minute) {
-      this.minute = minute;
-      this.newThisMinute = 0;
+    if (!write) {
+      agg.dropped++;
+      const name = this.dropped.has(reason) || this.dropped.size < this.limits.maxReasons ? reason : "other";
+      this.dropped.set(name, (this.dropped.get(name) ?? 0) + 1);
     }
-    if (this.seen.has(address) || this.seen.size >= this.limits.maxTracked || this.newThisMinute >= this.limits.newAddressesPerMinute || this.newThisHour >= this.limits.newAddressesPerHour) {
-      return this.counted(reason, who);
-    }
-    this.seen.add(address);
-    this.newThisMinute++;
-    this.newThisHour++;
-    return true;
+    return write;
   }
 
-  /** Counts an entry another limit kept out of the log */
-  public miss(reason: string, who: BudgetSubject): void {
-    this.flush();
-    this.counted(reason, who);
-  }
-
-  private counted(reason: string, who: BudgetSubject): false {
-    const name = this.counts.has(reason) || this.counts.size < this.limits.maxReasons ? reason : "other";
-    let c = this.counts.get(name);
-    if (!c) this.counts.set(name, (c = { n: 0, since: this.now(), addresses: [], keys: [] }));
-    c.n++;
-    const sample = (list: string[], v: string | undefined) => v !== undefined && list.length < this.limits.samples && !list.includes(v) && list.push(v);
-    sample(c.addresses, who.address);
-    sample(c.keys, who.key);
-    return false;
-  }
-
-  /** At a new hour (or with `force`): writes each reason's count with its samples, and starts every budget again */
+  /**
+   * At a new minute (or with `force`): one summary of what was not written,
+   * when anything was, then every tally starts again; at a new hour the
+   * markers start again too.
+   */
   public flush(force = false): void {
-    const hour = Math.floor(this.now() / 3600_000);
-    if (hour === this.hour && !force) return;
-    for (const [reason, c] of [...this.counts]) {
-      // Removed only once written: a busy log keeps the count for the next try
+    const now = this.now();
+    const minute = Math.floor(now / 60_000);
+    if (minute === this.minute && !force) return;
+    if (this.dropped.size) {
+      const total = [...this.dropped.values()].reduce((a, b) => a + b, 0);
+      const top = [...this.aggregates.values()]
+        .sort((a, b) => b.count - a.count)
+        .slice(0, this.limits.top)
+        .map((a) => ({ reason: a.reason.slice(0, 160), key: a.key, address: a.address, count: a.count, notLogged: a.dropped, first: new Date(a.first).toISOString(), last: new Date(a.last).toISOString() }));
+      // Removed only once written: a busy log keeps the tallies for the next try
       this.audit.append({
         owner: { keyHash: null },
-        action: "refused.count",
-        result: c.n,
-        detail: `${c.n} not logged since ${new Date(c.since).toISOString()}: ${reason.slice(0, 160)}`,
-        samples: { addresses: c.addresses, keys: c.keys },
+        action: "refused.summary",
+        result: total,
+        detail: `${total} refusals or failures not logged in full`,
+        summary: {
+          notLogged: Object.fromEntries([...this.dropped].map(([r, n]) => [r.slice(0, 160), n])),
+          evicted: this.evicted,
+          top,
+          recentAddresses: [...this.recentAddresses.keys()].reverse(),
+          recentKeys: [...this.recentKeys.keys()].reverse(),
+        },
       });
-      this.counts.delete(reason);
     }
-    this.hour = hour;
-    this.seen.clear();
-    this.keys.clear();
-    this.newThisHour = 0;
+    this.minute = minute;
+    this.aggregates.clear();
+    this.dropped.clear();
+    this.recentAddresses.clear();
+    this.recentKeys.clear();
+    this.evicted = 0;
+    const hour = Math.floor(now / 3600_000);
+    if (hour !== this.hour) {
+      this.hour = hour;
+      this.markers.clear();
+    }
   }
 
   /** What the budget holds, to check its memory stays bounded */
-  public get size(): { seen: number; keys: number; reasons: number } {
-    return { seen: this.seen.size, keys: this.keys.size, reasons: this.counts.size };
+  public get size(): { aggregates: number; markers: number; reasons: number } {
+    return { aggregates: this.aggregates.size, markers: this.markers.size, reasons: this.dropped.size };
   }
 }

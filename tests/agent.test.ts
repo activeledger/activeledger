@@ -1127,6 +1127,9 @@ describe("Node agent (activeagent)", () => {
     const setVolatile = (on: boolean) =>
       writePublicConfig({ build: 51300, chain: { id: 7 }, dashboard: { enabled: true, exposeVolatile: on } }, path.join(dir, "owner", "config.public.json"));
 
+    // Each test starts with a fresh audit budget, so what one test refuses does not decide what the next writes
+    beforeEach(() => void ((agent as any).auditBudget = new AuditBudget(agent.audit)));
+
     before(async () => {
       dir = tmp();
       node = http.createServer((req, res) => {
@@ -1379,8 +1382,8 @@ describe("Node agent (activeagent)", () => {
       a.auditBudget = new AuditBudget(agent.audit);
       const count = (detail: string) => agent.audit.read(undefined, 1000).entries.filter((e) => e.detail === detail).length;
       const minute = Math.floor(Date.now() / 60000);
-      a.refusals = { minute, count: 0, ownerCount: 0, dropped: 0, collapsed: new Map() };
-      // One address: its first refusal in the hour is written, the rest counted
+      a.refusals = { minute, ownerCount: 0, dropped: 0, collapsed: new Map() };
+      // One address, one reason: the first in the hour is written, the rest tallied
       for (let i = 0; i < 35; i++) a.refused({ keyHash: null }, "GET", "/o/x", 401, "budget-anon", "anonymous", "203.0.113.1");
       for (let i = 0; i < 130; i++) a.refused({ keyHash: owner.keyHash }, "POST", "/o/x", 405, "budget-owner", "owner");
       expect(count("budget-anon")).to.equal(1);
@@ -1389,38 +1392,43 @@ describe("Node agent (activeagent)", () => {
       a.refusals.minute = minute - 1;
       a.flushDropped();
       expect(count("10 refusals not logged")).to.equal(1);
-      expect(a.refusals.count + a.refusals.ownerCount + a.refusals.dropped + a.refusals.collapsed.size).to.equal(0);
+      expect(a.refusals.ownerCount + a.refusals.dropped + a.refusals.collapsed.size).to.equal(0);
       a.flushDropped();
       expect(count("10 refusals not logged")).to.equal(1);
       a.auditBudget.flush(true);
-      const counted = agent.audit.read(undefined, 1000).entries.filter((e) => e.action === "refused.count" && String(e.detail).includes("budget-anon"));
-      expect(counted.map((e) => [e.result, e.samples])).to.deep.equal([[34, { addresses: ["203.0.113.1"], keys: [] }]]);
+      const summary = agent.audit.read(undefined, 1000).entries.filter((e) => e.action === "refused.summary").at(-1)!;
+      expect(summary.result).to.equal(34);
+      expect((summary.summary as any).notLogged).to.deep.equal({ "refused 401: budget-anon": 34 });
+      expect((summary.summary as any).recentAddresses).to.deep.equal(["203.0.113.1"]);
+      expect((summary.summary as any).top[0]).to.include({ count: 35, notLogged: 34, address: "203.0.113.1" });
     });
 
-    it("never lets unauthenticated junk hide a failure naming a pinned key, and keeps its memory bounded", () => {
+    it("never lets unauthenticated junk hide a failure naming a pinned key or another reason", () => {
       const a = agent as any;
       a.auditBudget = new AuditBudget(agent.audit);
       const written = (detail: string) => agent.audit.read(undefined, 5000).entries.filter((e) => e.detail === detail);
-      a.refusals = { minute: Math.floor(Date.now() / 60000), count: 0, ownerCount: 0, dropped: 0, collapsed: new Map() };
-      // A flood from 10,000 addresses: the minute's limit, then the first of a few new addresses
+      // A flood of one reason from 10,000 addresses: up to that reason's own hourly allowance
       for (let i = 0; i < 10000; i++) a.refused({ keyHash: null, claimed: "unpinned" }, "GET", "/o/x", 401, "flood-anon", "anonymous", `10.${i >> 8}.${i & 255}.1`);
-      expect(written("flood-anon").length).to.be.at.most(10);
-      // The owner's key is still recorded: first, then up to 10 in the hour
+      expect(written("flood-anon")).to.have.length(a.auditBudget.limits.perReasonPerHour);
+      // Another reason is untouched by it
+      a.refused({ keyHash: null }, "GET", "/o/x", 413, "other-reason", "anonymous", "10.0.0.1");
+      expect(written("other-reason")).to.have.length(1);
+      // A pinned key: one source gets its first few, and cannot use up the key for another source
       for (let i = 0; i < 100; i++) a.refused({ keyHash: owner.keyHash }, "GET", "/o/x", 401, "login-failure", "pinned", "198.51.100.9");
+      expect(written("login-failure")).to.have.length(a.auditBudget.limits.perKeyAddressPerHour);
+      a.refused({ keyHash: owner.keyHash }, "GET", "/o/x", 401, "login-failure", "pinned", "192.0.2.44");
       const pinned = written("login-failure");
-      expect(pinned).to.have.length(10);
+      expect(pinned.at(-1)!.client).to.deep.include({ address: "192.0.2.44" });
       expect(pinned[0].owner.keyHash).to.equal(owner.keyHash);
-      expect(pinned[0].client).to.deep.include({ address: "198.51.100.9" });
-      expect(a.auditBudget.size.seen).to.be.at.most(a.auditBudget.limits.maxTracked);
+      expect(a.auditBudget.size.aggregates).to.be.at.most(a.auditBudget.limits.maxAggregates);
       a.auditBudget.flush(true);
-      const counts = agent.audit.read(undefined, 5000).entries.filter((e) => e.action === "refused.count");
-      const flood = counts.find((e) => String(e.detail).includes("flood-anon"))!;
-      expect(Number(flood.result) + written("flood-anon").length).to.equal(10000);
-      expect(flood.samples!.addresses).to.have.length(5);
-      const key = counts.find((e) => String(e.detail).includes("login-failure"))!;
-      expect(key.result).to.equal(90);
-      expect(key.samples).to.deep.equal({ addresses: ["198.51.100.9"], keys: [owner.keyHash] });
-      expect(a.auditBudget.size).to.deep.equal({ seen: 0, keys: 0, reasons: 0 });
+      const summary = agent.audit.read(undefined, 5000).entries.filter((e) => e.action === "refused.summary").at(-1)!;
+      const s = summary.summary as any;
+      expect(s.notLogged["refused 401: flood-anon"]).to.equal(10000 - a.auditBudget.limits.perReasonPerHour);
+      expect(s.notLogged["refused 401: login-failure"]).to.equal(100 - a.auditBudget.limits.perKeyAddressPerHour);
+      expect(s.recentKeys).to.deep.equal([owner.keyHash]);
+      expect(s.recentAddresses[0]).to.equal("192.0.2.44");
+      expect(s.evicted).to.equal(10000 + 3 - a.auditBudget.limits.maxAggregates);
     });
 
     it("collapses repeated volatile refusals to a bounded number of lines whose counts add up", () => {
