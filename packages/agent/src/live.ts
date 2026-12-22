@@ -23,6 +23,7 @@
 
 import * as http from "http";
 import { ContractScope } from "@activeledger/activeutilities";
+import { hostPort, storeErrorText } from "./storage";
 
 /**
  * The live view. Rows the node writes to its events database, as the storage
@@ -241,7 +242,7 @@ export class LiveTrees {
 
 /** What the hub sends a viewer, one JSON object a line */
 export type LiveMessage =
-  | { type: "state"; state: "live" | "reconnecting" | "closed"; viewers: number }
+  | { type: "state"; state: "live" | "reconnecting" | "closed"; viewers: number; reason?: string }
   | { type: "tree"; tree: LiveTree }
   | { type: "node"; item: LiveItem & { seen: number } }
   | { type: "dropped"; count: number };
@@ -254,9 +255,9 @@ export interface Upstream {
 /**
  * Opens the upstream feed, calling `row` for each row (its data as the JSON
  * text, parsed only once the row is within the rate) and `state` when it
- * opens or fails
+ * opens or fails (with the reason, when it fails)
  */
-export type UpstreamOpener = (row: (id: string, data: string | object) => void, state: (s: "open" | "error") => void) => Upstream;
+export type UpstreamOpener = (row: (id: string, data: string | object) => void, state: (s: "open" | "error", reason?: string) => void) => Upstream;
 
 export interface Viewer {
   /** Sends one message; false when the viewer cannot take more now */
@@ -292,6 +293,8 @@ export class LiveHub {
   private idleTimer?: NodeJS.Timeout;
   private retryTimer?: NodeJS.Timeout;
   private state: "live" | "reconnecting" | "closed" = "closed";
+  /** Why the upstream last failed, sent with the reconnecting state */
+  private reason?: string;
   private second = 0;
   private inSecond = 0;
   private dropped = 0;
@@ -368,7 +371,8 @@ export class LiveHub {
     const now = this.now();
     this.viewers.set(viewer, { joined: now, key, until: Math.min(now + this.limits.sessionMs, session?.until ?? Infinity), session: session?.id });
     if (!this.upstream && !this.retryTimer) this.connect();
-    viewer.send({ type: "state", state: this.state === "closed" ? "reconnecting" : this.state, viewers: this.viewers.size });
+    const state = this.state === "closed" ? "reconnecting" : this.state;
+    viewer.send({ type: "state", state, viewers: this.viewers.size, ...(state === "reconnecting" && this.reason ? { reason: this.reason } : {}) });
     return true;
   }
 
@@ -399,10 +403,14 @@ export class LiveHub {
     this.state = "reconnecting";
     this.upstream = this.open(
       (id, doc) => this.row(id, doc),
-      (s) => {
-        if (s === "open") return this.setState("live");
+      (s, reason) => {
+        if (s === "open") {
+          this.reason = undefined;
+          return this.setState("live");
+        }
         this.upstream?.close();
         this.upstream = undefined;
+        this.reason = reason;
         this.setState("reconnecting");
         if (this.viewers.size && !this.retryTimer) {
           this.retryTimer = setTimeout(() => this.connect(), this.limits.retryMs);
@@ -414,7 +422,8 @@ export class LiveHub {
 
   private setState(state: "live" | "reconnecting"): void {
     this.state = state;
-    this.broadcast(() => ({ type: "state", state, viewers: this.viewers.size }));
+    const reason = state === "reconnecting" ? this.reason : undefined;
+    this.broadcast(() => ({ type: "state", state, viewers: this.viewers.size, ...(reason ? { reason } : {}) }));
   }
 
   private broadcast(make: (joined: number) => LiveMessage | undefined): void {
@@ -479,29 +488,31 @@ export const UPSTREAM_CONNECT_MS = 10000;
  * events (`id:`, `data:`, blank line). Only the id and the data text reach
  * `row`; the data is reduced there and never kept. A store that has not
  * answered within `connectMs` is given up on and reported as an error, so
- * the hub opens it again while viewers are connected.
+ * the hub opens it again while viewers are connected. The reason a failure
+ * is reported with names the address tried (see storeErrorText).
  */
-export const storageUpstream = (port: number, database: string, connectMs = UPSTREAM_CONNECT_MS): UpstreamOpener => (row, state) => {
+export const storageUpstream = (port: number, database: string, connectMs = UPSTREAM_CONNECT_MS, host = "127.0.0.1"): UpstreamOpener => (row, state) => {
   let closed = false;
   let failed = false;
+  const address = hostPort(host, port);
   // Reported once, however many of timeout, error and end follow
-  const fail = () => {
+  const fail = (e?: unknown) => {
     if (closed || failed) return;
     failed = true;
     clearTimeout(timer);
-    state("error");
+    state("error", e === undefined ? `the store at ${address} ended the event stream` : storeErrorText(e, address).error);
   };
   let buffer = "";
   let id = "";
   let data = "";
   let skipping = false;
   const req = http.get(
-    { host: "127.0.0.1", port, path: `/${encodeURIComponent(database)}/events?also=umid,fail,resent`, headers: { accept: "text/event-stream" } },
+    { host, port, path: `/${encodeURIComponent(database)}/events?also=umid,fail,resent`, headers: { accept: "text/event-stream" } },
     (res) => {
       clearTimeout(timer);
       if (res.statusCode !== 200) {
         res.resume();
-        return fail();
+        return fail(new Error(`status ${res.statusCode}`));
       }
       state("open");
       res.setEncoding("utf8");
@@ -532,12 +543,12 @@ export const storageUpstream = (port: number, database: string, connectMs = UPST
           skipping = true;
         }
       });
-      res.on("end", fail);
+      res.on("end", () => fail());
       res.on("error", fail);
     }
   );
   const timer = setTimeout(() => {
-    fail();
+    fail(new Error("timeout"));
     req.destroy();
   }, connectMs);
   timer.unref();

@@ -27,6 +27,7 @@ import * as path from "path";
 import { readPlainFile } from "./safefile";
 import { ActionWindows, parseActionWindows } from "./windows";
 import { TLS_DEFAULTS, TlsConfig, parseTls, tlsOn } from "./tls";
+import { STORAGE_DEFAULTS, StorageConfig, parseStorage } from "./storage";
 
 /**
  * The agent's own settings, from `agent/config.json` next to the node. The
@@ -47,6 +48,8 @@ export interface AgentConfig {
   nodeDir: string;
   /** The node API, on loopback */
   node: string;
+  /** How the store is read: directly on its port, or through the node API (see storage.ts) */
+  storage: StorageConfig;
   /** Written by the node when `dashboard.enabled` is set */
   publicConfig: string;
   /** Pinned owner keys. In a folder the agent user can read but not write */
@@ -146,6 +149,7 @@ export const AGENT_DEFAULTS: AgentConfig = {
   allowHosts: [],
   nodeDir: ".",
   node: "http://127.0.0.1:5260",
+  storage: STORAGE_DEFAULTS,
   publicConfig: "owner/config.public.json",
   owners: "owner/owners.json",
   identity: ".identity",
@@ -307,6 +311,11 @@ export const loadAgentConfig = (file: string, skips: ConfigSkips = {}): AgentCon
   config.acceptSignatureV1 = raw.acceptSignatureV1 === true;
   config.enableTestNoop = raw.enableTestNoop === true;
   config.actionWindows = parseActionWindows(raw.actionWindows);
+  try {
+    config.storage = parseStorage(raw.storage);
+  } catch (e: any) {
+    throw new Error(`${e.message} in ${file}`);
+  }
   try {
     config.tls = parseTls(raw.tls);
   } catch (e: any) {

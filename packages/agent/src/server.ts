@@ -38,6 +38,7 @@ import { AuditBudget, AuditInput, AuditLog, ChainCheck, auditSegments, ownersFro
 import { Cached, Collectors } from "./collect";
 import { HUB_LIMITS, HubLimits, LiveHub, UpstreamOpener, Viewer, storageUpstream } from "./live";
 import { PROXY_PREFIX, filterProxied, proxyTarget, storeGet } from "./proxy";
+import { NODE_MODE_HINT, nodeErrorText, storeErrorText } from "./storage";
 import { readPlainFile } from "./safefile";
 import { nextOpening, windowOpen } from "./windows";
 import { TLS_CHECK_MS, TlsMaterial, loadTls, localCa, mobileconfig, ownerFiles, selfSigned, systemdListenFd, tlsFilesChanged, tlsHosts, tlsLogin, tlsOn } from "./tls";
@@ -73,11 +74,13 @@ const UI_FILES: Record<string, string> = {
   "/updates.js": "updates.js",
   "/audithead.js": "audithead.js",
   "/app.css": "app.css",
+  "/logo.png": "logo.png",
 };
 const UI_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
+  ".png": "image/png",
 };
 
 const SECURITY_HEADERS = {
@@ -110,6 +113,10 @@ const LIVE_BACKLOG_BYTES = 256 * 1024;
 const LIVE_WATCHES_PER_MINUTE = 10;
 /** A blank line to each live viewer this often, so a quiet feed is not taken for a dead one */
 const LIVE_HEARTBEAT_MS = 15000;
+
+/** What the Live tab says in node mode (agent config storage.mode "node") */
+const LIVE_NODE_MODE = "Live is not available in node mode (storage.mode \"node\"): it reads the store's event stream, which the node's store view does not give. The Store panel and the Explorer work.";
+
 
 /** Request buckets kept at once (see rateLimited) */
 const MAX_BUCKETS = 4096;
@@ -333,16 +340,26 @@ export class AgentServer {
     }
   }
 
-  /** The events database's live stream on the store's loopback port, both read from the public config when it opens */
+  /**
+   * The events database's live stream on the store's port (see storage.ts),
+   * both read when it opens. A failure carries its reason to the viewers and
+   * is written to the agent's output (rate limited).
+   */
   private storeEvents(): UpstreamOpener {
     return (row, state) => {
       const store = this.collect.publicConfig()?.store;
       const events = store?.events ?? store?.databases?.[1];
-      if (!store?.port || !events) {
-        setImmediate(() => state("error"));
+      const at = this.collect.storeAddress();
+      if (at.mode !== "direct" || !events) {
+        const reason = at.mode === "node" ? LIVE_NODE_MODE : at.mode === "none" ? at.reason : "no events database in the public config";
+        setImmediate(() => state("error", reason));
         return { close: () => {} };
       }
-      return storageUpstream(store.port, events)(row, state);
+      return storageUpstream(at.port, events, undefined, at.host)(row, (s, reason) => {
+        if (s === "open") this.collect.storeLog.ok(at.address);
+        else this.collect.storeLog.failed({ error: reason ?? `the store at ${at.address} failed`, hint: reason?.includes("refused") ? NODE_MODE_HINT : undefined });
+        state(s, reason);
+      });
     };
   }
 
@@ -548,6 +565,8 @@ export class AgentServer {
         // Passkeys follow the name and port the page is reached on, unless the config names them
         if (this.tlsMaterial && !this.config.rpId) Object.assign(this.config, tlsLogin(this.config.tls, addr.port));
         this.listenExposed(addr.address);
+        // A store the agent cannot read is written to its output at start, not only once a page asks
+        if (this.collect.storeAddress().mode === "direct") this.collect.store.get().catch(() => {});
         resolve(server);
       };
       if (fd === undefined) return void server.listen(this.config.port, this.config.host, listening);
@@ -1353,7 +1372,7 @@ export class AgentServer {
       return this.send(res, 404, { error: target.refusal });
     }
     const store = this.collect.publicConfig()?.store;
-    const port = store?.port;
+    const at = this.collect.storeAddress();
     // Only the databases the node lists as its own (ledger, events, errors)
     const listed = new Set(Array.isArray(store?.databases) ? store!.databases : []);
     if (target.db !== undefined && !listed.has(target.db)) {
@@ -1362,13 +1381,18 @@ export class AgentServer {
     }
     let status: number;
     let body: any;
-    if (!port) {
+    if (at.mode === "none") {
       status = 503;
-      body = { error: "no self-hosted store in the public config" };
+      body = { error: at.reason };
     } else {
       try {
-        const r = await storeGet(port, target.path);
-        if (r.status >= 500) {
+        // The same allow-listed, rebuilt path either way: to the store's port, or through the node's signed read-only view
+        const r = at.mode === "node" ? await this.collect.viewGet(target.path) : await storeGet(at.port, target.path, undefined, at.host);
+        if (at.mode === "node" && r.status >= 500) {
+          // The node's view says why (off, no key): passed on as this agent's 503
+          status = 503;
+          body = { error: r.body?.error ?? "the node's store view is not available" };
+        } else if (r.status >= 500) {
           // The store's own failure is not passed on as this agent's
           status = 502;
           body = { error: "store not readable", detail: `status ${r.status}` };
@@ -1378,8 +1402,10 @@ export class AgentServer {
           if (target.kind === "dbs" && Array.isArray(body)) body = body.filter((n: unknown) => typeof n === "string" && listed.has(n));
         }
       } catch (e: any) {
+        const text: { error: string; hint?: string } = at.mode === "node" ? nodeErrorText(e, this.config.node) : storeErrorText(e, at.address);
+        this.collect.storeLog.failed(text);
         status = 502;
-        body = { error: "store not readable", detail: String(e?.message ?? e).slice(0, 120) };
+        body = { error: "store not readable", detail: text.error, ...(text.hint ? { hint: text.hint } : {}) };
       }
     }
     const route = `${PROXY_PREFIX}${target.kind}`;
@@ -1403,9 +1429,14 @@ export class AgentServer {
       this.refused(owner, "GET", url, 429, refusal, "owner");
       return this.send(res, 429, { error: `${refusal}; try again later` });
     }
+    if (this.collect.storeAddress().mode === "node") {
+      // Nothing to stream: said once, so the page stops asking
+      return this.send(res, 503, { error: LIVE_NODE_MODE, unavailable: true });
+    }
     // Entered before the head is written, so a busy audit log is still answered with 503
     this.audit.append({ owner, action: "live.watch", request: { method: "GET", path: url.slice(0, 256) }, result: 200 });
-    res.writeHead(200, { ...SECURITY_HEADERS, "Content-Type": "application/x-ndjson; charset=utf-8" });
+    // Not buffered, transformed or compressed by a proxy in front (nginx reads X-Accel-Buffering)
+    res.writeHead(200, { ...SECURITY_HEADERS, "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no" });
     const stream = this.sockets.get(`${String(req.socket.remoteAddress ?? "").replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/i, "")}|${req.socket.remotePort}`);
     if (stream) stream.streaming = true;
     const viewer: Viewer = {
@@ -1644,6 +1675,10 @@ const ROUTES: Record<string, Route> = {
       role: pub.role,
       node: pub.node,
       store: pub.store,
+      storage: (() => {
+        const at = agent.collect.storeAddress();
+        return { mode: at.mode, ...(at.mode === "direct" ? { address: at.address } : {}) };
+      })(),
       volatileExposed: pub.dashboard?.exposeVolatile === true,
     };
   },

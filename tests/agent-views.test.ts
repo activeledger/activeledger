@@ -557,7 +557,8 @@ describe("Node agent, slice 2 views", () => {
         liveUpstream: live.opener,
         hubLimits: { viewers: 1, perKey: 2, sessionMs: 3600000, rowsPerSecond: 100, idleCloseMs: 50, retryMs: 1000 },
       });
-      port = ((await agent.listen()).address() as any).port;
+      port = ((await agent.listen()).address() as any).port;      // The store read the agent makes at start, done before any test counts store requests
+      await agent.collect.store.get().catch(() => {});
     });
 
     after(async () => {
