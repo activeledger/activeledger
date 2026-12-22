@@ -156,3 +156,7 @@ Each use is written to the audit log as `window.break-glass`, with the reason.
 Failures are written as `login.failed`, `claim.failed` or `invite.failed`, with the address and whether any owner has signed in from it before. Behind a proxy, set `trustedProxies` so the agent sees the client's address and not the proxy's: see [Reaching it from another device](remote.md#trusted-proxies).
 
 Other limits: a `POST` body is at most 64 KiB; headers must arrive within 5 seconds and the whole request within 10; a copy of the node's entry is limited to 10 a minute for each owner.
+
+## Lost owners and claim-reset
+
+The claim leaves `agent/claim.used` (the claim hash and time), written before the first owner is stored. While it is there the claim stays closed, even if `passkeys.json` is deleted: a node with the marker and no passkey owner shows `ownersLost` and cannot be claimed with the old secret. To recover, put the sha256 of a NEW claim secret in `claimHash` and run `sudo -u al-agent activeagent claim-reset --config <agent config>` as the agent's user (never as root). It refuses while any owner is stored and refuses the old hash; it removes the marker and leaves `agent/claim.reset`, which the agent enters in its audit log as `claim.reset` at its next start.

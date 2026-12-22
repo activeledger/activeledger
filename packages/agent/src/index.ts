@@ -29,7 +29,7 @@ import { ActiveCrypto } from "@activeledger/activecrypto";
 import { AgentConfig, loadAgentConfig, nodePath } from "./config";
 import { addOwner, normalisePem } from "./auth";
 import { AuditLog } from "./audit";
-import { PasskeyStore, confirmOwner } from "./login";
+import { PasskeyStore, confirmOwner, resetClaim } from "./login";
 import { AgentServer } from "./server";
 import { X509Certificate } from "crypto";
 import { localCaFiles, mobileconfig, rotateLocalCa, tlsInfo } from "./tls";
@@ -41,6 +41,7 @@ const USAGE = `activeagent: read-only node agent for the node owner
   activeagent key-hash <public key PEM file>
   activeagent owner-add --label <name> --pem <public key PEM file> [--type ed25519] [--node-dir <dir> | --owners <path>/owners.json]
   activeagent owner-confirm <label> [--key-hash <hash>] [--config ...]
+  activeagent claim-reset [--config ...]
   activeagent audit-verify [--config ...]
   activeagent tls-info [--config ...]
   activeagent tls-ca-export [--format pem|der|mobileconfig] [--out <file>] [--config ...]
@@ -112,6 +113,16 @@ const main = async (args: string[]): Promise<number> => {
       const owner = confirmOwner(new PasskeyStore(nodePath(config, config.passkeys)), label, flag(args, "key-hash"), new Date());
       // The audit log is the agent's alone: it enters owner.confirm when it next reads the store
       console.log(`confirmed ${owner.label}: ${owner.keyHash} now counts as its own person for approvals`);
+      return 0;
+    }
+    case "claim-reset": {
+      if (process.geteuid?.() === 0) {
+        console.error("claim-reset must not run as root; run it as the agent's user: sudo -u al-agent activeagent claim-reset ...");
+        return 2;
+      }
+      const { oldHash } = resetClaim(nodePath(config, config.passkeys), config.claimHash, new Date());
+      // The audit log is the agent's alone: it enters claim.reset at its next start
+      console.log(`claim reset: the claim secret with hash ${oldHash} is closed for good; the new claimHash opens the claim`);
       return 0;
     }
     case "audit-verify": {

@@ -201,6 +201,50 @@ export const lockStore = (file: string, now: () => number = Date.now): (() => vo
   }
 };
 
+/** Beside passkeys.json: the claim was used, with which hash; kept apart so deleting passkeys.json does not open the claim again */
+export const CLAIM_MARKER = "claim.used";
+/** Left by `activeagent claim-reset` for the agent to enter in its audit log at its next start */
+export const CLAIM_RESET = "claim.reset";
+
+export const readClaimMarker = (storeFile: string): { claimHash: string; at: string } | undefined => {
+  try {
+    const raw = JSON.parse(readPlainFile(path.join(path.dirname(storeFile), CLAIM_MARKER)));
+    return { claimHash: String(raw?.claimHash ?? ""), at: String(raw?.at ?? "") };
+  } catch (e: any) {
+    // Present but unreadable still closes the claim
+    return e?.code === "ENOENT" ? undefined : { claimHash: "", at: "" };
+  }
+};
+
+const writeClaimMarker = (storeFile: string, claimHash: string, at: Date): void => {
+  const dir = path.dirname(storeFile);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const tmp = path.join(dir, `${CLAIM_MARKER}.${randomBytes(8).toString("hex")}.tmp`);
+  fs.writeFileSync(tmp, JSON.stringify({ claimHash, at: at.toISOString() }), { mode: 0o600, flag: "wx" });
+  fs.renameSync(tmp, path.join(dir, CLAIM_MARKER));
+};
+
+/**
+ * `activeagent claim-reset`: the host opens the claim again after the
+ * passkey owners were lost. Refused while any owner is stored, or unless the
+ * config's claimHash is new (not the one the marker or the store records).
+ * Leaves CLAIM_RESET for the agent to enter in its audit log at its next start.
+ */
+export const resetClaim = (storeFile: string, claimHash: string, now: Date): { oldHash: string } => {
+  const store = new PasskeyStore(storeFile);
+  store.reload();
+  if (store.owners().length) throw new Error("passkey owners are stored; claim-reset is only for a node whose owners were lost");
+  const marker = readClaimMarker(storeFile);
+  if (!marker) throw new Error("the claim was not used; nothing to reset");
+  if (!/^[0-9a-f]{64}$/.test(claimHash) || claimHash === marker.claimHash || store.claimUsed(claimHash)) {
+    throw new Error("set a new claimHash in the agent config first (the sha256 of a new claim secret); the old one cannot be used again");
+  }
+  const dir = path.dirname(storeFile);
+  fs.writeFileSync(path.join(dir, CLAIM_RESET), JSON.stringify({ oldHash: marker.claimHash, newHash: claimHash, at: now.toISOString(), uid: process.getuid?.() ?? null }), { mode: 0o600 });
+  fs.rmSync(path.join(dir, CLAIM_MARKER));
+  return { oldHash: marker.claimHash };
+};
+
 export class PasskeyStore {
   private data: StoreData = emptyStore();
   private stamp = "";
@@ -641,7 +685,12 @@ export class OwnerLogin {
   // ---- state for the page (no session needed)
 
   public claimOpen(): boolean {
-    return this.enabled() && !!this.config.claimHash && !this.store.claimUsed(this.config.claimHash) && this.owners().length === 0;
+    return this.enabled() && !!this.config.claimHash && !this.store.claimUsed(this.config.claimHash) && this.owners().length === 0 && readClaimMarker(this.store.file) === undefined;
+  }
+
+  /** The node was claimed (agent/claim.used) but no passkey owner is left: only `activeagent claim-reset` with a new claimHash opens the claim again */
+  public ownersLost(): boolean {
+    return this.enabled() && this.owners().length === 0 && readClaimMarker(this.store.file) !== undefined;
   }
 
   public state(cookieHeader: string | undefined, active = false): Reply {
@@ -651,6 +700,7 @@ export class OwnerLogin {
       body: {
         passkeys: this.enabled(),
         claimOpen: this.claimOpen(),
+        ownersLost: this.ownersLost(),
         signedIn: !!s,
         session: s
           ? {
@@ -723,10 +773,20 @@ export class OwnerLogin {
       this.failed("claim.failed", address, "claim secret not valid or claim closed");
       return error(403, "the claim secret is not valid, or this node is already claimed");
     }
-    return this.enrol(body, address, issued, ["read", "approve"], null, "claim", () => {
-      this.store.update((d) => void d.claimUsed.push(this.config.claimHash));
-      this.audit.append({ owner: { label: "agent", keyHash: null }, action: "claim.used", result: "ok", detail: "the claim secret cannot be used again" });
-    });
+    return this.enrol(
+      body,
+      address,
+      issued,
+      ["read", "approve"],
+      null,
+      "claim",
+      () => {
+        this.store.update((d) => void d.claimUsed.push(this.config.claimHash));
+        this.audit.append({ owner: { label: "agent", keyHash: null }, action: "claim.used", result: "ok", detail: "the claim secret cannot be used again" });
+      },
+      // Written before the owner is stored: losing passkeys.json does not open the claim again
+      () => writeClaimMarker(this.store.file, this.config.claimHash, new Date(this.now()))
+    );
   }
 
   /** An owner invited by an approved `owner.invite`: the one-time code, then a new passkey */
@@ -759,7 +819,7 @@ export class OwnerLogin {
   }
 
   /** Verifies the new credential, stores the owner, starts a session */
-  private enrol(body: any, address: string, issued: Issued, roles: OwnerRole[], invitedBy: string | null, how: string, done: () => void): Reply {
+  private enrol(body: any, address: string, issued: Issued, roles: OwnerRole[], invitedBy: string | null, how: string, done: () => void, before?: () => void): Reply {
     let cred;
     try {
       cred = verifyRegistration(body?.credential as RegistrationResponse, this.expected(this.challengeOf(body)));
@@ -792,6 +852,7 @@ export class OwnerLogin {
       invitedBy,
       confirmedAt: null,
     };
+    before?.();
     this.store.update((d) => void d.owners.push(owner));
     done();
     // The agent enters owner.add from the difference with its log, as for the owners file

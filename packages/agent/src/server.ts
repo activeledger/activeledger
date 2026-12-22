@@ -31,7 +31,7 @@ import * as net from "net";
 import { ActiveCrypto } from "@activeledger/activecrypto";
 import { AgentConfig, HostAccess, PROCESS_ACCESS, addressList, bindRefusal, isLoopbackAddress, loginConfigRefusal, nodePath, nodeRefusal, startRefusal } from "./config";
 import { Owner, OwnerAuth, cleanLabel, loadOwners } from "./auth";
-import { OwnerLogin, Reply, SESSION_MAX_MS, Session, addressKey, clientAddress, readSessionCookie, sessionCookie } from "./login";
+import { CLAIM_RESET, OwnerLogin, Reply, SESSION_MAX_MS, Session, addressKey, clientAddress, readSessionCookie, sessionCookie } from "./login";
 import { Approvals } from "./approve";
 import { UpdatesClient } from "./updates";
 import { AuditBudget, AuditInput, AuditLog, ChainCheck, auditSegments, ownersFromLog } from "./audit";
@@ -449,6 +449,7 @@ export class AgentServer {
     // The agent id is read first: a bad id file stops the start before anything is logged
     this.agentId = agentIdAt(path.join(path.dirname(auditFile), AGENT_ID_FILE));
     this.startChain = this.audit.start(new Date(), `${auditFile}.verified`);
+    this.enterClaimReset();
     // The updater reads the passkey owners' public keys from this copy
     if (this.config.updater) this.updates.writePasskeyCopy();
     this.fullVerify = { time: new Date().toISOString(), chain: this.startChain };
@@ -663,6 +664,26 @@ export class AgentServer {
       this.audit.append({ owner: { label: "agent", keyHash: null }, action: "audit.size", result: "warning", detail: `audit log is ${bytes} bytes, over auditWarnBytes (${warnBytes}); archive verified segments` });
       this.auditSizeChecked.warnedDay = day;
     }
+  }
+
+  /** A claim-reset the host ran while the agent was stopped is entered in the audit log, then its record removed */
+  private enterClaimReset(): void {
+    const file = path.join(path.dirname(nodePath(this.config, this.config.passkeys)), CLAIM_RESET);
+    let raw: any;
+    try {
+      raw = JSON.parse(fs.readFileSync(file, "utf8"));
+    } catch (e: any) {
+      if (e?.code === "ENOENT") return;
+      raw = {};
+    }
+    this.audit.append({
+      owner: { label: "host", keyHash: null },
+      action: "claim.reset",
+      result: "ok",
+      detail: "the host reset the claim after the passkey owners were lost",
+      summary: { oldHash: String(raw.oldHash ?? ""), newHash: String(raw.newHash ?? ""), at: String(raw.at ?? ""), uid: raw.uid ?? null },
+    });
+    fs.rmSync(file, { force: true });
   }
 
   /** Loopback, a trusted proxy, or an exact address with a live passkey session */

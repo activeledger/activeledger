@@ -91,7 +91,7 @@ The page remembers the last head of the log it saw. A warning means the head wen
 |---|---|
 | The page offers a browser key only | `rpId` and `origins` are not set. Over a tunnel: `"rpId": "localhost"` and `"origins": ["http://localhost:5265"]` |
 | Sign-in is refused after a few tries | The rate limit: 10 a minute for an address, and 20 failures in an hour refuses the address for that hour. Wait, or fix the proxy so the agent sees the client's address (`trustedProxies`) |
-| `Claim this node` is not offered | The claim is open only while `claimHash` is set, no passkey owner exists, and the secret has not been used |
+| `Claim this node` is not offered | The claim is open only while `claimHash` is set, no passkey owner exists, the secret has not been used, and `agent/claim.used` is absent. If the owners were lost (`passkeys.json` deleted), set a new `claimHash` and run `activeagent claim-reset` as the agent's user; see [Signing in](signin.md) |
 | `401 sign in with a passkey first` | Approval and update routes need a passkey session, not an owner key |
 | `403 this owner does not have the approve role` | The owner was invited with `read` only |
 | Refused with `409` and a time | The action is outside every action window. The time is the next opening. Wait, or use [break-glass](signin.md#break-glass) |

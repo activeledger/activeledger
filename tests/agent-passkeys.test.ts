@@ -7,11 +7,11 @@ import * as net from "net";
 import * as os from "os";
 import * as path from "path";
 import { createHash, generateKeyPairSync, randomBytes } from "crypto";
-import { AGENT_DEFAULTS, AgentConfig, HostAccess, loadAgentConfig, loginConfigRefusal } from "../packages/agent/src/config";
+import { AGENT_DEFAULTS, AgentConfig, HostAccess, loadAgentConfig, loginConfigRefusal, nodePath } from "../packages/agent/src/config";
 import { AuditBudget, AuditLog, BUDGET_LIMITS } from "../packages/agent/src/audit";
 import { writePublicConfig } from "../packages/agent/src/publicconfig";
 import { AgentServer } from "../packages/agent/src/server";
-import { STORE_LOCK_STALE_MS, STORE_LOCK_SUFFIX, lockStore, AUTH_ATTEMPTS_ALL_PER_MINUTE, AUTH_ATTEMPTS_PER_MINUTE, AUTH_BEGINS_ALL_PER_MINUTE, AUTH_NEW_TRACKED_PER_MINUTE, AUTH_UNTRACKED_PER_MINUTE, OwnerLogin, addressKey, PasskeyOwner, PasskeyStore, SESSION_IDLE_MS, clientAddress, confirmOwner, personOf } from "../packages/agent/src/login";
+import { CLAIM_RESET, readClaimMarker, resetClaim, STORE_LOCK_STALE_MS, STORE_LOCK_SUFFIX, lockStore, AUTH_ATTEMPTS_ALL_PER_MINUTE, AUTH_ATTEMPTS_PER_MINUTE, AUTH_BEGINS_ALL_PER_MINUTE, AUTH_NEW_TRACKED_PER_MINUTE, AUTH_UNTRACKED_PER_MINUTE, OwnerLogin, addressKey, PasskeyOwner, PasskeyStore, SESSION_IDLE_MS, clientAddress, confirmOwner, personOf } from "../packages/agent/src/login";
 import { coseToPublicKey, decodeCbor, verifyAssertion, verifyRegistration } from "../packages/agent/src/webauthn";
 import { nextOpening, parseActionWindows, windowOpen, windowRefusal } from "../packages/agent/src/windows";
 import { ActiveCrypto } from "@activeledger/activecrypto";
@@ -1383,6 +1383,42 @@ describe("Node agent passkeys and approvals", () => {
       } finally {
         await agent.close();
       }
+    });
+  });
+
+  describe("claim marker and claim-reset", () => {
+    it("keeps the claim closed when passkeys.json is lost, until claim-reset with a new claimHash", () => {
+      const d = tmp();
+      const secret = randomBytes(24).toString("base64url");
+      const hash = (x: string) => createHash("sha256").update(x).digest("hex");
+      const config: AgentConfig = { ...AGENT_DEFAULTS, enabled: true, nodeDir: d, rpId: "node.example", origins: ["https://node.example"], claimHash: hash(secret) };
+      const make = (c: AgentConfig) => new OwnerLogin(c, new AuditLog(path.join(d, "agent", "audit.jsonl")), { ownersChanged: () => {} });
+      const login = make(config);
+      const auth = new SoftAuthenticator("es256", "https://node.example", "node.example");
+      const begin = login.claimBegin({ secret, label: "first" }, "198.51.100.1");
+      expect(login.claimFinish({ secret, credential: auth.create(begin.body.publicKey) }, "198.51.100.1").status).to.equal(200);
+      const storeFile = nodePath(config, config.passkeys);
+      expect(readClaimMarker(storeFile)?.claimHash).to.equal(config.claimHash);
+      expect(() => resetClaim(storeFile, "b".repeat(64), new Date())).to.throw(/owners are stored/);
+      // The owners are lost: the claim stays closed with the old secret
+      fs.rmSync(storeFile);
+      const after = make(config);
+      expect(after.claimOpen()).to.equal(false);
+      expect(after.ownersLost()).to.equal(true);
+      expect(after.claimBegin({ secret, label: "again" }, "198.51.100.2").status).to.equal(403);
+      // claim-reset needs a new claimHash
+      expect(() => resetClaim(storeFile, config.claimHash, new Date())).to.throw(/new claimHash/);
+      const fresh = randomBytes(24).toString("base64url");
+      resetClaim(storeFile, hash(fresh), new Date());
+      expect(readClaimMarker(storeFile)).to.equal(undefined);
+      expect(fs.existsSync(path.join(path.dirname(storeFile), CLAIM_RESET))).to.equal(true);
+      expect(make({ ...config, claimHash: hash(fresh) }).claimOpen()).to.equal(true);
+      // The agent enters the reset in its audit log at its next start, then removes the record
+      const agent = new AgentServer(config, path.join(__dirname, "../packages/agent/src"), SEPARATE_USER) as any;
+      agent.enterClaimReset();
+      const entry = (AuditLog.verify(path.join(d, "agent", "audit.jsonl")).entries as any[]).find((e) => e.action === "claim.reset");
+      expect(entry.summary.newHash).to.equal(hash(fresh));
+      expect(fs.existsSync(path.join(path.dirname(storeFile), CLAIM_RESET))).to.equal(false);
     });
   });
 

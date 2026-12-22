@@ -19,6 +19,7 @@ activeagent [start] [--config agent.json] [--skip-identity-check] [--skip-config
 activeagent owner-add --label <name> --pem <public key PEM file> [--type ed25519] [--node-dir <dir> | --owners <path>/owners.json]
 activeagent key-hash <public key PEM file>
 activeagent owner-confirm <label> [--key-hash <hash>] [--config agent.json]
+activeagent claim-reset [--config agent.json]
 activeagent audit-verify
 activeagent tls-info
 activeagent tls-ca-export [--format pem|der|mobileconfig] [--out file]
@@ -187,6 +188,7 @@ One owner must not be able to make a second approver and then act as two people:
 - An invite that gives `approve` needs as many owners as the highest threshold in `approvalThresholds` (2 when `actionWindows` is set, for break-glass), but never more than the number of different people with `approve` the node has. A node with one owner can therefore still add a second approver.
 - An invited owner counts as the owner who began its invite (followed back to the claimed owner) until the host confirms it as another person. Until then it can sign in, read and sign approvals, but its grant does not add a person towards a threshold or break-glass, and it does not count when the agent checks whether the node has enough approvers.
 - The host confirms with `sudo -u al-agent activeagent owner-confirm <label> --config <agent config>` (as the agent's user, never as root; `--key-hash` when two owners share a label). It sets `confirmedAt` in `agent/passkeys.json`; the running agent reads it within 2 s and writes `owner.confirm` to its audit log. Confirm only after checking, outside the dashboard, that the new owner is the person you meant.
+- The claim leaves `agent/claim.used` (the claim hash and time), written before the first owner is stored. While it is there the claim stays closed, even if `passkeys.json` is deleted: a node with the marker and no passkey owner shows `ownersLost` and cannot be claimed with the old secret. To recover, put the sha256 of a NEW claim secret in `claimHash` and run `sudo -u al-agent activeagent claim-reset --config <agent config>` as the agent's user (never as root). It refuses while any owner is stored and refuses the old hash; it removes the marker and leaves `agent/claim.reset`, which the agent enters in its audit log as `claim.reset` at its next start.
 - The updater's own count is separate: it counts only credentials pinned in its root-owned config (`approvals.approvers`), which is already a host step.
 
 ### Step-up approvals
