@@ -2,9 +2,82 @@
 
 # Activeagent
 
-A read-only status service for the owner of an Activeledger node, and a small status page it serves. It is the first slice of the node-owner dashboard (design: `docs/design/node-owner-dashboard.md` in the Activeledger repository). Activeledger documentation: https://activeledger.github.io/activeledger/
+The node dashboard for [Activeledger](https://activeledger.github.io/activeledger/): a small program that runs next to
+a node and serves a web page for the node's owners. Open it on a desktop, a tablet or a phone to see whether the node
+is healthy, what it is doing and what it holds, without a shell on the host.
 
-The agent is **off** unless its own config says `"enabled": true`. It changes nothing on the node. Reads are `GET`s, signed by an owner key or sent with a passkey session; the only `POST` routes sign in with a passkey and grant step-up approvals; only the updater (see Updates below) acts on an approved update or rollback, after verifying it itself.
+![The Status page, with test data](https://raw.githubusercontent.com/activeledger/activeledger/master/docs/guide/assets/dashboard/status-desktop-dark.png)
+
+## What it shows
+
+- **Status**: up or down, version and build, role, neighbours, sync, store sizes, memory, disk, restarts, a log
+  summary, a fingerprint of the config and the audit log.
+- **Live**: what the node writes as it happens, grouped by transaction.
+- **Explorer**: a read-only view of the node's own databases.
+- **Entry**: this node's neighbourhood entry, to add it to another node.
+- **Updates**: the running and offered releases and the steps of an update, when the updater
+  ([`@activeledger/activeupdate`](https://www.npmjs.com/package/@activeledger/activeupdate)) is installed.
+
+## Why it is a separate program
+
+The node holds the key that makes it a member of its network. A page anyone can open in a browser should not sit in
+the same process as that key. So the agent runs as its own user (`al-agent`), never as root and with no capabilities,
+and it refuses to start if it can read the node's `.identity` or `config.json`. The node writes the few fields it needs
+into a reduced file, `owner/config.public.json`. The agent has no route that writes to the node or its databases. If
+the agent is off, stopped or broken, the node carries on.
+
+## Quick start
+
+The easiest way is the [install wizard](https://activeledger.github.io/activeledger/dashboard/install/): a page that
+runs only in your browser, asks about your node and gives you one command for a Linux host with systemd. By hand:
+
+1. In the node's `config.json`: `"dashboard": { "enabled": true }`, then restart the node.
+2. Install the agent: `npm install -g @activeledger/activeagent` (Node.js 24 or later).
+3. Make the `al-agent` user and folders and write `agent.json` with `"enabled": true`, as
+   [Turn it on](https://activeledger.github.io/activeledger/dashboard/enable/) shows.
+4. Start it: `sudo -u al-agent activeagent --config <node folder>/agent.json`.
+5. Reach it with `ssh -L 5265:127.0.0.1:5265 <host>` and open `http://localhost:5265/`, or turn on HTTPS with a local
+   CA ([Reaching it from another device](https://activeledger.github.io/activeledger/dashboard/remote/)).
+
+## Signing in
+
+- **Passkeys.** The first owner claims the node with a one-time claim code (only its hash is stored) and creates a
+  passkey. More owners join by an invite another owner approves. Sessions end after 15 minutes idle or 8 hours.
+- **Browser key.** Or the page makes a key in the browser and you pin it on the host with `activeagent owner-add`.
+- **Approvals.** Every action that changes something (an invite, an update, a rollback) needs a fresh passkey
+  assertion made for that action alone. You can require two owners, and limit actions to set hours.
+
+![Approving an update on an iPad, with test data](https://raw.githubusercontent.com/activeledger/activeledger/master/docs/guide/assets/dashboard/approve-update-ipad-dark.png)
+
+## HTTPS with a local CA
+
+With `"tls": { "mode": "local-ca", "hostnames": ["node.lan"] }` the agent makes its own certificate authority, limited
+by name constraints to the node's names and addresses, and signs its certificate with it. You trust the CA once on each
+device (`activeagent tls-ca-export`, and check its fingerprint with `activeagent tls-info`), and the page opens with no
+warning. No domain, proxy or other program is needed. A certificate you already have (`"files"`) or a TLS reverse proxy
+also work.
+
+## Security notes
+
+- Off unless `enabled` is `true`, and it listens on loopback unless you allow a private address with TLS on. It never
+  listens on every interface.
+- Every request is signed by a pinned owner key or sent in a passkey session, and written to a hash-chained,
+  append-only audit log (`activeagent audit-verify` checks it).
+- Secrets are never read or shown: the node's key, the admin token, store credentials, client addresses, and volatile
+  data unless the node sets `dashboard.exposeVolatile`.
+- The passkey sign-in code has not had its own outside security review yet. Until it has, keep the page on a private
+  network or behind an SSH tunnel, set `allowFrom`, and do not put it on a public address.
+- A phone's passkey prompt does not show what is being approved; check the component, version and hash in the page.
+- The iPad, iPhone, Android, macOS and Windows CA install steps are written but untested.
+
+Read [What it can and cannot do](https://activeledger.github.io/activeledger/dashboard/security/) before you give
+anyone an owner key.
+
+# Reference
+
+The rest of this page is the full reference: every setting, route, limit and audit entry. The
+[dashboard guide](https://activeledger.github.io/activeledger/dashboard/) covers the same ground step by step. The design
+is `docs/design/node-owner-dashboard.md` in the Activeledger repository.
 
 ## Requirements
 
@@ -205,7 +278,7 @@ Every state-changing action needs a fresh passkey assertion with user verificati
 - An approval is `{id, action, target, version, sha256, params, node, nonce, issuedAt, expiresAt, needed, breakGlass, owners, state, applyAfter, usedAt}`. It must be applied within 5 minutes of its first grant and works once. Each grant is written to the audit log as `approval.grant`, with the approval and the assertion that granted it (credential id, authenticator data, client data and signature), so it can be checked again later; `approval.use`, `approval.cancel`, `approval.expire` and refusals are written too.
 - `approvalThresholds` sets how many different people an action needs (1 when not listed); an unconfirmed invited owner counts as its inviter (see "Adding owners"). An action that needs more people with the `approve` role than the node has is refused at begin. The `/o/approve/finish` answer carries `people`, the people counted so far. Once the last owner approves, `approvalCancelSeconds` (default 60) must pass before apply, and any owner with the approve role can cancel during it.
 - Nothing is approved or applied while the audit log's chain is broken (423).
-- The actions in this version are `owner.invite` and `test-noop`. `test-noop` changes nothing; it exists so the step-up can be tried and tested, and is accepted only when `"enableTestNoop": true`. The updater takes approvals for its own actions in a later version.
+- The actions the agent applies itself are `owner.invite` and `test-noop`. `test-noop` changes nothing; it exists so the step-up can be tried and tested, and is accepted only when `"enableTestNoop": true`. `update` and `rollback` approvals are passed to the updater (see Updates).
 
 ### Action windows
 
@@ -279,7 +352,7 @@ server {
 
 `proxy_set_header X-Forwarded-For $remote_addr` replaces any value the client sent, so the agent reads the address nginx saw. `proxy_buffering off` keeps the Live tab's stream flowing.
 
-## Updates (preview)
+## Updates
 
 With `"updater"` set in the agent config, the Updates tab shows the running and offered releases, the catalog's verification, the run's steps and the updater's log. The agent talks to the updater only over its socket and holds no right to write the node; see `packages/updater/README.md`.
 
@@ -300,7 +373,7 @@ With `"updater"` set in the agent config, the Updates tab shows the running and 
 - An incomplete last line (a write cut short) is removed at the next start or append, and a `recovered` entry records how many bytes.
 - At 4 MiB the file is renamed to `audit.jsonl.<last seq, 12 digits>` and a new one started; its first entry's `prev` is the last hash of the segment before. Keep old segments: a missing one shows as a break.
 - `activeagent audit-verify` checks every segment. `GET /o/audit` checks only what was added since its last call (the agent's own rotations included) and returns `chain: {ok, count, head: {seq, hash}, first, breaks: [...]}` with the entries, broken or not, and `fullVerify: {time, chain}`, the whole-chain check run at start and each hour: the current file and any segment whose size, times or inode changed since `agent/audit.jsonl.verified` recorded it clean (every segment is read again a day after it was checked). A segment that cannot be read as a plain file with one link makes that check a broken chain; the agent keeps running.
-- Retention: segments are kept until removed by hand; nothing prunes them in this preview. To keep the folder small, move sealed segments that `audit-verify` checks clean and that are older than your retention period to an archive outside `agent/`, and record the hash of the last entry moved (the `prev` of the first entry kept) with the archive: the start check then reports a break at the first segment kept, which that recorded hash explains. No `activeagent audit-prune` command is being built: archive with the host's tools after `audit-verify`. The entries anyone can cause without signing in, and those naming one key, are bounded by day too. Detailed entries are counted at 1 KiB each against two pools of 8 MiB a UTC day, one for entries naming an owner or key and one for the rest, so neither uses up the other; one reason may use at most an eighth of its pool, and one key and address pair at most 1000 a day, so traffic that only names a key cannot use up that key's allowance from other addresses. The first entry of a reason in the hour, and a key's first from an address in the hour, are written past those ceilings within a budget of their own, a quarter of the pool (2 MiB). Nothing passes an absolute ceiling of 16 MiB a day (twice the pool) for both pools together; what it refuses is counted as `overAbsolute` in the `audit.ceiling` entry and `overAbsoluteToday` in the summary. When a ceiling is first reached in an hour, an `audit.ceiling` entry is written at once with the largest sources; after that only the minute's `refused.summary` is written, which names at most the 20 largest reasons (the rest together). Worst case from such traffic: 16 MiB of detailed entries (the absolute ceiling), 1440 minute summaries of at most about 16 KiB (about 23 MiB) and 24 `audit.ceiling` entries of a few KiB: about 39 MiB a day. When the segments and current file together pass `auditWarnBytes` (256 MiB), an `audit.size` warning entry is written once a day and `/o/status` and `/o/audit` carry `auditSize` with `over: true`. At the first owners read after a start, and once a UTC day, the agent writes an `owners.snapshot` entry restating the owners the log records; the start rebuilds them from the most recent snapshot forward, reading back only to it. The `.verified` checkpoint is never a source of owner state.
+- Retention: segments are kept until removed by hand; nothing prunes them. To keep the folder small, move sealed segments that `audit-verify` checks clean and that are older than your retention period to an archive outside `agent/`, and record the hash of the last entry moved (the `prev` of the first entry kept) with the archive: the start check then reports a break at the first segment kept, which that recorded hash explains. No `activeagent audit-prune` command is being built: archive with the host's tools after `audit-verify`. The entries anyone can cause without signing in, and those naming one key, are bounded by day too. Detailed entries are counted at 1 KiB each against two pools of 8 MiB a UTC day, one for entries naming an owner or key and one for the rest, so neither uses up the other; one reason may use at most an eighth of its pool, and one key and address pair at most 1000 a day, so traffic that only names a key cannot use up that key's allowance from other addresses. The first entry of a reason in the hour, and a key's first from an address in the hour, are written past those ceilings within a budget of their own, a quarter of the pool (2 MiB). Nothing passes an absolute ceiling of 16 MiB a day (twice the pool) for both pools together; what it refuses is counted as `overAbsolute` in the `audit.ceiling` entry and `overAbsoluteToday` in the summary. When a ceiling is first reached in an hour, an `audit.ceiling` entry is written at once with the largest sources; after that only the minute's `refused.summary` is written, which names at most the 20 largest reasons (the rest together). Worst case from such traffic: 16 MiB of detailed entries (the absolute ceiling), 1440 minute summaries of at most about 16 KiB (about 23 MiB) and 24 `audit.ceiling` entries of a few KiB: about 39 MiB a day. When the segments and current file together pass `auditWarnBytes` (256 MiB), an `audit.size` warning entry is written once a day and `/o/status` and `/o/audit` carry `auditSize` with `over: true`. At the first owners read after a start, and once a UTC day, the agent writes an `owners.snapshot` entry restating the owners the log records; the start rebuilds them from the most recent snapshot forward, reading back only to it. The `.verified` checkpoint is never a source of owner state.
 - The chain cannot show lines removed from its end. The page keeps the last `{first, seq, hash}` it saw in the browser (`first` is the hash of entry 1) and warns when the head goes backwards or changes, or the log starts from another first entry; the warning stays until the Acknowledge button is used.
 
 - While the chain is broken (by the check at start, the hourly check, or the last `/o/audit` check) the page shows a warning at the top, `/o/whoami` and `/o/audit` return `chainBroken: true`, and volatile reads are refused. Step-up approvals are refused the same way (423).
@@ -336,7 +409,7 @@ The node's local status details (version, quorum, pending, transaction counts) a
 
 ## Page views
 
-The page has four tabs: Status (slice 1), Live, Explorer and Entry. Below 900 px the tab bar sits along the bottom of the screen.
+The page has five tabs: Status, Live, Explorer, Entry and Updates (shown when `updater` is set). Below 900 px the tab bar sits along the bottom of the screen.
 
 ### Live
 
@@ -389,4 +462,4 @@ Any request whose path or query names volatile data, in any case or encoding, is
 
 ## Profile fields not read yet
 
-The design's profile v0 fields `volatile.forbid`, `explorer.allowedDatabases`, `explorer.redactFields` and `live.maxViewersPerOwner` are design only in this preview: nothing parses or enforces them. The explorer's databases and the fields it leaves out are fixed, as described above.
+The design's profile v0 fields `volatile.forbid`, `explorer.allowedDatabases`, `explorer.redactFields` and `live.maxViewersPerOwner` are design only: nothing parses or enforces them. The explorer's databases and the fields it leaves out are fixed, as described above.

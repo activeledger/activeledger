@@ -2,14 +2,67 @@
 
 # Activeupdate
 
-The node updater (preview), part of the node-owner dashboard (design: `docs/design/node-owner-dashboard.md` in the Activeledger repository). Activeledger documentation: https://activeledger.github.io/activeledger/
+The node updater for [Activeledger](https://activeledger.github.io/activeledger/). It installs new releases of the
+engine and of the dashboard agent on one node, after the node's owners approve each release with a passkey in the node
+dashboard ([`@activeledger/activeagent`](https://www.npmjs.com/package/@activeledger/activeagent)), and switches back on
+its own if the node does not come up. It requires Node.js 24 or later.
 
-The updater installs engine and agent releases, and runs the handlers of external components, after the node's owners approve each one with a passkey in the dashboard. It requires Node.js 24 or later.
+![Approving an engine update in the dashboard, with test data](https://raw.githubusercontent.com/activeledger/activeledger/master/docs/guide/assets/dashboard/approve-update-ipad-dark.png)
 
-- It runs as the **node user**, the owner of the install folder, never as root. It refuses to start as root, with a config file (or its folder) it can write, or with a passkey copy it can write.
-- It verifies every approval **itself**: the agent passes the approval as granted, with each owner's salt, grant time and WebAuthn assertion; the updater checks each assertion again against the owners' public keys, counts only credentials pinned in its own config, and checks the node, action, component, version, target and hash, the expiry, the cancel window, single use, the action window and the owner threshold.
-- It installs only what a **signed catalog** lists, by exact version and integrity, into a new folder next to the running one, and switches with a symbolic link, so going back is switching the link back.
-- It never changes `build`. A build raise is its own approved action, performed by the node's own mechanism.
+## Why
+
+Updating a node by hand means a shell on the host, the right version, and a way back when it goes wrong. The updater
+does those steps the same way every time, and only for a release that two separate parties agreed to: the **release
+signers**, who sign a catalog of releases, and the node's **owners**, who approve one release from it for their node.
+Neither the dashboard page nor the agent can install anything on its own.
+
+## How an update goes
+
+1. The release signers publish a signed catalog listing each release by exact version and npm integrity.
+2. The dashboard's Updates tab shows what the catalog offers. An owner reviews the component, version, target and hash
+   and approves it with a passkey (two owners, and set hours, if you configure them).
+3. The updater checks the approval itself, then the catalog's signatures, the release's hash and the host's free space.
+4. It installs the release into a new folder next to the running one, stops the node, switches a symbolic link and
+   starts the node.
+5. A health gate checks the node reports the new version from its own process and logs none of the error codes you
+   list. If not, it switches the link back and starts the previous release.
+
+Going back later is its own approved action, "return to previous".
+
+## Quick start
+
+The [install wizard](https://activeledger.github.io/activeledger/dashboard/install/) installs the updater with the agent
+on a Linux host with systemd (installed, not started, until you pin approvers). By hand, the steps are in
+[Updates](https://activeledger.github.io/activeledger/dashboard/updates/). In short:
+
+1. Install it: `sudo npm install -g @activeledger/activeupdate`.
+2. Turn on the engine's JSON log lines in the node's config: `"log": { "format": "json", "file": "log/activeledger.jsonl" }`.
+3. Write `/etc/activeledger/update.json` (owned by root, readable by the node user): the catalog URL and signer keys,
+   the node's stop and start commands, its log, and the approval thresholds.
+4. After each owner registers a passkey, pin it: `activeupdate approver-add --passkeys <agent-share/passkeys.json> --credential <id>`.
+5. Run it as the node user: `activeupdate start --config /etc/activeledger/update.json`, and set `"updater"` in the
+   agent's config to the updater's socket.
+
+## Security notes
+
+- It runs as the **node user**, the owner of the install folder, never as root. It refuses to start as root, with a
+  config file (or its folder) it can write, or with a passkey copy it can write.
+- It verifies every approval **itself**: each owner's WebAuthn assertion is checked again against credentials pinned
+  in its own root-owned config, with the node, action, component, version, target and hash bound into what was signed,
+  plus the expiry, the cancel window, single use, the action window and the owner threshold. Nothing the agent writes
+  adds an approver.
+- It installs only what a **signed catalog** lists, by exact version and integrity, with `npm ci --ignore-scripts`
+  from a pinned shrinkwrap, into a new folder next to the running one.
+- It never changes the node's `build`. A build raise is its own approved action, done by the node's own mechanism.
+- A phone's passkey prompt does not show what is being approved: owners check the component, version and hash in the
+  page before approving. Whatever a page shows, only releases the catalog signers signed can be installed.
+- The health gate reads only the engine's JSON log lines and the codes you list; many errors carry no code. Test your
+  `health` settings on a node you can afford to roll back.
+
+# Reference
+
+The rest of this page is the full reference. The design is `docs/design/node-owner-dashboard.md` in the Activeledger
+repository.
 
 ## Install
 
@@ -218,7 +271,9 @@ with, in `update.json`:
   "stop": ["/usr/bin/systemctl", "--user", "stop", "activeledger"],
   "start": ["/usr/bin/systemctl", "--user", "start", "activeledger"],
   "status": "http://127.0.0.1:5260/a/status",
-  "log": "/var/lib/activeledger/node/activeledger.log"
+  "log": "/var/lib/activeledger/node/log/activeledger.jsonl",
+  "logFormat": "json",
+  "pidFile": "/var/lib/activeledger/node/.PID"
 }
 ```
 
