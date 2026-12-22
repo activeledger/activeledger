@@ -112,7 +112,14 @@ $("invite-go").addEventListener("click", run(async () => {
 // An invite link: the code is in the fragment, which is never sent to the agent; taken out of the address at once
 const takeInviteLink = () => {
   if (!/^#invite=/.test(location.hash)) return;
-  $("invite-code").value = decodeURIComponent(location.hash.slice("#invite=".length));
+  const raw = location.hash.slice("#invite=".length);
+  let code = raw;
+  try {
+    code = decodeURIComponent(raw);
+  } catch {
+    // A link cut short or mistyped: the field takes it as it is, and the node says if it is wrong
+  }
+  $("invite-code").value = code;
   $("invite-code").closest("details").open = true;
   history.replaceState(null, "", location.pathname + location.search);
 };

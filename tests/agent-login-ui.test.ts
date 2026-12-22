@@ -54,4 +54,11 @@ describe("Node agent sign-in page script", () => {
     expect(els["approve-diff"].hidden).to.equal(true);
   });
 
+  it("takes an invite link from the address, and a malformed one as it is", () => {
+    const ok = page("#invite=abc%2Bdef");
+    expect(ok.els["invite-code"].value).to.equal("abc+def");
+    expect(ok.replaced).to.deep.equal(["/"]);
+    const bad = page("#invite=abc%E0%A4%A");
+    expect(bad.els["invite-code"].value).to.equal("abc%E0%A4%A");
+  });
 });
