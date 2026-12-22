@@ -70,7 +70,7 @@ Both refuse to start as root. The agent also refuses to start with any capabilit
 
 ![The install wizard, dark theme](../assets/dashboard/install-wizard-dark.png)
 
-*The [install wizard](install.md) runs only in the browser. This copy is stamped for installer release 5.15.0. The claim code shown is a throwaway example.*
+*The [install wizard](install.md) runs only in the browser. This copy is stamped for installer release 5.16.0. The claim code shown is a throwaway example.*
 
 ## Where to go next
 
