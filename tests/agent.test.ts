@@ -9,7 +9,7 @@ import * as path from "path";
 import { ActiveCrypto } from "../packages/crypto/src";
 import { AGENT_DEFAULTS, AgentConfig, HostAccess, PROCESS_ACCESS, bindRefusal, loadAgentConfig, nodeRefusal, parseCaps, startRefusal } from "../packages/agent/src/config";
 import { OwnerAuth, addOwner, loadOwners } from "../packages/agent/src/auth";
-import { AuditLog, auditSegments } from "../packages/agent/src/audit";
+import { AuditBudget, AuditLog, auditSegments } from "../packages/agent/src/audit";
 import { Collectors, linuxStartMs, pidAlive } from "../packages/agent/src/collect";
 import { readPlainFile } from "../packages/agent/src/safefile";
 import { execFile, execFileSync } from "child_process";
@@ -1376,38 +1376,46 @@ describe("Node agent (activeagent)", () => {
 
     it("keeps a separate refusal budget for owners and summarises what it did not log", () => {
       const a = agent as any;
+      a.auditBudget = new AuditBudget(agent.audit);
       const count = (detail: string) => agent.audit.read(undefined, 1000).entries.filter((e) => e.detail === detail).length;
       const minute = Math.floor(Date.now() / 60000);
       a.refusals = { minute, count: 0, ownerCount: 0, pinnedCount: 0, pinnedKeys: new Map(), dropped: 0, collapsed: new Map() };
       for (let i = 0; i < 35; i++) a.refused({ keyHash: null }, "GET", "/o/x", 401, "budget-anon");
       for (let i = 0; i < 130; i++) a.refused({ keyHash: owner.keyHash }, "POST", "/o/x", 405, "budget-owner", "owner");
-      expect(count("budget-anon")).to.equal(30);
+      // Unauthenticated: the first 20 of the kind in the day; the rest are counted
+      expect(count("budget-anon")).to.equal(20);
       expect(count("budget-owner")).to.equal(120);
-      expect(a.refusals.dropped).to.equal(15);
-      // The next minute writes the summary once, with the budgets reset
+      expect(a.refusals.dropped).to.equal(10);
+      // The next minute writes the owners' summary once, with the budgets reset
       a.refusals.minute = minute - 1;
       a.flushDropped();
-      expect(count("15 refusals not logged")).to.equal(1);
+      expect(count("10 refusals not logged")).to.equal(1);
       expect(a.refusals.count + a.refusals.ownerCount + a.refusals.pinnedCount + a.refusals.dropped + a.refusals.collapsed.size).to.equal(0);
       a.flushDropped();
-      expect(count("15 refusals not logged")).to.equal(1);
+      expect(count("10 refusals not logged")).to.equal(1);
+      a.auditBudget.flush(true);
+      const counted = agent.audit.read(undefined, 1000).entries.filter((e) => e.action === "refused.count" && String(e.detail).includes("budget-anon"));
+      expect(counted.map((e) => e.result)).to.deep.equal([15]);
     });
 
     it("gives failed requests that name a pinned key a budget apart from the unauthenticated one", () => {
       const a = agent as any;
+      a.auditBudget = new AuditBudget(agent.audit);
       const count = (detail: string) => agent.audit.read(undefined, 1000).entries.filter((e) => e.detail === detail).length;
+      const counted = (word: string) => agent.audit.read(undefined, 1000).entries.filter((e) => e.action === "refused.count" && String(e.detail).includes(word)).map((e) => e.result);
       a.refusals = { minute: Math.floor(Date.now() / 60000), count: 0, ownerCount: 0, pinnedCount: 0, pinnedKeys: new Map(), dropped: 0, collapsed: new Map() };
       for (let i = 0; i < 500; i++) a.refused({ keyHash: null, claimed: "unpinned" }, "GET", "/o/x", 401, "flood-anon");
       for (let i = 0; i < 100; i++) a.refused({ keyHash: owner.keyHash }, "GET", "/o/x", 401, "login-failure", "pinned");
-      expect(count("flood-anon")).to.equal(30);
-      // One key has its own limit, so it cannot use the whole pinned budget
-      expect(count("login-failure")).to.equal(30);
+      expect(count("flood-anon")).to.equal(20);
+      expect(count("login-failure")).to.equal(20);
       for (let k = 0; k < 6; k++) for (let i = 0; i < 30; i++) a.refused({ keyHash: `key-${k}` }, "GET", "/o/x", 401, "other-failure", "pinned");
-      expect(count("other-failure")).to.equal(90);
-      a.refusals.minute -= 1;
-      a.flushDropped();
-      // 470 anonymous, 70 of the one key, and 90 of the others past the total
-      expect(count("630 refusals not logged")).to.equal(1);
+      expect(count("other-failure")).to.equal(20);
+      // Nothing for the minute's summary: every one is in its kind's count
+      expect(a.refusals.dropped).to.equal(0);
+      a.auditBudget.flush(true);
+      expect(counted("flood-anon")).to.deep.equal([480]);
+      expect(counted("login-failure")).to.deep.equal([80]);
+      expect(counted("other-failure")).to.deep.equal([160]);
     });
 
     it("collapses repeated volatile refusals to a bounded number of lines whose counts add up", () => {

@@ -659,3 +659,72 @@ const recoveredEntry = (bytes: number): AuditInput => ({
   result: "incomplete last line removed",
   detail: `${bytes} bytes`,
 });
+
+/**
+ * A daily budget for entries anyone can cause without signing in (refused
+ * requests, failed sign-ins): the first `firstPerDay` of each kind in a UTC
+ * day are written in full; the rest are counted, and each kind's count is
+ * written as one `refused.count` entry at the next hour. At most `maxKinds`
+ * kinds a day are told apart; later ones share the kind "other". So a flood
+ * writes a few thousand entries a day, not one per request.
+ */
+export class AuditBudget {
+  private day = -1;
+  private hour = -1;
+  private kinds = new Map<string, { written: number; unlogged: number; since: number }>();
+
+  constructor(
+    private audit: AuditLog,
+    private now: () => number = Date.now,
+    public readonly firstPerDay = 20,
+    public readonly maxKinds = 64
+  ) {}
+
+  private kind(name: string) {
+    this.flush();
+    const key = this.kinds.has(name) || this.kinds.size < this.maxKinds ? name : "other";
+    let k = this.kinds.get(key);
+    if (!k) this.kinds.set(key, (k = { written: 0, unlogged: 0, since: 0 }));
+    return k;
+  }
+
+  /** True when an entry of this kind is to be written now; otherwise it is counted */
+  public take(name: string): boolean {
+    const k = this.kind(name);
+    if (k.written < this.firstPerDay) {
+      k.written++;
+      return true;
+    }
+    this.count(k);
+    return false;
+  }
+
+  /** Counts an entry of this kind that another limit kept out of the log */
+  public miss(name: string): void {
+    this.count(this.kind(name));
+  }
+
+  private count(k: { unlogged: number; since: number }): void {
+    if (k.unlogged++ === 0) k.since = this.now();
+  }
+
+  /** At a new hour (or with `force`), writes each kind's count; at a new day, starts every kind's budget again */
+  public flush(force = false): void {
+    const now = this.now();
+    const hour = Math.floor(now / 3600_000);
+    if (hour === this.hour && !force) return;
+    for (const [name, k] of this.kinds) {
+      if (!k.unlogged) continue;
+      const n = k.unlogged;
+      // Reset only once written: a busy log keeps the count for the next try
+      this.audit.append({ owner: { keyHash: null }, action: "refused.count", result: n, detail: `${n} more ${name.slice(0, 160)} not logged since ${new Date(k.since).toISOString()}` });
+      k.unlogged = 0;
+    }
+    this.hour = hour;
+    const day = Math.floor(now / 86400_000);
+    if (day !== this.day) {
+      this.day = day;
+      this.kinds.clear();
+    }
+  }
+}

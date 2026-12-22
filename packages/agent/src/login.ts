@@ -27,7 +27,7 @@ import * as path from "path";
 import { createHash, randomBytes, timingSafeEqual } from "crypto";
 import { ActiveCrypto } from "@activeledger/activecrypto";
 import { AgentConfig, nodePath } from "./config";
-import { AuditLog } from "./audit";
+import { AuditBudget, AuditLog } from "./audit";
 import { MAX_OWNERS, Owner, OwnerRole, cleanLabel } from "./auth";
 import { readPlainFile } from "./safefile";
 import {
@@ -63,7 +63,7 @@ export const AUTH_ATTEMPTS_PER_MINUTE = 10;
 export const AUTH_ATTEMPTS_ALL_PER_MINUTE = 120;
 /** Failed logins, claims or invites from one address in an hour; past it the address is refused until the hour ends */
 export const AUTH_FAILURES_PER_HOUR = 20;
-/** Failed logins written to the audit log in a minute; the rest are counted in one entry */
+/** Failed logins written to the audit log in a minute; the rest are counted (see AuditBudget) */
 const FAILURES_LOGGED_PER_MINUTE = 60;
 const MAX_CHALLENGES = 1024;
 const MAX_SESSIONS = 256;
@@ -295,15 +295,18 @@ export class OwnerLogin {
   private invites = new Map<string, Invite>();
   private attempts = { minute: 0, all: 0, perAddress: new Map<string, number>() };
   private failures = { hour: 0, perAddress: new Map<string, number>() };
-  private failuresLogged = { minute: 0, count: 0, dropped: 0 };
+  private failuresLogged = { minute: 0, count: 0 };
   private storeError = "";
+  /** The daily budget for failures in the audit log, shared with the agent's refusals */
+  public readonly budget: AuditBudget;
 
   constructor(
     private config: AgentConfig,
     private audit: AuditLog,
-    private hooks: { ownersChanged: () => void; now?: () => number; sessionEnded?: (idHash: string) => void } = { ownersChanged: () => {} }
+    private hooks: { ownersChanged: () => void; now?: () => number; sessionEnded?: (idHash: string) => void; budget?: AuditBudget } = { ownersChanged: () => {} }
   ) {
     this.store = new PasskeyStore(nodePath(config, config.passkeys));
+    this.budget = hooks.budget ?? new AuditBudget(audit, () => this.now());
   }
 
   private now(): number {
@@ -390,23 +393,19 @@ export class OwnerLogin {
 
   /**
    * A failed login, claim or invite: counted against the address, and
-   * written to the audit log (at most FAILURES_LOGGED_PER_MINUTE a minute;
-   * the rest in one entry) with whether the address has signed in before.
+   * written to the audit log with whether the address has signed in before:
+   * at most FAILURES_LOGGED_PER_MINUTE a minute, and the first of each kind
+   * (action and reason) in a day; the rest are counted (AuditBudget).
    */
   private failed(action: string, address: string, reason: string, owner?: PasskeyOwner): void {
     if (this.failures.perAddress.size < MAX_TRACKED_ADDRESSES || this.failures.perAddress.has(address)) {
       this.failures.perAddress.set(address, (this.failures.perAddress.get(address) ?? 0) + 1);
     }
     const minute = Math.floor(this.now() / 60000);
-    if (this.failuresLogged.minute !== minute) {
-      const dropped = this.failuresLogged.dropped;
-      this.failuresLogged = { minute, count: 0, dropped: 0 };
-      if (dropped) this.audit.append({ owner: { keyHash: null }, action: "login.failed", result: dropped, detail: `${dropped} failed attempts not logged` });
-    }
-    if (++this.failuresLogged.count > FAILURES_LOGGED_PER_MINUTE) {
-      this.failuresLogged.dropped++;
-      return;
-    }
+    if (this.failuresLogged.minute !== minute) this.failuresLogged = { minute, count: 0 };
+    const kind = `${action}: ${reason.slice(0, 120)}`;
+    if (++this.failuresLogged.count > FAILURES_LOGGED_PER_MINUTE) return this.budget.miss(kind);
+    if (!this.budget.take(kind)) return;
     const newAddress = !this.store.seen(sha256hex(address));
     this.audit.append({
       owner: owner ? { label: owner.label, keyHash: owner.keyHash } : { keyHash: null },

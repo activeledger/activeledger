@@ -7,7 +7,7 @@ import * as os from "os";
 import * as path from "path";
 import { createHash, generateKeyPairSync, randomBytes } from "crypto";
 import { AGENT_DEFAULTS, AgentConfig, HostAccess, loadAgentConfig, loginConfigRefusal } from "../packages/agent/src/config";
-import { AuditLog } from "../packages/agent/src/audit";
+import { AuditBudget, AuditLog } from "../packages/agent/src/audit";
 import { writePublicConfig } from "../packages/agent/src/publicconfig";
 import { AgentServer } from "../packages/agent/src/server";
 import { AUTH_ATTEMPTS_ALL_PER_MINUTE, AUTH_ATTEMPTS_PER_MINUTE, OwnerLogin, PasskeyOwner, PasskeyStore, SESSION_IDLE_MS, clientAddress, confirmOwner, personOf } from "../packages/agent/src/login";
@@ -175,6 +175,54 @@ describe("Node agent passkeys and approvals", () => {
       for (let i = 0; i < AUTH_ATTEMPTS_ALL_PER_MINUTE + 5; i++) codes.push(login.loginBegin(`10.0.${Math.floor(i / 250)}.${(i % 250) + 1}`).status);
       expect(codes.slice(0, AUTH_ATTEMPTS_ALL_PER_MINUTE).every((s) => s === 200)).to.equal(true);
       expect(codes.slice(AUTH_ATTEMPTS_ALL_PER_MINUTE)).to.deep.equal([429, 429, 429, 429, 429]);
+    });
+  });
+
+  describe("audit budget for unauthenticated entries", () => {
+    it("writes the first of each kind in a day, counts the rest once an hour, and starts again the next day", () => {
+      const d = tmp();
+      const log = new AuditLog(path.join(d, "audit.jsonl"));
+      let now = Date.parse("2026-12-22T10:00:00Z");
+      const budget = new AuditBudget(log, () => now, 20, 2);
+      const taken = (kind: string, n: number) => Array.from({ length: n }, () => budget.take(kind)).filter(Boolean).length;
+      expect(taken("a", 1000)).to.equal(20);
+      expect(taken("b", 5)).to.equal(5);
+      budget.miss("b");
+      // Kinds past the cap share "other"
+      expect(taken("c", 30) + taken("d", 30)).to.equal(20);
+      const counts = () => AuditLog.verify(path.join(d, "audit.jsonl")).entries.filter((e) => e.action === "refused.count");
+      budget.flush();
+      expect(counts()).to.have.length(0);
+      now += 3600_000;
+      budget.flush();
+      expect(counts().map((e) => [e.result, String(e.detail).split(" ")[2]])).to.deep.equal([[980, "a"], [1, "b"], [40, "other"]]);
+      budget.flush();
+      expect(counts()).to.have.length(3);
+      now = Date.parse("2026-12-23T00:00:01Z");
+      expect(taken("a", 25)).to.equal(20);
+    });
+
+    it("writes a flood of failed sign-ins as a bounded number of entries and a count", () => {
+      let now = Date.parse("2026-12-22T10:00:00Z");
+      const d = tmp();
+      const config: AgentConfig = { ...AGENT_DEFAULTS, nodeDir: d, rpId: "node.example", origins: ["https://node.example"] };
+      const log = new AuditLog(path.join(d, "agent", "audit.jsonl"));
+      const login = new OwnerLogin(config, log, { ownersChanged: () => {}, now: () => now });
+      let failed = 0;
+      for (let i = 0; i < 2000; i++) {
+        now += 50;
+        // Each from its own address, under the per-address limits; past the all-addresses limit it is 429 and not a failure
+        const status = login.loginFinish({ credential: { id: "x" } }, `10.${(i >> 16) & 255}.${(i >> 8) & 255}.${i & 255}`).status;
+        expect(status).to.be.oneOf([401, 429]);
+        if (status === 401) failed++;
+      }
+      expect(failed).to.be.greaterThan(200);
+      now += 3600_000;
+      login.budget.flush();
+      const entries = AuditLog.verify(path.join(d, "agent", "audit.jsonl")).entries;
+      expect(entries.filter((e) => e.action === "login.failed")).to.have.length(20);
+      const counted = entries.filter((e) => e.action === "refused.count").reduce((n, e) => n + Number(e.result), 0);
+      expect(20 + counted).to.equal(failed);
     });
   });
 

@@ -34,7 +34,7 @@ import { Owner, OwnerAuth, cleanLabel, loadOwners } from "./auth";
 import { OwnerLogin, Reply, SESSION_MAX_MS, Session, clientAddress, readSessionCookie, sessionCookie } from "./login";
 import { Approvals } from "./approve";
 import { UpdatesClient } from "./updates";
-import { AuditInput, AuditLog, ChainCheck } from "./audit";
+import { AuditBudget, AuditInput, AuditLog, ChainCheck } from "./audit";
 import { Cached, Collectors } from "./collect";
 import { HUB_LIMITS, HubLimits, LiveHub, UpstreamOpener, Viewer, storageUpstream } from "./live";
 import { PROXY_PREFIX, filterProxied, proxyTarget, storeGet } from "./proxy";
@@ -231,6 +231,8 @@ export class AgentServer {
   private volatileCache = { at: 0, value: false };
   /** Passkey owners, sessions, the claim and invites */
   public readonly login: OwnerLogin;
+  /** The daily budget for refusals and failed sign-ins anyone can cause (see AuditBudget) */
+  public readonly auditBudget: AuditBudget;
   /** Step-up approvals */
   public readonly approvals: Approvals;
   /** The updater, over its socket */
@@ -252,7 +254,9 @@ export class AgentServer {
     this.audit = new AuditLog(nodePath(config, config.audit), { lockTimeoutMs: 0 });
     this.collect = new Collectors(config);
     this.live = new LiveHub(options.liveUpstream ?? this.storeEvents(), () => this.volatileForLive(), options.hubLimits ?? HUB_LIMITS);
+    this.auditBudget = new AuditBudget(this.audit, options.now ?? Date.now);
     this.login = new OwnerLogin(config, this.audit, {
+      budget: this.auditBudget,
       ownersChanged: () => {
         this.ownersRead = 0;
         this.currentOwners();
@@ -428,6 +432,8 @@ export class AgentServer {
         this.currentOwners();
         // Sessions past their time, or of an owner removed, end here
         this.login.sweep();
+        // Each kind's count of entries not written, once an hour
+        this.auditBudget.flush();
       } catch {
         // Retried at the next tick
       }
@@ -657,14 +663,19 @@ export class AgentServer {
       }
       if (this.refusals.collapsed.size >= COLLAPSED_PER_MINUTE) return void this.refusals.dropped++;
       this.refusals.collapsed.set(key, { owner, route, status, reason, repeats: 0 });
-    } else if (limit === "pinned") {
-      const perKey = (this.refusals.pinnedKeys.get(String(owner.keyHash)) ?? 0) + 1;
-      this.refusals.pinnedKeys.set(String(owner.keyHash), perKey);
-      if (perKey > PINNED_FAILURES_PER_KEY_PER_MINUTE || ++this.refusals.pinnedCount > PINNED_FAILURES_PER_MINUTE) return void this.refusals.dropped++;
     } else if (limit === "owner") {
       if (++this.refusals.ownerCount > OWNER_REFUSALS_PER_MINUTE) return void this.refusals.dropped++;
-    } else if (++this.refusals.count > REFUSALS_PER_MINUTE) {
-      return void this.refusals.dropped++;
+    } else {
+      // Unauthenticated (a pinned key is named, not proven): within the minute's limit, and the day's budget for its kind
+      const kind = `refused ${limit === "pinned" ? "naming a pinned key" : "unauthenticated"} ${status}: ${reason.slice(0, 120)}`;
+      if (limit === "pinned") {
+        const perKey = (this.refusals.pinnedKeys.get(String(owner.keyHash)) ?? 0) + 1;
+        this.refusals.pinnedKeys.set(String(owner.keyHash), perKey);
+        if (perKey > PINNED_FAILURES_PER_KEY_PER_MINUTE || ++this.refusals.pinnedCount > PINNED_FAILURES_PER_MINUTE) return this.auditBudget.miss(kind);
+      } else if (++this.refusals.count > REFUSALS_PER_MINUTE) {
+        return this.auditBudget.miss(kind);
+      }
+      if (!this.auditBudget.take(kind)) return;
     }
     this.audit.append({ owner, action: "refused", request: { method, path: url.slice(0, 256) }, result: status, detail: reason });
   }

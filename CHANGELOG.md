@@ -29,6 +29,8 @@
   page's own refreshes no longer keep it open, so an unattended tab is signed out.
 - New agent settings `maxConnections` (default 256) and `maxConnectionsPerAddress` (default 32) cap the connections
   and TLS handshakes the agent holds, in all and from one address.
+- The agent's audit log keeps the first 20 of each kind of unauthenticated refusal and failed sign-in a day and counts
+  the rest in an hourly `refused.count` entry, so a flood cannot write an entry per request.
 
 ## [5.14.0] - 2026-12-21
 
