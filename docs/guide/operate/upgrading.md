@@ -2,6 +2,10 @@
 
 What changes for a running network when its nodes move to 5.12.x and 5.13.x. Builds and the order to upgrade nodes in are in [How many nodes, consensus, builds and upgrades](nodes.md).
 
+## Networks below build 51103
+
+A node whose `build` is below `51103` logs a warning at start naming its build. Raise `build` to `51103` or later on every node: first upgrade every node to 5.11.3 or later, one at a time, keeping `build` as it is, then raise `build` on every node as described in [Builds](nodes.md#builds). A network that also moves to 5.13 can go straight to `51300` by following [Moving to build 51300](#moving-to-build-51300).
+
 ## Storage
 
 - The store answers only requests whose `Host` is loopback, its bind address (with `0.0.0.0` or `::`, each of this machine's addresses), this machine's host name, or the host name in `db.url`, such as a container or service name. From 5.12.1 the last two are added for you. Any other name a node or tool uses to reach the store, such as a reverse proxy, goes in `db.selfhost.allowHosts`. See [configuration](configuration.md).

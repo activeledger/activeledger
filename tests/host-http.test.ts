@@ -235,6 +235,21 @@ describe("Host HTTP listener (Activeledger)", () => {
     });
   });
 
+  describe("build notice at start", () => {
+    it("names the build and the level to raise it to when below 51103", () => {
+      const Host = host.constructor;
+      const notice = Host.transactionIdBuildNotice(51000);
+      expect(notice).to.contain("build 51000");
+      expect(notice).to.contain("raise build to 51103 or later");
+      expect(Host.transactionIdBuildNotice(0)).to.contain("build 0");
+    });
+
+    it("says nothing at 51103 or later", () => {
+      const Host = host.constructor;
+      for (const build of [51103, 51300, 51700]) expect(Host.transactionIdBuildNotice(build)).to.equal("");
+    });
+  });
+
   describe("CORS", () => {
     let savedCors: any;
     beforeEach(() => {

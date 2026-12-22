@@ -1156,6 +1156,24 @@ export class Host extends Home {
   }
 
   /**
+   * The start-up notice for a network whose build is below the level at
+   * which a signed transaction's id is the hash of `$tx` alone, or "" when
+   * the build is at or above it.
+   *
+   * @static
+   * @param {number} build the configured build
+   * @returns {string}
+   */
+  public static transactionIdBuildNotice(build: number): string {
+    const needed = ActiveCrypto.TransactionId.BUILD;
+    if (Number(build) >= needed) return "";
+    return (
+      `build ${build} is below ${needed}: raise build to ${needed} or later on every node ` +
+      `once every node runs 5.11.3 or later (see "Builds" and "Upgrading" in the operator guide)`
+    );
+  }
+
+  /**
    * Should this node run the P2P TCP server (`p2pStreamServer`)
    *
    * @private
@@ -1316,6 +1334,8 @@ export class Host extends Home {
 
     Host.checkTrustedProxies();
     warnAdminTokenNeeded();
+    const buildNotice = Host.transactionIdBuildNotice(ActiveOptions.get<number>("build", 0));
+    if (buildNotice) ActiveLogger.warn(buildNotice);
 
     if (Host.p2pServerWanted()) {
       // Start P2P TCP Server
