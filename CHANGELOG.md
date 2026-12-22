@@ -18,7 +18,8 @@
   (`read` reads as `read` and `entry`; `approve` also as `update` and `owners`).
 - `/o/updates/*` need the `update` role instead of `approve`; cancelling an approval takes `approve` or the action's
   role.
-- `owner.remove` and `owner.roles` are in the action windows' default list.
+- `owner.remove` and `owner.roles` are in the action windows' default list, always have the cancel window, and are
+  checked again against the current owners when they run.
 
 ### Fixed
 - **An unhandled rejection fails only the transaction it came from.** A contract phase written as

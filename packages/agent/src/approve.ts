@@ -183,9 +183,10 @@ export class Approvals {
    * any action (2 for break-glass when action windows are set), up to the
    * number of people with `approve` the node has: one owner cannot make a
    * second approver to stand in for another person. An `owner.remove` or
-   * `owner.roles` that takes `approve` from an owner needs the same, up to
-   * the number of people with `approve` other than that owner, so an
-   * approver who is lost can still be removed.
+   * `owner.roles` that takes `approve` from an owner needs the same, counting
+   * that owner among the people (their own grant counts as their consent),
+   * so no fewer approvals than configured can take an approver out. An
+   * approver who is lost and cannot be outvoted is removed on the host.
    */
   public threshold(action: string, params?: Record<string, unknown>): number {
     const own = this.config.approvalThresholds?.[action] ?? 1;
@@ -194,8 +195,7 @@ export class Approvals {
     const target = typeof params?.keyHash === "string" ? this.login.owners().find((o) => o.keyHash === params.keyHash) : undefined;
     const gives = roles.includes("approve") && (action === "owner.invite" || (action === "owner.roles" && !target?.roles.includes("approve")));
     const takes = !!target?.roles.includes("approve") && (action === "owner.remove" || (action === "owner.roles" && !roles.includes("approve")));
-    if (gives) return Math.max(own, Math.min(highest, this.approvers()));
-    if (takes) return Math.max(own, Math.min(highest, this.approvers(target!.keyHash)));
+    if (gives || takes) return Math.max(own, Math.min(highest, this.approvers()));
     return own;
   }
 
@@ -253,10 +253,10 @@ export class Approvals {
     return { refusal, breakGlass: false };
   }
 
-  /** The different people with the approve role (see people), leaving out the owner `except` */
-  private approvers(except?: string): number {
+  /** The different people with the approve role (see people) */
+  private approvers(): number {
     const owners = this.login.owners();
-    return peopleAmong(owners, owners.filter((o) => o.roles.includes("approve") && o.keyHash !== except).map((o) => o.keyHash));
+    return peopleAmong(owners, owners.filter((o) => o.roles.includes("approve")).map((o) => o.keyHash));
   }
 
   /**
@@ -274,6 +274,20 @@ export class Approvals {
     if (action === "owner.roles") after.push(params.roles as OwnerRole[]);
     if (!after.some((r) => r.includes("approve"))) return "this would leave no owner with the approve role";
     if (!after.some((r) => r.includes("owners"))) return "this would leave no owner with the owners role";
+    return undefined;
+  }
+
+  /**
+   * Why an approved owner change no longer fits the owners as they are now:
+   * the target's roles are not those the approval showed (`params.from`), or
+   * the change would now need more approvals than it was given.
+   */
+  private staleOwnerChange(record: ApprovalRecord): string | undefined {
+    if (record.action === "owner.roles") {
+      const target = this.login.owners().find((o) => o.keyHash === record.params.keyHash);
+      if ((target?.roles ?? []).join() !== (record.params.from as OwnerRole[]).join()) return "the owner's roles changed since this was approved";
+    }
+    if (this.threshold(record.action, record.params) > record.needed) return "the owners changed since this was approved, and it now needs more approvals";
     return undefined;
   }
 
@@ -483,7 +497,9 @@ export class Approvals {
     const people = this.people(record);
     if (people >= record.needed) {
       record.state = "approved";
-      record.applyAfter = new Date(nowMs + (record.needed > 1 ? record.cancelSeconds * 1000 : 0)).toISOString();
+      // A removal or role change always has the cancel window, so the owner it is about can see it and object
+      const windowed = record.needed > 1 || record.action === "owner.remove" || record.action === "owner.roles";
+      record.applyAfter = new Date(nowMs + (windowed ? record.cancelSeconds * 1000 : 0)).toISOString();
     }
     this.records.set(record.id, record);
     this.audit.append({
@@ -534,15 +550,19 @@ export class Approvals {
     const record = ready.record;
     if (UPDATER_ACTIONS.includes(record.action)) return error(409, `${record.action} is started from the Updates tab, which passes it to the updater`);
     let result: Record<string, unknown> = {};
+    if (OWNER_ACTIONS.includes(record.action)) {
+      const stale = this.ownerChangeRefusal(record.action, record.params) ?? this.staleOwnerChange(record);
+      if (stale) {
+        this.audit.append({ owner: { label: owner.label, keyHash: owner.keyHash, via: "session" }, action: "approval.refused", result: 409, detail: `${record.action}: ${stale}`.slice(0, 240) });
+        return error(409, `${stale}; begin a new approval`);
+      }
+    }
     if (record.action === "owner.invite") {
       const invite = this.login.createInvite(record.target, record.params.roles as OwnerRole[], record.id, record.owners[0].keyHash, Number(record.params.hours ?? INVITE_HOURS.max));
       if (!invite) return error(503, "too many invites open; wait for one to be used or to expire");
       result = { inviteCode: invite.code, inviteExpiresAt: invite.expiresAt };
     }
     if (record.action === "owner.remove" || record.action === "owner.roles") {
-      // The owners may have changed since begin: checked again on the owners as they are now
-      const refusal = this.ownerChangeRefusal(record.action, record.params);
-      if (refusal) return error(409, refusal);
       const keyHash = String(record.params.keyHash);
       if (record.action === "owner.remove") this.login.removeOwner(keyHash);
       else this.login.setRoles(keyHash, record.params.roles as OwnerRole[]);

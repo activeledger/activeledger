@@ -1033,9 +1033,15 @@ Owners asked for invite codes from the page and for basic permissions (read only
   the page takes it out of the address bar on load.
 - Decision: `owner.remove` and `owner.roles` are approval actions with the `owners` role, refused when they would leave
   no owner with `approve` or none with `owners`, checked at begin and at apply. Giving `approve` follows the invite rule
-  (highest threshold, capped at the approvers there are); taking it away, or removing an approver, is capped at the
-  approvers other than the target, so a lost approver can be removed. With two approvers either can remove the other;
-  this is an accepted trade, noted in the security page.
+  (highest threshold, capped at the approvers there are); taking it away, or removing an approver, needs the same,
+  with the target counted (their own grant is their consent), so no fewer approvals than configured can take an
+  approver out. A lost approver the rest cannot outvote is removed on the host. (A first version capped this at the
+  approvers other than the target; review found that let fewer approvals than configured remove an approver who could
+  still sign.)
+- Decision: `owner.remove` and `owner.roles` always get the cancel window, even with one approval needed.
+- Decision: at apply an owner change is checked against the owners as they are then: for `owner.roles` the target's
+  roles must still be `params.from`, and for every owner action the threshold computed now must not exceed the one the
+  approval was given; otherwise 409 and a new approval.
 - Decision: `owner.remove` and `owner.roles` join `owner.invite` in the action windows' default list.
 - Decision: the Owners card shows the last sign-in address redacted (IPv4 /16, IPv6 /32), from memory since the agent
   started; no address is written to disk for it.

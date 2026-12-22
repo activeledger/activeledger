@@ -91,7 +91,9 @@ In the Owners card, **Change** on an owner opens its roles. **Approve new roles*
 The rules for how many owners an action needs are those of [Two owners](signin.md#two-owners), counted over owners with `approve` only:
 
 - An `owner.invite` or `owner.roles` that **gives** `approve` needs the highest threshold configured for any action (2 when `actionWindows` is set), but never more than the number of different people with `approve`.
-- An `owner.remove`, or an `owner.roles` that **takes** `approve` away, needs the same, but never more than the number of people with `approve` **other than** that owner, so an approver whose device is lost can still be removed. With two approvers, either one can remove the other alone (after the cancel window, if the threshold is above 1). Choose `approvalThresholds` and `actionWindows` with that in mind.
+- An `owner.remove`, or an `owner.roles` that **takes** `approve` away, needs the same. The owner it is about counts among the people, and their own grant counts too, so they can consent to it. No fewer approvals than configured can take an approver out. If that number cannot be reached because an approver's device is lost, remove them on the host (see [Removing a passkey owner](signin.md#removing-a-passkey-owner)).
+- `owner.remove` and `owner.roles` always have the cancel window (`approvalCancelSeconds`), even when one approval is enough, so the owner they are about, or any other owner who may cancel, can see the change and cancel it.
+- An approved owner change is checked again when it runs. If the owner's roles are no longer those the approval showed, the owner is gone, or the change would now need more approvals (an approver was added, say), it is refused (409) and needs a new approval.
 - Other changes to roles, and invites without `approve`, need their own threshold (`approvalThresholds["owner.roles"]`, `["owner.invite"]`, 1 when not set).
 - If an approver loses `approve` (or is removed) after granting, while an approval waits in its cancel window, their grant no longer counts and the approval waits for another.
 

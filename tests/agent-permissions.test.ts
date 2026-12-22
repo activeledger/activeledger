@@ -407,10 +407,17 @@ describe("Node agent owner roles and invites", () => {
         const gives = await approve(rootCookie, root, { action: "owner.roles", target: "x", params: { keyHash: people.entry.keyHash, roles: ["entry", "approve"] } });
         expect(gives.body.approval).to.include({ needed: 2, state: "pending" });
         await call("/o/approve/cancel", { body: { id: gives.body.approval.id }, cookie: rootCookie });
-        // Taking approve from the other approver needs the people with approve other than them: one
+        // Taking approve from the other approver needs the full threshold too: no fewer approvals than configured
         const takes = await approve(rootCookie, root, { action: "owner.roles", target: "x", params: { keyHash: people.approve.keyHash, roles: ["read"] } });
-        expect(takes.body.approval).to.include({ needed: 1, state: "approved" });
+        expect(takes.body.approval).to.include({ needed: 2, state: "pending" });
         await call("/o/approve/cancel", { body: { id: takes.body.approval.id }, cookie: rootCookie });
+        const removes = await approve(rootCookie, root, { action: "owner.remove", target: "x", params: { keyHash: people.approve.keyHash } });
+        expect(removes.body.approval).to.include({ needed: 2, state: "pending" });
+        // The owner it is about can consent with their own grant, which counts as the second person
+        const consent = await approve(people.approve.cookie, people.approve.auth, { id: removes.body.approval.id });
+        expect(consent.body).to.include({ people: 2 });
+        expect(consent.body.approval.state).to.equal("approved");
+        await call("/o/approve/cancel", { body: { id: removes.body.approval.id }, cookie: rootCookie });
       } finally {
         config.approvalThresholds = {};
       }
@@ -467,6 +474,67 @@ describe("Node agent owner roles and invites", () => {
       expect(JSON.parse(fs.readFileSync(storeFile(), "utf8")).owners.map((o: any) => o.keyHash)).to.not.include(gone.keyHash);
       expect(audit().some((e) => e.action === "session.end" && e.owner.keyHash === gone.keyHash)).to.equal(true);
       expect(audit().some((e) => e.action === "owner.remove" && e.subject?.keyHash === gone.keyHash)).to.equal(true);
+    });
+
+    it("gives a removal or role change the cancel window even when one approval is enough", async () => {
+      config.approvalCancelSeconds = 30;
+      try {
+        const r = await approve(rootCookie, root, { action: "owner.roles", target: "x", params: { keyHash: people.none.keyHash, roles: ["read"] } });
+        expect(r.body.approval).to.include({ needed: 1, state: "approved" });
+        expect(Date.parse(r.body.approval.applyAfter)).to.be.greaterThan(Date.now() + 20_000);
+        const early = await call("/o/approve/apply", { body: { id: r.body.approval.id }, cookie: rootCookie });
+        expect(early.status).to.equal(409);
+        expect(early.body.error).to.include("cancel window");
+        offset += 31_000;
+        const later = await call("/o/approve/apply", { body: { id: r.body.approval.id }, cookie: rootCookie });
+        offset -= 31_000;
+        expect(later.status, JSON.stringify(later.body)).to.equal(200);
+        // An invite with one approval has none, as before
+        const inv = await approve(rootCookie, root, { action: "owner.invite", target: "quick" });
+        expect(Date.parse(inv.body.approval.applyAfter)).to.be.at.most(Date.now() + 1000);
+        await call("/o/approve/cancel", { body: { id: inv.body.approval.id }, cookie: rootCookie });
+      } finally {
+        config.approvalCancelSeconds = 0;
+      }
+    });
+
+    it("refuses an approved owner change when the owners changed between approval and apply", async () => {
+      const store = () => new PasskeyStore(storeFile());
+      // The target's roles changed on the host after the approval
+      const roles = await approve(rootCookie, root, { action: "owner.roles", target: "x", params: { keyHash: people.read.keyHash, roles: ["read"] } });
+      expect(roles.body.approval.state).to.equal("approved");
+      store().update((d) => void (d.owners.find((o) => o.keyHash === people.read.keyHash)!.roles = ["read", "entry", "update"]));
+      const stale = await call("/o/approve/apply", { body: { id: roles.body.approval.id }, cookie: rootCookie });
+      expect(stale.status).to.equal(409);
+      expect(stale.body.error).to.include("roles changed since this was approved");
+      expect(audit().at(-1)).to.deep.include({ action: "approval.refused", result: 409 });
+      store().update((d) => void (d.owners.find((o) => o.keyHash === people.read.keyHash)!.roles = ["read", "entry"]));
+      // Another approver was added after the approval: giving approve now needs more than it was given
+      config.approvalThresholds = { "test-noop": 3 };
+      try {
+        const gives = await approve(rootCookie, root, { action: "owner.roles", target: "x", params: { keyHash: people.owners.keyHash, roles: ["owners", "approve"] } });
+        expect(gives.body.approval).to.include({ needed: 2, state: "pending" });
+        expect((await approve(people.approve.cookie, people.approve.auth, { id: gives.body.approval.id })).body.approval.state).to.equal("approved");
+        store().update((d) => {
+          const o = d.owners.find((x) => x.keyHash === people.entry.keyHash)!;
+          o.roles = ["read", "entry", "approve"];
+          o.confirmedAt = new Date().toISOString();
+        });
+        const more = await call("/o/approve/apply", { body: { id: gives.body.approval.id }, cookie: rootCookie });
+        expect(more.status).to.equal(409);
+        expect(more.body.error).to.include("now needs more approvals");
+      } finally {
+        config.approvalThresholds = {};
+        store().update((d) => void (d.owners.find((x) => x.keyHash === people.entry.keyHash)!.roles = ["read", "entry"]));
+      }
+      // The target was removed on the host after the approval
+      // Begun by the owners owner (the root owner has used its approvals for the hour) and granted by an approver
+      const removal = await approve(people.owners.cookie, people.owners.auth, { action: "owner.remove", target: "x", params: { keyHash: people.none.keyHash } });
+      expect((await approve(people.approve.cookie, people.approve.auth, { id: removal.body.approval.id })).body.approval.state).to.equal("approved");
+      store().update((d) => void (d.owners = d.owners.filter((o) => o.keyHash !== people.none.keyHash)));
+      const gone = await call("/o/approve/apply", { body: { id: removal.body.approval.id }, cookie: people.owners.cookie });
+      expect(gone.status).to.equal(409);
+      expect(gone.body.error).to.include("no passkey owner has this key hash");
     });
 
     it("serves the Owners card's script, and the page loads it", async () => {
