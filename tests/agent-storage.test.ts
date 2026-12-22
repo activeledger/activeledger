@@ -139,7 +139,8 @@ describe("Node agent, store access", () => {
     const make = (over: Partial<{ enabled: boolean; volatile: boolean; keyFile: string }> = {}) => {
       const dir = tmp();
       const keyFile = path.join(dir, "storeview.key");
-      fs.writeFileSync(keyFile, SECRET);
+      fs.writeFileSync(keyFile, SECRET, { mode: 0o640 });
+      fs.chmodSync(keyFile, 0o640);
       return new StoreView({
         dbs: () => ({ activeledger: db("activeledger"), activeledgerevents: db("activeledgerevents") }),
         enabled: () => over.enabled ?? true,
@@ -165,6 +166,7 @@ describe("Node agent, store access", () => {
       let view: StoreView;
       let tamper = false;
       before(async () => {
+        clock = Date.now();
         view = make();
         server = http.createServer(async (req, res) => {
           const [p, q = ""] = String(req.url).split("?");
@@ -193,6 +195,24 @@ describe("Node agent, store access", () => {
         const wrong = await nodeViewGet(base, "cd".repeat(32), "/activeledger/s1");
         expect(wrong.status).to.equal(502);
         expect(wrong.body.error).to.include("refused this agent's signature");
+      });
+
+      it("explains a refusal the node gives before it checks the signature", async () => {
+        const said: Array<[number, string]> = [
+          [403, "the store view does not answer through a proxy (x-forwarded-for); the agent must use the node's own loopback address"],
+          [503, "the store view key is not used: owner/storeview.key can be read or written by others (mode 644); set it to 0640"],
+        ];
+        for (const [status, error] of said) {
+          const plain = http.createServer((_req, res) => (res.writeHead(status), res.end(JSON.stringify({ error }))));
+          await new Promise<void>((r) => plain.listen(0, "127.0.0.1", () => r()));
+          try {
+            const r = await nodeViewGet(`http://127.0.0.1:${(plain.address() as net.AddressInfo).port}`, SECRET, "/_all_dbs");
+            expect(r.status).to.equal(status === 403 ? 502 : 503);
+            expect(r.body.error).to.include(status === 403 ? "came through a proxy" : "can be read or written by others");
+          } finally {
+            await new Promise((r) => plain.close(r));
+          }
+        }
       });
 
       it("reads the Store panel through the view in node mode, with counts", async () => {

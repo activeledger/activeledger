@@ -23,9 +23,11 @@
 
 
 import * as http from "http";
+import * as https from "https";
 import * as net from "net";
 import { randomBytes } from "crypto";
 import { StoreViewAuth } from "@activeledger/activeutilities";
+import { MAX_RESPONSE_BYTES } from "./proxy";
 
 /**
  * How the agent reads the node's data (agent config `storage`):
@@ -137,6 +139,7 @@ export const STOREVIEW_KEY = "owner/storeview.key";
 
 /** What each refusal of the node's store view means, and what to set */
 const VIEW_STATUS: Record<number, string> = {
+  403: "the node refused a request that came through a proxy: set the agent's node to the node's own loopback address, such as http://127.0.0.1:5260",
   401: "the node refused this agent's signature: owner/storeview.key may have changed (the agent reads it again on the next request)",
   404: "the node's store view is off: set \"dashboard\": { \"storeView\": true } in the node config and restart or reload the node",
   429: "the node's store view is busy; try again in a moment",
@@ -150,7 +153,7 @@ const VIEW_STATUS: Record<number, string> = {
  * node's answer must carry its signature over that nonce, status and body,
  * or it is not used: the agent then knows it reads its own node.
  */
-export const nodeViewGet = (node: string, secret: string, path: string, timeoutMs = 10000, maxBytes = 4 * 1024 * 1024): Promise<{ status: number; body: any }> =>
+export const nodeViewGet = (node: string, secret: string, path: string, timeoutMs = 10000, maxBytes = MAX_RESPONSE_BYTES): Promise<{ status: number; body: any }> =>
   new Promise((resolve, reject) => {
     const base = new URL(node);
     const port = base.port || (base.protocol === "https:" ? "443" : "80");
@@ -158,7 +161,7 @@ export const nodeViewGet = (node: string, secret: string, path: string, timeoutM
     const time = Date.now();
     const nonce = randomBytes(16).toString("hex");
     const signature = StoreViewAuth.signRequest(secret, StoreViewAuth.audience(port), time, nonce, "GET", target);
-    const req = http.get(
+    const req = (base.protocol === "https:" ? https : http).get(
       { host: base.hostname.replace(/^\[|\]$/g, ""), port, path: target, timeout: timeoutMs, headers: { "x-storeview-time": String(time), "x-storeview-nonce": nonce, "x-storeview-signature": signature } },
       (res) => {
         const chunks: Buffer[] = [];
@@ -172,7 +175,16 @@ export const nodeViewGet = (node: string, secret: string, path: string, timeoutM
           const status = res.statusCode ?? 502;
           const raw = Buffer.concat(chunks);
           if (!StoreViewAuth.same(res.headers["x-storeview-reply"], StoreViewAuth.signReply(secret, nonce, status, raw))) {
-            const why = VIEW_STATUS[status];
+            let why = VIEW_STATUS[status];
+            // The node's own words for a key it will not use (shown, never trusted for anything else)
+            if (status === 503) {
+              try {
+                const said = JSON.parse(raw.toString("utf8"))?.error;
+                if (typeof said === "string" && said.startsWith("the store view key is not used:")) why = `the node ${said.slice(0, 300)}`;
+              } catch {
+                // The usual explanation
+              }
+            }
             if (why) return resolve({ status: status === 404 || status === 503 ? 503 : status === 429 ? 429 : 502, body: { error: why } });
             return reject(new Error("the node's answer is not signed with this agent's key"));
           }
