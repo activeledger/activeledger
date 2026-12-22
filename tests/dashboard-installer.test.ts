@@ -1,0 +1,537 @@
+import { expect } from "chai";
+import "mocha";
+import * as cp from "child_process";
+import * as crypto from "crypto";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+
+const repo = path.resolve(__dirname, "..");
+const SH = path.join(repo, "scripts/dashboard-install/install.sh");
+const PS1 = path.join(repo, "scripts/dashboard-install/install.ps1");
+const GEN = path.join(repo, "scripts/make-installer-release.mjs");
+const V = "5.15.0";
+const sha256 = (b: string | Buffer) => crypto.createHash("sha256").update(b).digest("hex");
+const canon = (v: any): any =>
+  Array.isArray(v) ? v.map(canon) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon(v[k])])) : v;
+const signerKey = () => crypto.generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "der" }).toString("base64");
+const KEY = signerKey();
+
+const baseConfig = (): any => ({
+  v: 1,
+  release: V,
+  os: "linux",
+  expires: new Date(Date.now() + 3600e3).toISOString(),
+  expectHost: "",
+  nodeDir: "/var/lib/activeledger/node",
+  nodeUser: "activeledger",
+  name: "Node A",
+  ownerLabel: "alice",
+  components: ["agent", "updater"],
+  claimHash: sha256("ABCD-EFGH-JKMN-PQRS-TVWX-YZ01"),
+  listen: { host: "127.0.0.1", port: 5265 },
+  tls: { mode: "off", hostnames: [], addresses: [], certFile: "", keyFile: "" },
+  windows: null,
+  thresholds: "one",
+  updates: { catalogUrl: "https://releases.example/catalog.json", signers: [{ id: "r1", key: KEY }], threshold: 1, firstInstall: true },
+  profile: null,
+});
+const encode = (c: any, raw?: string) => {
+  const json = raw ?? JSON.stringify(canon(c));
+  return { b64: Buffer.from(json, "utf8").toString("base64"), sha: sha256(Buffer.from(json, "utf8")) };
+};
+
+const SHIMS: Record<string, string> = {
+  id: `case "$*" in
+  -u) echo "\${SHIM_UID:-0}" ;;
+  "-u root"|"-u activeledger") echo "$REAL_UID" ;;
+  "-gn activeledger") echo nodegrp ;;
+  "-u al-agent") [ -f "$SHIM_STATE/al-agent" ] && echo "$REAL_UID" || exit 1 ;;
+  "-Gn al-agent") [ -f "$SHIM_STATE/al-agent" ] && echo al-agent || exit 1 ;;
+  *) exit 1 ;;
+esac`,
+  getent: `case "$1 $2" in
+  "passwd al-agent") [ -f "$SHIM_STATE/al-agent" ] && echo "al-agent:x:$REAL_UID:$REAL_GID::/:/usr/sbin/nologin" || exit 2 ;;
+  "group root"|"group nodegrp") echo "$2:x:$REAL_GID:" ;;
+  "group al-agent") [ -f "$SHIM_STATE/al-agent" ] && echo "al-agent:x:$REAL_GID:" || exit 2 ;;
+  *) exit 2 ;;
+esac`,
+  useradd: `touch "$SHIM_STATE/al-agent"`,
+  groupadd: `:`,
+  userdel: `rm -f "$SHIM_STATE/al-agent"`,
+  systemctl: `case "$1" in
+  is-enabled|is-active) [ -f "$SHIM_STATE/on-$3" ] ;;
+  enable) touch "$SHIM_STATE/on-$3" ;;
+  disable) rm -f "$SHIM_STATE/on-$3" ;;
+  *) : ;;
+esac`,
+  runuser: `echo "tls-info from the shim"`,
+  npm: `case "$1" in
+  root) echo "$SHIM_NPM_ROOT" ;;
+  pack) cp "$SHIM_TARBALLS/$(printf '%s' "$2" | tr -c 'A-Za-z0-9' _).tgz" "$4/" ;;
+  install) n=$(tar -xzOf "$4" package/package.json | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8")).name')
+    mkdir -p "$SHIM_NPM_ROOT/$n"; tar -xzOf "$4" package/package.json > "$SHIM_NPM_ROOT/$n/package.json" ;;
+  uninstall) rm -rf "$SHIM_NPM_ROOT/$3" ;;
+esac`,
+  curl: `exit 1`,
+  install: `skip=0
+for a in "$@"; do shift; if [ $skip = 1 ]; then skip=0; continue; fi; case $a in -o|-g) skip=1 ;; *) set -- "$@" "$a" ;; esac; done
+exec /usr/bin/install "$@"`,
+  chown: `:`,
+};
+
+/** A scratch root with a node folder, a shim folder first on PATH and fake npm tarballs */
+const makeWorld = () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "al-dash-install-"));
+  const root = path.join(tmp, "root");
+  for (const d of ["etc/systemd/system", "var/lib/activeledger/node", "var/log", "opt"]) fs.mkdirSync(path.join(root, d), { recursive: true, mode: 0o755 });
+  fs.chmodSync(path.join(root, "var/lib/activeledger"), 0o755);
+  fs.chmodSync(path.join(root, "var/lib/activeledger/node"), 0o755);
+  fs.writeFileSync(path.join(root, "var/lib/activeledger/node/config.json"), "{}");
+  fs.writeFileSync(path.join(root, "var/lib/activeledger/node/.identity"), "x");
+  const shim = path.join(tmp, "shim"), state = path.join(tmp, "state"), npmRoot = path.join(tmp, "npm-root"), tarballs = path.join(tmp, "tarballs");
+  for (const d of [shim, state, npmRoot, tarballs]) fs.mkdirSync(d);
+  const log = path.join(tmp, "shim.log");
+  for (const [name, body] of Object.entries(SHIMS)) {
+    fs.writeFileSync(path.join(shim, name), `#!/bin/sh\necho "${name} $*" >> "$SHIM_LOG"\n${body}\n`, { mode: 0o755 });
+  }
+  for (const pkg of ["@activeledger/activeagent", "@activeledger/activeupdate"]) {
+    const src = path.join(tmp, "src", pkg, "package");
+    fs.mkdirSync(src, { recursive: true });
+    fs.writeFileSync(path.join(src, "package.json"), JSON.stringify({ name: pkg, version: V }));
+    const file = path.join(tarballs, `${`${pkg}@${V}`.replace(/[^A-Za-z0-9]/g, "_")}.tgz`);
+    cp.execFileSync("tar", ["-czf", file, "-C", path.dirname(src), "package"]);
+  }
+  const env = (extra: Record<string, string> = {}) => ({
+    ...process.env,
+    PATH: `${shim}:${process.env.PATH}`,
+    AL_ROOT_PREFIX: root,
+    SHIM_LOG: log,
+    SHIM_STATE: state,
+    SHIM_NPM_ROOT: npmRoot,
+    SHIM_TARBALLS: tarballs,
+    REAL_UID: String(process.getuid!()),
+    REAL_GID: String(process.getgid!()),
+    ...extra,
+  });
+  const run = (script: string, args: string[], extra: Record<string, string> = {}) => {
+    const r = cp.spawnSync("sh", [script, ...args], { env: env(extra), encoding: "utf8" });
+    return { status: r.status, out: r.stdout, err: r.stderr };
+  };
+  return { tmp, root, log, npmRoot, tarballs, state, run };
+};
+
+/** Every path under a folder with its mode and bytes */
+const snapshot = (dir: string): string[] => {
+  const out: string[] = [];
+  const walk = (d: string) => {
+    for (const n of fs.readdirSync(d).sort()) {
+      const p = path.join(d, n), s = fs.lstatSync(p);
+      out.push(`${path.relative(dir, p)} ${s.mode.toString(8)} ${s.isFile() ? sha256(fs.readFileSync(p)) : ""}`);
+      if (s.isDirectory()) walk(p);
+    }
+  };
+  walk(dir);
+  return out;
+};
+
+const stamp = (w: ReturnType<typeof makeWorld>, extra: string[] = []) => {
+  const out = path.join(w.tmp, "release");
+  const wiz = path.join(w.tmp, "wizard");
+  fs.mkdirSync(wiz, { recursive: true });
+  fs.writeFileSync(path.join(wiz, "wizard.js"), `var RELEASE = /*RELEASE-BEGIN*/{"version":"0.0.0","stamped":false}/*RELEASE-END*/;\nvar A = 1;\n`);
+  fs.writeFileSync(path.join(wiz, "ui.js"), `document.title = "x";\n`);
+  fs.writeFileSync(
+    path.join(wiz, "index.html"),
+    `<!DOCTYPE html><html><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'"></head><body><script src="wizard.js"></script>\n<script src="ui.js"></script></body></html>\n`,
+  );
+  const r = cp.spawnSync("node", [GEN, "--version", V, "--out", out, "--packed", w.tarballs, "--wizard-dir", wiz, ...extra], { encoding: "utf8" });
+  return { status: r.status, out: r.stdout, err: r.stderr, dir: out, wiz };
+};
+
+describe("dashboard installer (install.sh)", function () {
+  this.timeout(60000);
+
+  it("parses with sh -n (shellcheck is run when it is on PATH)", function () {
+    expect(cp.spawnSync("sh", ["-n", SH]).status).to.equal(0);
+    const sc = cp.spawnSync("sh", ["-c", "command -v shellcheck"]);
+    if (sc.status === 0) expect(cp.spawnSync("shellcheck", ["-s", "sh", SH], { encoding: "utf8" }).status).to.equal(0);
+    else this.test!.title += " [shellcheck not installed: skipped]";
+  });
+
+  it("dry run plans users, folders, modes, packages and units, and writes nothing", () => {
+    const w = makeWorld();
+    const before = snapshot(w.root);
+    const c = encode(baseConfig());
+    const r = w.run(SH, ["--dry-run", "--config", c.b64, "--config-sha256", c.sha]);
+    expect(r.status, r.err).to.equal(0);
+    expect(r.err).to.match(/AL_ROOT_PREFIX is set/);
+    expect(r.err).to.match(/not a stamped release/);
+    expect(r.out).to.include(`config sha256 ${c.sha}`);
+    for (const line of [
+      "would create user al-agent",
+      "would create dir /etc/activeledger root:root 0755",
+      "unchanged dir /var/lib/activeledger",
+      "would create dir /var/lib/activeledger/node/owner activeledger:al-agent 2750",
+      "would create dir /var/lib/activeledger/node/agent al-agent:al-agent 0700",
+      "would create dir /var/lib/activeledger/agent-share al-agent:al-agent 0755",
+      "would create dir /opt/activeledger activeledger:nodegrp 0755",
+      "would create dir /var/lib/activeledger/update activeledger:nodegrp 0700",
+      "would install npm @activeledger/activeagent (no pin",
+      "would install npm @activeledger/activeupdate (no pin",
+      "would create file /etc/activeledger/agent.json root:al-agent 0640",
+      "would create file /etc/activeledger/update.json root:nodegrp 0640",
+      "would create file /etc/activeledger/updater.npmrc root:root 0644",
+      "would create file /etc/systemd/system/activeagent.service root:root 0644",
+      "would create file /etc/systemd/system/activeupdate.service root:root 0644",
+      "would run systemctl daemon-reload",
+      "would enable and start unit activeagent.service",
+    ])
+      expect(r.out).to.include(line);
+    expect(r.out).not.to.include("activeagent.socket");
+    expect(r.out).not.to.match(/enable and start unit activeupdate/);
+    expect(r.out).to.include('"rpId": "localhost"');
+    expect(r.out).to.include("ssh -L 5265:127.0.0.1:5265");
+    expect(snapshot(w.root)).to.deep.equal(before);
+    expect(fs.existsSync(w.log) ? fs.readFileSync(w.log, "utf8") : "").not.to.match(/^(useradd|install|chown|npm (pack|install))/m);
+  });
+
+  it("dry run with a port below 1024 plans the socket unit and the HTTPS claim link", () => {
+    const w = makeWorld();
+    const cfg = baseConfig();
+    cfg.components = ["agent"];
+    cfg.updates = null;
+    cfg.listen = { host: "192.168.1.10", port: 443 };
+    cfg.tls = { mode: "local-ca", hostnames: ["node.lan"], addresses: ["192.168.1.10"], certFile: "", keyFile: "" };
+    const c = encode(cfg);
+    const r = w.run(SH, ["--dry-run", "--config", c.b64, "--config-sha256", c.sha]);
+    expect(r.status, r.err).to.equal(0);
+    expect(r.out).to.include("would create file /etc/systemd/system/activeagent.socket root:root 0644");
+    expect(r.out).to.include("would enable and start unit activeagent.socket");
+    expect(r.out).to.include('"allowPrivateBind": true');
+    expect(r.out).to.include("https://node.lan/");
+    expect(r.out).not.to.include("agent-share");
+    expect(r.out).not.to.include("update.json");
+  });
+
+  it("accepts the configs the wizard makes (wizard.js plan)", () => {
+    const wizFile = path.join(repo, "docs/guide/dashboard/wizard/wizard.js");
+    const W = require(wizFile);
+    const pem = crypto.generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString();
+    const cases: Record<string, any>[] = [
+      { tlsMode: "off", components: "both", catalogUrl: "https://releases.example/catalog.json", updateSigners: pem, windowPreset: "weekdays", thresholds: "two" },
+      { tlsMode: "local-ca", components: "agent", listenHost: "192.168.1.10", port: "443", hostnames: "node.lan", addresses: "192.168.1.10" },
+    ];
+    for (const extra of cases) {
+      const a = { ...W.defaults("Europe/London"), name: "Node A", ...extra };
+      const p = W.plan(a, { now: Date.now(), claimHash: "a".repeat(64) });
+      expect(p.errors, JSON.stringify(p.errors)).to.equal(undefined);
+      const w = makeWorld();
+      const r = w.run(SH, ["--dry-run", "--config", p.b64, "--config-sha256", p.sha256]);
+      expect(r.status, r.err).to.equal(0);
+      expect(r.out).to.include(`config sha256 ${p.sha256}`);
+    }
+  });
+
+  describe("refusals", () => {
+    const refuse = (mutate: (c: any) => void, re: RegExp, opts: { raw?: string; extra?: Record<string, string>; real?: boolean; script?: string } = {}) => {
+      const w = makeWorld();
+      const cfg = baseConfig();
+      mutate(cfg);
+      const c = encode(cfg, opts.raw);
+      const r = w.run(opts.script ?? SH, [...(opts.real ? [] : ["--dry-run"]), "--config", c.b64, "--config-sha256", c.sha], opts.extra);
+      expect(r.status, r.out).not.to.equal(0);
+      expect(r.err).to.match(re);
+      return w;
+    };
+    it("a config hash mismatch", () => {
+      const w = makeWorld();
+      const c = encode(baseConfig());
+      const r = w.run(SH, ["--dry-run", "--config", c.b64, "--config-sha256", "0".repeat(64)]);
+      expect(r.status).to.equal(1);
+      expect(r.err).to.match(/config hash mismatch/);
+    });
+    it("bad base64", () => {
+      const w = makeWorld();
+      for (const bad of ["abc$(id)", "a", "%%%%"]) {
+        const r = w.run(SH, ["--dry-run", "--config", bad, "--config-sha256", "0".repeat(64)]);
+        expect(r.status).to.equal(1);
+        expect(r.err).to.match(/base64/);
+      }
+    });
+    it("unknown arguments and a missing hash", () => {
+      const w = makeWorld();
+      expect(w.run(SH, ["--dry-run", "--yes"]).err).to.match(/unknown argument/);
+      expect(w.run(SH, ["--dry-run", "--config", "e30="]).err).to.match(/both needed/);
+    });
+    it("an expired config", () => refuse((c) => (c.expires = new Date(Date.now() - 1000).toISOString()), /expired/));
+    it("an expiry more than 30 days ahead", () => refuse((c) => (c.expires = new Date(Date.now() + 31 * 86400e3).toISOString()), /more than 30 days/));
+    it("the wrong host", () => refuse((c) => (c.expectHost = "not-this-host-x9"), /is for host not-this-host-x9/));
+    it("not root", () => refuse(() => undefined, /run as root/, { real: true, extra: { SHIM_UID: "1000" } }));
+    it("an unstamped installer on a real run", () => refuse(() => undefined, /not a stamped release/, { real: true }));
+    it("the wrong release on a stamped installer", () => {
+      const w = makeWorld();
+      const s = stamp(w);
+      expect(s.status, s.err).to.equal(0);
+      const cfg = baseConfig();
+      cfg.release = "5.14.0";
+      const c = encode(cfg);
+      const r = w.run(path.join(s.dir, "activeledger-dashboard-install.sh"), ["--dry-run", "--config", c.b64, "--config-sha256", c.sha]);
+      expect(r.status).not.to.equal(0);
+      expect(r.err).to.match(/for release 5.14.0, this installer is 5.15.0/);
+    });
+    it("a node folder without .identity", () => {
+      const w = makeWorld();
+      fs.unlinkSync(path.join(w.root, "var/lib/activeledger/node/.identity"));
+      const c = encode(baseConfig());
+      const r = w.run(SH, ["--dry-run", "--config", c.b64, "--config-sha256", c.sha]);
+      expect(r.status).not.to.equal(0);
+      expect(r.err).to.match(/\.identity not found: install and run the node first/);
+    });
+    it("a /var/lib/activeledger writable by others", () => {
+      const w = makeWorld();
+      fs.chmodSync(path.join(w.root, "var/lib/activeledger"), 0o777);
+      const c = encode(baseConfig());
+      expect(w.run(SH, ["--dry-run", "--config", c.b64, "--config-sha256", c.sha]).err).to.match(/owned by root and not writable/);
+    });
+    it("non-canonical JSON and unknown keys", () => {
+      refuse(() => undefined, /not canonical/, { raw: JSON.stringify(canon(baseConfig()), null, 1) });
+      refuse((c) => (c.extra = 1), /unknown key config.extra/);
+    });
+    const hostile = ["a'b", "$(id)", "`id`", "a\nb", 'a"b', "a;b", "a$b"];
+    for (const h of hostile) {
+      it(`hostile name and label ${JSON.stringify(h)}`, () => {
+        refuse((c) => (c.name = h), /name must be/);
+        refuse((c) => (c.ownerLabel = h), /ownerLabel must be/);
+      });
+      it(`hostile node folder and host name ${JSON.stringify(h)}`, () => {
+        refuse((c) => (c.nodeDir = `/var/lib/${h}`), /nodeDir is not a plain absolute path/);
+        refuse(
+          (c) => {
+            c.tls = { mode: "local-ca", hostnames: [`node${h}.lan`], addresses: [], certFile: "", keyFile: "" };
+            c.listen.host = "192.168.1.10";
+          },
+          /hostnames\[0\] is not a lower-case host name/,
+        );
+        refuse((c) => (c.expectHost = `x${h}`), /expectHost is not a lower-case host name/);
+      });
+    }
+    it("other bad fields", () => {
+      refuse((c) => (c.nodeDir = "/var/lib/../etc"), /nodeDir/);
+      refuse((c) => (c.nodeUser = "root"), /nodeUser/);
+      refuse((c) => (c.listen.host = "8.8.8.8"), /listen.host/);
+      refuse((c) => (c.listen.host = "192.168.1.10"), /tls off the agent must listen on 127.0.0.1/);
+      refuse((c) => (c.listen.port = 70000), /listen.port/);
+      refuse((c) => (c.updates.catalogUrl = "http://x.example/c.json"), /https URL/);
+      refuse((c) => (c.updates.signers[0].key = Buffer.alloc(44).toString("base64")), /not an Ed25519 public key/);
+      refuse((c) => (c.updates.threshold = 2), /threshold must be/);
+      refuse((c) => (c.updates = null), /updates must be set exactly when/);
+      refuse((c) => (c.os = "windows"), /not linux/);
+      refuse((c) => (c.windows = { timezone: "Mars/Base", windows: [{ days: ["Mon"], hours: "09:00-17:00" }] }), /time zone/);
+    });
+  });
+
+  it("a shimmed real run, a second run that changes nothing, a changed config, and uninstall", () => {
+    const w = makeWorld();
+    const s = stamp(w);
+    expect(s.status, s.err).to.equal(0);
+    const script = path.join(s.dir, "activeledger-dashboard-install.sh");
+    const cfg = baseConfig();
+    const c = encode(cfg);
+    const args = ["--config", c.b64, "--config-sha256", c.sha];
+    const r1 = w.run(script, args);
+    expect(r1.status, r1.err + r1.out).to.equal(0);
+    expect(r1.out).to.include("install npm @activeledger/activeagent@5.15.0");
+    const at = (p: string) => path.join(w.root, p);
+    const agent = JSON.parse(fs.readFileSync(at("etc/activeledger/agent.json"), "utf8"));
+    expect(agent).to.deep.include({ enabled: true, nodeDir: "/var/lib/activeledger/node", host: "127.0.0.1", port: 5265, allowPrivateBind: false, claimHash: cfg.claimHash, rpId: "localhost" });
+    expect(agent.origins).to.deep.equal(["http://localhost:5265"]);
+    expect(agent.approvalThresholds).to.deep.equal({});
+    expect(agent.updater).to.equal("/run/activeledger/update.sock");
+    expect(agent.updaterPasskeys).to.equal("/var/lib/activeledger/agent-share/passkeys.json");
+    const upd = JSON.parse(fs.readFileSync(at("etc/activeledger/update.json"), "utf8"));
+    expect(upd.enabled).to.equal(false);
+    expect(upd.nodeId).to.equal("");
+    expect(upd.approvals.approvers).to.deep.equal([]);
+    expect(upd.approvals.thresholds).to.deep.equal({ update: 1, rollback: 1 });
+    expect(upd.firstInstall).to.deep.equal(["engine"]);
+    expect(upd.components).to.deep.equal({ engine: { package: "@activeledger/activeledger" } });
+    expect(upd.catalog.minVersions).to.deep.equal({ engine: V });
+    expect(upd.catalog.signers[0].publicPem).to.include("BEGIN PUBLIC KEY");
+    expect(crypto.createPublicKey(upd.catalog.signers[0].publicPem).export({ type: "spki", format: "der" }).toString("base64")).to.equal(KEY);
+    expect(upd.node.logFormat).to.equal("json");
+    expect(upd.node.stop[0]).to.match(/\/systemctl$/);
+    expect(upd.health.logFailCodes).to.deep.equal(["EADDRINUSE"]);
+    expect(upd.registryExtraHosts).to.deep.equal(["codeload.github.com"]);
+    expect(fs.readFileSync(at("etc/activeledger/updater.npmrc"), "utf8")).to.equal("registry=https://registry.npmjs.org/\n");
+    const unit = fs.readFileSync(at("etc/systemd/system/activeagent.service"), "utf8");
+    expect(unit).to.include(`ExecStart=${process.execPath} ${w.npmRoot}/@activeledger/activeagent/lib/index.js start --config /etc/activeledger/agent.json`);
+    for (const l of ["User=al-agent", "Group=al-agent", "NoNewPrivileges=yes", "CapabilityBoundingSet=\n", "ProtectSystem=strict", "ReadWritePaths=/var/lib/activeledger/node/agent /var/lib/activeledger/agent-share", "PrivateTmp=yes"])
+      expect(unit).to.include(l);
+    const uunit = fs.readFileSync(at("etc/systemd/system/activeupdate.service"), "utf8");
+    for (const l of ["User=activeledger", "Group=nodegrp", "SupplementaryGroups=al-agent", "RuntimeDirectory=activeledger", `Environment=XDG_RUNTIME_DIR=/run/user/${process.getuid!()}`, "ReadWritePaths=/opt/activeledger /var/lib/activeledger/update /run/activeledger"])
+      expect(uunit).to.include(l);
+    expect(fs.statSync(at("etc/activeledger/agent.json")).mode & 0o7777).to.equal(0o640);
+    expect(fs.statSync(at("var/lib/activeledger/node/owner")).mode & 0o7777).to.equal(0o2750);
+    expect(fs.statSync(at("var/lib/activeledger/node/agent")).mode & 0o7777).to.equal(0o700);
+    expect(fs.statSync(at("var/lib/activeledger/update")).mode & 0o7777).to.equal(0o700);
+    expect(fs.statSync(at("var/log/activeledger-dashboard-install.log")).mode & 0o777).to.equal(0o600);
+    const manifest = fs.readFileSync(at("var/lib/activeledger/.dashboard-install/manifest"), "utf8").trim().split("\n");
+    expect(manifest).to.have.members([
+      "user al-agent",
+      "dir /etc/activeledger",
+      "dir /var/lib/activeledger/agent-share",
+      "dir /opt/activeledger",
+      "dir /var/lib/activeledger/update",
+      "npm @activeledger/activeagent",
+      "npm @activeledger/activeupdate",
+      "file /etc/activeledger/agent.json",
+      "file /etc/systemd/system/activeagent.service",
+      "file /etc/activeledger/update.json",
+      "file /etc/activeledger/updater.npmrc",
+      "file /etc/systemd/system/activeupdate.service",
+    ]);
+    expect(fs.statSync(at("var/lib/activeledger/.dashboard-install/manifest")).mode & 0o777).to.equal(0o600);
+    const log1 = fs.readFileSync(w.log, "utf8");
+    expect(log1).to.include("useradd --system --no-create-home --shell /usr/sbin/nologin --user-group al-agent");
+    expect(log1).to.include("systemctl enable --now activeagent.service");
+    expect(log1).not.to.include("enable --now activeupdate");
+
+    const r2 = w.run(script, args);
+    expect(r2.status, r2.err).to.equal(0);
+    const changes = r2.out.split("\n").filter((l) => /^\+ \S+ /.test(l) && !/^\+ \S+ unchanged /.test(l));
+    expect(changes).to.deep.equal([]);
+    expect(r2.out).to.include("Everything was already in place");
+
+    cfg.thresholds = "two";
+    const c3 = encode(cfg);
+    const r3 = w.run(script, ["--config", c3.b64, "--config-sha256", c3.sha]);
+    expect(r3.status, r3.err).to.equal(0);
+    expect(r3.out).to.match(/replace file \/etc\/activeledger\/agent.json .*bak-/);
+    expect(r3.out).to.include("restart unit activeagent.service");
+    const baks = fs.readdirSync(at("etc/activeledger")).filter((f) => f.startsWith("agent.json.bak-"));
+    expect(baks).to.have.length(1);
+    expect(JSON.parse(fs.readFileSync(at(`etc/activeledger/${baks[0]}`), "utf8")).approvalThresholds).to.deep.equal({});
+    expect(JSON.parse(fs.readFileSync(at("etc/activeledger/agent.json"), "utf8")).approvalThresholds).to.deep.equal({ update: 2, rollback: 2, "build.raise": 2, "config.change": 2 });
+
+    fs.writeFileSync(at("var/lib/activeledger/node/agent/audit.jsonl"), "{}\n");
+    const dry = snapshot(w.root);
+    const ud = w.run(script, ["--uninstall", "--dry-run"]);
+    expect(ud.status, ud.err).to.equal(0);
+    expect(snapshot(w.root)).to.deep.equal(dry);
+    const u = w.run(script, ["--uninstall"]);
+    expect(u.status, u.err).to.equal(0);
+    for (const gone of ["etc/activeledger/agent.json", "etc/activeledger/update.json", "etc/systemd/system/activeagent.service", "etc/systemd/system/activeupdate.service", "var/lib/activeledger/.dashboard-install", "opt/activeledger", "var/lib/activeledger/update", "var/lib/activeledger/agent-share"])
+      expect(fs.existsSync(at(gone)), gone).to.equal(false);
+    expect(fs.existsSync(path.join(w.npmRoot, "@activeledger/activeagent"))).to.equal(false);
+    for (const kept of ["var/lib/activeledger/node", "var/lib/activeledger/node/owner", "var/lib/activeledger/node/agent/audit.jsonl", "var/lib/activeledger/node/.identity", `etc/activeledger/${baks[0]}`])
+      expect(fs.existsSync(at(kept)), kept).to.equal(true);
+    expect(u.out).to.include("kept dir /etc/activeledger: not empty");
+    const log = fs.readFileSync(w.log, "utf8");
+    expect(log).to.include("systemctl disable --now activeagent.service");
+    expect(log).to.include("userdel al-agent");
+    expect(w.run(script, ["--uninstall"]).out).to.include("nothing is removed");
+  });
+});
+
+describe("dashboard installer (install.ps1, static checks only: pwsh is not installed here)", () => {
+  const ps = fs.readFileSync(PS1, "utf8");
+  it("takes the documented parameters and checks the hash, expiry, host and release", () => {
+    for (const p of ["[string]$Config", "[string]$ConfigSha256", "[switch]$DryRun", "[switch]$Uninstall"]) expect(ps).to.include(p);
+    expect(ps).to.include("config hash mismatch");
+    expect(ps).to.include("has expired");
+    expect(ps).to.include("more than 30 days ahead");
+    expect(ps).to.include("GetHostName()");
+    expect(ps).to.include("this installer is not a stamped release");
+    expect(ps).to.include("$c.os -cne 'windows'");
+    expect(ps).to.match(/# RELEASE-PINS-BEGIN\n\$AlReleaseVersion = '0\.0\.0'\n# RELEASE-PINS-END/);
+  });
+  it("never evaluates strings and registers no service", () => {
+    expect(ps).not.to.match(/Invoke-Expression|\biex\b|New-Service|sc\.exe|Start-Process/i);
+    expect(ps).to.include("not supported or tested");
+  });
+});
+
+describe("make-installer-release", function () {
+  this.timeout(60000);
+
+  it("stamps pins, hashes and the single-file page", () => {
+    const w = makeWorld();
+    const s = stamp(w);
+    expect(s.status, s.err).to.equal(0);
+    const sh = fs.readFileSync(path.join(s.dir, "activeledger-dashboard-install.sh"), "utf8");
+    const integ = (pkg: string) => "sha512-" + crypto.createHash("sha512").update(fs.readFileSync(path.join(w.tarballs, `${`${pkg}@${V}`.replace(/[^A-Za-z0-9]/g, "_")}.tgz`))).digest("base64");
+    expect(sh).to.include(`AL_RELEASE_VERSION='${V}'`);
+    expect(sh).to.include(`AL_PIN_AGENT='@activeledger/activeagent@${V} ${integ("@activeledger/activeagent")}'`);
+    expect(sh).to.include(`AL_PIN_UPDATER='@activeledger/activeupdate@${V} ${integ("@activeledger/activeupdate")}'`);
+    expect(cp.spawnSync("sh", ["-n", path.join(s.dir, "activeledger-dashboard-install.sh")]).status).to.equal(0);
+    expect(fs.readFileSync(path.join(s.dir, "activeledger-dashboard-install.ps1"), "utf8")).to.include(`$AlReleaseVersion = '${V}'`);
+    const md = fs.readFileSync(path.join(s.dir, "RELEASE-HASHES.md"), "utf8");
+    const rows = [...md.matchAll(/^\| (\S+) \| ([0-9a-f]{64}) \|$/gm)];
+    expect(rows.map((m) => m[1])).to.have.members(["activeledger-dashboard-install.sh", "activeledger-dashboard-install.ps1", "activeledger-dashboard-wizard.js", "activeledger-dashboard-wizard.html"]);
+    for (const [, f, h] of rows) expect(sha256(fs.readFileSync(path.join(s.dir, f))), f).to.equal(h);
+    const wiz = fs.readFileSync(path.join(s.dir, "activeledger-dashboard-wizard.js"), "utf8");
+    const rel = JSON.parse(/\/\*RELEASE-BEGIN\*\/(.*?)\/\*RELEASE-END\*\//.exec(wiz)![1]);
+    expect(rel).to.deep.equal({ version: V, stamped: true, sh: { sha256: sha256(sh), sig: false }, ps1: { sha256: rows.find((m) => m[1].endsWith(".ps1"))![2], sig: false }, signerPem: "" });
+    const html = fs.readFileSync(path.join(s.dir, "activeledger-dashboard-wizard.html"), "utf8");
+    expect(html).not.to.match(/<script[^>]*src=/);
+    const inline = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+    expect(inline).to.have.length(2);
+    expect(inline[0]).to.equal(wiz);
+    const csp = /script-src ([^;"]+)/.exec(html)![1].trim().split(" ");
+    expect(csp).to.deep.equal(inline.map((b) => `'sha256-${crypto.createHash("sha256").update(b).digest("base64")}'`));
+    expect(fs.readFileSync(path.join(s.wiz, "wizard.js"), "utf8")).to.include(`"stamped":false`);
+  });
+
+  it("signs with --sign-key, verifiable with openssl, and never prints the key", () => {
+    const w = makeWorld();
+    const kp = crypto.generateKeyPairSync("ed25519");
+    const keyFile = path.join(w.tmp, "signer.pem");
+    const pem = kp.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+    fs.writeFileSync(keyFile, pem, { mode: 0o600 });
+    const s = stamp(w, ["--sign-key", keyFile, "--stamp-docs"]);
+    expect(s.status, s.err).to.equal(0);
+    const body = pem.split("\n")[1];
+    for (const o of [s.out, s.err]) {
+      expect(o).not.to.include("PRIVATE KEY");
+      expect(o).not.to.include(body);
+    }
+    const f = path.join(s.dir, "activeledger-dashboard-install.sh");
+    const sig = fs.readFileSync(`${f}.sig`);
+    expect(crypto.verify(null, fs.readFileSync(f), kp.publicKey, sig)).to.equal(true);
+    const rel = JSON.parse(/\/\*RELEASE-BEGIN\*\/(.*?)\/\*RELEASE-END\*\//.exec(fs.readFileSync(path.join(s.wiz, "wizard.js"), "utf8"))![1]);
+    expect(rel.sh.sig).to.equal(true);
+    expect(rel.signerPem).to.equal(kp.publicKey.export({ type: "spki", format: "pem" }).toString());
+    const pub = path.join(w.tmp, "k.pem");
+    fs.writeFileSync(pub, rel.signerPem);
+    const v = cp.spawnSync("openssl", ["pkeyutl", "-verify", "-pubin", "-inkey", pub, "-rawin", "-in", f, "-sigfile", `${f}.sig`], { encoding: "utf8" });
+    if (v.error) return; // openssl missing
+    expect(v.status, v.stderr).to.equal(0);
+  });
+
+  it("refuses a bad key without echoing it", () => {
+    const w = makeWorld();
+    const keyFile = path.join(w.tmp, "bad.pem");
+    fs.writeFileSync(keyFile, "-----BEGIN PRIVATE KEY-----\nSECRETSECRETSECRET\n-----END PRIVATE KEY-----\n");
+    const s = stamp(w, ["--sign-key", keyFile]);
+    expect(s.status).to.equal(1);
+    expect(s.err + s.out).not.to.include("SECRETSECRET");
+  });
+
+  it("refuses a missing package or a wrong version", () => {
+    const w = makeWorld();
+    fs.unlinkSync(path.join(w.tarballs, fs.readdirSync(w.tarballs).find((f) => f.includes("activeupdate"))!));
+    const s = stamp(w);
+    expect(s.status).to.equal(1);
+    expect(s.err).to.match(/no tarball for @activeledger\/activeupdate/);
+    const w2 = makeWorld();
+    const r = cp.spawnSync("node", [GEN, "--version", "5.16.0", "--out", path.join(w2.tmp, "o"), "--packed", w2.tarballs, "--wizard-dir", w2.tmp], { encoding: "utf8" });
+    expect(r.status).to.equal(1);
+    expect(r.stderr).to.match(/need exactly one tarball at 5.16.0, found 5.15.0/);
+    const lock = path.join(w2.tmp, "lock.json");
+    fs.writeFileSync(lock, JSON.stringify({ "@activeledger/activeagent": { version: "5.14.0", integrity: "sha512-x" } }));
+    const r2 = cp.spawnSync("node", [GEN, "--version", V, "--out", path.join(w2.tmp, "o"), "--lock", lock, "--wizard-dir", w2.tmp], { encoding: "utf8" });
+    expect(r2.status).to.equal(1);
+    expect(r2.stderr).to.match(/is 5.14.0 in/);
+  });
+});
