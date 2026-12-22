@@ -37,6 +37,8 @@ import { NetworkHarness, NetworkNode } from "./harness";
 // A node that gave up a transaction looks again 1, 3, 7, 15 and 30 s later;
 // the first look that finds the network's commit can be the one at 7 s
 const HEAL_MS = Number(process.env.HEAL_MS || 12000);
+/** How long a client waits for its answer (20 s by default) */
+const SUBMIT_TIMEOUT_MS = Number(process.env.SUBMIT_TIMEOUT_MS || 20000);
 const ROUNDS = Number(process.env.DIVERGENCE_ROUNDS || 6);
 const SEEDS = (process.env.DIVERGENCE_SEEDS || "7,19,31").split(",").map(Number);
 /** DIVERGENCE_ONLY=3,5 runs only those steps */
@@ -84,7 +86,7 @@ async function main(): Promise<number> {
         $o: { [users[t].streamId]: { ...payload, writeData: write } },
         ...(write ? { $data: true } : {}),
       };
-      const r = await submit(nodes[n].baseUrl, { $tx, $sigs: { [users[f].streamId]: users[f].keyPair.sign($tx) } }).catch((e) => ({ error: String(e) }));
+      const r = await submit(nodes[n].baseUrl, { $tx, $sigs: { [users[f].streamId]: users[f].keyPair.sign($tx) } }, SUBMIT_TIMEOUT_MS).catch((e) => ({ error: String(e) }));
       if (committed(r) && r.$umid) umids.push(r.$umid);
       return r;
     };
