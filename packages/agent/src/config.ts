@@ -104,8 +104,6 @@ export interface AgentConfig {
   maxConnections: number;
   /** Connections (and TLS handshakes) held at once from one client address key (an IPv6 prefix, see ipv6PrefixBits); four times this for an address with a live passkey session; loopback and trusted proxies are bounded by their pools instead */
   maxConnectionsPerAddress: number;
-  /** Of maxConnections, kept for exact addresses with a live passkey session once the rest are taken */
-  reservedConnections: number;
   /** Of maxConnections, kept for loopback and trusted proxies once the rest are taken; nothing else can use them */
   localConnections: number;
   /** IPv6 clients are counted by this prefix (one /64 is usually one site), for the connection and sign-in limits; IPv4 by the whole address */
@@ -174,7 +172,6 @@ export const AGENT_DEFAULTS: AgentConfig = {
   tls: TLS_DEFAULTS,
   maxConnections: 1024,
   maxConnectionsPerAddress: 32,
-  reservedConnections: 64,
   localConnections: 32,
   ipv6PrefixBits: 64,
   ipv6AggregateBits: 48,
@@ -234,10 +231,9 @@ export const loginConfigRefusal = (config: AgentConfig): string | undefined => {
   if (!Number.isInteger(config.maxConnectionsPerAddress) || config.maxConnectionsPerAddress < 1 || config.maxConnectionsPerAddress > config.maxConnections) {
     return "maxConnectionsPerAddress must be a whole number from 1 to maxConnections";
   }
-  for (const k of ["reservedConnections", "localConnections"] as const) {
-    if (!Number.isInteger(config[k]) || config[k] < 0) return `${k} must be a whole number from 0`;
+  if (!Number.isInteger(config.localConnections) || config.localConnections < 0 || config.localConnections >= config.maxConnections) {
+    return "localConnections must be a whole number from 0 to less than maxConnections";
   }
-  if (config.reservedConnections + config.localConnections >= config.maxConnections) return "reservedConnections and localConnections together must be less than maxConnections";
   if (!Number.isInteger(config.ipv6PrefixBits) || config.ipv6PrefixBits < 32 || config.ipv6PrefixBits > 128) return "ipv6PrefixBits must be a whole number from 32 to 128";
   if (!Number.isInteger(config.ipv6AggregateBits) || config.ipv6AggregateBits < 16 || config.ipv6AggregateBits > config.ipv6PrefixBits) {
     return "ipv6AggregateBits must be a whole number from 16 to ipv6PrefixBits";

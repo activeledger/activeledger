@@ -970,4 +970,8 @@ network. What it asked for, as built:
   how fast new addresses arrive. Kept: per-address begin, finish and failure limits, the challenge cap with half for
   known sources, and the failure table's oldest-first eviction, counted. The flood tests still hold: a million
   begins leave a known and (the next minute) a fresh owner able to sign in, and a full table locks out no new address.
+- Decision: the reserved connection pool (`reservedConnections`, 64) is removed. Kept: the local pool for loopback
+  and trusted proxies, `maxConnections`, the per-address cap (four times for an exact address with a live session),
+  the per-/48 cap, connection lifetimes and `maxRequestsPerSocket`. With the general pool full, a signed-in owner's
+  new connection waits like any other; `allowFrom` is the control for a reachable address.
 

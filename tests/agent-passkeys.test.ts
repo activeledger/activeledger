@@ -1230,8 +1230,8 @@ describe("Node agent passkeys and approvals", () => {
     it("refuses connection limits it cannot use", () => {
       expect(loginConfigRefusal({ ...AGENT_DEFAULTS, maxConnections: 0 })).to.include("maxConnections");
       expect(loginConfigRefusal({ ...AGENT_DEFAULTS, maxConnectionsPerAddress: 2000 })).to.include("maxConnectionsPerAddress");
-      expect(loginConfigRefusal({ ...AGENT_DEFAULTS, maxConnections: 10, maxConnectionsPerAddress: 10, reservedConnections: 2, localConnections: 2 })).to.equal(undefined);
-      expect(loginConfigRefusal({ ...AGENT_DEFAULTS, reservedConnections: 1000 })).to.include("reservedConnections");
+      expect(loginConfigRefusal({ ...AGENT_DEFAULTS, maxConnections: 10, maxConnectionsPerAddress: 10, localConnections: 2 })).to.equal(undefined);
+      expect(loginConfigRefusal({ ...AGENT_DEFAULTS, localConnections: 1024 })).to.include("localConnections");
       expect(loginConfigRefusal({ ...AGENT_DEFAULTS, localConnections: -1 })).to.include("localConnections");
       expect(loginConfigRefusal({ ...AGENT_DEFAULTS, ipv6PrefixBits: 16 })).to.include("ipv6PrefixBits");
       expect(loginConfigRefusal({ ...AGENT_DEFAULTS, ipv6AggregateBits: 80 })).to.include("ipv6AggregateBits");
@@ -1275,7 +1275,7 @@ describe("Node agent passkeys and approvals", () => {
     });
 
     it("caps one IPv6 /64 however many addresses it uses, and one IPv4 address, and frees a place when one closes", () => {
-      const agent = agentWith({ maxConnections: 100, maxConnectionsPerAddress: 3, reservedConnections: 10 });
+      const agent = agentWith({ maxConnections: 100, maxConnectionsPerAddress: 3 });
       const v6 = Array.from({ length: 5 }, (_, i) => fake(`2001:db8:1:2::${i + 1}`));
       expect(v6.map((s) => agent.limitConnection(s))).to.deep.equal([true, true, true, false, false]);
       expect(agent.limitConnection(fake("2001:db8:1:3::1"))).to.equal(true);
@@ -1285,8 +1285,8 @@ describe("Node agent passkeys and approvals", () => {
       expect(agent.limitConnection(fake("2001:db8:1:2::77"))).to.equal(true);
     });
 
-    it("keeps reserved places for addresses with a live session and local places for loopback and proxies, each with its own cap", () => {
-      const agent = agentWith({ maxConnections: 30, maxConnectionsPerAddress: 2, reservedConnections: 6, localConnections: 4, trustedProxies: ["127.0.0.1"] });
+    it("gives an address with a live session four times the per-address cap, and loopback and proxies local places of their own", () => {
+      const agent = agentWith({ maxConnections: 30, maxConnectionsPerAddress: 2, localConnections: 4, trustedProxies: ["127.0.0.1"] });
       const a = agent as any;
       const value = "v".repeat(43);
       const idHash = createHash("sha256").update(value).digest("hex");
@@ -1296,20 +1296,13 @@ describe("Node agent passkeys and approvals", () => {
       expect(knownGeneral.filter(Boolean)).to.have.length(8);
       // Another address in the same /64 is not known: the prefix is already past its own cap
       expect(agent.limitConnection(fake("2001:db8:ffff:1::6"))).to.equal(false);
-      // Many /64s fill the general pool (30 - 6 - 4 = 20; 8 are the known address's)
+      // Many /64s fill the general pool (30 - 4 = 26; 8 are the known address's)
       const flood = Array.from({ length: 40 }, (_, i) => agent.limitConnection(fake(`2001:db8:${i.toString(16)}::1`)));
-      expect(flood.filter(Boolean)).to.have.length(12);
+      expect(flood.filter(Boolean)).to.have.length(18);
       expect(agent.limitConnection(fake("198.51.100.4"))).to.equal(false);
-      // A second known address takes reserved places, at most maxConnectionsPerAddress of them
+      // With the general pool full, a known address waits like any other; loopback and the proxy still have their own places
       a.markKnown("198.51.100.77", `__Host-al-session=${"w".repeat(43)}; Path=/`);
-      expect([1, 2, 3].map(() => agent.limitConnection(fake("198.51.100.77")))).to.deep.equal([true, true, false]);
-      // Known sources fill the reserved pool; loopback and the proxy still have their own places
-      for (let i = 0; i < 8; i++) {
-        a.markKnown(`192.0.2.${i}`, `__Host-al-session=${String(i).repeat(43)}; Path=/`);
-        agent.limitConnection(fake(`192.0.2.${i}`));
-      }
-      expect(a.pools.reserved).to.equal(6);
-      expect(agent.limitConnection(fake("192.0.2.200"))).to.equal(false);
+      expect(agent.limitConnection(fake("198.51.100.77"))).to.equal(false);
       expect([agent.limitConnection(fake("::1")), agent.limitConnection(fake("::ffff:127.0.0.1")), agent.limitConnection(fake("127.0.0.1")), agent.limitConnection(fake("127.0.0.1"))]).to.deep.equal([true, true, true, true]);
       expect(agent.limitConnection(fake("127.0.0.1"))).to.equal(false);
       // The session ends (sign out, expiry or the owner removed all go through this hook): the address is no longer known
@@ -1399,7 +1392,7 @@ describe("Node agent passkeys and approvals", () => {
     });
 
     it("caps one IPv6 /48 however many /64s it uses", () => {
-      const agent = agentWith({ maxConnections: 1000, maxConnectionsPerAddress: 4, maxConnectionsPerAggregate: 10, reservedConnections: 10 });
+      const agent = agentWith({ maxConnections: 1000, maxConnectionsPerAddress: 4, maxConnectionsPerAggregate: 10 });
       const from48 = Array.from({ length: 20 }, (_, i) => agent.limitConnection(fake(`2001:db8:7:${i.toString(16)}::1`)));
       expect(from48.filter(Boolean)).to.have.length(10);
       expect(agent.limitConnection(fake("2001:db8:8::1"))).to.equal(true);
@@ -1459,11 +1452,11 @@ describe("Node agent passkeys and approvals", () => {
     });
 
     it("closes connections past the pools on a real socket", async () => {
-      const { agent, port } = await start({ maxConnections: 3, maxConnectionsPerAddress: 2, reservedConnections: 1, localConnections: 1 });
+      const { agent, port } = await start({ maxConnections: 3, maxConnectionsPerAddress: 2, localConnections: 1 });
       try {
         const a = await open(port, 4);
-        // Loopback: the one general place and the one local place
-        expect(a.closed).to.deep.equal([false, false, true, true]);
+        // Loopback: the two general places and the one local place
+        expect(a.closed).to.deep.equal([false, false, false, true]);
         a.done();
       } finally {
         await agent.close();

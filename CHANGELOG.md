@@ -37,6 +37,8 @@
   approval goes back to pending when the people left are too few.
 - Agent: the used claim is kept in `agent/claim.used`, so losing `passkeys.json` does not open the claim again;
   `activeagent claim-reset` (with a new `claimHash`, never as root) recovers, entered as `claim.reset` at next start.
+- Agent connections: `reservedConnections` is removed (an agent config that still sets it is not refused; the key
+  is ignored). An address with a live passkey session keeps four times the per-address cap.
 - Agent sign-in: the "crowded" mode (60 new failure-table addresses a minute, then 30 attempts shared by the rest)
   is removed; the shared begin and finish budgets bound how fast new addresses arrive.
 - Agent: the agent and `owner-confirm` write `passkeys.json` under a shared lock, reading it again under the lock.
@@ -72,8 +74,8 @@
 - A passkey session's 15-minute idle limit now runs from the owner's last click, key press, touch or approval. The
   page's own refreshes no longer keep it open, so an unattended tab is signed out.
 - New agent settings `maxConnections` (default 1024) and `maxConnectionsPerAddress` (default 32) cap the connections
-  and TLS handshakes the agent holds, in all and from one address; `reservedConnections` (64) keeps places for
-  addresses with a live passkey session and `localConnections` (32) for loopback and trusted proxies. IPv6 clients are counted by prefix
+  and TLS handshakes the agent holds, in all and from one address; `localConnections` (32) keeps places for
+  loopback and trusted proxies; an address with a live passkey session may hold four times the per-address cap. IPv6 clients are counted by prefix
   (`ipv6PrefixBits`, default 64) for these and the sign-in limits.
 - The agent's audit log tallies unauthenticated refusals and failed sign-ins per reason, owner or key, and address,
   writes the first of each in full within allowances no other reason or key can use, and puts the rest in a

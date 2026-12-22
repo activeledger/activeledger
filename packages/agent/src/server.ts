@@ -111,11 +111,11 @@ const LIVE_WATCHES_PER_MINUTE = 10;
 /** A blank line to each live viewer this often, so a quiet feed is not taken for a dead one */
 const LIVE_HEARTBEAT_MS = 15000;
 
-/** Addresses remembered as holding a live passkey session, for the reserved connections */
 /** Request buckets kept at once (see rateLimited) */
 const MAX_BUCKETS = 4096;
 /** Shared buckets for new sources while the table is full, chosen by aggregate prefix */
 const OVERFLOW_BUCKETS = 64;
+/** Exact addresses remembered as holding a live passkey session (see markKnown) */
 const MAX_KNOWN = 1024;
 /** The largest JSON body a passkey or approval route reads */
 const MAX_POST_BYTES = 64 * 1024;
@@ -243,9 +243,7 @@ export class AgentServer {
   private allowFrom?: net.BlockList;
   /** Open connections by client address key, and in all (see limitConnection) */
   private connections = new Map<string, number>();
-  private pools = { general: 0, reserved: 0, local: 0 };
-  /** Reserved places held by each exact address */
-  private reservedHeld = new Map<string, number>();
+  private pools = { general: 0, local: 0 };
   /** Open connections by IPv6 aggregate prefix (see ipv6AggregateBits) */
   private aggregates = new Map<string, number>();
   /** The audit log's total size (segments and current file) at the last check, and whether it is past auditWarnBytes */
@@ -564,15 +562,13 @@ export class AgentServer {
   }
 
   /**
-   * Admits or closes a new connection, before its TLS handshake. Three pools:
+   * Admits or closes a new connection, before its TLS handshake. Two pools:
    *
-   * - general (maxConnections - reservedConnections - localConnections), for
-   *   anyone, at most maxConnectionsPerAddress from one address key (an IPv6
-   *   client by its ipv6PrefixBits prefix), four times that for an exact
-   *   address with a live passkey session;
-   * - reserved (reservedConnections), used only when general is full, and
-   *   only by an exact address with a live passkey session, at most
-   *   maxConnectionsPerAddress of it each;
+   * - general (maxConnections - localConnections), for anyone, at most
+   *   maxConnectionsPerAddress from one address key (an IPv6 client by its
+   *   ipv6PrefixBits prefix), four times that for an exact address with a
+   *   live passkey session, and maxConnectionsPerAggregate from one IPv6
+   *   ipv6AggregateBits prefix;
    * - local (localConnections), used only when general is full, and only
    *   by loopback and trusted proxies, which nothing else can take.
    *
@@ -587,19 +583,15 @@ export class AgentServer {
     const known = !local && (this.known.get(raw)?.size ?? 0) > 0;
     const held = this.connections.get(key) ?? 0;
     const aggregate = !local && !known && net.isIPv6(raw) ? addressKey(raw, c.ipv6AggregateBits) : undefined;
-    const generalFree = this.pools.general < c.maxConnections - c.reservedConnections - c.localConnections;
-    let pool: "general" | "reserved" | "local" | undefined;
+    const generalFree = this.pools.general < c.maxConnections - c.localConnections;
+    let pool: "general" | "local" | undefined;
     if (local) pool = generalFree ? "general" : this.pools.local < c.localConnections ? "local" : undefined;
-    else if (held < (known ? 4 : 1) * c.maxConnectionsPerAddress && (!aggregate || (this.aggregates.get(aggregate) ?? 0) < c.maxConnectionsPerAggregate)) {
-      if (generalFree) pool = "general";
-      else if (known && this.pools.reserved < c.reservedConnections && (this.reservedHeld.get(raw) ?? 0) < c.maxConnectionsPerAddress) pool = "reserved";
-    }
+    else if (generalFree && held < (known ? 4 : 1) * c.maxConnectionsPerAddress && (!aggregate || (this.aggregates.get(aggregate) ?? 0) < c.maxConnectionsPerAggregate)) pool = "general";
     if (!pool) {
       socket.destroy();
       return false;
     }
     const counts: [Map<string, number>, string][] = [[this.connections, key]];
-    if (pool === "reserved") counts.push([this.reservedHeld, raw]);
     if (aggregate) counts.push([this.aggregates, aggregate]);
     this.pools[pool]++;
     for (const [m, k] of counts) m.set(k, (m.get(k) ?? 0) + 1);
