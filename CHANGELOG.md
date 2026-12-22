@@ -24,6 +24,9 @@
   Status pages. It can take port 443 from a systemd socket.
 
 ### Changed
+- Agent connections: at most `maxRequestsPerSocket` (100) requests and `connectionLifetimeSeconds` (60; 900 with a
+  passkey session) each, Live streams exempt; IPv6 clients capped per /48 too (`ipv6AggregateBits`,
+  `maxConnectionsPerAggregate`).
 - Agent sign-in: `begin` requests have their own per-address limit and no longer count towards the shared
   all-addresses budget; loopback and addresses an owner has signed in from have a separate shared budget.
 - The agent listens off loopback only with `tls` on, as well as `allowPrivateBind` and a private address.

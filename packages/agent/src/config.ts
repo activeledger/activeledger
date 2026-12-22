@@ -110,6 +110,16 @@ export interface AgentConfig {
   localConnections: number;
   /** IPv6 clients are counted by this prefix (one /64 is usually one site), for the connection and sign-in limits; IPv4 by the whole address */
   ipv6PrefixBits: number;
+  /** IPv6 clients are also counted together by this shorter prefix (one /48 is usually one customer), against maxConnectionsPerAggregate */
+  ipv6AggregateBits: number;
+  /** Connections held at once from one ipv6AggregateBits prefix, except exact addresses with a live passkey session, loopback and trusted proxies */
+  maxConnectionsPerAggregate: number;
+  /** Requests answered on one connection before it is closed */
+  maxRequestsPerSocket: number;
+  /** A connection is closed after this long (once its request in hand is answered); Live streams are exempt, bounded by their own limits */
+  connectionLifetimeSeconds: number;
+  /** As connectionLifetimeSeconds, for an exact address with a live passkey session */
+  sessionConnectionLifetimeSeconds: number;
 }
 
 /** Skips the start check asks for; they come from command-line flags, never from the config file the agent can be given */
@@ -157,6 +167,11 @@ export const AGENT_DEFAULTS: AgentConfig = {
   reservedConnections: 64,
   localConnections: 32,
   ipv6PrefixBits: 64,
+  ipv6AggregateBits: 48,
+  maxConnectionsPerAggregate: 128,
+  maxRequestsPerSocket: 100,
+  connectionLifetimeSeconds: 60,
+  sessionConnectionLifetimeSeconds: 900,
 };
 
 const isLocalHostname = (h: string) => h === "localhost" || h === "127.0.0.1" || h === "[::1]";
@@ -209,6 +224,19 @@ export const loginConfigRefusal = (config: AgentConfig): string | undefined => {
   }
   if (config.reservedConnections + config.localConnections >= config.maxConnections) return "reservedConnections and localConnections together must be less than maxConnections";
   if (!Number.isInteger(config.ipv6PrefixBits) || config.ipv6PrefixBits < 32 || config.ipv6PrefixBits > 128) return "ipv6PrefixBits must be a whole number from 32 to 128";
+  if (!Number.isInteger(config.ipv6AggregateBits) || config.ipv6AggregateBits < 16 || config.ipv6AggregateBits > config.ipv6PrefixBits) {
+    return "ipv6AggregateBits must be a whole number from 16 to ipv6PrefixBits";
+  }
+  if (!Number.isInteger(config.maxConnectionsPerAggregate) || config.maxConnectionsPerAggregate < config.maxConnectionsPerAddress || config.maxConnectionsPerAggregate > 10000) {
+    return "maxConnectionsPerAggregate must be a whole number from maxConnectionsPerAddress to 10000";
+  }
+  if (!Number.isInteger(config.maxRequestsPerSocket) || config.maxRequestsPerSocket < 1 || config.maxRequestsPerSocket > 10000) return "maxRequestsPerSocket must be a whole number from 1 to 10000";
+  if (!Number.isInteger(config.connectionLifetimeSeconds) || config.connectionLifetimeSeconds < 5 || config.connectionLifetimeSeconds > 3600) {
+    return "connectionLifetimeSeconds must be a whole number from 5 to 3600";
+  }
+  if (!Number.isInteger(config.sessionConnectionLifetimeSeconds) || config.sessionConnectionLifetimeSeconds < config.connectionLifetimeSeconds || config.sessionConnectionLifetimeSeconds > 28800) {
+    return "sessionConnectionLifetimeSeconds must be a whole number from connectionLifetimeSeconds to 28800";
+  }
   const updater = String(config.updater ?? "");
   if (updater && !path.isAbsolute(updater) && !/^http:\/\/(127\.0\.0\.1|\[::1\]):\d{1,5}$/.test(updater)) {
     return "updater must be an absolute socket path or http://127.0.0.1:<port>";

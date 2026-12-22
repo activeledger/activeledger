@@ -1037,12 +1037,21 @@ describe("Node agent passkeys and approvals", () => {
       expect(loginConfigRefusal({ ...AGENT_DEFAULTS, reservedConnections: 1000 })).to.include("reservedConnections");
       expect(loginConfigRefusal({ ...AGENT_DEFAULTS, localConnections: -1 })).to.include("localConnections");
       expect(loginConfigRefusal({ ...AGENT_DEFAULTS, ipv6PrefixBits: 16 })).to.include("ipv6PrefixBits");
+      expect(loginConfigRefusal({ ...AGENT_DEFAULTS, ipv6AggregateBits: 80 })).to.include("ipv6AggregateBits");
+      expect(loginConfigRefusal({ ...AGENT_DEFAULTS, maxConnectionsPerAggregate: 2 })).to.include("maxConnectionsPerAggregate");
+      expect(loginConfigRefusal({ ...AGENT_DEFAULTS, maxRequestsPerSocket: 0 })).to.include("maxRequestsPerSocket");
+      expect(loginConfigRefusal({ ...AGENT_DEFAULTS, connectionLifetimeSeconds: 1 })).to.include("connectionLifetimeSeconds");
+      expect(loginConfigRefusal({ ...AGENT_DEFAULTS, sessionConnectionLifetimeSeconds: 30 })).to.include("sessionConnectionLifetimeSeconds");
     });
 
+    let fakePort = 1000;
     /** A socket from `address` as limitConnection sees it */
     const fake = (address: string) => {
       const e = new EventEmitter() as any;
       e.remoteAddress = address;
+      e.remotePort = ++fakePort;
+      e.ended = false;
+      e.end = () => (e.ended = true);
       e.destroyed = false;
       e.destroy = () => (e.destroyed = true);
       return e;
@@ -1106,6 +1115,57 @@ describe("Node agent passkeys and approvals", () => {
       a.login.hooks.sessionEnded(idHash);
       expect(a.known.has("2001:db8:ffff:1::5")).to.equal(false);
       expect(agent.limitConnection(fake("2001:db8:ffff:1::5"))).to.equal(false);
+    });
+
+    it("caps one IPv6 /48 however many /64s it uses", () => {
+      const agent = agentWith({ maxConnections: 1000, maxConnectionsPerAddress: 4, maxConnectionsPerAggregate: 10, reservedConnections: 10 });
+      const from48 = Array.from({ length: 20 }, (_, i) => agent.limitConnection(fake(`2001:db8:7:${i.toString(16)}::1`)));
+      expect(from48.filter(Boolean)).to.have.length(10);
+      expect(agent.limitConnection(fake("2001:db8:8::1"))).to.equal(true);
+      expect(agent.limitConnection(fake("203.0.113.1"))).to.equal(true);
+      // A known exact address in that /48 is not held back by its neighbours
+      const a = agent as any;
+      a.markKnown({ socket: { remoteAddress: "2001:db8:7:ff::9" } }, `__Host-al-session=${"k".repeat(43)}; Path=/`);
+      expect(agent.limitConnection(fake("2001:db8:7:ff::9"))).to.equal(true);
+    });
+
+    it("closes a connection after its lifetime, once its request is answered, later for a session, never under a Live stream", () => {
+      let now = 1_000_000;
+      const agent = new AgentServer({ ...AGENT_DEFAULTS, enabled: true, nodeDir: tmp() }, path.join(__dirname, "../packages/agent/src"), SEPARATE_USER, { now: () => now });
+      const a = agent as any;
+      const idOf = (s: any) => `${s.remoteAddress}|${s.remotePort}`;
+      const idle = fake("198.51.100.1");
+      const busy = fake("198.51.100.2");
+      const live = fake("198.51.100.3");
+      const owner = fake("198.51.100.4");
+      for (const s of [idle, busy, live, owner]) expect(agent.limitConnection(s)).to.equal(true);
+      a.markKnown({ socket: { remoteAddress: "198.51.100.4" } }, `__Host-al-session=${"o".repeat(43)}; Path=/`);
+      const res = new EventEmitter() as any;
+      a.trackRequest({ socket: busy }, res);
+      a.sockets.get(idOf(live)).streaming = true;
+      now += AGENT_DEFAULTS.connectionLifetimeSeconds * 1000;
+      for (const s of [idle, busy, live, owner]) agent.expireConnection(idOf(s));
+      expect([idle.ended, busy.ended, live.ended, owner.ended]).to.deep.equal([true, false, false, false]);
+      // The request in hand is answered without keep-alive, then the connection is closed
+      expect(res.shouldKeepAlive).to.equal(undefined);
+      const next = new EventEmitter() as any;
+      a.trackRequest({ socket: busy }, next);
+      expect(next.shouldKeepAlive).to.equal(false);
+      res.emit("close");
+      expect(busy.ended).to.equal(false);
+      next.emit("close");
+      expect(busy.ended).to.equal(true);
+      // The session's connection lasts sessionConnectionLifetimeSeconds
+      now = 1_000_000 + AGENT_DEFAULTS.sessionConnectionLifetimeSeconds * 1000;
+      agent.expireConnection(idOf(owner));
+      expect(owner.ended).to.equal(true);
+      // The stream ends; its connection is closed at the next check
+      a.sockets.get(idOf(live)).streaming = false;
+      agent.expireConnection(idOf(live));
+      expect(live.ended).to.equal(true);
+      // A closed connection is forgotten
+      idle.emit("close");
+      expect(a.sockets.has(idOf(idle))).to.equal(false);
     });
 
     it("counts sign-in limits by IPv6 prefix, so one /64 cannot spread its attempts over many addresses", () => {

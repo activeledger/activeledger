@@ -274,6 +274,11 @@ tablet  --- https --->  reverse proxy (TLS)  --- http, same host --->  agent on 
 | `reservedConnections` | `64` | Of `maxConnections`, places used only once the rest are full, and only by the exact address of a live passkey session (at most `maxConnectionsPerAddress` each), so a flood from elsewhere cannot keep a signed-in owner out. An address stops counting as signed in when its session ends: sign out, idle, 8 hours, or the owner removed |
 | `localConnections` | `32` | Of `maxConnections`, places used only once the rest are full, and only by loopback (an SSH tunnel) and trusted proxies; nothing else can take them |
 | `ipv6PrefixBits` | `64` | An IPv6 client is counted by this prefix for the connection and sign-in limits, because one site usually holds a whole /64 and can use any address in it. IPv4 is counted by the whole address, and an IPv4-mapped IPv6 address as IPv4 |
+| `ipv6AggregateBits` | `48` | IPv6 clients are also counted together by this shorter prefix (one /48 is usually one customer). From 16 to `ipv6PrefixBits`. |
+| `maxConnectionsPerAggregate` | `128` | Connections held at once from one `ipv6AggregateBits` prefix, so one customer cannot fill the pool from many /64s. Exact addresses with a live passkey session, loopback and trusted proxies are not counted. |
+| `maxRequestsPerSocket` | `100` | Requests answered on one connection before it is closed; the browser opens another. |
+| `connectionLifetimeSeconds` | `60` | A connection is closed after this long, once its request in hand is answered, so slow keep-alive clients cannot hold the pool forever. A Live stream is not closed by this; it ends by its own limits (one hour, or the session's end). From 5 to 3600. |
+| `sessionConnectionLifetimeSeconds` | `900` | The same for an exact address with a live passkey session. From `connectionLifetimeSeconds` to 28800. |
 
 Headers must arrive within 5 seconds, a whole request within 10, and a TLS handshake within 10.
 

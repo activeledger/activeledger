@@ -60,7 +60,12 @@ activeagent tls-rotate-ca
   "maxConnectionsPerAddress": 32,
   "reservedConnections": 64,
   "localConnections": 32,
-  "ipv6PrefixBits": 64
+  "ipv6PrefixBits": 64,
+  "ipv6AggregateBits": 48,
+  "maxConnectionsPerAggregate": 128,
+  "maxRequestsPerSocket": 100,
+  "connectionLifetimeSeconds": 60,
+  "sessionConnectionLifetimeSeconds": 900
 }
 ```
 
@@ -73,6 +78,7 @@ The passkey, proxy and window keys are described under "Passkeys, sessions and a
 - It answers only requests whose `Host` is its own address, `localhost`, `127.0.0.1` or `[::1]` on its port, or one listed in `allowHosts`.
 - `listen()` refuses to start unless `enabled` is true, whoever calls it.
 - `maxConnections` (1 to 10000) caps the connections held at once; `maxConnectionsPerAddress` (1 to `maxConnections`) caps them, TLS handshakes included, for one socket address, and a new one past either cap is closed at once. Once the general places (`maxConnections` - `reservedConnections` - `localConnections`) are full, `reservedConnections` (default 64) are used only by the exact address of a live passkey session, at most `maxConnectionsPerAddress` each, and `localConnections` (default 32) only by loopback and trusted proxies; the two together must be below `maxConnections`. An address with a live session may hold four times `maxConnectionsPerAddress` of its prefix's count; it stops counting when the session ends. Loopback and trusted proxies are bounded by the general and local places, not per address. `ipv6PrefixBits` (32 to 128, default 64): an IPv6 client is counted by that prefix, here and in the sign-in limits; IPv4 (and IPv4-mapped IPv6) by the whole address. Headers must arrive in 5 s, the request in 10 s, a TLS handshake in 10 s.
+- IPv6 clients are also counted by their `ipv6AggregateBits` prefix (48, from 16 to `ipv6PrefixBits`), at most `maxConnectionsPerAggregate` (128) connections each, except exact addresses with a live passkey session, loopback and trusted proxies. A connection answers at most `maxRequestsPerSocket` (100) requests, and is closed after `connectionLifetimeSeconds` (60, from 5 to 3600) once its request in hand is answered, or `sessionConnectionLifetimeSeconds` (900) for an exact address with a live passkey session; a Live stream is exempt and ends by its own limits.
 
 ### Reaching it over SSH
 

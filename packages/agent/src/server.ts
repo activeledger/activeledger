@@ -236,10 +236,15 @@ export class AgentServer {
   private pools = { general: 0, reserved: 0, local: 0 };
   /** Reserved places held by each exact address */
   private reservedHeld = new Map<string, number>();
+  /** Open connections by IPv6 aggregate prefix (see ipv6AggregateBits) */
+  private aggregates = new Map<string, number>();
+  /** Admitted connections by remote address and port (the same for a TLS socket and the one under it) */
+  private sockets = new Map<string, { opened: number; inFlight: number; streaming: boolean; expired: boolean; end: () => void }>();
   /** Exact client addresses with live passkey sessions, by session id hash (see markKnown) */
   private known = new Map<string, Set<string>>();
   /** Set by listen(): see agentIdAt */
   public agentId = "";
+  private clock: () => number;
 
   constructor(
     private config: AgentConfig,
@@ -248,6 +253,7 @@ export class AgentServer {
     options: AgentOptions = {}
   ) {
     this.env = options.env ?? process.env;
+    this.clock = options.now ?? Date.now;
     this.auth = new OwnerAuth(() => this.currentOwners(), config.windowSeconds, Date.now, config.acceptSignatureV1 === true);
     this.audit = new AuditLog(nodePath(config, config.audit), { lockTimeoutMs: 0 });
     this.collect = new Collectors(config);
@@ -452,6 +458,7 @@ export class AgentServer {
     }
     const fd = systemdListenFd(this.env);
     const handler = (req: http.IncomingMessage, res: http.ServerResponse) => {
+      this.trackRequest(req, res);
       this.handle(req, res).catch((e) => {
         // An answer already started cannot be replaced: the connection is closed
         if (res.headersSent) return void res.destroy();
@@ -472,6 +479,8 @@ export class AgentServer {
     this.server.requestTimeout = 10000;
     // Nor can one address, or all together, hold every connection: past a cap a new one is closed before its TLS handshake
     this.server.maxConnections = this.config.maxConnections;
+    // Nor keep one forever: after maxRequestsPerSocket requests, or its lifetime, it is closed and the client opens another
+    this.server.maxRequestsPerSocket = this.config.maxRequestsPerSocket;
     this.server.on("connection", (socket: net.Socket) => void this.limitConnection(socket));
     if (this.tlsMaterial) {
       this.tlsTimer = setInterval(() => this.checkTls(false), TLS_CHECK_MS);
@@ -527,17 +536,18 @@ export class AgentServer {
    * Loopback and a trusted proxy (whose clients the proxy limits) are
    * bounded by the general and local pools, not by the per-address cap.
    */
-  public limitConnection(socket: Pick<net.Socket, "remoteAddress" | "destroy" | "once">): boolean {
+  public limitConnection(socket: Pick<net.Socket, "remoteAddress" | "remotePort" | "destroy" | "end" | "once">): boolean {
     const raw = String(socket.remoteAddress ?? "").replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/i, "");
     const key = addressKey(raw, this.config.ipv6PrefixBits);
     const c = this.config;
     const local = isLoopbackAddress(raw) || c.trustedProxies.includes(raw);
     const known = !local && (this.known.get(raw)?.size ?? 0) > 0;
     const held = this.connections.get(key) ?? 0;
+    const aggregate = !local && !known && net.isIPv6(raw) ? addressKey(raw, c.ipv6AggregateBits) : undefined;
     const generalFree = this.pools.general < c.maxConnections - c.reservedConnections - c.localConnections;
     let pool: "general" | "reserved" | "local" | undefined;
     if (local) pool = generalFree ? "general" : this.pools.local < c.localConnections ? "local" : undefined;
-    else if (held < (known ? 4 : 1) * c.maxConnectionsPerAddress) {
+    else if (held < (known ? 4 : 1) * c.maxConnectionsPerAddress && (!aggregate || (this.aggregates.get(aggregate) ?? 0) < c.maxConnectionsPerAggregate)) {
       if (generalFree) pool = "general";
       else if (known && this.pools.reserved < c.reservedConnections && (this.reservedHeld.get(raw) ?? 0) < c.maxConnectionsPerAddress) pool = "reserved";
     }
@@ -545,10 +555,19 @@ export class AgentServer {
       socket.destroy();
       return false;
     }
-    const counts: [Map<string, number>, string][] = [[this.connections, key], ...(pool === "reserved" ? ([[this.reservedHeld, raw]] as [Map<string, number>, string][]) : [])];
+    const counts: [Map<string, number>, string][] = [[this.connections, key]];
+    if (pool === "reserved") counts.push([this.reservedHeld, raw]);
+    if (aggregate) counts.push([this.aggregates, aggregate]);
     this.pools[pool]++;
     for (const [m, k] of counts) m.set(k, (m.get(k) ?? 0) + 1);
+    const id = `${raw}|${socket.remotePort}`;
+    const state = { opened: this.clock(), inFlight: 0, streaming: false, expired: false, end: () => socket.end() };
+    this.sockets.set(id, state);
+    const timer = setTimeout(() => this.expireConnection(id), c.connectionLifetimeSeconds * 1000);
+    timer.unref?.();
     socket.once("close", () => {
+      clearTimeout(timer);
+      if (this.sockets.get(id) === state) this.sockets.delete(id);
       this.pools[pool!]--;
       for (const [m, k] of counts) {
         const left = (m.get(k) ?? 1) - 1;
@@ -557,6 +576,41 @@ export class AgentServer {
       }
     });
     return true;
+  }
+
+  /**
+   * A connection reached connectionLifetimeSeconds: it is closed once its
+   * request in hand is answered, unless it carries a Live stream (checked again a lifetime later), or its
+   * exact address has a live passkey session and is within
+   * sessionConnectionLifetimeSeconds (it is checked again then).
+   */
+  public expireConnection(id: string): void {
+    const state = this.sockets.get(id);
+    if (!state) return;
+    if (state.streaming) {
+      setTimeout(() => this.expireConnection(id), this.config.connectionLifetimeSeconds * 1000).unref?.();
+      return;
+    }
+    const raw = id.slice(0, id.lastIndexOf("|"));
+    const left = state.opened + this.config.sessionConnectionLifetimeSeconds * 1000 - this.clock();
+    if ((this.known.get(raw)?.size ?? 0) > 0 && left > 0) {
+      setTimeout(() => this.expireConnection(id), left).unref?.();
+      return;
+    }
+    state.expired = true;
+    if (state.inFlight === 0) state.end();
+  }
+
+  /** Counts a request on its connection, which is closed after the answer if the connection has expired */
+  private trackRequest(req: http.IncomingMessage, res: http.ServerResponse): void {
+    const state = this.sockets.get(`${String(req.socket.remoteAddress ?? "").replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/i, "")}|${req.socket.remotePort}`);
+    if (!state) return;
+    state.inFlight++;
+    if (state.expired) res.shouldKeepAlive = false;
+    res.once("close", () => {
+      state.inFlight--;
+      if (state.expired && state.inFlight === 0 && !state.streaming) state.end();
+    });
   }
 
   /** Records the exact socket address of a sign-in that set a session, while that session lives (at most MAX_KNOWN addresses) */
@@ -1175,6 +1229,8 @@ export class AgentServer {
     // Entered before the head is written, so a busy audit log is still answered with 503
     this.audit.append({ owner, action: "live.watch", request: { method: "GET", path: url.slice(0, 256) }, result: 200 });
     res.writeHead(200, { ...SECURITY_HEADERS, "Content-Type": "application/x-ndjson; charset=utf-8" });
+    const stream = this.sockets.get(`${String(req.socket.remoteAddress ?? "").replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/i, "")}|${req.socket.remotePort}`);
+    if (stream) stream.streaming = true;
     const viewer: Viewer = {
       send: (m) => {
         if (res.writableLength > LIVE_BACKLOG_BYTES) return false;
