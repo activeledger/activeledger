@@ -920,7 +920,7 @@ The page has a tab bar (Status, Live, Explorer, Entry), along the bottom below 9
 - Decision: the install log's folder (`/var/log`, group-writable on Ubuntu) is not checked; the log is guarded by `noclobber` and the link and hard-link checks.
 - Decision: `install.ps1` creates its folder and files with a protected Administrators+SYSTEM-only ACL at creation (a temporary file, then a move), and refuses an existing folder or file that is a link or junction, has another owner, inherits, or grants access to anyone else.
 - Decision: `install.ps1` needs Windows PowerShell 5.1 (it uses .NET Framework overloads), not pwsh 7.
-- Decision: installer release 5.15.0 is the first stamped one and is unsigned (no signing key was used): the commands check sha256 only. The docs wizard is stamped for it; the hashes are in the install guide.
+- Decision: installer release 5.16.0 is unsigned (no signing key was used): the commands check sha256 only. The docs wizard is stamped for it; the hashes are in the install guide.
 - Not yet: macOS (the wizard says so and gives no command); the first-boot startup script and QR codes; role, network and neighbourhood questions.
 - Not verified: a real systemd host, root, `useradd`, npm against the registry, `runuser ... tls-info` and the profile download (tested only with stand-in commands in a temporary root); Windows (`install.ps1` untested on any real Windows host, checked statically only, no PowerShell here); a real iPad or Safari (headless Chromium at iPad size only); `shellcheck` was not run.
 
