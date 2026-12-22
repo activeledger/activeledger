@@ -6,6 +6,7 @@ import * as os from "os";
 import * as path from "path";
 import {
   HybridBans,
+  PROXY_HEADERS,
   adminDetailOk,
   adminRefusal,
   adminTokenOk,
@@ -289,24 +290,47 @@ describe("security.adminToken behind a proxy", () => {
     ActiveOptions.set("security", {});
     expect(viaProxy({})).to.equal(false);
     expect(isLocalAdmin("127.0.0.1", {})).to.equal(true);
-    expect(adminRefusal({})).to.equal("Forbidden");
+    expect(adminRefusal("127.0.0.1", {})).to.equal("Forbidden");
     expect(warnAdminTokenNeeded()).to.equal(false);
   });
 
   it("requires a configured token when the request carries a proxy mark", () => {
     ActiveOptions.set("security", {});
-    for (const mark of ["forwarded", "x-forwarded-for", "x-real-ip", "via", "PROXY protocol"]) {
+    for (const mark of [...PROXY_HEADERS, "PROXY protocol"]) {
       const headers = { "x-storeview-via": mark };
       expect(viaProxy(headers), mark).to.equal(true);
       expect(isLocalAdmin("127.0.0.1", headers), mark).to.equal(false);
-      expect(adminRefusal(headers), mark).to.contain("security.adminToken");
+      expect(adminRefusal("127.0.0.1", headers), mark).to.contain("security.adminToken");
     }
+  });
+
+  it("names the setting only to a loopback caller", () => {
+    ActiveOptions.set("security", { trustedProxies: ["127.0.0.1"] });
+    const headers = { "x-storeview-via": "x-forwarded-for" };
+    expect(adminRefusal("127.0.0.1", headers)).to.contain("security.adminToken");
+    expect(adminRefusal("::1", headers)).to.contain("security.adminToken");
+    expect(adminRefusal("10.0.0.2", headers)).to.equal("Forbidden");
+    expect(adminRefusal(undefined, headers)).to.equal("Forbidden");
+  });
+
+  it("lists the proxy headers it looks for", () => {
+    expect(PROXY_HEADERS).to.include.members([
+      "forwarded",
+      "x-forwarded-for",
+      "x-forwarded-host",
+      "x-forwarded-proto",
+      "x-real-ip",
+      "x-client-ip",
+      "true-client-ip",
+      "cf-connecting-ip",
+      "via",
+    ]);
   });
 
   it("requires a configured token when trustedProxies lists a proxy", () => {
     ActiveOptions.set("security", { trustedProxies: ["127.0.0.1"] });
     expect(isLocalAdmin("127.0.0.1", {})).to.equal(false);
-    expect(adminRefusal({})).to.contain("security.adminToken");
+    expect(adminRefusal("127.0.0.1", {})).to.contain("security.adminToken");
     expect(warnAdminTokenNeeded()).to.equal(true);
     ActiveOptions.set("security", { trustedProxies: [] });
     expect(isLocalAdmin("127.0.0.1", {})).to.equal(true);
@@ -325,7 +349,7 @@ describe("security.adminToken behind a proxy", () => {
     ActiveOptions.set("security", { adminToken: "t0ken", trustedProxies: ["127.0.0.1"] });
     const headers = { "x-storeview-via": "x-forwarded-for" };
     expect(isLocalAdmin("127.0.0.1", headers)).to.equal(false);
-    expect(adminRefusal(headers)).to.equal("Forbidden");
+    expect(adminRefusal("127.0.0.1", headers)).to.equal("Forbidden");
     expect(isLocalAdmin("127.0.0.1", { ...headers, "x-activeledger-admin": "t0ken" })).to.equal(true);
     expect(warnAdminTokenNeeded()).to.equal(false);
   });

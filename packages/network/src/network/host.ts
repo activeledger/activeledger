@@ -42,6 +42,7 @@ import { FeedClient, registerHybridRoutes } from "./hybridRoutes";
 import { startHybridP2P } from "./hybridP2P";
 import { TxCounters } from "./txcounters";
 import {
+  PROXY_HEADERS,
   HybridBans,
   adminDetailOk,
   adminRefusal,
@@ -1156,9 +1157,8 @@ export class Host extends Home {
   }
 
   /**
-   * The start-up notice for a network whose build is below the level at
-   * which a signed transaction's id is the hash of `$tx` alone, or "" when
-   * the build is at or above it.
+   * The start-up notice for a node whose build is below the level this
+   * release expects (TransactionId.BUILD), or "" when it is at or above it.
    *
    * @static
    * @param {number} build the configured build
@@ -1454,7 +1454,7 @@ export class Host extends Home {
         "x-storeview-signature": req.getHeader("x-storeview-signature"),
         "x-storeview-query": req.getQuery() || "",
         // Not a header: which proxy mark the request carried, for /a/storeview/ to refuse it (set below)
-        "x-storeview-via": ["forwarded", "x-forwarded-for", "x-real-ip", "via"].find((h) => req.getHeader(h) !== "") ?? "",
+        "x-storeview-via": PROXY_HEADERS.find((h) => req.getHeader(h) !== "") ?? "",
       };
 
       const method = req.getMethod().toUpperCase();
@@ -3582,7 +3582,7 @@ export class Host extends Home {
           case "/a/hybrid/list": // activeledger hybrid list
           case "/a/hybrid/feeds": // activeledger hybrid feeds
             if (!isLocalAdmin(req.connection.remoteAddress, req.headers)) {
-              return this.writeResponse(res, 403, adminRefusal(req.headers), gzipAccepted);
+              return this.writeResponse(res, 403, adminRefusal(req.connection.remoteAddress, req.headers), gzipAccepted);
             }
             if (req.url === "/a/hybrid/status") {
               const attest = ActiveProtocol.Attestation;
@@ -3632,7 +3632,7 @@ export class Host extends Home {
               !(this.isLoopback(req.connection.remoteAddress) && adminTokenOk(req.headers)) &&
               !this.firewallCheck(requester, req.connection.remoteAddress)
             ) {
-              return this.writeResponse(res, 403, adminRefusal(req.headers), gzipAccepted);
+              return this.writeResponse(res, 403, adminRefusal(req.connection.remoteAddress, req.headers), gzipAccepted);
             }
             if(!ActiveOptions.get<boolean>("remote", false)) {
               return this.writeResponse(
@@ -3774,7 +3774,7 @@ export class Host extends Home {
           case "/a/hybrid/ban": // activeledger hybrid ban|unban <keyhash>
           case "/a/hybrid/unban": {
             if (!isLocalAdmin(req.connection.remoteAddress, req.headers)) {
-              return this.writeResponse(res, 403, adminRefusal(req.headers), gzipAccepted);
+              return this.writeResponse(res, 403, adminRefusal(req.connection.remoteAddress, req.headers), gzipAccepted);
             }
             const hash = body?.keyHash;
             const changed =

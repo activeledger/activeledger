@@ -498,7 +498,17 @@ describe("Host HTTP listener (Activeledger)", () => {
     });
 
     it("refuses a call with proxy headers when no token is set, naming the setting", async () => {
-      for (const header of ["X-Forwarded-For", "X-Real-IP", "Forwarded", "Via"]) {
+      for (const header of [
+        "X-Forwarded-For",
+        "X-Forwarded-Host",
+        "X-Forwarded-Proto",
+        "X-Real-IP",
+        "X-Client-IP",
+        "True-Client-IP",
+        "CF-Connecting-IP",
+        "Forwarded",
+        "Via",
+      ]) {
         const reply = await request("GET", "/a/hybrid/feeds", undefined, { [header]: "203.0.113.9" });
         expect(reply.status, header).to.equal(403);
         expect(reply.text, header).to.contain("security.adminToken");
@@ -527,6 +537,42 @@ describe("Host HTTP listener (Activeledger)", () => {
       expect(JSON.parse((await request("GET", "/a/status")).text)).to.have.property("node");
       const proxied = await request("GET", "/a/status", undefined, { "X-Forwarded-For": "203.0.113.9" });
       expect(JSON.parse(proxied.text)).to.not.have.property("node");
+    });
+
+    it("gives the /a/locks detail with X-Forwarded-For only with the token", async () => {
+      const queued = {
+        running: false,
+        entry: { $umid: "proxied-umid", $tx: { $i: {} }, $sigs: { a: "sig" } },
+        retry: 0,
+        queuedAt: 1,
+      };
+      const saved = host.busyLocksQueue;
+      host.busyLocksQueue = { internal: [], external: [queued] };
+      try {
+        const xff = { "X-Forwarded-For": "203.0.113.9" };
+        const without = JSON.parse((await request("GET", "/a/locks", undefined, xff)).text);
+        expect(without.Q.external[0]).to.deep.equal({ umid: "proxied-umid", running: false, retry: 0, queuedAt: 1 });
+        ActiveOptions.set("security", { ...(savedSecurity || {}), adminToken: "proxy-token" });
+        const withToken = JSON.parse(
+          (await request("GET", "/a/locks", undefined, { ...xff, "X-Activeledger-Admin": "proxy-token" })).text
+        );
+        expect(withToken.Q.external[0].entry.$sigs).to.deep.equal({ a: "sig" });
+      } finally {
+        host.busyLocksQueue = saved;
+      }
+    });
+
+    it("reads any /a/stream document with X-Forwarded-For only with the token", async () => {
+      const body = JSON.stringify({ $streams: ["_design/x"] });
+      const json = { "Content-Type": "application/json", "X-Forwarded-For": "203.0.113.9" };
+      const without = await request("POST", "/a/stream", body, json);
+      expect(without.status).to.equal(403);
+      expect(JSON.parse(without.text)).to.equal("Request not allowed");
+      ActiveOptions.set("security", { ...(savedSecurity || {}), adminToken: "proxy-token" });
+      const wrong = await request("POST", "/a/stream", body, { ...json, "X-Activeledger-Admin": "nope" });
+      expect(wrong.status).to.equal(403);
+      const withToken = await request("POST", "/a/stream", body, { ...json, "X-Activeledger-Admin": "proxy-token" });
+      expect(withToken.status).to.not.equal(403);
     });
 
     it("answers a call with proxy headers and the configured token", async () => {

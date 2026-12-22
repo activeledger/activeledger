@@ -77,6 +77,22 @@ export class HybridBans {
   }
 }
 
+/**
+ * Headers a proxy or tunnel adds to a request it passes on. A request with
+ * any of them is treated as coming through a proxy (see viaProxy).
+ */
+export const PROXY_HEADERS = [
+  "forwarded",
+  "x-forwarded-for",
+  "x-forwarded-host",
+  "x-forwarded-proto",
+  "x-real-ip",
+  "x-client-ip",
+  "true-client-ip",
+  "cf-connecting-ip",
+  "via",
+];
+
 /** Admin calls come from the machine itself only */
 export const isLoopback = (remoteAddress: string | undefined): boolean =>
   !!remoteAddress &&
@@ -92,9 +108,8 @@ const configuredToken = (): string => {
 };
 
 /**
- * Whether a request carries a proxy mark: PROXY protocol, Forwarded,
- * X-Forwarded-For, X-Real-IP or Via (the listener records which one as
- * `x-storeview-via`)
+ * Whether a request carries a proxy mark: a PROXY protocol header or one of
+ * PROXY_HEADERS (the listener records which one as `x-storeview-via`)
  */
 export const proxyMarked = (
   headers: { [name: string]: string | string[] | undefined } | undefined
@@ -141,14 +156,16 @@ export const adminDetailOk = (
 ): boolean => (configuredToken() || proxyMarked(headers) ? adminTokenOk(headers) : true);
 
 /**
- * The body of a 403 from an admin route: names the setting when the route
- * needs `security.adminToken` because the request may have come through a
- * proxy and no token is set.
+ * The body of a 403 from an admin route: to a loopback caller, names the
+ * setting when the route needs `security.adminToken` because the request
+ * may have come through a proxy and no token is set. Anyone else gets
+ * "Forbidden".
  */
 export const adminRefusal = (
+  remoteAddress: string | undefined,
   headers: { [name: string]: string | string[] | undefined } | undefined
 ): string =>
-  !configuredToken() && viaProxy(headers)
+  isLoopback(remoteAddress) && !configuredToken() && viaProxy(headers)
     ? "Forbidden: admin requests through a proxy need security.adminToken set in the node configuration and sent in the X-Activeledger-Admin header"
     : "Forbidden";
 
