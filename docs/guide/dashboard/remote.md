@@ -253,7 +253,7 @@ tablet  --- https --->  reverse proxy (TLS)  --- http, same host --->  agent on 
                                                     store port, or the node's signed store view
 ```
 
-The browser never reaches the node or its store: the agent reads them for it, after its own sign-in, role and limit checks. The reverse proxy is for the agent only. If a proxy on the same machine also serves the node's API, it must not pass on `/a/storeview/` (the node's store view refuses proxied requests anyway), and the agent's `node` setting stays the node's own loopback address.
+The browser never reaches the node or its store: the agent reads them for it, after its own sign-in, role and limit checks. The reverse proxy is for the agent only. If a proxy on the same machine also serves the node's API, it must not pass on `/a/storeview/` (the node's store view refuses proxied requests anyway), and the agent's `node` setting stays the node's own loopback address. Set `security.adminToken` in the node's `config.json` too: the node answers its own admin routes (`activeledger hybrid ...`, `activeledger reload`) to a request with proxy headers only when that token is set and sent. See [Security](../operate/security.md#which-addresses-may-talk-to-a-node).
 
 - The agent keeps listening on `127.0.0.1`. It never listens on every interface.
 - The proxy ends TLS, passes the `Host` header unchanged, and sets `X-Forwarded-For` and `X-Forwarded-Proto`.

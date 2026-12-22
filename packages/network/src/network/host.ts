@@ -41,7 +41,18 @@ import { HybridApi, LedgerHybridRegistry, recordFailed } from "./hybridApi";
 import { FeedClient, registerHybridRoutes } from "./hybridRoutes";
 import { startHybridP2P } from "./hybridP2P";
 import { TxCounters } from "./txcounters";
-import { HybridBans, adminTokenOk, feedsStatus, hybridStatus, isLocalAdmin, listHybrids } from "./hybridAdmin";
+import {
+  HybridBans,
+  adminDetailOk,
+  adminRefusal,
+  adminTokenOk,
+  feedsStatus,
+  hybridStatus,
+  isLocalAdmin,
+  listHybrids,
+  proxyMarked,
+  warnAdminTokenNeeded,
+} from "./hybridAdmin";
 import { STOREVIEW_PREFIX, StoreView } from "./storeview";
 import { Neighbour } from "./neighbour";
 import { ActiveInterfaces } from "./utils";
@@ -1304,6 +1315,7 @@ export class Host extends Home {
     Neighbour.onHome = (reference) => this.peerHome(reference);
 
     Host.checkTrustedProxies();
+    warnAdminTokenNeeded();
 
     if (Host.p2pServerWanted()) {
       // Start P2P TCP Server
@@ -3490,7 +3502,7 @@ export class Host extends Home {
             // Network Status Request. This machine and neighbours see the
             // queued entries whole; anyone else sees each one's umid only.
             const full =
-              (this.isLoopback(req.connection.remoteAddress) && adminTokenOk(req.headers)) ||
+              (this.isLoopback(req.connection.remoteAddress) && adminDetailOk(req.headers)) ||
               this.firewallCheck(requester, req.connection.remoteAddress);
             const brief = (q: BusyLockQueue[]) =>
               q.map((v) => ({
@@ -3528,7 +3540,7 @@ export class Host extends Home {
               requester,
               req.headers["x-activeledger-chain"] as string,
               req.connection.remoteAddress,
-              adminTokenOk(req.headers)
+              adminDetailOk(req.headers)
             );
             break;
           case "/a/hello": // Signed neighbour hello
@@ -3548,7 +3560,7 @@ export class Host extends Home {
           case "/a/hybrid/list": // activeledger hybrid list
           case "/a/hybrid/feeds": // activeledger hybrid feeds
             if (!isLocalAdmin(req.connection.remoteAddress, req.headers)) {
-              return this.writeResponse(res, 403, "Forbidden", gzipAccepted);
+              return this.writeResponse(res, 403, adminRefusal(req.headers), gzipAccepted);
             }
             if (req.url === "/a/hybrid/status") {
               const attest = ActiveProtocol.Attestation;
@@ -3598,7 +3610,7 @@ export class Host extends Home {
               !(this.isLoopback(req.connection.remoteAddress) && adminTokenOk(req.headers)) &&
               !this.firewallCheck(requester, req.connection.remoteAddress)
             ) {
-              return this.writeResponse(res, 403, "Forbidden", gzipAccepted);
+              return this.writeResponse(res, 403, adminRefusal(req.headers), gzipAccepted);
             }
             if(!ActiveOptions.get<boolean>("remote", false)) {
               return this.writeResponse(
@@ -3740,7 +3752,7 @@ export class Host extends Home {
           case "/a/hybrid/ban": // activeledger hybrid ban|unban <keyhash>
           case "/a/hybrid/unban": {
             if (!isLocalAdmin(req.connection.remoteAddress, req.headers)) {
-              return this.writeResponse(res, 403, "Forbidden", gzipAccepted);
+              return this.writeResponse(res, 403, adminRefusal(req.headers), gzipAccepted);
             }
             const hash = body?.keyHash;
             const changed =
@@ -3761,12 +3773,14 @@ export class Host extends Home {
           }
           case "/a/stream": // Stream Data Management (Activerestore)
             // This machine and neighbours read any document, as for /a/locks
+            // (a request with proxy headers, only with the admin token)
             response = Endpoints.streams(
               this.dbConnection,
               body,
               this,
               !(
-                this.isLoopback(req.connection.remoteAddress) ||
+                (this.isLoopback(req.connection.remoteAddress) &&
+                  (!proxyMarked(req.headers) || adminTokenOk(req.headers))) ||
                 this.firewallCheck(requester, req.connection.remoteAddress)
               )
             );

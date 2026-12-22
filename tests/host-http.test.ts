@@ -425,6 +425,59 @@ describe("Host HTTP listener (Activeledger)", () => {
     });
   });
 
+  describe("admin routes through a proxy", () => {
+    let savedSecurity: any;
+    beforeEach(() => {
+      savedSecurity = ActiveOptions.get<any>("security", undefined);
+      ActiveOptions.set("security", { ...(savedSecurity || {}), adminToken: undefined });
+    });
+    afterEach(() => {
+      ActiveOptions.set("security", savedSecurity);
+    });
+
+    it("answers a direct loopback call without proxy headers as before", async () => {
+      expect((await request("GET", "/a/hybrid/feeds")).status).to.equal(200);
+    });
+
+    it("refuses a call with proxy headers when no token is set, naming the setting", async () => {
+      for (const header of ["X-Forwarded-For", "X-Real-IP", "Forwarded", "Via"]) {
+        const reply = await request("GET", "/a/hybrid/feeds", undefined, { [header]: "203.0.113.9" });
+        expect(reply.status, header).to.equal(403);
+        expect(reply.text, header).to.contain("security.adminToken");
+      }
+      const ban = await request("POST", "/a/hybrid/ban", JSON.stringify({ keyHash: "x" }), {
+        "Content-Type": "application/json",
+        "X-Forwarded-For": "203.0.113.9",
+      });
+      expect(ban.status).to.equal(403);
+    });
+
+    it("refuses a reload with proxy headers when no token is set", async () => {
+      ActiveOptions.set("remote", true);
+      try {
+        const reply = await request("GET", "/a/admin-reload", undefined, { "X-Forwarded-For": "203.0.113.9" });
+        expect(reply.status).to.equal(403);
+        expect(reply.text).to.contain("security.adminToken");
+      } finally {
+        ActiveOptions.set("remote", false);
+      }
+    });
+
+    it("gives the status detail to a direct local reader with trustedProxies set, not with proxy headers", async () => {
+      ActiveOptions.set("security", { ...(savedSecurity || {}), adminToken: undefined, trustedProxies: ["127.0.0.2"] });
+      expect((await request("GET", "/a/hybrid/feeds")).status).to.equal(403);
+      expect(JSON.parse((await request("GET", "/a/status")).text)).to.have.property("node");
+      const proxied = await request("GET", "/a/status", undefined, { "X-Forwarded-For": "203.0.113.9" });
+      expect(JSON.parse(proxied.text)).to.not.have.property("node");
+    });
+
+    it("answers a call with proxy headers and the configured token", async () => {
+      ActiveOptions.set("security", { ...(savedSecurity || {}), adminToken: "proxy-token" });
+      const headers = { "X-Forwarded-For": "203.0.113.9", "X-Activeledger-Admin": "proxy-token" };
+      expect((await request("GET", "/a/hybrid/feeds", undefined, headers)).status).to.equal(200);
+    });
+  });
+
   describe("method handling", () => {
     it("404s methods other than GET, POST and OPTIONS", async () => {
       for (const method of ["PUT", "DELETE", "PATCH"]) {

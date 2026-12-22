@@ -85,17 +85,45 @@ export const isLoopback = (remoteAddress: string | undefined): boolean =>
     remoteAddress === "::ffff:127.0.0.1" ||
     remoteAddress.startsWith("127."));
 
+/** The configured admin token, or "" when none is set */
+const configuredToken = (): string => {
+  const configured = ActiveOptions.get<any>("security", {})?.adminToken;
+  return typeof configured === "string" ? configured.trim() : "";
+};
+
+/**
+ * Whether a request carries a proxy mark: PROXY protocol, Forwarded,
+ * X-Forwarded-For, X-Real-IP or Via (the listener records which one as
+ * `x-storeview-via`)
+ */
+export const proxyMarked = (
+  headers: { [name: string]: string | string[] | undefined } | undefined
+): boolean => !!headers?.["x-storeview-via"];
+
+/**
+ * Whether a request may have come through a proxy: it carries a proxy mark,
+ * or `security.trustedProxies` lists any proxy. A proxy on this machine
+ * connects from loopback, so loopback alone does not say who is asking.
+ */
+export const viaProxy = (
+  headers: { [name: string]: string | string[] | undefined } | undefined
+): boolean => {
+  if (proxyMarked(headers)) return true;
+  const proxies = ActiveOptions.get<any>("security", {})?.trustedProxies;
+  return Array.isArray(proxies) ? proxies.length > 0 : !!proxies;
+};
+
 /**
  * Whether a request carries the admin token, when `security.adminToken` is
- * set: header `X-Activeledger-Admin` must equal it. With no token set (the
- * default) every request passes, as before.
+ * set: header `X-Activeledger-Admin` must equal it. With no token set every
+ * request passes, unless it may have come through a proxy (see viaProxy):
+ * then the token has to be set and sent.
  */
 export const adminTokenOk = (
   headers: { [name: string]: string | string[] | undefined } | undefined
 ): boolean => {
-  const configured = ActiveOptions.get<any>("security", {})?.adminToken;
-  const token = typeof configured === "string" ? configured.trim() : "";
-  if (!token) return true;
+  const token = configuredToken();
+  if (!token) return !viaProxy(headers);
   const sent = headers?.["x-activeledger-admin"];
   if (typeof sent !== "string") return false;
   // Equal-length digests, compared in constant time
@@ -104,8 +132,44 @@ export const adminTokenOk = (
 };
 
 /**
+ * For the loopback detail of /a/status and /a/locks: as adminTokenOk, but
+ * with no token set only a proxy mark on the request withholds it, so local
+ * readers such as the dashboard agent keep it whatever trustedProxies says.
+ */
+export const adminDetailOk = (
+  headers: { [name: string]: string | string[] | undefined } | undefined
+): boolean => (configuredToken() || proxyMarked(headers) ? adminTokenOk(headers) : true);
+
+/**
+ * The body of a 403 from an admin route: names the setting when the route
+ * needs `security.adminToken` because the request may have come through a
+ * proxy and no token is set.
+ */
+export const adminRefusal = (
+  headers: { [name: string]: string | string[] | undefined } | undefined
+): string =>
+  !configuredToken() && viaProxy(headers)
+    ? "Forbidden: admin requests through a proxy need security.adminToken set in the node configuration and sent in the X-Activeledger-Admin header"
+    : "Forbidden";
+
+/**
+ * Logged once at start: with security.trustedProxies set, the admin routes
+ * answer only when security.adminToken is set.
+ *
+ * @returns whether the warning was logged
+ */
+export const warnAdminTokenNeeded = (): boolean => {
+  if (configuredToken() || !viaProxy({})) return false;
+  ActiveLogger.warn(
+    "security.trustedProxies is set but security.adminToken is not: the admin routes (activeledger hybrid ..., reload) answer 403 until security.adminToken is set"
+  );
+  return true;
+};
+
+/**
  * Admin calls come from the machine itself, with the admin token when one
- * is set (a reverse proxy on the same machine also connects from loopback)
+ * is set (a reverse proxy on the same machine also connects from loopback,
+ * so a request that may have come through one needs the token)
  */
 export const isLocalAdmin = (
   remoteAddress: string | undefined,
