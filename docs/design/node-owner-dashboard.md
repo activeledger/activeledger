@@ -1061,8 +1061,9 @@ Owners asked for invite codes from the page and for basic permissions (read only
   avoided. Keeping the new roles under another key does not help, since an older agent rewrites each owner from the
   fields it knows.
 - Decision: invites are valid 8 hours by default (1 to 24); revoking an invite stays direct, without an approval.
-- Decision: `/o/audit` redacts client addresses (as on the Owners card) for owners without `owners`; entries keep the
-  hash of the entry as written.
+- Decision: `/o/audit` redacts client addresses (as on the Owners card) for owners without `owners`, and gives them no
+  `hash`, `prev`, head or first hash (each covers the full address, so 16 hidden bits could be tried), only the agent's
+  own chain check. They cannot verify the chain themselves, and their browser keeps no audit head.
 - Decision: `entry` is a convenience role, not a confidentiality boundary: the entry adds only the host address and
   public keys to what `/o/config` and the approval records show.
 - Not yet: adding a second passkey to an owner from the dashboard; `owners.json` keys are still changed on the host.

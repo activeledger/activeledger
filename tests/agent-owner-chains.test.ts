@@ -271,8 +271,19 @@ describe("Node agent owner chains", () => {
     expect(clients(full).every((x: string) => /^203\.0\.113\.\d+$/.test(x))).to.equal(true);
     expect(clients(shown)).to.have.length(clients(full).length);
     expect(clients(shown).every((x: string) => x === "203.0.x.x")).to.equal(true);
-    // The hashes are those of the entries as written (the second read sees one entry more: the first read's)
-    expect(shown.body.entries.slice(0, full.body.entries.length).map((e: any) => e.hash)).to.deep.equal(full.body.entries.map((e: any) => e.hash));
+    // The owners view keeps full entries, with hashes and the head the page keeps
+    expect(full.body.entries.every((e: any) => /^[0-9a-f]{64}$/.test(e.hash) && typeof e.prev === "string")).to.equal(true);
+    expect(full.body.chain.head.hash).to.equal(full.body.entries.at(-1).hash);
+    expect(full.body.chain.first).to.be.a("string");
+    // The redacted view holds no hash at all (each would let the hidden end of an address be found by trying each value),
+    // only the agent's own check
+    expect(shown.body).to.include({ verifiedBy: "agent" });
+    expect(shown.body.chain).to.deep.equal({ ok: true, count: shown.body.chain.count, breaks: [] });
+    expect(Object.keys(shown.body.fullVerify.chain)).to.have.members(["ok", "count", "breaks"]);
+    const text = JSON.stringify(shown.body);
+    for (const e of full.body.entries) expect(text).to.not.include(e.hash);
+    expect(text).to.not.match(/"(hash|prev|head|first)"/);
+    expect(text).to.not.match(/203\.0\.113\./);
     // A refused.summary's addresses too
     const summary = { seq: 1, time: "", prev: "", hash: "h", owner: { keyHash: null }, action: "refused.summary", result: "summary", summary: { top: [{ reason: "x", key: null, address: "2001:db8:1:2::9", count: 3 }, { reason: "y", key: "k", address: null, count: 1 }], recentAddresses: ["198.51.100.7"] } } as any;
     expect(redactEntry(summary).summary).to.deep.include({ recentAddresses: ["198.51.x.x"] });

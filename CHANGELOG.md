@@ -26,7 +26,8 @@
   invites it made at that person, so one approver never counts as two.
 - The updater is passed only the grants of owners who hold `approve` when an update starts.
 - The Approve dialog shows an owner change as the node holds it (roles before and after, hours, key hash).
-- `/o/audit` shows client addresses in full only to owners with `owners`; others see them with the end hidden.
+- `/o/audit` shows client addresses in full only to owners with `owners`. Others see them with the end hidden and get
+  no entry hashes, only the agent's chain check.
 
 ### Fixed
 - **An unhandled rejection fails only the transaction it came from.** A contract phase written as

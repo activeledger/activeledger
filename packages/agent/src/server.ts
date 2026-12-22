@@ -1628,10 +1628,9 @@ const readBody = (req: http.IncomingMessage, length: number): Promise<string> =>
 
 type Route = (agent: AgentServer, query: URLSearchParams, owner: Owner) => Promise<any>;
 
-/** An audit entry with the client addresses it holds redacted (redactAddress) */
-export const redactEntry = (e: AuditEntry): AuditEntry => {
-  if (!e.client && !e.summary) return e;
-  const out: AuditEntry = { ...e };
+/** An audit entry with the client addresses it holds redacted (redactAddress), and without its hash and prev */
+export const redactEntry = (e: AuditEntry): Omit<AuditEntry, "hash" | "prev"> => {
+  const { hash: _hash, prev: _prev, ...out } = e;
   if (e.client) out.client = { ...e.client, address: redactAddress(e.client.address) };
   if (e.summary) {
     const s: Record<string, any> = { ...e.summary };
@@ -1776,10 +1775,21 @@ const ROUTES: Record<string, Route> = {
     const limit = Math.min(500, Math.max(1, Number(q.get("limit")) || 100));
     const read = agent.audit.read(after, limit);
     agent.lastChain = read.chain;
-    // Client addresses in full for owners with the owners role; to others with their end hidden, as on the Owners card.
-    // Each entry keeps its hash, which is of the entry as written
-    const entries = owner.roles.includes("owners") ? read.entries : read.entries.map(redactEntry);
-    return { ...read, entries, addressesRedacted: entries !== read.entries, fullVerify: agent.fullVerify, chainBroken: agent.chainBroken(), auditSize: agent.auditSize };
+    const base = { chainBroken: agent.chainBroken(), auditSize: agent.auditSize };
+    // Owners with the owners role get the entries as written, with their hashes, so the page can keep the head
+    if (owner.roles.includes("owners")) return { ...read, addressesRedacted: false, fullVerify: agent.fullVerify, ...base };
+    // Others get client addresses with their end hidden, as on the Owners card, and no hash, prev or head: each hash
+    // covers the full address (and every entry before it), so with it the hidden part could be found by trying each
+    // value. They get the agent's own chain check instead
+    const chain = (c: ChainCheck) => ({ ok: c.ok, count: c.count, breaks: c.breaks });
+    return {
+      entries: read.entries.map(redactEntry),
+      chain: chain(read.chain),
+      addressesRedacted: true,
+      verifiedBy: "agent",
+      fullVerify: agent.fullVerify ? { time: agent.fullVerify.time, chain: chain(agent.fullVerify.chain) } : undefined,
+      ...base,
+    };
   },
 };
 

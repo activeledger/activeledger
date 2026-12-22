@@ -264,7 +264,9 @@ const render = (d) => {
   // Broken by the full check (start and hourly) or by this read's check
   $("chain-warn").hidden = !(a.chainBroken || a.chain?.ok === false || a.fullVerify?.chain?.ok === false);
   const breaks = a.chain?.breaks || [];
-  $("chain").textContent = a.chain ? (a.chain.ok ? `chain intact · ${a.chain.count}` : `chain broken · ${breaks.length} ${breaks.length === 1 ? "break" : "breaks"}, first at ${breaks[0]?.file} line ${breaks[0]?.line}`) : "";
+  // Without the owners role the page gets no hashes (they would reveal the hidden end of client addresses): the agent's check only
+  const by = a.verifiedBy === "agent" ? " · verified by the agent" : "";
+  $("chain").textContent = a.chain ? (a.chain.ok ? `chain intact · ${a.chain.count}${by}` : `chain broken · ${breaks.length} ${breaks.length === 1 ? "break" : "breaks"}, first at ${breaks[0]?.file} line ${breaks[0]?.line}${by}`) : "";
   $("chain").className = `tag ${a.chain?.ok ? "ok" : "bad"}`;
   $("audit-note").textContent = d.auditWarning || "";
   $("audit-note").className = `muted note-line ${d.auditWarning ? "bad" : ""}`;
