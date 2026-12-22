@@ -342,6 +342,20 @@ describe("Node agent passkeys and approvals", () => {
       expect(budget.take("bad signature", { key, address: "203.0.113.1" })).to.equal(false);
     });
 
+    it("keeps keyed address counts apart from the anonymous ones, so a full anonymous map does not silence a key", () => {
+      const d = tmp();
+      const clock = { now: Date.parse("2026-12-22T10:00:00Z") };
+      const budget = new AuditBudget(new AuditLog(path.join(d, "audit.jsonl")), () => clock.now, { ...BUDGET_LIMITS, maxMarkers: 10, addressesPerKey: 4 });
+      for (let i = 0; i < 50; i++) budget.take(`anon ${i % 3}`, { address: `203.0.113.${i}` });
+      expect(budget.size.markers).to.equal(10);
+      const key = "k".repeat(64);
+      // Different addresses naming the key: the first of the reason, then each new address's first, up to addressesPerKey
+      const keyed = Array.from({ length: 8 }, (_, i) => budget.take("bad signature", { key, address: `198.51.100.${i}` }));
+      expect(keyed.filter(Boolean)).to.have.length(4);
+      // Another key has its own room
+      expect(budget.take("bad signature", { key: "j".repeat(64), address: "198.51.100.200" })).to.equal(true);
+    });
+
     it("treats an address as seen only for the owner that signed in from it", () => {
       const d = tmp();
       const login = new OwnerLogin({ ...AGENT_DEFAULTS, nodeDir: d, rpId: "node.example", origins: ["https://node.example"] }, new AuditLog(path.join(d, "a.jsonl")), { ownersChanged: () => {} });

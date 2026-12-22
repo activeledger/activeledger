@@ -746,9 +746,11 @@ export interface BudgetLimits {
   /** Entries a minute for one key, ahead of its allowance, from sources seen for that key (all such addresses, and one) */
   seenPerKeyPerMinute: number;
   seenPerAddressPerMinute: number;
+  /** Addresses counted for one key in an hour; past it a new address for that key counts as past its limit */
+  addressesPerKey: number;
 }
 
-export const BUDGET_LIMITS: BudgetLimits = { perReasonPerHour: 60, perKeyAddressPerHour: 3, perKeyPerMinute: 30, maxAggregates: 2048, maxMarkers: 16384, maxCounters: 4096, unkeyedPerMinute: 200, unkeyedPerHour: 2000, maxReasons: 256, top: 20, dailyBytes: 8 * 1024 * 1024, entryBytes: 1024, perKeyPerDay: 1000, seenPerKeyPerMinute: 10, seenPerAddressPerMinute: 3 };
+export const BUDGET_LIMITS: BudgetLimits = { perReasonPerHour: 60, perKeyAddressPerHour: 3, perKeyPerMinute: 30, maxAggregates: 2048, maxMarkers: 16384, maxCounters: 4096, unkeyedPerMinute: 200, unkeyedPerHour: 2000, maxReasons: 256, top: 20, dailyBytes: 8 * 1024 * 1024, entryBytes: 1024, perKeyPerDay: 1000, seenPerKeyPerMinute: 10, seenPerAddressPerMinute: 3, addressesPerKey: 256 };
 
 interface Aggregate {
   reason: string;
@@ -804,6 +806,8 @@ export class AuditBudget {
   private day = { day: -1, bytes: { keyed: 0, unkeyed: 0 }, priority: { keyed: 0, unkeyed: 0 }, counts: new Map<string, number>() };
   /** Entries refused by the absolute daily ceiling this day */
   private overAbsolute = 0;
+  /** Per-address counts for entries naming a key, by key (keys are pinned ones, so bounded by them times addressesPerKey); apart from the anonymous markers */
+  private keyedMarkers = new Map<string, Map<string, number>>();
   /** The hour an `audit.ceiling` entry was last written */
   private ceilingHour = -1;
   private aggregates = new Map<string, Aggregate>();
@@ -853,6 +857,16 @@ export class AuditBudget {
     });
   }
 
+  /** As fromAddress, for a key: its own map, at most addressesPerKey a key, so anonymous traffic cannot fill it */
+  private fromKeyAddress(key: string, address: string): number {
+    const m = this.keyedMarkers.get(key) ?? new Map<string, number>();
+    if (!m.has(address) && m.size >= this.limits.addressesPerKey) return Infinity;
+    const n = (m.get(address) ?? 0) + 1;
+    m.set(address, n);
+    this.keyedMarkers.set(key, m);
+    return n;
+  }
+
   /** Counts one more from an address; the count after, or Infinity when the map is full (fail closed: no extra detail) */
   private fromAddress(k: string): number {
     if (!this.markers.has(k) && this.markers.size >= this.limits.maxMarkers) return Infinity;
@@ -881,7 +895,7 @@ export class AuditBudget {
     let ahead = false;
     if (key !== null) {
       firstOfReason = this.count(`r\u0000${key}\u0000${reason}`) === 1;
-      fromAddress = this.fromAddress(`${key}\u0000${address ?? ""}`);
+      fromAddress = this.fromKeyAddress(key, address ?? "");
       // The key's minute allowance counts only entries a source's own limit let through
       // Ahead of the allowance: the key's first in each minute, and any from an address seen before for it
       const minute = Math.floor(now / 60_000);
@@ -1004,6 +1018,7 @@ export class AuditBudget {
     if (hour !== this.hour) {
       this.hour = hour;
       this.markers.clear();
+      this.keyedMarkers.clear();
       this.counters.clear();
     }
   }
