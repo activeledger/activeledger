@@ -24,6 +24,7 @@
   Status pages. It can take port 443 from a systemd socket.
 
 ### Changed
+- Agent: the agent and `owner-confirm` write `passkeys.json` under a shared lock, reading it again under the lock.
 - Agent audit log: an owner's 404s are logged under one route key, `(unknown)`, once an hour.
 - Agent audit log: a key's first failure each minute, and failures from an address seen for that key, are written
   ahead of its allowance.

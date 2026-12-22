@@ -11,7 +11,7 @@ import { AGENT_DEFAULTS, AgentConfig, HostAccess, loadAgentConfig, loginConfigRe
 import { AuditBudget, AuditLog, BUDGET_LIMITS } from "../packages/agent/src/audit";
 import { writePublicConfig } from "../packages/agent/src/publicconfig";
 import { AgentServer } from "../packages/agent/src/server";
-import { AUTH_ATTEMPTS_ALL_PER_MINUTE, AUTH_ATTEMPTS_PER_MINUTE, AUTH_BEGINS_ALL_PER_MINUTE, AUTH_NEW_TRACKED_PER_MINUTE, AUTH_UNTRACKED_PER_MINUTE, OwnerLogin, addressKey, PasskeyOwner, PasskeyStore, SESSION_IDLE_MS, clientAddress, confirmOwner, personOf } from "../packages/agent/src/login";
+import { STORE_LOCK_STALE_MS, STORE_LOCK_SUFFIX, lockStore, AUTH_ATTEMPTS_ALL_PER_MINUTE, AUTH_ATTEMPTS_PER_MINUTE, AUTH_BEGINS_ALL_PER_MINUTE, AUTH_NEW_TRACKED_PER_MINUTE, AUTH_UNTRACKED_PER_MINUTE, OwnerLogin, addressKey, PasskeyOwner, PasskeyStore, SESSION_IDLE_MS, clientAddress, confirmOwner, personOf } from "../packages/agent/src/login";
 import { coseToPublicKey, decodeCbor, verifyAssertion, verifyRegistration } from "../packages/agent/src/webauthn";
 import { nextOpening, parseActionWindows, windowOpen, windowRefusal } from "../packages/agent/src/windows";
 import { ActiveCrypto } from "@activeledger/activecrypto";
@@ -1285,6 +1285,32 @@ describe("Node agent passkeys and approvals", () => {
       expect(a.rateLimited("203.0.113.9")).to.equal(false);
       expect(a.auditBudget.evictedBuckets).to.be.greaterThan(0);
       expect(a.buckets.has("203.0.113.9")).to.equal(true);
+    });
+
+    it("keeps both writers' changes to passkeys.json under the shared lock, and takes over a stale lock", () => {
+      const file = path.join(tmp(), "agent", "passkeys.json");
+      const agentSide = new PasskeyStore(file);
+      const cliSide = new PasskeyStore(file);
+      agentSide.reload();
+      cliSide.reload();
+      // Interleaved: each holds what it read before the other wrote
+      agentSide.update((d) => void d.claimUsed.push("a".repeat(64)));
+      cliSide.update((d) => void d.claimUsed.push("b".repeat(64)));
+      agentSide.update((d) => void d.seenAddresses.push("c".repeat(64)));
+      const final = new PasskeyStore(file);
+      final.reload();
+      expect(final.claimUsed("a".repeat(64)) && final.claimUsed("b".repeat(64)) && final.seen("c".repeat(64))).to.equal(true);
+      expect(fs.existsSync(file + STORE_LOCK_SUFFIX)).to.equal(false);
+      // A lock held by a running process is waited for, then refused
+      fs.writeFileSync(file + STORE_LOCK_SUFFIX, `${process.pid} ${Date.now()}`);
+      let t = Date.now();
+      expect(() => lockStore(file, () => (t += 1000))).to.throw(/locked by pid/);
+      // A lock left by a process that is gone, or too old, is taken over
+      fs.writeFileSync(file + STORE_LOCK_SUFFIX, `2147483646 ${Date.now()}`);
+      lockStore(file)();
+      fs.writeFileSync(file + STORE_LOCK_SUFFIX, `${process.pid} ${Date.now() - STORE_LOCK_STALE_MS - 1}`);
+      cliSide.update((d) => void d.claimUsed.push("d".repeat(64)));
+      expect(cliSide.claimUsed("d".repeat(64))).to.equal(true);
     });
 
     it("caps one IPv6 /48 however many /64s it uses", () => {

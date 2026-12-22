@@ -155,6 +155,52 @@ const cleanStore = (raw: any): StoreData => {
  * 0600, a new file renamed over the old). Read again whenever the file
  * changes, so an owner removed at the host loses its sessions.
  */
+/** The lock beside the store: created exclusively, holding the writer's pid and time */
+export const STORE_LOCK_SUFFIX = ".lock";
+/** A lock older than this, or whose pid is not running, is taken as left behind */
+export const STORE_LOCK_STALE_MS = 30_000;
+const STORE_LOCK_WAIT_MS = 5_000;
+
+const pidRunning = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e: any) {
+    return e?.code === "EPERM";
+  }
+};
+
+/** Takes the store's lock, waiting up to STORE_LOCK_WAIT_MS; returns its release. A stale lock is removed */
+export const lockStore = (file: string, now: () => number = Date.now): (() => void) => {
+  const lock = file + STORE_LOCK_SUFFIX;
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const started = now();
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  for (;;) {
+    try {
+      const fd = fs.openSync(lock, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600);
+      fs.writeSync(fd, `${process.pid} ${now()}`);
+      fs.closeSync(fd);
+      return () => fs.rmSync(lock, { force: true });
+    } catch (e: any) {
+      if (e?.code !== "EEXIST") throw e;
+    }
+    let holder: { pid: number; at: number } | undefined;
+    try {
+      const [pid, at] = fs.readFileSync(lock, "utf8").split(" ").map(Number);
+      holder = { pid, at };
+    } catch {
+      continue; // Released while it was read
+    }
+    if (!Number.isInteger(holder.pid) || !pidRunning(holder.pid) || !(now() - holder.at < STORE_LOCK_STALE_MS)) {
+      fs.rmSync(lock, { force: true });
+      continue;
+    }
+    if (now() - started > STORE_LOCK_WAIT_MS) throw new Error(`passkey store is locked by pid ${holder.pid}; try again`);
+    Atomics.wait(pause, 0, 0, 20);
+  }
+};
+
 export class PasskeyStore {
   private data: StoreData = emptyStore();
   private stamp = "";
@@ -205,9 +251,24 @@ export class PasskeyStore {
     return undefined;
   }
 
-  /** Reads the current file, applies `change` and writes it back */
+  /**
+   * Under the store's lock (STORE_LOCK_SUFFIX, shared by the agent and the
+   * CLI), reads the current file, applies `change` and writes it back, so
+   * neither writer overwrites the other's change.
+   */
   public update(change: (data: StoreData) => void): void {
-    this.reload();
+    const release = lockStore(this.file);
+    try {
+      // Read again under the lock, whatever the stamp says
+      this.stamp = "";
+      this.reload();
+      this.write(change);
+    } finally {
+      release();
+    }
+  }
+
+  private write(change: (data: StoreData) => void): void {
     const data = cleanStore(JSON.parse(JSON.stringify(this.data)));
     change(data);
     fs.mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 });
