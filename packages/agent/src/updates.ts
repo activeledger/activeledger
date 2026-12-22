@@ -272,7 +272,7 @@ export class UpdatesClient {
         if ("status" in ready) return ready;
         if (!UPDATER_ACTIONS.includes(ready.record.action)) return error(409, `${ready.record.action} is not run by the updater`);
         this.writePasskeyCopy();
-        const r = await this.call("POST", "/start", { approval: ready.record });
+        const r = await this.call("POST", "/start", { approval: ready.approval });
         if (r.status === 202) {
           this.approvals.markUsed(owner, ready.record, `updater run ${r.body?.runId}, ${ready.record.action} ${(ready.record.params as any).component} ${ready.record.version}`);
         } else {

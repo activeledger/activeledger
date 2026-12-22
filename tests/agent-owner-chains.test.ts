@@ -168,4 +168,42 @@ describe("Node agent owner chains", () => {
     expect(glass.body.error).to.include("this node has 1");
     config.actionWindows = undefined;
   });
+
+  it("passes the updater only the grants of owners who hold approve", async function () {
+    this.timeout(20000);
+    const A = { cookie: aCookie, auth: a };
+    const U = await invite(A, "U", ["update"]);
+    // A stand-in updater that keeps what it is sent
+    const sent: any[] = [];
+    const socket = path.join(dir, "update.sock");
+    const updater = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c) => chunks.push(c));
+      req.on("end", () => {
+        if (req.url === "/start") sent.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+        res.writeHead(req.url === "/start" ? 202 : 200, { "content-type": "application/json" });
+        res.end(JSON.stringify(req.url === "/start" ? { runId: "r1" } : {}));
+      });
+    });
+    await new Promise<void>((resolve) => updater.listen(socket, resolve));
+    config.updater = socket;
+    try {
+      // The update owner begins it (its grant counts for no one), A grants it
+      const begun = await approve(U.cookie, U.auth, { action: "update", target: "engine 5.15.0", params: { component: "engine", version: "5.15.0", sha256: "c".repeat(64) } });
+      expect(begun.body.approval, JSON.stringify(begun.body)).to.include({ state: "pending", needed: 1 });
+      const granted = await approve(A.cookie, A.auth, { id: begun.body.approval.id });
+      expect(granted.body.approval.state).to.equal("approved");
+      expect(granted.body.approval.grants.map((g: any) => g.keyHash)).to.deep.equal([U.keyHash, aHash]);
+      offset += 61_000;
+      const started = await call("/o/updates/start", { body: { id: begun.body.approval.id }, cookie: U.cookie });
+      offset -= 61_000;
+      expect(started.status, JSON.stringify(started.body)).to.equal(202);
+      expect(sent).to.have.length(1);
+      expect(sent[0].approval.grants.map((g: any) => g.keyHash)).to.deep.equal([aHash]);
+      expect(sent[0].approval.owners.map((o: any) => o.keyHash)).to.deep.equal([aHash]);
+    } finally {
+      config.updater = undefined as any;
+      await new Promise((resolve) => updater.close(resolve));
+    }
+  });
 });

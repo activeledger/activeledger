@@ -585,9 +585,10 @@ export class Approvals {
   /**
    * The checks apply makes, shared with the updater routes: approved, past
    * its cancel window, inside the action window, the chain intact. Returns
-   * the record (a full copy, for the updater) or the refusal.
+   * the record, with a copy to pass on that keeps only the grants of
+   * owners who hold approve now, or the refusal.
    */
-  public ready(owner: PasskeyOwner, body: any): { record: ApprovalRecord } | Reply {
+  public ready(owner: PasskeyOwner, body: any): { record: ApprovalRecord; approval: ApprovalRecord } | Reply {
     const refused = this.ownerRefusal(owner, "/o/approve/apply", body);
     if (refused) return refused;
     this.expire();
@@ -615,7 +616,10 @@ export class Approvals {
       this.audit.append({ owner: { label: owner.label, keyHash: owner.keyHash, via: "session" }, action: "approval.refused", result: 409, detail: `${record.action}: ${window.refusal.reason}` });
       return error(409, window.refusal.reason, { next: window.refusal.next });
     }
-    return { record };
+    // What is passed on (to the updater): the grants of owners who hold approve now, and no others
+    const approvers = new Set(this.login.owners().filter((o) => o.roles.includes("approve")).map((o) => o.keyHash));
+    const approval = { ...this.snapshot(record), owners: record.owners.filter((o) => approvers.has(o.keyHash)), grants: record.grants.filter((g) => approvers.has(g.keyHash)) } as ApprovalRecord;
+    return { record, approval };
   }
 
   /** The record itself (not a copy), for the updater routes */
