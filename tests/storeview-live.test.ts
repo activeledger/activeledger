@@ -36,6 +36,19 @@ const UMID_B = "b".repeat(64);
 const UMID_C = "c".repeat(64);
 const UMID_D = "d".repeat(64);
 const STREAM = "1f".repeat(32);
+const STREAM2 = "2e".repeat(32);
+/** A value kept in volatile on a node that holds sensitive data: it must never reach the agent with the option off */
+const SECRET_VALUE = "PAN-4111111111111111-SECRET";
+
+/** Rows that name volatile data in each place a Live row can: id, labels, resend target, a stream a commit wrote */
+const volatileRows = (ms: number) => [
+  { _id: `event:${ms}-1,${UMID_C}`, name: `${STREAM}:volatile`, data: { pan: SECRET_VALUE }, phase: "commit", contract: "vault@1" },
+  { _id: `event:${ms}-2,${UMID_C}`, name: "stored", data: { pan: SECRET_VALUE }, phase: "commit", contract: `${STREAM}:volatile` },
+  { _id: `event:${ms}-3,${UMID_C}`, name: "stored", event: `${STREAM}:volatile`, data: {}, phase: "commit", contract: "vault@1" },
+  { _id: `event:${ms}-4,${UMID_C}`, name: "stored", data: {}, phase: `${STREAM}:volatile`, contract: "vault@1" },
+  { _id: `umid:${ms + 5},${UMID_C}`, revsOut: { [STREAM]: "2-a", [`${STREAM}:volatile`]: "1-b" }, nodes: { a: { vote: true } } },
+  { _id: `resent:${UMID_A}`, to: `${UMID_D}:volatile`, until: ms + 60000 },
+];
 
 /** Rows as a node writes them to its events database (see activesync umid.ts, query EventEngine, hybridApi recordFailed, host resend) */
 const realistic = (ms: number) => [
@@ -48,7 +61,7 @@ const realistic = (ms: number) => [
   },
   {
     _id: `umid:${ms + 5},${UMID_A}`,
-    revsOut: { [STREAM]: "3-abc", [`${STREAM}:volatile`]: "1-def" },
+    revsOut: { [STREAM]: "3-abc", [STREAM2]: "1-def" },
     umidDocHash: "hash-not-for-output",
     nodes: { "node-1": { vote: true, sig: "sig-not-for-output" }, "node-2": { vote: true }, "node-3": { vote: false } },
   },
@@ -97,7 +110,7 @@ describe("Live in node mode (the node's store view)", () => {
         expect(r.cursor).to.equal(`${live.epoch}-4`);
         expect(r.rows.map((x: any) => x.id)).to.deep.equal([`${ms}-1,${UMID_A}`, `umid:${ms + 5},${UMID_A}`, `fail:${ms + 7},${UMID_B}`, `resent:${UMID_C}`]);
         expect(r.rows[0].doc).to.deep.equal({ name: "transfer", phase: "commit", contract: "token@1.0.0" });
-        expect(r.rows[1].doc).to.deep.equal({ revsOut: { [STREAM]: 1 }, nodes: { 0: { vote: true }, 1: { vote: true }, 2: { vote: false } }, hiddenVolatile: 1 });
+        expect(r.rows[1].doc).to.deep.equal({ revsOut: { [STREAM]: 1, [STREAM2]: 1 }, nodes: { 0: { vote: true }, 1: { vote: true }, 2: { vote: false } } });
         expect(r.rows[3].doc).to.deep.equal({ to: UMID_D });
         expect(JSON.stringify(r)).to.not.include("not-for-output");
         expect(live.read(liveSince(`since=${r.cursor}`)!, false)).to.deep.include({ rows: [], cursor: r.cursor });
@@ -139,21 +152,30 @@ describe("Live in node mode (the node's store view)", () => {
       }
     });
 
-    it("hides volatile rows and streams unless the node shows volatile data", () => {
+    it("blocks every row that names volatile data unless the node shows volatile data, keeping only a count", () => {
       const { f, opener } = fakeStream();
       const live = new StoreViewLive(opener);
       try {
         const start = live.read(undefined, false).cursor;
         f.state("open");
-        f.row(`umid:1795000000000,${UMID_A}`, JSON.stringify({ revsOut: { [`${STREAM}:volatile`]: "1-a", [STREAM]: "2-b" } }));
-        f.row(`resent:${UMID_C}`, JSON.stringify({ to: "x:volatile" }));
-        const hidden = live.read(liveSince(`since=${start}`)!, false) as any;
-        expect(hidden.rows).to.deep.equal([{ id: `umid:1795000000000,${UMID_A}`, doc: { revsOut: { [STREAM]: 1 }, hiddenVolatile: 1 } }]);
-        expect(hidden.hiddenVolatile).to.equal(1);
-        const shown = live.read(liveSince(`since=${start}`)!, true) as any;
-        expect(shown.rows[0].doc.revsOut).to.deep.equal({ [`${STREAM}:volatile`]: 1, [STREAM]: 1 });
-        expect(shown.rows).to.have.length(2);
-        expect(shown.hiddenVolatile).to.equal(undefined);
+        const ms = 1_795_000_000_000;
+        const rows = volatileRows(ms);
+        for (const doc of rows) {
+          const { _id, ...rest } = doc;
+          f.row(_id.startsWith("event:") ? _id.slice(6) : _id, JSON.stringify(_id.startsWith("event:") ? rest : doc));
+        }
+        f.row(`umid:${ms + 9},${UMID_B}`, JSON.stringify({ revsOut: { [STREAM2]: "1-a" } }));
+        const off = live.read(liveSince(`since=${start}`)!, false) as any;
+        expect(off.rows).to.deep.equal([{ id: `umid:${ms + 9},${UMID_B}`, doc: { revsOut: { [STREAM2]: 1 } } }]);
+        expect(off.hiddenVolatile).to.equal(rows.length);
+        expect(JSON.stringify(off)).to.not.match(/volatile"|:volatile|PAN-/);
+        const on = live.read(liveSince(`since=${start}`)!, true) as any;
+        expect(on.rows).to.have.length(rows.length + 1);
+        expect(on.hiddenVolatile).to.equal(undefined);
+        const text = JSON.stringify(on.rows);
+        expect(text.split(":volatile").length - 1).to.equal(6);
+        // Event data stays on the node either way
+        expect(text).to.not.include(SECRET_VALUE);
       } finally {
         live.close();
       }
@@ -377,14 +399,47 @@ describe("Live in node mode (the node's store view)", () => {
         const shape = (h: LiveHub) => h.trees.list().map((t) => ({ umid: t.umid, outcome: t.outcome, contract: t.contract, streams: t.streams, kids: t.children.map((c) => [c.kind, c.name ?? null, c.votes ?? null, c.to ?? null, c.hiddenVolatile ?? null, c.note ?? null]) }));
         expect(shape(polled)).to.deep.equal(shape(direct));
         const a = polled.trees.get(UMID_A)!;
-        expect(a).to.deep.include({ outcome: "committed", contract: "token@1.0.0", streams: [STREAM] });
+        expect(a).to.deep.include({ outcome: "committed", contract: "token@1.0.0", streams: [STREAM, STREAM2] });
         expect(a.children.map((c) => c.kind)).to.deep.equal(["event", "committed"]);
-        expect(a.children[1]).to.deep.include({ votes: { yes: 2, no: 1 }, hiddenVolatile: 1 });
+        expect(a.children[1]).to.deep.include({ votes: { yes: 2, no: 1 } });
         expect(polled.trees.get(UMID_B)!.outcome).to.equal("failed");
         expect(polled.trees.get(UMID_D)!.children[0].note).to.equal(`replaces ${UMID_C}`);
         const sent = JSON.stringify(vp.messages);
         expect(sent).to.not.include("not-for-output");
         expect(sent).to.not.include(":volatile");
+      });
+
+      it("never lets volatile names leave the node with the option off, and gives them with it on", async () => {
+        const ask = async (since: string) => (await nodeViewGet(base, SECRET, `/activeledgerevents/_live${since ? `?since=${since}` : ""}`)).body;
+        const start = (await ask("")).cursor;
+        await until(() => rows.read(undefined, false).open === true);
+        const ms = Date.now();
+        for (const doc of volatileRows(ms)) expect((await s.req("POST", "/activeledgerevents", doc)).status).to.be.oneOf([200, 201]);
+        let off: any;
+        await until(() => rows.read(liveSince(`since=${start}`)!, true).rows.length >= 6);
+        showVolatile = false;
+        off = await ask(start);
+        expect(off.rows).to.deep.equal([]);
+        expect(off.hiddenVolatile).to.equal(6);
+        expect(JSON.stringify(off)).to.not.include("volatile\"").and.not.include(":volatile").and.not.include(SECRET_VALUE);
+        // And through the agent's hub, as a viewer gets it
+        const hub = new LiveHub(viewUpstream((p) => nodeViewGet(base, SECRET, p), () => "activeledgerevents", 100), () => false);
+        hubs.push(hub);
+        const v = viewer();
+        hub.join(v, "k");
+        await until(() => v.messages.some((m) => m.type === "state" && m.state === "live"));
+        for (const doc of volatileRows(ms + 1000)) expect((await s.req("POST", "/activeledgerevents", { ...doc, _id: doc._id.replace(String(ms), String(ms + 1000)).replace(`resent:${UMID_A}`, `resent:${UMID_B}`) })).status).to.be.oneOf([200, 201]);
+        await sleep(600);
+        expect(JSON.stringify(v.messages)).to.not.include(":volatile").and.not.include(SECRET_VALUE).and.not.include("[volatile hidden]");
+        showVolatile = true;
+        try {
+          const on = await ask(start);
+          expect(on.rows.length).to.be.at.least(6);
+          expect(JSON.stringify(on.rows)).to.include(`${STREAM}:volatile`).and.include(`${UMID_D}:volatile`);
+          expect(JSON.stringify(on)).to.not.include(SECRET_VALUE);
+        } finally {
+          showVolatile = false;
+        }
       });
 
       it("tells viewers how many rows the node dropped before they were asked for", async () => {

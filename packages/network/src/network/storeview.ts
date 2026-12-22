@@ -403,6 +403,12 @@ export const liveDoc = (doc: any): Record<string, unknown> => {
   return out;
 };
 
+/** Whether a Live row names volatile data: its id, a label, the resend target or a stream it wrote */
+const namesVolatile = (id: string, doc: Record<string, unknown>): boolean =>
+  [id, doc.name, doc.event, doc.contract, doc.phase, doc.to, ...Object.keys((doc.revsOut as object) ?? {})].some(
+    (v) => typeof v === "string" && ContractScope.mentionsVolatileSquashed(v)
+  );
+
 /**
  * The rows the node's store streams from its events database (the same
  * stream the agent reads in direct mode), reduced by liveDoc and held in a
@@ -462,18 +468,12 @@ export class StoreViewLive {
     for (const r of after) {
       if (rows.length >= STOREVIEW_LIVE_PAGE || bytes > STOREVIEW_LIVE_PAGE_BYTES) break;
       last = r.seq;
-      let doc = r.doc;
-      if (!volatile) {
-        if (ContractScope.mentionsVolatileSquashed(r.id) || (typeof doc.to === "string" && ContractScope.mentionsVolatileSquashed(doc.to))) {
-          hiddenVolatile++;
-          continue;
-        }
-        if (doc.revsOut) {
-          const kept = Object.keys(doc.revsOut).filter((s) => !ContractScope.mentionsVolatileSquashed(s));
-          if (kept.length < Object.keys(doc.revsOut).length) doc = { ...doc, revsOut: Object.fromEntries(kept.map((s) => [s, 1])), hiddenVolatile: Object.keys(doc.revsOut).length - kept.length };
-        }
+      // Blocked, not masked: a row that names volatile data anywhere does not leave the node
+      if (!volatile && namesVolatile(r.id, r.doc)) {
+        hiddenVolatile++;
+        continue;
       }
-      const row = { id: r.id, doc };
+      const row = { id: r.id, doc: r.doc };
       bytes += Buffer.byteLength(JSON.stringify(row));
       rows.push(row);
     }

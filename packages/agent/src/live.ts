@@ -112,9 +112,7 @@ export const reduceRow = (rawId: string, doc: any, volatile: boolean, now = Date
       const revs = doc.revsOut && typeof doc.revsOut === "object" ? Object.keys(doc.revsOut) : [];
       const visible = volatile ? revs : revs.filter((s) => !ContractScope.mentionsVolatileSquashed(s));
       if (revs.length) item.streams = visible.slice(0, MAX_STREAMS).map((s) => text(s)!).filter(Boolean);
-      // In node mode the node has already taken volatile streams out, and says how many
-      const before = Number.isInteger(doc.hiddenVolatile) && doc.hiddenVolatile > 0 ? doc.hiddenVolatile : 0;
-      if (visible.length < revs.length || before) item.hiddenVolatile = revs.length - visible.length + before;
+      if (visible.length < revs.length) item.hiddenVolatile = revs.length - visible.length;
       const nodes = doc.nodes && typeof doc.nodes === "object" ? Object.values(doc.nodes) : [];
       if (nodes.length) {
         item.votes = {
