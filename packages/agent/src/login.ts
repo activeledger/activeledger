@@ -65,10 +65,6 @@ export const AUTH_ATTEMPTS_ALL_PER_MINUTE = 120;
 export const AUTH_FAILURES_PER_HOUR = 20;
 /** Begins from addresses that are not known (see limited) of all such addresses together in a minute: well below UNKNOWN_CHALLENGES, as a challenge lives CHALLENGE_MS */
 export const AUTH_BEGINS_ALL_PER_MINUTE = 240;
-/** Addresses newly entered in the failure table in a minute; past it, attempts from addresses not in it share AUTH_UNTRACKED_PER_MINUTE */
-export const AUTH_NEW_TRACKED_PER_MINUTE = 60;
-/** Begins and finishes together, in a minute, of addresses that are neither known nor in the failure table, once AUTH_NEW_TRACKED_PER_MINUTE is reached */
-export const AUTH_UNTRACKED_PER_MINUTE = 30;
 const MAX_CHALLENGES = 1024;
 /** Distinct failure reasons kept for the audit log (see boundedReason) */
 const MAX_REASONS = 128;
@@ -459,8 +455,8 @@ export class OwnerLogin {
   private reasons = new Set<string>();
   private sessions = new Map<string, Session>();
   private invites = new Map<string, Invite>();
-  private attempts = { minute: 0, all: 0, known: 0, begins: 0, untracked: 0, begin: new Map<string, number>(), finish: new Map<string, number>() };
-  private failures = { hour: 0, minute: 0, added: 0, perAddress: new Map<string, number>() };
+  private attempts = { minute: 0, all: 0, known: 0, begins: 0, begin: new Map<string, number>(), finish: new Map<string, number>() };
+  private failures = { hour: 0, perAddress: new Map<string, number>() };
   private storeError = "";
   /** The daily budget for failures in the audit log, shared with the agent's refusals */
   public readonly budget: AuditBudget;
@@ -573,9 +569,8 @@ export class OwnerLogin {
    * have budgets of their own that nothing else uses: AUTH_ATTEMPTS_ALL_PER_MINUTE
    * finishes, and challenges beyond UNKNOWN_CHALLENGES. Other addresses
    * together have AUTH_BEGINS_ALL_PER_MINUTE begins and
-   * AUTH_ATTEMPTS_ALL_PER_MINUTE finishes; once AUTH_NEW_TRACKED_PER_MINUTE
-   * new addresses entered the failure table in a minute, those not in it
-   * share AUTH_UNTRACKED_PER_MINUTE more strictly. No address is refused
+   * AUTH_ATTEMPTS_ALL_PER_MINUTE finishes, which also bound how fast new
+   * addresses enter the failure table. No address is refused
    * because a table is full: the failure table evicts its oldest entry, and
    * the per-address counts stop taking new addresses, bounded by the shared
    * budgets instead.
@@ -584,9 +579,9 @@ export class OwnerLogin {
     const address = addressKey(client, this.config.ipv6PrefixBits);
     const now = this.now();
     const minute = Math.floor(now / 60000);
-    if (this.attempts.minute !== minute) this.attempts = { minute, all: 0, known: 0, begins: 0, untracked: 0, begin: new Map(), finish: new Map() };
+    if (this.attempts.minute !== minute) this.attempts = { minute, all: 0, known: 0, begins: 0, begin: new Map(), finish: new Map() };
     const hour = Math.floor(now / 3600000);
-    if (this.failures.hour !== hour) this.failures = { hour, minute: 0, added: 0, perAddress: new Map() };
+    if (this.failures.hour !== hour) this.failures = { hour, perAddress: new Map() };
     const known = this.knownSource(client);
     const failures = this.failures.perAddress;
     if ((failures.get(address) ?? 0) >= AUTH_FAILURES_PER_HOUR) return "too many failed attempts from this address; try again next hour";
@@ -597,8 +592,6 @@ export class OwnerLogin {
       if (n > AUTH_ATTEMPTS_PER_MINUTE) return "too many sign-in attempts from this address; try again in a minute";
     }
     if (known) return step === "finish" && ++this.attempts.known > AUTH_ATTEMPTS_ALL_PER_MINUTE ? "too many sign-in attempts; try again in a minute" : undefined;
-    const crowded = this.failures.minute === minute && this.failures.added >= AUTH_NEW_TRACKED_PER_MINUTE;
-    if (crowded && !failures.has(address) && ++this.attempts.untracked > AUTH_UNTRACKED_PER_MINUTE) return "too many sign-in attempts; try again in a minute";
     if (step === "begin" ? ++this.attempts.begins > AUTH_BEGINS_ALL_PER_MINUTE : ++this.attempts.all > AUTH_ATTEMPTS_ALL_PER_MINUTE) return "too many sign-in attempts; try again in a minute";
     return undefined;
   }
@@ -613,19 +606,14 @@ export class OwnerLogin {
     const reason = this.boundedReason(why);
     const key = addressKey(address, this.config.ipv6PrefixBits);
     this.budget.flush();
-    // Most recent last; a new address is entered only AUTH_NEW_TRACKED_PER_MINUTE times a minute, and the oldest is evicted (and counted) when full
+    // Most recent last; when full the oldest is evicted (and counted). How fast new addresses arrive is bounded by the shared begin and finish budgets
     const table = this.failures.perAddress;
     const n = table.get(key);
-    const minute = Math.floor(this.now() / 60000);
-    if (this.failures.minute !== minute) Object.assign(this.failures, { minute, added: 0 });
-    if (n !== undefined || this.failures.added < AUTH_NEW_TRACKED_PER_MINUTE) {
-      if (n === undefined) this.failures.added++;
-      table.delete(key);
-      table.set(key, (n ?? 0) + 1);
-      if (table.size > MAX_TRACKED_ADDRESSES) {
-        table.delete(table.keys().next().value!);
-        this.budget.evictedFailures++;
-      }
+    table.delete(key);
+    table.set(key, (n ?? 0) + 1);
+    if (table.size > MAX_TRACKED_ADDRESSES) {
+      table.delete(table.keys().next().value!);
+      this.budget.evictedFailures++;
     }
     // One naming a real owner is judged within that owner's own allowance (AuditBudget)
     if (!this.budget.take(`${action}: ${reason.slice(0, 120)}`, { key: owner?.keyHash, address: key })) return;

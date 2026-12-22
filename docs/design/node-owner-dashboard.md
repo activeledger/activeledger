@@ -965,4 +965,9 @@ network. What it asked for, as built:
   16 MiB detailed, 1440 summaries of at most about 13 KB (measured with 300 long reasons, 128 keys and 64 Ki IPv6
   prefixes), 24 ceiling entries of about 2 KB: about 35 MB. A flood naming one key can use up the keyed pool for the
   day; other keys' failures are then in the summaries only (accepted for one cap).
+- Decision: the sign-in "crowded" mode (`AUTH_NEW_TRACKED_PER_MINUTE` 60, `AUTH_UNTRACKED_PER_MINUTE` 30) is folded
+  into the shared budgets: every failure enters the table, and the shared finish (120) and begin (240) budgets bound
+  how fast new addresses arrive. Kept: per-address begin, finish and failure limits, the challenge cap with half for
+  known sources, and the failure table's oldest-first eviction, counted. The flood tests still hold: a million
+  begins leave a known and (the next minute) a fresh owner able to sign in, and a full table locks out no new address.
 

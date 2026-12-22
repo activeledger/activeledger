@@ -11,7 +11,7 @@ import { AGENT_DEFAULTS, AgentConfig, HostAccess, loadAgentConfig, loginConfigRe
 import { AuditBudget, AuditLog, BUDGET_LIMITS } from "../packages/agent/src/audit";
 import { writePublicConfig } from "../packages/agent/src/publicconfig";
 import { AgentServer } from "../packages/agent/src/server";
-import { CLAIM_RESET, readClaimMarker, resetClaim, STORE_LOCK_STALE_MS, STORE_LOCK_SUFFIX, lockStore, AUTH_ATTEMPTS_ALL_PER_MINUTE, AUTH_ATTEMPTS_PER_MINUTE, AUTH_BEGINS_ALL_PER_MINUTE, AUTH_NEW_TRACKED_PER_MINUTE, AUTH_UNTRACKED_PER_MINUTE, OwnerLogin, addressKey, PasskeyOwner, PasskeyStore, SESSION_IDLE_MS, clientAddress, confirmOwner, personOf } from "../packages/agent/src/login";
+import { CLAIM_RESET, readClaimMarker, resetClaim, STORE_LOCK_STALE_MS, STORE_LOCK_SUFFIX, lockStore, AUTH_ATTEMPTS_ALL_PER_MINUTE, AUTH_ATTEMPTS_PER_MINUTE, AUTH_BEGINS_ALL_PER_MINUTE, AUTH_FAILURES_PER_HOUR, OwnerLogin, addressKey, PasskeyOwner, PasskeyStore, SESSION_IDLE_MS, clientAddress, confirmOwner, personOf } from "../packages/agent/src/login";
 import { coseToPublicKey, decodeCbor, verifyAssertion, verifyRegistration } from "../packages/agent/src/webauthn";
 import { nextOpening, parseActionWindows, windowOpen, windowRefusal } from "../packages/agent/src/windows";
 import { ActiveCrypto } from "@activeledger/activecrypto";
@@ -227,13 +227,14 @@ describe("Node agent passkeys and approvals", () => {
     it("does not lock new addresses out when the failure table fills; evicts its oldest and counts it", () => {
       let now = 60_000 * 5200 + 5;
       const login = loginAt(() => now);
-      // Failures from many new addresses: only AUTH_NEW_TRACKED_PER_MINUTE enter the table in a minute
-      for (let i = 0; i < AUTH_NEW_TRACKED_PER_MINUTE + 10; i++) login.loginFinish({ credential: { id: "x" } }, `10.1.${i >> 8}.${i & 255}`);
-      expect((login as any).failures.perAddress.size).to.equal(AUTH_NEW_TRACKED_PER_MINUTE);
-      // New addresses not in it then share a stricter budget (10 of it used by the flood), not a refusal of all
-      const fresh = Array.from({ length: AUTH_UNTRACKED_PER_MINUTE + 5 }, (_, i) => login.loginBegin(`203.0.113.${i + 1}`).status);
-      expect(fresh.filter((c) => c === 200)).to.have.length(AUTH_UNTRACKED_PER_MINUTE - 10);
+      // Failures from many new addresses enter the table; the shared finish budget bounds how many a minute
+      const first = Array.from({ length: AUTH_ATTEMPTS_ALL_PER_MINUTE + 10 }, (_, i) => login.loginFinish({ credential: { id: "x" } }, `10.1.${i >> 8}.${i & 255}`).status);
+      expect(first.filter((c) => c === 401)).to.have.length(AUTH_ATTEMPTS_ALL_PER_MINUTE);
+      expect((login as any).failures.perAddress.size).to.equal(AUTH_ATTEMPTS_ALL_PER_MINUTE);
+      // An address that failed 20 times is refused for the hour; a new one is not
+      for (let i = 0; i < AUTH_FAILURES_PER_HOUR; i++) (login as any).failed("login.failed", "192.0.2.66", "passkey not registered on this node");
       now += 60_000;
+      expect(login.loginBegin("192.0.2.66").status).to.equal(429);
       expect(login.loginBegin("203.0.113.200").status).to.equal(200);
       // A full table evicts its oldest entry, and the eviction is counted for the audit summary
       const table: Map<string, number> = (login as any).failures.perAddress;
@@ -256,9 +257,9 @@ describe("Node agent passkeys and approvals", () => {
       for (let i = 0; i < AUTH_BEGINS_ALL_PER_MINUTE + 5; i++) codes.push(login.loginBegin(`10.0.${Math.floor(i / 250)}.${(i % 250) + 1}`).status);
       expect(codes.slice(0, AUTH_BEGINS_ALL_PER_MINUTE).every((s) => s === 200)).to.equal(true);
       expect(codes.slice(AUTH_BEGINS_ALL_PER_MINUTE)).to.deep.equal([429, 429, 429, 429, 429]);
-      // Failed finishes from new addresses: AUTH_NEW_TRACKED_PER_MINUTE enter the table, then the rest share AUTH_UNTRACKED_PER_MINUTE
-      const finishes = Array.from({ length: AUTH_ATTEMPTS_ALL_PER_MINUTE }, (_, i) => login.loginFinish({ credential: { id: "x" } }, `10.9.0.${i + 1}`).status);
-      expect(finishes.filter((c) => c === 401)).to.have.length(AUTH_NEW_TRACKED_PER_MINUTE + AUTH_UNTRACKED_PER_MINUTE);
+      // Failed finishes from new addresses share AUTH_ATTEMPTS_ALL_PER_MINUTE
+      const finishes = Array.from({ length: AUTH_ATTEMPTS_ALL_PER_MINUTE + 5 }, (_, i) => login.loginFinish({ credential: { id: "x" } }, `10.9.${i >> 8}.${(i & 255) + 1}`).status);
+      expect(finishes.filter((c) => c === 401)).to.have.length(AUTH_ATTEMPTS_ALL_PER_MINUTE);
     });
   });
 

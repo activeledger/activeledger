@@ -37,6 +37,8 @@
   approval goes back to pending when the people left are too few.
 - Agent: the used claim is kept in `agent/claim.used`, so losing `passkeys.json` does not open the claim again;
   `activeagent claim-reset` (with a new `claimHash`, never as root) recovers, entered as `claim.reset` at next start.
+- Agent sign-in: the "crowded" mode (60 new failure-table addresses a minute, then 30 attempts shared by the rest)
+  is removed; the shared begin and finish budgets bound how fast new addresses arrive.
 - Agent: the agent and `owner-confirm` write `passkeys.json` under a shared lock, reading it again under the lock.
   The agent never waits for it (a held lock answers `503 busy, try again`); the CLI waits up to 5 s. A stale lock
   is removed only if it is still the file that was judged (by inode).
