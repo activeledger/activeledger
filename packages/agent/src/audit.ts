@@ -677,15 +677,20 @@ export interface BudgetLimits {
   perKeyPerMinute: number;
   /** Tallies held at once (least recent evicted, and the eviction counted) */
   maxAggregates: number;
-  /** Hourly markers held at once (least recent evicted) */
+  /** First-seen address markers held at once; when full, no new address gets a detailed entry (fail closed) */
   maxMarkers: number;
+  /** Limit counters (per reason, per key) held at once; when full, nothing new is written in detail */
+  maxCounters: number;
+  /** Detailed entries naming no owner or key, of every reason together, in a minute and in an hour */
+  unkeyedPerMinute: number;
+  unkeyedPerHour: number;
   /** Reasons whose dropped totals are told apart in a minute; the rest are "other" */
   maxReasons: number;
   /** Aggregates, and most recent addresses and keys, in each summary */
   top: number;
 }
 
-export const BUDGET_LIMITS: BudgetLimits = { perReasonPerHour: 60, perKeyAddressPerHour: 3, perKeyPerMinute: 30, maxAggregates: 2048, maxMarkers: 16384, maxReasons: 256, top: 20 };
+export const BUDGET_LIMITS: BudgetLimits = { perReasonPerHour: 60, perKeyAddressPerHour: 3, perKeyPerMinute: 30, maxAggregates: 2048, maxMarkers: 16384, maxCounters: 4096, unkeyedPerMinute: 200, unkeyedPerHour: 2000, maxReasons: 256, top: 20 };
 
 interface Aggregate {
   reason: string;
@@ -720,7 +725,14 @@ const touch = <V>(m: Map<string, V>, k: string, v: V, max: number): number => {
  *   for the key. Nothing that names no key, or another key, uses these;
  * - any other: the first of the reason in an hour, and the first from each
  *   address for that reason in an hour, up to perReasonPerHour for that
- *   reason alone, so a flood of one reason leaves every other its own.
+ *   reason alone, so a flood of one reason leaves every other its own;
+ *   and, as a backstop, at most unkeyedPerMinute and unkeyedPerHour of
+ *   every reason together (the rest counted as `overCeiling`).
+ *
+ * The limit counters are keyed by reason and by owner or key only, so a
+ * flood of addresses cannot reset them. Per-address counts are never
+ * evicted: when their map is full, an address is treated as past its
+ * limit (no extra detail), never as new.
  *
  * For a minute in which anything was not written, one `refused.summary`
  * entry gives the exact count not written for each reason, the largest
@@ -731,7 +743,11 @@ export class AuditBudget {
   private minute = -1;
   private hour = -1;
   private aggregates = new Map<string, Aggregate>();
+  /** Limit counters: keyed by reason and by pinned key or owner, so bounded by construction, and never evicted */
+  private counters = new Map<string, number>();
+  /** Per-address counts (first seen, and how many from it); never evicted, and when full an address counts as already past its limit */
   private markers = new Map<string, number>();
+  private overCeiling = 0;
   private dropped = new Map<string, number>();
   private recentAddresses = new Map<string, true>();
   private recentKeys = new Map<string, true>();
@@ -743,10 +759,19 @@ export class AuditBudget {
     public readonly limits: BudgetLimits = BUDGET_LIMITS
   ) {}
 
-  /** Counts one marker; the count after */
-  private mark(k: string): number {
+  /** Counts one more on a limit counter; the count after, or Infinity when no new counter fits */
+  private count(k: string): number {
+    if (!this.counters.has(k) && this.counters.size >= this.limits.maxCounters) return Infinity;
+    const n = (this.counters.get(k) ?? 0) + 1;
+    this.counters.set(k, n);
+    return n;
+  }
+
+  /** Counts one more from an address; the count after, or Infinity when the map is full (fail closed: no extra detail) */
+  private fromAddress(k: string): number {
+    if (!this.markers.has(k) && this.markers.size >= this.limits.maxMarkers) return Infinity;
     const n = (this.markers.get(k) ?? 0) + 1;
-    touch(this.markers, k, n, this.limits.maxMarkers);
+    this.markers.set(k, n);
     return n;
   }
 
@@ -766,14 +791,19 @@ export class AuditBudget {
 
     let write: boolean;
     if (key !== null) {
-      const firstOfReason = this.mark(`r\u0000${key}\u0000${reason}`) === 1;
-      const fromAddress = this.mark(`a\u0000${key}\u0000${address ?? ""}`);
+      const firstOfReason = this.count(`r\u0000${key}\u0000${reason}`) === 1;
+      const fromAddress = this.fromAddress(`${key}\u0000${address ?? ""}`);
       // The key's minute allowance counts only entries a source's own limit let through
-      write = (firstOfReason || fromAddress <= this.limits.perKeyAddressPerHour) && this.mark(`m\u0000${key}\u0000${Math.floor(now / 60_000)}`) <= this.limits.perKeyPerMinute;
+      write = (firstOfReason || fromAddress <= this.limits.perKeyAddressPerHour) && this.count(`m\u0000${key}\u0000${Math.floor(now / 60_000)}`) <= this.limits.perKeyPerMinute;
     } else {
-      const firstOfReason = this.mark(`r\u0000\u0000${reason}`) === 1;
-      const newAddress = this.mark(`a\u0000\u0000${reason}\u0000${address ?? ""}`) === 1;
-      write = (firstOfReason || newAddress) && this.mark(`n\u0000${reason}`) <= this.limits.perReasonPerHour;
+      const firstOfReason = this.count(`r\u0000\u0000${reason}`) === 1;
+      const newAddress = this.fromAddress(`\u0000${reason}\u0000${address ?? ""}`) === 1;
+      write = (firstOfReason || newAddress) && this.count(`n\u0000${reason}`) <= this.limits.perReasonPerHour;
+      // A ceiling for every reason together, beside each reason's own
+      if (write && (this.count(`g\u0000${Math.floor(now / 60_000)}`) > this.limits.unkeyedPerMinute || this.count("g\u0000hour") > this.limits.unkeyedPerHour)) {
+        this.overCeiling++;
+        write = false;
+      }
     }
     if (!write) {
       agg.dropped++;
@@ -807,6 +837,7 @@ export class AuditBudget {
         summary: {
           notLogged: Object.fromEntries([...this.dropped].map(([r, n]) => [r.slice(0, 160), n])),
           evicted: this.evicted,
+          overCeiling: this.overCeiling,
           top,
           recentAddresses: [...this.recentAddresses.keys()].reverse(),
           recentKeys: [...this.recentKeys.keys()].reverse(),
@@ -819,15 +850,17 @@ export class AuditBudget {
     this.recentAddresses.clear();
     this.recentKeys.clear();
     this.evicted = 0;
+    this.overCeiling = 0;
     const hour = Math.floor(now / 3600_000);
     if (hour !== this.hour) {
       this.hour = hour;
       this.markers.clear();
+      this.counters.clear();
     }
   }
 
   /** What the budget holds, to check its memory stays bounded */
-  public get size(): { aggregates: number; markers: number; reasons: number } {
-    return { aggregates: this.aggregates.size, markers: this.markers.size, reasons: this.dropped.size };
+  public get size(): { aggregates: number; markers: number; counters: number; reasons: number } {
+    return { aggregates: this.aggregates.size, markers: this.markers.size, counters: this.counters.size, reasons: this.dropped.size };
   }
 }

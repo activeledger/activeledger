@@ -239,14 +239,28 @@ describe("Node agent passkeys and approvals", () => {
       expect(read().filter((e) => e.action === "refused.summary")).to.have.length(1);
     });
 
-    it("stays bounded in memory under a flood of a million addresses", function () {
+    it("stays bounded under a flood of a million addresses without resetting a limit or passing the ceiling", function () {
       this.timeout(60000);
-      const { budget } = at("2026-12-22T10:00:00Z");
-      for (let i = 0; i < 1_000_000; i++) budget.take("flood", { address: `2001:db8:${(i >> 16).toString(16)}:${(i & 0xffff).toString(16)}::/64` });
+      const { budget, clock, read } = at("2026-12-22T10:00:00Z");
+      let written = 0;
+      for (let i = 0; i < 1_000_000; i++) {
+        if (i % 1000 === 0) clock.now += 100;
+        if (budget.take(`flood-${i % 50}`, { address: `2001:db8:${(i >> 16).toString(16)}:${(i & 0xffff).toString(16)}::/64` })) written++;
+      }
       const size = budget.size;
       expect(size.aggregates).to.be.at.most(BUDGET_LIMITS.maxAggregates);
       expect(size.markers).to.be.at.most(BUDGET_LIMITS.maxMarkers);
-      expect(size.reasons).to.equal(1);
+      expect(size.counters).to.be.at.most(BUDGET_LIMITS.maxCounters);
+      // 50 reasons of 60 an hour would be 3000: the ceiling holds, and no reason got past its own 60
+      expect(written).to.be.at.most(BUDGET_LIMITS.unkeyedPerHour);
+      expect(budget.take("flood-0", { address: "fresh" })).to.equal(false);
+      // A real owner's key still has its own allowance
+      expect(budget.take("bad signature", { key: "K", address: "owner-phone" })).to.equal(true);
+      clock.now += 60_000;
+      budget.flush();
+      const last = read().filter((e) => e.action === "refused.summary").at(-1)!.summary as any;
+      expect(last.overCeiling).to.be.a("number");
+      expect(read().filter((e) => e.action === "refused.summary").reduce((n, e) => n + (e.summary as any).overCeiling, 0)).to.be.greaterThan(0);
     });
 
     it("writes failures against a real owner however much else floods the log, and accounts for every one", () => {
