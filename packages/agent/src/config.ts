@@ -124,8 +124,10 @@ export interface AgentConfig {
   requestsPerSecond: number;
   /** As many as this at once, before requestsPerSecond applies */
   requestBurst: number;
-  /** Signature checks of all addresses together a second; past it a signed request is answered 503 unchecked */
+  /** Signature checks of all keys together a second; past it a signed request is answered 503 unchecked. Requests with an unpinned key, an old timestamp or a used one are refused before and never count */
   signatureChecksPerSecond: number;
+  /** Signature checks for one pinned key a second */
+  signatureChecksPerKeyPerSecond: number;
   /** When the audit log's segments and current file together pass this many bytes, an `audit.size` entry is written (once a day) and status shows it */
   auditWarnBytes: number;
 }
@@ -183,6 +185,7 @@ export const AGENT_DEFAULTS: AgentConfig = {
   requestsPerSecond: 20,
   requestBurst: 40,
   signatureChecksPerSecond: 500,
+  signatureChecksPerKeyPerSecond: 50,
   auditWarnBytes: 256 * 1024 * 1024,
 };
 
@@ -253,6 +256,9 @@ export const loginConfigRefusal = (config: AgentConfig): string | undefined => {
   if (!Number.isInteger(config.requestBurst) || config.requestBurst < config.requestsPerSecond || config.requestBurst > 10000) return "requestBurst must be a whole number from requestsPerSecond to 10000";
   if (!Number.isInteger(config.signatureChecksPerSecond) || config.signatureChecksPerSecond < 1 || config.signatureChecksPerSecond > 100000) {
     return "signatureChecksPerSecond must be a whole number from 1 to 100000";
+  }
+  if (!Number.isInteger(config.signatureChecksPerKeyPerSecond) || config.signatureChecksPerKeyPerSecond < 1 || config.signatureChecksPerKeyPerSecond > config.signatureChecksPerSecond) {
+    return "signatureChecksPerKeyPerSecond must be a whole number from 1 to signatureChecksPerSecond";
   }
   if (!Number.isInteger(config.auditWarnBytes) || config.auditWarnBytes < 1024 * 1024) return "auditWarnBytes must be a whole number of at least 1048576";
   const updater = String(config.updater ?? "");

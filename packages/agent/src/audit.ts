@@ -784,6 +784,8 @@ export class AuditBudget {
   private evicted = 0;
   /** Sign-in failure counts evicted from the login code's table (oldest first), reported in the summary */
   public evictedFailures = 0;
+  /** Request-rate buckets evicted (least recently used) by the server, reported in the summary */
+  public evictedBuckets = 0;
 
   constructor(
     private audit: AuditLog,
@@ -868,7 +870,7 @@ export class AuditBudget {
     const now = this.now();
     const minute = Math.floor(now / 60_000);
     if (minute === this.minute && !force) return;
-    if (this.dropped.size || this.evictedFailures) {
+    if (this.dropped.size || this.evictedFailures || this.evictedBuckets) {
       const total = [...this.dropped.values()].reduce((a, b) => a + b, 0);
       const top = [...this.aggregates.values()]
         .sort((a, b) => b.count - a.count)
@@ -888,6 +890,7 @@ export class AuditBudget {
           ]),
           evicted: this.evicted,
           failuresEvicted: this.evictedFailures,
+          bucketsEvicted: this.evictedBuckets,
           overCeiling: this.overCeiling,
           top,
           recentAddresses: [...this.recentAddresses.keys()].reverse(),
@@ -902,6 +905,7 @@ export class AuditBudget {
     this.recentKeys.clear();
     this.evicted = 0;
     this.evictedFailures = 0;
+    this.evictedBuckets = 0;
     this.overCeiling = 0;
     const hour = Math.floor(now / 3600_000);
     if (hour !== this.hour) {

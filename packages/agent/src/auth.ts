@@ -139,6 +139,8 @@ export type AuthResult =
 export class OwnerAuth {
   /** `key:timestamp` already accepted, until its window closes */
   private used = new Map<string, number>();
+  /** Signature checks in the current second, by pinned key and in all (only requests that pass the cheap checks count) */
+  private checks = { second: 0, all: 0, perKey: new Map<string, number>() };
 
   /** Timestamps before this are refused: the used map starts empty here */
   public readonly startedAt: number;
@@ -148,7 +150,9 @@ export class OwnerAuth {
     private windowSeconds = 60,
     private now: () => number = Date.now,
     /** Accept the version 1 signature text (no `x-owner-signature-version` header) */
-    private acceptV1 = false
+    private acceptV1 = false,
+    /** Signature checks a second for one pinned key, and for all together; past either the request is refused 503 unchecked */
+    private checkLimits: { perKey: number; all: number } = { perKey: Infinity, all: Infinity }
   ) {
     this.startedAt = this.now();
   }
@@ -180,6 +184,14 @@ export class OwnerAuth {
     }
     if ((this.used.get(`${key}:${ts}`) ?? 0) >= now) {
       return { ok: false, status: 401, reason: "request already used", keyHash: key };
+    }
+    // Only now is the signature checked: each pinned key has its own budget a second, beside one for all
+    const second = Math.floor(now / 1000);
+    if (this.checks.second !== second) this.checks = { second, all: 0, perKey: new Map() };
+    const forKey = (this.checks.perKey.get(key) ?? 0) + 1;
+    this.checks.perKey.set(key, forKey);
+    if (forKey > this.checkLimits.perKey || ++this.checks.all > this.checkLimits.all) {
+      return { ok: false, status: 503, reason: "signature checks", keyHash: key };
     }
     const verified = ActiveCrypto.verifyBoundRequest(
       owner.publicPem,

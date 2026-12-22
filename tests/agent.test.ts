@@ -245,6 +245,29 @@ describe("Node agent (activeagent)", () => {
       expect((again as any).reason).to.equal("request already used");
     });
 
+    it("counts only requests that reach the signature check, per pinned key and in all", () => {
+      const a = ownerKey();
+      const b = ownerKey();
+      const owners = [a, b].map((k, i) => ({ label: `o${i}`, keyHash: k.keyHash, type: "ed25519", publicPem: k.publicPem, roles: ["read" as const] }));
+      let now = 9_000_000;
+      const auth = new OwnerAuth(() => owners, 60, () => now, true, { perKey: 3, all: 5 });
+      // A flood with unpinned keys, old timestamps or garbage headers touches no budget
+      const stranger = ownerKey();
+      for (let i = 0; i < 1000; i++) {
+        auth.check({ key: stranger.keyHash, timestamp: String(now + i), signature: "x" }, binding);
+        auth.check({ key: a.keyHash, timestamp: String(now - 120_000), signature: "x" }, binding);
+      }
+      const signed = (k: any, ts: number) => ({ key: k.keyHash, timestamp: String(ts), signature: ActiveCrypto.signBoundRequest(k.pair, k.keyHash, ts, binding) });
+      expect(auth.check(signed(a, now + 1), binding).ok).to.equal(true);
+      // Garbage signatures with a pinned key use up that key's budget only
+      for (let i = 2; i < 10; i++) auth.check({ key: b.keyHash, timestamp: String(now + i), signature: "x" }, binding);
+      expect((auth.check(signed(b, now + 20), binding) as any).status).to.equal(503);
+      expect(auth.check(signed(a, now + 21), binding).ok).to.equal(true);
+      // A new second starts both budgets again
+      now += 1000;
+      expect(auth.check(signed(b, now), binding).ok).to.equal(true);
+    });
+
     it("refuses a key and time already used before checking the signature", () => {
       const a = ownerKey();
       const owners = [{ label: "a", keyHash: a.keyHash, type: "ed25519", publicPem: a.publicPem, roles: ["read" as const] }];
@@ -1183,6 +1206,7 @@ describe("Node agent (activeagent)", () => {
       (agent as any).auditBudget = new AuditBudget(agent.audit);
       // Nor what one test sends decide another's request rate
       (agent as any).buckets.clear();
+      (agent as any).knownBuckets.clear();
     });
 
     before(async () => {
@@ -1656,14 +1680,14 @@ describe("Node agent (activeagent)", () => {
 
     it("caps signature checks of all addresses together a second, before checking", async () => {
       const a = agent as any;
-      const config = a.config;
-      a.config = { ...config, signatureChecksPerSecond: 1 };
+      const limits = a.auth.checkLimits;
+      a.auth.checkLimits = { perKey: 1, all: 1 };
       try {
         const codes = [];
         for (let i = 0; i < 3; i++) codes.push((await request("/o/whoami")).status);
         expect(codes).to.include(503);
       } finally {
-        a.config = config;
+        a.auth.checkLimits = limits;
       }
       expect(auditTail(10).some((e: any) => e.detail === "signature checks")).to.equal(true);
     });

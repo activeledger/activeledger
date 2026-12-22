@@ -1126,6 +1126,7 @@ describe("Node agent passkeys and approvals", () => {
       expect(loginConfigRefusal({ ...AGENT_DEFAULTS, requestsPerSecond: 0 })).to.include("requestsPerSecond");
       expect(loginConfigRefusal({ ...AGENT_DEFAULTS, requestBurst: 5 })).to.include("requestBurst");
       expect(loginConfigRefusal({ ...AGENT_DEFAULTS, signatureChecksPerSecond: 0 })).to.include("signatureChecksPerSecond");
+      expect(loginConfigRefusal({ ...AGENT_DEFAULTS, signatureChecksPerKeyPerSecond: 501 })).to.include("signatureChecksPerKeyPerSecond");
     });
 
     let fakePort = 1000;
@@ -1201,26 +1202,33 @@ describe("Node agent passkeys and approvals", () => {
       expect(agent.limitConnection(fake("2001:db8:ffff:1::5"))).to.equal(false);
     });
 
-    it("limits authenticated requests per address with a token bucket, and a flood of addresses shares one bucket", () => {
+    it("limits authenticated requests per address and per /48 with token buckets, evicting the least recently used", () => {
       let now = 2_000_000;
       const agent = new AgentServer({ ...AGENT_DEFAULTS, enabled: true, nodeDir: tmp() }, path.join(__dirname, "../packages/agent/src"), SEPARATE_USER, { now: () => now });
       const a = agent as any;
-      const burst = Array.from({ length: AGENT_DEFAULTS.requestBurst + 1 }, () => a.rateLimited("198.51.100.1"));
-      expect(burst.filter((x: boolean) => !x)).to.have.length(AGENT_DEFAULTS.requestBurst);
+      const { requestBurst: burst, requestsPerSecond: rate } = AGENT_DEFAULTS;
+      const first = Array.from({ length: burst + 1 }, () => a.rateLimited("198.51.100.1"));
+      expect(first.filter((x: boolean) => !x)).to.have.length(burst);
       expect(a.rateLimited("198.51.100.2")).to.equal(false);
       // The same /64 shares a bucket
-      for (let i = 0; i < AGENT_DEFAULTS.requestBurst; i++) a.rateLimited(`2001:db8:9:9::${i + 1}`);
+      for (let i = 0; i < burst; i++) a.rateLimited(`2001:db8:9:9::${i + 1}`);
       expect(a.rateLimited("2001:db8:9:9::ffff")).to.equal(true);
+      // Many /64s of one /48 share its bucket (four times as large)
+      let passed = 0;
+      for (let i = 0; i < 400; i++) if (!a.rateLimited(`2001:db8:a:${i.toString(16)}::1`)) passed++;
+      expect(passed).to.equal(4 * burst);
       now += 1000;
-      const refilled = Array.from({ length: AGENT_DEFAULTS.requestsPerSecond + 1 }, () => a.rateLimited("198.51.100.1"));
-      expect(refilled.filter((x: boolean) => !x)).to.have.length(AGENT_DEFAULTS.requestsPerSecond);
-      // Buckets in use are kept; past the table's size new addresses share one, never a fresh one each
-      for (let i = 0; i < 5000; i++) a.rateLimited(`10.2.${i >> 8}.${i & 255}`);
-      expect(a.buckets.size).to.equal(4096 + 1); // and the shared one
-      expect(a.rateLimited("203.0.113.9")).to.equal(true);
-      // A drained bucket is kept (it would be a fresh one otherwise); an idle, full one is dropped
-      expect(a.buckets.has("198.51.100.1")).to.equal(true);
-      expect(a.buckets.has("198.51.100.2")).to.equal(false);
+      const refilled = Array.from({ length: rate + 1 }, () => a.rateLimited("198.51.100.1"));
+      expect(refilled.filter((x: boolean) => !x)).to.have.length(rate);
+      // A flood of a million addresses: tables stay bounded, evictions are counted, and a fresh
+      // address and a known one each still have a bucket of their own
+      a.markKnown({ socket: { remoteAddress: "198.51.100.77" } }, `__Host-al-session=${"q".repeat(43)}; Path=/`);
+      for (let i = 0; i < 1_000_000; i++) a.rateLimited(`10.${(i >> 16) & 255}.${(i >> 8) & 255}.${i & 255}`);
+      expect(a.buckets.size).to.be.at.most(4096);
+      expect(a.auditBudget.evictedBuckets).to.be.greaterThan(990_000);
+      expect(a.rateLimited("203.0.113.9")).to.equal(false);
+      expect(Array.from({ length: burst }, () => a.rateLimited("198.51.100.77")).every((x: boolean) => !x)).to.equal(true);
+      expect(a.rateLimited("127.0.0.1")).to.equal(false);
     });
 
     it("caps one IPv6 /48 however many /64s it uses", () => {

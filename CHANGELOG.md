@@ -28,7 +28,9 @@
   (256 MiB) with an `audit.size` entry and `auditSize` in status, and an incremental start walk for owner entries.
   `activeagent audit-prune` is not planned.
 - Agent authenticated requests: a per-address token bucket (`requestsPerSecond` 20, `requestBurst` 40) before the
-  signature or session is checked, and `signatureChecksPerSecond` (500) for all addresses together.
+  signature or session is checked (and per IPv6 /48), and signature checks capped per pinned key
+  (`signatureChecksPerKeyPerSecond` 50) and for all (`signatureChecksPerSecond` 500), counting only requests that
+  reach the check.
 - Agent connections: at most `maxRequestsPerSocket` (100) requests and `connectionLifetimeSeconds` (60; 900 with a
   passkey session) each, Live streams exempt; IPv6 clients capped per /48 too (`ipv6AggregateBits`,
   `maxConnectionsPerAggregate`).

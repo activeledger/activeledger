@@ -114,7 +114,6 @@ const LIVE_HEARTBEAT_MS = 15000;
 /** Addresses remembered as holding a live passkey session, for the reserved connections */
 /** Request buckets kept at once (see rateLimited) */
 const MAX_BUCKETS = 4096;
-const OVERFLOW_BUCKET = "(overflow)";
 const MAX_KNOWN = 1024;
 /** The largest JSON body a passkey or approval route reads */
 const MAX_POST_BYTES = 64 * 1024;
@@ -246,8 +245,8 @@ export class AgentServer {
   private auditSizeChecked = { minute: -1, warnedDay: -1 };
   /** Request tokens by client address key (see rateLimited) */
   private buckets = new Map<string, { tokens: number; at: number }>();
-  /** Signature checks in the current second */
-  private checks = { second: 0, count: 0 };
+  /** The same, for loopback, trusted proxies and exact addresses with a live passkey session */
+  private knownBuckets = new Map<string, { tokens: number; at: number }>();
   /** Admitted connections by remote address and port (the same for a TLS socket and the one under it) */
   private sockets = new Map<string, { opened: number; inFlight: number; streaming: boolean; expired: boolean; end: () => void }>();
   /** Exact client addresses with live passkey sessions, by session id hash (see markKnown) */
@@ -264,7 +263,10 @@ export class AgentServer {
   ) {
     this.env = options.env ?? process.env;
     this.clock = options.now ?? Date.now;
-    this.auth = new OwnerAuth(() => this.currentOwners(), config.windowSeconds, Date.now, config.acceptSignatureV1 === true);
+    this.auth = new OwnerAuth(() => this.currentOwners(), config.windowSeconds, Date.now, config.acceptSignatureV1 === true, {
+      perKey: config.signatureChecksPerKeyPerSecond,
+      all: config.signatureChecksPerSecond,
+    });
     this.audit = new AuditLog(nodePath(config, config.audit), { lockTimeoutMs: 0 });
     this.collect = new Collectors(config);
     this.live = new LiveHub(options.liveUpstream ?? this.storeEvents(), () => this.volatileForLive(), options.hubLimits ?? HUB_LIMITS);
@@ -656,25 +658,38 @@ export class AgentServer {
 
   /**
    * Takes a token from the address key's bucket (requestBurst, refilled at
-   * requestsPerSecond); true when it is empty. At MAX_BUCKETS, full buckets
-   * are dropped (they hold nothing), and if none is full a new address
-   * shares one overflow bucket, so a flood of addresses cannot reset a limit.
+   * requestsPerSecond), and for an IPv6 client also from its
+   * ipv6AggregateBits prefix's bucket (four times both); true when one is
+   * empty. Loopback, trusted proxies and exact addresses with a live
+   * passkey session have buckets of their own that others cannot evict.
+   * When a table is full its least recently used bucket is evicted and
+   * counted (`bucketsEvicted` in the minute's `refused.summary`).
    */
   private rateLimited(address: string): boolean {
     const now = this.clock();
-    const { requestsPerSecond: rate, requestBurst: burst } = this.config;
-    const level = (b: { tokens: number; at: number }) => Math.min(burst, b.tokens + ((now - b.at) / 1000) * rate);
-    let key = addressKey(address, this.config.ipv6PrefixBits);
-    if (!this.buckets.has(key) && this.buckets.size >= MAX_BUCKETS) {
-      for (const [k, b] of this.buckets) if (k !== OVERFLOW_BUCKET && level(b) >= burst) this.buckets.delete(k);
-      if (this.buckets.size >= MAX_BUCKETS) key = OVERFLOW_BUCKET;
+    const c = this.config;
+    const known = isLoopbackAddress(address) || c.trustedProxies.includes(address) || (this.known.get(address)?.size ?? 0) > 0;
+    const keys: [string, number][] = [[addressKey(address, c.ipv6PrefixBits), 1]];
+    if (!known && net.isIPv6(address) && !/^::ffff:\d+\.\d+\.\d+\.\d+$/i.test(address)) keys.push([`agg ${addressKey(address, c.ipv6AggregateBits)}`, 4]);
+    const table = known ? this.knownBuckets : this.buckets;
+    const taken: { tokens: number; at: number }[] = [];
+    for (const [key, scale] of keys) {
+      const rate = c.requestsPerSecond * scale;
+      const burst = c.requestBurst * scale;
+      const b = table.get(key) ?? { tokens: burst, at: now };
+      b.tokens = Math.min(burst, b.tokens + ((now - b.at) / 1000) * rate);
+      b.at = now;
+      // Most recently used last
+      table.delete(key);
+      table.set(key, b);
+      if (table.size > MAX_BUCKETS) {
+        table.delete(table.keys().next().value!);
+        this.auditBudget.evictedBuckets++;
+      }
+      if (b.tokens < 1) return true;
+      taken.push(b);
     }
-    const b = this.buckets.get(key) ?? { tokens: burst, at: now };
-    b.tokens = level(b);
-    b.at = now;
-    this.buckets.set(key, b);
-    if (b.tokens < 1) return true;
-    b.tokens--;
+    for (const b of taken) b.tokens--;
     return false;
   }
 
@@ -1062,14 +1077,6 @@ export class AgentServer {
       }
       return this.serve(req, res, method, url, pathname, OwnerLogin.asOwner(s.owner), { label: s.owner.label, keyHash: s.owner.keyHash, via: "session" }, s.session);
     }
-    // Signature checks of all addresses together are capped too
-    const second = Math.floor(this.clock() / 1000);
-    if (this.checks.second !== second) this.checks = { second, count: 0 };
-    if (header(req, "x-owner-key") !== undefined && ++this.checks.count > this.config.signatureChecksPerSecond) {
-      this.refused({ keyHash: null }, method, url, 503, "signature checks", "anonymous", address);
-      res.setHeader("Retry-After", "1");
-      return this.send(res, 503, { error: "busy; try again in a second" });
-    }
     // Authenticate before anything else, so an unsigned caller learns nothing
     const result = this.auth.check(
       {
@@ -1093,6 +1100,10 @@ export class AgentServer {
         address
       );
       res.setHeader("x-agent-time", String(Date.now()));
+      if (result.status === 503) {
+        res.setHeader("Retry-After", "1");
+        return this.send(res, 503, { error: "busy; try again in a second" });
+      }
       return this.send(res, result.status, { error: result.status === 403 ? "forbidden" : "unauthorised" });
     }
     return this.serve(req, res, method, url, pathname, result.owner, { label: result.owner.label, keyHash: result.owner.keyHash, sigVersion: result.sigVersion });
