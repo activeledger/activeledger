@@ -57,6 +57,7 @@ activeagent tls-info
   "maxConnections": 1024,
   "maxConnectionsPerAddress": 32,
   "reservedConnections": 64,
+  "localConnections": 32,
   "ipv6PrefixBits": 64
 }
 ```
@@ -69,7 +70,7 @@ The passkey, proxy and window keys are described under "Passkeys, sessions and a
 - `node` must be a loopback URL.
 - It answers only requests whose `Host` is its own address, `localhost`, `127.0.0.1` or `[::1]` on its port, or one listed in `allowHosts`.
 - `listen()` refuses to start unless `enabled` is true, whoever calls it.
-- `maxConnections` (1 to 10000) caps the connections held at once; `maxConnectionsPerAddress` (1 to `maxConnections`) caps them, TLS handshakes included, for one socket address, and a new one past either cap is closed at once. `reservedConnections` (default 64, below `maxConnections`) of them are kept for loopback, trusted proxies and addresses that authenticated within 8 hours, which are also not limited per address. `ipv6PrefixBits` (32 to 128, default 64): an IPv6 client is counted by that prefix, here and in the sign-in limits; IPv4 (and IPv4-mapped IPv6) by the whole address. Headers must arrive in 5 s, the request in 10 s, a TLS handshake in 10 s.
+- `maxConnections` (1 to 10000) caps the connections held at once; `maxConnectionsPerAddress` (1 to `maxConnections`) caps them, TLS handshakes included, for one socket address, and a new one past either cap is closed at once. Once the general places (`maxConnections` - `reservedConnections` - `localConnections`) are full, `reservedConnections` (default 64) are used only by the exact address of a live passkey session, at most `maxConnectionsPerAddress` each, and `localConnections` (default 32) only by loopback and trusted proxies; the two together must be below `maxConnections`. An address with a live session may hold four times `maxConnectionsPerAddress` of its prefix's count; it stops counting when the session ends. Loopback and trusted proxies are bounded by the general and local places, not per address. `ipv6PrefixBits` (32 to 128, default 64): an IPv6 client is counted by that prefix, here and in the sign-in limits; IPv4 (and IPv4-mapped IPv6) by the whole address. Headers must arrive in 5 s, the request in 10 s, a TLS handshake in 10 s.
 
 ### Reaching it over SSH
 

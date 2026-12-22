@@ -25,7 +25,7 @@ import * as fs from "fs";
 import * as http from "http";
 import * as https from "https";
 import * as path from "path";
-import { randomBytes } from "crypto";
+import { createHash, randomBytes } from "crypto";
 import { ContractScope } from "@activeledger/activeutilities";
 import * as net from "net";
 import { ActiveCrypto } from "@activeledger/activecrypto";
@@ -113,7 +113,7 @@ const LIVE_WATCHES_PER_MINUTE = 10;
 /** A blank line to each live viewer this often, so a quiet feed is not taken for a dead one */
 const LIVE_HEARTBEAT_MS = 15000;
 
-/** Address keys remembered as recently signed in, for the reserved connections */
+/** Addresses remembered as holding a live passkey session, for the reserved connections */
 const MAX_KNOWN = 1024;
 /** The largest JSON body a passkey or approval route reads */
 const MAX_POST_BYTES = 64 * 1024;
@@ -236,9 +236,11 @@ export class AgentServer {
   private allowFrom?: net.BlockList;
   /** Open connections by client address key, and in all (see limitConnection) */
   private connections = new Map<string, number>();
-  private openConnections = 0;
-  /** Address keys that authenticated recently, with when (see markKnown) */
-  private known = new Map<string, number>();
+  private pools = { general: 0, reserved: 0, local: 0 };
+  /** Reserved places held by each exact address */
+  private reservedHeld = new Map<string, number>();
+  /** Exact client addresses with live passkey sessions, by session id hash (see markKnown) */
+  private known = new Map<string, Set<string>>();
   /** Set by listen(): see agentIdAt */
   public agentId = "";
 
@@ -268,7 +270,10 @@ export class AgentServer {
       },
       now: options.now,
       // A live viewer opened in a session ends with it: logout, idle, 8 hours, or its owner removed
-      sessionEnded: (idHash) => void this.live.endWhere((_key, _until, session) => session === idHash),
+      sessionEnded: (idHash) => {
+        this.live.endWhere((_key, _until, session) => session === idHash);
+        this.forgetSession(idHash);
+      },
     });
     this.approvals = new Approvals(config, this.audit, this.login, {
       chainBroken: () => this.chainBroken(),
@@ -509,45 +514,69 @@ export class AgentServer {
   }
 
   /**
-   * Counts a new connection. Loopback, a trusted proxy (whose clients the
-   * proxy limits), and an address that signed in within SESSION_MAX_MS may
-   * use every place up to maxConnections; any other address is closed once
-   * the agent holds maxConnections - reservedConnections, or once its own
-   * address (an IPv6 client by its ipv6PrefixBits prefix) holds
-   * maxConnectionsPerAddress. Before the TLS handshake.
+   * Admits or closes a new connection, before its TLS handshake. Three pools:
+   *
+   * - general (maxConnections - reservedConnections - localConnections), for
+   *   anyone, at most maxConnectionsPerAddress from one address key (an IPv6
+   *   client by its ipv6PrefixBits prefix), four times that for an exact
+   *   address with a live passkey session;
+   * - reserved (reservedConnections), used only when general is full, and
+   *   only by an exact address with a live passkey session, at most
+   *   maxConnectionsPerAddress of it each;
+   * - local (localConnections), used only when general is full, and only
+   *   by loopback and trusted proxies, which nothing else can take.
+   *
+   * Loopback and a trusted proxy (whose clients the proxy limits) are
+   * bounded by the general and local pools, not by the per-address cap.
    */
   public limitConnection(socket: Pick<net.Socket, "remoteAddress" | "destroy" | "once">): boolean {
     const raw = String(socket.remoteAddress ?? "").replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/i, "");
     const key = addressKey(raw, this.config.ipv6PrefixBits);
-    const reserved = isLoopbackAddress(raw) || this.config.trustedProxies.includes(raw) || this.knownRecently(key);
+    const c = this.config;
+    const local = isLoopbackAddress(raw) || c.trustedProxies.includes(raw);
+    const known = !local && (this.known.get(raw)?.size ?? 0) > 0;
     const held = this.connections.get(key) ?? 0;
-    if (!reserved && (this.openConnections >= this.config.maxConnections - this.config.reservedConnections || held >= this.config.maxConnectionsPerAddress)) {
+    const generalFree = this.pools.general < c.maxConnections - c.reservedConnections - c.localConnections;
+    let pool: "general" | "reserved" | "local" | undefined;
+    if (local) pool = generalFree ? "general" : this.pools.local < c.localConnections ? "local" : undefined;
+    else if (held < (known ? 4 : 1) * c.maxConnectionsPerAddress) {
+      if (generalFree) pool = "general";
+      else if (known && this.pools.reserved < c.reservedConnections && (this.reservedHeld.get(raw) ?? 0) < c.maxConnectionsPerAddress) pool = "reserved";
+    }
+    if (!pool) {
       socket.destroy();
       return false;
     }
-    this.openConnections++;
-    this.connections.set(key, held + 1);
+    const counts: [Map<string, number>, string][] = [[this.connections, key], ...(pool === "reserved" ? ([[this.reservedHeld, raw]] as [Map<string, number>, string][]) : [])];
+    this.pools[pool]++;
+    for (const [m, k] of counts) m.set(k, (m.get(k) ?? 0) + 1);
     socket.once("close", () => {
-      this.openConnections--;
-      const left = (this.connections.get(key) ?? 1) - 1;
-      if (left > 0) this.connections.set(key, left);
-      else this.connections.delete(key);
+      this.pools[pool!]--;
+      for (const [m, k] of counts) {
+        const left = (m.get(k) ?? 1) - 1;
+        if (left > 0) m.set(k, left);
+        else m.delete(k);
+      }
     });
     return true;
   }
 
-  /** True when this address key signed in (or made an authenticated request) within SESSION_MAX_MS */
-  private knownRecently(key: string): boolean {
-    const at = this.known.get(key);
-    return at !== undefined && Date.now() - at < SESSION_MAX_MS;
+  /** Records the exact socket address of a sign-in that set a session, while that session lives (at most MAX_KNOWN addresses) */
+  private markKnown(req: http.IncomingMessage, cookie: string): void {
+    const raw = String(req.socket.remoteAddress ?? "").replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/i, "");
+    const value = /^[^=]+=([^;]*)/.exec(cookie)?.[1];
+    if (!value) return;
+    const sessions = this.known.get(raw) ?? new Set<string>();
+    if (!this.known.has(raw) && this.known.size >= MAX_KNOWN) return;
+    sessions.add(createHash("sha256").update(value).digest("hex"));
+    this.known.set(raw, sessions);
   }
 
-  /** Records the request's socket address as one that has just authenticated (at most MAX_KNOWN, the oldest forgotten) */
-  private markKnown(req: http.IncomingMessage): void {
-    const key = addressKey(String(req.socket.remoteAddress ?? ""), this.config.ipv6PrefixBits);
-    this.known.delete(key);
-    this.known.set(key, Date.now());
-    if (this.known.size > MAX_KNOWN) this.known.delete(this.known.keys().next().value!);
+  /** A session ended: its address is no longer known through it */
+  private forgetSession(idHash: string): void {
+    for (const [address, sessions] of this.known) {
+      if (sessions.delete(idHash) && sessions.size === 0) this.known.delete(address);
+    }
   }
 
   /** The port the agent listens on: from the socket when it is open */
@@ -920,7 +949,6 @@ export class AgentServer {
     owner: AuditInput["owner"] & { keyHash: string },
     session?: Session
   ): Promise<void> {
-    this.markKnown(req);
     const proxied = pathname.startsWith(PROXY_PREFIX);
     if (method !== "GET" && !(method === "HEAD" && proxied)) {
       this.refused(owner, method, url, 405, "read only", "owner");
@@ -992,7 +1020,7 @@ export class AgentServer {
     this.flushDropped();
     // A sign-in that set a session marks its address as known
     const signIn = (r: Reply) => {
-      if (r.status === 200 && r.cookie) this.markKnown(req);
+      if (r.status === 200 && r.cookie) this.markKnown(req, r.cookie);
       return this.reply(res, r);
     };
     switch (pathname) {
@@ -1015,7 +1043,6 @@ export class AgentServer {
       this.refused({ keyHash: null }, method, pathname, 401, "no valid session", "anonymous", address);
       return this.send(res, 401, { error: "sign in with a passkey first" });
     }
-    this.markKnown(req);
     // One gate for every route that begins, grants, cancels or runs an approval or an update
     if (APPROVE_ROUTES.has(pathname) && !s.owner.roles.includes("approve")) {
       this.refused({ label: s.owner.label, keyHash: s.owner.keyHash, via: "session" }, method, pathname, 403, "no approve role", "owner");

@@ -172,8 +172,9 @@ tablet  --- https --->  reverse proxy (TLS)  --- http, same host --->  agent on 
 | `trustedProxies` | `[]` | Loopback addresses of your proxy. Only from these is `X-Forwarded-For` read. Any other address in the list stops the agent starting |
 | `allowFrom` | `[]` | Optional, and the main control you have. When set, only these client addresses and ranges (`203.0.113.0/24`, `2001:db8::/32`) are answered. Any other connection is closed before anything is read |
 | `maxConnections` | `1024` | Connections the agent holds at once, from all addresses together. More are closed at once |
-| `maxConnectionsPerAddress` | `32` | Connections, and TLS handshakes in progress, held at once from one client address (an IPv6 client by its prefix, below). Loopback, a trusted proxy (it limits its own clients) and an address that signed in within the last 8 hours are not limited by this |
-| `reservedConnections` | `64` | Of `maxConnections`, places kept for loopback, trusted proxies and addresses that signed in within the last 8 hours, so a flood from elsewhere cannot keep an owner out |
+| `maxConnectionsPerAddress` | `32` | Connections, and TLS handshakes in progress, held at once from one client address (an IPv6 client by its prefix, below). An address with a live passkey session may hold four times this. Loopback and a trusted proxy (it limits its own clients) are bounded by their pools instead |
+| `reservedConnections` | `64` | Of `maxConnections`, places used only once the rest are full, and only by the exact address of a live passkey session (at most `maxConnectionsPerAddress` each), so a flood from elsewhere cannot keep a signed-in owner out. An address stops counting as signed in when its session ends: sign out, idle, 8 hours, or the owner removed |
+| `localConnections` | `32` | Of `maxConnections`, places used only once the rest are full, and only by loopback (an SSH tunnel) and trusted proxies; nothing else can take them |
 | `ipv6PrefixBits` | `64` | An IPv6 client is counted by this prefix for the connection and sign-in limits, because one site usually holds a whole /64 and can use any address in it. IPv4 is counted by the whole address, and an IPv4-mapped IPv6 address as IPv4 |
 
 Headers must arrive within 5 seconds, a whole request within 10, and a TLS handshake within 10.

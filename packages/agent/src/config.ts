@@ -102,10 +102,12 @@ export interface AgentConfig {
   tls: TlsConfig;
   /** Connections held at once, from all addresses; more are closed at once */
   maxConnections: number;
-  /** Connections (and TLS handshakes) held at once from one client address (an IPv6 prefix, see ipv6PrefixBits); loopback, a trusted proxy and an address that recently signed in are not limited by this */
+  /** Connections (and TLS handshakes) held at once from one client address key (an IPv6 prefix, see ipv6PrefixBits); four times this for an address with a live passkey session; loopback and trusted proxies are bounded by their pools instead */
   maxConnectionsPerAddress: number;
-  /** Of maxConnections, kept for loopback, trusted proxies and addresses that recently signed in */
+  /** Of maxConnections, kept for exact addresses with a live passkey session once the rest are taken */
   reservedConnections: number;
+  /** Of maxConnections, kept for loopback and trusted proxies once the rest are taken; nothing else can use them */
+  localConnections: number;
   /** IPv6 clients are counted by this prefix (one /64 is usually one site), for the connection and sign-in limits; IPv4 by the whole address */
   ipv6PrefixBits: number;
 }
@@ -153,6 +155,7 @@ export const AGENT_DEFAULTS: AgentConfig = {
   maxConnections: 1024,
   maxConnectionsPerAddress: 32,
   reservedConnections: 64,
+  localConnections: 32,
   ipv6PrefixBits: 64,
 };
 
@@ -201,9 +204,10 @@ export const loginConfigRefusal = (config: AgentConfig): string | undefined => {
   if (!Number.isInteger(config.maxConnectionsPerAddress) || config.maxConnectionsPerAddress < 1 || config.maxConnectionsPerAddress > config.maxConnections) {
     return "maxConnectionsPerAddress must be a whole number from 1 to maxConnections";
   }
-  if (!Number.isInteger(config.reservedConnections) || config.reservedConnections < 0 || config.reservedConnections >= config.maxConnections) {
-    return "reservedConnections must be a whole number from 0 to less than maxConnections";
+  for (const k of ["reservedConnections", "localConnections"] as const) {
+    if (!Number.isInteger(config[k]) || config[k] < 0) return `${k} must be a whole number from 0`;
   }
+  if (config.reservedConnections + config.localConnections >= config.maxConnections) return "reservedConnections and localConnections together must be less than maxConnections";
   if (!Number.isInteger(config.ipv6PrefixBits) || config.ipv6PrefixBits < 32 || config.ipv6PrefixBits > 128) return "ipv6PrefixBits must be a whole number from 32 to 128";
   const updater = String(config.updater ?? "");
   if (updater && !path.isAbsolute(updater) && !/^http:\/\/(127\.0\.0\.1|\[::1\]):\d{1,5}$/.test(updater)) {

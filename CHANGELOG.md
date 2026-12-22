@@ -29,7 +29,7 @@
   page's own refreshes no longer keep it open, so an unattended tab is signed out.
 - New agent settings `maxConnections` (default 1024) and `maxConnectionsPerAddress` (default 32) cap the connections
   and TLS handshakes the agent holds, in all and from one address; `reservedConnections` (64) keeps places for
-  loopback, trusted proxies and addresses that signed in recently. IPv6 clients are counted by prefix
+  addresses with a live passkey session and `localConnections` (32) for loopback and trusted proxies. IPv6 clients are counted by prefix
   (`ipv6PrefixBits`, default 64) for these and the sign-in limits.
 - The agent's audit log budgets unauthenticated refusals and failed sign-ins per address and per key: a failure naming
   a real owner or pinned key is always recorded (first an hour, up to 10 an hour), others once per new address an
