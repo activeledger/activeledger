@@ -728,7 +728,7 @@ describe("Updater (activeupdate)", () => {
   });
 
   describe("agent routes", () => {
-    it("refuse propose, start and cancel from an owner without the approve role, before anything reaches the updater", async () => {
+    it("refuse propose, start and cancel from an owner without the update role, before anything reaches the updater", async () => {
       const dir = tmp();
       const audit = new AuditLog(path.join(dir, "audit.jsonl"));
       let called = 0;
@@ -743,8 +743,10 @@ describe("Updater (activeupdate)", () => {
       }
       expect(called).to.equal(0);
       expect(AuditLog.verify(path.join(dir, "audit.jsonl")).entries.filter((e) => e.action === "update.refused").length).to.equal(3);
-      const approver = { ...reader, roles: ["read", "approve"] };
-      expect((await client.post("/o/updates/cancel", approver, { runId: "r" })).status).to.equal(200);
+      // approve alone is not enough: updates need the update role
+      expect((await client.post("/o/updates/cancel", { ...reader, roles: ["read", "approve"] }, { runId: "r" })).status).to.equal(403);
+      const updater = { ...reader, roles: ["read", "update"] };
+      expect((await client.post("/o/updates/cancel", updater, { runId: "r" })).status).to.equal(200);
       expect(called).to.equal(1);
     });
   });
