@@ -31,7 +31,7 @@ import * as net from "net";
 import { ActiveCrypto } from "@activeledger/activecrypto";
 import { AgentConfig, HostAccess, PROCESS_ACCESS, addressList, bindRefusal, loginConfigRefusal, nodePath, nodeRefusal, startRefusal } from "./config";
 import { Owner, OwnerAuth, cleanLabel, loadOwners } from "./auth";
-import { OwnerLogin, Reply, clientAddress, readSessionCookie, sessionCookie } from "./login";
+import { OwnerLogin, Reply, SESSION_MAX_MS, Session, clientAddress, readSessionCookie, sessionCookie } from "./login";
 import { Approvals } from "./approve";
 import { UpdatesClient } from "./updates";
 import { AuditInput, AuditLog, ChainCheck } from "./audit";
@@ -262,6 +262,8 @@ export class AgentServer {
         }
       },
       now: options.now,
+      // A live viewer opened in a session ends with it: logout, idle, 8 hours, or its owner removed
+      sessionEnded: (idHash) => void this.live.endWhere((_key, _until, session) => session === idHash),
     });
     this.approvals = new Approvals(config, this.audit, this.login, {
       chainBroken: () => this.chainBroken(),
@@ -818,7 +820,7 @@ export class AgentServer {
         res.setHeader("Set-Cookie", sessionCookie("", 0));
         return this.send(res, 401, { error: "unauthorised" });
       }
-      return this.serve(req, res, method, url, pathname, OwnerLogin.asOwner(s.owner), { label: s.owner.label, keyHash: s.owner.keyHash, via: "session" });
+      return this.serve(req, res, method, url, pathname, OwnerLogin.asOwner(s.owner), { label: s.owner.label, keyHash: s.owner.keyHash, via: "session" }, s.session);
     }
     // Authenticate before anything else, so an unsigned caller learns nothing
     const result = this.auth.check(
@@ -855,7 +857,8 @@ export class AgentServer {
     url: string,
     pathname: string,
     authOwner: Owner,
-    owner: AuditInput["owner"] & { keyHash: string }
+    owner: AuditInput["owner"] & { keyHash: string },
+    session?: Session
   ): Promise<void> {
     const proxied = pathname.startsWith(PROXY_PREFIX);
     if (method !== "GET" && !(method === "HEAD" && proxied)) {
@@ -876,7 +879,7 @@ export class AgentServer {
     }
 
     if (proxied) return this.proxy(res, method, url, owner);
-    if (pathname === "/o/live") return this.watch(req, res, url, owner);
+    if (pathname === "/o/live") return this.watch(req, res, url, owner, session);
     if (pathname === "/o/entry") return this.entry(res, url, owner);
 
     const query = new URL(url, "http://agent").searchParams;
@@ -1041,7 +1044,7 @@ export class AgentServer {
    * The Live tab: one streamed response a viewer, a JSON message a line,
    * while the viewer stays. One audit entry per viewer session.
    */
-  private watch(req: http.IncomingMessage, res: http.ServerResponse, url: string, owner: AuditInput["owner"] & { keyHash: string }): void {
+  private watch(req: http.IncomingMessage, res: http.ServerResponse, url: string, owner: AuditInput["owner"] & { keyHash: string }, session?: Session): void {
     const refusal = this.live.refusal(owner.keyHash) ?? (this.countPerMinute(this.watchStarts, owner.keyHash) > LIVE_WATCHES_PER_MINUTE ? "live sessions started too often" : undefined);
     if (refusal) {
       this.refused(owner, "GET", url, 429, refusal, "owner");
@@ -1058,7 +1061,7 @@ export class AgentServer {
       },
       end: () => res.end(),
     };
-    this.live.join(viewer, owner.keyHash);
+    this.live.join(viewer, owner.keyHash, session ? { id: session.idHash, until: session.createdAt + SESSION_MAX_MS } : undefined);
     const beat = setInterval(() => res.writableLength <= LIVE_BACKLOG_BYTES && res.write("\n"), LIVE_HEARTBEAT_MS);
     beat.unref();
     const gone = () => {
@@ -1081,11 +1084,11 @@ export class AgentServer {
     return n;
   }
 
-  /** Ends live viewers whose key is no longer pinned or whose session has run its length */
+  /** Ends live viewers whose key is no longer pinned, whose time has run, or whose passkey session has ended */
   private endLiveSessions(): void {
     const pinned = new Set([...this.owners, ...this.login.owners()].map((o) => o.keyHash));
     const now = Date.now();
-    this.live.endWhere((key, until) => until <= now || !pinned.has(key));
+    this.live.endWhere((key, until, session) => until <= now || !pinned.has(key) || (session !== undefined && !this.login.hasSession(session)));
   }
 
   /**

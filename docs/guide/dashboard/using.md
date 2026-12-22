@@ -37,6 +37,7 @@ A feed of what the node writes while the tab is open, grouped by transaction. Ea
 - **From now on only.** Nothing earlier is replayed. A viewer sees only rows that arrive after it joined.
 - **No bodies.** A row shows its kind, time, transaction id (umid), contract, event name, the streams a commit wrote and vote counts. Transaction bodies, event data and signatures are never sent.
 - **Limits.** The page keeps the last 100 transactions, 50 rows each. At most 8 viewers at once per agent, and 200 rows a second; rows past the rate are counted and reported as dropped.
+- **Ends with the session.** A feed opened after a passkey sign-in stops when that session ends (sign out, idle, 8 hours, or the owner removed); watching it does not keep the session alive. Any feed is ended after an hour and the page connects again.
 - **Pause and Clear** are buttons at the top. The feed only runs while the tab is open and visible.
 - If the connection to the node's store drops, the chip says reconnecting and the agent asks again while someone is watching. A second row for one transaction can appear as "indexed again": the node adopted it later, by SPI or a restore.
 

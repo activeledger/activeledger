@@ -301,7 +301,7 @@ export class OwnerLogin {
   constructor(
     private config: AgentConfig,
     private audit: AuditLog,
-    private hooks: { ownersChanged: () => void; now?: () => number } = { ownersChanged: () => {} }
+    private hooks: { ownersChanged: () => void; now?: () => number; sessionEnded?: (idHash: string) => void } = { ownersChanged: () => {} }
   ) {
     this.store = new PasskeyStore(nodePath(config, config.passkeys));
   }
@@ -438,6 +438,7 @@ export class OwnerLogin {
 
   private end(session: Session, reason: string): void {
     this.sessions.delete(session.idHash);
+    this.hooks.sessionEnded?.(session.idHash);
     this.audit.append({ owner: { label: session.label, keyHash: session.ownerKeyHash }, action: "session.end", result: "ended", detail: reason });
   }
 
@@ -482,8 +483,14 @@ export class OwnerLogin {
     return this.sessions.size;
   }
 
+  /** True while the session with this id hash is held (it may still be past its time until the next sweep) */
+  public hasSession(idHash: string): boolean {
+    return this.sessions.has(idHash);
+  }
+
   public logout(session: Session): Reply {
     this.sessions.delete(session.idHash);
+    this.hooks.sessionEnded?.(session.idHash);
     this.audit.append({ owner: { label: session.label, keyHash: session.ownerKeyHash }, action: "logout", result: "ok" });
     return { status: 200, body: { signedOut: true }, cookie: sessionCookie("", 0) };
   }

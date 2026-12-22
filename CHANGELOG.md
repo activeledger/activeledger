@@ -24,6 +24,7 @@
   host runs the new `activeagent owner-confirm <label>` (as the agent's user), so one owner cannot invite a second
   passkey and meet a two-owner threshold or break-glass alone. An invite that gives `approve` needs the highest
   configured threshold, up to the number of people with `approve`.
+- A Live feed opened in a passkey session ends when that session ends (sign out, idle, 8 hours), not an hour later.
 
 ## [5.14.0] - 2026-12-21
 

@@ -16,6 +16,7 @@ import { nextOpening, parseActionWindows, windowOpen, windowRefusal } from "../p
 import { ActiveCrypto } from "@activeledger/activecrypto";
 import { UPDATER_DEFAULTS, Updater, UpdaterServer, signCatalog, switchPointer } from "../packages/updater/src/updater";
 import { UpdatesClient } from "../packages/agent/src/updates";
+import { LiveHub } from "../packages/agent/src/live";
 import { Alg, Overrides, SoftAuthenticator, b64u, cbor } from "./helpers/soft-authenticator";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "agent-passkeys-"));
@@ -762,6 +763,53 @@ describe("Node agent passkeys and approvals", () => {
       expect(out.status).to.equal(200);
       expect(String(out.headers["set-cookie"])).to.include("Max-Age=0");
       expect((await call("/o/whoami", { cookie: c })).status).to.equal(401);
+    });
+
+    it("ends a Live viewer when its session ends: sign out, idle, or 8 hours", async () => {
+      const signIn = async () => {
+        const login = await call("/o/auth/login/begin", { body: {} });
+        return cookieOf(await call("/o/auth/login/finish", { body: { credential: owner1.get(login.body.publicKey) } }));
+      };
+      /** Opens /o/live in `cookie`'s session; `ended` settles when the agent ends the stream */
+      const watch = (cookie: string) =>
+        new Promise<{ status: number; ended: Promise<void> }>((resolve, reject) => {
+          const req = http.request({ host: "127.0.0.1", port, path: "/o/live", headers: { host: `localhost:${port}`, origin: `http://localhost:${port}`, cookie } }, (res) => {
+            res.resume();
+            resolve({ status: res.statusCode!, ended: new Promise((r) => res.on("close", () => r())) });
+          });
+          req.on("error", reject);
+          req.end();
+        });
+      const within = (p: Promise<void>, ms: number) => Promise.race([p.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), ms))]);
+
+      const a = await signIn();
+      const viewer = await watch(a);
+      expect(viewer.status).to.equal(200);
+      expect(await within(viewer.ended, 200)).to.equal(false);
+      expect((await call("/o/auth/logout", { body: {}, cookie: a })).status).to.equal(200);
+      expect(await within(viewer.ended, 2000)).to.equal(true);
+
+      // Idle: the sweep ends the session, and the viewer with it, though the stream itself is busy
+      const b = await signIn();
+      const idle = await watch(b);
+      offset += SESSION_IDLE_MS + 1000;
+      try {
+        agent.login.sweep();
+        expect(await within(idle.ended, 2000)).to.equal(true);
+      } finally {
+        offset -= SESSION_IDLE_MS + 1000;
+      }
+
+      // A viewer opened in a session never outlives the session's 8 hours, whatever the hub's own hour
+      const hub = new LiveHub(() => ({ close: () => {} }), () => false);
+      const ends: number[] = [];
+      hub.join({ send: () => true, end: () => ends.push(1) }, "k", { id: "s1", until: Date.now() - 1 });
+      hub.join({ send: () => true, end: () => ends.push(2) }, "k");
+      expect(hub.endWhere((_k, until) => until <= Date.now())).to.equal(1);
+      expect(hub.endWhere((_k, _u, session) => session === "s1")).to.equal(0);
+      hub.shutdown();
+      // The idle step ended the other sessions too
+      cookie1 = await signIn();
     });
 
     it("refuses every approval while the audit chain is broken", async () => {
