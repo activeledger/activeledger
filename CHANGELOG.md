@@ -16,7 +16,10 @@
   on by raising `build` to `51400` on every node together. A node at `51400` does not start unless 0 < `yieldMs` < `overtakeMs` <
   7000, and warns once per neighbour whose hello reports a build on the other side of `51400`. From `51400` a queued
   transaction behind another on its streams is given up on time instead of once it reaches the front. Below `51400` the
-  queue and its waits are as before. See
+  queue and its waits are as before. From `51400` a node that could be behind after a transaction ends there without its
+  commit (it voted yes, another node said yes, or its error is a position error) compares that transaction's streams
+  with the network for up to about two minutes and adopts a later revision a majority holds; streams it could not
+  decide are shown to a local admin in the node status (`streamRecheck`). See
   `docs/design/2026-12-20-lock-cycle-ordering.md`.
 
 ## [5.16.0] - 2026-12-22

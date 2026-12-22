@@ -276,8 +276,95 @@ What the logs show (`node.log` of the 150 ms run; no data folders were kept):
 - The delay did not hit a repair or SPI timeout (`SPI not moving`, `no
   answer in time`: none).
 
-Smallest fix to propose (not built): when a node sees a position error for
-a stream (`Output/Input Stream Position Incorrect`) or a transaction on it
-ends without its commit, re-check that stream after a few seconds and adopt
-a revision a majority holds, as `repairGivenUp` does for given-up umids. The
-`:umid` difference needs the four copies first.
+## Re-check after a transaction ends without its commit (built, 2026-12-22)
+
+From `51400`, a transaction that ends on a node without its commit is
+re-checked on that node, using `repairGivenUp`. This covers a failed or
+timed-out round, a position error, and a transaction the node gave up with
+IBL01. The re-check compares the transaction's streams with the network
+whether or not the network committed the transaction. Those streams are the
+ones in `$revs` that the node holds a revision of, plus the contract data
+document.
+
+- **When it runs.** Only when this node could be behind: it voted yes,
+  another node voted or committed yes, or its own error is a position error
+  or "Stream(s) not found". A transaction every node refused (a contract
+  saying no) costs nothing. So does an `$instant` one, and one that
+  committed.
+- **Looks.** At 1, 2, 4, 8, 15, 30 and 60 s. Each look writes a stream only
+  when a majority holds a later revision. It writes under the stream's lock
+  and never moves a stream backwards. A stream at the same position with a
+  different revision is a fork and is left alone, as in the catch-up.
+- **Limit.** The re-checks share the given-up set and its limit
+  (`GIVEN_UP_MAX`).
+- **Inconclusive SPI.** An SPI result that is inconclusive (as many nodes
+  agree as could not report) starts the same re-check for that stream.
+- **Status.** Streams being re-checked, and those still undecided after the
+  last look, are shown to a local admin in the node status as
+  `streamRecheck: { checking, unsettled: [{ stream, umid, since }] }`. A
+  later commit on a stream clears it. No revision is chosen for an
+  undecided stream.
+- **Below `51400`.** Nothing changes.
+
+### What the copies showed
+
+`DIVERGENCE_DUMP` keeps every node's copy of each document that differs.
+They were compared field by field.
+
+- **Not a lag: forks.** Every stream left apart was at the same revision
+  number with different content on different nodes. Examples:
+  - 150 ms, round 6: a wallet held balance 1001 at revision 19 on one node,
+    1003 at revision 19 on two, and 1002 at revision 20 on the fourth.
+  - Round 8: balances 1003, 1001 and 1002, at revision 15 on three nodes
+    and 16 on one.
+
+  The re-check, the catch-up and SPI all leave such a copy alone on
+  purpose, so the re-check could not level these.
+- **The `:umid` documents.** The differences are not cosmetic. The fields
+  that differ are `umid.$revs` (the input and output revisions this node ran
+  the transaction on) and `streams.updated[].prev`. Each node records the
+  state it ran the transaction on. They differ because the nodes ran the
+  same transaction on different revisions of its input streams.
+- **80 ms: what was left.** Every difference left at 80 ms was in `:umid`
+  documents of this kind; the streams themselves were level. At 150 ms, two
+  rounds had stream forks. The later rounds differed only in one such
+  `:umid` document, which is never compared again.
+- **How a fork forms.** From the kept logs of the earlier dump run (round
+  7, a wallet `:stream`):
+  - One node yielded transaction A (IBL01) after 4.9 s.
+  - The other three committed A at revision 20.
+  - Transaction B, on the same stream, failed with "No Quorum" on two
+    nodes.
+  - The node that had yielded A committed B as its revision 20.
+  - Another node committed B as revision 21 on top of A. SPI then moved
+    that node back to A's revision 20 (`SPI REWRITING #2 ... @ 20-d4d757
+    NOT 21-c477f9`).
+  - The node that yielded A was left alone with B's content at revision
+    20.
+
+  Votes and commits are not logged, so how that node counted a quorum for B
+  was not found. The revision position is checked once, before the vote
+  (`permissionsChecker.ts`). The same path exists below `51400` with the 7 s
+  give-up. The 3 s yield makes it happen sooner and more often.
+
+| One-way delay | Build | Answered median / max | Refused | Rounds not level within 60 s |
+|---|---|---|---|---|
+| 150 ms | `51400` + re-check | 7.4 / 12.1 s | 22 of 48 | 7 of 12 (rounds 6-12). Rounds 1-5 levelled in 1.6, 0.3, 1.3, 0.0, 0.3 s. Forks in rounds 6 and 8; the rest is one `:umid` document |
+| 80 ms | `51400` + re-check | 6.8 / 20.0 s | 14 of 48 | 6 of 12 (rounds 7-12). Rounds 1-6 levelled in 0.0, 56.5, 0.3, 0.0, 0.0, 0.0 s. Only `:umid` documents differ |
+| 0 ms, 3 runs | `51400` + re-check | 6.0 / 6.2 / 5.7 s median | 0 of 36 | 0 of 9 (every round level within 23 ms) |
+
+Uncontended (`stress:throughput`, 1 node, 8 clients, 3 runs, `51400`):
+1678 tx/s with the re-check, 1687 tx/s without it (-0.6%; the run can
+resolve changes of about 5%).
+
+**Conclusion.** The re-check does not make wide-area levelling reliable,
+because what stays apart is a fork, not a node that is behind. Two things
+would have to be built first:
+
+- a decision on how to settle a stream at the same position with different
+  content, which today is left alone on purpose;
+- a commit-time position check, so that a transaction is not written on a
+  revision other than the one it was voted on.
+
+Both change consensus-visible behaviour and need their own design. Until
+then, `51400` is not recommended for networks with delay between nodes.
