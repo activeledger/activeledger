@@ -44,7 +44,7 @@ An owner with `read` only cannot change anything, but sees a lot. Give `read` to
 - the logs **summary**: counts by level and by error code, counts of watched messages, and the times of the last warning and error. No log line is shown;
 - the Explorer's documents in the node's own databases (ledger, events, errors), with the fields the agent always redacts taken out; volatile data only when the node shows it to every owner;
 - the Live tab's transactions as they happen, with the same volatile rule;
-- the whole audit log: every owner's label and key hash, each action and its result, and the client addresses of sign-ins and failed sign-ins;
+- the whole audit log: every owner's label and key hash, each action and its result, and the client addresses of sign-ins and failed sign-ins with their end hidden (`203.0.x.x`, as on the Owners card; only owners with `owners` see them in full). Each entry keeps the hash of the entry as written, so a hidden address does not break the chain the page checks;
 - the approvals list: every open approval's action, target, version, hash and the labels of the owners who granted it;
 - the Updates tab: installed and offered releases and the updater's log.
 

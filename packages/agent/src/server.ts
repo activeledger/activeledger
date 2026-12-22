@@ -31,10 +31,10 @@ import * as net from "net";
 import { ActiveCrypto } from "@activeledger/activecrypto";
 import { AgentConfig, HostAccess, PROCESS_ACCESS, addressList, bindRefusal, isLoopbackAddress, loginConfigRefusal, nodePath, nodeRefusal, startRefusal } from "./config";
 import { OWNER_ROLES, Owner, OwnerAuth, OwnerRole, cleanLabel, loadOwners } from "./auth";
-import { CLAIM_RESET, INVITE_HOURS, OwnerLogin, Reply, SESSION_MAX_MS, Session, addressKey, clientAddress, readSessionCookie, sessionCookie } from "./login";
+import { CLAIM_RESET, INVITE_HOURS, OwnerLogin, Reply, SESSION_MAX_MS, Session, addressKey, clientAddress, redactAddress, readSessionCookie, sessionCookie } from "./login";
 import { Approvals, permissionText } from "./approve";
 import { UpdatesClient } from "./updates";
-import { AuditBudget, AuditInput, AuditLog, ChainCheck, auditSegments, ownersFromLog } from "./audit";
+import { AuditBudget, AuditEntry, AuditInput, AuditLog, ChainCheck, auditSegments, ownersFromLog } from "./audit";
 import { Cached, Collectors } from "./collect";
 import { HUB_LIMITS, HubLimits, LiveHub, UpstreamOpener, Viewer, storageUpstream } from "./live";
 import { PROXY_PREFIX, filterProxied, proxyTarget, storeGet } from "./proxy";
@@ -1628,6 +1628,20 @@ const readBody = (req: http.IncomingMessage, length: number): Promise<string> =>
 
 type Route = (agent: AgentServer, query: URLSearchParams, owner: Owner) => Promise<any>;
 
+/** An audit entry with the client addresses it holds redacted (redactAddress) */
+export const redactEntry = (e: AuditEntry): AuditEntry => {
+  if (!e.client && !e.summary) return e;
+  const out: AuditEntry = { ...e };
+  if (e.client) out.client = { ...e.client, address: redactAddress(e.client.address) };
+  if (e.summary) {
+    const s: Record<string, any> = { ...e.summary };
+    if (Array.isArray(s.top)) s.top = s.top.map((a: any) => (a && typeof a.address === "string" ? { ...a, address: redactAddress(a.address) } : a));
+    if (Array.isArray(s.recentAddresses)) s.recentAddresses = s.recentAddresses.map((a: unknown) => redactAddress(String(a)));
+    out.summary = s;
+  }
+  return out;
+};
+
 /** What each route reads is documented on Collectors and in the package README */
 const ROUTES: Record<string, Route> = {
   "/o/whoami": async (agent, _q, owner) => ({
@@ -1757,12 +1771,15 @@ const ROUTES: Record<string, Route> = {
   /** Owners, their roles and open invites: for owners with the owners role */
   "/o/owners": async (agent) => agent.ownersView(),
 
-  "/o/audit": async (agent, q) => {
+  "/o/audit": async (agent, q, owner) => {
     const after = q.has("after") ? Math.max(0, Number(q.get("after")) || 0) : undefined;
     const limit = Math.min(500, Math.max(1, Number(q.get("limit")) || 100));
     const read = agent.audit.read(after, limit);
     agent.lastChain = read.chain;
-    return { ...read, fullVerify: agent.fullVerify, chainBroken: agent.chainBroken(), auditSize: agent.auditSize };
+    // Client addresses in full for owners with the owners role; to others with their end hidden, as on the Owners card.
+    // Each entry keeps its hash, which is of the entry as written
+    const entries = owner.roles.includes("owners") ? read.entries : read.entries.map(redactEntry);
+    return { ...read, entries, addressesRedacted: entries !== read.entries, fullVerify: agent.fullVerify, chainBroken: agent.chainBroken(), auditSize: agent.auditSize };
   },
 };
 

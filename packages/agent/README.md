@@ -422,7 +422,7 @@ All routes return `asOf`, the time of the answer. Routes that read through a cac
 | `/o/resources` | `os`, `/proc/meminfo`, `/proc/<pid>/status` for the pids in `.PID`, `statfs` of the node folder, restarts from `.STATS` | per request; never touches the node |
 | `/o/config` | the public config: fingerprint and reduced fields | per request |
 | `/o/logs/summary` | the last `logTailBytes` of the log file: counts by level, error code and known message; never line text | 10 s cache |
-| `/o/audit?after=&limit=` | the audit log, with the chain check from the last checkpoint | per request (new lines only) |
+| `/o/audit?after=&limit=` | the audit log, with the chain check from the last checkpoint; client addresses in full only for owners with `owners`, otherwise with their end hidden (`addressesRedacted: true`; each entry keeps the hash of the entry as written) | per request (new lines only) |
 | `/o/live` | store `GET /<events db>/events?also=umid,fail,resent` on its loopback port, live only, reduced to summaries (below) | one upstream while at least one viewer watches; streamed |
 | `/o/db/...` | store reads on its loopback port, allow-listed (below); the explorer view | per request, capped |
 | `/o/entry` | the public config: this node's own neighbourhood entry (`entry` role) | on a tap; every copy is written to the audit log |

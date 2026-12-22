@@ -11,7 +11,7 @@ import { OwnerRole } from "../packages/agent/src/auth";
 import { PasskeyStore } from "../packages/agent/src/login";
 import { OWNER_CANCEL_SECONDS } from "../packages/agent/src/approve";
 import { writePublicConfig } from "../packages/agent/src/publicconfig";
-import { AgentServer } from "../packages/agent/src/server";
+import { AgentServer, redactEntry } from "../packages/agent/src/server";
 import { SoftAuthenticator } from "./helpers/soft-authenticator";
 import { parseActionWindows } from "../packages/agent/src/windows";
 
@@ -256,5 +256,27 @@ describe("Node agent owner chains", () => {
     } finally {
       config.approvalCancelSeconds = AGENT_DEFAULTS.approvalCancelSeconds;
     }
+  });
+
+  it("shows client addresses in the audit log in full only to owners with the owners role", async function () {
+    this.timeout(20000);
+    const A = { cookie: aCookie, auth: a };
+    const R = await invite(A, "R", ["read", "approve", "update", "entry"]);
+    const full = await call("/o/audit?limit=500", { cookie: A.cookie });
+    const shown = await call("/o/audit?limit=500", { cookie: R.cookie });
+    expect(full.body.addressesRedacted).to.equal(false);
+    expect(shown.body.addressesRedacted).to.equal(true);
+    const clients = (r: any) => r.body.entries.filter((e: any) => e.client).map((e: any) => e.client.address);
+    expect(clients(full)).to.not.be.empty;
+    expect(clients(full).every((x: string) => /^203\.0\.113\.\d+$/.test(x))).to.equal(true);
+    expect(clients(shown)).to.have.length(clients(full).length);
+    expect(clients(shown).every((x: string) => x === "203.0.x.x")).to.equal(true);
+    // The hashes are those of the entries as written (the second read sees one entry more: the first read's)
+    expect(shown.body.entries.slice(0, full.body.entries.length).map((e: any) => e.hash)).to.deep.equal(full.body.entries.map((e: any) => e.hash));
+    // A refused.summary's addresses too
+    const summary = { seq: 1, time: "", prev: "", hash: "h", owner: { keyHash: null }, action: "refused.summary", result: "summary", summary: { top: [{ reason: "x", key: null, address: "2001:db8:1:2::9", count: 3 }, { reason: "y", key: "k", address: null, count: 1 }], recentAddresses: ["198.51.100.7"] } } as any;
+    expect(redactEntry(summary).summary).to.deep.include({ recentAddresses: ["198.51.x.x"] });
+    expect((redactEntry(summary).summary as any).top.map((t: any) => t.address)).to.deep.equal(["2001:db8::/32", null]);
+    expect(summary.summary.recentAddresses).to.deep.equal(["198.51.100.7"]);
   });
 });
