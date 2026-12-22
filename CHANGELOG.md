@@ -1,8 +1,27 @@
 # Activeledger Changelog
 
-## [Unreleased]
+## [5.15.0] - 2026-12-22
+
+The node dashboard's second step. The agent gains passkey sign-in, approvals and HTTPS from a local certificate
+authority; a new updater installs engine and agent releases the owners approve; an install wizard sets both up with one
+command; and the engine can write its log as JSON lines. All of it is off by default. No wire change and no new build
+level. See `docs/guide/dashboard/`.
+
+- Node dashboard agent (`@activeledger/activeagent`): passkeys, invites, step-up approvals with thresholds and action
+  windows, and hardened limits for an agent reachable from other devices.
+- Updater (`@activeledger/activeupdate`, new): signed catalog, owner approvals checked again by the updater, health
+  gate and rollback.
+- Install wizard and one-command installer (Linux with systemd; configuration only on Windows).
+- HTTPS from the agent with a local CA limited to the node's own names.
+- Opt-in JSON log lines for the engine (`log.format` `"json"`).
+- `reservedConnections`, listed below as removed, was never in a release: it existed only between 5.14.0 and this one.
 
 ### Added
+- **JSON log lines (opt-in).** With `"log": { "format": "json", "file": "<path>" }` in the node's config the node writes
+  one JSON object per line (`ts`, `level`, `pid`, `msg`, and `code`, `data`, `vm` when they apply) to that file instead
+  of coloured text. A line is written whole, `msg` and `data` are capped, the file follows its path after a rotation,
+  and a contract's line is marked `vm: true` and never carries a code. Off by default: with no `log` section the node
+  logs exactly as before. The updater's health gate reads these lines. See `docs/guide/operate/configuration.md`.
 - **Install wizard and one-command installer (preview).** A static page in the docs (`dashboard/wizard/`) asks about the
   node and makes one command; it runs only in the browser. The command downloads the installer from the GitHub release,
   checks its sha256 (and signature when signed), and passes the configuration by value with its hash. On Linux with
