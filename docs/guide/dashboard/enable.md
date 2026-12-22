@@ -65,6 +65,7 @@ Do this after step 1, so the folder and its group are already in place. Then res
 | `dashboard.publicConfig` | `owner/config.public.json` | Where the file is written, relative to the node's folder. |
 | `dashboard.storeView` | `false` | Serves the agent a read-only, signed view of the node's three databases on the node's API, from loopback only, for an agent that cannot reach the store's port. The node then writes `owner/storeview.key` (mode 0640) for the agent to sign with, and removes it when this is off. See [Reading the store through the node](#reading-the-store-through-the-node). |
 | `dashboard.storeViewKey` | `owner/storeview.key` | Where that key is written, relative to the node's folder. |
+| `dashboard.storeViewGroup` | none | A group (name or number) the node gives the key file. Unset, the file keeps the group of its folder (`al-agent`, by the setgid folder from step 1). |
 
 ## 3. Write the agent's config
 
@@ -115,7 +116,13 @@ Browser --HTTPS--> Agent --loopback, signed--> Node API /a/storeview/ --> Store
 1. In the node's `config.json`: `"dashboard": { "enabled": true, "storeView": true }`, then restart or reload the node. It writes `owner/storeview.key`, readable by the agent through the `al-agent` group like the public config.
 2. In the agent's config: `"storage": { "mode": "node" }`, then restart the agent.
 
-The browser still talks only to the agent, and every answer still passes the agent's sign-in, roles, limits, volatile filter and audit log. The node's view answers only loopback requests signed with that key (with a time, a one-time nonce and the node's port), signs its own answers so the agent knows it reads its own node, has no write of any kind, rebuilds every query value, caps a page at 201 rows and an answer at 4 MiB, allows 20 requests a second, and keeps volatile documents out unless `dashboard.exposeVolatile` is on. The Store panel and Explorer work the same in both modes. **Live is not available in node mode**: it reads the store's event stream, which the view does not give, and the Live tab says so.
+The browser still talks only to the agent, and every answer still passes the agent's sign-in, roles, limits, volatile filter and audit log. The node's view answers only loopback requests signed with that key (with a time, a one-time nonce and the node's port), signs its own answers so the agent knows it reads its own node, has no write of any kind, rebuilds every query value, refuses ids that are not documents, caps a page at 201 rows and an answer at 2 MiB, gives each read 5 seconds and runs at most 8 at once, allows 20 requests a second, and keeps volatile documents out unless `dashboard.exposeVolatile` is on. The Store panel and Explorer work the same in both modes. **Live is not available in node mode**: it reads the store's event stream, which the view does not give, and the Live tab says so.
+
+Things to get right:
+
+- **The key is worth an owner key.** The view gives documents as they are stored; the agent takes out client addresses and the like before a browser sees them. Whoever can read `owner/storeview.key` can read the node's databases. The node sets it to mode 0640 at every start and reload, and does not use it if it is a link, belongs to another user, or others can read it. Its group is shared by everyone in that group: where a group id is shared with other users or containers (a common default group, a volume mounted into several containers), set `dashboard.storeViewGroup` to a group only the agent's user is in.
+- **No proxy in between.** The agent's `node` setting must be the node's own loopback address (such as `http://127.0.0.1:5260`). The view refuses a request carrying `Forwarded`, `X-Forwarded-For`, `X-Real-IP` or `Via`, or a PROXY protocol header, and a reverse proxy on the same machine in front of the node API must not pass on `/a/storeview/`.
+- **To change the key**, delete `owner/storeview.key` and restart or reload the node. The agent reads the new file on its next request.
 
 ## 4. Start the agent
 

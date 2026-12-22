@@ -1,6 +1,6 @@
 # Node store view for the dashboard agent
 
-Status: built on `fix/dashboard-mobile-store`; needs an independent security review before release (it adds a route to the node API).
+Status: built on `fix/dashboard-mobile-store`. One independent review found it safe to ship off by default and asked for the changes listed under [Review](#review) before it is turned on for a node reachable from the internet; they are made.
 
 **Decision:** the node can serve a read-only view of its own three databases on its API port, from loopback only, to the agent only. The agent proves each request with an HMAC over a secret the node writes to `owner/` (0640, the agent's group), bound to a timestamp, a one-time nonce and the node's API port. The node signs each answer with the same secret over the nonce, status and body hash, so the agent knows it is talking to its own node and fails closed otherwise. The view is off unless `dashboard.storeView` is `true` in the node config. Volatile documents stay hidden unless `dashboard.exposeVolatile` is `true`, the setting the dashboard already shows. The browser never reaches the node or the store. Agent config `"storage": { "mode": "node" }` uses the view; the default, `"direct"`, reads the store port as before.
 
@@ -28,20 +28,29 @@ Only `GET`, only these paths, only the node's own databases (`db.database`, `db.
 | --- | --- |
 | `/a/storeview/_all_dbs` | the three database names |
 | `/a/storeview/<db>` | the database's info (`doc_count`, `data_size`) |
-| `/a/storeview/<db>/_all_docs?startkey=&endkey=&limit=&include_docs=&descending=` | a page of rows, `limit` at most 201 (the explorer asks one more than it shows) |
+| `/a/storeview/<db>/_all_docs?startkey=&endkey=&limit=&include_docs=&descending=` | a page of rows, `limit` at most 201 (the explorer asks one more than it shows); with documents in descending order at most 50 |
 | `/a/storeview/<db>/<id>` | one document |
 
-Read-only by construction: the handler calls only the store client's `info`, `allDocs` and `get`. There is no put, delete, bulk write or passthrough of a path, query or body to the store. Each query value is parsed and rebuilt: `startkey` and `endkey` are JSON strings of at most 512 characters, `limit` is a whole number from 1 to 201, the two flags are `true` or absent. Any other query name is refused. An id is at most 512 characters. An answer over 4 MiB is refused (502).
+Read-only by construction: the handler calls only the store client's `info`, `allDocs` and `get`. There is no put, delete, bulk write or passthrough of a path, query or body to the store. Each query value is parsed and rebuilt: `startkey` and `endkey` are JSON strings of at most 512 characters, `limit` is a whole number from 1 to 201, the two flags are `true` or absent. Any other query name is refused. An answer over 2 MiB, the same cap the agent puts on a direct read, is refused (502).
+
+**Ids.** The store answers some paths under a database with something other than a document: `GET /<db>/events` is its change stream, which never ends, and `umids` and `transactions` are indexes. The view refuses those ids, any id starting with `_`, `.` and `..`, and any id that, once decoded, holds `/`, `\`, `#`, `?`, a control character or a percent escape, or is over 512 characters (400, before the store is asked). This is the same set the agent's own explorer refuses.
+
+**Pages with documents.** Going up, a page with `include_docs` is read from the store 50 rows at a time, each chunk starting where the last ended, and its size is counted as it grows: past 2 MiB the view stops reading and answers 502. Going down, the store's `endkey` is not exact enough to continue from, so such a page is at most 50 rows.
+
+**Time and load.** A read that takes more than 5 s is answered 504. At most 8 reads run at once; more are answered 503. A read that timed out keeps its place until the store answers, so a slow store cannot be made to run more than 8.
 
 Volatile data: with `dashboard.exposeVolatile` off (the default) the view refuses an id or a range bound that names `:volatile` (403), and drops volatile rows from a page, counting them in `hiddenVolatile`. The agent filters again in the same way.
 
 ## Authentication
 
-- **Secret.** With `dashboard.enabled` and `dashboard.storeView` both `true`, the node writes 32 random bytes as hex to `owner/storeview.key` at start and on reload (kept if present, mode 0640 like the public config, so the agent reads it through its group). When the view is off the node removes the file. A process that cannot read `owner/` cannot use the view.
+- **Secret.** With `dashboard.enabled` and `dashboard.storeView` both `true`, the node writes 32 random bytes as hex to `owner/storeview.key` at start and on reload (kept if present, mode 0640 like the public config, so the agent reads it through its group). Its mode is set to 0640 again at every start and reload; `dashboard.storeViewGroup` (a group name or number), when set, is given the file. The node does not use a key file that is a link, is not owned by the node's user, or can be read or written by others (the view answers 503 and says why), and does not replace one that is a link or someone else's. When the view is off the node removes the file. A process that cannot read the file cannot use the view.
+- **What the key is worth.** The view returns documents as they are stored: the agent, not the node, takes out client addresses and the like before a browser sees them. Anyone who can read the key can read the node's three databases through the view, so the key is treated like an owner credential. Whoever shares the file's group shares it: on a host or container setup where that group id is used by other users or other containers (a shared volume, a common default group), set `storeViewGroup` to a group only the agent's user is in.
+- **Changing the key.** Delete `owner/storeview.key` and restart or reload the node; the agent reads the new file on its next request.
 - **Request.** Headers `x-storeview-time` (ms), `x-storeview-nonce` (16 to 64 hex) and `x-storeview-signature`: hex HMAC-SHA256 over `storeview-v1`, the audience, the time, the nonce, the method and the path with query, one per line. The audience is `activeledger-node:<API port>`, so a request made for one node on this machine does not work on another.
-- **Replay.** The time must be within 30 s of the node's clock, and a nonce is accepted once (kept for 60 s, at most 10 000 kept; past that the view refuses until some expire).
-- **Answer.** Header `x-storeview-reply`: HMAC-SHA256 over `storeview-reply-v1`, the nonce, the status and the sha256 of the body. The agent checks it before using the body; a missing or wrong one is an error ("the node's answer is not signed with this agent's key").
-- **Where from.** Loopback only (the node's own `isLoopback`); anything else gets 403 before the signature is checked. It is not a neighbour route: the firewall check does not open it.
+- **Replay.** The time must be within 30 s of the node's clock and not before the node started (the nonces seen before a restart are not kept), and a nonce is accepted once (kept for 125 s, over twice the window, at most 10 000 kept; past that the view refuses until some expire).
+- **Answer.** Header `x-storeview-reply`: HMAC-SHA256 over `storeview-reply-v1`, the nonce, the status and the sha256 of the body. The agent checks it before using the body; a missing or wrong one is an error ("the node's answer is not signed with this agent's key"). The agent uses HTTPS when its `node` setting is `https`.
+- **Where from.** Loopback only (the node's own `isLoopback`, on the connection's address). Anything else, and every request while the view is off, gets 404 like any unknown route, before the signature is checked. It is not a neighbour route: the firewall check does not open it.
+- **Not through a proxy.** A reverse proxy on the same machine would make every caller look local. A request that carries `Forwarded`, `X-Forwarded-For`, `X-Real-IP` or `Via`, or arrived with a PROXY protocol header, is refused with 403 and the reason. A same-host proxy in front of the node API must not forward `/a/storeview/`, and the agent's `node` setting must be the node's own loopback address, not a proxy. A unix socket or a separate loopback listener for the view would remove the dependence on the address; it is a possible later change, not built.
 - **Rate.** 20 signed requests a second, bursts of 40, for the whole view, counted after the signature check so an unsigned flood cannot use them up (the agent has its own per-owner limits in front of it).
 
 ## What it does not do
@@ -52,3 +61,14 @@ Volatile data: with `dashboard.exposeVolatile` off (the default) the view refuse
 ## Operator decision
 
 Turning the view on lets the dashboard's owners read ledger documents through the agent, as direct mode already does. Showing ledger data on a dashboard reached from the internet is the operator's decision (see the guide's security page).
+
+## Review
+
+One independent review of this view asked for these before it is turned on for a node reachable from the internet, all made in the same pull request:
+
+- the store's reserved ids and separator, mark, control and escape characters refused on the node (tested against the real storage process, whose events stream must never be reached), a 5 s limit on each read and at most 8 at once;
+- requests carrying proxy headers, or the PROXY protocol, refused, and the proxy rule documented;
+- the key file's mode set at every sync, a link or another user's file not used, an optional group, and how to change the key;
+- pages with documents read and measured in chunks;
+- nonces kept for over twice the window, and requests from before the node started refused;
+- 404, not 403, to callers off the machine; the answer cap the same as direct mode (2 MiB); HTTPS to the node when configured.

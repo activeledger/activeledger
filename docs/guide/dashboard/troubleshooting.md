@@ -100,6 +100,7 @@ In a container, run the connect test inside the agent's container (`docker exec 
 
 - **Read through the node** (for a store fenced to the node's user): set `"dashboard": { "enabled": true, "storeView": true }` in the node's config and `"storage": { "mode": "node" }` in the agent's config, then reload the node and restart the agent. See [Reading the store through the node](enable.md#reading-the-store-through-the-node). Live is not available in this mode.
 - **Let the agent's user connect**, if your security rules allow it: for example, a firewall rule like `-p tcp --dport 5259 -m owner --uid-owner <agent uid> -j ACCEPT` before the rule that rejects everyone else. The store has no authentication, so anything allowed to connect can also write.
+- After switching to node mode, the Store panel can say why the node refused: `came through a proxy` means the agent's `node` setting goes through a proxy (use the node's own loopback address, such as `http://127.0.0.1:5260`); `can be read or written by others`, `is a link` or `is not owned by the node's user` mean `owner/storeview.key` needs fixing (mode 0640, a plain file owned by the node's user; or delete it and reload the node to make a new one).
 - **Point the agent at the store's address**: `"storage": { "host": "10.0.0.5", "port": 5259 }` in the agent's config, when the store listens on one address that is not loopback.
 
 ## Live stays on "Reconnecting…"
