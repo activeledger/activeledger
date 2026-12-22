@@ -223,7 +223,7 @@ ensure_dir() {
         fix_obj "$ed_t" "$2" "$3" "$4" dir 1
       else
         install -d -o "$2" -g "$3" -m "$4" "$ed_t"
-        [ ! -L "$ed_t" ] && owned_right "$ed_t" "$2" "$3" "$4" || die "$1 is not as made; refused"
+        if [ -L "$ed_t" ] || ! owned_right "$ed_t" "$2" "$3" "$4"; then die "$1 is not as made; refused"; fi
       fi
       [ "$5" = 0 ] || manifest_add "dir $1"
     fi
@@ -643,7 +643,7 @@ out("vars", Object.entries(v).map(([key, val]) => `${key}=${val}\n`).join(""));
 process.stdout.write(`config ok: node ${c.name}, owner ${c.ownerLabel}, components ${c.components.join("+")}, ${host}:${port}, tls ${c.tls.mode}, expires ${c.expires}\n`);
 NODE
 
-NODE_DIR= NODE_USER= NODE_GROUP= WANT_AGENT= WANT_UPDATER= LOW_PORT= TLS_ON= PROFILE= PROFILE_SHA= NPM_ROOT= NODE_BIN= EXPIRES=
+NODE_DIR='' NODE_USER='' NODE_GROUP='' WANT_AGENT='' WANT_UPDATER='' LOW_PORT='' TLS_ON='' PROFILE='' PROFILE_SHA='' NPM_ROOT='' NODE_BIN='' EXPIRES=''
 while IFS='=' read -r k v; do
   case $v in *[!A-Za-z0-9._/:-]*) die "unexpected value from the config check" ;; esac
   case $k in
