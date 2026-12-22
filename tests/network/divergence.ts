@@ -289,7 +289,9 @@ async function main(): Promise<number> {
     // CYCLE_ROUNDS sets the rounds (3 by default, at most DIVERGENCE_ROUNDS
     // when that is set lower).
     if (runs(3)) {
-      const ordered = Number(process.env.AL_TEST_BUILD || 0) >= 51400;
+      // The build the nodes run at: AL_TEST_BUILD, else a new node's default
+      const build = Number(process.env.AL_TEST_BUILD || 0) || JSON.parse(fs.readFileSync(path.join(__dirname, "../../packages/activeledger/src/default.config.json"), "utf8")).build;
+      const ordered = build >= 51400;
       console.log(`== ${ordered ? "" : "known limit: "}four transfers at once on overlapping wallets, one through each node`);
       const logSizes = nodes.map((n) => fs.statSync(n.logPath).size);
       let diverged = 0;
@@ -317,7 +319,7 @@ async function main(): Promise<number> {
       const yielded = logs.reduce((a, t) => a + (t.match(/Yielding [0-9a-f]{64} after/g) || []).length, 0);
       const sorted = [...answers].sort((a, b) => a - b);
       console.log(
-        `     build ${process.env.AL_TEST_BUILD || "default"}: ${rounds} rounds, answered median ${sorted[Math.floor(sorted.length / 2)]} ms, max ${sorted[sorted.length - 1]} ms; ` +
+        `     build ${build}: ${rounds} rounds, answered median ${sorted[Math.floor(sorted.length / 2)]} ms, max ${sorted[sorted.length - 1]} ms; ` +
           `${refused} of ${rounds * 4} refused; ${givenUp} given up (IBL01) across nodes, ${yielded} of them early (lockOrder.yieldMs); ${spi} SPI log lines; ${diverged} rounds diverged past ${HEAL_MS} ms (slowest heal otherwise ${slowest} ms)`
       );
       if (ordered) check(!diverged, `4-way overlapping transfers: no round diverged (${diverged} of ${rounds})`);
