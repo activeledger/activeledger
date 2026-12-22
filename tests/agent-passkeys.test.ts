@@ -591,6 +591,20 @@ describe("Node agent passkeys and approvals", () => {
       expect(fs.readFileSync(store, "utf8")).to.not.include(SECRET);
       const actions = audit().map((e) => e.action);
       expect(actions).to.include.members(["owner.add", "claim.used", "login.ok"]);
+      expect(audit().find((e) => e.action === "owner.add" && e.subject?.label === "tablet")!.detail).to.equal("enrolled (claim)");
+      // A passkey written into the file by anything but an enrolment here stands out in its owner.add
+      const other = new SoftAuthenticator("es256");
+      const reg = verifyRegistration(other.create({ challenge: "c", user: { id: "u9" } }) as any, { ...EXPECTED, challenge: "c" });
+      const at = new Date().toISOString();
+      const inserted: PasskeyOwner = { label: "inserted", keyHash: ActiveCrypto.keyHash(reg.publicPem), userId: "u9", roles: ["read", "approve"], created: at, invitedBy: null, confirmedAt: null, credentials: [{ id: reg.credentialId, publicPem: reg.publicPem, alg: reg.alg, signCount: 0, label: "x", created: at, lastUsed: null, backupEligible: false, backedUp: false }] };
+      new PasskeyStore(store).update((d) => void d.owners.push(inserted));
+      (agent as any).ownersRead = 0;
+      (agent as any).currentOwners();
+      expect(audit().filter((e) => e.action === "owner.add" && e.subject?.label === "inserted").map((e) => e.detail)).to.deep.equal(["found in file, no enrolment"]);
+      new PasskeyStore(store).update((d) => void (d.owners = d.owners.filter((o) => o.label !== "inserted")));
+      (agent as any).ownersRead = 0;
+      (agent as any).currentOwners();
+      expect(audit().at(-1)).to.deep.include({ action: "owner.remove", subject: { label: "inserted", keyHash: inserted.keyHash } });
       // The session value is never written down
       expect(fs.readFileSync(path.join(dir, "agent", "audit.jsonl"), "utf8")).to.not.include(cookie1.split("=")[1]);
     });

@@ -930,3 +930,13 @@ network. What it asked for, as built:
 
 - Decision: at apply (and the updater routes' same check), a grant from an owner no longer listed is dropped; if the
   people left are fewer than the approval needs, it goes back to `pending` and the refusal is written as `approval.refused`.
+- Decision: `owner.add` carries how the key came: `enrolled (claim)` or `enrolled (invite <id>)` for a passkey this
+  agent enrolled, `found in file, no enrolment` for one that appeared in `passkeys.json` any other way, `owners file`
+  for a signed key, `label changed` for a new label. The enrolment is passed through `ownersChanged`.
+- Decision: the docs state the limit plainly: whoever can write as the agent's user (or code inside the agent) can
+  add an `approve` owner, set `confirmedAt` and rewrite the unkeyed chain and its checkpoint consistently; only the
+  browser-held head is off the host. Operators compare the passkey copy with `owner.add` and `approval.use` before
+  `activeupdate approver-add`, and pin no unconfirmed invited owner, since the updater counts pinned approvers.
+- Decision: the one-hour sign-in failure lockout of a shared address is documented with restart as the way to clear
+  it; no `clear-limits` command.
+

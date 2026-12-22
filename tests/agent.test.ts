@@ -831,7 +831,7 @@ describe("Node agent (activeagent)", () => {
       first.currentOwners();
       const added = first.audit.read(undefined, 10).entries.find((e: any) => e.action === "owner.add");
       expect(added.subject).to.deep.equal({ label: "a".repeat(64), keyHash: k.keyHash });
-      expect(added.detail).to.equal(undefined);
+      expect(added.detail).to.equal("owners file");
       // A detail string that looks like an entry for another key adds nothing to what is logged
       first.audit.append({ owner: { keyHash: null }, action: "owner.add", result: "ok", detail: `forged ${"f".repeat(64)}` });
       const second = make();

@@ -229,10 +229,13 @@ It prints one line:
 The agent writes the new credential into that copy when the passkey is registered.
 
 1. Compare `publicKeyHash` with the one the owner's dashboard shows for that passkey.
-2. Add the line to `approvals.approvers` in `/etc/activeledger/update.json`, as root.
-3. Restart the updater.
+2. Check the agent's audit log for that owner (by `keyHash`): its `owner.add` entry should say `enrolled (claim)` or `enrolled (invite <id>)`, with a `claim.used` or an `approval.use` of that `owner.invite` before it. An `owner.add` that says `found in file, no enrolment` was written into `passkeys.json` by something other than a sign-up through the agent: do not pin it until you know who added it. The copy in `agent-share/` is written by the agent's user, so this check is what ties it to an enrolment.
+3. Add the line to `approvals.approvers` in `/etc/activeledger/update.json`, as root.
+4. Restart the updater.
 
 An enabled config with no approvers is refused. Each credential id and public key hash may appear once.
+
+The updater counts **distinct pinned approvers**, not people: it does not know that an invited owner the host has not confirmed (`activeagent owner-confirm`) counts as its inviter in the agent. Pin such an owner only after the host has confirmed it is another person; otherwise one person with two pinned passkeys meets a two-approver update alone.
 
 ## The steps of an update
 

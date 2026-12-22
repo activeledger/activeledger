@@ -208,6 +208,8 @@ export class AgentServer {
   private logged?: Map<string, string>;
   /** Passkey owners whose host confirmation the audit log records (`owner.confirm`) */
   private loggedConfirms?: Set<string>;
+  /** Passkey owners this agent enrolled (claim or invite), until their owner.add is written: any other is marked as found in the file */
+  private enrolled = new Map<string, string>();
   /** The UTC day of the last owners.snapshot entry this process wrote */
   private snapshotDay = -1;
   /** The last full check of the audit log, run at start and each hour */
@@ -278,7 +280,8 @@ export class AgentServer {
     this.auditBudget = new AuditBudget(this.audit, options.now ?? Date.now);
     this.login = new OwnerLogin(config, this.audit, {
       budget: this.auditBudget,
-      ownersChanged: () => {
+      ownersChanged: (enrolled) => {
+        if (enrolled) this.enrolled.set(enrolled.keyHash, enrolled.how);
         this.ownersRead = 0;
         this.currentOwners();
         // A new passkey is in the updater's copy at once, so the host operator can pin it (activeupdate approver-add)
@@ -408,15 +411,23 @@ export class AgentServer {
     const logged = this.logged;
     const confirms = this.loggedConfirms!;
     const pinned = new Map([...this.owners, ...this.login.owners()].map((o) => [o.keyHash, o.label]));
+    const passkeys = new Set(this.login.owners().map((o) => o.keyHash));
     let written = 0;
-    const write = (action: string, keyHash: string, label: string): boolean => {
+    const write = (action: string, keyHash: string, label: string, detail?: string): boolean => {
       if (written >= OWNER_CHANGES_PER_BATCH) return false;
-      this.audit.append({ owner: { label: "agent", keyHash: null }, action, result: "ok", subject: { label: cleanLabel(label), keyHash } });
+      this.audit.append({ owner: { label: "agent", keyHash: null }, action, result: "ok", subject: { label: cleanLabel(label), keyHash }, ...(detail ? { detail } : {}) });
       written++;
       return true;
     };
+    // How a key came: a passkey this agent enrolled, one found in passkeys.json with no enrolment here (written by
+    // someone with the agent user's access), or a key in the owners file
+    const how = (hash: string): string =>
+      logged.has(hash) ? "label changed" : !passkeys.has(hash) ? "owners file" : this.enrolled.has(hash) ? `enrolled (${this.enrolled.get(hash)})` : "found in file, no enrolment";
     for (const [hash, label] of pinned) {
-      if (logged.get(hash) !== label && write("owner.add", hash, label)) logged.set(hash, label);
+      if (logged.get(hash) !== label && write("owner.add", hash, label, how(hash))) {
+        logged.set(hash, label);
+        this.enrolled.delete(hash);
+      }
     }
     for (const [hash, label] of [...logged]) {
       if (!pinned.has(hash) && write("owner.remove", hash, label)) logged.delete(hash);

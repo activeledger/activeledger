@@ -31,6 +31,8 @@
   Status pages. It can take port 443 from a systemd socket.
 
 ### Changed
+- Agent audit log: `owner.add` says how the key came (`enrolled (claim)`, `enrolled (invite <id>)`,
+  `found in file, no enrolment`, `owners file`), so a passkey written into `passkeys.json` directly stands out.
 - Agent approvals: a grant from an owner removed before apply (in the cancel window) no longer counts; the
   approval goes back to pending when the people left are too few.
 - Agent: the used claim is kept in `agent/claim.used`, so losing `passkeys.json` does not open the claim again;

@@ -50,7 +50,7 @@ printf %s "$SECRET" | sha256sum
 
 Put the 64 hex characters (without the trailing ` -`) in the agent's config as `"claimHash"` and restart it. The page then offers to claim the node. The owner enters the secret in **Claim code** and a device name, and presses **Create passkey and claim this node**. That passkey is the first owner, with `read` and `approve`.
 
-The claim is open only while `claimHash` is set, no passkey owner exists, and the secret has not been used. Once used, the agent records it in `agent/passkeys.json` and the secret never works again. Remove `claimHash` from the config at the next edit.
+The claim is open only while `claimHash` is set, no passkey owner exists, and the secret has not been used. Once used, the agent records it in `agent/claim.used` (kept apart from `passkeys.json`, so losing that file does not open the claim again) and the secret never works again. Remove `claimHash` from the config at the next edit.
 
 ### Invites: more owners
 
@@ -151,7 +151,7 @@ Each use is written to the audit log as `window.break-glass`, with the reason.
 
 - 10 starts (begin) and 10 completions (finish) a minute for one address. Only completions count towards a budget of 120 a minute from all addresses together, and only those within each address's own 10, so starting sign-ins cannot use it up. Starts from all other addresses together are capped at 240 a minute, and they may hold at most half the 1024 sign-ins in progress, so a flood of starts cannot use up the rest. Loopback, trusted proxies and an exact address an owner has signed in from have budgets of their own (120 completions a minute, and the other half of the sign-ins in progress), so other addresses cannot lock a known owner out. Under a flood, a new address may have to wait for the next minute;
 - failures are tracked for up to 4096 addresses an hour, at most 60 new ones a minute. Past 60 in a minute, addresses not yet tracked share 30 attempts for the rest of that minute (never a refusal of all), and when the table is full its oldest entry is dropped; the count dropped is in the minute's `refused.summary` as `failuresEvicted`;
-- an address with 20 failures in an hour is refused for the rest of that hour.
+- an address with 20 failures in an hour is refused for the rest of that hour. On a shared address (a NAT, an office) that locks out everyone behind it; restarting the agent clears the counts, and there is no other command for it.
 
 Failures are written as `login.failed`, `claim.failed` or `invite.failed`, with the address and whether any owner has signed in from it before. Behind a proxy, set `trustedProxies` so the agent sees the client's address and not the proxy's: see [Reaching it from another device](remote.md#trusted-proxies).
 
@@ -160,3 +160,9 @@ Other limits: a `POST` body is at most 64 KiB; headers must arrive within 5 seco
 ## Lost owners and claim-reset
 
 The claim leaves `agent/claim.used` (the claim hash and time), written before the first owner is stored. While it is there the claim stays closed, even if `passkeys.json` is deleted: a node with the marker and no passkey owner shows `ownersLost` and cannot be claimed with the old secret. To recover, put the sha256 of a NEW claim secret in `claimHash` and run `sudo -u al-agent activeagent claim-reset --config <agent config>` as the agent's user (never as root). It refuses while any owner is stored and refuses the old hash; it removes the marker and leaves `agent/claim.reset`, which the agent enters in its audit log as `claim.reset` at its next start.
+
+## Known limits
+
+- **Whoever can write as the agent's user can make an owner.** `agent/passkeys.json`, the audit log and its checkpoint are all writable by the agent's user. Someone with that access, or code running inside the agent, can add a passkey owner with `approve`, set its `confirmedAt`, and rewrite the whole audit log so its hash chain still checks (the chain has no key; the only copy off the host is the audit head a signed-in page keeps). An owner the agent enrolled has an `owner.add` entry that says `enrolled (claim)` or `enrolled (invite <id>)`; one put into the file any other way says `found in file, no enrolment`. Compare before you pin a passkey in the updater: see [Pin who may approve](updates.md#pin-who-may-approve).
+- **The updater counts pinned approvers, not people.** Do not pin an invited owner the host has not confirmed with `activeagent owner-confirm`.
+- See also [What it can and cannot do](security.md#known-limits).

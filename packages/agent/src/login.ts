@@ -452,7 +452,7 @@ export class OwnerLogin {
   constructor(
     private config: AgentConfig,
     private audit: AuditLog,
-    private hooks: { ownersChanged: () => void; now?: () => number; sessionEnded?: (idHash: string) => void; budget?: AuditBudget } = { ownersChanged: () => {} }
+    private hooks: { ownersChanged: (enrolled?: { keyHash: string; how: string }) => void; now?: () => number; sessionEnded?: (idHash: string) => void; budget?: AuditBudget } = { ownersChanged: () => {} }
   ) {
     this.store = new PasskeyStore(nodePath(config, config.passkeys));
     this.budget = hooks.budget ?? new AuditBudget(audit, () => this.now());
@@ -888,8 +888,8 @@ export class OwnerLogin {
     before?.();
     this.store.update((d) => void d.owners.push(owner));
     done();
-    // The agent enters owner.add from the difference with its log, as for the owners file
-    this.hooks.ownersChanged();
+    // The agent enters owner.add from the difference with its log, as for the owners file, marked as enrolled here
+    this.hooks.ownersChanged({ keyHash: owner.keyHash, how });
     const cookie = this.startSession(owner, cred.credentialId, address, "login.ok");
     return { status: 200, body: { registered: true, label: owner.label, keyHash: owner.keyHash, roles, via: how.split(" ")[0] }, cookie };
   }
