@@ -14,6 +14,7 @@ import {
   StoreView,
   StoreViewLive,
   liveDoc,
+  liveRowVolatile,
   liveSince,
   storeEventStream,
 } from "../packages/network/src/network/storeview";
@@ -176,6 +177,33 @@ describe("Live in node mode (the node's store view)", () => {
         expect(text.split(":volatile").length - 1).to.equal(6);
         // Event data stays on the node either way
         expect(text).to.not.include(SECRET_VALUE);
+      } finally {
+        live.close();
+      }
+    });
+
+    it("decides on the whole label, not a cut one, and blocks a commit with a stream name too long to keep", () => {
+      const { f, opener } = fakeStream();
+      const live = new StoreViewLive(opener);
+      try {
+        const start = live.read(undefined, false).cursor;
+        f.state("open");
+        const late = `${"a".repeat(600)}:volatile`;
+        const long = "b".repeat(600);
+        // The mark past character 512, in each label
+        for (const [i, k] of ["name", "event", "contract", "phase", "to"].entries()) f.row(`${1_795_000_000_000 + i}-1,${UMID_A}`, JSON.stringify({ [k]: late }));
+        f.row(`umid:1795000000010,${UMID_B}`, JSON.stringify({ revsOut: { [STREAM]: "1-a", [long]: "1-b" } }));
+        f.row(`resent:${UMID_C}`, JSON.stringify({ to: long }));
+        // A long label without the mark: the row is sent, the label left out
+        f.row(`1795000000020-1,${UMID_D}`, JSON.stringify({ name: long, contract: "c@1" }));
+        const off = live.read(liveSince(`since=${start}`)!, false) as any;
+        expect(off.rows).to.deep.equal([{ id: `1795000000020-1,${UMID_D}`, doc: { contract: "c@1" } }]);
+        expect(JSON.stringify(off)).to.not.include("volatile").and.not.include(long);
+        const on = live.read(liveSince(`since=${start}`)!, true) as any;
+        expect(on.rows).to.have.length(8);
+        // Shown, but never cut: a label over 512 characters is left out
+        expect(JSON.stringify(on.rows)).to.not.include("aaaa:volatile").and.not.include(long);
+        expect(liveRowVolatile(`umid:1,${UMID_B}`, { revsOut: Object.fromEntries(Array.from({ length: 100 }, (_, i) => [i === 99 ? `${STREAM}:volatile` : `s${i}`, "1"])) })).to.equal(true);
       } finally {
         live.close();
       }
@@ -483,7 +511,7 @@ describe("Live in node mode (the node's store view)", () => {
         expect(said[0]).to.not.include("update the node");
       });
 
-      it("keeps a row too large to parse by its id alone, without its labels", async () => {
+      it("keeps a row too large to parse by its id alone, and only while volatile data is shown (it cannot be checked)", async () => {
         const live = new StoreViewLive(storeEventStream(() => `http://127.0.0.1:${s.port}`, () => "activeledgerevents"));
         try {
           const start = live.read(undefined, false).cursor;
@@ -493,11 +521,12 @@ describe("Live in node mode (the node's store view)", () => {
           const small = { _id: `event:${ms}-2,${UMID_B}`, name: "small", data: {}, phase: "commit", contract: "big@1" };
           for (const doc of [big, small]) expect((await s.req("POST", "/activeledgerevents", doc)).status).to.be.oneOf([200, 201]);
           let got: any[] = [];
-          await until(() => (got = (live.read(liveSince(`since=${start}`)!, false) as any).rows).length >= 2);
+          await until(() => (got = (live.read(liveSince(`since=${start}`)!, true) as any).rows).length >= 2);
           expect(got).to.deep.equal([
             { id: `${ms}-1,${UMID_B}`, doc: {} },
             { id: `${ms}-2,${UMID_B}`, doc: { name: "small", phase: "commit", contract: "big@1" } },
           ]);
+          expect((live.read(liveSince(`since=${start}`)!, false) as any).rows).to.deep.equal([{ id: `${ms}-2,${UMID_B}`, doc: { name: "small", phase: "commit", contract: "big@1" } }]);
         } finally {
           live.close();
         }

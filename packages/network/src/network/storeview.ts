@@ -386,9 +386,8 @@ export const liveSince = (query: string): { epoch: string; seq: number } | undef
 export const liveDoc = (doc: any): Record<string, unknown> => {
   const out: Record<string, unknown> = {};
   if (!doc || typeof doc !== "object") return out;
-  for (const k of ["name", "event", "contract", "phase"]) if (typeof doc[k] === "string") out[k] = doc[k].slice(0, LIVE_TEXT);
-  // Names checked for volatile data later are left out when too long, never cut (a cut could drop the mark)
-  if (typeof doc.to === "string" && doc.to.length <= LIVE_TEXT) out.to = doc.to;
+  // A label too long is left out, never cut; whether the row names volatile data is decided on the whole text (liveRowVolatile)
+  for (const k of ["name", "event", "contract", "phase", "to"]) if (typeof doc[k] === "string" && doc[k].length <= LIVE_TEXT) out[k] = doc[k];
   if (doc.revsOut && typeof doc.revsOut === "object") {
     out.revsOut = Object.fromEntries(
       Object.keys(doc.revsOut)
@@ -403,11 +402,23 @@ export const liveDoc = (doc: any): Record<string, unknown> => {
   return out;
 };
 
-/** Whether a Live row names volatile data: its id, a label, the resend target or a stream it wrote */
-const namesVolatile = (id: string, doc: Record<string, unknown>): boolean =>
-  [id, doc.name, doc.event, doc.contract, doc.phase, doc.to, ...Object.keys((doc.revsOut as object) ?? {})].some(
-    (v) => typeof v === "string" && ContractScope.mentionsVolatileSquashed(v)
-  );
+/**
+ * Whether a Live row is kept back while volatile data is not exposed,
+ * decided on the row as the store sent it, before anything is cut or left
+ * out: its id, a label, the resend target or any stream it wrote names
+ * volatile data, or a resend target or stream name is too long to keep
+ * whole (treated as volatile, so a commit is never sent without one of its
+ * streams).
+ */
+export const liveRowVolatile = (id: string, doc: any): boolean => {
+  const names = (v: unknown) => typeof v === "string" && ContractScope.mentionsVolatileSquashed(v);
+  if (names(id)) return true;
+  if (!doc || typeof doc !== "object") return false;
+  if (["name", "event", "contract", "phase", "to"].some((k) => names(doc[k]))) return true;
+  if (typeof doc.to === "string" && doc.to.length > LIVE_TEXT) return true;
+  const streams = doc.revsOut && typeof doc.revsOut === "object" ? Object.keys(doc.revsOut) : [];
+  return streams.some((s) => s.length > LIVE_TEXT || names(s));
+};
 
 /**
  * The rows the node's store streams from its events database (the same
@@ -418,7 +429,7 @@ const namesVolatile = (id: string, doc: Record<string, unknown>): boolean =>
  * process (epoch) and the last row the agent was given (seq).
  */
 export class StoreViewLive {
-  private rows: Array<{ seq: number; id: string; doc: Record<string, unknown> }> = [];
+  private rows: Array<{ seq: number; id: string; doc: Record<string, unknown>; volatile: boolean }> = [];
   private seq = 0;
   public readonly epoch = randomBytes(8).toString("hex");
   private stream?: { close(): void };
@@ -469,7 +480,7 @@ export class StoreViewLive {
       if (rows.length >= STOREVIEW_LIVE_PAGE || bytes > STOREVIEW_LIVE_PAGE_BYTES) break;
       last = r.seq;
       // Blocked, not masked: a row that names volatile data anywhere does not leave the node
-      if (!volatile && namesVolatile(r.id, r.doc)) {
+      if (!volatile && r.volatile) {
         hiddenVolatile++;
         continue;
       }
@@ -522,7 +533,8 @@ export class StoreViewLive {
             return;
           }
         }
-        this.rows.push({ seq: ++this.seq, id, doc: liveDoc(doc) });
+        // A row too large to parse cannot be checked, so it is kept back like a volatile one
+        this.rows.push({ seq: ++this.seq, id, doc: liveDoc(doc), volatile: data === null || liveRowVolatile(id, doc) });
         if (this.rows.length > STOREVIEW_LIVE_ROWS) this.rows.splice(0, this.rows.length - STOREVIEW_LIVE_ROWS);
       },
       (s, reason) => {
