@@ -408,6 +408,12 @@ export const syncStoreViewKey = (config: any, file: string = config?.dashboard?.
   return undefined;
 };
 
+/** The node's line at start and reload saying whether the dashboard may show volatile data */
+export const nodeVolatileLine = (config: any): string =>
+  config?.dashboard?.exposeVolatile === true
+    ? "Dashboard: volatile data is exposed to the dashboard's owners (dashboard.exposeVolatile is true in this node's config)"
+    : "Dashboard: volatile data is blocked from the dashboard (dashboard.exposeVolatile is off in this node's config)";
+
 /** Writes (or removes) the public config and the store view key, then checks agent-share without touching it; returns a warning to log, if any */
 export const syncPublicConfig = (config: any, file?: string): string | undefined => {
   const keyWarning = syncStoreViewKey(config);

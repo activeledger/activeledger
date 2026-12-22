@@ -84,6 +84,14 @@ export const storeAddress = (storage: StorageConfig, store?: { port?: number | n
   return { mode: "direct", host, port, address: hostPort(host, port) };
 };
 
+/** The agent's line at start saying whether volatile data is shown, and who keeps it back */
+export const agentVolatileLine = (exposed: boolean, mode: StoreAddress["mode"]): string => {
+  if (exposed) return "volatile data: exposed to owners (the node's dashboard.exposeVolatile is true)";
+  if (mode === "node") return "volatile data: blocked; the node keeps it back (storage.mode \"node\", the node's dashboard.exposeVolatile is off)";
+  if (mode === "direct") return "volatile data: blocked by this agent (direct mode reads the store itself; the node's dashboard.exposeVolatile is off or not yet known)";
+  return "volatile data: blocked (no store to read)";
+};
+
 /** What to set when the store refuses or resets the agent's connection */
 export const NODE_MODE_HINT =
   'If the store accepts only the node\'s own user (a firewall rule by uid, or the agent in a container of its own), set "storage": { "mode": "node" } in the agent config and "dashboard": { "storeView": true } in the node config. If it listens elsewhere, set storage.host and storage.port.';

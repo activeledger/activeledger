@@ -34,6 +34,7 @@ import { AgentServer } from "./server";
 import { X509Certificate } from "crypto";
 import { localCaFiles, mobileconfig, rotateLocalCa, tlsInfo } from "./tls";
 import { readPlainFile } from "./safefile";
+import { agentVolatileLine } from "./storage";
 
 const USAGE = `activeagent: read-only node agent for the node owner
 
@@ -189,6 +190,7 @@ const main = async (args: string[]): Promise<number> => {
       await agent.listen();
       const chain = agent.startChain!;
       console.log(`audit chain ${chain.ok ? "intact" : `broken (${chain.breaks.length} breaks)`}, ${chain.count} entries`);
+      console.log(agentVolatileLine(agent.volatileExposed(), agent.collect.storeAddress().mode));
       if (config.acceptSignatureV1) console.error("warning: acceptSignatureV1 is on; version 1 signatures are not bound to this agent and could be replayed to another");
       const tls = agent.tlsMaterial;
       if (tls) console.log(`tls ${tls.mode} certificate sha256 ${tls.fingerprint}, valid until ${tls.notAfter}`);
