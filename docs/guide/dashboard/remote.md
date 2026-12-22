@@ -282,6 +282,7 @@ tablet  --- https --->  reverse proxy (TLS)  --- http, same host --->  agent on 
 | `requestsPerSecond` | `20` | Authenticated requests (signed, or with a passkey session) from one client address (an IPv6 client by its prefix) a second on average, counted before the signature or session is checked; past it the answer is 429. From 1 to 1000. |
 | `requestBurst` | `40` | As many as this at once before `requestsPerSecond` applies. From `requestsPerSecond` to 10000. |
 | `signatureChecksPerSecond` | `500` | Signature checks of all addresses together a second; past it a signed request is answered 503 without being checked. Signature checks run one at a time (they are synchronous), so this caps their total cost. From 1 to 100000. |
+| `auditWarnBytes` | `268435456` | When the audit log's segments and current file together pass this many bytes (256 MiB), an `audit.size` warning entry is written once a day and status shows `auditSize.over`. Nothing is deleted; archive verified segments with the host's tools. At least 1048576. |
 
 Headers must arrive within 5 seconds, a whole request within 10, and a TLS handshake within 10.
 

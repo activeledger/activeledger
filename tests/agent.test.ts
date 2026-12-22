@@ -7,7 +7,7 @@ import * as http from "http";
 import * as os from "os";
 import * as path from "path";
 import { ActiveCrypto } from "../packages/crypto/src";
-import { AGENT_DEFAULTS, AgentConfig, HostAccess, PROCESS_ACCESS, bindRefusal, loadAgentConfig, nodeRefusal, parseCaps, startRefusal } from "../packages/agent/src/config";
+import { AGENT_DEFAULTS, AgentConfig, HostAccess, PROCESS_ACCESS, bindRefusal, loadAgentConfig, nodePath, nodeRefusal, parseCaps, startRefusal } from "../packages/agent/src/config";
 import { OwnerAuth, addOwner, loadOwners } from "../packages/agent/src/auth";
 import { AuditBudget, AuditLog, auditSegments } from "../packages/agent/src/audit";
 import { Collectors, linuxStartMs, pidAlive } from "../packages/agent/src/collect";
@@ -305,6 +305,46 @@ describe("Node agent (activeagent)", () => {
   });
 
   describe("audit log", () => {
+    it("keeps each segment's owner entries in the checkpoint, so the owner walk reads only what changed", () => {
+      const file = path.join(tmp(), "audit.jsonl");
+      const log = new AuditLog(file, { maxBytes: 600 });
+      log.append({ owner: { keyHash: null }, action: "owner.add", result: "ok", subject: { label: "a", keyHash: "a".repeat(64) } });
+      for (let i = 0; i < 10; i++) log.append({ owner: { keyHash: null }, action: "read", result: 200 });
+      log.append({ owner: { keyHash: null }, action: "owner.remove", result: "ok", subject: { label: "a", keyHash: "a".repeat(64) } });
+      log.append({ owner: { keyHash: null }, action: "owner.add", result: "ok", subject: { label: "b", keyHash: "b".repeat(64) } });
+      expect(auditSegments(file).length).to.be.greaterThan(1);
+      const seen = (): string[] => {
+        const out: string[] = [];
+        log.verifyIncremental(`${file}.verified`, Date.now(), (e) => out.push(`${e.action} ${e.subject.label}`));
+        return out;
+      };
+      const first = seen();
+      expect(first).to.deep.equal(["owner.add a", "owner.remove a", "owner.add b"]);
+      // Each sealed segment's owner entries are in the checkpoint, and the second walk gives the same from it
+      const checkpoint = JSON.parse(fs.readFileSync(`${file}.verified`, "utf8"));
+      const stored = Object.values(checkpoint).flatMap((c: any) => c.owners.map((o: any) => `${o.action} ${o.subject.label}`));
+      expect(first.slice(0, stored.length)).to.deep.equal(stored);
+      expect(stored.length).to.be.greaterThan(0);
+      expect(seen()).to.deep.equal(first);
+    });
+
+    it("writes audit.size once a day when the log passes auditWarnBytes, and shows it in status", () => {
+      const d = tmp();
+      let now = Date.parse("2026-12-22T10:00:00Z");
+      const config = { ...AGENT_DEFAULTS, enabled: true, nodeDir: d, auditWarnBytes: 1024 * 1024 };
+      const agent = new AgentServer(config, path.join(__dirname, "../packages/agent/src"), SEPARATE_USER, { now: () => now });
+      const file = nodePath(config, config.audit);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(`${file}.000000000001`, "x".repeat(1024 * 1024 + 1));
+      agent.checkAuditSize();
+      expect(agent.auditSize.over).to.equal(true);
+      now += 60_000;
+      agent.checkAuditSize();
+      const warnings = fs.readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((e: any) => e.action === "audit.size");
+      expect(warnings).to.have.length(1);
+      expect(warnings[0].detail).to.include("archive verified segments");
+    });
+
     it("carries the checkpoint through its own rotations without walking the segments again", () => {
       const file = path.join(tmp(), "audit.jsonl");
       const log = new AuditLog(file, { maxBytes: 600 });

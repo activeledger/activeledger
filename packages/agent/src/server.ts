@@ -34,7 +34,7 @@ import { Owner, OwnerAuth, cleanLabel, loadOwners } from "./auth";
 import { OwnerLogin, Reply, SESSION_MAX_MS, Session, addressKey, clientAddress, readSessionCookie, sessionCookie } from "./login";
 import { Approvals } from "./approve";
 import { UpdatesClient } from "./updates";
-import { AuditBudget, AuditInput, AuditLog, ChainCheck } from "./audit";
+import { AuditBudget, AuditInput, AuditLog, ChainCheck, auditSegments } from "./audit";
 import { Cached, Collectors } from "./collect";
 import { HUB_LIMITS, HubLimits, LiveHub, UpstreamOpener, Viewer, storageUpstream } from "./live";
 import { PROXY_PREFIX, filterProxied, proxyTarget, storeGet } from "./proxy";
@@ -241,6 +241,9 @@ export class AgentServer {
   private reservedHeld = new Map<string, number>();
   /** Open connections by IPv6 aggregate prefix (see ipv6AggregateBits) */
   private aggregates = new Map<string, number>();
+  /** The audit log's total size (segments and current file) at the last check, and whether it is past auditWarnBytes */
+  public auditSize = { bytes: 0, warnBytes: 0, over: false, checkedAt: null as string | null };
+  private auditSizeChecked = { minute: -1, warnedDay: -1 };
   /** Request tokens by client address key (see rateLimited) */
   private buckets = new Map<string, { tokens: number; at: number }>();
   /** Signature checks in the current second */
@@ -392,9 +395,10 @@ export class AgentServer {
     if (!this.logged) {
       const logged = new Map<string, string>();
       const confirms = new Set<string>();
-      // Only owner entries are kept: nothing else of the log is held in memory
-      AuditLog.verify(nodePath(this.config, this.config.audit), 0, (e) => {
-        if (!e.subject || typeof e.subject.keyHash !== "string") return;
+      // Only owner entries are kept: nothing else of the log is held in memory. Sealed
+      // segments already checked are not read again: their owner entries are in the checkpoint
+      const auditFile = nodePath(this.config, this.config.audit);
+      this.audit.verifyIncremental(`${auditFile}.verified`, Date.now(), (e) => {
         if (e.action === "owner.add") logged.set(e.subject.keyHash, String(e.subject.label));
         else if (e.action === "owner.remove") logged.delete(e.subject.keyHash);
         else if (e.action === "owner.confirm") confirms.add(e.subject.keyHash);
@@ -448,6 +452,7 @@ export class AgentServer {
         this.login.sweep();
         // The minute's summary of entries not written in full
         this.auditBudget.flush();
+        this.checkAuditSize();
       } catch {
         // Retried at the next tick
       }
@@ -618,6 +623,35 @@ export class AgentServer {
       state.inFlight--;
       if (state.expired && state.inFlight === 0 && !state.streaming) state.end();
     });
+  }
+
+  /**
+   * At most once a minute: adds up the audit log's segments and current
+   * file; past auditWarnBytes, an `audit.size` entry is written once a UTC
+   * day and status carries the flag. Nothing is deleted: the host archives
+   * segments (after `activeagent audit-verify`) with its own tools.
+   */
+  public checkAuditSize(): void {
+    const now = this.clock();
+    const minute = Math.floor(now / 60_000);
+    if (minute === this.auditSizeChecked.minute) return;
+    this.auditSizeChecked.minute = minute;
+    const file = nodePath(this.config, this.config.audit);
+    let bytes = 0;
+    for (const f of [...auditSegments(file), file]) {
+      try {
+        bytes += fs.statSync(f).size;
+      } catch {
+        // Gone since it was listed
+      }
+    }
+    const warnBytes = this.config.auditWarnBytes;
+    this.auditSize = { bytes, warnBytes, over: bytes > warnBytes, checkedAt: new Date(now).toISOString() };
+    const day = Math.floor(now / 86_400_000);
+    if (bytes > warnBytes && this.auditSizeChecked.warnedDay !== day) {
+      this.audit.append({ owner: { label: "agent", keyHash: null }, action: "audit.size", result: "warning", detail: `audit log is ${bytes} bytes, over auditWarnBytes (${warnBytes}); archive verified segments` });
+      this.auditSizeChecked.warnedDay = day;
+    }
   }
 
   /**
@@ -1417,7 +1451,7 @@ const ROUTES: Record<string, Route> = {
     chainBroken: agent.chainBroken(),
   }),
 
-  "/o/status": async (agent) => ({ ...(await agent.status()), certificateFingerprint: agent.tlsMaterial?.fingerprint ?? null }),
+  "/o/status": async (agent) => ({ ...(await agent.status()), certificateFingerprint: agent.tlsMaterial?.fingerprint ?? null, auditSize: agent.auditSize }),
 
   "/o/version": async (agent) => {
     const s = await agent.status();
@@ -1532,7 +1566,7 @@ const ROUTES: Record<string, Route> = {
     const limit = Math.min(500, Math.max(1, Number(q.get("limit")) || 100));
     const read = agent.audit.read(after, limit);
     agent.lastChain = read.chain;
-    return { ...read, fullVerify: agent.fullVerify, chainBroken: agent.chainBroken() };
+    return { ...read, fullVerify: agent.fullVerify, chainBroken: agent.chainBroken(), auditSize: agent.auditSize };
   },
 };
 

@@ -126,6 +126,8 @@ export interface AgentConfig {
   requestBurst: number;
   /** Signature checks of all addresses together a second; past it a signed request is answered 503 unchecked */
   signatureChecksPerSecond: number;
+  /** When the audit log's segments and current file together pass this many bytes, an `audit.size` entry is written (once a day) and status shows it */
+  auditWarnBytes: number;
 }
 
 /** Skips the start check asks for; they come from command-line flags, never from the config file the agent can be given */
@@ -181,6 +183,7 @@ export const AGENT_DEFAULTS: AgentConfig = {
   requestsPerSecond: 20,
   requestBurst: 40,
   signatureChecksPerSecond: 500,
+  auditWarnBytes: 256 * 1024 * 1024,
 };
 
 const isLocalHostname = (h: string) => h === "localhost" || h === "127.0.0.1" || h === "[::1]";
@@ -251,6 +254,7 @@ export const loginConfigRefusal = (config: AgentConfig): string | undefined => {
   if (!Number.isInteger(config.signatureChecksPerSecond) || config.signatureChecksPerSecond < 1 || config.signatureChecksPerSecond > 100000) {
     return "signatureChecksPerSecond must be a whole number from 1 to 100000";
   }
+  if (!Number.isInteger(config.auditWarnBytes) || config.auditWarnBytes < 1024 * 1024) return "auditWarnBytes must be a whole number of at least 1048576";
   const updater = String(config.updater ?? "");
   if (updater && !path.isAbsolute(updater) && !/^http:\/\/(127\.0\.0\.1|\[::1\]):\d{1,5}$/.test(updater)) {
     return "updater must be an absolute socket path or http://127.0.0.1:<port>";

@@ -588,9 +588,14 @@ export class AuditLog {
    * time, and the chain state before and after) in `checkpointFile`; a
    * segment that matches is not read, so the work is the current file and
    * any segment that changed. The start check uses this too, with the same checkpoint; `verify` reads every segment.
+   *
+   * Each segment's record also keeps its owner entries (OWNER_ACTIONS, the
+   * action and subject only), so `onOwnerEntry` sees every owner entry of
+   * the chain in order while only changed segments and the current file
+   * are read.
    */
-  public verifyIncremental(checkpointFile: string, now: number = Date.now()): ChainCheck {
-    type Seen = { size: number; mtimeMs: number; ino: number; ctimeMs: number; checkedAt: number; fromSeq: number; fromHash: string; seq: number; hash: string; count: number; first?: string };
+  public verifyIncremental(checkpointFile: string, now: number = Date.now(), onOwnerEntry?: (entry: OwnerEntry) => void): ChainCheck {
+    type Seen = { size: number; mtimeMs: number; ino: number; ctimeMs: number; checkedAt: number; fromSeq: number; fromHash: string; seq: number; hash: string; count: number; first?: string; owners?: OwnerEntry[] };
     let known: Record<string, Seen> = {};
     try {
       known = JSON.parse(readPlainFile(checkpointFile));
@@ -598,12 +603,19 @@ export class AuditLog {
       known = {};
     }
     const kept: Record<string, Seen> = {};
-    const walker = new Walker(0, GENESIS, 0);
+    let owners: OwnerEntry[] = [];
+    const walker = new Walker(0, GENESIS, 0, [], (e) => {
+      if (!OWNER_ACTIONS.has(e.action) || !e.subject || typeof e.subject.keyHash !== "string") return;
+      const o = { action: e.action, subject: { keyHash: e.subject.keyHash, label: String(e.subject.label) } };
+      owners.push(o);
+      onOwnerEntry?.(o);
+    });
     for (const f of auditSegments(this.file)) {
       const name = path.basename(f);
       const st = fs.statSync(f);
       const c = known[name];
-      if (c && c.size === st.size && c.mtimeMs === st.mtimeMs && c.ino === st.ino && c.ctimeMs === st.ctimeMs && now - c.checkedAt < CHECKPOINT_MAX_AGE_MS && c.fromSeq === walker.seq && c.fromHash === walker.prev) {
+      if (c && c.size === st.size && c.mtimeMs === st.mtimeMs && c.ino === st.ino && c.ctimeMs === st.ctimeMs && now - c.checkedAt < CHECKPOINT_MAX_AGE_MS && c.fromSeq === walker.seq && c.fromHash === walker.prev && Array.isArray(c.owners)) {
+        for (const o of c.owners) onOwnerEntry?.(o);
         walker.seq = c.seq;
         walker.prev = c.hash;
         walker.count += c.count;
@@ -612,6 +624,7 @@ export class AuditLog {
         continue;
       }
       const from = { seq: walker.seq, hash: walker.prev, count: walker.count, broken: walker.broken, first: walker.first };
+      owners = [];
       walker.lines(f, readPlainFile(f, Number.MAX_SAFE_INTEGER));
       if (walker.broken === from.broken) {
         kept[name] = {
@@ -625,10 +638,12 @@ export class AuditLog {
           seq: walker.seq,
           hash: walker.prev,
           count: walker.count - from.count,
+          owners,
           ...(from.first === undefined && walker.first ? { first: walker.first } : {}),
         };
       }
     }
+    owners = [];
     if (fs.existsSync(this.file)) walker.lines(this.file, readPlainFile(this.file, Number.MAX_SAFE_INTEGER));
     try {
       const tmp = `${checkpointFile}.${process.pid}.tmp`;
@@ -662,6 +677,13 @@ const recoveredEntry = (bytes: number): AuditInput => ({
   detail: `${bytes} bytes`,
 });
 
+/** The entries the agent enters from the owner files; kept per segment in the checkpoint */
+export const OWNER_ACTIONS = new Set(["owner.add", "owner.remove", "owner.confirm"]);
+export interface OwnerEntry {
+  action: string;
+  subject: { keyHash: string; label: string };
+}
+
 /** Who an entry anyone could cause is about: the client's address key (an IPv6 client by prefix), and the owner or pinned key it names */
 export interface BudgetSubject {
   address?: string;
@@ -686,11 +708,17 @@ export interface BudgetLimits {
   unkeyedPerHour: number;
   /** Reasons whose dropped totals are told apart in a minute; the rest are "other" */
   maxReasons: number;
-  /** Aggregates, and most recent addresses and keys, in each summary */
+  /** Aggregates, reasons not written, and most recent addresses and keys, in each summary */
   top: number;
+  /** Bytes of detailed entries in a UTC day, counting each as entryBytes; past it only the minute summaries are written */
+  dailyBytes: number;
+  /** What one detailed entry is counted as against dailyBytes: more than any is (their fields are cut to length) */
+  entryBytes: number;
+  /** Detailed entries naming one owner or key in a UTC day */
+  perKeyPerDay: number;
 }
 
-export const BUDGET_LIMITS: BudgetLimits = { perReasonPerHour: 60, perKeyAddressPerHour: 3, perKeyPerMinute: 30, maxAggregates: 2048, maxMarkers: 16384, maxCounters: 4096, unkeyedPerMinute: 200, unkeyedPerHour: 2000, maxReasons: 256, top: 20 };
+export const BUDGET_LIMITS: BudgetLimits = { perReasonPerHour: 60, perKeyAddressPerHour: 3, perKeyPerMinute: 30, maxAggregates: 2048, maxMarkers: 16384, maxCounters: 4096, unkeyedPerMinute: 200, unkeyedPerHour: 2000, maxReasons: 256, top: 20, dailyBytes: 8 * 1024 * 1024, entryBytes: 1024, perKeyPerDay: 1000 };
 
 interface Aggregate {
   reason: string;
@@ -742,6 +770,8 @@ const touch = <V>(m: Map<string, V>, k: string, v: V, max: number): number => {
 export class AuditBudget {
   private minute = -1;
   private hour = -1;
+  /** Detailed entries' bytes, and each key's count, in the current UTC day; never evicted (a full map counts as past the cap) */
+  private day = { day: -1, bytes: 0, perKey: new Map<string, number>() };
   private aggregates = new Map<string, Aggregate>();
   /** Limit counters: keyed by reason and by pinned key or owner, so bounded by construction, and never evicted */
   private counters = new Map<string, number>();
@@ -807,6 +837,20 @@ export class AuditBudget {
         write = false;
       }
     }
+    // A day's ceiling on bytes, and on each key, beside the minute and hour limits
+    const today = Math.floor(now / 86_400_000);
+    if (this.day.day !== today) this.day = { day: today, bytes: 0, perKey: new Map() };
+    if (write && this.day.bytes + this.limits.entryBytes > this.limits.dailyBytes) {
+      this.overCeiling++;
+      write = false;
+    }
+    if (write && key !== null) {
+      const perKey = this.day.perKey;
+      const n = perKey.has(key) || perKey.size < this.limits.maxCounters ? (perKey.get(key) ?? 0) + 1 : Infinity;
+      if (n !== Infinity) perKey.set(key, n);
+      if (n > this.limits.perKeyPerDay) write = false;
+    }
+    if (write) this.day.bytes += this.limits.entryBytes;
     if (!write) {
       agg.dropped++;
       const name = this.dropped.has(reason) || this.dropped.size < this.limits.maxReasons ? reason : "other";
@@ -837,7 +881,11 @@ export class AuditBudget {
         result: total,
         detail: `${total} refusals or failures not logged in full`,
         summary: {
-          notLogged: Object.fromEntries([...this.dropped].map(([r, n]) => [r.slice(0, 160), n])),
+          // The largest `top` reasons, and the rest together, so a summary stays small
+          notLogged: Object.fromEntries([
+            ...[...this.dropped].sort((a, b) => b[1] - a[1]).slice(0, this.limits.top).map(([r, n]) => [r.slice(0, 160), n]),
+            ...(this.dropped.size > this.limits.top ? [["(other reasons)", [...this.dropped].sort((a, b) => b[1] - a[1]).slice(this.limits.top).reduce((t, [, n]) => t + n, 0)]] : []),
+          ]),
           evicted: this.evicted,
           failuresEvicted: this.evictedFailures,
           overCeiling: this.overCeiling,

@@ -271,6 +271,30 @@ describe("Node agent passkeys and approvals", () => {
       return { clock, log, read, budget: new AuditBudget(log, () => clock.now) };
     };
 
+    it("stops detailed entries at a day's byte ceiling and a key's day cap, then writes only the minute summaries", () => {
+      const d = tmp();
+      const clock = { now: Date.parse("2026-12-22T00:00:00Z") };
+      const log = new AuditLog(path.join(d, "audit.jsonl"));
+      const budget = new AuditBudget(log, () => clock.now, { ...BUDGET_LIMITS, dailyBytes: 10 * 1024, perKeyPerDay: 3 });
+      let written = 0;
+      for (let i = 0; i < 100; i++) {
+        clock.now += 60_000;
+        if (budget.take(`reason ${i}`, { address: `192.0.2.${i}` })) written++;
+      }
+      expect(written).to.equal(10);
+      const key = "k".repeat(64);
+      clock.now = Date.parse("2026-12-23T00:00:30Z");
+      const keyed = Array.from({ length: 6 }, (_, i) => budget.take(`key reason ${i}`, { key, address: "192.0.2.1" }));
+      expect(keyed.filter(Boolean)).to.have.length(3);
+      // A new day starts again
+      clock.now = Date.parse("2026-12-24T00:00:30Z");
+      expect(budget.take("next day", { address: "192.0.2.1" })).to.equal(true);
+      budget.flush(true);
+      const summaries = AuditLog.verify(path.join(d, "audit.jsonl")).entries.filter((e: any) => e.action === "refused.summary");
+      expect(summaries.length).to.be.greaterThan(0);
+      expect(summaries.every((e: any) => Object.keys(e.summary.notLogged).length <= BUDGET_LIMITS.top + 1)).to.equal(true);
+    });
+
     it("gives each reason its own allowance, so a flood of one does not suppress another", () => {
       const { budget } = at("2026-12-22T10:00:00Z");
       const flood = Array.from({ length: 500 }, (_, i) => budget.take("flood", { address: `a${i}` })).filter(Boolean).length;

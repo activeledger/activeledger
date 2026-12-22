@@ -88,7 +88,9 @@ A hash chain proves lines were not changed in the middle. It cannot show that li
 
 ### Size and keeping it
 
-At 4 MiB the file is renamed to `audit.jsonl.<last sequence, 12 digits>` and a new one starts, carrying on the chain. Keep old segments: a missing one shows as a break. Nothing deletes them for you. You can move sealed segments that `audit-verify` checks clean and that are older than your retention period to an archive outside `agent/`. Record the hash of the last entry you moved, which is the `prev` of the first entry you kept, with the archive. The next start check will report a break at the first kept segment, and that recorded hash explains it. A command that does this for you (`activeagent audit-prune`) is planned.
+At 4 MiB the file is renamed to `audit.jsonl.<last sequence, 12 digits>` and a new one starts, carrying on the chain. Keep old segments: a missing one shows as a break. Nothing deletes them for you. You can move sealed segments that `audit-verify` checks clean and that are older than your retention period to an archive outside `agent/`. Record the hash of the last entry you moved, which is the `prev` of the first entry you kept, with the archive. The next start check will report a break at the first kept segment, and that recorded hash explains it. No command does this for you, and none is being built (`activeagent audit-prune` is not planned): archive with the host's own tools after `audit-verify`.
+
+The entries anyone can cause without signing in, and those naming one key, are bounded by day too: detailed entries are counted at 1 KiB each against 8 MiB a UTC day, and one owner or key has at most 1000 a day; past either only the minute's `refused.summary` is written, which names at most the 20 largest reasons (the rest together). Worst case from such traffic is therefore about 8 MiB of detailed entries plus 1440 summaries of at most about 16 KiB, about 31 MiB a day. When the segments and current file together pass `auditWarnBytes` (256 MiB), an `audit.size` warning entry is written once a day and `/o/status` and `/o/audit` carry `auditSize` with `over: true`.
 
 ## Backups and change rules
 

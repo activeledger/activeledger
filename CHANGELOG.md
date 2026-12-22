@@ -24,6 +24,9 @@
   Status pages. It can take port 443 from a systemd socket.
 
 ### Changed
+- Agent audit log: a daily byte ceiling (8 MiB) and per-key day cap (1000) on budgeted entries, `auditWarnBytes`
+  (256 MiB) with an `audit.size` entry and `auditSize` in status, and an incremental start walk for owner entries.
+  `activeagent audit-prune` is not planned.
 - Agent authenticated requests: a per-address token bucket (`requestsPerSecond` 20, `requestBurst` 40) before the
   signature or session is checked, and `signatureChecksPerSecond` (500) for all addresses together.
 - Agent connections: at most `maxRequestsPerSocket` (100) requests and `connectionLifetimeSeconds` (60; 900 with a
