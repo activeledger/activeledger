@@ -93,9 +93,10 @@ const msFrom = (s: string): number | null => {
  */
 export const reduceRow = (rawId: string, doc: any, volatile: boolean, now = Date.now()): LiveItem => {
   const id = String(rawId ?? "");
+  // Checked on the whole value before it is cut, so a mark past the cut still counts
   const shown = (v: unknown, max = MAX_TEXT): string | undefined => {
     const t = text(v, max);
-    return t !== undefined && !volatile && ContractScope.mentionsVolatileSquashed(t) ? HIDDEN : t;
+    return t !== undefined && !volatile && typeof v === "string" && ContractScope.mentionsVolatileSquashed(v) ? HIDDEN : t;
   };
   const colon = id.indexOf(":");
   const prefix = colon > 0 ? id.slice(0, colon) : "";

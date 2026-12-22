@@ -68,6 +68,11 @@ describe("Node agent, slice 2 views", () => {
 
       expect(reduceRow("fail:1795000000002,umidB", {}, false)).to.include({ kind: "failed", umid: "umidB", time: 1795000000002 });
       expect(reduceRow("resent:umidC", { to: "umidD", until: 1 }, false)).to.include({ kind: "resent", umid: "umidC", to: "umidD" });
+      // A volatile mark past the cut still counts
+      const late = `${"a".repeat(600)}:volatile`;
+      for (const k of ["name", "contract", "phase"]) expect((reduceRow("1795000000000-1,umidA", { [k]: late }, false) as any)[k], k).to.equal("[volatile hidden]");
+      expect(reduceRow("resent:umidC", { to: late }, false).to).to.equal("[volatile hidden]");
+      expect(reduceRow("1795000000000-1,umidA", { name: late }, true).name).to.not.equal("[volatile hidden]");
       expect(reduceRow("something-else", { name: "x" }, false)).to.include({ kind: "node", umid: null });
     });
 
