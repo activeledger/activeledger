@@ -322,6 +322,22 @@ describe("Node agent passkeys and approvals", () => {
       expect(ceiling.summary.overAbsolute).to.be.greaterThan(0);
     });
 
+    it("writes a key's first failure in each minute, and any from an address seen for it, ahead of its allowance", () => {
+      const d = tmp();
+      const clock = { now: Date.parse("2026-12-22T10:00:00Z") };
+      const budget = new AuditBudget(new AuditLog(path.join(d, "audit.jsonl")), () => clock.now);
+      const key = "k".repeat(64);
+      // A flood from many addresses uses up the key's minute allowance
+      for (let i = 0; i < 500; i++) budget.take("bad signature", { key, address: `203.0.113.${i % 250}` });
+      expect(budget.take("bad signature", { key, address: "192.0.2.9" })).to.equal(false);
+      // The owner's own address is still written
+      expect(budget.take("bad signature", { key, address: "198.51.100.1", seen: true })).to.equal(true);
+      // And the first of the next minute, whoever it is from
+      clock.now += 60_000;
+      expect(budget.take("bad signature", { key, address: "203.0.113.1" })).to.equal(true);
+      expect(budget.take("bad signature", { key, address: "203.0.113.1" })).to.equal(false);
+    });
+
     it("gives each reason its own allowance, so a flood of one does not suppress another", () => {
       const { budget } = at("2026-12-22T10:00:00Z");
       const flood = Array.from({ length: 500 }, (_, i) => budget.take("flood", { address: `a${i}` })).filter(Boolean).length;

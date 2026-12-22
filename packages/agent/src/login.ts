@@ -477,7 +477,8 @@ export class OwnerLogin {
       }
     }
     // One naming a real owner is judged within that owner's own allowance (AuditBudget)
-    if (!this.budget.take(`${action}: ${reason.slice(0, 120)}`, { key: owner?.keyHash, address: key })) return;
+    const seen = !!owner && this.store.seen(sha256hex(address));
+    if (!this.budget.take(`${action}: ${reason.slice(0, 120)}`, { key: owner?.keyHash, address: key, seen })) return;
     const newAddress = !this.store.seen(sha256hex(address));
     this.audit.append({
       owner: owner ? { label: owner.label, keyHash: owner.keyHash } : { keyHash: null },

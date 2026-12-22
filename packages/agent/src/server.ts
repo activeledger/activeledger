@@ -894,7 +894,9 @@ export class AgentServer {
     } else {
       // Unauthenticated (a pinned key is named, not proven)
       const why = `refused ${status}: ${reason.slice(0, 120)}`;
-      const who = { address: address ? addressKey(address, this.config.ipv6PrefixBits) : undefined, key: limit === "pinned" ? String(owner.keyHash) : undefined };
+      const key = limit === "pinned" ? String(owner.keyHash) : undefined;
+      const seen = !!key && !!address && (this.auth.signedFrom(key, address) || this.login.signedInFrom(address));
+      const who = { address: address ? addressKey(address, this.config.ipv6PrefixBits) : undefined, key, seen };
       if (!this.auditBudget.take(why, who)) return;
     }
     const client = address && limit !== "owner" && limit !== "collapse" ? { client: { address, newAddress: !this.login.signedInFrom(address) } } : {};

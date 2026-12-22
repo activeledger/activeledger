@@ -166,6 +166,11 @@ export class OwnerAuth {
     this.startedAt = this.now();
   }
 
+  /** True when this exact address signed for the key in the last hour */
+  public signedFrom(key: string, address: string): boolean {
+    return (this.recent.get(key)?.get(address) ?? 0) > this.now();
+  }
+
   /**
    * `caller` is the client: its exact address, its address key (an IPv6
    * client by its prefix) and whether it is known (loopback, a trusted

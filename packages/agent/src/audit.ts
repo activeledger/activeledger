@@ -713,6 +713,8 @@ export const ownersFromLog = (file: string): { logged: Map<string, string>; conf
 export interface BudgetSubject {
   address?: string;
   key?: string;
+  /** The exact address was seen before for that key (it signed, or an owner signed in from it): its failures are written ahead of the key's allowance */
+  seen?: boolean;
 }
 
 export interface BudgetLimits {
@@ -873,11 +875,15 @@ export class AuditBudget {
     let write: boolean;
     let firstOfReason: boolean;
     let fromAddress = Infinity;
+    let ahead = false;
     if (key !== null) {
       firstOfReason = this.count(`r\u0000${key}\u0000${reason}`) === 1;
       fromAddress = this.fromAddress(`${key}\u0000${address ?? ""}`);
       // The key's minute allowance counts only entries a source's own limit let through
-      write = (firstOfReason || fromAddress <= this.limits.perKeyAddressPerHour) && this.count(`m\u0000${key}\u0000${Math.floor(now / 60_000)}`) <= this.limits.perKeyPerMinute;
+      // Ahead of the allowance: the key's first in each minute, and any from an address seen before for it
+      const firstOfMinute = this.count(`f\u0000${key}\u0000${Math.floor(now / 60_000)}`) === 1;
+      ahead = firstOfMinute || who.seen === true;
+      write = ahead || ((firstOfReason || fromAddress <= this.limits.perKeyAddressPerHour) && this.count(`m\u0000${key}\u0000${Math.floor(now / 60_000)}`) <= this.limits.perKeyPerMinute);
     } else {
       firstOfReason = this.count(`r\u0000\u0000${reason}`) === 1;
       const newAddress = this.fromAddress(`\u0000${reason}\u0000${address ?? ""}`) === 1;
@@ -899,7 +905,7 @@ export class AuditBudget {
     }
     const pool = key !== null ? "keyed" : "unkeyed";
     // The firsts have a budget of their own, a quarter of the pool; past it they are judged like any other
-    let priority = (firstOfReason || fromAddress === 1) && this.day.priority[pool] + this.limits.entryBytes <= this.limits.dailyBytes / 4;
+    let priority = (firstOfReason || fromAddress === 1 || ahead) && this.day.priority[pool] + this.limits.entryBytes <= this.limits.dailyBytes / 4;
     // And nothing passes the absolute ceiling, twice dailyBytes for both pools together
     if (write && this.day.bytes.keyed + this.day.bytes.unkeyed + this.limits.entryBytes > 2 * this.limits.dailyBytes) {
       this.overAbsolute++;
