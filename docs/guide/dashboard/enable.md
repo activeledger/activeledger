@@ -84,7 +84,7 @@ Every other key has a default. The ones you might change:
 |---|---|---|
 | `enabled` | `false` | The agent does not start unless this is `true` |
 | `host`, `port` | `127.0.0.1`, `5265` | Where it listens. Loopback only; a private address needs `allowPrivateBind: true` and `tls` on (next release). It never listens on every interface |
-| `tls` | off | Next release: HTTPS served by the agent, with a self-signed certificate it makes or one you supply. See [HTTPS from the agent](remote.md#https-from-the-agent) |
+| `tls` | off | Next release: HTTPS served by the agent, with a certificate signed by a local CA it makes (trusted once on each device), a self-signed one, or one you supply. See [HTTPS from the agent](remote.md#https-from-the-agent) |
 | `allowHosts` | `[]` | Extra `Host` names it answers, such as a tunnel's name (see [the tunnel](#5-reach-the-page-with-an-ssh-tunnel)) |
 | `nodeDir` | `.` | The node's folder. Every other relative path is read from here |
 | `node` | `http://127.0.0.1:5260` | The node's API. Must be on loopback |
@@ -169,7 +169,7 @@ ssh -L 9443:127.0.0.1:5265 <node host>
 
 The key the page makes and the audit head it remembers belong to the page's origin (scheme, host and port) in that browser. If you run more than one node, give each its own name, such as `nodea.localhost:9443` and `nodeb.localhost:9444` (browsers resolve `*.localhost` to your own machine), and list each in its own node's `allowHosts`. A different host name or port is a different origin, so a different key to pin.
 
-For access from other devices, see [Reaching it from another device](remote.md) (next release): the agent can serve HTTPS itself with a certificate it makes, so a tablet on your network can reach it with no domain and no other program.
+For access from other devices, see [Reaching it from another device](remote.md) (next release): the agent can serve HTTPS itself with a certificate signed by a small CA of its own, limited to the node's names. You trust that CA once on each device, and a tablet on your network then reaches the page with no warning, no domain and no other program.
 
 ## 6. Pin your first owner key
 

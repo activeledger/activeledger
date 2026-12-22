@@ -2,13 +2,13 @@
 
 How to open the dashboard from a tablet or phone without an SSH tunnel. There are two ways:
 
-- **The agent serves HTTPS itself** (next release). On a network you control (your LAN or your own VPN), the quick start has the agent make its own self-signed certificate, so you need no domain and no other program; browsers warn, and you check the certificate yourself. On any address others can reach, use a certificate your devices already trust instead. See [HTTPS from the agent](#https-from-the-agent).
+- **The agent serves HTTPS itself** (next release). The quick start has the agent make a small certificate authority of its own, a **local CA**, that can sign certificates for this node's names only. You trust it once on each device (iPad, phone, laptop); from then on the page opens with no warning, and passkeys work. You need no domain and no other program. See [HTTPS from the agent](#https-from-the-agent).
 - **A reverse proxy with TLS** in front of the agent, which stays on loopback. See [The shape](#the-shape) below.
 
 !!! warning "Next release, and not yet for the open internet"
     The proxy settings (`trustedProxies`, `allowFrom`) and passkeys arrive with the next release. 5.14.0 is reached through an SSH tunnel only: see [Turn it on](enable.md#5-reach-the-page-with-an-ssh-tunnel).
 
-    The sign-in code has not had its own independent security review yet. Until it has, keep the proxy on a private network (a VPN or a company network), restrict it with `allowFrom`, or keep using the tunnel. The setup below is the one that review will cover.
+    The sign-in code has not had its own independent security review yet. Until it has, keep the dashboard on a private network (a VPN or a company network), restrict it with `allowFrom`, or keep using the tunnel. The setup below is the one that review will cover.
 
 ## HTTPS from the agent
 
@@ -17,15 +17,116 @@ How to open the dashboard from a tablet or phone without an SSH tunnel. There ar
 | `tls.mode` | Certificate | For |
 |---|---|---|
 | `"off"` (default) | none: plain HTTP, loopback only | the SSH tunnel |
-| `"self-signed"` | made by the agent, kept in `agent/tls/` | the quick start on a network you control (LAN, your own VPN) only: no domain, no other tool |
-| `"files"` | a certificate and key you supply | any address others can reach: certbot, Caddy, or your own private CA installed on each device |
+| `"local-ca"` | signed by a CA the agent makes, kept in `agent/tls/`; you trust the CA once on each device | **the quick start**: no domain, no other tool, no warning to click through |
+| `"self-signed"` | made by the agent, kept in `agent/tls/`; browsers warn every time | a network you control (LAN, your own VPN) only, when you cannot install a CA on the device |
+| `"files"` | a certificate and key you supply | a public certificate (certbot, Caddy), or one from a CA you already run |
 
 An existing config with no `tls` section is `"off"`: nothing changes until you add one. The agent has no ACME client: to get a public certificate, run certbot (or another tool) yourself and use `"files"`.
+
+### Turn it on (local CA)
+
+1. Pick the name you will type on the tablet, such as `node.lan`, and make it resolve to the node's host on your network: an entry in your router's DNS, or in the device's hosts file where it has one. Passkeys need a name; an IP address alone gives HTTPS but no passkeys.
+2. Add to `/etc/activeledger/agent.json`, with the node host's private address:
+
+    ```json
+    "host": "192.168.1.10",
+    "allowPrivateBind": true,
+    "tls": {
+      "mode": "local-ca",
+      "hostnames": ["node.lan"],
+      "addresses": ["192.168.1.10"]
+    }
+    ```
+
+3. Restart the agent, and print the CA's fingerprint and the install steps:
+
+    ```bash
+    sudo systemctl restart activeagent
+    sudo -u al-agent activeagent tls-info --config /etc/activeledger/agent.json
+    ```
+
+    At its first start the agent makes the CA and the server certificate, and says so: `NEW LOCAL CA for HTTPS: CA sha256 <fingerprint> ...`.
+
+4. Export the CA certificate on the host, in the format your device takes. It is public: it holds no key.
+
+    ```bash
+    cd /tmp
+    sudo -u al-agent activeagent tls-ca-export --config /etc/activeledger/agent.json --format mobileconfig --out node-ca.mobileconfig  # iPad, iPhone, Mac
+    sudo -u al-agent activeagent tls-ca-export --config /etc/activeledger/agent.json --format der --out node-ca.crt                   # Android, Windows
+    sudo -u al-agent activeagent tls-ca-export --config /etc/activeledger/agent.json --format pem --out node-ca.pem                   # Linux, Firefox
+    ```
+
+5. Move the file to the device **by a channel you control**: AirDrop, a USB cable, your own file share, an email to yourself. See [Getting the CA onto the device](#getting-the-ca-onto-the-device) for why not to download it from the node.
+6. Install it and trust it on the device: see [Install the CA on a device](#install-the-ca-on-a-device). **Before you trust it**, open its details on the device and compare its SHA-256 fingerprint with the `CA SHA-256 fingerprint` line `tls-info` printed, all of it.
+7. Open `https://node.lan:5265/` on the device. There is no warning. Claim the node with your passkey, as in [Claim the node](signin.md#claim-the-node-the-first-owner).
+
+The agent then listens on `192.168.1.10:5265` only. With `rpId` empty, the passkey settings follow `tls`: the first hostname is the rp id, and the origins are `https://<name>:<port>` for it and the names under it. Set `rpId` and `origins` yourself only when the page is reached on another port, for example through a port forward.
+
+| Key in `tls` | Default | What it does |
+|---|---|---|
+| `mode` | `"off"` | `"off"`, `"local-ca"`, `"self-signed"` or `"files"` |
+| `hostnames` | `[]` | The DNS names the page is reached on, lower case. At least one when `mode` is not `"off"`. They go in the certificate (and the local CA's name constraints), are answered as `Host` values, and the first is the passkey rp id |
+| `addresses` | `[]` | IP addresses the page is reached on; they go in the certificate the agent makes (and the local CA's constraints) and are answered as `Host` values |
+| `dir` | `agent/tls` | Where the agent keeps the CA, the certificate and their keys, relative to the node folder |
+| `caKey` | `"keep"` | `"local-ca"` only. `"keep"` stores the CA's key in `dir/ca.key` (0600) so the certificate is renewed from the same CA; `"discard"` never writes it, so every renewal makes a new CA that each device must trust again. See [The CA's key](#the-cas-key-keep-or-discard) |
+| `certFile`, `keyFile` | `""` | `"files"` mode only: absolute paths of the certificate (a full chain is fine) and its key, PEM |
+
+Any other key in `tls`, a wrong type, or a name that is not a lower-case DNS name stops the agent with the reason.
+
+### Install the CA on a device
+
+!!! note "Phones and tablets are untested"
+    The steps for iPad, iPhone and Android below are from platform documentation and our own knowledge. **They have not been tried on a real device for this guide.** Menu names move between versions. What was tested: Chromium on Linux with the CA in its certificate database (no warning, passkey claim, sign-out and sign-in again), and the checks in the unit tests (openssl and Node).
+
+**iPad and iPhone.** Use the `.mobileconfig` file (an unsigned profile; iOS says "Not Signed", which is expected).
+
+1. Open the file on the device (AirDrop it, or open it from Files). iOS says the profile was downloaded.
+2. **Settings > General > VPN & Device Management** (on older versions **Profiles**), tap the profile, check its name (`Activeledger node node.lan local CA <date>`), then **Install**.
+3. Before you trust it: in the profile, tap **More Details**, then the certificate, and compare its SHA-256 fingerprint with `tls-info`.
+4. **Settings > General > About > Certificate Trust Settings**, and switch on full trust for that CA. Without this step, Safari still warns.
+
+**Mac.** Double-click the `.mobileconfig` and install it in **System Settings > Privacy & Security > Profiles** (or open `node-ca.crt` in Keychain Access, then in the certificate's **Trust** section set **When using this certificate** to **Always Trust**). Safari and Chrome use the Mac's keychain. Untested.
+
+**Android.** **Settings > Security > More security settings > Encryption & credentials > Install a certificate > CA certificate**, and pick `node-ca.crt` (the path differs by maker and version). Android warns that a network may be monitored; that is its standard text for any CA you install. Chrome on Android trusts CAs you install this way; many other apps do not, which does not matter here. Untested on a device.
+
+**Windows.** Double-click `node-ca.crt`, **Install Certificate**, **Current User**, **Place all certificates in the following store**, **Trusted Root Certification Authorities**. Windows shows the thumbprint (SHA-1) in its warning; compare the SHA-256 one in the certificate's **Details** tab. Chrome and Edge use it. Untested.
+
+**Linux.** Chromium and Chrome read the user's NSS database (`certutil` is in the `libnss3-tools` package):
+
+```bash
+certutil -d sql:$HOME/.pki/nssdb -A -t "C,," -n "node.lan local CA" -i node-ca.pem
+```
+
+This is the setup we tested. **Firefox** (any system) keeps its own list: **Settings > Privacy & Security > Certificates > View Certificates > Authorities > Import**, and tick "Trust this CA to identify websites".
+
+### Getting the CA onto the device
+
+The agent also serves the CA certificate, with no sign-in, at `https://node.lan:5265/ca.crt` and `https://node.lan:5265/ca.mobileconfig` (in `"local-ca"` mode only, and only over HTTPS). That is convenient, and it is exactly the moment someone in the middle could hand you their own CA instead: the device does not trust the connection yet, so it cannot tell. **The fingerprint check is what makes either path safe.** Whichever way the file arrives, compare its SHA-256 fingerprint on the device with the `CA SHA-256 fingerprint` that `tls-info` prints on the host, over a channel you trust (an SSH session, the host's console). Prefer moving the file yourself (AirDrop, USB, your own share) over downloading it from the node.
+
+### What the local CA can and cannot sign
+
+The CA's certificate carries critical **name constraints**: it may sign certificates only for the names in `hostnames` (and the names under them: `node.lan` permits `tab.node.lan`) and the exact addresses in `addresses`. With no address configured, every IPv4 and IPv6 address is excluded, so it can sign none. It may sign server certificates only (`extKeyUsage serverAuth` on the CA), and no further CA (`pathLen 0`). So the CA you install on a device cannot be used to impersonate your bank or any other site to that device, even if its key were stolen.
+
+The caveat: **a client that ignores name constraints would trust a certificate for any name signed by this CA.** Current browsers and systems honour them, as far as we know; we checked OpenSSL (`openssl verify` refuses a name or address outside the constraints) and Chromium (with the CA trusted, a certificate for another name signed by the CA's own key was refused with `ERR_CERT_INVALID`). Older or unusual clients may not. That is one reason the CA's key must stay secret.
+
+### The CA's key: keep or discard
+
+- **`"keep"` (default).** `agent/tls/ca.key`, mode 0600, in a 0700 folder owned by `al-agent`. The server certificate (valid 365 days; Safari refuses longer) is renewed from the same CA 30 days before it ends, with nothing to do on any device. Anyone who can read `ca.key` can sign a certificate for this node's names, as anyone who can read the server certificate's own key (`key.pem`, next to it) can already pretend to be this page; on a client that ignores name constraints, for any name. Root and `al-agent` can read both.
+- **`"discard"`.** The CA's key is used once, to sign the server certificate, and never written. A stolen disk or backup then holds no CA key. The cost: every renewal (each year) and every name change makes a **new CA**, and every device must trust it again.
+
+We chose `"keep"` as the default: a CA that changes every year trains owners to accept new CAs without much thought, which is the habit an attacker needs; the key on disk adds little to what the server key already gives, thanks to the name constraints.
+
+### Renewal, new CAs and a leaked key
+
+- **The server certificate** is made again, from the same CA, when it has less than 30 days left, when `hostnames` or `addresses` change but stay within the CA's constraints (a name under a configured one), or when the stored pair cannot be used. Devices notice nothing. Each is written to the audit log as `tls.certificate` with its fingerprint and the CA's.
+- **A new CA** is made when there is none, when the CA has less than 60 days left (it is valid 3 years), when a new name or address is not within its constraints, when `ca.key` is missing, unreadable, readable by others or does not match (a new CA, not a repaired one), and with `"discard"` at every new certificate. Each is written to the audit log as `tls.ca` with the new CA's fingerprint, and the agent says `NEW LOCAL CA for HTTPS ... Every device must trust this CA` on its output. `tls-info` shows the CA's date and days left. **Every device must then trust the new CA**, and should remove the old one (its name ends with the date it was made).
+- **If `ca.key` may have leaked** (a lost backup, a compromised host): run `sudo -u al-agent activeagent tls-rotate-ca --config /etc/activeledger/agent.json`, then `sudo systemctl kill -s HUP activeagent` (the agent also takes it within the hour). Remove the old CA from every device, and install and trust the new one. Until you remove it, a device still trusts certificates the old key signs for this node's names.
+- **When a browser warns** on a device that used to open the page with no warning, do not click through. Run `tls-info` on the host and look for a `tls.ca` entry in the audit log: a new CA means installing it again; no new CA means something between you and the node is answering in its place.
 
 ### Turn it on (self-signed)
 
 !!! warning "A network you control only"
-    Self-signed is for a LAN or a VPN you run, where nobody else is on the path between your device and the node. For an address others can reach, use [your own certificate](#your-own-certificate-files). See [What "self-signed" means here](#what-self-signed-means-here).
+    Self-signed is for a LAN or a VPN you run, where nobody else is on the path between your device and the node, and only when you cannot install the [local CA](#turn-it-on-local-ca) on the device. For an address others can reach, use the local CA or [your own certificate](#your-own-certificate-files). See [What "self-signed" means here](#what-self-signed-means-here).
 
 1. Pick the name you will type on the tablet, such as `node.lan`, and make it resolve to the node's host on your network: an entry in your router's DNS, or in the device's hosts file where it has one. Passkeys need a name; an IP address alone gives HTTPS but no passkeys.
 2. Add to `/etc/activeledger/agent.json`, with the node host's private address:
@@ -50,21 +151,11 @@ An existing config with no `tls` section is `"off"`: nothing changes until you a
 4. Open `https://node.lan:5265/` on the tablet. The browser warns that the connection is not private. Before you go on, open the certificate's details **from the browser's own warning or address bar** and compare its SHA-256 fingerprint with the one `tls-info` printed, all of it. If they match, go on (in Chrome, **Advanced**, then **Proceed**). The sign-in page also shows a fingerprint at its foot, but that comes from whoever answered and is no proof: compare the browser's.
 5. Claim the node with your passkey, as in [Claim the node](signin.md#claim-the-node-the-first-owner).
 
-The agent then listens on `192.168.1.10:5265` only. With `rpId` empty, the passkey settings follow `tls`: the first hostname is the rp id, and the origins are `https://<name>:<port>` for it and the names under it. Set `rpId` and `origins` yourself only when the page is reached on another port, for example through a port forward.
-
-| Key in `tls` | Default | What it does |
-|---|---|---|
-| `mode` | `"off"` | `"off"`, `"self-signed"` or `"files"` |
-| `hostnames` | `[]` | The DNS names the page is reached on, lower case. At least one when `mode` is not `"off"`. They go in the certificate, are answered as `Host` values, and the first is the passkey rp id |
-| `addresses` | `[]` | IP addresses the page is reached on; they go in the self-signed certificate and are answered as `Host` values |
-| `dir` | `agent/tls` | Where the self-signed certificate and key are kept, relative to the node folder |
-| `certFile`, `keyFile` | `""` | `"files"` mode only: absolute paths of the certificate (a full chain is fine) and its key, PEM |
-
-Any other key in `tls`, a wrong type, or a name that is not a lower-case DNS name stops the agent with the reason.
+The listening address and passkey settings follow `tls` as in [the local CA setup](#turn-it-on-local-ca).
 
 ### What "self-signed" means here
 
-**Use `"self-signed"` only on a network you control: your own LAN, or a VPN you run.** For any address that can be reached from other networks (the internet, a shared office or hotel network, a mobile network), use a certificate the device already trusts: `"files"` with a public certificate, or with one from your own private CA installed on the device.
+**Use `"self-signed"` only on a network you control: your own LAN, or a VPN you run.** For any address that can be reached from other networks (the internet, a shared office or hotel network, a mobile network), use a certificate the device trusts: `"local-ca"` with the CA installed on the device, or `"files"` with a public certificate.
 
 Why:
 
@@ -72,13 +163,13 @@ Why:
 - **The fingerprint on the page proves nothing.** The sign-in and Status pages show a fingerprint at their foot. That page comes from whoever answered, so someone in the middle shows their own fingerprint there, or yours. It is a convenience for comparing, not proof. The only check that counts is the browser's own certificate details (from the warning or the address bar), compared with what `activeagent tls-info` prints on the host, over a channel you trust (an SSH session, the host's console).
 - **What a successful interception can do.** Whoever sits in the middle sees the session and can show you any page. If you then approve something, your passkey tap can be used for an action you did not intend, for example an `owner.invite` that enrols the attacker as an owner. A passkey cannot be copied this way, and the [`owner-confirm`](signin.md#invites-more-owners) step on the host stops an enrolled owner from counting as a second person, but the attacker can still read what you read and act within what your approval allows.
 - **What we tested.** In headless Chromium, after clicking through the warning, the page counted as secure and a passkey was created and used against the real claim flow; the same held when the certificate was trusted on the command line. Passkeys after a click-through are a browser's choice, not a standard.
-- **iPad and iPhone Safari have not been tested.** Safari may refuse passkeys on a page whose certificate it does not trust, even after you go on past the warning. If it does, use `"files"` with a certificate the iPad trusts: a public one (certbot), or one from your own private CA installed on the iPad as a profile and trusted in **Settings > General > About > Certificate Trust Settings**. That is also the right setup for any address others can reach.
+- **iPad and iPhone Safari have not been tested.** Safari may refuse passkeys on a page whose certificate it does not trust, even after you go on past the warning. If it does, use `"local-ca"` and install the CA on the iPad (see [Install the CA on a device](#install-the-ca-on-a-device)), or `"files"` with a public certificate. That is also the right setup for any address others can reach.
 - **No HSTS.** The agent does not send `Strict-Transport-Security` with a self-signed certificate, so a browser is never locked out when the certificate changes.
 - **The certificate's key** is in `agent/tls/key.pem` (mode 0600, in a 0700 folder owned by `al-agent`). Anyone who can read it can pretend to be this page.
 
-### Renewal and a new fingerprint
+### Renewal and a new fingerprint (self-signed)
 
-The agent makes the certificate at its first start with `tls` on (valid 365 days: Safari refuses longer), keeps it across restarts, and makes a new one, with a new key, when:
+The agent makes the self-signed certificate at its first start with `tls` on (valid 365 days: Safari refuses longer), keeps it across restarts, and makes a new one, with a new key, when:
 
 - it has less than 30 days left (checked at start and every hour), or
 - `hostnames` or `addresses` changed, or
@@ -97,7 +188,7 @@ Each new certificate is written to the audit log as `tls.certificate` with its f
 }
 ```
 
-The agent reads both as plain files (never through a link), and refuses to start when the key is readable by group or others (it must be 0600 or 0400, owned by `al-agent` so it can read it), when a file or any folder above it up to `/` is owned by another user than root or `al-agent` or is writable by group or others, when the key does not match the certificate, when the certificate has expired or is not valid yet, or when it does not cover every name in `hostnames` and `addresses`. It reads them again on `SIGHUP` (`systemctl kill -s HUP activeagent`) and on its own within an hour of a change. New files that fail a check are refused and written to the audit log; the certificate in use is kept. In this mode the agent sends `Strict-Transport-Security: max-age=31536000`: before you go back to `"self-signed"` on the same name, browsers that visited will refuse the warning page for a year.
+The agent reads both as plain files (never through a link), and refuses to start when the key is readable by group or others (it must be 0600 or 0400, owned by `al-agent` so it can read it), when a file or any folder above it up to `/` is owned by another user than root or `al-agent` or is writable by group or others, when the key does not match the certificate, when the certificate has expired or is not valid yet, or when it does not cover every name in `hostnames` and `addresses`. It reads them again on `SIGHUP` (`systemctl kill -s HUP activeagent`) and on its own within an hour of a change. New files that fail a check are refused and written to the audit log; the certificate in use is kept. In this mode the agent sends `Strict-Transport-Security: max-age=31536000` (it does not in `"local-ca"` or `"self-signed"`): before you go back to `"self-signed"` on the same name, browsers that visited will refuse the warning page for a year.
 
 With **certbot**, copy the files in a deploy hook, because certbot's `live/` files are links and its key is root's:
 
@@ -107,7 +198,7 @@ sudo certbot certonly --standalone -d node.example \
   --deploy-hook 'install -o al-agent -g al-agent -m 0600 "$RENEWED_LINEAGE/fullchain.pem" "$RENEWED_LINEAGE/privkey.pem" /etc/activeledger/tls/ && systemctl kill -s HUP activeagent'
 ```
 
-`--standalone` needs port 80 free for a moment; use the method your host allows. With **Caddy** managing the certificate, copy its files from Caddy's data folder the same way. With **your own private CA**, issue a server certificate for the hostnames (and addresses), install it as above, and install the CA certificate on each owner device. None of these was run for this guide.
+`--standalone` needs port 80 free for a moment; use the method your host allows. With **Caddy** managing the certificate, copy its files from Caddy's data folder the same way. With **a CA you already run**, issue a server certificate for the hostnames (and addresses), install it as above, and install the CA certificate on each owner device; `"local-ca"` does this for you with a CA limited to this node. None of these was run for this guide.
 
 ### Port 443 without root (systemd socket)
 
@@ -240,7 +331,7 @@ server {
 
 The dashboard reaches a node directly: your device, then your own proxy, then the agent. No VPN provider, tunnel service or relay sits between the owner and the node, and the dashboard has no setting for one. This is a deliberate choice.
 
-- The only outside party left is the one that issues your TLS certificate, if any: with the agent's self-signed certificate there is none. With an ACME service such as Let's Encrypt, the authority sees your host name. A certificate you supply, or a private authority installed on each owner's device, avoids that.
+- The only outside party left is the one that issues your TLS certificate, if any: with the agent's local CA or self-signed certificate there is none. With an ACME service such as Let's Encrypt, the authority sees your host name. The agent's local CA, or a certificate you supply, avoids that.
 - A relay run by the network's own operators remains a possible later option. It is not part of this version.
 - If you need to be reachable from outside a company network, a VPN you run yourself is a good place to start, with `allowFrom` set to its range.
 

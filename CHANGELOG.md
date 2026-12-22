@@ -11,11 +11,17 @@
   handler interface v0. It never changes `build`. See `packages/updater/README.md`.
 - The agent's step-up approvals sign every field the updater acts on, and login and approval challenges carry their
   own prefix.
-- The agent can serve HTTPS itself (`tls` in `agent.json`, off by default): with a self-signed certificate it makes and
-  renews (`"self-signed"`, no domain or other tool needed, for a network the owner controls only: browsers warn and
-  the owner checks the certificate in the browser against `tls-info`), or with
-  a certificate and key the owner supplies (`"files"`). New command `activeagent tls-info`; the certificate's
-  fingerprint is shown at the foot of the sign-in and Status pages. It can take port 443 from a systemd socket.
+- The agent can serve HTTPS itself (`tls` in `agent.json`, off by default). The documented way to turn it on is
+  `"local-ca"`: the agent makes a small certificate authority limited by X.509 name constraints to the node's own
+  hostnames and addresses, and signs its server certificate with it; the owner trusts the CA once on each device and
+  the page then opens with no warning, and no domain or other tool is needed. `tls.caKey` is `"keep"` (default, the
+  CA key in `agent/tls/ca.key`, 0600, so yearly renewals need nothing on the devices) or `"discard"` (never written;
+  every renewal makes a new CA). A new CA is audited as `tls.ca` with its fingerprint. Also `"self-signed"` (for a
+  network the owner controls only: browsers warn and the owner checks the certificate in the browser against
+  `tls-info`) and `"files"` (a certificate and key the owner supplies). New commands `activeagent tls-info`,
+  `tls-ca-export` (PEM, DER or an Apple `.mobileconfig`) and `tls-rotate-ca`; in `"local-ca"` mode the CA certificate
+  is served at `/ca.crt` and `/ca.mobileconfig`. The certificate's fingerprint is shown at the foot of the sign-in and
+  Status pages. It can take port 443 from a systemd socket.
 
 ### Changed
 - The agent listens off loopback only with `tls` on, as well as `allowPrivateBind` and a private address.

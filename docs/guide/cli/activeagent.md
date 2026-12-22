@@ -15,6 +15,8 @@ activeagent owner-add --label <name> --pem <public key PEM file> [--type ed25519
 activeagent key-hash <public key PEM file>
 activeagent audit-verify [--config agent.json]
 activeagent tls-info [--config agent.json]
+activeagent tls-ca-export [--format pem|der|mobileconfig] [--out <file>] [--config agent.json]
+activeagent tls-rotate-ca [--config agent.json]
 activeagent help
 ```
 
@@ -82,4 +84,36 @@ SHA-256 fingerprint: 8F:C2:15:EB:...:51:03
 url: https://node.lan:5265/
 ```
 
-At start, with `tls` on, the agent also prints `tls self-signed certificate sha256 <fingerprint>, valid until <time>`, and `activeagent listening on https://<address>:<port>, passkeys for <origins>`. `SIGHUP` reads the certificate files again (`"files"` mode).
+In `"local-ca"` mode it also prints the CA: its name, where its certificate is (`agent/tls/ca.pem`, public), where its key is (or that it is not kept), when it was made, its days left, the names it may sign for, its SHA-256 fingerprint, and how to install it on a device:
+
+```text
+local CA: Activeledger node node.lan local CA 2026-12-22
+CA certificate (public): /var/lib/activeledger/node/agent/tls/ca.pem
+CA key: /var/lib/activeledger/node/agent/tls/ca.key (0600; keep it secret)
+CA made: 2026-12-22T08:10:59.000Z
+CA valid until: 2029-12-21T08:10:59.000Z (1094 days)
+CA may sign for: node.lan, 192.168.1.10
+CA SHA-256 fingerprint: 1B:D2:58:9F:...:89:FE
+
+Trust this CA once on each device (iPad, phone, laptop); then the page opens with no warning.
+...
+```
+
+At start, with `tls` on, the agent also prints `tls <mode> certificate sha256 <fingerprint>, valid until <time>`, in `"local-ca"` mode `tls local CA sha256 <fingerprint>, valid until <time>, certificate <file>`, and `activeagent listening on https://<address>:<port>, passkeys for <origins>`. When it makes a new CA it says `NEW LOCAL CA for HTTPS: ...` on its error output. `SIGHUP` reads the certificate files again (`"files"` mode) or takes a CA rotated with `tls-rotate-ca`.
+
+### tls-ca-export
+
+*Next release.* Writes the local CA's certificate, which is public, so you can install it on a device. `"local-ca"` mode only, after the agent's first start. Run it as `al-agent`.
+
+| Flag | What it does |
+|---|---|
+| `--format pem` (default) | PEM, for Linux and Firefox |
+| `--format der` | DER (`.crt`), for Android and Windows |
+| `--format mobileconfig` | An unsigned Apple profile with the CA as a root certificate, for iPad, iPhone and Mac |
+| `--out <file>` | Write to this file (mode 0644). It must not exist yet. Without it, the output goes to standard output |
+
+It prints the CA's SHA-256 fingerprint on its error output. Compare it on the device before you trust the CA. See [Install the CA on a device](../dashboard/remote.md#install-the-ca-on-a-device).
+
+### tls-rotate-ca
+
+*Next release.* Replaces the local CA and the certificate it signed, for example after `ca.key` may have leaked. Run it as `al-agent`, never as root, then reload the agent (`systemctl kill -s HUP activeagent`; it also takes it within the hour). The agent writes a `tls.ca` entry in its audit log. Remove the old CA from every device and trust the new one.

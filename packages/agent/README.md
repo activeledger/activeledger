@@ -21,6 +21,8 @@ activeagent key-hash <public key PEM file>
 activeagent owner-confirm <label> [--key-hash <hash>] [--config agent.json]
 activeagent audit-verify
 activeagent tls-info
+activeagent tls-ca-export [--format pem|der|mobileconfig] [--out file]
+activeagent tls-rotate-ca
 ```
 
 `agent.json` in the node folder, owned by root with group `al-agent`, mode 0640 (the agent refuses to start if its user can write it; every field optional; these are the defaults):
@@ -53,7 +55,7 @@ activeagent tls-info
   "enableTestNoop": false,
   "claimHash": "",
   "passkeys": "agent/passkeys.json",
-  "tls": { "mode": "off", "hostnames": [], "addresses": [], "certFile": "", "keyFile": "", "dir": "agent/tls" },
+  "tls": { "mode": "off", "hostnames": [], "addresses": [], "certFile": "", "keyFile": "", "dir": "agent/tls", "caKey": "keep" },
   "maxConnections": 1024,
   "maxConnectionsPerAddress": 32,
   "reservedConnections": 64,
@@ -213,14 +215,15 @@ Every state-changing action needs a fresh passkey assertion with user verificati
 
 The agent can serve HTTPS itself (`tls`), so a tablet reaches it with no proxy, no domain and no other program. Off by default; a config without `tls` is unchanged.
 
-- `tls.mode`: `"off"`, `"self-signed"` (the agent makes an ECDSA P-256 key and a certificate with node's crypto, valid 365 days, in `tls.dir`, default `agent/tls`, folder 0700 and files 0600) or `"files"` (`certFile` and `keyFile`, absolute paths, from certbot, Caddy or a private CA). The agent has no ACME client.
+- `tls.mode`: `"off"`, `"local-ca"` (the documented way to turn it on, below), `"self-signed"` (the agent makes an ECDSA P-256 key and a certificate with node's crypto, valid 365 days, in `tls.dir`, default `agent/tls`, folder 0700 and files 0600) or `"files"` (`certFile` and `keyFile`, absolute paths, from certbot, Caddy or a private CA). The agent has no ACME client.
 - `tls.hostnames` (at least one when on; lower-case DNS names) and `tls.addresses` (IPs) go in the certificate and are answered as `Host` values. With `rpId` empty, the first hostname is the passkey rp id and the origins are `https://<name>:<port>` on the port listened on.
 - Self-signed: kept across restarts; made again (and written to the audit log as `tls.certificate` with its SHA-256 fingerprint) within 30 days of expiry, when the names change, or when the stored pair cannot be used; checked at start and hourly. No HSTS.
 - Files: read through the safe reader; the key 0600 or 0400; each file and every folder above it owned by root or the agent's user and not writable by group or others; the key must match and the certificate must be valid and cover every name. Read again on `SIGHUP` and within an hour of a change; a pair that fails is refused and audited and the one in use stays. HSTS `max-age=31536000`.
 - Origin checks accept only `https` on a configured name and port. The session cookie stays `Secure`; `trustedProxies` is unchanged.
 - Port 443 without root: systemd socket activation (`LISTEN_PID`, `LISTEN_FDS=1`, fd 3); the socket's address is judged as `host` would be.
 - `activeagent tls-info` prints the names, validity, fingerprint and URL; the fingerprint is printed at start, and `/o/auth/state` and `/o/status` carry `certificateFingerprint`, shown at the foot of the sign-in and Status pages. `/o/hello` is unchanged.
-- Self-signed is for a network the owner controls (LAN, own VPN) only. Browsers warn, and anyone on the network path can present their own certificate behind the same warning; the fingerprint the page shows comes from whoever answered and is a convenience, not proof. Check the certificate in the browser's own details against `tls-info` on the host. For any address others can reach, use `"files"` with a certificate the device trusts (public CA, or a private CA installed on the device). Chromium created and used a passkey after a click-through in a headless test; iPad and iPhone Safari are not tested.
+- Local CA: the agent makes a CA (ECDSA P-256, valid 3 years, CA:TRUE pathLen 0, keyCertSign and cRLSign, extKeyUsage serverAuth, critical name constraints permitting only `tls.hostnames` and the names under them and the exact `tls.addresses`; no address configured excludes every address) and signs the server certificate with it (365 days, never past the CA). The owner trusts the CA once on each device; the page then opens with no warning. `ca.pem` is public (0644); `ca.key` (0600) is kept with `tls.caKey: "keep"` (default), so renewals come from the same CA, or never written with `"discard"`, so every renewal makes a new CA. A new CA (none yet, under 60 days left, names outside its constraints, an unusable key, `discard`, or `activeagent tls-rotate-ca`) is audited as `tls.ca` with its fingerprint and said on the agent's error output: every device must trust it again. `tls-info` prints the CA's fingerprint, file and install steps; `tls-ca-export` writes it as PEM, DER or an unsigned Apple `.mobileconfig`; the agent serves it unauthenticated at `/ca.crt` and `/ca.mobileconfig` in this mode and over HTTPS only. That download is over a connection the device does not trust yet: the owner checks the CA fingerprint against `tls-info` on the host before trusting it, and prefers moving the file by a channel they control. A client that ignores name constraints would trust the CA for any name, so `ca.key` must stay secret. Tested with OpenSSL, Node and Chromium on Linux (CA in an NSS database); the iPad, iPhone, Android, macOS and Windows install steps in the guide are untested.
+- Self-signed is for a network the owner controls (LAN, own VPN) only. Browsers warn, and anyone on the network path can present their own certificate behind the same warning; the fingerprint the page shows comes from whoever answered and is a convenience, not proof. Check the certificate in the browser's own details against `tls-info` on the host. For any address others can reach, use `"local-ca"` with the CA installed on the device, or `"files"` with a public certificate. Chromium created and used a passkey after a click-through in a headless test; iPad and iPhone Safari are not tested.
 
 ### Behind a TLS proxy
 
