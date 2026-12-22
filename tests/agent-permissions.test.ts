@@ -16,6 +16,7 @@ import { writePublicConfig } from "../packages/agent/src/publicconfig";
 import { AgentServer } from "../packages/agent/src/server";
 import { SoftAuthenticator } from "./helpers/soft-authenticator";
 import { verifyRegistration } from "../packages/agent/src/webauthn";
+import { parseActionWindows } from "../packages/agent/src/windows";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "agent-permissions-"));
 const SEPARATE_USER: HostAccess = { uid: () => 1001, exists: () => true, canRead: (f) => f.endsWith("config.public.json"), canWrite: () => false, groups: () => ["al-agent"], platform: () => "linux", status: () => "Name:\tnode\nCapEff:\t0000000000000000\n" };
@@ -75,6 +76,8 @@ describe("Node agent owner roles and invites", () => {
     it("names the role each action needs, and redacts addresses for the Owners list", () => {
       expect(ACTION_PERMISSION).to.deep.equal({ "owner.invite": "owners", "owner.remove": "owners", "owner.roles": "owners", update: "update", rollback: "update", "test-noop": "approve" });
       expect(actionPermission("something-else")).to.equal("approve");
+      // Owner changes keep to the action windows by default, as invites do
+      expect(parseActionWindows({ timezone: "UTC", windows: [{ days: ["Mon"], hours: "09:00-10:00" }] })!.actions).to.include.members(["owner.invite", "owner.remove", "owner.roles"]);
       expect(redactAddress("203.0.113.9")).to.equal("203.0.x.x");
       expect(redactAddress("::ffff:198.51.100.7")).to.equal("198.51.x.x");
       expect(redactAddress("2001:db8:1:2::9")).to.equal("2001:db8::/32");
