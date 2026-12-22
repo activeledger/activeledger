@@ -136,14 +136,25 @@ describe("Dashboard layout and messages", () => {
       expect(els["live-why"].hidden).to.equal(true);
     });
 
+    it("says that Live polls in node mode, as a note rather than a warning", () => {
+      const { ctx, els } = views({});
+      vm.runInContext(`onLive({ type: "state", state: "live", note: "Live updates use polling in node mode: the agent asks the node for new rows every 2 s." })`, ctx);
+      expect(els["live-chip"].textContent).to.equal("Live");
+      expect(els["live-why"].hidden).to.equal(false);
+      expect(els["live-why"].textContent).to.equal("Live updates use polling in node mode: the agent asks the node for new rows every 2 s.");
+      expect(els["live-why"].className).to.equal("strip");
+      vm.runInContext(`onLive({ type: "state", state: "reconnecting", reason: "the node's store view is off" })`, ctx);
+      expect(els["live-why"].className).to.equal("strip warn");
+    });
+
     it("stops asking when Live is not available with this agent's settings", async () => {
       const { ctx, els, timers } = views({
-        signedFetch: async () => ({ status: 503, json: async () => ({ error: "Live is not available in node mode", unavailable: true }) }),
+        signedFetch: async () => ({ status: 503, json: async () => ({ error: "Live is not available with this agent's settings", unavailable: true }) }),
       });
       els.tabs.hidden = false;
       await vm.runInContext('view = "live"; liveStart()', ctx);
       expect(els["live-chip"].textContent).to.equal("Not available");
-      expect(els["live-why"].textContent).to.equal("Live is not available in node mode");
+      expect(els["live-why"].textContent).to.equal("Live is not available with this agent's settings");
       expect(timers).to.deep.equal([]);
     });
 

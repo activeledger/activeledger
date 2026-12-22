@@ -36,7 +36,7 @@ import { Approvals, permissionText } from "./approve";
 import { UpdatesClient } from "./updates";
 import { AuditBudget, AuditEntry, AuditInput, AuditLog, ChainCheck, auditSegments, ownersFromLog } from "./audit";
 import { Cached, Collectors } from "./collect";
-import { HUB_LIMITS, HubLimits, LiveHub, UpstreamOpener, Viewer, storageUpstream } from "./live";
+import { HUB_LIMITS, HubLimits, LIVE_POLLING_NOTE, LiveHub, UpstreamOpener, Viewer, storageUpstream, viewUpstream } from "./live";
 import { PROXY_PREFIX, filterProxied, proxyTarget, storeGet } from "./proxy";
 import { NODE_MODE_HINT, nodeErrorText, storeErrorText } from "./storage";
 import { readPlainFile } from "./safefile";
@@ -115,8 +115,6 @@ const LIVE_WATCHES_PER_MINUTE = 10;
 /** A blank line to each live viewer this often, so a quiet feed is not taken for a dead one */
 const LIVE_HEARTBEAT_MS = 15000;
 
-/** What the Live tab says in node mode (agent config storage.mode "node") */
-const LIVE_NODE_MODE = "Live is not available in node mode (storage.mode \"node\"): it reads the store's event stream, which the node's store view does not give. The Store panel and the Explorer work.";
 
 
 /** Request buckets kept at once (see rateLimited) */
@@ -288,6 +286,7 @@ export class AgentServer {
     this.audit = new AuditLog(nodePath(config, config.audit), { lockTimeoutMs: 0 });
     this.collect = new Collectors(config);
     this.live = new LiveHub(options.liveUpstream ?? this.storeEvents(), () => this.volatileForLive(), options.hubLimits ?? HUB_LIMITS);
+    if (this.config.storage?.mode === "node") this.live.note = LIVE_POLLING_NOTE;
     this.auditBudget = new AuditBudget(this.audit, options.now ?? Date.now);
     this.login = new OwnerLogin(config, this.audit, {
       budget: this.auditBudget,
@@ -344,16 +343,30 @@ export class AgentServer {
 
   /**
    * The events database's live stream on the store's port (see storage.ts),
-   * both read when it opens. A failure carries its reason to the viewers and
-   * is written to the agent's output (rate limited).
+   * both read when it opens. In node mode, the rows the node holds from that
+   * stream, asked for through its store view every few seconds (see
+   * viewUpstream). A failure carries its reason to the viewers and is
+   * written to the agent's output (rate limited).
    */
   private storeEvents(): UpstreamOpener {
-    return (row, state) => {
+    const eventsDb = () => {
       const store = this.collect.publicConfig()?.store;
-      const events = store?.events ?? store?.databases?.[1];
+      return store?.events ?? store?.databases?.[1];
+    };
+    const viaNode = viewUpstream((path) => this.collect.viewGet(path), eventsDb);
+    return (row, state) => {
+      const events = eventsDb();
       const at = this.collect.storeAddress();
+      if (at.mode === "node") {
+        const where = `the node's store view at ${this.config.node}`;
+        return viaNode(row, (s, reason) => {
+          if (s === "open") this.collect.storeLog.ok(where);
+          else this.collect.storeLog.failed({ error: reason ?? `${where} failed` });
+          state(s, reason);
+        });
+      }
       if (at.mode !== "direct" || !events) {
-        const reason = at.mode === "node" ? LIVE_NODE_MODE : at.mode === "none" ? at.reason : "no events database in the public config";
+        const reason = at.mode === "none" ? at.reason : "no events database in the public config";
         setImmediate(() => state("error", reason));
         return { close: () => {} };
       }
@@ -1463,10 +1476,6 @@ export class AgentServer {
     if (refusal) {
       this.refused(owner, "GET", url, 429, refusal, "owner");
       return this.send(res, 429, { error: `${refusal}; try again later` });
-    }
-    if (this.collect.storeAddress().mode === "node") {
-      // Nothing to stream: said once, so the page stops asking
-      return this.send(res, 503, { error: LIVE_NODE_MODE, unavailable: true });
     }
     // Entered before the head is written, so a busy audit log is still answered with 503
     this.audit.append({ owner, action: "live.watch", request: { method: "GET", path: url.slice(0, 256) }, result: 200 });

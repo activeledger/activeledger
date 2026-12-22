@@ -54,7 +54,7 @@ import {
   proxyMarked,
   warnAdminTokenNeeded,
 } from "./hybridAdmin";
-import { STOREVIEW_PREFIX, StoreView } from "./storeview";
+import { STOREVIEW_PREFIX, StoreView, StoreViewLive, storeEventStream } from "./storeview";
 import { Neighbour } from "./neighbour";
 import { ActiveInterfaces } from "./utils";
 import { Endpoints, Maintain } from "./index";
@@ -409,6 +409,16 @@ export class Host extends Home {
     volatile: () => ActiveOptions.get<any>("dashboard", {})?.exposeVolatile === true,
     keyFile: () => ActiveOptions.get<any>("dashboard", {})?.storeViewKey ?? "owner/storeview.key",
     port: () => /:(\d+)$/.exec(String(ActiveOptions.get<string>("host", "")))?.[1] ?? "",
+    // Live in node mode: the store's event stream, read by the node while the agent asks for it
+    live: {
+      db: () => ActiveOptions.get<any>("db", {})?.event ?? "",
+      rows: new StoreViewLive(
+        storeEventStream(
+          () => ActiveOptions.get<any>("db", {})?.url ?? "",
+          () => ActiveOptions.get<any>("db", {})?.event ?? ""
+        )
+      ),
+    },
   });
 
   /**

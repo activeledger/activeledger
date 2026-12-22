@@ -23,6 +23,9 @@
 
 
 import * as fs from "fs";
+import * as http from "http";
+import * as https from "https";
+import { randomBytes } from "crypto";
 import { ContractScope, StoreViewAuth } from "@activeledger/activeutilities";
 
 /** The store client calls the view uses, and no others: it cannot write */
@@ -44,6 +47,8 @@ export interface StoreViewOptions {
   /** The node's API port, for the audience */
   port: () => number | string;
   now?: () => number;
+  /** The events database's name (db.event) and the rows held for Live, when the node serves them */
+  live?: { db: () => string; rows: StoreViewLive };
 }
 
 export interface StoreViewRequest {
@@ -241,6 +246,11 @@ export class StoreView {
       return { status: 200, body: { db_name: segs[0], doc_count: info?.doc_count ?? null, data_size: Number(info?.data_size) || 0 } };
     }
     if (segs.length !== 2 || !segs[1]) return { status: 404, body: { error: "not found" } };
+    if (segs[1] === "_live" && this.options.live && segs[0] === this.options.live.db()) {
+      const since = liveSince(req.query);
+      if (since === null) return { status: 400, body: { error: "since must be the cursor the last answer gave" } };
+      return { status: 200, body: this.options.live.rows.read(since, volatile) };
+    }
     if (segs[1] === "_all_docs") {
       const options = listOptions(req.query);
       if ("error" in options) return { status: 400, body: options };
@@ -337,4 +347,246 @@ export const listOptions = (query: string): ListOptions | { error: string } => {
   }
   if (out.include_docs && out.descending && out.limit > STOREVIEW_DOCS_CHUNK) return { error: `limit must be at most ${STOREVIEW_DOCS_CHUNK} for documents in descending order` };
   return out;
+};
+
+/** Rows held for the agent's Live tab; older ones are dropped and counted as missed */
+export const STOREVIEW_LIVE_ROWS = 1000;
+/** Rows in one answer; the agent asks again at once for the rest */
+export const STOREVIEW_LIVE_PAGE = 200;
+/** Bytes of rows in one answer, under the answer cap */
+export const STOREVIEW_LIVE_PAGE_BYTES = 1024 * 1024;
+/** The store's event stream is closed this long after the agent last asked */
+export const STOREVIEW_LIVE_IDLE_MS = 30000;
+/** Wait before opening the stream again after it failed, doubled each time up to STOREVIEW_LIVE_RETRY_MAX_MS */
+export const STOREVIEW_LIVE_RETRY_MS = 3000;
+export const STOREVIEW_LIVE_RETRY_MAX_MS = 30000;
+/** Longest stream event kept while parsing; a longer one is skipped (the agent's own limit in direct mode) */
+const LIVE_EVENT_BYTES = 256 * 1024;
+const LIVE_TEXT = 512;
+const LIVE_STREAMS = 64;
+const LIVE_NODES = 256;
+
+/** Opens the store's event stream, calling `row` for each row and `state` when it opens or fails */
+export type LiveOpener = (row: (id: string, data: string) => void, state: (s: "open" | "error", reason?: string) => void) => { close(): void };
+
+/** `since=<epoch>-<seq>`, or nothing; null when it is anything else */
+export const liveSince = (query: string): { epoch: string; seq: number } | undefined | null => {
+  if (!query) return undefined;
+  const m = /^since=([0-9a-f]{16})-(\d{1,15})$/.exec(query);
+  return m ? { epoch: m[1], seq: Number(m[2]) } : null;
+};
+
+/**
+ * What Live shows of a row, and nothing else: the labels, the streams a
+ * commit wrote (names only) and the votes (yes or no only). Event data, the
+ * transaction and signatures stay on the node.
+ */
+export const liveDoc = (doc: any): Record<string, unknown> => {
+  const out: Record<string, unknown> = {};
+  if (!doc || typeof doc !== "object") return out;
+  for (const k of ["name", "event", "contract", "phase", "to"]) if (typeof doc[k] === "string") out[k] = doc[k].slice(0, LIVE_TEXT);
+  if (doc.revsOut && typeof doc.revsOut === "object") {
+    out.revsOut = Object.fromEntries(Object.keys(doc.revsOut).slice(0, LIVE_STREAMS).map((s) => [s.slice(0, LIVE_TEXT), 1]));
+  }
+  if (doc.nodes && typeof doc.nodes === "object") {
+    out.nodes = Object.fromEntries(Object.values(doc.nodes).slice(0, LIVE_NODES).map((n: any, i) => [String(i), { vote: n?.vote === true ? true : n?.vote === false ? false : null }]));
+  }
+  return out;
+};
+
+/**
+ * The rows the node's store streams from its events database (the same
+ * stream the agent reads in direct mode), reduced by liveDoc and held in a
+ * ring of STOREVIEW_LIVE_ROWS for the agent to ask for by cursor. The stream
+ * is opened when the agent first asks and closed STOREVIEW_LIVE_IDLE_MS
+ * after it last asked, when the rows are dropped. A cursor names this
+ * process (epoch) and the last row the agent was given (seq).
+ */
+export class StoreViewLive {
+  private rows: Array<{ seq: number; id: string; doc: Record<string, unknown> }> = [];
+  private seq = 0;
+  public readonly epoch = randomBytes(8).toString("hex");
+  private stream?: { close(): void };
+  private open = false;
+  private reason = "";
+  private failures = 0;
+  private retry?: NodeJS.Timeout;
+  private idle?: NodeJS.Timeout;
+
+  constructor(private opener: LiveOpener) {}
+
+  /** Whether the store's stream is held open now (for tests and the node's status) */
+  public get streaming(): boolean {
+    return this.stream !== undefined || this.retry !== undefined;
+  }
+
+  /**
+   * Rows after `since`, at most STOREVIEW_LIVE_PAGE and about
+   * STOREVIEW_LIVE_PAGE_BYTES, with the cursor to ask from next. With no
+   * cursor, or one from another node process, nothing is returned (Live
+   * shows what arrives after it starts) and the cursor starts now. `missed`
+   * counts rows dropped from the ring before they were asked for.
+   */
+  public read(since: { epoch: string; seq: number } | undefined, volatile: boolean) {
+    this.touch();
+    const state = { open: this.open, ...(this.open || !this.reason ? {} : { reason: this.reason }) };
+    if (!since || since.epoch !== this.epoch || since.seq > this.seq) {
+      return { cursor: `${this.epoch}-${this.seq}`, rows: [], ...state, ...(since ? { reset: true } : {}) };
+    }
+    const after = this.rows.filter((r) => r.seq > since.seq);
+    const missed = Math.max(0, (after[0]?.seq ?? this.seq + 1) - since.seq - 1);
+    const rows: Array<{ id: string; doc: Record<string, unknown> }> = [];
+    let bytes = 0;
+    let last = since.seq;
+    let hiddenVolatile = 0;
+    for (const r of after) {
+      if (rows.length >= STOREVIEW_LIVE_PAGE || bytes > STOREVIEW_LIVE_PAGE_BYTES) break;
+      last = r.seq;
+      let doc = r.doc;
+      if (!volatile) {
+        if (ContractScope.mentionsVolatileSquashed(r.id) || (typeof doc.to === "string" && ContractScope.mentionsVolatileSquashed(doc.to))) {
+          hiddenVolatile++;
+          continue;
+        }
+        if (doc.revsOut) {
+          const kept = Object.keys(doc.revsOut).filter((s) => !ContractScope.mentionsVolatileSquashed(s));
+          if (kept.length < Object.keys(doc.revsOut).length) doc = { ...doc, revsOut: Object.fromEntries(kept.map((s) => [s, 1])), hiddenVolatile: Object.keys(doc.revsOut).length - kept.length };
+        }
+      }
+      const row = { id: r.id, doc };
+      bytes += Buffer.byteLength(JSON.stringify(row));
+      rows.push(row);
+    }
+    return { cursor: `${this.epoch}-${last}`, rows, ...state, ...(last < this.seq ? { more: true } : {}), ...(missed ? { missed } : {}), ...(volatile ? {} : { hiddenVolatile }) };
+  }
+
+  /** Closes the stream and drops the rows */
+  public close(): void {
+    if (this.idle) clearTimeout(this.idle);
+    if (this.retry) clearTimeout(this.retry);
+    this.idle = this.retry = undefined;
+    this.stream?.close();
+    this.stream = undefined;
+    this.open = false;
+    this.rows = [];
+  }
+
+  private touch(): void {
+    if (this.idle) clearTimeout(this.idle);
+    this.idle = setTimeout(() => this.close(), STOREVIEW_LIVE_IDLE_MS);
+    this.idle.unref?.();
+    if (!this.stream && !this.retry) this.connect();
+  }
+
+  private connect(): void {
+    this.retry = undefined;
+    const stream = this.opener(
+      (id, data) => {
+        if (this.stream !== stream || !id || id.length > LIVE_TEXT) return;
+        let doc: any;
+        try {
+          doc = JSON.parse(data);
+        } catch {
+          return;
+        }
+        this.rows.push({ seq: ++this.seq, id, doc: liveDoc(doc) });
+        if (this.rows.length > STOREVIEW_LIVE_ROWS) this.rows.splice(0, this.rows.length - STOREVIEW_LIVE_ROWS);
+      },
+      (s, reason) => {
+        if (this.stream !== stream) return;
+        if (s === "open") {
+          this.open = true;
+          this.reason = "";
+          this.failures = 0;
+          return;
+        }
+        stream.close();
+        this.stream = undefined;
+        this.open = false;
+        this.reason = reason || "the store ended its event stream";
+        // Opened again while the agent keeps asking; the idle timer stops this
+        const wait = Math.min(STOREVIEW_LIVE_RETRY_MAX_MS, STOREVIEW_LIVE_RETRY_MS * 2 ** this.failures++);
+        this.retry = setTimeout(() => this.connect(), wait);
+        this.retry.unref?.();
+      }
+    );
+    this.stream = stream;
+  }
+}
+
+/**
+ * The store's event stream (`GET /<events db>/events?also=umid,fail,resent`,
+ * server-sent events, live only) at the node's own store address, as the
+ * agent reads it in direct mode. A store that has not answered within
+ * `connectMs` is reported as an error.
+ */
+export const storeEventStream = (url: () => string, database: () => string, connectMs = 10000): LiveOpener => (row, state) => {
+  let closed = false;
+  let failed = false;
+  const fail = (reason: string) => {
+    if (closed || failed) return;
+    failed = true;
+    clearTimeout(timer);
+    state("error", reason);
+  };
+  let req: http.ClientRequest | undefined;
+  const timer = setTimeout(() => {
+    fail("the store did not answer in time");
+    req?.destroy();
+  }, connectMs);
+  timer.unref?.();
+  try {
+    const base = new URL(url());
+    if (base.protocol !== "http:" && base.protocol !== "https:") throw new Error(`db.url is not http or https`);
+    const target = new URL(`${base.pathname.replace(/\/$/, "")}/${encodeURIComponent(database())}/events?also=umid,fail,resent`, base);
+    let buffer = "";
+    let id = "";
+    let data = "";
+    let skipping = false;
+    req = (base.protocol === "https:" ? https : http).get(target, { headers: { accept: "text/event-stream" } }, (res) => {
+      clearTimeout(timer);
+      if (res.statusCode !== 200) {
+        res.resume();
+        return fail(`the store answered ${res.statusCode}`);
+      }
+      state("open");
+      res.setEncoding("utf8");
+      res.on("data", (chunk: string) => {
+        buffer += chunk;
+        let nl: number;
+        while ((nl = buffer.indexOf("\n")) >= 0) {
+          const line = buffer.slice(0, nl).replace(/\r$/, "");
+          buffer = buffer.slice(nl + 1);
+          if (line === "") {
+            if (data && !skipping && !closed) row(id, data);
+            id = data = "";
+            skipping = false;
+          } else if (line.startsWith("id:")) id = line.slice(3).trim().slice(0, LIVE_TEXT + 1);
+          else if (line.startsWith("data:")) {
+            data += line.slice(5);
+            if (data.length > LIVE_EVENT_BYTES) {
+              data = "";
+              skipping = true;
+            }
+          }
+        }
+        if (buffer.length > LIVE_EVENT_BYTES) {
+          buffer = data = "";
+          skipping = true;
+        }
+      });
+      res.on("end", () => fail("the store ended its event stream"));
+      res.on("error", (e) => fail(`the store's event stream failed: ${e.message}`));
+    });
+    req.on("error", (e: any) => fail(`the store's event stream could not be opened (${e?.code ?? e?.message})`));
+  } catch (e: any) {
+    setImmediate(() => fail(`the store's event stream could not be opened: ${e?.message}`));
+  }
+  return {
+    close: () => {
+      closed = true;
+      clearTimeout(timer);
+      req?.destroy();
+    },
+  };
 };

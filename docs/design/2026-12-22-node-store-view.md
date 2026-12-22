@@ -30,8 +30,9 @@ Only `GET`, only these paths, only the node's own databases (`db.database`, `db.
 | `/a/storeview/<db>` | the database's info (`doc_count`, `data_size`) |
 | `/a/storeview/<db>/_all_docs?startkey=&endkey=&limit=&include_docs=&descending=` | a page of rows, `limit` at most 201 (the explorer asks one more than it shows); with documents in descending order at most 50 |
 | `/a/storeview/<db>/<id>` | one document |
+| `/a/storeview/<events db>/_live?since=<cursor>` | the Live rows after the cursor (below); only on the events database |
 
-Read-only by construction: the handler calls only the store client's `info`, `allDocs` and `get`. There is no put, delete, bulk write or passthrough of a path, query or body to the store. Each query value is parsed and rebuilt: `startkey` and `endkey` are JSON strings of at most 512 characters, `limit` is a whole number from 1 to 201, the two flags are `true` or absent. Any other query name is refused. An answer over 2 MiB, the same cap the agent puts on a direct read, is refused (502).
+Read-only by construction: the handler calls only the store client's `info`, `allDocs` and `get`, and reads the Live rows it holds. There is no put, delete, bulk write or passthrough of a path, query or body to the store. Each query value is parsed and rebuilt: `startkey` and `endkey` are JSON strings of at most 512 characters, `limit` is a whole number from 1 to 201, the two flags are `true` or absent. Any other query name is refused. An answer over 2 MiB, the same cap the agent puts on a direct read, is refused (502).
 
 **Ids.** The store answers some paths under a database with something other than a document: `GET /<db>/events` is its change stream, which never ends, and `umids` and `transactions` are indexes. The view refuses those ids, any id starting with `_`, `.` and `..`, and any id that, once decoded, holds `/`, `\`, `#`, `?`, a control character or a percent escape, or is over 512 characters (400, before the store is asked). This is the same set the agent's own explorer refuses.
 
@@ -40,6 +41,25 @@ Read-only by construction: the handler calls only the store client's `info`, `al
 **Time and load.** A read that takes more than 5 s is answered 504. At most 8 reads run at once; more are answered 503. A read that timed out keeps its place until the store answers, so a slow store cannot be made to run more than 8.
 
 Volatile data: with `dashboard.exposeVolatile` off (the default) the view refuses an id or a range bound that names `:volatile` (403), and drops volatile rows from a page, counting them in `hiddenVolatile`. The agent filters again in the same way.
+
+## Live rows
+
+**Decision:** in node mode, Live polls. The node reads its own store's event stream (`GET /<events db>/events?also=umid,fail,resent` at `db.url`, the stream the agent reads in direct mode) and the agent asks the node for the rows after a cursor through the view, every 2 s.
+
+Why this and not the alternatives:
+
+- **Polling the events database by key range with `_all_docs`** needs no node change, but is not exact: `event:` and `fail:` ids carry the transaction's time, not the time the row was written, so a row can be written seconds after later ids were read and would be missed, and catching it means reading an overlap window again on every poll, which grows with load and shares the view's 20 requests a second with the Explorer. `resent:` ids carry no time at all.
+- **The node pushing rows to the agent** needs a connection from the node to the agent, which the agent does not listen for, or a long-held answer through the view, against its 5 s read limit.
+- **Rows by cursor** take one request per poll whatever the load (one more at once while the node holds more), see every row in the order the store wrote it, and keep event data on the node.
+
+How it works:
+
+- The node opens its store's stream when the agent first asks, and closes it 30 s after the agent last asked, dropping what it held. While the stream fails and the agent keeps asking, the node opens it again after 3 s, doubling to 30 s; the answer carries `open: false` and the reason.
+- Each row is reduced on the node before it is kept: the `name`, `event`, `contract`, `phase` and `to` labels (512 characters at most), the names of the streams a commit wrote (64 at most) and each vote as yes, no or neither (256 at most). Event data, transactions, hashes and signatures are not kept. The last 1,000 rows are held; rows of more than 256 KiB on the stream, or with an id over 512 characters, are skipped, as the agent does in direct mode.
+- A cursor is `<epoch>-<seq>`: a random id for the node process and the number of the last row given. An answer holds at most 200 rows and about 1 MiB, with `more: true` when there are more (the agent asks again at once), and `missed` when rows were dropped from the ring before they were asked for. With no cursor, or one from another node process, the answer holds no rows and a cursor from now on: Live shows only what arrives after it starts, as in direct mode.
+- Volatile data: with `dashboard.exposeVolatile` off, a row whose id or `to` names volatile data is dropped (counted in `hiddenVolatile`) and volatile stream names are taken out of a commit (counted in the row's `hiddenVolatile`). The agent filters again.
+- The request is a view request like any other: signed, loopback only, counted against the 20 a second and the 8 at once, answered within 5 s and at most 2 MiB, and signed back. The query is `since=<16 hex>-<number>` or nothing; anything else is refused (400). On another database, or on a node from before this change, `_live` is refused as an id (400), and the agent tells the owner to update the node.
+- The agent feeds the rows to the same Live hub as in direct mode (8 viewers, 2 a key, 200 rows a second, one upstream while someone watches, closed 20 s after the last viewer leaves, one `live.watch` audit entry a viewer). While asks fail, each new attempt waits longer (3 s, then 2 s doubling up to 30 s on top). The Live tab says `Live updates use polling in node mode`.
 
 ## Authentication
 
@@ -55,7 +75,7 @@ Volatile data: with `dashboard.exposeVolatile` off (the default) the view refuse
 
 ## What it does not do
 
-- Live does not use the view. Live reads the store's event stream (`GET /<events db>/events`, server-sent events) directly, so in node mode the Live tab says it is not available. A later version could poll the events database through the view by key range (`umid:`, `fail:`, `<ms>-` prefixes) or have the node push reduced rows to the agent; neither is built.
+- Live is not streamed to the agent: it polls (see [Live rows](#live-rows)), so rows arrive every 2 s in node mode rather than as they are written.
 - No new port and no unix socket: the node API already listens on loopback and the agent already reads `/a/status` there.
 
 ## Operator decision

@@ -1,0 +1,345 @@
+import { expect } from "chai";
+import "mocha";
+import * as fs from "fs";
+import * as http from "http";
+import * as net from "net";
+import * as os from "os";
+import * as path from "path";
+import {
+  LiveOpener,
+  STOREVIEW_LIVE_PAGE,
+  STOREVIEW_LIVE_ROWS,
+  StoreView,
+  StoreViewLive,
+  liveDoc,
+  liveSince,
+  storeEventStream,
+} from "../packages/network/src/network/storeview";
+import { StoreViewAuth } from "../packages/utilities/src/storeview";
+import { nodeViewGet } from "../packages/agent/src/storage";
+import { LIVE_POLLING_NOTE, LiveHub, LiveMessage, Viewer, storageUpstream, viewUpstream } from "../packages/agent/src/live";
+import { Storage, killAll, startStorage } from "./cov-storage-harness";
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const until = async (pred: () => boolean, ms = 5000) => {
+  const end = Date.now() + ms;
+  while (!pred()) {
+    if (Date.now() > end) throw new Error("timed out");
+    await sleep(20);
+  }
+};
+
+const UMID_A = "a".repeat(64);
+const UMID_B = "b".repeat(64);
+const UMID_C = "c".repeat(64);
+const UMID_D = "d".repeat(64);
+const STREAM = "1f".repeat(32);
+
+/** Rows as a node writes them to its events database (see activesync umid.ts, query EventEngine, hybridApi recordFailed, host resend) */
+const realistic = (ms: number) => [
+  {
+    _id: `event:${ms}-1,${UMID_A}`,
+    name: "transfer",
+    data: { amount: 10, note: "event-data-not-for-output" },
+    phase: "commit",
+    contract: "token@1.0.0",
+  },
+  {
+    _id: `umid:${ms + 5},${UMID_A}`,
+    revsOut: { [STREAM]: "3-abc", [`${STREAM}:volatile`]: "1-def" },
+    umidDocHash: "hash-not-for-output",
+    nodes: { "node-1": { vote: true, sig: "sig-not-for-output" }, "node-2": { vote: true }, "node-3": { vote: false } },
+  },
+  { _id: `fail:${ms + 7},${UMID_B}` },
+  { _id: `resent:${UMID_C}`, to: UMID_D, until: ms + 60000 },
+];
+
+const viewer = () => {
+  const v = { messages: [] as LiveMessage[], ended: false } as any;
+  v.send = (m: LiveMessage) => (v.messages.push(m), true);
+  v.end = () => (v.ended = true);
+  return v as Viewer & { messages: LiveMessage[]; ended: boolean };
+};
+
+/** A fake store stream: records opens, and pushes rows on demand */
+const fakeStream = () => {
+  const f = { opens: 0, closes: 0, row: (_id: string, _data: string) => {}, state: (_s: "open" | "error", _r?: string) => {} };
+  const opener: LiveOpener = (row, state) => {
+    f.opens++;
+    f.row = row;
+    f.state = state;
+    return { close: () => void f.closes++ };
+  };
+  return { f, opener };
+};
+
+describe("Live in node mode (the node's store view)", () => {
+  describe("the rows the node holds", () => {
+    it("starts the cursor now, opens the store's stream on the first ask, and gives later rows reduced", () => {
+      const { f, opener } = fakeStream();
+      const live = new StoreViewLive(opener);
+      try {
+        expect(f.opens).to.equal(0);
+        const first = live.read(undefined, false);
+        expect(first).to.deep.equal({ cursor: `${live.epoch}-0`, rows: [], open: false });
+        expect(f.opens).to.equal(1);
+        f.state("open");
+        const ms = 1_795_000_000_000;
+        for (const doc of realistic(ms)) {
+          const { _id, ...rest } = doc;
+          // The stream sends an event row without its prefix, the others whole
+          f.row(_id.startsWith("event:") ? _id.slice(6) : _id, JSON.stringify(_id.startsWith("event:") ? rest : doc));
+        }
+        const r = live.read(liveSince(`since=${first.cursor}`)!, false) as any;
+        expect(r.open).to.equal(true);
+        expect(r.cursor).to.equal(`${live.epoch}-4`);
+        expect(r.rows.map((x: any) => x.id)).to.deep.equal([`${ms}-1,${UMID_A}`, `umid:${ms + 5},${UMID_A}`, `fail:${ms + 7},${UMID_B}`, `resent:${UMID_C}`]);
+        expect(r.rows[0].doc).to.deep.equal({ name: "transfer", phase: "commit", contract: "token@1.0.0" });
+        expect(r.rows[1].doc).to.deep.equal({ revsOut: { [STREAM]: 1 }, nodes: { 0: { vote: true }, 1: { vote: true }, 2: { vote: false } }, hiddenVolatile: 1 });
+        expect(r.rows[3].doc).to.deep.equal({ to: UMID_D });
+        expect(JSON.stringify(r)).to.not.include("not-for-output");
+        expect(live.read(liveSince(`since=${r.cursor}`)!, false)).to.deep.include({ rows: [], cursor: r.cursor });
+        // A second ask from the start gets nothing old
+        expect(live.read(undefined, false).rows).to.deep.equal([]);
+        expect(f.opens).to.equal(1);
+      } finally {
+        live.close();
+      }
+    });
+
+    it("pages, counts rows dropped from the ring, and starts again for another node process", () => {
+      const { f, opener } = fakeStream();
+      const live = new StoreViewLive(opener);
+      try {
+        const start = live.read(undefined, false).cursor;
+        f.state("open");
+        for (let i = 0; i < STOREVIEW_LIVE_PAGE + 50; i++) f.row(`umid:${1_795_000_000_000 + i},${UMID_A}`, "{}");
+        const one = live.read(liveSince(`since=${start}`)!, false) as any;
+        expect(one.rows).to.have.length(STOREVIEW_LIVE_PAGE);
+        expect(one.more).to.equal(true);
+        const two = live.read(liveSince(`since=${one.cursor}`)!, false) as any;
+        expect(two.rows).to.have.length(50);
+        expect(two.more).to.equal(undefined);
+        for (let i = 0; i < STOREVIEW_LIVE_ROWS + 30; i++) f.row(`fail:${1_795_000_100_000 + i},${UMID_B}`, "{}");
+        const late = live.read(liveSince(`since=${two.cursor}`)!, false) as any;
+        expect(late.missed).to.equal(30);
+        expect(late.rows[0].id).to.equal(`fail:${1_795_000_100_030},${UMID_B}`);
+        const other = live.read({ epoch: "0".repeat(16), seq: 3 }, false) as any;
+        expect(other).to.deep.include({ rows: [], reset: true });
+        expect(other.cursor).to.match(new RegExp(`^${live.epoch}-\\d+$`));
+        // A row that is not JSON, or an id too long, is not kept
+        const before = live.read(undefined, false).cursor;
+        f.row("umid:1,x", "not json");
+        f.row(`umid:1,${"x".repeat(600)}`, "{}");
+        expect(live.read(liveSince(`since=${before}`)!, false).rows).to.deep.equal([]);
+      } finally {
+        live.close();
+      }
+    });
+
+    it("hides volatile rows and streams unless the node shows volatile data", () => {
+      const { f, opener } = fakeStream();
+      const live = new StoreViewLive(opener);
+      try {
+        const start = live.read(undefined, false).cursor;
+        f.state("open");
+        f.row(`umid:1795000000000,${UMID_A}`, JSON.stringify({ revsOut: { [`${STREAM}:volatile`]: "1-a", [STREAM]: "2-b" } }));
+        f.row(`resent:${UMID_C}`, JSON.stringify({ to: "x:volatile" }));
+        const hidden = live.read(liveSince(`since=${start}`)!, false) as any;
+        expect(hidden.rows).to.deep.equal([{ id: `umid:1795000000000,${UMID_A}`, doc: { revsOut: { [STREAM]: 1 }, hiddenVolatile: 1 } }]);
+        expect(hidden.hiddenVolatile).to.equal(1);
+        const shown = live.read(liveSince(`since=${start}`)!, true) as any;
+        expect(shown.rows[0].doc.revsOut).to.deep.equal({ [`${STREAM}:volatile`]: 1, [STREAM]: 1 });
+        expect(shown.rows).to.have.length(2);
+        expect(shown.hiddenVolatile).to.equal(undefined);
+      } finally {
+        live.close();
+      }
+    });
+
+    it("says why the store's stream failed, opens it again while asked, and closes it when told", async () => {
+      const { f, opener } = fakeStream();
+      const live = new StoreViewLive(opener);
+      try {
+        live.read(undefined, false);
+        f.state("error", "the store answered 500");
+        expect(f.closes).to.equal(1);
+        expect(live.read(undefined, false)).to.deep.include({ open: false, reason: "the store answered 500" });
+        expect(live.streaming).to.equal(true);
+        expect(f.opens).to.equal(1);
+      } finally {
+        live.close();
+      }
+      expect(live.streaming).to.equal(false);
+    });
+
+    it("keeps only what Live shows of a document", () => {
+      expect(liveDoc({ _id: "x", name: "n", data: { a: 1 }, $tx: {}, nodes: { a: { vote: true, sig: "s" }, b: {} } })).to.deep.equal({ name: "n", nodes: { 0: { vote: true }, 1: { vote: null } } });
+      expect(liveDoc(null)).to.deep.equal({});
+      expect(Object.keys((liveDoc({ revsOut: Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`s${i}`, "1-a"])) }) as any).revsOut)).to.have.length(64);
+    });
+
+    it("reads only a cursor it gave", () => {
+      expect(liveSince("")).to.equal(undefined);
+      expect(liveSince("since=0123456789abcdef-12")).to.deep.equal({ epoch: "0123456789abcdef", seq: 12 });
+      for (const q of ["since=", "since=xyz-1", "since=0123456789abcdef-1&limit=5", "limit=5", "since=0123456789abcdef--1", "since=0123456789ABCDEF-1"]) expect(liveSince(q), q).to.equal(null);
+    });
+  });
+
+  describe("the view operation", () => {
+    const SECRET = "ab".repeat(32);
+    const keyFile = () => {
+      const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "storeview-live-")), "storeview.key");
+      fs.writeFileSync(file, SECRET, { mode: 0o640 });
+      fs.chmodSync(file, 0o640);
+      return file;
+    };
+    const none = { info: async () => ({}), allDocs: async () => ({ rows: [] }), get: async () => ({}) };
+    const make = (live?: StoreViewLive, port: () => number | string = () => 5260) =>
+      new StoreView({
+        dbs: () => ({ activeledger: none, activeledgerevents: none }),
+        enabled: () => true,
+        volatile: () => false,
+        keyFile: (() => {
+          const f = keyFile();
+          return () => f;
+        })(),
+        port,
+        ...(live ? { live: { db: () => "activeledgerevents", rows: live } } : {}),
+      });
+    let n = 0;
+    const signed = (pathAndQuery: string, port = 5260) => {
+      const [p, q = ""] = pathAndQuery.split("?");
+      const time = Date.now();
+      const nonce = (++n).toString(16).padStart(32, "0");
+      const target = `/a/storeview/${p}${q ? `?${q}` : ""}`;
+      return { method: "GET", path: p, query: q, remoteLoopback: true, time: String(time), nonce, signature: StoreViewAuth.signRequest(SECRET, StoreViewAuth.audience(port), time, nonce, "GET", target) };
+    };
+
+    it("answers only on the events database, only with a cursor it gave, signed like every answer", async () => {
+      const { opener } = fakeStream();
+      const live = new StoreViewLive(opener);
+      try {
+        const view = make(live);
+        const req = signed("activeledgerevents/_live");
+        const a = await view.handle(req);
+        expect(a.status).to.equal(200);
+        expect(JSON.parse(a.body)).to.deep.include({ rows: [], open: false });
+        expect(a.headers["x-storeview-reply"]).to.equal(StoreViewAuth.signReply(SECRET, req.nonce, 200, a.body));
+        expect((await view.handle(signed("activeledger/_live"))).status).to.equal(400);
+        expect((await view.handle(signed("activeledgerevents/_live?since=nope"))).status).to.equal(400);
+        expect((await view.handle(signed("activeledgerevents/_live?limit=5"))).status).to.equal(400);
+        expect((await view.handle({ ...signed("activeledgerevents/_live"), remoteLoopback: false })).status).to.equal(404);
+        // A node without it (an older release) refuses the id
+        expect((await make().handle(signed("activeledgerevents/_live"))).status).to.equal(400);
+      } finally {
+        live.close();
+      }
+    });
+
+    describe("against the real storage process, read by the agent", function () {
+      this.timeout(60000);
+      let s: Storage;
+      let server: http.Server;
+      let base: string;
+      let rows: StoreViewLive;
+      let showVolatile = false;
+      before(async () => {
+        s = await startStorage(["level"]);
+        expect((await s.req("PUT", "/activeledgerevents")).status).to.be.oneOf([200, 201]);
+        rows = new StoreViewLive(storeEventStream(() => `http://127.0.0.1:${s.port}`, () => "activeledgerevents"));
+        let port = "";
+        const file = keyFile();
+        const view = new StoreView({
+          dbs: () => ({ activeledgerevents: none }),
+          enabled: () => true,
+          volatile: () => showVolatile,
+          keyFile: () => file,
+          port: () => port,
+          live: { db: () => "activeledgerevents", rows },
+        });
+        server = http.createServer(async (req, res) => {
+          const [p, q = ""] = String(req.url).split("?");
+          const a = await view.handle({ method: String(req.method), path: p.slice("/a/storeview/".length), query: q, remoteLoopback: true, time: req.headers["x-storeview-time"] as string, nonce: req.headers["x-storeview-nonce"] as string, signature: req.headers["x-storeview-signature"] as string });
+          res.writeHead(a.status, a.headers);
+          res.end(a.body);
+        });
+        await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+        port = String((server.address() as net.AddressInfo).port);
+        base = `http://127.0.0.1:${port}`;
+      });
+      after(async () => {
+        rows?.close();
+        await new Promise((r) => server?.close(r));
+        await s?.stop();
+        s?.cleanup();
+        killAll();
+      });
+
+      const hubs: LiveHub[] = [];
+      afterEach(() => hubs.splice(0).forEach((h) => h.shutdown()));
+
+      it("shows the same transactions as direct mode, polled, without event data or volatile streams", async () => {
+        const polled = new LiveHub(viewUpstream((p) => nodeViewGet(base, SECRET, p), () => "activeledgerevents", 200), () => false);
+        polled.note = LIVE_POLLING_NOTE;
+        const direct = new LiveHub(storageUpstream(s.port, "activeledgerevents"), () => false);
+        hubs.push(polled, direct);
+        const vp = viewer();
+        const vd = viewer();
+        polled.join(vp, "k");
+        direct.join(vd, "k");
+        await until(() => vp.messages.some((m) => m.type === "state" && m.state === "live") && vd.messages.some((m) => m.type === "state" && m.state === "live"));
+        expect(vp.messages[0]).to.deep.include({ type: "state", note: LIVE_POLLING_NOTE });
+        const ms = Date.now();
+        for (const doc of realistic(ms)) expect((await s.req("POST", "/activeledgerevents", doc)).status).to.be.oneOf([200, 201]);
+        await until(() => polled.trees.size >= 4 && direct.trees.size >= 4);
+        const shape = (h: LiveHub) => h.trees.list().map((t) => ({ umid: t.umid, outcome: t.outcome, contract: t.contract, streams: t.streams, kids: t.children.map((c) => [c.kind, c.name ?? null, c.votes ?? null, c.to ?? null, c.hiddenVolatile ?? null, c.note ?? null]) }));
+        expect(shape(polled)).to.deep.equal(shape(direct));
+        const a = polled.trees.get(UMID_A)!;
+        expect(a).to.deep.include({ outcome: "committed", contract: "token@1.0.0", streams: [STREAM] });
+        expect(a.children.map((c) => c.kind)).to.deep.equal(["event", "committed"]);
+        expect(a.children[1]).to.deep.include({ votes: { yes: 2, no: 1 }, hiddenVolatile: 1 });
+        expect(polled.trees.get(UMID_B)!.outcome).to.equal("failed");
+        expect(polled.trees.get(UMID_D)!.children[0].note).to.equal(`replaces ${UMID_C}`);
+        const sent = JSON.stringify(vp.messages);
+        expect(sent).to.not.include("not-for-output");
+        expect(sent).to.not.include(":volatile");
+      });
+
+      it("says why when the view refuses, and waits longer before each new try", async () => {
+        const states: Array<[string, string | undefined]> = [];
+        const asks: number[] = [];
+        const opener = viewUpstream(async (p) => (asks.push(Date.now()), nodeViewGet(base, "cd".repeat(32), p)), () => "activeledgerevents", 100);
+        for (let i = 0; i < 3; i++) {
+          const up = opener(() => {}, (st, reason) => states.push([st, reason]));
+          await until(() => states.length === i + 1);
+          up.close();
+        }
+        expect(states.every(([st, reason]) => st === "error" && /refused this agent's signature/.test(String(reason)))).to.equal(true);
+        // The first new feed asks at once, the next after 100 ms, then 200 ms
+        expect(asks).to.have.length(3);
+        expect(asks[1] - asks[0]).to.be.at.least(95);
+        expect(asks[2] - asks[1]).to.be.at.least(195);
+        const old = viewUpstream(async () => ({ status: 400, body: { error: "not a document id" } }), () => "activeledgerevents");
+        const seen: Array<string | undefined> = [];
+        old(() => {}, (_s, reason) => seen.push(reason));
+        await until(() => seen.length === 1);
+        expect(seen[0]).to.include("update the node");
+      });
+
+      it("closes the store's stream once the agent stops asking", async () => {
+        const live = new StoreViewLive(storeEventStream(() => `http://127.0.0.1:${s.port}`, () => "activeledgerevents"));
+        live.read(undefined, false);
+        await until(() => live.read(undefined, false).open === true);
+        expect(live.streaming).to.equal(true);
+        live.close();
+        expect(live.streaming).to.equal(false);
+        const failing = new StoreViewLive(storeEventStream(() => "unix:/nowhere", () => "activeledgerevents"));
+        failing.read(undefined, false);
+        await until(() => typeof (failing.read(undefined, false) as any).reason === "string");
+        expect((failing.read(undefined, false) as any).reason).to.include("not http or https");
+        failing.close();
+      });
+    });
+  });
+});

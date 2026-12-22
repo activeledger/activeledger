@@ -83,9 +83,10 @@ const chip = (state, text) => {
   $("live-chip").textContent = text || names[state] || state;
   $("live-chip").className = `tag ${state === "live" ? "ok" : state === "reconnecting" ? "warn" : ""}`;
 };
-/** Why Live is not showing rows, under the bar; hidden while it is live */
-const liveWhy = (text) => {
+/** Why Live is not showing rows, under the bar; while it is live, only a note (node mode polls) */
+const liveWhy = (text, note = false) => {
   $("live-why").hidden = !text;
+  $("live-why").className = note ? "strip" : "strip warn";
   $("live-why").textContent = text ? `${text[0].toUpperCase()}${text.slice(1)}` : "";
 };
 
@@ -151,7 +152,8 @@ document.addEventListener("visibilitychange", () => (document.visibilityState ==
 const onLive = (m) => {
   if (m.type === "state") {
     chip(m.state);
-    liveWhy(m.state === "live" ? "" : m.reason ? `The node's events cannot be read: ${m.reason}.` : "");
+    if (m.state === "live") liveWhy(m.note || "", true);
+    else liveWhy(m.reason ? `The node's events cannot be read: ${m.reason}.` : "");
   }
   else if (m.type === "dropped") live.dropped += m.count;
   else if (m.type === "node") {

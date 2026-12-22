@@ -39,7 +39,8 @@ import { MAX_RESPONSE_BYTES } from "./proxy";
  *   config `node`, node config dashboard.storeView), for a store that accepts
  *   only the node's own user (a firewall rule by uid, or the agent in a
  *   container of its own). See docs/design/2026-12-22-node-store-view.md.
- *   Live is not available in this mode.
+ *   Live asks the node for new rows every few seconds in this mode (see
+ *   viewUpstream in live.ts).
  */
 export type StorageMode = "direct" | "node";
 export interface StorageConfig {

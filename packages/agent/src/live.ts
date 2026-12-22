@@ -112,7 +112,9 @@ export const reduceRow = (rawId: string, doc: any, volatile: boolean, now = Date
       const revs = doc.revsOut && typeof doc.revsOut === "object" ? Object.keys(doc.revsOut) : [];
       const visible = volatile ? revs : revs.filter((s) => !ContractScope.mentionsVolatileSquashed(s));
       if (revs.length) item.streams = visible.slice(0, MAX_STREAMS).map((s) => text(s)!).filter(Boolean);
-      if (visible.length < revs.length) item.hiddenVolatile = revs.length - visible.length;
+      // In node mode the node has already taken volatile streams out, and says how many
+      const before = Number.isInteger(doc.hiddenVolatile) && doc.hiddenVolatile > 0 ? doc.hiddenVolatile : 0;
+      if (visible.length < revs.length || before) item.hiddenVolatile = revs.length - visible.length + before;
       const nodes = doc.nodes && typeof doc.nodes === "object" ? Object.values(doc.nodes) : [];
       if (nodes.length) {
         item.votes = {
@@ -242,7 +244,7 @@ export class LiveTrees {
 
 /** What the hub sends a viewer, one JSON object a line */
 export type LiveMessage =
-  | { type: "state"; state: "live" | "reconnecting" | "closed"; viewers: number; reason?: string }
+  | { type: "state"; state: "live" | "reconnecting" | "closed"; viewers: number; reason?: string; note?: string }
   | { type: "tree"; tree: LiveTree }
   | { type: "node"; item: LiveItem & { seen: number } }
   | { type: "dropped"; count: number };
@@ -301,6 +303,8 @@ export class LiveHub {
   /** The volatile setting the trees were gathered under */
   private gatheredVolatile = false;
   public readonly trees: LiveTrees;
+  /** Sent with every state message (in node mode, that Live polls) */
+  public note?: string;
 
   constructor(
     private open: UpstreamOpener,
@@ -372,7 +376,7 @@ export class LiveHub {
     this.viewers.set(viewer, { joined: now, key, until: Math.min(now + this.limits.sessionMs, session?.until ?? Infinity), session: session?.id });
     if (!this.upstream && !this.retryTimer) this.connect();
     const state = this.state === "closed" ? "reconnecting" : this.state;
-    viewer.send({ type: "state", state, viewers: this.viewers.size, ...(state === "reconnecting" && this.reason ? { reason: this.reason } : {}) });
+    viewer.send({ type: "state", state, viewers: this.viewers.size, ...(state === "reconnecting" && this.reason ? { reason: this.reason } : {}), ...(this.note ? { note: this.note } : {}) });
     return true;
   }
 
@@ -423,7 +427,8 @@ export class LiveHub {
   private setState(state: "live" | "reconnecting"): void {
     this.state = state;
     const reason = state === "reconnecting" ? this.reason : undefined;
-    this.broadcast(() => ({ type: "state", state, viewers: this.viewers.size, ...(reason ? { reason } : {}) }));
+    const note = this.note;
+    this.broadcast(() => ({ type: "state", state, viewers: this.viewers.size, ...(reason ? { reason } : {}), ...(note ? { note } : {}) }));
   }
 
   private broadcast(make: (joined: number) => LiveMessage | undefined): void {
@@ -559,5 +564,81 @@ export const storageUpstream = (port: number, database: string, connectMs = UPST
       clearTimeout(timer);
       req.destroy();
     },
+  };
+};
+
+/** How often the agent asks the node for new rows in node mode */
+export const LIVE_POLL_MS = 2000;
+/** Wait before asking again when the node said it holds more */
+export const LIVE_MORE_MS = 250;
+/** Wait before asking again while the node is still opening its store's stream */
+export const LIVE_OPENING_MS = 500;
+/** Longest wait between asks while they fail (with the hub's own retryMs on top) */
+export const LIVE_POLL_MAX_MS = 30000;
+
+/** What the Live tab says while it polls (node mode) */
+export const LIVE_POLLING_NOTE = `Live updates use polling in node mode: the agent asks the node for new rows every ${LIVE_POLL_MS / 1000} s.`;
+
+/**
+ * Live in node mode: the rows the node holds from its store's event stream,
+ * asked for through its read-only store view (`/<events db>/_live?since=`,
+ * see packages/network/src/network/storeview.ts) every LIVE_POLL_MS, at
+ * once again while the node says it holds more. A failed ask is reported as
+ * an error, so the hub opens the feed again; while asks keep failing, each
+ * new feed waits longer before its first ask (doubling up to
+ * LIVE_POLL_MAX_MS). `get` is the agent's signed store view read.
+ */
+export const viewUpstream = (
+  get: (path: string) => Promise<{ status: number; body: any }>,
+  database: () => string | undefined,
+  intervalMs = LIVE_POLL_MS
+): UpstreamOpener => {
+  let failures = 0;
+  return (row, state) => {
+    let closed = false;
+    let opened = false;
+    let cursor = "";
+    let timer: NodeJS.Timeout | undefined;
+    const fail = (reason: string) => {
+      if (closed) return;
+      failures++;
+      state("error", reason);
+    };
+    const ask = async (): Promise<void> => {
+      const db = database();
+      if (!db) return fail("no events database in the public config");
+      let r: { status: number; body: any };
+      try {
+        r = await get(`/${encodeURIComponent(db)}/_live${cursor ? `?since=${cursor}` : ""}`);
+      } catch (e: any) {
+        return fail(`the node's store view could not be read: ${String(e?.message ?? e).slice(0, 160)}`);
+      }
+      if (closed) return;
+      const body = r.body;
+      if (r.status === 400 && !cursor) return fail("the node does not give Live rows through its store view; update the node to the same release as the agent");
+      if (r.status !== 200 || !body || typeof body.cursor !== "string" || !Array.isArray(body.rows)) return fail(typeof body?.error === "string" ? body.error : `the node's store view answered ${r.status}`);
+      cursor = body.cursor;
+      failures = 0;
+      // Not open yet, with no reason, is the node still opening its store's stream: asked again as usual
+      if (body.open !== true && typeof body.reason === "string") return fail(`the node cannot read its store's events: ${body.reason}`);
+      if (body.open === true && !opened) {
+        opened = true;
+        state("open");
+      }
+      for (const x of body.rows) if (x && typeof x.id === "string") row(x.id, x.doc && typeof x.doc === "object" ? x.doc : {});
+      if (!closed) {
+        // Asked again soon while the node holds more, or is still opening its store's stream
+        timer = setTimeout(() => void ask(), body.more ? LIVE_MORE_MS : body.open !== true ? Math.min(intervalMs, LIVE_OPENING_MS) : intervalMs);
+        timer.unref?.();
+      }
+    };
+    timer = setTimeout(() => void ask(), failures ? Math.min(LIVE_POLL_MAX_MS, intervalMs * 2 ** (failures - 1)) : 0);
+    timer.unref?.();
+    return {
+      close: () => {
+        closed = true;
+        if (timer) clearTimeout(timer);
+      },
+    };
   };
 };
