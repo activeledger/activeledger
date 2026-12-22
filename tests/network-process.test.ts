@@ -841,6 +841,26 @@ describe("Network worker Processor (process.ts)", () => {
     describe("unhandled rejections", () => {
       const listenerFor = (umid: string) => rejection[umid];
 
+      it("starts a transaction, and takes its broadcasts, as that transaction", () => {
+        const seen: any[] = [];
+        proto.start = function () {
+          lastProtocol = this;
+          seen.push(["start", this.entry.$umid, ActiveProtocol.transactionOfRejection()]);
+        };
+        proto.updatedFromBroadcast = function () {
+          seen.push(["broadcast", ActiveProtocol.transactionOfRejection()]);
+        };
+        tx(entryFor("ctx1"));
+        tx(entryFor("ctx2"));
+        handler({ type: "broadcast", data: { umid: "ctx1", nodes: {} } });
+        expect(seen).to.deep.equal([
+          ["start", "ctx1", "ctx1"],
+          ["start", "ctx2", "ctx2"],
+          ["broadcast", "ctx1"],
+        ]);
+        expect(ActiveProtocol.transactionOfRejection()).to.equal(undefined);
+      });
+
       it("is reported once, recoverably, with the error recorded for this node", () => {
         const e = entryFor("x1");
         tx(e);
@@ -940,7 +960,9 @@ describe("Network worker Processor (process.ts)", () => {
         processListener()(new Error("not a contract's"));
         expect(sent.some((m) => m.type === "unhandledrejection")).to.equal(false);
         expect(a.$nodes).to.deep.equal({});
-        expect(logged.some((l: any) => l.level === "error" && /not from a transaction's contract code/.test(String(l.msg)))).to.equal(true);
+        expect(logged.some((l: any) => l.level === "error" && /not from a transaction's work/.test(String(l.msg)))).to.equal(true);
+        expect(sent.filter((m) => m.type === "unattributedRejection").map((m) => m.data)).to.deep.equal([{ umid: null }]);
+        expect(logged.some((l: any) => / in this worker$/.test(String(l.msg)))).to.equal(true);
       });
 
       it("says so, rather than swallowing it, when its transaction is no longer in flight", () => {
@@ -951,6 +973,7 @@ describe("Network worker Processor (process.ts)", () => {
         listenerFor("x8")(new Error("late rejection"));
         expect(sent.some((m) => m.type === "unhandledrejection")).to.equal(false);
         expect(logged.some((l: any) => l.level === "error" && /transaction x8 no longer in flight/.test(String(l.msg)))).to.equal(true);
+        expect(sent.filter((m) => m.type === "unattributedRejection").map((m) => m.data)).to.deep.equal([{ umid: "x8" }]);
       });
 
       it("does nothing once the transaction was destroyed", () => {
