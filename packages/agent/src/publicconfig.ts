@@ -345,35 +345,75 @@ export const agentShareWarning = (config: any): string | undefined => {
 /** Where the node keeps the store view's secret, relative to its folder */
 export const STOREVIEW_KEY_FILE = "owner/storeview.key";
 
+/** A group named by number or by name (read from /etc/group); undefined when it is not known */
+const groupId = (group: unknown): number | undefined => {
+  if (typeof group === "number" && Number.isInteger(group) && group >= 0) return group;
+  if (typeof group !== "string" || !group) return undefined;
+  if (/^\d+$/.test(group)) return Number(group);
+  try {
+    const line = fs.readFileSync("/etc/group", "utf8").split("\n").find((l) => l.split(":")[0] === group);
+    const gid = line ? Number(line.split(":")[2]) : NaN;
+    return Number.isInteger(gid) ? gid : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
 /**
  * The secret the agent signs store view requests with (see
  * docs/design/2026-12-22-node-store-view.md): 32 random bytes as hex, made
  * once when dashboard.enabled and dashboard.storeView are both true and kept
- * after, mode 0640 like the public config so the agent reads it through its
- * group. Removed when the view is off, so an old key is never left usable.
+ * after, mode 0640 (set again at every sync) so the agent reads it through
+ * its group; dashboard.storeViewGroup, when set, is given the file. Removed
+ * when the view is off, so an old key is never left usable. A file that is
+ * not plain, or not the node's user's, is left alone and a warning returned:
+ * the node does not use it either. To change the key, delete the file and
+ * restart or reload the node.
  */
-export const syncStoreViewKey = (config: any, file: string = config?.dashboard?.storeViewKey ?? STOREVIEW_KEY_FILE): void => {
+export const syncStoreViewKey = (config: any, file: string = config?.dashboard?.storeViewKey ?? STOREVIEW_KEY_FILE): string | undefined => {
   if (config?.dashboard?.enabled !== true || config?.dashboard?.storeView !== true) {
     fs.rmSync(file, { force: true });
-    return;
+    return undefined;
   }
+  let st: fs.Stats | undefined;
   try {
-    if (/^[0-9a-f]{64}$/.test(fs.readFileSync(file, "utf8").trim())) return;
+    st = fs.lstatSync(file);
   } catch {
     // None yet: made below
   }
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, `${randomBytes(32).toString("hex")}\n`, { mode: 0o640 });
-  fs.renameSync(tmp, file);
+  if (st && !st.isFile()) return `${file} is not a plain file; the store view stays off until it is removed`;
+  if (st && typeof process.getuid === "function" && st.uid !== process.getuid()) return `${file} is not owned by the node's user; the store view stays off until it is removed`;
+  let valid = false;
+  if (st) {
+    fs.chmodSync(file, 0o640);
+    valid = /^[0-9a-f]{64}$/.test(fs.readFileSync(file, "utf8").trim());
+  }
+  if (!valid) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.rmSync(tmp, { force: true });
+    fs.writeFileSync(tmp, `${randomBytes(32).toString("hex")}\n`, { mode: 0o640, flag: "wx" });
+    fs.chmodSync(tmp, 0o640);
+    fs.renameSync(tmp, file);
+  }
+  const group = config?.dashboard?.storeViewGroup;
+  if (group === undefined || group === null || group === "") return undefined;
+  const gid = groupId(group);
+  if (gid === undefined) return `dashboard.storeViewGroup ${JSON.stringify(group)} is not a known group; ${file} keeps its group`;
+  try {
+    fs.chownSync(file, -1, gid);
+  } catch (e: any) {
+    return `${file} could not be given group ${group} (${e?.code ?? e?.message ?? e}); it keeps its group`;
+  }
+  return undefined;
 };
 
 /** Writes (or removes) the public config and the store view key, then checks agent-share without touching it; returns a warning to log, if any */
 export const syncPublicConfig = (config: any, file?: string): string | undefined => {
-  syncStoreViewKey(config);
+  const keyWarning = syncStoreViewKey(config);
   if (config?.dashboard?.enabled !== true) {
     removePublicConfig(config, file);
-    return undefined;
+    return keyWarning;
   }
   try {
     writePublicConfig(config, file);
@@ -386,9 +426,11 @@ export const syncPublicConfig = (config: any, file?: string): string | undefined
     throw e;
   }
   // Only a check, after the write, and never fatal
+  let shareWarning: string | undefined;
   try {
-    return agentShareWarning(config);
+    shareWarning = agentShareWarning(config);
   } catch (e: any) {
-    return `agent-share could not be checked: ${e?.message ?? e}`;
+    shareWarning = `agent-share could not be checked: ${e?.message ?? e}`;
   }
+  return [keyWarning, shareWarning].filter(Boolean).join("; ") || undefined;
 };

@@ -53,6 +53,8 @@ export interface StoreViewRequest {
   /** The query, without "?" */
   query: string;
   remoteLoopback: boolean;
+  /** What says the request came through a proxy (a Forwarded, X-Forwarded-For, X-Real-IP or Via header, or PROXY protocol), if anything */
+  forwardedBy?: string;
   time?: string;
   nonce?: string;
   signature?: string;
@@ -67,11 +69,24 @@ export interface StoreViewAnswer {
 export const STOREVIEW_PREFIX = "/a/storeview/";
 /** Rows a page may ask for */
 export const STOREVIEW_MAX_ROWS = 201;
-/** Largest answer sent */
-export const STOREVIEW_MAX_BYTES = 4 * 1024 * 1024;
+/** Largest answer sent: the same as the agent takes from the store directly (MAX_RESPONSE_BYTES in the agent's proxy.ts) */
+export const STOREVIEW_MAX_BYTES = 2 * 1024 * 1024;
 /** Longest id or range bound */
 export const STOREVIEW_MAX_KEY = 512;
-const NONCE_MS = 60000;
+/** How long one read may take before the answer is 504 */
+export const STOREVIEW_READ_MS = 5000;
+/** Reads in progress at once; more are answered 503 */
+export const STOREVIEW_MAX_INFLIGHT = 8;
+/** Documents read from the store at a time for a page with include_docs, so the answer is measured as it grows */
+export const STOREVIEW_DOCS_CHUNK = 50;
+/**
+ * Ids the store answers with something other than a document (GET
+ * /<db>/events is its change stream, which never ends), refused like the
+ * agent's own explorer refuses them (packages/agent/src/proxy.ts)
+ */
+export const STOREVIEW_RESERVED_IDS = new Set(["events", "umids", "transactions"]);
+/** Kept for more than twice the signature window, so a request cannot outlive its nonce */
+const NONCE_MS = 125000;
 const MAX_NONCES = 10000;
 const RATE_PER_SECOND = 20;
 const RATE_BURST = 40;
@@ -89,30 +104,50 @@ export class StoreView {
   private nonces = new Map<string, number>();
   private tokens = RATE_BURST;
   private filled = 0;
-  private key = { file: "", mtime: -1, read: 0, secret: null as string | null };
+  private key = { file: "", stamp: "", read: 0, secret: null as string | null, problem: "" };
+  private inflight = 0;
+  /** Requests signed before this (the node's start) are refused: their nonces may have been used before a restart */
+  private started: number;
 
-  constructor(private options: StoreViewOptions) {}
+  constructor(private options: StoreViewOptions) {
+    this.started = this.now();
+  }
 
   private now(): number {
     return (this.options.now ?? Date.now)();
   }
 
-  /** The secret, read again when the file changes (checked at most once a second) */
-  private secret(): string | null {
+  /**
+   * The secret, read again when the file changes (checked at most once a
+   * second). Not used when the file is a link, is not owned by the node's
+   * user, or can be read or written by others: problem then says why.
+   */
+  private secret(): { secret: string | null; problem: string } {
     const file = this.options.keyFile();
     const now = this.now();
-    if (file === this.key.file && now - this.key.read < 1000) return this.key.secret;
-    this.key.read = now;
+    if (file === this.key.file && now - this.key.read < 1000) return this.key;
+    let fd: number | undefined;
     try {
-      const st = fs.statSync(file);
-      if (file !== this.key.file || st.mtimeMs !== this.key.mtime) {
-        const text = fs.readFileSync(file, "utf8").trim();
-        this.key = { file, mtime: st.mtimeMs, read: now, secret: StoreViewAuth.validSecret(text) ? text : null };
+      fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+      const st = fs.fstatSync(fd);
+      const stamp = `${st.ino}:${st.mtimeMs}:${st.ctimeMs}`;
+      if (file !== this.key.file || stamp !== this.key.stamp) {
+        let problem = "";
+        if (!st.isFile()) problem = `${file} is not a plain file`;
+        else if (typeof process.getuid === "function" && st.uid !== process.getuid()) problem = `${file} is not owned by the node's user`;
+        else if (st.mode & 0o007) problem = `${file} can be read or written by others (mode ${(st.mode & 0o777).toString(8)}); set it to 0640`;
+        const text = problem ? "" : fs.readFileSync(fd, "utf8").trim();
+        this.key = { file, stamp, read: now, secret: !problem && StoreViewAuth.validSecret(text) ? text : null, problem };
+      } else {
+        this.key.read = now;
       }
-    } catch {
-      this.key = { file, mtime: -1, read: now, secret: null };
+    } catch (e: any) {
+      const problem = e?.code === "ELOOP" ? `${file} is a link` : "";
+      this.key = { file, stamp: "", read: now, secret: null, problem };
+    } finally {
+      if (fd !== undefined) fs.closeSync(fd);
     }
-    return this.key.secret;
+    return this.key;
   }
 
   private rateOk(): boolean {
@@ -138,10 +173,12 @@ export class StoreView {
 
   public async handle(req: StoreViewRequest): Promise<StoreViewAnswer> {
     const plain = (status: number, error: string): StoreViewAnswer => ({ status, body: JSON.stringify({ error }), headers: {} });
-    // Nothing is said about the secret or the settings to a caller that is not on this machine
-    if (!req.remoteLoopback) return plain(403, "Forbidden");
-    if (!this.options.enabled()) return plain(404, "Not Found");
-    const secret = this.secret();
+    // Like any unknown route to a caller that is not on this machine: nothing is said about the view or its settings
+    if (!req.remoteLoopback || !this.options.enabled()) return plain(404, "Not Found");
+    // A proxy on this machine would make every caller look local
+    if (req.forwardedBy) return plain(403, `the store view does not answer through a proxy (${req.forwardedBy}); the agent must use the node's own loopback address`);
+    const { secret, problem } = this.secret();
+    if (problem) return plain(503, `the store view key is not used: ${problem}`);
     if (!secret) return plain(503, "the store view has no key; the node writes owner/storeview.key at start");
     const time = Number(req.time);
     const nonce = String(req.nonce ?? "");
@@ -150,6 +187,7 @@ export class StoreView {
     if (
       !Number.isFinite(time) ||
       Math.abs(this.now() - time) > StoreViewAuth.WINDOW_MS ||
+      time < this.started ||
       !/^[0-9a-f]{16,64}$/.test(nonce) ||
       !StoreViewAuth.same(req.signature, StoreViewAuth.signRequest(secret, audience, time, nonce, req.method, pathWithQuery))
     ) {
@@ -158,14 +196,25 @@ export class StoreView {
     // Counted after the signature (an HMAC, cheap), so another local process cannot use up the agent's rate
     if (!this.rateOk()) return plain(429, "too many store view requests");
     if (!this.freshNonce(nonce)) return plain(401, "nonce already used");
-    const answer = await this.read(req).catch((): { status: number; body: any } => ({ status: 502, body: { error: "the store could not be read" } }));
+    const sign = (status: number, body: string): StoreViewAnswer => ({ status, body, headers: { "x-storeview-reply": StoreViewAuth.signReply(secret, nonce, status, body) } });
+    // A slow read keeps its place until it ends, even after its caller was answered
+    if (this.inflight >= STOREVIEW_MAX_INFLIGHT) return sign(503, JSON.stringify({ error: "the store view is busy; try again in a moment" }));
+    this.inflight++;
+    const work = this.read(req).finally(() => this.inflight--);
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<{ status: number; body: any }>((resolve) => {
+      timer = setTimeout(() => resolve({ status: 504, body: { error: "the store did not answer in time" } }), STOREVIEW_READ_MS);
+    });
+    const answer = await Promise.race([work, late])
+      .catch((): { status: number; body: any } => ({ status: 502, body: { error: "the store could not be read" } }))
+      .finally(() => clearTimeout(timer));
     let body = JSON.stringify(answer.body);
     let status = answer.status;
     if (Buffer.byteLength(body) > STOREVIEW_MAX_BYTES) {
       status = 502;
       body = JSON.stringify({ error: "answer too large" });
     }
-    return { status, body, headers: { "x-storeview-reply": StoreViewAuth.signReply(secret, nonce, status, body) } };
+    return sign(status, body);
   }
 
   private async read(req: StoreViewRequest): Promise<{ status: number; body: any }> {
@@ -196,25 +245,75 @@ export class StoreView {
       const options = listOptions(req.query);
       if ("error" in options) return { status: 400, body: options };
       if (named(options.startkey) || named(options.endkey)) return { status: 403, body: { error: "volatile data is hidden on this node" } };
-      const page = await db.allDocs(options);
-      const rows = Array.isArray(page?.rows) ? page.rows : [];
+      const rows = options.include_docs ? await this.pageOfDocs(db, options) : await db.allDocs(options).then((page: any) => (Array.isArray(page?.rows) ? page.rows : []));
+      if (rows === null) return { status: 502, body: { error: "answer too large" } };
       const kept = rows.filter((r: any) => !(named(r?.id) || named(r?.key) || named(r?._id) || named(r?.doc?._id)));
       return { status: 200, body: { rows: kept, ...(volatile ? {} : { hiddenVolatile: rows.length - kept.length }) } };
     }
     if (req.query) return { status: 400, body: { error: "no query is accepted here" } };
     const id = segs[1];
-    if (id.length > STOREVIEW_MAX_KEY || id.startsWith("_")) return { status: 400, body: { error: "not a document id" } };
+    if (!documentId(id)) return { status: 400, body: { error: "not a document id" } };
     if (named(id)) return { status: 403, body: { error: "volatile data is hidden on this node" } };
     const doc = await db.get(id).catch(() => undefined);
     // The store answers a missing id with a marker ({ notFound: true }), not a document
     if (!doc || typeof doc !== "object" || doc.error || typeof doc._id !== "string") return { status: 404, body: { error: "not_found" } };
     return { status: 200, body: doc };
   }
+
+  /**
+   * A page with include_docs, going up, read STOREVIEW_DOCS_CHUNK rows at a
+   * time from where the last chunk ended, and measured as it grows: null once
+   * it is larger than an answer may be, without reading the rest. Each chunk
+   * starts at the last id read (the store's startkey is included) and keeps
+   * only the ids after it. (Going down, the store's endkey is not exact, so
+   * listOptions allows one chunk only.) The store's rows here are the
+   * documents themselves.
+   */
+  private async pageOfDocs(db: StoreViewDb, options: ListOptions): Promise<any[] | null> {
+    const idOf = (row: any): string | undefined => (typeof row?.id === "string" ? row.id : typeof row?._id === "string" ? row._id : undefined);
+    const rows: any[] = [];
+    let bytes = 0;
+    let after: string | undefined;
+    while (rows.length < options.limit) {
+      const want = Math.min(STOREVIEW_DOCS_CHUNK, options.limit - rows.length);
+      const ask = after === undefined ? { ...options, limit: want } : { ...options, startkey: after, limit: want + 1 };
+      const page = await db.allDocs(ask);
+      const raw: any[] = Array.isArray(page?.rows) ? page.rows : [];
+      const from = after;
+      const got = (from === undefined ? raw : raw.filter((r) => (idOf(r) ?? "") > from)).slice(0, want);
+      for (const row of got) {
+        bytes += Buffer.byteLength(JSON.stringify(row) ?? "");
+        if (bytes > STOREVIEW_MAX_BYTES) return null;
+        rows.push(row);
+      }
+      const last = idOf(got[got.length - 1]);
+      if (raw.length < ask.limit || !got.length || last === undefined || options.descending) break;
+      after = last;
+    }
+    return rows;
+  }
 }
 
+/**
+ * An id the view reads: not a store route (reserved or starting with "_"),
+ * not "." or "..", no separator, query or fragment mark, control character
+ * or percent escape once decoded, and not too long.
+ */
+export const documentId = (id: string): boolean =>
+  !!id &&
+  id.length <= STOREVIEW_MAX_KEY &&
+  !id.startsWith("_") &&
+  !STOREVIEW_RESERVED_IDS.has(id.toLowerCase()) &&
+  id !== "." &&
+  id !== ".." &&
+  !/[\/\\#?\u0000-\u001f\u007f]/.test(id) &&
+  !/%[0-9a-f]{2}/i.test(id);
+
+export type ListOptions = { startkey?: string; endkey?: string; limit: number; include_docs?: true; descending?: true };
+
 /** A page's options, rebuilt from the query: JSON string bounds, a capped limit, two flags; anything else refused */
-export const listOptions = (query: string): { startkey?: string; endkey?: string; limit: number; include_docs?: true; descending?: true } | { error: string } => {
-  const out: { startkey?: string; endkey?: string; limit: number; include_docs?: true; descending?: true } = { limit: 50 };
+export const listOptions = (query: string): ListOptions | { error: string } => {
+  const out: ListOptions = { limit: 50 };
   for (const [k, v] of new URLSearchParams(query)) {
     if (k === "startkey" || k === "endkey") {
       let bound: unknown;
@@ -236,5 +335,6 @@ export const listOptions = (query: string): { startkey?: string; endkey?: string
       return { error: `${k} is not accepted` };
     }
   }
+  if (out.include_docs && out.descending && out.limit > STOREVIEW_DOCS_CHUNK) return { error: `limit must be at most ${STOREVIEW_DOCS_CHUNK} for documents in descending order` };
   return out;
 };

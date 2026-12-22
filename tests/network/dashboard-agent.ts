@@ -12,6 +12,8 @@ import * as fs from "fs";
 import * as http from "http";
 import * as path from "path";
 import { ActiveCrypto } from "@activeledger/activecrypto";
+import * as crypto from "crypto";
+import { StoreViewAuth } from "@activeledger/activeutilities";
 import { AGENT_DEFAULTS, AgentServer, AuditLog, HostAccess, addOwner } from "@activeledger/activeagent";
 import { onboard } from "./actions";
 import { withNetwork } from "../stress/lib/workload";
@@ -130,6 +132,22 @@ async function main(): Promise<number> {
       check((await raw("/a/storeview/_all_dbs", { "x-storeview-time": String(Date.now()), "x-storeview-nonce": "00".repeat(16), "x-storeview-signature": "00".repeat(32) })) === 401, "the node's view refuses a wrong signature");
       const key = fs.readFileSync(path.join(nodes[1].dataDir, "owner", "storeview.key"), "utf8").trim();
       check(/^[0-9a-f]{64}$/.test(key) && (fs.statSync(path.join(nodes[1].dataDir, "owner", "storeview.key")).mode & 0o777) === 0o640, "the node wrote its store view key, mode 0640");
+      // Signed as the agent signs, straight to the node: what the node itself refuses
+      const port1 = new URL(nodes[1].baseUrl).port;
+      const signedRaw = (target: string, extra: Record<string, string> = {}) => {
+        const time = Date.now();
+        const nonce = crypto.randomBytes(16).toString("hex");
+        return raw(target, { "x-storeview-time": String(time), "x-storeview-nonce": nonce, "x-storeview-signature": StoreViewAuth.signRequest(key, StoreViewAuth.audience(port1), time, nonce, "GET", target), ...extra });
+      };
+      check((await signedRaw("/a/storeview/_all_dbs")) === 200, "a request signed with the key is answered");
+      for (const header of ["x-forwarded-for", "forwarded", "x-real-ip", "via"]) {
+        check((await signedRaw("/a/storeview/_all_dbs", { [header]: header === "forwarded" ? "for=127.0.0.1" : "127.0.0.1" })) === 403, `the node's view refuses a request carrying ${header}`);
+      }
+      for (const id of ["events", "umids", "transactions", "%2Fevents", "a%23b", "a%3Fb"]) {
+        const started = Date.now();
+        const status = await signedRaw(`/a/storeview/${encodeURIComponent(dbs[1])}/${id}`);
+        check(status === 400 && Date.now() - started < 2000, `the node's view refuses the store route ${id} at once (${status})`);
+      }
       check((await get(viaNode, "/o/live")).status === 503, "Live says it is not available in node mode");
 
       const file = path.join(nodes[0].dataDir, "agent", "audit.jsonl");

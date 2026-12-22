@@ -1416,6 +1416,8 @@ export class Host extends Home {
         "x-storeview-nonce": req.getHeader("x-storeview-nonce"),
         "x-storeview-signature": req.getHeader("x-storeview-signature"),
         "x-storeview-query": req.getQuery() || "",
+        // Not a header: which proxy mark the request carried, for /a/storeview/ to refuse it (set below)
+        "x-storeview-via": ["forwarded", "x-forwarded-for", "x-real-ip", "via"].find((h) => req.getHeader(h) !== "") ?? "",
       };
 
       const method = req.getMethod().toUpperCase();
@@ -1430,6 +1432,7 @@ export class Host extends Home {
         ActiveOptions.get<any>("security", {})?.trustedProxies
       );
       if (proxied) Host.proxyHeaderSeen(peer, proxied, ipFrom);
+      if (proxied) headers["x-storeview-via"] = "PROXY protocol";
 
       if (method === "POST") {
         // Read from Buffer - bounded, so one request cannot exhaust memory.
@@ -3645,6 +3648,7 @@ export class Host extends Home {
                   path: req.url.slice(STOREVIEW_PREFIX.length),
                   query: String(req.headers["x-storeview-query"] || ""),
                   remoteLoopback: this.isLoopback(req.connection.remoteAddress),
+                  forwardedBy: String(req.headers["x-storeview-via"] || "") || undefined,
                   time: req.headers["x-storeview-time"],
                   nonce: req.headers["x-storeview-nonce"],
                   signature: req.headers["x-storeview-signature"],
