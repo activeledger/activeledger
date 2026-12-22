@@ -110,12 +110,12 @@ describe("Lock queue order (build 51400)", () => {
     for (const [stream, lock] of Object.entries(Locker.getLocks())) Locker.release(stream, lock.umid);
   });
 
-  it("is build 51400, as the docs name it, and not on for a new node", () => {
+  it("is build 51400, as the docs name it, and on for a new node", () => {
     expect(Host.LOCK_ORDER_BUILD).to.equal(51400);
     const config = JSON.parse(
       fs.readFileSync(path.join(__dirname, "../packages/activeledger/src/default.config.json"), "utf8")
     );
-    expect(config.build).to.be.below(Host.LOCK_ORDER_BUILD);
+    expect(config.build).to.be.at.least(Host.LOCK_ORDER_BUILD);
   });
 
   describe("lockOrderPosition", () => {

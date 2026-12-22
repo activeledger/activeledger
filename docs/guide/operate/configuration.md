@@ -14,7 +14,7 @@ The node reads `./config.json` from the folder it is started in (or the file giv
 | `neighbourhood` | The list of every node in the network, including this one. See [Neighbourhood](#neighbourhood). | this node only |
 | `consensus.reached` | The percentage of nodes that must vote yes before a transaction is committed. See [Nodes](nodes.md). | `60` |
 | `security` | Switches that change how transactions are checked. See [Security](#security). | all off |
-| `build` | The protocol level the node runs at. Raise it only after every node is upgraded. See [Nodes](nodes.md). | `51300` for a new node |
+| `build` | The protocol level the node runs at. Raise it only after every node is upgraded. See [Nodes](nodes.md). | `51400` for a new node |
 | `lockOrder` | From build `51400`: `yieldMs`, how long a transaction waits for a stream held by a higher `$umid` from another entry node before it is given up, and `overtakeMs`, how long a waiting transaction can be overtaken by a lower `$umid`. Every node must use the same values. A node at `51400` does not start unless 0 < `yieldMs` < `overtakeMs` < 7000. Not used below `51400`. See [Nodes](nodes.md). | `yieldMs` 3000, `overtakeMs` 3500 |
 | `hybrid` | Rules for hybrid nodes that follow this network. Its presence on the ledger is what turns hybrids on: `activeledger hybrid enable`. See [Hybrid](#hybrid). | absent: hybrids off |
 | `restore` | How gently a full restore treats the network. See [Restore](#restore). | not written; throttled, with history |

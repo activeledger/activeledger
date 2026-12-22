@@ -22,6 +22,10 @@ A node whose `build` is below `51103` logs a warning at start naming its build. 
 - `setState()` stores the JSON form of the state, and `getState()` after it returns that form: values with a `toJSON` (such as a class wrapping a bigint) come back as what their `toJSON` answers, dates as strings, and `undefined` fields are gone. A state object whose class has its own `toJSON` is taken by its own fields, as in 5.11.
 - From build `51201` a transaction that names one stream twice in `$sigs`, or has a `__proto__`, `constructor` or `prototype` key there, is refused. Below that build the signatures map is built as in earlier releases.
 
+## Moving to build 51400
+
+A new node starts at `51400`. An existing network keeps its `build` through the upgrade (nothing rewrites it). To switch the lock order on, upgrade every node, then raise `build` to `51400` on every node together. While some nodes are below `51400` the network has two lock orders: the fix is lost, transactions on shared streams entered at different nodes can again hold each other up until they are given up (`IBL01`, then repaired), and each node logs a warning for every neighbour on the other side. What is committed does not change. The lock order timings are `lockOrder.yieldMs` and `lockOrder.overtakeMs` (see [Configuration](configuration.md)); on a network with long delays between nodes, see the measurements in `docs/design/2026-12-20-lock-cycle-ordering.md` before raising it.
+
 ## Moving to build 51300
 
 5.13.0 adds build `51300`. A 5.13.0 node left at an earlier build behaves as 5.12.2 at that build, so nodes on 5.12.2 and 5.13.0 work together while every `build` stays below `51300`.
