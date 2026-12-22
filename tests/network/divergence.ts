@@ -101,13 +101,16 @@ async function main(): Promise<number> {
     const identical = async (what: string, within = HEAL_MS, known = false): Promise<number> => {
       const start = Date.now();
       let differ: string[] = [];
+      let differing: { id: string; copies: string[] }[] = [];
       while (true) {
         differ = [];
+        differing = [];
         for (const id of ids()) {
           const copies = await Promise.all(nodes.map((n) => read(n, id)));
           if (!copies.every((c) => c === copies[0]) || copies[0] === "missing") {
             const revs = copies.map((c, i) => `n${i}:${c === "missing" ? "missing" : JSON.parse(c)._rev?.split("-")[0] ?? "?"}`);
             differ.push(`${id.slice(0, 12)}..${id.slice(-8)} ${revs.join(" ")}`);
+            differing.push({ id, copies });
           }
         }
         if (!differ.length) {
@@ -122,6 +125,15 @@ async function main(): Promise<number> {
       if (known) console.log(`     ${what}: nodes still differ after ${within} ms (known limit, not counted)`);
       else check(false, `${what}: every node holds the same documents within ${within} ms`);
       differ.slice(0, 6).forEach((d) => console.log(`     ${d}`));
+      // DIVERGENCE_DUMP=<folder> keeps every node's copy of each document that differs
+      if (process.env.DIVERGENCE_DUMP) {
+        fs.mkdirSync(process.env.DIVERGENCE_DUMP, { recursive: true });
+        const name = what.replace(/[^a-z0-9]+/gi, "-").slice(0, 60);
+        for (const { id, copies } of differing) {
+          const file = path.join(process.env.DIVERGENCE_DUMP, `${name}-${id.replace(/[^a-z0-9:]+/gi, "_").replace(/:/g, "~")}.json`);
+          fs.writeFileSync(file, JSON.stringify(copies.map((c) => (c === "missing" ? null : JSON.parse(c))), null, 2));
+        }
+      }
       return -1;
     };
     /** After a failed heal check, wait for the network to agree so the next step starts clean */
