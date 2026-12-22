@@ -51,6 +51,8 @@ Each RSA block of 100 characters takes the node about a millisecond to decrypt, 
 
 A request body over `security.maxRequestBytes` (16 MB by default), or a gzip body that inflates past it, is refused with 413. The TCP stream on `port + 1` closes a connection that does not come from a neighbour's listed address, and one that announces a frame longer than that limit; it reads only the message format nodes send each other, and drops a frame whose gzip inflates past the limit.
 
+If only your own web pages call the node from a browser, set `CORS` to their origins (see [Configuration](configuration.md)) so other sites' pages are not given cross-origin access to the API. The default `["*"]` allows every origin.
+
 ## TLS
 
 The node serves HTTP, not HTTPS. Put a reverse proxy with TLS in front of it for clients and for hybrids, and point them at the proxy. Keep node-to-node traffic on the node port directly, because the proxy would change the source address the neighbour check relies on.

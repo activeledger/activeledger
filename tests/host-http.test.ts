@@ -235,6 +235,49 @@ describe("Host HTTP listener (Activeledger)", () => {
     });
   });
 
+  describe("CORS", () => {
+    let savedCors: any;
+    beforeEach(() => {
+      savedCors = ActiveOptions.get<any>("CORS", undefined);
+    });
+    afterEach(() => {
+      ActiveOptions.set("CORS", savedCors);
+    });
+
+    it("answers * with no Vary while CORS is the default", async () => {
+      for (const value of [undefined, ["*"]]) {
+        ActiveOptions.set("CORS", value);
+        const reply = await request("GET", "/a/locks/check", undefined, { Origin: "https://app.example" });
+        expect(reply.headers["access-control-allow-origin"]).to.equal("*");
+        expect(reply.headers["vary"]).to.equal(undefined);
+      }
+    });
+
+    it("echoes a listed Origin with Vary: Origin", async () => {
+      ActiveOptions.set("CORS", ["https://app.example/", "https://other.example"]);
+      const reply = await request("GET", "/a/locks/check", undefined, { Origin: "https://app.example" });
+      expect(reply.status).to.equal(200);
+      expect(reply.headers["access-control-allow-origin"]).to.equal("https://app.example");
+      expect(reply.headers["vary"]).to.equal("Origin");
+      const preflight = await request("OPTIONS", "/", undefined, { Origin: "https://other.example" });
+      expect(preflight.headers["access-control-allow-origin"]).to.equal("https://other.example");
+      expect(preflight.headers["access-control-allow-methods"]).to.equal("GET, POST");
+    });
+
+    it("sends no allowance for an Origin that is not listed, or no Origin", async () => {
+      ActiveOptions.set("CORS", ["https://app.example"]);
+      for (const headers of [{ Origin: "https://elsewhere.example" }, {}]) {
+        const reply = await request("GET", "/a/locks/check", undefined, headers);
+        expect(reply.status).to.equal(200);
+        expect(reply.headers["access-control-allow-origin"]).to.equal(undefined);
+        expect(reply.headers["vary"]).to.equal("Origin");
+      }
+      const preflight = await request("OPTIONS", "/", undefined, { Origin: "https://elsewhere.example" });
+      expect(preflight.headers["access-control-allow-origin"]).to.equal(undefined);
+      expect(preflight.headers["access-control-allow-methods"]).to.equal(undefined);
+    });
+  });
+
   describe("GET routing", () => {
     it("lists the held locks and the busy-lock queue", async () => {
       const stream = "L".repeat(64);

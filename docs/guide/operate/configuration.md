@@ -166,7 +166,9 @@ See [Restoring a node](restore.md) for what these mean in practice.
 | `dashboard.exposeVolatile` | Lets the dashboard show volatile data, only while the node is running and its audit chain is intact. See [what is hidden](../dashboard/using.md#what-is-hidden-by-default). | `false` |
 | `dashboard.publicConfig` | Where the reduced config is written. | `owner/config.public.json` |
 
-The generated file also carries `CORS` and `experimental`. Nothing reads them; the node always allows cross-origin requests.
+The generated file also carries `CORS` and `experimental`. Nothing reads `experimental`.
+
+`CORS` lists the browser origins the node's API answers cross-origin. While it holds `"*"` (the generated default, and a config without the key), every response carries `Access-Control-Allow-Origin: *`, as before. Set it to exact origins, for example `["https://app.example"]`, and the node echoes a request's `Origin` back only when it is listed (scheme, host and port; case and a trailing `/` do not matter), with `Vary: Origin`; any other origin gets no `Access-Control-Allow-*` headers, and preflight `OPTIONS` requests are answered the same way. This only affects browsers: SDKs, the CLI and other nodes do not send or need these headers.
 
 ## JSON log lines
 

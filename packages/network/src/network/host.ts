@@ -1416,6 +1416,8 @@ export class Host extends Home {
         res.writable = false;
       });
       res.writable = true;
+      // For the CORS answer (see corsOrigin); req is only readable here
+      res.origin = req.getHeader("origin");
 
       const headers = {
         "Accept-Encoding": req.getHeader("accept-encoding"),
@@ -3904,14 +3906,16 @@ export class Host extends Home {
 
     res.cork(() => {
       res.writeStatus(`${statusCode}`);
-      res.writeHeader("Access-Control-Allow-Origin", "*");
+      const allowOrigin = Host.corsOrigin(res.origin);
+      if (allowOrigin) res.writeHeader("Access-Control-Allow-Origin", allowOrigin);
+      if (allowOrigin !== "*") res.writeHeader("Vary", "Origin");
       res.writeHeader("X-Content-Type-Options", "nosniff");
       res.writeHeader("X-Frame-Options", "DENY");
       res.writeHeader("Strict-Transport-Security", "max-age=63072000; includeSubDomains; preload");
       res.writeHeader("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none';");
 
       for (const [name, value] of Object.entries(extraHeaders)) res.writeHeader(name, value);
-      if (cors) {
+      if (cors && allowOrigin) {
         res.writeHeader("Access-Control-Allow-Methods", "GET, POST");
         res.writeHeader("Access-Control-Allow-Headers", "*");
       }
@@ -3925,6 +3929,23 @@ export class Host extends Home {
         res.writable = false;
       }
     });
+  }
+
+  /**
+   * The Access-Control-Allow-Origin to answer with, from the `CORS` list in
+   * the configuration: "*" while the list holds "*" (the default), else the
+   * request's Origin when it is listed, else "" (no header).
+   *
+   * @param {string} [origin] the request's Origin header
+   * @returns {string}
+   */
+  public static corsOrigin(origin?: string): string {
+    const configured = ActiveOptions.get<any>("CORS", null) ?? ["*"];
+    const plain = (o: unknown) =>
+      typeof o === "string" ? o.trim().replace(/\/+$/, "").toLowerCase() : "";
+    const allowed = (Array.isArray(configured) ? configured : [configured]).map(plain);
+    if (allowed.includes("*")) return "*";
+    return origin && allowed.includes(plain(origin)) ? origin : "";
   }
 
   /**
