@@ -1085,7 +1085,15 @@ export class OwnerLogin {
 
   /** Removes a passkey owner (an applied `owner.remove`): its sessions end at once, and the agent logs `owner.remove` */
   public removeOwner(keyHash: string): void {
-    this.store.update((d) => void (d.owners = d.owners.filter((o) => o.keyHash !== keyHash)));
+    this.store.update((d) => {
+      // Who the removed owner counted as goes on counting for those it invited: an
+      // unconfirmed invitee, or an invite not used yet, would otherwise count as a
+      // person of its own once its inviter is gone
+      const person = personOf(d.owners, keyHash);
+      for (const o of d.owners) if (o.invitedBy === keyHash && !o.confirmedAt) o.invitedBy = person;
+      for (const i of this.invites.values()) if (i.invitedBy === keyHash) i.invitedBy = person;
+      d.owners = d.owners.filter((o) => o.keyHash !== keyHash);
+    });
     for (const s of [...this.sessions.values()]) if (s.ownerKeyHash === keyHash) this.end(s, "owner or passkey removed");
     this.lastSignIn.delete(keyHash);
     this.hooks.ownersChanged();
@@ -1111,7 +1119,8 @@ export class OwnerLogin {
  * The person an owner counts as when owners are counted for a threshold:
  * itself, unless an invite made it and the host has not confirmed it, when
  * it counts as the owner who began the invite (followed back to a claimed
- * or confirmed owner, or to an inviter no longer listed).
+ * or confirmed owner, or to an inviter no longer listed, which is then the
+ * root of the chain).
  */
 export const personOf = (owners: PasskeyOwner[], keyHash: string): string => {
   const seen = new Set<string>();

@@ -1,0 +1,171 @@
+import { expect } from "chai";
+import "mocha";
+import * as fs from "fs";
+import * as http from "http";
+import * as net from "net";
+import * as os from "os";
+import * as path from "path";
+import { createHash, randomBytes } from "crypto";
+import { AGENT_DEFAULTS, AgentConfig, HostAccess } from "../packages/agent/src/config";
+import { OwnerRole } from "../packages/agent/src/auth";
+import { PasskeyStore } from "../packages/agent/src/login";
+import { writePublicConfig } from "../packages/agent/src/publicconfig";
+import { AgentServer } from "../packages/agent/src/server";
+import { SoftAuthenticator } from "./helpers/soft-authenticator";
+import { parseActionWindows } from "../packages/agent/src/windows";
+
+const SEPARATE_USER: HostAccess = { uid: () => 1001, exists: () => true, canRead: (f) => f.endsWith("config.public.json"), canWrite: () => false, groups: () => ["al-agent"], platform: () => "linux", status: () => "Name:\tnode\nCapEff:\t0000000000000000\n" };
+
+/** Owner changes on a node of its own, so the counts of people start from one claimed owner */
+describe("Node agent owner chains", () => {
+  let dir = "";
+  let port = 0;
+  let agent: AgentServer;
+  let config: AgentConfig;
+  let offset = 0;
+  let calls = 0;
+  const SECRET = randomBytes(24).toString("base64url");
+  const a = new SoftAuthenticator("es256");
+  let aCookie = "";
+  let aHash = "";
+
+  const freePort = (): Promise<number> =>
+    new Promise((resolve) => {
+      const s = net.createServer().listen(0, "127.0.0.1", () => {
+        const p = (s.address() as any).port;
+        s.close(() => resolve(p));
+      });
+    });
+  const call = (urlPath: string, opts: { body?: any; cookie?: string } = {}): Promise<{ status: number; body: any; headers: http.IncomingHttpHeaders }> =>
+    new Promise((resolve, reject) => {
+      const text = opts.body === undefined ? undefined : JSON.stringify(opts.body);
+      const headers: Record<string, string> = { host: `localhost:${port}`, origin: `http://localhost:${port}`, "x-forwarded-for": `203.0.113.${(++calls % 250) + 1}` };
+      if (opts.cookie) headers.cookie = opts.cookie;
+      if (text !== undefined) {
+        headers["content-type"] = "application/json";
+        headers["content-length"] = String(Buffer.byteLength(text));
+      }
+      const req = http.request({ host: "127.0.0.1", port, path: urlPath, method: text === undefined ? "GET" : "POST", headers }, (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => {
+          const t = Buffer.concat(chunks).toString("utf8");
+          let body: any = t;
+          try {
+            body = JSON.parse(t);
+          } catch {
+            // not JSON
+          }
+          resolve({ status: res.statusCode!, body, headers: res.headers });
+        });
+      });
+      req.on("error", reject);
+      req.end(text);
+    });
+  const cookieOf = (r: { headers: http.IncomingHttpHeaders }) => String(r.headers["set-cookie"]?.[0] ?? "").split(";")[0];
+  const storeFile = () => path.join(dir, "agent", "passkeys.json");
+  const stored = (keyHash: string) => {
+    const s = new PasskeyStore(storeFile());
+    s.reload();
+    return s.owners().find((o) => o.keyHash === keyHash);
+  };
+  const approve = async (cookie: string, auth: SoftAuthenticator, body: any) => {
+    const begin = await call("/o/approve/begin", { body, cookie });
+    if (begin.status !== 200) return begin;
+    return call("/o/approve/finish", { body: { credential: auth.get(begin.body.publicKey) }, cookie });
+  };
+  /** Applies an approval after its cancel window */
+  const apply = async (id: string, cookie: string) => {
+    offset += 61_000;
+    try {
+      return await call("/o/approve/apply", { body: { id }, cookie });
+    } finally {
+      offset -= 61_000;
+    }
+  };
+  const newAuth = () => {
+    const x = new SoftAuthenticator("es256");
+    x.origin = a.origin;
+    x.rpId = "localhost";
+    return x;
+  };
+  const join = async (code: string, auth: SoftAuthenticator) => {
+    const begin = await call("/o/auth/invite/begin", { body: { code } });
+    const r = await call("/o/auth/invite/finish", { body: { code, credential: auth.create(begin.body.publicKey) } });
+    expect(r.status, JSON.stringify(r.body)).to.equal(200);
+    return { auth, cookie: cookieOf(r), keyHash: r.body.keyHash as string };
+  };
+  /** An invite begun by `by`, granted by `grant` when given, and applied by `by` */
+  const invite = async (by: { cookie: string; auth: SoftAuthenticator }, label: string, roles: OwnerRole[], grant?: { cookie: string; auth: SoftAuthenticator }) => {
+    let r = await approve(by.cookie, by.auth, { action: "owner.invite", target: label, params: { roles } });
+    if (grant) r = await approve(grant.cookie, grant.auth, { id: r.body.approval.id });
+    expect(r.body.approval?.state, JSON.stringify(r.body)).to.equal("approved");
+    const applied = await apply(r.body.approval.id, by.cookie);
+    expect(applied.status, JSON.stringify(applied.body)).to.equal(200);
+    return join(applied.body.inviteCode, newAuth());
+  };
+
+  beforeEach(async function () {
+    this.timeout(20000);
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-chains-"));
+    port = await freePort();
+    writePublicConfig({ build: 51300, dashboard: { enabled: true } }, path.join(dir, "owner", "config.public.json"));
+    fs.writeFileSync(path.join(dir, ".PID"), JSON.stringify({ activeledger: process.pid }));
+    a.origin = `http://localhost:${port}`;
+    a.rpId = "localhost";
+    config = {
+      ...AGENT_DEFAULTS,
+      enabled: true,
+      port,
+      nodeDir: dir,
+      node: "http://127.0.0.1:1",
+      rpId: "localhost",
+      origins: [`http://localhost:${port}`],
+      trustedProxies: ["127.0.0.1"],
+      claimHash: createHash("sha256").update(SECRET).digest("hex"),
+      enableTestNoop: true,
+    };
+    agent = new AgentServer(config, path.join(__dirname, "../packages/agent/src"), SEPARATE_USER, { now: () => Date.now() + offset });
+    await agent.listen();
+    const begin = await call("/o/auth/claim/begin", { body: { secret: SECRET, label: "A" } });
+    const finish = await call("/o/auth/claim/finish", { body: { secret: SECRET, credential: a.create(begin.body.publicKey) } });
+    aCookie = cookieOf(finish);
+    aHash = finish.body.keyHash;
+  });
+
+  afterEach(async () => {
+    await agent.close();
+  });
+
+  it("keeps an invitee counted as the person who invited it when the owner between them is removed", async function () {
+    this.timeout(20000);
+    const A = { cookie: aCookie, auth: a };
+    // A invites X with the owners role only; X invites N with approve, which A grants
+    const X = await invite(A, "X", ["owners"]);
+    const N = await invite(X, "N", ["approve"], A);
+    // The invite names the person X counts as, A, not X
+    expect(stored(N.keyHash)).to.include({ invitedBy: aHash, confirmedAt: null });
+    // As an older agent wrote it: N invited by X
+    new PasskeyStore(storeFile()).update((d) => void (d.owners.find((o) => o.keyHash === N.keyHash)!.invitedBy = X.keyHash));
+
+    const removal = await approve(A.cookie, A.auth, { action: "owner.remove", target: "X", params: { keyHash: X.keyHash } });
+    expect(removal.body.approval.state).to.equal("approved");
+    expect((await apply(removal.body.approval.id, A.cookie)).status).to.equal(200);
+    expect(stored(X.keyHash)).to.equal(undefined);
+    expect(stored(N.keyHash)).to.include({ invitedBy: aHash });
+
+    // A and N are one person: a threshold of two cannot be begun
+    config.approvalThresholds = { "test-noop": 2 };
+    const two = await call("/o/approve/begin", { body: { action: "test-noop", target: "node" }, cookie: A.cookie });
+    expect(two.status).to.equal(409);
+    expect(two.body.error).to.include("this node has 1");
+    // and N's grant does not make the two owners break-glass needs outside a window
+    config.approvalThresholds = {};
+    const today = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][new Date().getUTCDay()];
+    config.actionWindows = parseActionWindows({ timezone: "UTC", windows: [{ days: [today], hours: "00:00-00:01" }] });
+    const glass = await call("/o/approve/begin", { body: { action: "test-noop", target: "node", breakGlass: true }, cookie: A.cookie });
+    expect(glass.status).to.equal(409);
+    expect(glass.body.error).to.include("this node has 1");
+    config.actionWindows = undefined;
+  });
+});

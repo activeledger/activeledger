@@ -26,7 +26,7 @@ import { ActiveCrypto } from "@activeledger/activecrypto";
 import { AgentConfig } from "./config";
 import { AuditLog } from "./audit";
 import { OWNER_ROLES, OwnerRole, cleanLabel } from "./auth";
-import { INVITE_HOURS, OwnerLogin, PasskeyOwner, Reply, Session, peopleAmong } from "./login";
+import { INVITE_HOURS, OwnerLogin, PasskeyOwner, Reply, Session, peopleAmong, personOf } from "./login";
 import { CHALLENGE_APPROVE, b64url, clientDataChallenge } from "./webauthn";
 import { windowRefusal } from "./windows";
 
@@ -558,7 +558,7 @@ export class Approvals {
       }
     }
     if (record.action === "owner.invite") {
-      const invite = this.login.createInvite(record.target, record.params.roles as OwnerRole[], record.id, record.owners[0].keyHash, Number(record.params.hours ?? INVITE_HOURS.max));
+      const invite = this.login.createInvite(record.target, record.params.roles as OwnerRole[], record.id, personOf(this.login.owners(), record.owners[0].keyHash), Number(record.params.hours ?? INVITE_HOURS.max));
       if (!invite) return error(503, "too many invites open; wait for one to be used or to expire");
       result = { inviteCode: invite.code, inviteExpiresAt: invite.expiresAt };
     }

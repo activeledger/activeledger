@@ -321,9 +321,11 @@ describe("Node agent owner roles and invites", () => {
       const guest = newAuth();
       const joined = await join(applied.body.inviteCode, guest);
       expect(joined.body.roles).to.deep.equal(["read", "entry"]);
-      // Counted as the owner who began the invite until the host confirms it
-      const stored = JSON.parse(fs.readFileSync(storeFile(), "utf8")).owners.find((x: any) => x.keyHash === joined.body.keyHash);
-      expect(stored).to.include({ invitedBy: o.keyHash, confirmedAt: null });
+      // Counted as the person who began the invite (the owners owner, or its own inviter while it is unconfirmed) until the host confirms it
+      const owners = JSON.parse(fs.readFileSync(storeFile(), "utf8")).owners;
+      const stored = owners.find((x: any) => x.keyHash === joined.body.keyHash);
+      const beginner = owners.find((x: any) => x.keyHash === o.keyHash);
+      expect(stored).to.include({ invitedBy: beginner.confirmedAt ? o.keyHash : beginner.invitedBy, confirmedAt: null });
     });
 
     it("refuses invite hours outside 1 to 24 and roles it does not know", async () => {
