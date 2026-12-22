@@ -113,6 +113,16 @@ jobs:
         timeout-minutes: 20
         run: npm run test:network:divergence
 
+      # The same network race at build 51400, where nodes order contended
+      # transactions by umid: four overlapping transfers, one through each
+      # node, must leave no round diverged (about a minute)
+      - name: Live check, overlapping transfers at build 51400 leave every node level
+        timeout-minutes: 10
+        env:
+          DIVERGENCE_ONLY: "3"
+          AL_TEST_BUILD: "51400"
+        run: npm run test:network:divergence
+
       # Nodes configured as in containers: storage on 0.0.0.0 reached by a
       # host name, data folders made beforehand at 0775, and a namespace with
       # allowDatabases writing its custom databases through the egress guard
