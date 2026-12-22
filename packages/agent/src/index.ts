@@ -31,7 +31,9 @@ import { addOwner, normalisePem } from "./auth";
 import { AuditLog } from "./audit";
 import { PasskeyStore, confirmOwner } from "./login";
 import { AgentServer } from "./server";
-import { tlsInfo } from "./tls";
+import { X509Certificate } from "crypto";
+import { localCaFiles, mobileconfig, rotateLocalCa, tlsInfo } from "./tls";
+import { readPlainFile } from "./safefile";
 
 const USAGE = `activeagent: read-only node agent for the node owner
 
@@ -41,6 +43,8 @@ const USAGE = `activeagent: read-only node agent for the node owner
   activeagent owner-confirm <label> [--key-hash <hash>] [--config ...]
   activeagent audit-verify [--config ...]
   activeagent tls-info [--config ...]
+  activeagent tls-ca-export [--format pem|der|mobileconfig] [--out <file>] [--config ...]
+  activeagent tls-rotate-ca [--config ...]
 
 The agent is off unless "enabled": true is set in its config file.
 owner-add runs as the node user (sudo -u <node user>), never as root, and does not read the agent config.
@@ -120,6 +124,49 @@ const main = async (args: string[]): Promise<number> => {
       for (const line of tlsInfo(config.tls, nodePath(config, config.tls.dir), config.port)) console.log(line);
       return 0;
     }
+    case "tls-ca-export": {
+      // The local CA's certificate: public. Never its key
+      if (config.tls.mode !== "local-ca") {
+        console.error(`tls-ca-export needs tls.mode "local-ca" (it is "${config.tls.mode}")`);
+        return 2;
+      }
+      const format = flag(args, "format") ?? "pem";
+      if (!["pem", "der", "mobileconfig"].includes(format)) {
+        console.error("--format must be pem, der or mobileconfig");
+        return 2;
+      }
+      const { caCertFile } = localCaFiles(nodePath(config, config.tls.dir));
+      if (!fs.existsSync(caCertFile)) {
+        console.error("no local CA yet: the agent makes it at its first start with tls on");
+        return 1;
+      }
+      const caPem = readPlainFile(caCertFile);
+      const data = format === "pem" ? Buffer.from(caPem) : format === "der" ? new X509Certificate(caPem).raw : Buffer.from(mobileconfig(caPem, config.tls.hostnames[0]));
+      const out = flag(args, "out");
+      if (!out) {
+        process.stdout.write(data);
+        return 0;
+      }
+      // A new file only: never over an existing file or through a link
+      fs.writeFileSync(out, data, { mode: 0o644, flag: "wx" });
+      console.error(`wrote ${out} (${format}); CA SHA-256 fingerprint ${new X509Certificate(caPem).fingerprint256}`);
+      return 0;
+    }
+    case "tls-rotate-ca": {
+      if (config.tls.mode !== "local-ca") {
+        console.error(`tls-rotate-ca needs tls.mode "local-ca" (it is "${config.tls.mode}")`);
+        return 2;
+      }
+      if (process.geteuid?.() === 0) {
+        console.error("tls-rotate-ca must not run as root; run it as the agent's user: sudo -u al-agent activeagent tls-rotate-ca ...");
+        return 2;
+      }
+      const { material } = rotateLocalCa(config.tls, nodePath(config, config.tls.dir));
+      // The running agent takes it at SIGHUP or within the hour, and writes tls.ca to its audit log
+      console.log(`new local CA, SHA-256 fingerprint ${material.ca!.fingerprint}; new certificate ${material.fingerprint}`);
+      console.log("Reload the agent (systemctl kill -s HUP activeagent), then on every device remove the old CA of this node and trust the new one.");
+      return 0;
+    }
     case "start": {
       if (!config.enabled) {
         console.error('activeagent is off. Set "enabled": true in its config file to start it.');
@@ -134,11 +181,12 @@ const main = async (args: string[]): Promise<number> => {
       if (config.acceptSignatureV1) console.error("warning: acceptSignatureV1 is on; version 1 signatures are not bound to this agent and could be replayed to another");
       const tls = agent.tlsMaterial;
       if (tls) console.log(`tls ${tls.mode} certificate sha256 ${tls.fingerprint}, valid until ${tls.notAfter}`);
+      if (tls?.ca) console.log(`tls local CA sha256 ${tls.ca.fingerprint}, valid until ${tls.ca.notAfter}, certificate ${tls.ca.certFile}: activeagent tls-info shows how to trust it on a device`);
       console.log(`activeagent listening on ${tls ? `https://${agent.listenAddress()}, passkeys for ${config.origins.join(" ") || "none"}` : agent.listenAddress()}`);
       const stop = () => agent.close().then(() => process.exit(0));
       process.on("SIGINT", stop);
       process.on("SIGTERM", stop);
-      // The owner's certificate files are read again (renewed by certbot or another tool)
+      // The owner's certificate files are read again (renewed by certbot or another tool), or a rotated local CA taken
       process.on("SIGHUP", () => agent.checkTls(true));
       return -1;
     }

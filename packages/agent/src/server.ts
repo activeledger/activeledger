@@ -25,7 +25,7 @@ import * as fs from "fs";
 import * as http from "http";
 import * as https from "https";
 import * as path from "path";
-import { createHash, randomBytes } from "crypto";
+import { X509Certificate, createHash, randomBytes } from "crypto";
 import { ContractScope } from "@activeledger/activeutilities";
 import * as net from "net";
 import { ActiveCrypto } from "@activeledger/activecrypto";
@@ -40,7 +40,7 @@ import { HUB_LIMITS, HubLimits, LiveHub, UpstreamOpener, Viewer, storageUpstream
 import { PROXY_PREFIX, filterProxied, proxyTarget, storeGet } from "./proxy";
 import { readPlainFile } from "./safefile";
 import { nextOpening, windowOpen } from "./windows";
-import { TLS_CHECK_MS, TlsMaterial, loadTls, ownerFiles, selfSigned, systemdListenFd, tlsFilesChanged, tlsHosts, tlsLogin, tlsOn } from "./tls";
+import { TLS_CHECK_MS, TlsMaterial, loadTls, localCa, mobileconfig, ownerFiles, selfSigned, systemdListenFd, tlsFilesChanged, tlsHosts, tlsLogin, tlsOn } from "./tls";
 
 const STATUS_NAMES = ["unrecognised", "pairing", "recognised", "unstable", "stable"];
 
@@ -445,8 +445,9 @@ export class AgentServer {
     this.currentOwners();
     // The certificate is read or made before the port opens: one that cannot be used stops the start
     if (tlsOn(this.config.tls)) {
-      const { material, made } = loadTls(this.config.tls, nodePath(this.config, this.config.tls.dir));
+      const { material, made, caMade } = loadTls(this.config.tls, nodePath(this.config, this.config.tls.dir));
       this.tlsMaterial = material;
+      if (caMade) this.caAudit(caMade);
       if (made) this.tlsAudit("made", made);
     }
     const fd = systemdListenFd(this.env);
@@ -588,10 +589,23 @@ export class AgentServer {
     return `${host.includes(":") ? `[${host}]` : host}:${a?.port ?? this.config.port}`;
   }
 
+  /** A local CA made, in the audit log with its fingerprint (never its key), and said loudly: every device must trust it again */
+  private caAudit(reason: string): void {
+    const ca = this.tlsMaterial!.ca!;
+    const detail = `CA sha256 ${ca.fingerprint}; valid until ${ca.notAfter}; devices must trust it; ${reason}`;
+    try {
+      this.audit.append({ owner: { label: "agent", keyHash: null }, action: "tls.ca", result: "made", detail: detail.slice(0, 400) });
+    } catch {
+      // The log line below still says it
+    }
+    console.error(`NEW LOCAL CA for HTTPS: ${detail}. Every device must trust this CA, and should remove an older one of this node: activeagent tls-info shows how.`);
+  }
+
   /** A certificate made, reloaded or refused, in the audit log with its fingerprint; never the key */
   private tlsAudit(result: string, reason: string): void {
     const m = this.tlsMaterial!;
-    const detail = `${reason}; sha256 ${m.fingerprint}; valid until ${m.notAfter}`;
+    // Fingerprints first: the audit log keeps 256 characters of a detail
+    const detail = m.ca ? `sha256 ${m.fingerprint}; issued by local CA sha256 ${m.ca.fingerprint}; valid until ${m.notAfter}; ${reason}` : `${reason}; sha256 ${m.fingerprint}; valid until ${m.notAfter}`;
     try {
       this.audit.append({ owner: { label: "agent", keyHash: null }, action: "tls.certificate", result, detail: detail.slice(0, 400) });
     } catch {
@@ -612,13 +626,17 @@ export class AgentServer {
     const m = this.tlsMaterial;
     const server = this.server as https.Server | undefined;
     if (!m || !server) return;
-    if (m.mode === "self-signed") {
+    if (m.mode === "self-signed" || m.mode === "local-ca") {
       try {
-        const { material, made } = selfSigned(this.config.tls, nodePath(this.config, this.config.tls.dir));
-        if (!made && material.fingerprint === m.fingerprint) return;
+        const dir = nodePath(this.config, this.config.tls.dir);
+        const { material, made, caMade }: ReturnType<typeof localCa> = m.mode === "local-ca" ? localCa(this.config.tls, dir) : selfSigned(this.config.tls, dir);
+        const caChanged = material.ca?.fingerprint !== m.ca?.fingerprint;
+        if (!made && !caMade && !caChanged && material.fingerprint === m.fingerprint) return;
         server.setSecureContext({ cert: material.certPem, key: material.keyPem });
         this.tlsMaterial = material;
-        this.tlsAudit("made", made ?? "changed on disk");
+        // A CA replaced by tls-rotate-ca shows here as changed on disk
+        if (caMade || caChanged) this.caAudit(caMade ?? "changed on disk (tls-rotate-ca)");
+        if (made || material.fingerprint !== m.fingerprint) this.tlsAudit("made", made ?? "changed on disk");
       } catch (e: any) {
         console.error(`tls certificate not renewed: ${String(e?.message ?? e).slice(0, 300)}`);
       }
@@ -853,6 +871,20 @@ export class AgentServer {
     }
 
     const pathname = url.split("?")[0];
+    // The local CA's certificate: public, unauthenticated, over this HTTPS listener in local-ca mode only. Fetched over a
+    // connection the device does not trust yet, so the fingerprint from tls-info on the host is what proves it
+    const ca = this.tlsMaterial?.ca;
+    if (ca && method === "GET" && (pathname === "/ca.crt" || pathname === "/ca.mobileconfig")) {
+      const crt = pathname === "/ca.crt";
+      const body = crt ? new X509Certificate(ca.certPem).raw : Buffer.from(mobileconfig(ca.certPem, this.config.tls.hostnames[0]));
+      res.writeHead(200, {
+        ...SECURITY_HEADERS,
+        "Content-Type": crt ? "application/x-x509-ca-cert" : "application/x-apple-aspen-config",
+        "Content-Disposition": `attachment; filename="${crt ? "node-ca.crt" : "node-ca.mobileconfig"}"`,
+      });
+      res.end(body);
+      return;
+    }
     const ui = UI_FILES[pathname];
     if (ui && method === "GET") {
       const file = path.join(this.uiDir, "ui", ui);

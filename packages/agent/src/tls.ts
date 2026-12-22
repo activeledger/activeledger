@@ -24,18 +24,21 @@
 import * as fs from "fs";
 import * as net from "net";
 import * as path from "path";
-import { X509Certificate, createPrivateKey } from "crypto";
+import { X509Certificate, createHash, createPrivateKey } from "crypto";
 import { readPlainFile, writePlainFile } from "./safefile";
-import { makeSelfSigned } from "./x509";
+import { constraintsPermit, makeLeaf, makeLocalCa, makeSelfSigned, nameConstraintsOf } from "./x509";
 
 /**
  * HTTPS served by the agent itself. Where the certificate comes from is
- * `mode`: "off" (plain HTTP, loopback only), "self-signed" (made by the
- * agent in `dir` and renewed by it), or "files" (a certificate and key the
- * owner supplies, from certbot, Caddy or a private CA). Further sources
- * (ACME in the agent, a private CA helper) would be further modes.
+ * `mode`: "off" (plain HTTP, loopback only), "local-ca" (a small CA the agent
+ * makes in `dir`, limited by name constraints to the configured names, which
+ * the owner trusts once on each device; it signs the server certificate),
+ * "self-signed" (a certificate made by the agent in `dir`, for a network the
+ * owner controls, checked by fingerprint), or "files" (a certificate and key
+ * the owner supplies, from certbot, Caddy or another CA). Further sources
+ * (ACME in the agent) would be further modes.
  */
-export type TlsMode = "off" | "self-signed" | "files";
+export type TlsMode = "off" | "local-ca" | "self-signed" | "files";
 
 export interface TlsConfig {
   mode: TlsMode;
@@ -46,19 +49,28 @@ export interface TlsConfig {
   /** "files" mode: absolute paths of the certificate (chain) and key, PEM */
   certFile: string;
   keyFile: string;
-  /** "self-signed" mode: where the agent keeps its certificate and key, relative to the node folder */
+  /** "local-ca" and "self-signed" modes: where the agent keeps its certificates and keys, relative to the node folder */
   dir: string;
+  /**
+   * "local-ca" mode: "keep" (default) stores the CA's key in `dir` (0600), so
+   * the server certificate is renewed each year from the same CA and devices
+   * trust it once; "discard" never writes it, so every renewal or name change
+   * makes a new CA that each device must trust again.
+   */
+  caKey: "keep" | "discard";
 }
 
-export const TLS_DEFAULTS: TlsConfig = { mode: "off", hostnames: [], addresses: [], certFile: "", keyFile: "", dir: "agent/tls" };
+export const TLS_DEFAULTS: TlsConfig = { mode: "off", hostnames: [], addresses: [], certFile: "", keyFile: "", dir: "agent/tls", caKey: "keep" };
 
-const MODES: TlsMode[] = ["off", "self-signed", "files"];
+const MODES: TlsMode[] = ["off", "local-ca", "self-signed", "files"];
 const KEYS = Object.keys(TLS_DEFAULTS);
 const HOSTNAME = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/;
 const MAX_NAMES = 16;
 
-/** A self-signed certificate is made again when it has less than this left */
+/** A self-signed or local-CA server certificate is made again when it has less than this left */
 export const RENEW_BEFORE_MS = 30 * 86_400_000;
+/** A local CA is replaced (devices must trust the new one) when it has less than this left */
+export const CA_RENEW_BEFORE_MS = 60 * 86_400_000;
 /** How often the certificate is checked while the agent runs (renewal, or changed files) */
 export const TLS_CHECK_MS = 60 * 60 * 1000;
 
@@ -89,6 +101,8 @@ export const tlsConfigRefusal = (raw: unknown): string | undefined => {
     if (t[k] !== undefined && typeof t[k] !== "string") return `tls.${k} must be a string`;
   }
   if (t.dir === "") return "tls.dir must not be empty";
+  if (t.caKey !== undefined && t.caKey !== "keep" && t.caKey !== "discard") return 'tls.caKey must be "keep" or "discard"';
+  if (t.caKey === "discard" && mode !== "local-ca") return "tls.caKey is used in local-ca mode only";
   if (mode !== "off" && !hostnames.length) return "tls.hostnames must name at least one host name when tls is on";
   if (mode === "files") {
     for (const k of ["certFile", "keyFile"]) {
@@ -137,6 +151,15 @@ export const tlsLogin = (tls: TlsConfig, port: number): { rpId: string; origins:
   return { rpId, origins };
 };
 
+/** The local CA behind a "local-ca" certificate: public */
+export interface LocalCaInfo {
+  certPem: string;
+  /** SHA-256 of the CA certificate, colon hex: what a device's certificate details show */
+  fingerprint: string;
+  notAfter: string;
+  certFile: string;
+}
+
 /** What the agent serves and shows: never the key */
 export interface TlsMaterial {
   mode: Exclude<TlsMode, "off">;
@@ -152,6 +175,8 @@ export interface TlsMaterial {
   keyFile: string;
   /** Size, inode and times of both files: a change is noticed by comparing these */
   stamp: string;
+  /** "local-ca" mode: the CA that signed the certificate */
+  ca?: LocalCaInfo;
 }
 
 const fileStamp = (files: string[]) =>
@@ -168,6 +193,9 @@ const fileStamp = (files: string[]) =>
 
 /** The paths of the agent's own certificate and key in `dir` */
 export const selfSignedFiles = (dir: string) => ({ certFile: path.join(dir, "cert.pem"), keyFile: path.join(dir, "key.pem") });
+
+/** The paths of the local CA's certificate (public) and key in `dir` */
+export const localCaFiles = (dir: string) => ({ caCertFile: path.join(dir, "ca.pem"), caKeyFile: path.join(dir, "ca.key") });
 
 const material = (mode: TlsMaterial["mode"], certPem: string, keyPem: string, certFile: string, keyFile: string): TlsMaterial => {
   const leaf = new X509Certificate(certPem);
@@ -191,10 +219,18 @@ const keyModeRefusal = (file: string): string | undefined => {
   return st.mode & 0o077 ? `the key file (${file}) is readable or writable by group or others (mode ${(st.mode & 0o777).toString(8)}); it must be 0600 or 0400` : undefined;
 };
 
-/** Why a reused self-signed certificate must be made again, or undefined when it can be kept */
-const renewReason = (certPem: string, keyPem: string, tls: TlsConfig, now: number): string | undefined => {
+/**
+ * Why a reused certificate must be made again, or undefined when it can be
+ * kept: `issuer` is the local CA that must have signed it, or undefined for a
+ * self-signed one.
+ */
+const renewReason = (certPem: string, keyPem: string, tls: TlsConfig, now: number, issuer?: X509Certificate): string | undefined => {
   const leaf = new X509Certificate(certPem);
   if (!leaf.checkPrivateKey(createPrivateKey(keyPem))) return "the key does not match the certificate";
+  if (issuer) {
+    if (!leaf.checkIssued(issuer) || !leaf.verify(issuer.publicKey)) return "the certificate is not signed by the local CA";
+    if (Date.parse(leaf.validTo) > Date.parse(issuer.validTo)) return "the certificate outlives the local CA";
+  } else if (leaf.issuer !== leaf.subject || !leaf.verify(leaf.publicKey)) return "the certificate is not self-signed";
   if (Date.parse(leaf.validFrom) > now) return "the certificate is not valid yet";
   if (Date.parse(leaf.validTo) - now < RENEW_BEFORE_MS) return "the certificate expires within 30 days";
   const names = (leaf.subjectAltName ?? "").split(", ").filter(Boolean);
@@ -236,6 +272,172 @@ export const selfSigned = (tls: TlsConfig, dir: string, now = Date.now()): { mat
     writePlainFile(certFile, made.certPem, 0o600);
   }
   return { material: material("self-signed", readPlainFile(certFile), readPlainFile(keyFile), certFile, keyFile), made: reason };
+};
+
+/** Why the stored local CA cannot sign for the configured names, or undefined when it can (its key is judged apart) */
+const caReason = (caPem: string, tls: TlsConfig, now: number): string | undefined => {
+  const ca = new X509Certificate(caPem);
+  if (!ca.ca || ca.issuer !== ca.subject || !ca.verify(ca.publicKey)) return "the stored CA certificate is not a self-signed CA";
+  if (Date.parse(ca.validFrom) > now) return "the local CA is not valid yet";
+  if (Date.parse(ca.validTo) - now < CA_RENEW_BEFORE_MS) return "the local CA expires within 60 days";
+  const nc = nameConstraintsOf(caPem);
+  if (!nc || !constraintsPermit(nc, tls.hostnames, tls.addresses)) return "the local CA's name constraints do not permit the configured hostnames or addresses";
+  return undefined;
+};
+
+/**
+ * The agent's local CA and the server certificate it signed, in `dir`.
+ *
+ * - The CA (`ca.pem`, public, 0644) is kept while it is a CA valid for more
+ *   than 60 days whose name constraints permit every configured name;
+ *   otherwise a new one is made (`caMade` says why): every device must then
+ *   trust the new one.
+ * - Its key (`ca.key`, 0600) is written only when `tls.caKey` is "keep";
+ *   with "discard" it is used once and dropped (a stale `ca.key` is removed).
+ * - The server certificate (`cert.pem`, `key.pem`, 0600) is kept while it
+ *   matches its key, was signed by the CA, covers exactly the configured
+ *   names and has more than 30 days left; otherwise a new one is signed by
+ *   the CA (`made` says why), which needs the CA's key: with none kept (or a
+ *   kept one that cannot be used) a new CA is made for it.
+ */
+export const localCa = (tls: TlsConfig, dir: string, now = Date.now()): { material: TlsMaterial; made?: string; caMade?: string } => {
+  ownFolder(dir);
+  const { certFile, keyFile } = selfSignedFiles(dir);
+  const { caCertFile, caKeyFile } = localCaFiles(dir);
+  const keep = tls.caKey !== "discard";
+  let caPem: string | undefined;
+  let caKeyPem: string | undefined;
+  let caMade: string | undefined;
+  try {
+    caPem = readPlainFile(caCertFile);
+    caMade = caReason(caPem, tls, now);
+  } catch (e: any) {
+    caMade = fs.existsSync(caCertFile) ? `the stored CA certificate could not be used (${String(e?.message ?? e).slice(0, 120)})` : "no local CA yet";
+  }
+  let made: string | undefined = caMade ? "a new local CA" : undefined;
+  if (!made) {
+    try {
+      made = renewReason(readPlainFile(certFile), readPlainFile(keyFile), tls, now, new X509Certificate(caPem!));
+      if (!made) made = keyModeRefusal(keyFile);
+    } catch (e: any) {
+      made = fs.existsSync(certFile) || fs.existsSync(keyFile) ? `the stored certificate could not be used (${String(e?.message ?? e).slice(0, 120)})` : "no certificate yet";
+    }
+  }
+  if (made && !caMade) {
+    // A new server certificate needs the CA's key
+    if (!keep) caMade = "the CA key is not kept (tls.caKey is discard), so a new certificate needs a new CA";
+    else {
+      try {
+        const refusal = keyModeRefusal(caKeyFile);
+        if (refusal) throw new Error(refusal);
+        caKeyPem = readPlainFile(caKeyFile);
+        if (!new X509Certificate(caPem!).checkPrivateKey(createPrivateKey(caKeyPem))) throw new Error("it does not match the CA certificate");
+      } catch (e: any) {
+        caMade = `the CA key cannot be used (${String(e?.message ?? e).slice(0, 160)})`;
+        caKeyPem = undefined;
+      }
+    }
+  }
+  if (caMade) {
+    const ca = makeLocalCa({ hostnames: tls.hostnames, addresses: tls.addresses, now: new Date(now) });
+    caPem = ca.certPem;
+    caKeyPem = ca.keyPem;
+    if (keep) writePlainFile(caKeyFile, ca.keyPem, 0o600);
+    writePlainFile(caCertFile, ca.certPem, 0o644);
+  }
+  if (!keep) fs.rmSync(caKeyFile, { force: true });
+  if (made) {
+    const leaf = makeLeaf({ hostnames: tls.hostnames, addresses: tls.addresses, now: new Date(now), caCertPem: caPem!, caKeyPem: caKeyPem! });
+    writePlainFile(keyFile, leaf.keyPem, 0o600);
+    writePlainFile(certFile, leaf.certPem, 0o600);
+  }
+  // Dropped here: the CA's key is not held in memory past this call
+  caKeyPem = undefined;
+  const m = material("local-ca", readPlainFile(certFile), readPlainFile(keyFile), certFile, keyFile);
+  m.ca = caInfo(readPlainFile(caCertFile), caCertFile);
+  return { material: m, made, caMade };
+};
+
+const caInfo = (certPem: string, certFile: string): LocalCaInfo => {
+  const ca = new X509Certificate(certPem);
+  return { certPem, fingerprint: ca.fingerprint256, notAfter: new Date(ca.validTo).toISOString(), certFile };
+};
+
+/**
+ * Replaces the local CA and the certificate it signed, whatever their state
+ * (`activeagent tls-rotate-ca`): after a CA key may have leaked, or to start
+ * again. Every device must then trust the new CA, and should remove the old.
+ */
+export const rotateLocalCa = (tls: TlsConfig, dir: string, now = Date.now()): { material: TlsMaterial; caMade?: string; made?: string } => {
+  ownFolder(dir);
+  const { caCertFile, caKeyFile } = localCaFiles(dir);
+  fs.rmSync(caKeyFile, { force: true });
+  fs.rmSync(caCertFile, { force: true });
+  const r = localCa(tls, dir, now);
+  return { ...r, caMade: "replaced on request (tls-rotate-ca)" };
+};
+
+/** A UUID-shaped text taken from a hash, so the same CA gives the same profile */
+const uuidFrom = (hex: string) => `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`.toUpperCase();
+
+const xmlText = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+/**
+ * An unsigned Apple configuration profile (.mobileconfig) that installs the
+ * local CA's certificate as a root (payload com.apple.security.root, the DER
+ * in its data): for iPad, iPhone and macOS. Installing it is not enough on
+ * iOS: full trust is then switched on in Settings.
+ */
+export const mobileconfig = (caPem: string, hostname: string): string => {
+  const ca = new X509Certificate(caPem);
+  const hash = createHash("sha256").update(ca.raw).digest("hex");
+  const name = xmlText(ca.subject.replace(/^CN=/, ""));
+  const host = xmlText(hostname);
+  const b64 = ca.raw.toString("base64").replace(/(.{52})/g, "$1\n\t\t\t").trimEnd();
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+\t<key>PayloadContent</key>
+\t<array>
+\t\t<dict>
+\t\t\t<key>PayloadCertificateFileName</key>
+\t\t\t<string>activeledger-local-ca.cer</string>
+\t\t\t<key>PayloadContent</key>
+\t\t\t<data>
+\t\t\t${b64}
+\t\t\t</data>
+\t\t\t<key>PayloadDescription</key>
+\t\t\t<string>The certificate authority of the Activeledger node at ${host}. It can sign certificates for this node's own names only.</string>
+\t\t\t<key>PayloadDisplayName</key>
+\t\t\t<string>${name}</string>
+\t\t\t<key>PayloadIdentifier</key>
+\t\t\t<string>org.activeledger.node-ca.${hash.slice(0, 16)}.cert</string>
+\t\t\t<key>PayloadType</key>
+\t\t\t<string>com.apple.security.root</string>
+\t\t\t<key>PayloadUUID</key>
+\t\t\t<string>${uuidFrom(hash.slice(32))}</string>
+\t\t\t<key>PayloadVersion</key>
+\t\t\t<integer>1</integer>
+\t\t</dict>
+\t</array>
+\t<key>PayloadDescription</key>
+\t<string>Lets this device open the dashboard of the Activeledger node at ${host} over HTTPS without a warning. Check that the SHA-256 fingerprint ${ca.fingerprint256} is the one activeagent tls-info prints on the node's host before you trust it.</string>
+\t<key>PayloadDisplayName</key>
+\t<string>${name}</string>
+\t<key>PayloadIdentifier</key>
+\t<string>org.activeledger.node-ca.${hash.slice(0, 16)}</string>
+\t<key>PayloadRemovalDisallowed</key>
+\t<false/>
+\t<key>PayloadType</key>
+\t<string>Configuration</string>
+\t<key>PayloadUUID</key>
+\t<string>${uuidFrom(hash)}</string>
+\t<key>PayloadVersion</key>
+\t<integer>1</integer>
+</dict>
+</plist>
+`;
 };
 
 /**
@@ -305,9 +507,9 @@ export const ownerFiles = (tls: TlsConfig, now = Date.now()): TlsMaterial => {
   return material("files", certPem, keyPem, tls.certFile, tls.keyFile);
 };
 
-/** The certificate for the configured mode; `dir` is the self-signed folder, already resolved */
-export const loadTls = (tls: TlsConfig, dir: string, now = Date.now()): { material: TlsMaterial; made?: string } =>
-  tls.mode === "files" ? { material: ownerFiles(tls, now) } : selfSigned(tls, dir, now);
+/** The certificate for the configured mode; `dir` is the agent's tls folder, already resolved */
+export const loadTls = (tls: TlsConfig, dir: string, now = Date.now()): { material: TlsMaterial; made?: string; caMade?: string } =>
+  tls.mode === "files" ? { material: ownerFiles(tls, now) } : tls.mode === "local-ca" ? localCa(tls, dir, now) : selfSigned(tls, dir, now);
 
 /** True when the files behind `m` changed since it was read */
 export const tlsFilesChanged = (m: TlsMaterial): boolean => fileStamp([m.certFile, m.keyFile]) !== m.stamp;
@@ -333,6 +535,38 @@ export const systemdListenFd = (env: NodeJS.ProcessEnv = process.env, pid: numbe
   return SD_LISTEN_FDS_START;
 };
 
+/** The local CA part of tls-info: where its certificate is, its fingerprint, and how to install it on a device */
+const caInfoLines = (tls: TlsConfig, dir: string, port: number): string[] => {
+  const { caCertFile, caKeyFile } = localCaFiles(dir);
+  if (!fs.existsSync(caCertFile)) return ["", "no local CA yet: the agent makes it at its first start with tls on"];
+  const ca = new X509Certificate(readPlainFile(caCertFile));
+  const left = Math.floor((Date.parse(ca.validTo) - Date.now()) / 86_400_000);
+  const nc = nameConstraintsOf(ca.toString());
+  const url = `https://${hostWithPort(tls.hostnames[0], port)}`;
+  return [
+    "",
+    `local CA: ${ca.subject.replace(/^CN=/, "")}`,
+    `CA certificate (public): ${caCertFile}`,
+    `CA key: ${tls.caKey === "discard" ? "not kept (tls.caKey discard): each renewal makes a new CA" : `${caKeyFile} (0600; keep it secret)`}`,
+    `CA made: ${new Date(ca.validFrom).toISOString()}`,
+    `CA valid until: ${new Date(ca.validTo).toISOString()} (${left} days)`,
+    `CA may sign for: ${nc ? [...nc.dns, ...nc.ip.map((r) => (r.address.length === 4 ? [...r.address].join(".") : r.address.toString("hex").replace(/(.{4})(?!$)/g, "$1:")))].join(", ") : "anything (no name constraints)"}`,
+    `CA SHA-256 fingerprint: ${ca.fingerprint256}`,
+    "",
+    "Trust this CA once on each device (iPad, phone, laptop); then the page opens with no warning.",
+    "1. Export the CA certificate on this host:",
+    "     activeagent tls-ca-export --format mobileconfig --out node-ca.mobileconfig   (iPad, iPhone, Mac)",
+    "     activeagent tls-ca-export --format der --out node-ca.crt                     (Android, Windows)",
+    "     activeagent tls-ca-export --format pem --out node-ca.pem                     (Linux, Firefox)",
+    "2. Move the file to the device by a channel you control: AirDrop, USB, your own file share.",
+    `   The agent also serves it at ${url}/ca.crt and ${url}/ca.mobileconfig, but that download`,
+    "   comes over a connection the device does not trust yet: anyone in the middle can swap it.",
+    "3. Before you trust it, compare the CA's SHA-256 fingerprint on the device with the one above, all of it.",
+    "4. Install and trust it: see the dashboard guide, 'Reaching it from another device'.",
+    `If a device trusts an older CA of this node (another fingerprint), remove that one and trust this one.`,
+  ];
+};
+
 /**
  * What `activeagent tls-info` prints: the names, the certificate's validity
  * and SHA-256 fingerprint, the page's URL, and how to check the fingerprint
@@ -343,7 +577,7 @@ export const tlsInfo = (tls: TlsConfig, dir: string, port: number): string[] => 
   const certFile = tls.mode === "files" ? tls.certFile : selfSignedFiles(dir).certFile;
   const lines = [`mode: ${tls.mode}`, `hostnames: ${tls.hostnames.join(", ")}`, `addresses: ${tls.addresses.join(", ") || "none"}`, `certificate: ${certFile}`];
   if (!fs.existsSync(certFile)) {
-    lines.push(tls.mode === "self-signed" ? "no certificate yet: the agent makes it at its first start with tls on" : "the certificate file is not there");
+    lines.push(tls.mode === "files" ? "the certificate file is not there" : "no certificate yet: the agent makes it at its first start with tls on");
     return lines;
   }
   const leaf = new X509Certificate(readPlainFile(certFile));
@@ -360,5 +594,6 @@ export const tlsInfo = (tls: TlsConfig, dir: string, port: number): string[] => 
     "above, all of it. Then compare it with the fingerprint at the foot of the sign-in page."
   );
   if (tls.mode === "self-signed") lines.push("The agent makes a new certificate 30 days before this one expires, or when the hostnames change; the fingerprint then changes.");
+  if (tls.mode === "local-ca") lines.push(...caInfoLines(tls, dir, port));
   return lines;
 };
