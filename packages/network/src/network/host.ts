@@ -1334,6 +1334,7 @@ export class Host extends Home {
 
     Host.checkTrustedProxies();
     warnAdminTokenNeeded();
+    Host.checkCors();
     const buildNotice = Host.transactionIdBuildNotice(ActiveOptions.get<number>("build", 0));
     if (buildNotice) ActiveLogger.warn(buildNotice);
 
@@ -3952,20 +3953,53 @@ export class Host extends Home {
   }
 
   /**
+   * The usable origins of the `CORS` list in the configuration, normalised
+   * (trimmed, lower case, no trailing "/"). A missing key, or a list with no
+   * usable entry, counts as ["*"]; entries that are not text are not used.
+   *
+   * @private
+   * @static
+   * @returns {{ allowed: string[]; unused: unknown[]; empty: boolean }}
+   */
+  private static corsList(): { allowed: string[]; unused: unknown[]; empty: boolean } {
+    const configured = ActiveOptions.get<any>("CORS", null) ?? ["*"];
+    const entries: unknown[] = Array.isArray(configured) ? configured : [configured];
+    const usable = entries.filter((o): o is string => typeof o === "string" && o.trim() !== "");
+    const unused = entries.filter((o) => !usable.includes(o as string));
+    const allowed = usable.map((o) => o.trim().replace(/\/+$/, "").toLowerCase());
+    return allowed.length ? { allowed, unused, empty: false } : { allowed: ["*"], unused, empty: true };
+  }
+
+  /**
+   * Warns at start about `CORS` entries that are not used, and about a list
+   * with no usable entry (which keeps "*").
+   *
+   * @static
+   * @returns {string[]} the warnings logged
+   */
+  public static checkCors(): string[] {
+    const { unused, empty } = Host.corsList();
+    const warnings = unused.map(
+      (entry) => `CORS entry ${JSON.stringify(entry)} is not an origin and is not used`
+    );
+    if (empty) warnings.push('CORS lists no origin, so every origin is allowed ("*"); list the origins to allow, or ["*"]');
+    for (const warning of warnings) ActiveLogger.warn(warning);
+    return warnings;
+  }
+
+  /**
    * The Access-Control-Allow-Origin to answer with, from the `CORS` list in
-   * the configuration: "*" while the list holds "*" (the default), else the
-   * request's Origin when it is listed, else "" (no header).
+   * the configuration: "*" while the list holds "*" (the default) or no
+   * usable entry, else the request's Origin when it is listed, else ""
+   * (no header).
    *
    * @param {string} [origin] the request's Origin header
    * @returns {string}
    */
   public static corsOrigin(origin?: string): string {
-    const configured = ActiveOptions.get<any>("CORS", null) ?? ["*"];
-    const plain = (o: unknown) =>
-      typeof o === "string" ? o.trim().replace(/\/+$/, "").toLowerCase() : "";
-    const allowed = (Array.isArray(configured) ? configured : [configured]).map(plain);
+    const { allowed } = Host.corsList();
     if (allowed.includes("*")) return "*";
-    return origin && allowed.includes(plain(origin)) ? origin : "";
+    return origin && allowed.includes(origin.trim().replace(/\/+$/, "").toLowerCase()) ? origin : "";
   }
 
   /**

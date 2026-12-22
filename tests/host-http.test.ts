@@ -279,6 +279,26 @@ describe("Host HTTP listener (Activeledger)", () => {
       expect(preflight.headers["access-control-allow-methods"]).to.equal("GET, POST");
     });
 
+    it("keeps * and warns at start for an empty list or one with no usable origin", async () => {
+      const Host = host.constructor;
+      for (const value of [[], [5, null], [""]]) {
+        ActiveOptions.set("CORS", value);
+        const reply = await request("GET", "/a/locks/check", undefined, { Origin: "https://app.example" });
+        expect(reply.headers["access-control-allow-origin"], JSON.stringify(value)).to.equal("*");
+        expect(Host.checkCors().join(" "), JSON.stringify(value)).to.contain("lists no origin");
+      }
+    });
+
+    it("ignores entries that are not origins, with a warning, and uses the rest", async () => {
+      const Host = host.constructor;
+      ActiveOptions.set("CORS", [42, "https://app.example"]);
+      expect(Host.checkCors()).to.deep.equal(["CORS entry 42 is not an origin and is not used"]);
+      const reply = await request("GET", "/a/locks/check", undefined, { Origin: "https://app.example" });
+      expect(reply.headers["access-control-allow-origin"]).to.equal("https://app.example");
+      ActiveOptions.set("CORS", ["*"]);
+      expect(Host.checkCors()).to.deep.equal([]);
+    });
+
     it("sends no allowance for an Origin that is not listed, or no Origin", async () => {
       ActiveOptions.set("CORS", ["https://app.example"]);
       for (const headers of [{ Origin: "https://elsewhere.example" }, {}]) {
