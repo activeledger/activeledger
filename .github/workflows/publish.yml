@@ -96,12 +96,32 @@ jobs:
       - name: Build all packages
         run: npm run build
 
+      # The updater installs the engine and the agent only from the
+      # npm-shrinkwrap.json inside their tarballs (see
+      # docs/design/2026-12-21-release-shrinkwrap.md). The agent's is made
+      # first: the engine depends on the agent, so the engine's shrinkwrap
+      # must pin the agent tarball that already holds the agent's shrinkwrap.
+      # Made after the version is set (set-version.mjs also updates
+      # package-lock.json, which the script reads) and after the build, so
+      # the packed bytes are the ones npm publish uploads below.
+      - name: Make the engine and agent shrinkwraps
+        run: |
+          set -eu
+          packed="$RUNNER_TEMP/packed"
+          rm -rf "$packed" && mkdir -p "$packed"
+          npm pack --workspaces --pack-destination "$packed" > /dev/null
+          node scripts/make-shrinkwrap.mjs --package packages/agent --packed "$packed" | tee "$RUNNER_TEMP/shrinkwrap.txt"
+          (cd packages/agent && npm pack --pack-destination "$packed" > /dev/null)
+          node scripts/make-shrinkwrap.mjs --package packages/activeledger --packed "$packed" --report "$RUNNER_TEMP/git-pins.json" | tee -a "$RUNNER_TEMP/shrinkwrap.txt"
+          { echo '### npm-shrinkwrap.json sha256 (for the catalog)'; echo '```'; cat "$RUNNER_TEMP/shrinkwrap.txt"; echo '```'; echo '### GitHub archives pinned by sha512 (not published)'; echo '```json'; cat "$RUNNER_TEMP/git-pins.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
       # Last gate before anything leaves the runner. A tarball missing its
       # entry point cannot be unpublished once it is on npm - 4.5.11, 4.5.12
       # and 4.5.13 are all permanently broken because of one missing `files`
-      # field - so this fails the release instead.
+      # field - so this fails the release instead. --require-shrinkwrap also
+      # fails it when the engine or the agent would ship without one.
       - name: Check every package ships its entry points
-        run: node scripts/check-package-contents.mjs
+        run: node scripts/check-package-contents.mjs --require-shrinkwrap
 
       - name: Publish to GitHub Packages
         run: npm publish --workspaces --access public --registry https://npm.pkg.github.com/
@@ -295,3 +315,14 @@ jobs:
           else
             gh release create "$TAG" --title "$TAG" --generate-notes
           fi
+
+      # Last, so a failure here does not stop the GitHub Release above: the
+      # packages are already published by now. A mismatch means a sibling
+      # was published with other bytes than the ones the shrinkwrap pins:
+      # that engine or agent release cannot be installed by the updater and
+      # must not be put in a catalog.
+      - name: Check the shrinkwraps against what npmjs serves
+        if: ${{ env.NPM_TOKEN_SET == 'true' }}
+        run: |
+          node scripts/make-shrinkwrap.mjs --verify packages/agent/npm-shrinkwrap.json
+          node scripts/make-shrinkwrap.mjs --verify packages/activeledger/npm-shrinkwrap.json

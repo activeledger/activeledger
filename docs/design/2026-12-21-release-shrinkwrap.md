@@ -1,6 +1,6 @@
 # Shrinkwraps in engine and agent releases
 
-Status: proposal for the publish workflow; the script and the check are in the tree, the workflow is not changed yet.
+Status: the script, the check and the publish workflow steps below are in the tree; the first release made with them is 5.15.1 or later. `scripts/set-version.mjs` also sets the workspace versions in `package-lock.json`, which the script reads.
 
 ## Why
 
@@ -13,7 +13,7 @@ The updater (`packages/updater`) installs `@activeledger/activeledger` and `@act
 - `scripts/check-package-contents.mjs --require-shrinkwrap` fails when an updater-managed package has no shrinkwrap. Without the flag it only lists them, so ordinary CI is unchanged. A shrinkwrap that exists is always checked: shipped by npm, for the package's own name and version, every dependency https with sha512.
 - `npm-shrinkwrap.json` is in the `files` list of both packages, and ignored by git (`packages/.gitignore`): it is made per release, never committed.
 
-## Proposed steps for `.github/workflows/publish.yml`
+## Steps in `.github/workflows/publish.yml`
 
 `release.yml` only bumps, tags and calls `publish.yml`; building and publishing happen there, so the steps go there. After "Build all packages", replacing the "Check every package ships its entry points" step:
 
@@ -38,7 +38,7 @@ The updater (`packages/updater`) installs `@activeledger/activeledger` and `@act
         run: node scripts/check-package-contents.mjs --require-shrinkwrap
 ```
 
-And after "Verify every package reached npmjs":
+And at the end of the job, after "Create GitHub Release" (the packages are published by then, so a failure here does not hold back the GitHub Release):
 
 ```yaml
       - name: Check the shrinkwraps against what npmjs serves

@@ -75,4 +75,26 @@ for (const dir of readdirSync("packages")) {
   touched.push(manifest);
 }
 
+// package-lock.json records the same versions and sibling ranges for each
+// workspace package. npm ci tolerates them being stale, but
+// scripts/make-shrinkwrap.mjs builds a release's npm-shrinkwrap.json from the
+// lockfile and refuses one that disagrees with package.json.
+if (existsSync("package-lock.json")) {
+  const lock = readJson("package-lock.json");
+  lock.version = version;
+  if (lock.packages?.[""]) lock.packages[""].version = version;
+  for (const dir of readdirSync("packages")) {
+    const entry = lock.packages?.[`packages/${dir}`];
+    if (!entry || !workspaceNames.has(entry.name)) continue;
+    entry.version = version;
+    for (const field of ["dependencies", "devDependencies", "peerDependencies"]) {
+      for (const name of Object.keys(entry[field] ?? {})) {
+        if (workspaceNames.has(name)) entry[field][name] = version;
+      }
+    }
+  }
+  writeJson("package-lock.json", lock);
+  touched.push("package-lock.json");
+}
+
 console.log(`Set ${version} across ${touched.length} manifests`);
