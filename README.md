@@ -156,9 +156,58 @@ The audit finds `eval`, hard-coded secrets, time and randomness inside a vote (w
 | The explorer | A browser view of a node's own database (ledger data read only by default), at `/_explorer` on its storage port. [Guide](docs/guide/operate/explorer.md) |
 | Leader mode | A stream written by one client at a time can commit as soon as the node that owns it votes yes. [Guide](docs/guide/operate/nodes.md#leader-mode) |
 | `activehybrid` | Light followers of the ledger that do not vote. [Guide](docs/guide/hybrid/index.md) |
-| `activeagent` (preview) | A read-only local dashboard agent for the node owner: status, peers, sync, live transactions and a database browser, reached through an SSH tunnel. Off unless enabled. [Guide](packages/agent/README.md) |
+| Node dashboard | `activeagent` serves a page for the owner of a node: status, peers, a live feed and a read-only database browser, with passkey sign-in and HTTPS from a local CA. `activeupdate` installs updates the owners approve. Off unless enabled. [Below](#node-dashboard) |
 | `activerestore` | Heals a node that fell behind or came up empty. |
 | SDKs | [JavaScript](https://activeledger.github.io/activeledger/sdks/js/), [Python](https://activeledger.github.io/activeledger/sdks/python/), [Go](https://activeledger.github.io/activeledger/sdks/go/), [JVM](https://activeledger.github.io/activeledger/sdks/jvm/), [C#](https://activeledger.github.io/activeledger/sdks/csharp/), [Rust](https://activeledger.github.io/activeledger/sdks/rust/), [PHP](https://activeledger.github.io/activeledger/sdks/php/), [Dart](https://activeledger.github.io/activeledger/sdks/dart/), [Swift](https://activeledger.github.io/activeledger/sdks/swift/) |
+
+## Node dashboard
+
+![The node dashboard's Status page, with test data](docs/guide/assets/dashboard/status-desktop-dark.png)
+
+A web page for the owner of a node, served by a small program next to it, `activeagent` (`@activeledger/activeagent`).
+It shows whether the node is up, its version and build, role, neighbours, store sizes, memory and disk, a log summary,
+a live feed of transactions and a read-only browser of the node's own databases. It works on a desktop, a tablet or a
+phone. A second program, `activeupdate` (`@activeledger/activeupdate`), installs engine and agent updates that the
+owners approve in the page.
+
+- **Off by default.** Nothing runs until you set `dashboard.enabled` in the node's config and start the agent.
+- **Owner-signed.** Owners sign in with a passkey (face, fingerprint or device code), or a key kept in the browser.
+  The first owner claims the node with a one-time code; more owners join by invite. Every request is checked and
+  written to a hash-chained audit log.
+- **HTTPS with a local CA.** The agent can make its own small certificate authority, limited to the node's own names
+  and addresses. You trust it once on each device and the page opens with no warning, with no domain or proxy needed.
+  Or keep it on loopback and use an SSH tunnel.
+- **Updates with signed approvals.** The updater installs only releases from a catalog signed by keys you pin, and
+  only after the owners approve that exact release with a passkey (two owners if you set it). It checks each approval
+  itself and switches back on its own if the node does not come up.
+- **Install wizard.** A page that runs only in your browser asks about your node and gives you one command that sets
+  up the agent and the updater on a Linux host with systemd.
+
+Neither program is part of the node or runs as root. The agent cannot read the node's key or `config.json`, and
+nothing in the page writes to the node or its databases.
+
+Quick start:
+
+1. Install and start a node as usual, then read [What the dashboard is](docs/guide/dashboard/index.md).
+2. Open the [install wizard](docs/guide/dashboard/wizard/index.html), answer its questions and write down the claim code.
+3. Run the command it gives you on the node's host (try `--dry-run` first), or follow [Turn it on](docs/guide/dashboard/enable.md) by hand.
+4. Trust the agent's CA on your device: [Reaching it from another device](docs/guide/dashboard/remote.md).
+5. Open the page, enter the claim code and create your passkey: [Sign-in and approvals](docs/guide/dashboard/signin.md).
+
+Limits, plainly:
+
+- The installer has been tested with stand-in commands and the wizard in headless Chromium only, not yet on a real
+  systemd host. It sets up services on Linux with systemd only; on Windows it writes the configuration only, and
+  there is nothing for macOS yet.
+- The local-CA install steps for iPad, iPhone, Android, macOS and Windows are written but untested; HTTPS was tested
+  with OpenSSL, Node and Chromium on Linux.
+- The passkey sign-in code has not had its own outside security review. Until it has, keep the page on a private
+  network or behind an SSH tunnel, with `allowFrom` set, and not on a public address.
+- A phone's passkey prompt does not show what is being approved: check the component, version and hash in the page.
+- Health checks after an update read the engine's JSON log lines, which are opt-in (`log.format` `"json"`).
+
+More: [What it can and cannot do](docs/guide/dashboard/security.md), [Updates](docs/guide/dashboard/updates.md),
+[`packages/agent`](packages/agent/README.md) and [`packages/updater`](packages/updater/README.md).
 
 ## Documentation
 
@@ -217,16 +266,6 @@ activeledger hybrid allow <key>     # let a hybrid register (or: hybrid enable o
 On a network of more than one node the change needs more than half of the nodes to sign it
 (`--out <file>`, then `hybrid sign <file>` on the others and `hybrid submit <file>`). See
 [Set up and run a hybrid](docs/guide/hybrid/run.md).
-
-### Node dashboard (preview)
-
-`@activeledger/activeagent` is a read-only local agent for the owner of a node. It shows status, version and build,
-role, peers, sync, store, resources, a redacted config, a log summary, a live transaction feed grouped by transaction
-and a read-only database browser. It is off unless `dashboard.enabled` is set, listens on loopback only and is reached
-through an SSH tunnel. Requests are signed with the owner's key and every request is written to a hash-chained audit
-log. This is a preview: there is no TLS, passkey login or update support yet.
-Browser state saved by earlier unreleased builds under plain keys is not migrated, so those browsers see the setup screen again. See
-[packages/agent/README.md](packages/agent/README.md).
 
 ### Pruning old data
 
