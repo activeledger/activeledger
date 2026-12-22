@@ -12,7 +12,8 @@
 - The agent's step-up approvals sign every field the updater acts on, and login and approval challenges carry their
   own prefix.
 - The agent can serve HTTPS itself (`tls` in `agent.json`, off by default): with a self-signed certificate it makes and
-  renews (`"self-signed"`, no domain or other tool needed; browsers warn and the owner checks the fingerprint), or with
+  renews (`"self-signed"`, no domain or other tool needed, for a network the owner controls only: browsers warn and
+  the owner checks the certificate in the browser against `tls-info`), or with
   a certificate and key the owner supplies (`"files"`). New command `activeagent tls-info`; the certificate's
   fingerprint is shown at the foot of the sign-in and Status pages. It can take port 443 from a systemd socket.
 

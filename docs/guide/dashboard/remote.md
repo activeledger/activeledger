@@ -2,7 +2,7 @@
 
 How to open the dashboard from a tablet or phone without an SSH tunnel. There are two ways:
 
-- **The agent serves HTTPS itself** (next release). The quick start: the agent makes its own self-signed certificate, so you need no domain and no other program. Browsers warn about it; you check its fingerprint once. See [HTTPS from the agent](#https-from-the-agent).
+- **The agent serves HTTPS itself** (next release). On a network you control (your LAN or your own VPN), the quick start has the agent make its own self-signed certificate, so you need no domain and no other program; browsers warn, and you check the certificate yourself. On any address others can reach, use a certificate your devices already trust instead. See [HTTPS from the agent](#https-from-the-agent).
 - **A reverse proxy with TLS** in front of the agent, which stays on loopback. See [The shape](#the-shape) below.
 
 !!! warning "Next release, and not yet for the open internet"
@@ -17,12 +17,15 @@ How to open the dashboard from a tablet or phone without an SSH tunnel. There ar
 | `tls.mode` | Certificate | For |
 |---|---|---|
 | `"off"` (default) | none: plain HTTP, loopback only | the SSH tunnel |
-| `"self-signed"` | made by the agent, kept in `agent/tls/` | the quick start: no domain, no other tool |
-| `"files"` | a certificate and key you supply | certbot, Caddy, or your own private CA |
+| `"self-signed"` | made by the agent, kept in `agent/tls/` | the quick start on a network you control (LAN, your own VPN) only: no domain, no other tool |
+| `"files"` | a certificate and key you supply | any address others can reach: certbot, Caddy, or your own private CA installed on each device |
 
 An existing config with no `tls` section is `"off"`: nothing changes until you add one. The agent has no ACME client: to get a public certificate, run certbot (or another tool) yourself and use `"files"`.
 
 ### Turn it on (self-signed)
+
+!!! warning "A network you control only"
+    Self-signed is for a LAN or a VPN you run, where nobody else is on the path between your device and the node. For an address others can reach, use [your own certificate](#your-own-certificate-files). See [What "self-signed" means here](#what-self-signed-means-here).
 
 1. Pick the name you will type on the tablet, such as `node.lan`, and make it resolve to the node's host on your network: an entry in your router's DNS, or in the device's hosts file where it has one. Passkeys need a name; an IP address alone gives HTTPS but no passkeys.
 2. Add to `/etc/activeledger/agent.json`, with the node host's private address:
@@ -44,7 +47,7 @@ An existing config with no `tls` section is `"off"`: nothing changes until you a
     sudo -u al-agent activeagent tls-info --config /etc/activeledger/agent.json
     ```
 
-4. Open `https://node.lan:5265/` on the tablet. The browser warns that the connection is not private. Before you go on, open the certificate's details from the warning (or the address bar) and compare its SHA-256 fingerprint with the one `tls-info` printed, all of it. If they match, go on (in Chrome, **Advanced**, then **Proceed**). The sign-in page shows the fingerprint again at its foot.
+4. Open `https://node.lan:5265/` on the tablet. The browser warns that the connection is not private. Before you go on, open the certificate's details **from the browser's own warning or address bar** and compare its SHA-256 fingerprint with the one `tls-info` printed, all of it. If they match, go on (in Chrome, **Advanced**, then **Proceed**). The sign-in page also shows a fingerprint at its foot, but that comes from whoever answered and is no proof: compare the browser's.
 5. Claim the node with your passkey, as in [Claim the node](signin.md#claim-the-node-the-first-owner).
 
 The agent then listens on `192.168.1.10:5265` only. With `rpId` empty, the passkey settings follow `tls`: the first hostname is the rp id, and the origins are `https://<name>:<port>` for it and the names under it. Set `rpId` and `origins` yourself only when the page is reached on another port, for example through a port forward.
@@ -61,11 +64,15 @@ Any other key in `tls`, a wrong type, or a name that is not a lower-case DNS nam
 
 ### What "self-signed" means here
 
-Be clear about what the quick start gives you:
+**Use `"self-signed"` only on a network you control: your own LAN, or a VPN you run.** For any address that can be reached from other networks (the internet, a shared office or hotel network, a mobile network), use a certificate the device already trusts: `"files"` with a public certificate, or with one from your own private CA installed on the device.
 
-- **Browsers warn.** No browser trusts the certificate, so every new device shows a warning first. The connection is encrypted, but only checking the fingerprint tells you it is this node and not someone in between. Check it on the first visit from each device. If you skip that, someone on your network could show you their own page.
+Why:
+
+- **Nothing checks the certificate for you.** No browser trusts a self-signed certificate, so it warns, and you decide to go on. Anyone on the network path between your device and the node (a shared Wi-Fi, a compromised router, someone who can change DNS answers) can present a certificate of their own at that moment. The browser shows the same kind of warning either way.
+- **The fingerprint on the page proves nothing.** The sign-in and Status pages show a fingerprint at their foot. That page comes from whoever answered, so someone in the middle shows their own fingerprint there, or yours. It is a convenience for comparing, not proof. The only check that counts is the browser's own certificate details (from the warning or the address bar), compared with what `activeagent tls-info` prints on the host, over a channel you trust (an SSH session, the host's console).
+- **What a successful interception can do.** Whoever sits in the middle sees the session and can show you any page. If you then approve something, your passkey tap can be used for an action you did not intend, for example an `owner.invite` that enrols the attacker as an owner. A passkey cannot be copied this way, and the [`owner-confirm`](signin.md#invites-more-owners) step on the host stops an enrolled owner from counting as a second person, but the attacker can still read what you read and act within what your approval allows.
 - **What we tested.** In headless Chromium, after clicking through the warning, the page counted as secure and a passkey was created and used against the real claim flow; the same held when the certificate was trusted on the command line. Passkeys after a click-through are a browser's choice, not a standard.
-- **iPad and iPhone Safari have not been tested.** Safari may refuse passkeys on a page whose certificate it does not trust, even after you go on past the warning. If it does, use `"files"` with a certificate the iPad trusts: a public one (certbot), or one from your own private CA installed on the iPad as a profile and trusted in **Settings > General > About > Certificate Trust Settings**.
+- **iPad and iPhone Safari have not been tested.** Safari may refuse passkeys on a page whose certificate it does not trust, even after you go on past the warning. If it does, use `"files"` with a certificate the iPad trusts: a public one (certbot), or one from your own private CA installed on the iPad as a profile and trusted in **Settings > General > About > Certificate Trust Settings**. That is also the right setup for any address others can reach.
 - **No HSTS.** The agent does not send `Strict-Transport-Security` with a self-signed certificate, so a browser is never locked out when the certificate changes.
 - **The certificate's key** is in `agent/tls/key.pem` (mode 0600, in a 0700 folder owned by `al-agent`). Anyone who can read it can pretend to be this page.
 

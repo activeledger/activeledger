@@ -220,7 +220,7 @@ The agent can serve HTTPS itself (`tls`), so a tablet reaches it with no proxy, 
 - Origin checks accept only `https` on a configured name and port. The session cookie stays `Secure`; `trustedProxies` is unchanged.
 - Port 443 without root: systemd socket activation (`LISTEN_PID`, `LISTEN_FDS=1`, fd 3); the socket's address is judged as `host` would be.
 - `activeagent tls-info` prints the names, validity, fingerprint and URL; the fingerprint is printed at start, and `/o/auth/state` and `/o/status` carry `certificateFingerprint`, shown at the foot of the sign-in and Status pages. `/o/hello` is unchanged.
-- A self-signed certificate makes browsers warn: check the fingerprint on first visit. Chromium created and used a passkey after a click-through in a headless test; iPad and iPhone Safari are not tested.
+- Self-signed is for a network the owner controls (LAN, own VPN) only. Browsers warn, and anyone on the network path can present their own certificate behind the same warning; the fingerprint the page shows comes from whoever answered and is a convenience, not proof. Check the certificate in the browser's own details against `tls-info` on the host. For any address others can reach, use `"files"` with a certificate the device trusts (public CA, or a private CA installed on the device). Chromium created and used a passkey after a click-through in a headless test; iPad and iPhone Safari are not tested.
 
 ### Behind a TLS proxy
 
