@@ -206,4 +206,29 @@ describe("Node agent owner chains", () => {
       await new Promise((resolve) => updater.close(resolve));
     }
   });
+
+  it("refuses an owner change that leaves fewer people with approve than an owner change needs", async function () {
+    this.timeout(20000);
+    const A = { cookie: aCookie, auth: a };
+    const B = await invite(A, "B", ["approve"]);
+    new PasskeyStore(storeFile()).update((d) => void (d.owners.find((o) => o.keyHash === B.keyHash)!.confirmedAt = new Date().toISOString()));
+    config.approvalThresholds = { "owner.invite": 2 };
+    try {
+      for (const body of [
+        { action: "owner.roles", target: "B", params: { keyHash: B.keyHash, roles: ["read"] } },
+        { action: "owner.remove", target: "B", params: { keyHash: B.keyHash } },
+      ]) {
+        const r = await call("/o/approve/begin", { body, cookie: A.cookie });
+        expect(r.status).to.equal(409);
+        expect(r.body.error).to.equal("this would leave 1 person with the approve role, and an owner change needs 2");
+      }
+      // A change that keeps both approvers is not refused
+      const keeps = await call("/o/approve/begin", { body: { action: "owner.roles", target: "B", params: { keyHash: B.keyHash, roles: ["approve", "update"] } }, cookie: A.cookie });
+      expect(keeps.status, JSON.stringify(keeps.body)).to.equal(200);
+    } finally {
+      config.approvalThresholds = {};
+    }
+    // With no owner-change threshold above one, the same change can be begun
+    expect((await call("/o/approve/begin", { body: { action: "owner.remove", target: "B", params: { keyHash: B.keyHash } }, cookie: A.cookie })).status).to.equal(200);
+  });
 });

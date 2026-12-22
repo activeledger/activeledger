@@ -263,7 +263,9 @@ export class Approvals {
    * Why an owner change cannot be made to the owners as they are now: the
    * target must be a passkey owner, and at least one owner must keep
    * `approve` and one `owners`, so the node is never left with no one who
-   * can approve or manage owners from the dashboard.
+   * can approve or manage owners from the dashboard; nor may it leave fewer
+   * people with `approve` than the highest threshold set for an owner
+   * change (unless there were fewer already).
    */
   public ownerChangeRefusal(action: string, params: Record<string, unknown>): string | undefined {
     if (action !== "owner.remove" && action !== "owner.roles") return undefined;
@@ -274,6 +276,14 @@ export class Approvals {
     if (action === "owner.roles") after.push(params.roles as OwnerRole[]);
     if (!after.some((r) => r.includes("approve"))) return "this would leave no owner with the approve role";
     if (!after.some((r) => r.includes("owners"))) return "this would leave no owner with the owners role";
+    // Nor with fewer people holding approve than an owner change needs, so the dashboard can still invite and change owners
+    const needed = Math.max(1, ...OWNER_ACTIONS.map((a) => this.config.approvalThresholds?.[a] ?? 1));
+    const left = owners
+      .filter((o) => o.keyHash !== target.keyHash)
+      .map((o) => ({ ...o, invitedBy: o.invitedBy === target.keyHash && !o.confirmedAt ? personOf(owners, target.keyHash) : o.invitedBy }));
+    if (action === "owner.roles") left.push({ ...target, roles: params.roles as OwnerRole[] });
+    const people = peopleAmong(left, left.filter((o) => o.roles.includes("approve")).map((o) => o.keyHash));
+    if (people < needed && people < this.approvers()) return `this would leave ${people} ${people === 1 ? "person" : "people"} with the approve role, and an owner change needs ${needed}`;
     return undefined;
   }
 
