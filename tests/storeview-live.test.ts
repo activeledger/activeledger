@@ -168,11 +168,10 @@ describe("Live in node mode (the node's store view)", () => {
         f.row(`umid:${ms + 9},${UMID_B}`, JSON.stringify({ revsOut: { [STREAM2]: "1-a" } }));
         const off = live.read(liveSince(`since=${start}`)!, false) as any;
         expect(off.rows).to.deep.equal([{ id: `umid:${ms + 9},${UMID_B}`, doc: { revsOut: { [STREAM2]: 1 } } }]);
-        expect(off.hiddenVolatile).to.equal(rows.length);
+        expect(off).to.not.have.property("hiddenVolatile");
         expect(JSON.stringify(off)).to.not.match(/volatile"|:volatile|PAN-/);
         const on = live.read(liveSince(`since=${start}`)!, true) as any;
         expect(on.rows).to.have.length(rows.length + 1);
-        expect(on.hiddenVolatile).to.equal(undefined);
         const text = JSON.stringify(on.rows);
         expect(text.split(":volatile").length - 1).to.equal(6);
         // Event data stays on the node either way
@@ -448,7 +447,7 @@ describe("Live in node mode (the node's store view)", () => {
         showVolatile = false;
         off = await ask(start);
         expect(off.rows).to.deep.equal([]);
-        expect(off.hiddenVolatile).to.equal(6);
+        expect(off).to.not.have.property("hiddenVolatile");
         expect(JSON.stringify(off)).to.not.include("volatile\"").and.not.include(":volatile").and.not.include(SECRET_VALUE);
         // And through the agent's hub, as a viewer gets it
         const hub = new LiveHub(viewUpstream((p) => nodeViewGet(base, SECRET, p), () => "activeledgerevents", 100), () => false);

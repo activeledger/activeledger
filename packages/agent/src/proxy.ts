@@ -162,9 +162,10 @@ export const filterProxied = (kind: "dbs" | "info" | "list" | "doc", body: any, 
   if (kind === "dbs" && Array.isArray(body)) return body.filter((n) => !named(n));
   if (kind === "list" && body && Array.isArray(body.rows)) {
     const rows = body.rows.filter((r: any) => !(named(r?._id) || named(r?.id) || named(r?.key)));
-    // In node mode the node has already kept volatile rows back and says how many
-    const before = Number.isInteger(body.hiddenVolatile) && body.hiddenVolatile > 0 ? body.hiddenVolatile : 0;
-    return { ...body, rows: redact(rows, names), ...(volatile ? {} : { hiddenVolatile: before + body.rows.length - rows.length }) };
+    // Volatile rows are not counted (a count for a narrow range would say whether one exists): the store's own
+    // totals for the range go too while volatile data is not shown, and a count from an older node is dropped
+    const { hiddenVolatile: _count, total_rows, offset, ...rest } = body;
+    return { ...rest, ...(volatile && total_rows !== undefined ? { total_rows } : {}), ...(volatile && offset !== undefined ? { offset } : {}), rows: redact(rows, names) };
   }
   if (kind === "doc") return redact(body, names);
   return body;

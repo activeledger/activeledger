@@ -433,7 +433,9 @@ describe("Node agent, slice 2 views", () => {
 
     it("takes volatile rows and database names out unless the node shows them", () => {
       const body = { rows: [{ _id: "s1" }, { _id: "s1:volatile" }, { id: "s2", key: "s2" }] };
-      expect(filterProxied("list", body, false)).to.deep.equal({ rows: [{ _id: "s1" }, { id: "s2", key: "s2" }], hiddenVolatile: 1 });
+      // Not counted, and a count an older node sent is dropped
+      expect(filterProxied("list", body, false)).to.deep.equal({ rows: [{ _id: "s1" }, { id: "s2", key: "s2" }] });
+      expect(filterProxied("list", { ...body, hiddenVolatile: 3 }, false)).to.deep.equal({ rows: [{ _id: "s1" }, { id: "s2", key: "s2" }] });
       expect(filterProxied("list", body, true)).to.deep.equal(body);
       expect(filterProxied("dbs", ["a", "volatile-db"], false)).to.deep.equal(["a"]);
     });
@@ -595,7 +597,7 @@ describe("Node agent, slice 2 views", () => {
       const list = await request("/o/db/activeledger/_all_docs?include_docs=true&limit=9999");
       expect(list.status).to.equal(200);
       expect(list.body.rows.map((r: any) => r._id)).to.deep.equal(["s1"]);
-      expect(list.body.hiddenVolatile).to.equal(1);
+      expect(list.body).to.not.have.property("hiddenVolatile");
       expect(storeHits.pop()).to.include(`limit=${MAX_LIST_ROWS}`);
       expect((await request("/o/db/activeledger/s1")).body._id).to.equal("s1");
       expect((await request("/o/db/activeledger/nothere")).status).to.equal(404);

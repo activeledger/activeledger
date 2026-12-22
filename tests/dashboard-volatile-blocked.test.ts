@@ -164,7 +164,11 @@ describe("Volatile data is blocked from the dashboard unless the node exposes it
       expect(read).to.be.at.least(20);
       const page = await get(a, "/o/db/activeledger/_all_docs?include_docs=true&limit=200");
       expect(page.text).to.include(STREAM).and.include("acct-1");
-      expect(JSON.parse(page.text).hiddenVolatile).to.equal(2);
+      // Not counted: a count for a narrow range would say whether a volatile document exists
+      expect(JSON.parse(page.text)).to.not.have.property("hiddenVolatile");
+      const narrow = await get(a, `/o/db/activeledger/_all_docs?startkey=${enc(JSON.stringify(`${STREAM}:u`))}&endkey=${enc(JSON.stringify(`${STREAM}:w`))}`);
+      expect(JSON.parse(narrow.text).rows).to.deep.equal([]);
+      expect(JSON.parse(narrow.text)).to.not.have.any.keys("hiddenVolatile", "total_rows", "offset");
       // Live while rows naming volatile data are written
       const watched = await get(a, "/o/live", 3500, async () => {
         await sleep(1200);

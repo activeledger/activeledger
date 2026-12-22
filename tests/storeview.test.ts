@@ -107,11 +107,11 @@ describe("Node store view for the dashboard agent", () => {
     for (const p of ["activeledger/s1%3Avolatile", `activeledger/_all_docs?startkey=${encodeURIComponent('"s1:volatile"')}`, `activeledger/_all_docs?endkey=${encodeURIComponent(JSON.stringify('s1:vo"latile'))}`]) {
       const a = await view.handle(signed(p));
       expect(a.status, p).to.equal(403);
-      expect(body(a).error).to.equal("volatile data is hidden on this node");
+      expect(body(a).error).to.equal("volatile data is blocked on this node");
     }
     const page = body(await view.handle(signed("activeledger/_all_docs?include_docs=true")));
     expect(page.rows.map((r: any) => r.id)).to.deep.equal(["s1", "s1:stream"]);
-    expect(page.hiddenVolatile).to.equal(1);
+    expect(page).to.not.have.property("hiddenVolatile");
     expect(JSON.stringify(page)).to.not.include("local");
     const shown = make({ volatile: true });
     expect((await shown.handle(signed("activeledger/s1%3Avolatile"))).status).to.equal(200);

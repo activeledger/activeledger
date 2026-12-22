@@ -312,7 +312,7 @@ async function exLoad() {
   $("ex-rows").innerHTML = rows.length
     ? rows.map((x, i) => `<tr>${td("Id", `<button type="button" class="link mono" data-row="${i}" title="${esc(x.id)}">${esc(short(String(x.id)))}</button>`)}${td("Revision", esc(x.doc?._rev ?? ""), "mono muted")}${td("Fields", esc(Object.keys(x.doc || {}).filter((k) => !k.startsWith("_")).slice(0, 5).join(", ")), "muted")}</tr>`).join("")
     : `<tr><td colspan="3" class="muted">No rows.</td></tr>`;
-  $("ex-note").textContent = r.body.hiddenVolatile ? `${r.body.hiddenVolatile} volatile rows hidden on this page.` : "";
+  $("ex-note").textContent = "";
   $("ex-prev").disabled = ex.page === 0;
   $("ex-next").disabled = !more;
 }

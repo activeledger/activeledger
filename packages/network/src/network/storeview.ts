@@ -256,16 +256,17 @@ export class StoreView {
     if (segs[1] === "_all_docs") {
       const options = listOptions(req.query);
       if ("error" in options) return { status: 400, body: options };
-      if (named(options.startkey) || named(options.endkey)) return { status: 403, body: { error: "volatile data is hidden on this node" } };
+      if (named(options.startkey) || named(options.endkey)) return { status: 403, body: { error: "volatile data is blocked on this node" } };
       const rows = options.include_docs ? await this.pageOfDocs(db, options) : await db.allDocs(options).then((page: any) => (Array.isArray(page?.rows) ? page.rows : []));
       if (rows === null) return { status: 502, body: { error: "answer too large" } };
       const kept = rows.filter((r: any) => !(named(r?.id) || named(r?.key) || named(r?._id) || named(r?.doc?._id)));
-      return { status: 200, body: { rows: kept, ...(volatile ? {} : { hiddenVolatile: rows.length - kept.length }) } };
+      // Not counted: a count for a narrow range would say whether a volatile document exists
+      return { status: 200, body: { rows: kept } };
     }
     if (req.query) return { status: 400, body: { error: "no query is accepted here" } };
     const id = segs[1];
     if (!documentId(id)) return { status: 400, body: { error: "not a document id" } };
-    if (named(id)) return { status: 403, body: { error: "volatile data is hidden on this node" } };
+    if (named(id)) return { status: 403, body: { error: "volatile data is blocked on this node" } };
     const doc = await db.get(id).catch(() => undefined);
     // The store answers a missing id with a marker ({ notFound: true }), not a document
     if (!doc || typeof doc !== "object" || doc.error || typeof doc._id !== "string") return { status: 404, body: { error: "not_found" } };
@@ -475,20 +476,16 @@ export class StoreViewLive {
     const rows: Array<{ id: string; doc: Record<string, unknown> }> = [];
     let bytes = 0;
     let last = since.seq;
-    let hiddenVolatile = 0;
     for (const r of after) {
       if (rows.length >= STOREVIEW_LIVE_PAGE || bytes > STOREVIEW_LIVE_PAGE_BYTES) break;
       last = r.seq;
       // Blocked, not masked: a row that names volatile data anywhere does not leave the node
-      if (!volatile && r.volatile) {
-        hiddenVolatile++;
-        continue;
-      }
+      if (!volatile && r.volatile) continue;
       const row = { id: r.id, doc: r.doc };
       bytes += Buffer.byteLength(JSON.stringify(row));
       rows.push(row);
     }
-    return { cursor: `${this.epoch}-${last}`, rows, ...state, ...(last < this.seq ? { more: true } : {}), ...(missed ? { missed } : {}), ...(volatile ? {} : { hiddenVolatile }) };
+    return { cursor: `${this.epoch}-${last}`, rows, ...state, ...(last < this.seq ? { more: true } : {}), ...(missed ? { missed } : {}) };
   }
 
   /** Closes the stream and drops the rows */

@@ -112,11 +112,11 @@ Volatile data is what a stream keeps outside the ledger's consensus, in `<stream
 
 | Dashboard path | With `exposeVolatile` off |
 |---|---|
-| Explorer: a page of a database (`_all_docs`, with or without documents, any range, either direction) | Volatile rows are left out. The page says only how many (a bare number) |
+| Explorer: a page of a database (`_all_docs`, with or without documents, any range, either direction) | Volatile rows are left out and not counted (a count for a narrow range would say whether a volatile document exists). In direct mode the store's own `total_rows` and `offset` for the range are dropped too |
 | Explorer: one document | A volatile id, in any case or encoding, is refused with 403 before the store is asked |
 | Explorer: search, by id or by range | As the two rows above: a range naming volatile data is refused, and a range that covers it comes back without it |
 | Explorer: the list of databases, and each database's size | Only the node's three databases. Sizes are totals that include volatile documents, as bare numbers |
-| Live | In node mode, a row that names volatile data anywhere (its id, an event's name, contract or phase, a resend target, a stream a commit wrote) is not sent by the node; the tab counts nothing for it. In direct mode the agent takes those names out and shows `[volatile hidden]` in their place. Event data is never sent in either mode |
+| Live | In node mode, a row that names volatile data anywhere (its id, an event's name, contract or phase, a resend target, a stream a commit wrote) is not sent by the node, and not counted. This is decided on the whole text before anything is cut; a commit with a stream name too long to keep, or a row too large to read (over 64 KiB), is kept back too. In direct mode the agent takes those names out (checking the whole text before it shortens a label) and shows `[volatile hidden]` in their place. Event data is never sent in either mode |
 | The audit log, and `/o/audit` | A refused request is logged with each part of its path that names volatile data replaced by `[blocked]`. No values are ever logged |
 | Status, locks, sync, logs, config, connections, transactions, owners, updates, entry | Counts and settings only. None of them carries a document, an id from the store, or a log line |
 | Error messages | They name the setting or the reason, never an id or a value from the store |
