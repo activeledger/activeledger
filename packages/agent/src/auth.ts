@@ -27,7 +27,36 @@ import { randomBytes } from "crypto";
 import { readPlainFile } from "./safefile";
 import { ActiveCrypto } from "@activeledger/activecrypto";
 
-export type OwnerRole = "read" | "approve";
+/**
+ * What an owner may do. `read` (shown as "view") is every read route; `entry`
+ * copies this node's neighbourhood entry; `update` proposes, starts and
+ * cancels updates and rollbacks; `approve` grants approvals and is the only
+ * role counted towards a threshold; `owners` begins invites, removals and
+ * role changes, and lists owners and invites. Every change still needs the
+ * approval threshold of owners with `approve`.
+ */
+export type OwnerRole = "read" | "entry" | "update" | "approve" | "owners";
+export const OWNER_ROLES: OwnerRole[] = ["read", "entry", "update", "approve", "owners"];
+
+/**
+ * The owners and passkeys files carry `rolesVersion: 2` once written with the
+ * roles above. A file without it was written when the only roles were `read`
+ * and `approve`, when every owner could copy the entry and `approve` could
+ * also run updates and invite owners: its roles are read with those rights
+ * added, so an existing owner keeps what it could do.
+ */
+export const ROLES_VERSION = 2;
+
+/** An owner's roles as stored (`legacy`: from a file without ROLES_VERSION), in OWNER_ROLES order */
+export const cleanRoles = (raw: unknown, legacy: boolean): OwnerRole[] => {
+  const given = new Set<string>((Array.isArray(raw) ? raw : ["read"]).filter((r) => typeof r === "string"));
+  if (legacy) {
+    for (const r of ["entry", "update", "owners"]) given.delete(r);
+    if (given.has("read")) given.add("entry");
+    if (given.has("approve")) ["update", "owners"].forEach((r) => given.add(r));
+  }
+  return OWNER_ROLES.filter((r) => given.has(r));
+};
 
 /** An owner key pinned on this node */
 export interface Owner {
@@ -60,6 +89,7 @@ export const loadOwners = (file: string): Owner[] => {
   if (!fs.existsSync(file)) return [];
   const raw = JSON.parse(readPlainFile(file));
   const list: any[] = Array.isArray(raw?.owners) ? raw.owners : [];
+  const legacy = raw?.rolesVersion !== ROLES_VERSION;
   return list
     .filter((o) => o && typeof o.publicPem === "string" && typeof o.type === "string")
     .map((o) => ({
@@ -67,9 +97,7 @@ export const loadOwners = (file: string): Owner[] => {
       keyHash: String(o.keyHash ?? ""),
       type: o.type,
       publicPem: normalisePem(o.publicPem),
-      roles: (Array.isArray(o.roles) ? o.roles : ["read"]).filter(
-        (r: string): r is OwnerRole => r === "read" || r === "approve"
-      ),
+      roles: cleanRoles(o.roles, legacy),
     }))
     .filter((o) => o.keyHash === ActiveCrypto.keyHash(o.publicPem))
     .slice(0, MAX_OWNERS);
@@ -88,13 +116,15 @@ export const addOwner = (
     keyHash: ActiveCrypto.keyHash(publicPem),
     type: owner.type,
     publicPem,
-    roles: owner.roles ?? ["read"],
+    roles: cleanRoles(owner.roles ?? ["read", "entry"], false),
   };
   const existing = fs.existsSync(file) ? fs.statSync(file) : undefined;
   const current = existing ? JSON.parse(readPlainFile(file)) : { owners: [] };
-  const owners = (Array.isArray(current.owners) ? current.owners : []).filter(
-    (o: any) => o?.keyHash !== entry.keyHash
-  );
+  // Written with ROLES_VERSION: the entries already there are given the roles they had under the older format
+  const legacy = current?.rolesVersion !== ROLES_VERSION;
+  const owners = (Array.isArray(current.owners) ? current.owners : [])
+    .filter((o: any) => o?.keyHash !== entry.keyHash)
+    .map((o: any) => (o && typeof o === "object" ? { ...o, roles: cleanRoles(o.roles, legacy) } : o));
   owners.push(entry);
   if (owners.length > MAX_OWNERS) throw new Error(`at most ${MAX_OWNERS} owners can be pinned`);
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -103,7 +133,7 @@ export const addOwner = (
   // 0640: the agent reads it through the al-agent group and never writes it
   const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o640);
   try {
-    fs.writeSync(fd, JSON.stringify({ owners }, null, 2));
+    fs.writeSync(fd, JSON.stringify({ rolesVersion: ROLES_VERSION, owners }, null, 2));
     fs.fsyncSync(fd);
   } catch (e) {
     fs.closeSync(fd);

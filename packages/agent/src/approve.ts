@@ -25,8 +25,8 @@ import { createHash, randomBytes } from "crypto";
 import { ActiveCrypto } from "@activeledger/activecrypto";
 import { AgentConfig } from "./config";
 import { AuditLog } from "./audit";
-import { OwnerRole, cleanLabel } from "./auth";
-import { OwnerLogin, PasskeyOwner, Reply, Session, peopleAmong } from "./login";
+import { OWNER_ROLES, OwnerRole, cleanLabel } from "./auth";
+import { INVITE_HOURS, OwnerLogin, PasskeyOwner, Reply, Session, peopleAmong } from "./login";
 import { CHALLENGE_APPROVE, b64url, clientDataChallenge } from "./webauthn";
 import { windowRefusal } from "./windows";
 
@@ -40,9 +40,11 @@ import { windowRefusal } from "./windows";
  * during the cancel window. The action window is checked at begin and at
  * apply, and nothing is approved or applied while the audit chain is broken.
  *
- * The actions are `owner.invite`, the harmless `test-noop` (when the
- * config enables it), and `update` and `rollback` when an updater is
- * configured. An update or rollback is not run here: the record, with each
+ * The actions are `owner.invite`, `owner.remove` and `owner.roles`, the
+ * harmless `test-noop` (when the config enables it), and `update` and
+ * `rollback` when an updater is configured. Who may begin, apply or cancel
+ * one is set by ACTION_PERMISSION; only owners with `approve` grant it and
+ * count towards its threshold. An update or rollback is not run here: the record, with each
  * owner's salt and assertion, goes to the updater, which verifies it again.
  */
 
@@ -99,6 +101,21 @@ export interface ApprovalGrant {
 /** Actions run by the updater, not by the agent */
 export const UPDATER_ACTIONS = ["update", "rollback"];
 
+/** Actions that change the passkey owners */
+export const OWNER_ACTIONS = ["owner.invite", "owner.remove", "owner.roles"];
+
+/** The role that may begin, apply and cancel each action; an action not listed needs `approve` */
+export const ACTION_PERMISSION: Record<string, OwnerRole> = {
+  "owner.invite": "owners",
+  "owner.remove": "owners",
+  "owner.roles": "owners",
+  update: "update",
+  rollback: "update",
+  "test-noop": "approve",
+};
+
+export const actionPermission = (action: string): OwnerRole => ACTION_PERMISSION[action] ?? "approve";
+
 /**
  * An approval's challenge: the approval prefix and the sha256 of the
  * canonical JSON of {binding, salt, at}.
@@ -127,6 +144,10 @@ export const bindingOf = (
 
 const error = (status: number, message: string, extra: object = {}): Reply => ({ status, body: { error: message, ...extra } });
 
+/** The plain reason given with a 403 for a missing role */
+export const permissionText = (allowed: OwnerRole[]): string =>
+  `this owner does not have the ${allowed.join(" or ")} role${allowed.length > 1 ? "s" : ""}`;
+
 export interface ApprovalDeps {
   chainBroken: () => boolean;
   /** The node's identity hash, or "unknown" */
@@ -153,26 +174,41 @@ export class Approvals {
 
   /** The actions this agent approves */
   public actions(): string[] {
-    return ["owner.invite", ...(this.config.enableTestNoop ? ["test-noop"] : []), ...(this.config.updater ? UPDATER_ACTIONS : [])];
+    return [...OWNER_ACTIONS, ...(this.config.enableTestNoop ? ["test-noop"] : []), ...(this.config.updater ? UPDATER_ACTIONS : [])];
   }
 
   /**
-   * The owners an action needs. An `owner.invite` that gives the `approve`
-   * role needs as many as the highest threshold configured for any action
-   * (2 for break-glass when action windows are set), up to the number of
-   * people with `approve` the node has: one owner cannot make a second
-   * approver to stand in for another person.
+   * The owners an action needs. An `owner.invite` or `owner.roles` that gives
+   * the `approve` role needs as many as the highest threshold configured for
+   * any action (2 for break-glass when action windows are set), up to the
+   * number of people with `approve` the node has: one owner cannot make a
+   * second approver to stand in for another person. An `owner.remove` or
+   * `owner.roles` that takes `approve` from an owner needs the same, up to
+   * the number of people with `approve` other than that owner, so an
+   * approver who is lost can still be removed.
    */
   public threshold(action: string, params?: Record<string, unknown>): number {
     const own = this.config.approvalThresholds?.[action] ?? 1;
-    if (action !== "owner.invite" || !(Array.isArray(params?.roles) && params.roles.includes("approve"))) return own;
     const highest = Math.max(1, ...Object.values(this.config.approvalThresholds ?? {}), this.config.actionWindows ? 2 : 1);
-    return Math.max(own, Math.min(highest, this.approvers()));
+    const roles = Array.isArray(params?.roles) ? params.roles : [];
+    const target = typeof params?.keyHash === "string" ? this.login.owners().find((o) => o.keyHash === params.keyHash) : undefined;
+    const gives = roles.includes("approve") && (action === "owner.invite" || (action === "owner.roles" && !target?.roles.includes("approve")));
+    const takes = !!target?.roles.includes("approve") && (action === "owner.remove" || (action === "owner.roles" && !roles.includes("approve")));
+    if (gives) return Math.max(own, Math.min(highest, this.approvers()));
+    if (takes) return Math.max(own, Math.min(highest, this.approvers(target!.keyHash)));
+    return own;
   }
 
-  /** The different people among the owners who granted `record`: an invited owner the host has not confirmed counts as its inviter */
+  /**
+   * The different people among the owners who granted `record` and hold
+   * `approve` now: an invited owner the host has not confirmed counts as its
+   * inviter. A grant by an owner without `approve` (who began an action its
+   * role allows) is kept in the record but counts for no one.
+   */
   private people(record: ApprovalRecord): number {
-    return peopleAmong(this.login.owners(), record.owners.map((o) => o.keyHash));
+    const owners = this.login.owners();
+    const approvers = new Set(owners.filter((o) => o.roles.includes("approve")).map((o) => o.keyHash));
+    return peopleAmong(owners, record.owners.map((o) => o.keyHash).filter((k) => approvers.has(k)));
   }
 
   /** Ends approvals past their time, and forgets those ended long ago */
@@ -217,22 +253,79 @@ export class Approvals {
     return { refusal, breakGlass: false };
   }
 
-  /** The different people with the approve role (see people) */
-  private approvers(): number {
+  /** The different people with the approve role (see people), leaving out the owner `except` */
+  private approvers(except?: string): number {
     const owners = this.login.owners();
-    return peopleAmong(owners, owners.filter((o) => o.roles.includes("approve")).map((o) => o.keyHash));
+    return peopleAmong(owners, owners.filter((o) => o.roles.includes("approve") && o.keyHash !== except).map((o) => o.keyHash));
   }
 
-  private readParams(action: string, raw: any): { params: Record<string, unknown>; version: string | null; sha256: string | null } | string {
+  /**
+   * Why an owner change cannot be made to the owners as they are now: the
+   * target must be a passkey owner, and at least one owner must keep
+   * `approve` and one `owners`, so the node is never left with no one who
+   * can approve or manage owners from the dashboard.
+   */
+  public ownerChangeRefusal(action: string, params: Record<string, unknown>): string | undefined {
+    if (action !== "owner.remove" && action !== "owner.roles") return undefined;
+    const owners = this.login.owners();
+    const target = owners.find((o) => o.keyHash === params.keyHash);
+    if (!target) return "no passkey owner has this key hash";
+    const after = owners.filter((o) => o.keyHash !== target.keyHash).map((o) => o.roles);
+    if (action === "owner.roles") after.push(params.roles as OwnerRole[]);
+    if (!after.some((r) => r.includes("approve"))) return "this would leave no owner with the approve role";
+    if (!after.some((r) => r.includes("owners"))) return "this would leave no owner with the owners role";
+    return undefined;
+  }
+
+  /**
+   * The roles any one of which lets an owner use an approval route with this
+   * body: beginning or applying an action needs the action's own permission
+   * (ACTION_PERMISSION); joining one, `approve`; cancelling, either.
+   */
+  public permission(route: string, body: any): OwnerRole[] {
+    const record = typeof body?.id === "string" ? this.records.get(body.id) : undefined;
+    switch (route) {
+      case "/o/approve/begin":
+        return typeof body?.id === "string" ? ["approve"] : [actionPermission(String(body?.action ?? ""))];
+      case "/o/approve/finish": {
+        const issued = this.login.peek(clientDataChallenge(body?.credential?.response?.clientDataJSON), "approve");
+        return issued?.bound.record ? [actionPermission(issued.bound.record.action)] : ["approve"];
+      }
+      case "/o/approve/cancel":
+        return record ? [...new Set<OwnerRole>(["approve", actionPermission(record.action)])] : ["approve"];
+      default:
+        return [record ? actionPermission(record.action) : "approve"];
+    }
+  }
+
+  private readParams(action: string, raw: any): { params: Record<string, unknown>; version: string | null; sha256: string | null; target?: string } | string {
     const params = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
     if (Buffer.byteLength(JSON.stringify(params)) > MAX_PARAMS_BYTES) return "params are too large";
     const version = params.version === undefined ? null : String(params.version).slice(0, 64);
     const sha256 = params.sha256 === undefined ? null : String(params.sha256);
     if (sha256 !== null && !/^[0-9a-f]{64}$/.test(sha256)) return "sha256 must be 64 lower-case hex characters";
+    const readRoles = (v: unknown): OwnerRole[] | string => {
+      const roles = Array.isArray(v) ? v : ["read"];
+      if (!roles.every((r: unknown) => OWNER_ROLES.includes(r as OwnerRole))) return `roles must be from ${OWNER_ROLES.join(", ")}`;
+      // `read` (view) always; in OWNER_ROLES order, so the same roles bind the same way
+      return OWNER_ROLES.filter((r) => r === "read" || roles.includes(r));
+    };
     if (action === "owner.invite") {
-      const roles = Array.isArray(params.roles) ? params.roles : ["read"];
-      if (!roles.every((r: unknown) => r === "read" || r === "approve")) return "roles must be read or approve";
-      return { params: { roles: [...new Set(["read", ...roles])] }, version: null, sha256: null };
+      const roles = readRoles(params.roles);
+      if (typeof roles === "string") return roles;
+      const hours = params.hours === undefined ? INVITE_HOURS.max : Number(params.hours);
+      if (!Number.isInteger(hours) || hours < INVITE_HOURS.min || hours > INVITE_HOURS.max) return `params.hours must be a whole number from ${INVITE_HOURS.min} to ${INVITE_HOURS.max}`;
+      return { params: { roles, hours }, version: null, sha256: null };
+    }
+    if (action === "owner.remove" || action === "owner.roles") {
+      const keyHash = String(params.keyHash ?? "");
+      const target = this.login.owners().find((o) => o.keyHash === keyHash);
+      if (!target) return "params.keyHash must name a passkey owner of this node";
+      if (action === "owner.remove") return { params: { keyHash }, version: null, sha256: null, target: target.label || "owner" };
+      const roles = readRoles(params.roles);
+      if (typeof roles === "string") return roles;
+      if (roles.join() === target.roles.join()) return "the owner already has these roles";
+      return { params: { keyHash, roles, from: target.roles }, version: null, sha256: null, target: target.label || "owner" };
     }
     if (UPDATER_ACTIONS.includes(action)) {
       const component = String(params.component ?? "");
@@ -251,15 +344,16 @@ export class Approvals {
     return { params: clean, version, sha256 };
   }
 
-  /** The owner's role and rate checks shared by begin and apply */
-  private ownerRefusal(owner: PasskeyOwner): Reply | undefined {
-    if (!owner.roles.includes("approve")) return error(403, "this owner does not have the approve role");
+  /** The role check for a route (see permission); the agent's gate makes the same check first, and audits it */
+  private ownerRefusal(owner: PasskeyOwner, route: string, body: any): Reply | undefined {
+    const allowed = this.permission(route, body);
+    if (!allowed.some((r) => owner.roles.includes(r))) return error(403, permissionText(allowed), { permission: allowed });
     return undefined;
   }
 
   /** POST /o/approve/begin {action, target, params, breakGlass} or {id} to add a second owner's approval */
   public begin(session: Session, owner: PasskeyOwner, body: any): Reply {
-    const refused = this.ownerRefusal(owner);
+    const refused = this.ownerRefusal(owner, "/o/approve/begin", body);
     if (refused) return refused;
     if (this.deps.chainBroken()) return error(423, "no change can be approved while the audit log's chain is broken");
     const hour = Math.floor(this.now() / 3600000);
@@ -279,10 +373,12 @@ export class Approvals {
     } else {
       const action = String(body?.action ?? "");
       if (!this.actions().includes(action)) return error(400, `action not known here (${this.actions().join(", ")})`);
-      const target = cleanLabel(body?.target);
-      if (!target) return error(400, "target is required");
       const read = this.readParams(action, body?.params);
       if (typeof read === "string") return error(400, read);
+      const changeRefused = this.ownerChangeRefusal(action, read.params);
+      if (changeRefused) return error(409, changeRefused);
+      const target = read.target ?? cleanLabel(body?.target);
+      if (!target) return error(400, "target is required");
       const now = this.now();
       record = {
         id: `ap_${b64url(randomBytes(12))}`,
@@ -335,7 +431,7 @@ export class Approvals {
 
   /** POST /o/approve/finish {credential}: the assertion for the challenge begin issued to this session */
   public finish(session: Session, owner: PasskeyOwner, body: any): Reply {
-    const refused = this.ownerRefusal(owner);
+    const refused = this.ownerRefusal(owner, "/o/approve/finish", body);
     if (refused) return refused;
     const challenge = clientDataChallenge(body?.credential?.response?.clientDataJSON);
     const issued = this.login.take(challenge, "approve");
@@ -406,7 +502,7 @@ export class Approvals {
 
   /** POST /o/approve/cancel {id}: any owner with the approve role, while it waits for owners or for its cancel window */
   public cancel(owner: PasskeyOwner, body: any): Reply {
-    const refused = this.ownerRefusal(owner);
+    const refused = this.ownerRefusal(owner, "/o/approve/cancel", body);
     if (refused) return refused;
     this.expire();
     const record = typeof body?.id === "string" ? this.records.get(body.id) : undefined;
@@ -439,9 +535,17 @@ export class Approvals {
     if (UPDATER_ACTIONS.includes(record.action)) return error(409, `${record.action} is started from the Updates tab, which passes it to the updater`);
     let result: Record<string, unknown> = {};
     if (record.action === "owner.invite") {
-      const invite = this.login.createInvite(record.target, record.params.roles as OwnerRole[], record.id, record.owners[0].keyHash);
+      const invite = this.login.createInvite(record.target, record.params.roles as OwnerRole[], record.id, record.owners[0].keyHash, Number(record.params.hours ?? INVITE_HOURS.max));
       if (!invite) return error(503, "too many invites open; wait for one to be used or to expire");
       result = { inviteCode: invite.code, inviteExpiresAt: invite.expiresAt };
+    }
+    if (record.action === "owner.remove" || record.action === "owner.roles") {
+      // The owners may have changed since begin: checked again on the owners as they are now
+      const refusal = this.ownerChangeRefusal(record.action, record.params);
+      if (refusal) return error(409, refusal);
+      const keyHash = String(record.params.keyHash);
+      if (record.action === "owner.remove") this.login.removeOwner(keyHash);
+      else this.login.setRoles(keyHash, record.params.roles as OwnerRole[]);
     }
     this.markUsed(owner, record);
     return { status: 200, body: { approval: this.snapshot(record), ...result } };
@@ -464,24 +568,25 @@ export class Approvals {
    * the record (a full copy, for the updater) or the refusal.
    */
   public ready(owner: PasskeyOwner, body: any): { record: ApprovalRecord } | Reply {
-    const refused = this.ownerRefusal(owner);
+    const refused = this.ownerRefusal(owner, "/o/approve/apply", body);
     if (refused) return refused;
     this.expire();
     const record = typeof body?.id === "string" ? this.records.get(body.id) : undefined;
     if (!record) return error(404, "no approval has this id");
     if (record.state === "used") return error(409, "this approval was already used");
     if (record.state !== "approved") return error(409, `this approval is ${record.state}`);
-    // An owner removed since it granted (in the cancel window, say) no longer counts: its grant is dropped
+    // An owner removed since it granted (in the cancel window, say) no longer counts: its grant is dropped. One whose
+    // approve role was taken away stays in the record but no longer counts (see people)
     const listed = new Set(this.login.owners().map((o) => o.keyHash));
-    if (record.owners.some((o) => !listed.has(o.keyHash))) {
-      record.owners = record.owners.filter((o) => listed.has(o.keyHash));
-      record.grants = record.grants.filter((g) => listed.has(g.keyHash));
-      if (this.people(record) < record.needed) {
-        record.state = "pending";
-        record.applyAfter = null;
-        this.audit.append({ owner: { label: owner.label, keyHash: owner.keyHash, via: "session" }, action: "approval.refused", result: 409, detail: `${record.action}: an owner who granted it was removed`, approval: this.snapshot(record) });
-        return error(409, "an owner who approved this was removed; it needs another owner's approval");
-      }
+    const removed = record.owners.some((o) => !listed.has(o.keyHash));
+    record.owners = record.owners.filter((o) => listed.has(o.keyHash));
+    record.grants = record.grants.filter((g) => listed.has(g.keyHash));
+    if (this.people(record) < record.needed) {
+      record.state = "pending";
+      record.applyAfter = null;
+      const why = removed ? "an owner who granted it was removed" : "an owner who granted it no longer has the approve role";
+      this.audit.append({ owner: { label: owner.label, keyHash: owner.keyHash, via: "session" }, action: "approval.refused", result: 409, detail: `${record.action}: ${why}`, approval: this.snapshot(record) });
+      return error(409, `${why}; it needs another owner's approval`);
     }
     if (this.deps.chainBroken()) return error(423, "no change is applied while the audit log's chain is broken");
     if (Date.parse(record.applyAfter!) > this.now()) return error(409, `the cancel window is open until ${record.applyAfter}`, { applyAfter: record.applyAfter });

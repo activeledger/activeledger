@@ -30,6 +30,7 @@ import { AuditEntry, AuditLog, entryHash } from "./audit";
 import { Approvals, UPDATER_ACTIONS } from "./approve";
 import { OwnerLogin, PasskeyOwner, Reply } from "./login";
 import { readPlainFile } from "./safefile";
+import { ROLES_VERSION } from "./auth";
 
 const MAX_ANSWER = 1024 * 1024;
 
@@ -149,7 +150,7 @@ export class UpdatesClient {
       created: o.created,
       credentials: o.credentials.map((c) => ({ id: c.id, publicPem: c.publicPem, alg: c.alg, signCount: 0, label: c.label, created: c.created, lastUsed: null, backupEligible: c.backupEligible, backedUp: c.backedUp })),
     }));
-    const text = JSON.stringify({ owners, claimUsed: [], seenAddresses: [] }, null, 2);
+    const text = JSON.stringify({ rolesVersion: ROLES_VERSION, owners, claimUsed: [], seenAddresses: [] }, null, 2);
     if (text === this.copyWritten) return;
     const file = nodePath(this.config, this.config.updaterPasskeys);
     // The node makes this folder (group of the agent, 2770); the agent does not make it
@@ -234,10 +235,10 @@ export class UpdatesClient {
   /** POST /o/updates/propose, /start and /cancel, for a passkey session */
   public async post(route: string, owner: PasskeyOwner, body: any): Promise<Reply> {
     if (!this.enabled()) return error(404, "no updater is configured");
-    // Proposing, starting and cancelling are for owners with the approve role, as approvals are
-    if (!owner.roles.includes("approve")) {
-      this.audit.append({ owner: { label: owner.label, keyHash: owner.keyHash, via: "session" }, action: "update.refused", result: 403, detail: `${route}: no approve role` });
-      return error(403, "this owner does not have the approve role");
+    // Proposing, starting and cancelling are for owners with the update role; the approval itself needs owners with approve
+    if (!owner.roles.includes("update")) {
+      this.audit.append({ owner: { label: owner.label, keyHash: owner.keyHash, via: "session" }, action: "update.refused", result: 403, detail: `${route}: no update role` });
+      return error(403, "this owner does not have the update role");
     }
     const who = { label: owner.label, keyHash: owner.keyHash, via: "session" as const };
     try {
