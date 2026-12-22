@@ -148,7 +148,9 @@ describe("Install wizard: claim secret", () => {
   });
 });
 
-describe("Install wizard: quoting", () => {
+describe("Install wizard: quoting", function () {
+  // Some 300 sh processes, one after another: well past the 2 s default on a busy runner
+  this.timeout(30000);
   const all = HOSTILE.concat(randomHostile(300));
 
   it("shQuote round-trips through a real sh", () => {
