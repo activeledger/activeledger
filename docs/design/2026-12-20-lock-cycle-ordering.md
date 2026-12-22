@@ -1,6 +1,6 @@
 # Lock cycles between transactions entered at different nodes
 
-Status: known limit in 5.13.1, fix planned for the next minor release (needs a build gate) · 2026-12-20 · measured by `tests/network/divergence.ts` (the `KNOWN LIMIT` section)
+Status: known limit below build `51400`; option 1 built behind build `51400` (not on for a new node) · 2026-12-20, updated 2026-12-22 · measured by `tests/network/divergence.ts` (step 3)
 
 ## What happens
 
@@ -42,3 +42,109 @@ behind on a stream for several rounds. 5.12.2 shows the same divergence
 Either changes how nodes treat each other's transactions, so a mixed
 network would disagree on the order: it has to switch on with a raised
 `build`, like other ordering changes.
+
+## What was built (option 1, build `51400`)
+
+Gated by `Host.LOCK_ORDER_BUILD` (`packages/network/src/network/host.ts`).
+Below it every line of the queue path runs as before; the gate is read only
+when a transaction has to wait, never on the uncontended path.
+
+1. **The queue is in umid order.** A transaction that cannot take its locks
+   joins one queue (the entry node's own transactions no longer wait in a
+   separate queue served after its peers') at the place `lockOrderPosition`
+   gives: ahead of each queued transaction that shares a stream with it and
+   has a higher umid. Every node then hands a released stream to the same
+   transaction next, whatever order they arrived in. Transactions on other
+   streams are not passed.
+2. **Overtaking is age-bounded.** Nothing joins ahead of a transaction that
+   has waited `AL_LOCK_ORDER_OVERTAKE_MS` (half of `QUEUE_MAX_WAIT_MS`,
+   3.5 s). Without that a steady run of lower umids could keep one at the
+   back until it gave up. With it, a transaction is overtaken only during its
+   first 3.5 s, and is then served or given up at `QUEUE_MAX_WAIT_MS` as before.
+3. **A wait for a higher umid from another entry node is short.** The
+   queue order alone measured no better than arrival order (table below), and
+   for a plain reason: the cycle is not between queued transactions but
+   between holders. Each node runs the transaction that reached it first and
+   keeps its streams until the network decides it, which needs votes from
+   nodes where it waits behind their own first one. No queue order changes
+   who holds first. So from `51400` a transaction waiting for a stream held
+   by one with a **higher** umid that entered at **another** node gives up
+   after `AL_LOCK_ORDER_YIELD_MS` (1 s) instead of 7 s (`IBL01`, as before,
+   with the same repair). Every longer wait, behind a holder or behind a
+   queued transaction, is then for a lower umid, so waits cannot go round a
+   cycle (the umids along it would have to come back down). Transactions from
+   one entry node reach every node in the same order, cannot form a cycle
+   between themselves and keep the full wait, so a burst of writes to one
+   stream through one node is not affected. The exception is a transaction
+   past the overtake bound, which a lower umid queues behind: a cycle through
+   it is left to the 7 s give-up, as today.
+
+Other points checked:
+
+- **All or none.** `Locker.hold` takes every stream of a transaction in one
+  synchronous call or none of them, so one transaction never holds part of
+  its streams while waiting for the rest, and the order it names them in
+  does not matter.
+- **Wake-ups.** Unchanged: a commit, a failure, a give-up and an error all
+  go through `release()`, which hands streams to the first queued
+  transaction (`handOff`) and schedules a scan; the 2 s timer scan is the
+  backstop. The queue is held in memory only: a restarted node starts with
+  none and SPI/catch-up bring it level, as before.
+- **SPI resends** go out under a new umid, so a resend takes a new place in
+  the order. That is what every node sees too, so the order stays the same
+  everywhere.
+- **Mixed networks.** A node below `51400` queues by arrival; two orders in
+  one network bring the cycle back. Raise `build` on every node together.
+
+## Measured (2026-12-22, 4 nodes on one machine, step 3 of `tests/network/divergence.ts`)
+
+Six rounds per run of the four overlapping transfers (w0→w1, w1→w2, w2→w0,
+w3→w1), one through each node at once:
+`DIVERGENCE_ONLY=3 CYCLE_ROUNDS=6 AL_TEST_BUILD=<build> npm run test:network:divergence`.
+The machine was shared with other work; runs were interleaved.
+
+"Answered" is the time until all four clients had an answer; the harness
+gives up on a request after 20 s, so 20 s means at least one client got no
+answer. "Refused" counts transfers not committed when answered. "Given up"
+counts `IBL01` give-ups summed over the four nodes; "SPI lines" counts log
+lines starting `SPI ` (resends and checks). "Diverged" counts rounds where
+the nodes still held different documents 12 s after the answers.
+
+| Build / code | Run | Answered median | Answered max | Refused | Given up | SPI lines | Diverged |
+|---|---|---|---|---|---|---|---|
+| `51300` (as before) | 1 | 16.6 s | 20.0 s | 10 of 24 | 86 | 757 | 0 of 6 |
+| `51300` | 2 | 10.0 s | 20.0 s | 4 of 24 | 56 | 545 | 0 of 6 |
+| `51300` | 3 | 20.0 s | 20.0 s | 12 of 24 | 162 | 1211 | 1 of 6 |
+| `51300` | full suite, 3 rounds | 20.0 s | 20.0 s | 8 of 12 | 57 | 365 | 0 of 3 |
+| `51400`, queue order only (point 1 and 2, not built) | 1 | 20.0 s | 20.0 s | 19 of 24 | 135 | 970 | 1 of 6 |
+| `51400`, queue order only | 2 | 17.8 s | 19.4 s | 1 of 24 | 93 | 837 | 0 of 6 |
+| `51400` (as built) | 1 | 6.1 s | 7.8 s | 2 of 24 | 60 | 858 | 0 of 6 |
+| `51400` (as built) | 2 | 5.7 s | 11.7 s | 0 of 24 | 59 | 889 | 0 of 6 |
+| `51400` (as built) | full suite, 3 rounds | 3.7 s | 7.6 s | 2 of 12 | 17 | 356 | 0 of 3 |
+
+At `51400` clients are answered in about a third of the time and far fewer
+transfers are refused; no round diverged in 15. It does not take the time
+to zero: some rounds still wait out a give-up (1 s, or 7 s for a
+transaction past the overtake bound) and SPI is about as busy. Divergence
+below `51400` was rare in these runs (1 of 21 rounds), so 0 of 15 at
+`51400` is consistent with the fix but not proof of it on its own; the
+argument above is.
+
+Uncontended traffic does not reach the changed code (the gate is read only
+once a transaction has to wait). `npm run stress:throughput -- --nodes 1
+--clients 8 --duration 20 --warmup 5 --reps 3`, runs interleaved, tx/s per
+rep:
+
+| Order | master (before) | this branch, `51300` | this branch, `51400` |
+|---|---|---|---|
+| 1 | 1605, 1584, 1583 | 1627, 1643, 850 * | 1573, 1585, 1578 |
+| 2 | 1652, 1659, 1660 | 1563, 779 *, 1503 * | 1583, 1602, 1582 |
+| 3 | 1643, 1663, 1653 | 1622, 1662, 1643 and 1602, 1590, 1585 | |
+| Median | 1652 | 1612 (without *) | 1583 |
+
+\* the machine's load jumped to 7 and 15 during these reps (other work on
+it); left out of the median. Medians sit 2 to 4% under master, but the
+spread between runs of one build is as large (this branch at `51300` ran
+from 1585 to 1662 in reps the load did not disturb), and the code an
+uncontended transaction runs is unchanged. A quieter machine is needed to
+say more than "within the noise".
