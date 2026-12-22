@@ -497,6 +497,52 @@ const MAX_EVENT_BYTES = 256 * 1024;
 export const UPSTREAM_CONNECT_MS = 10000;
 
 /**
+ * Reads server-sent events (`id:`, `data:`, blank line) chunk by chunk,
+ * calling `row` with each event's id and data text. An event or line over
+ * `max` is skipped; after a line too long to keep, the rest of that line is
+ * discarded up to its end, so its data cannot be read as a field.
+ */
+export const sseEvents = (row: (id: string, data: string) => void, max = MAX_EVENT_BYTES): ((chunk: string) => void) => {
+  let buffer = "";
+  let id = "";
+  let data = "";
+  let skipping = false;
+  let resync = false;
+  return (chunk: string) => {
+    buffer += chunk;
+    if (resync) {
+      const end = buffer.indexOf("\n");
+      if (end < 0) return void (buffer = "");
+      buffer = buffer.slice(end + 1);
+      resync = false;
+    }
+    let nl: number;
+    while ((nl = buffer.indexOf("\n")) >= 0) {
+      const line = buffer.slice(0, nl).replace(/\r$/, "");
+      buffer = buffer.slice(nl + 1);
+      if (line === "") {
+        if (data && !skipping) row(id, data);
+        id = data = "";
+        skipping = false;
+      } else if (line.startsWith("id:")) id = line.slice(3).trim().slice(0, 512);
+      else if (line.startsWith("data:") && !skipping) {
+        data += line.slice(5);
+        if (data.length > max) {
+          data = "";
+          skipping = true;
+        }
+      }
+    }
+    // A line longer than the cap is dropped up to its end
+    if (buffer.length > max) {
+      buffer = data = "";
+      skipping = true;
+      resync = true;
+    }
+  };
+};
+
+/**
  * The storage service's event stream on loopback, parsed as server-sent
  * events (`id:`, `data:`, blank line). Only the id and the data text reach
  * `row`; the data is reduced there and never kept. A store that has not
@@ -515,10 +561,6 @@ export const storageUpstream = (port: number, database: string, connectMs = UPST
     clearTimeout(timer);
     state("error", e === undefined ? `the store at ${address} ended the event stream` : storeErrorText(e, address).error);
   };
-  let buffer = "";
-  let id = "";
-  let data = "";
-  let skipping = false;
   const req = http.get(
     { host, port, path: `/${encodeURIComponent(database)}/events?also=umid,fail,resent`, headers: { accept: "text/event-stream" } },
     (res) => {
@@ -529,33 +571,8 @@ export const storageUpstream = (port: number, database: string, connectMs = UPST
       }
       state("open");
       res.setEncoding("utf8");
-      res.on("data", (chunk: string) => {
-        buffer += chunk;
-        let nl: number;
-        while ((nl = buffer.indexOf("\n")) >= 0) {
-          const line = buffer.slice(0, nl).replace(/\r$/, "");
-          buffer = buffer.slice(nl + 1);
-          if (line === "") {
-            // Parsed by the hub, after its rate check
-            if (data && !skipping) row(id, data);
-            id = data = "";
-            skipping = false;
-          } else if (line.startsWith("id:")) id = line.slice(3).trim().slice(0, 512);
-          else if (line.startsWith("data:")) {
-            data += line.slice(5);
-            if (data.length > MAX_EVENT_BYTES) {
-              data = "";
-              skipping = true;
-            }
-          }
-        }
-        // A line longer than the cap is dropped up to its end
-        if (buffer.length > MAX_EVENT_BYTES) {
-          buffer = "";
-          data = "";
-          skipping = true;
-        }
-      });
+      // Parsed by the hub, after its rate check
+      res.on("data", sseEvents((id, data) => closed || row(id, data)));
       res.on("end", () => fail());
       res.on("error", fail);
     }

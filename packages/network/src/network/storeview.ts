@@ -557,6 +557,52 @@ export class StoreViewLive {
 }
 
 /**
+ * Reads server-sent events chunk by chunk, calling `row` with each event's
+ * id and data, or with null data when the event was over `max` (kept by its
+ * id alone). After a line too long to keep, the rest of that line is
+ * discarded up to its end, so its data cannot be read as a field.
+ */
+export const liveEventReader = (row: (id: string, data: string | null) => void, max = STOREVIEW_LIVE_EVENT_BYTES): ((chunk: string) => void) => {
+  let buffer = "";
+  let id = "";
+  let data = "";
+  let skipping = false;
+  let resync = false;
+  return (chunk: string) => {
+    buffer += chunk;
+    if (resync) {
+      const end = buffer.indexOf("\n");
+      if (end < 0) return void (buffer = "");
+      buffer = buffer.slice(end + 1);
+      resync = false;
+    }
+    let nl: number;
+    while ((nl = buffer.indexOf("\n")) >= 0) {
+      const line = buffer.slice(0, nl).replace(/\r$/, "");
+      buffer = buffer.slice(nl + 1);
+      if (line === "") {
+        if (skipping && id) row(id, null);
+        else if (!skipping && data) row(id, data);
+        id = data = "";
+        skipping = false;
+      } else if (line.startsWith("id:")) id = line.slice(3).trim().slice(0, LIVE_TEXT + 1);
+      else if (line.startsWith("data:") && !skipping) {
+        data += line.slice(5);
+        if (data.length > max) {
+          data = "";
+          skipping = true;
+        }
+      }
+    }
+    if (buffer.length > max) {
+      buffer = data = "";
+      skipping = true;
+      resync = true;
+    }
+  };
+};
+
+/**
  * The store's event stream (`GET /<events db>/events?also=umid,fail,resent`,
  * server-sent events, live only) at the node's own store address, as the
  * agent reads it in direct mode. A store that has not answered within
@@ -581,10 +627,6 @@ export const storeEventStream = (url: () => string, database: () => string, conn
     const base = new URL(url());
     if (base.protocol !== "http:" && base.protocol !== "https:") throw new Error(`db.url is not http or https`);
     const target = new URL(`${base.pathname.replace(/\/$/, "")}/${encodeURIComponent(database())}/events?also=umid,fail,resent`, base);
-    let buffer = "";
-    let id = "";
-    let data = "";
-    let skipping = false;
     req = (base.protocol === "https:" ? https : http).get(target, { headers: { accept: "text/event-stream" } }, (res) => {
       clearTimeout(timer);
       if (res.statusCode !== 200) {
@@ -593,31 +635,8 @@ export const storeEventStream = (url: () => string, database: () => string, conn
       }
       state("open");
       res.setEncoding("utf8");
-      res.on("data", (chunk: string) => {
-        buffer += chunk;
-        let nl: number;
-        while ((nl = buffer.indexOf("\n")) >= 0) {
-          const line = buffer.slice(0, nl).replace(/\r$/, "");
-          buffer = buffer.slice(nl + 1);
-          if (line === "") {
-            if (!closed && skipping && id) row(id, null);
-            else if (!closed && data) row(id, data);
-            id = data = "";
-            skipping = false;
-          } else if (line.startsWith("id:")) id = line.slice(3).trim().slice(0, LIVE_TEXT + 1);
-          else if (line.startsWith("data:")) {
-            data += line.slice(5);
-            if (data.length > STOREVIEW_LIVE_EVENT_BYTES) {
-              data = "";
-              skipping = true;
-            }
-          }
-        }
-        if (buffer.length > STOREVIEW_LIVE_EVENT_BYTES) {
-          buffer = data = "";
-          skipping = true;
-        }
-      });
+      const read = liveEventReader((id, data) => closed || row(id, data));
+      res.on("data", read);
       res.on("end", () => fail("the store ended its event stream"));
       res.on("error", (e) => fail(`the store's event stream failed: ${e.message}`));
     });

@@ -14,13 +14,14 @@ import {
   StoreView,
   StoreViewLive,
   liveDoc,
+  liveEventReader,
   liveRowVolatile,
   liveSince,
   storeEventStream,
 } from "../packages/network/src/network/storeview";
 import { StoreViewAuth } from "../packages/utilities/src/storeview";
 import { nodeViewGet } from "../packages/agent/src/storage";
-import { LIVE_POLLING_NOTE, LiveHub, LiveMessage, Viewer, storageUpstream, viewUpstream } from "../packages/agent/src/live";
+import { LIVE_POLLING_NOTE, LiveHub, LiveMessage, Viewer, sseEvents, storageUpstream, viewUpstream } from "../packages/agent/src/live";
 import { Storage, killAll, startStorage } from "./cov-storage-harness";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -312,6 +313,24 @@ describe("Live in node mode (the node's store view)", () => {
       expect(liveSince("since=0123456789abcdef-12")).to.deep.equal({ epoch: "0123456789abcdef", seq: 12 });
       for (const q of ["since=", "since=xyz-1", "since=0123456789abcdef-1&limit=5", "limit=5", "since=0123456789abcdef--1", "since=0123456789ABCDEF-1"]) expect(liveSince(q), q).to.equal(null);
     });
+  });
+
+  it("discards the rest of a line too long to keep, so its data cannot be read as an id, in both readers", () => {
+    const chunks = [`id:${UMID_A}-real\ndata:{"name":"${"x".repeat(150)}`, `x"id:umid:999,made-up"}\n`, `\nid:umid:5,${UMID_B}\ndata:{}\n\n`];
+    // The middle chunk is the rest of the over-long line, with an id field in its data
+    const tricky = [chunks[0], `id:umid:999,made-up"}\n`, chunks[2]];
+    for (const feed of [chunks, tricky]) {
+      const node: Array<[string, string | null]> = [];
+      const readNode = liveEventReader((id, data) => node.push([id, data]), 100);
+      const agent: Array<[string, string]> = [];
+      const readAgent = sseEvents((id, data) => agent.push([id, data]), 100);
+      for (const c of feed) {
+        readNode(c);
+        readAgent(c);
+      }
+      expect(node).to.deep.equal([[`${UMID_A}-real`, null], [`umid:5,${UMID_B}`, "{}"]]);
+      expect(agent).to.deep.equal([[`umid:5,${UMID_B}`, "{}"]]);
+    }
   });
 
   describe("the view operation", () => {
