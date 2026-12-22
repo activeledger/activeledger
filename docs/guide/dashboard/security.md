@@ -104,6 +104,36 @@ The agent makes no changes. Of the actions that do, the updater is the only one 
 
 Other changes the design describes (editing the node's config, pause, restart, a build raise from the dashboard) are not built. Change those by hand on the host, as before.
 
+## Keeping volatile data off the dashboard
+
+Volatile data is what a stream keeps outside the ledger's consensus, in `<stream>:volatile` documents. A node can hold data there that must never be seen from elsewhere. `dashboard.exposeVolatile` in the **node's** `config.json` is the one setting that decides whether the dashboard may show it. It is off by default, and the agent's own config has no setting that turns it on.
+
+**With it off (the default), volatile data is blocked, not masked.** None of these return a volatile document, its values or its id:
+
+| Dashboard path | With `exposeVolatile` off |
+|---|---|
+| Explorer: a page of a database (`_all_docs`, with or without documents, any range, either direction) | Volatile rows are left out. The page says only how many (a bare number) |
+| Explorer: one document | A volatile id, in any case or encoding, is refused with 403 before the store is asked |
+| Explorer: search, by id or by range | As the two rows above: a range naming volatile data is refused, and a range that covers it comes back without it |
+| Explorer: the list of databases, and each database's size | Only the node's three databases. Sizes are totals that include volatile documents, as bare numbers |
+| Live | In node mode, a row that names volatile data anywhere (its id, an event's name, contract or phase, a resend target, a stream a commit wrote) is not sent by the node; the tab counts nothing for it. In direct mode the agent takes those names out and shows `[volatile hidden]` in their place. Event data is never sent in either mode |
+| The audit log, and `/o/audit` | A refused request is logged with each part of its path that names volatile data replaced by `[blocked]`. No values are ever logged |
+| Status, locks, sync, logs, config, connections, transactions, owners, updates, entry | Counts and settings only. None of them carries a document, an id from the store, or a log line |
+| Error messages | They name the setting or the reason, never an id or a value from the store |
+
+Nothing on the dashboard downloads or exports documents, and there is no history or diff view, so there is nothing else to block.
+
+**Who enforces it** depends on how the agent reads the store:
+
+- **Node mode** (`"storage": { "mode": "node" }`): the node does. Its store view checks the node's own `dashboard.exposeVolatile` on every request and does not send volatile documents, rows or Live rows to the agent at all. An agent that is misconfigured, or not to be trusted, still cannot get them through the view, whatever its copy of the public config says. The agent filters again, as a second line.
+- **Direct mode** (the default): the agent does. It reads the store's own port, which has no authentication, so anything that can run as the agent's user can read volatile documents from the store directly. For a node whose volatile data must never be seen remotely, fence the store to the node's user and use node mode (see [Reading the store through the node](enable.md#reading-the-store-through-the-node)).
+
+**At start** the node logs `Dashboard: volatile data is blocked from the dashboard` (or `is exposed to the dashboard's owners`), and again on every reload. The agent logs `volatile data: blocked; the node keeps it back` (node mode), `volatile data: blocked by this agent` (direct mode) or `volatile data: exposed to owners`.
+
+**Turning it on** (`"dashboard": { "exposeVolatile": true }` in the node's `config.json`, then restart or reload) lets every owner with the `read` role see every volatile document in the Explorer, and the volatile names in Live, from wherever they reach the dashboard. Each such read is written to the audit log as `volatile.read`. The agent still requires that the public config was written since the node started and that its audit chain is intact. Turn it on only for a node whose owners may see everything it holds.
+
+**What it cannot see.** Volatile is a convention between a contract and the node. If a contract copies a volatile value into a stream's state, a transaction or an event's data, that copy is ledger data, not volatile, and the Explorer shows it like any other document. Keep sensitive values out of events and state in the contract itself; see [Writing a contract](../contracts/write.md).
+
 ## Known limits
 
 These are things the dashboard does not do, or does only in part.
@@ -121,7 +151,7 @@ These are things the dashboard does not do, or does only in part.
 - **Whoever can write as the agent's user can make an owner.** `agent/passkeys.json`, the audit log and the checkpoint beside it (`audit.jsonl.verified`) are all files the agent's user (`al-agent`) can write. Someone with that access, or code running inside the agent, can add a passkey owner with `approve`, set its `confirmedAt` so it counts as another person, and rewrite the whole audit log with a hash chain that checks: the chain has no key, and the checkpoint is on the same host. The only copy off the host is the audit head a signed-in page keeps, which notices a log that went backwards or started again, not one rewritten consistently from before that head. What makes an inserted owner stand out: its `owner.add` entry says `found in file, no enrolment` (an owner enrolled through a claim or an invite says `enrolled (claim)` or `enrolled (invite <id>)`), and it has no `claim.used` or approved `owner.invite` before it. Keep the agent's user to the agent alone, and before you pin a passkey in the updater compare it with the log (see [Pinning approvers](updates.md#pin-who-may-approve)).
 - **Sign-in failures can lock out a shared address for an hour.** After 20 failed sign-ins, claims or invites from one address (an IPv6 client by its /64) in an hour, that address is refused until the hour ends. Behind a shared NAT one person's failures, or an attacker's, lock everyone behind it out. Restarting the agent clears the count; there is no command for it.
 - **The host operator is trusted.** Anyone who is root on the host can read everything, change any file, and stop any of these programs. File permissions and separate users protect the node from the agent, not from root.
-- **Volatile data.** `exposeVolatile` lets owners see it. A contract's developer decides what is volatile.
+- **Volatile data.** `exposeVolatile` lets owners see it; off, it is blocked. In direct mode the agent enforces that, in node mode the node does. A contract's developer decides what is volatile. See [Keeping volatile data off the dashboard](#keeping-volatile-data-off-the-dashboard).
 - **Ledger data on a dashboard is your decision.** The Explorer shows owners the ledger's documents, read directly or through the node's store view (`dashboard.storeView`). A dashboard reached from the internet puts them one sign-in away from anyone with an owner key. Decide that as the operator, limit who can connect (`allowFrom`), and give the `read` role only to people who may see the data.
 - **The node's store view adds a route to the node's API.** It answers only loopback requests signed with `owner/storeview.key`, is off unless `dashboard.storeView` is `true`, only reads, and refuses requests that came through a proxy. It returns documents as stored; redaction is done by the agent. So the key file is an owner credential: anyone who can read it (the node's user, the file's group, root) can read the node's three databases through the view, as they could the store's port before. Keep its group to the agent's user alone (see `dashboard.storeViewGroup`), and delete it and reload the node to change it. One independent review found it safe to ship off by default; the changes it asked for before turning it on for a node reachable from the internet are made. The design is in the repository at `docs/design/2026-12-22-node-store-view.md`.
 - **The updater on a port.** If you run the updater on a loopback port, not the Unix socket, it authenticates the agent with a shared secret, but the agent does not authenticate the updater. Use the Unix socket.

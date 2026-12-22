@@ -68,7 +68,7 @@ Paste it into the other node's `neighbourhood` to add this one. See [Nodes, cons
 
 ## What is hidden by default
 
-Volatile data is what a stream keeps outside the ledger's consensus. It can be private to the node. By default the dashboard hides it everywhere: in the Explorer, in the Live feed, and in any request whose path or query names it.
+Volatile data is what a stream keeps outside the ledger's consensus. It can be private to the node. By default the dashboard blocks it everywhere: in the Explorer, in the Live feed, in the audit log, and in any request whose path or query names it. The full list, and who enforces it in each mode, is in [Keeping volatile data off the dashboard](security.md#keeping-volatile-data-off-the-dashboard).
 
 - Volatile rows and database names are taken out of Explorer answers. The page tells you how many it hid on a page.
 - Volatile streams are left out of the Live feed.

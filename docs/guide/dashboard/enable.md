@@ -61,7 +61,7 @@ Do this after step 1, so the folder and its group are already in place. Then res
 | Key | Default | What it does |
 |---|---|---|
 | `dashboard.enabled` | `false` | Writes the public config. With it off the node removes the file and does not load the dashboard code at all. |
-| `dashboard.exposeVolatile` | `false` | Lets the dashboard show volatile data. Leave it off unless you have a reason. See [what is hidden](using.md#what-is-hidden-by-default). |
+| `dashboard.exposeVolatile` | `false` | Lets the dashboard show volatile data. Off, volatile data is blocked from every dashboard path; in node mode the node itself keeps it back. Only the node's config counts: the agent has no setting for it. See [Keeping volatile data off the dashboard](security.md#keeping-volatile-data-off-the-dashboard). |
 | `dashboard.publicConfig` | `owner/config.public.json` | Where the file is written, relative to the node's folder. |
 | `dashboard.storeView` | `false` | Serves the agent a read-only, signed view of the node's three databases on the node's API, from loopback only, for an agent that cannot reach the store's port. The node then writes `owner/storeview.key` (mode 0640) for the agent to sign with, and removes it when this is off. See [Reading the store through the node](#reading-the-store-through-the-node). |
 | `dashboard.storeViewKey` | `owner/storeview.key` | Where that key is written, relative to the node's folder. |
@@ -123,6 +123,10 @@ Things to get right:
 - **The key is worth an owner key.** The view gives documents as they are stored; the agent takes out client addresses and the like before a browser sees them. Whoever can read `owner/storeview.key` can read the node's databases. The node sets it to mode 0640 at every start and reload, and does not use it if it is a link, belongs to another user, or others can read it. Its group is shared by everyone in that group: where a group id is shared with other users or containers (a common default group, a volume mounted into several containers), set `dashboard.storeViewGroup` to a group only the agent's user is in.
 - **No proxy in between.** The agent's `node` setting must be the node's own loopback address (such as `http://127.0.0.1:5260`). The view refuses a request carrying `Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Real-IP`, `X-Client-IP`, `True-Client-IP`, `CF-Connecting-IP` or `Via`, or a PROXY protocol header, and a reverse proxy on the same machine in front of the node API must not pass on `/a/storeview/`.
 - **To change the key**, delete `owner/storeview.key` and restart or reload the node. The agent reads the new file on its next request.
+
+### Keeping volatile data off the dashboard
+
+Leave `dashboard.exposeVolatile` off (the default) on a node whose volatile data must not be seen remotely. Volatile documents, ids and names are then blocked from every dashboard path: Explorer, Live, the audit log and error messages. Only the node's `config.json` can turn it on; the agent's config has no such setting. In node mode the node enforces it, so not even the agent gets volatile data; in direct mode the agent enforces it, and the store's port has no authentication, so for such a node fence the store and use node mode. The node and the agent each say at start whether volatile data is blocked or exposed. The full list is in [Keeping volatile data off the dashboard](security.md#keeping-volatile-data-off-the-dashboard).
 
 ## 4. Start the agent
 
