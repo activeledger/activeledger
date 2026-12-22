@@ -72,6 +72,8 @@ export const AUTH_UNTRACKED_PER_MINUTE = 30;
 const MAX_CHALLENGES = 1024;
 /** Addresses kept for each owner (see seenFor) */
 const SEEN_PER_KEY = 8;
+/** Distinct failure reasons kept for the audit log (see boundedReason) */
+const MAX_REASONS = 128;
 /** Of MAX_CHALLENGES, at most this many outstanding for addresses that are not known, so the rest are always there for known ones */
 const UNKNOWN_CHALLENGES = 512;
 const MAX_SESSIONS = 256;
@@ -437,6 +439,8 @@ export class OwnerLogin {
   private challenges = new Map<string, Issued>();
   /** By owner key hash: the address hashes that owner signed in from, most recent last */
   private seenByKey = new Map<string, Map<string, true>>();
+  /** Failure reasons seen so far (see boundedReason) */
+  private reasons = new Set<string>();
   private sessions = new Map<string, Session>();
   private invites = new Map<string, Invite>();
   private attempts = { minute: 0, all: 0, known: 0, begins: 0, untracked: 0, begin: new Map<string, number>(), finish: new Map<string, number>() };
@@ -520,6 +524,19 @@ export class OwnerLogin {
 
   // ---- rate limits
 
+  /**
+   * A failure's reason as logged: the reasons are the code's own fixed
+   * texts (WebAuthnError messages are literals), and as a guard against one
+   * ever carrying a client's text, only MAX_REASONS distinct ones are kept,
+   * and only in a plain form; anything else is "passkey not accepted".
+   */
+  private boundedReason(reason: string): string {
+    if (this.reasons.has(reason)) return reason;
+    if (!/^[A-Za-z0-9 ,.;:()'_\-]{1,120}$/.test(reason) || this.reasons.size >= MAX_REASONS) return "passkey not accepted";
+    this.reasons.add(reason);
+    return reason;
+  }
+
   /** Loopback, a trusted proxy, or an exact address an owner has a live session from */
   private knownSource(client: string): boolean {
     return isLoopbackAddress(client) || this.config.trustedProxies.includes(client) || this.signedInFrom(client);
@@ -568,7 +585,8 @@ export class OwnerLogin {
    * What is written in full is the AuditBudget's choice (by reason, owner
    * and address); the rest are in its minute's `refused.summary`.
    */
-  private failed(action: string, address: string, reason: string, owner?: PasskeyOwner): void {
+  private failed(action: string, address: string, why: string, owner?: PasskeyOwner): void {
+    const reason = this.boundedReason(why);
     const key = addressKey(address, this.config.ipv6PrefixBits);
     this.budget.flush();
     // Most recent last; a new address is entered only AUTH_NEW_TRACKED_PER_MINUTE times a minute, and the oldest is evicted (and counted) when full

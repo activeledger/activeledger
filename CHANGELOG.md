@@ -28,6 +28,7 @@
   `activeagent claim-reset` (with a new `claimHash`, never as root) recovers, entered as `claim.reset` at next start.
 - Agent: the agent and `owner-confirm` write `passkeys.json` under a shared lock, reading it again under the lock.
 - Agent audit log: an owner's 404s are logged under one route key, `(unknown)`, once an hour.
+- Agent: sign-in failure reasons are logged from a bounded set; docs on node-wide Live places and shared NAT addresses.
 - Agent audit log: addresses for entries naming a key are counted apart from anonymous ones (256 a key an hour).
 - Agent audit log: a key's first failure each minute, and failures from an address seen for that key only (10 a
   minute for the key, 3 from one address), are written ahead of its allowance.

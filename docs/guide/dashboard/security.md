@@ -124,3 +124,5 @@ These are things the dashboard does not do, or does only in part.
 ## Floods
 
 **What these limits can and cannot do.** Against a flood, including one from many addresses, the agent keeps owners already signed in, known addresses and loopback working, keeps its memory, disk and CPU bounded, and records what it can (in full up to its budgets, then in summaries). It cannot promise that a brand-new address can sign in during a large distributed attack: new addresses share budgets with the attackers. For a node reachable from the internet, `allowFrom`, or a front proxy or firewall that limits who can connect, is the real control; these limits are a backstop behind it.
+
+Live viewer places are node-wide: 8 in all, 2 for one owner key. They are taken only by signed-in owners, so a stranger cannot fill them, but owners behind one NAT or carrier-grade NAT share the per-address limits (connections, request rate, sign-in attempts) with everyone else behind that address, and a busy shared address can slow them. For a node reachable from the internet, use `allowFrom` or a front proxy or firewall to limit who can connect.
