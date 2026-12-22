@@ -1,6 +1,6 @@
 # Lock cycles between transactions entered at different nodes
 
-Status: known limit below build `51400`. Option 1 is built behind build `51400` with the review changes below; it is not on for a new node and not yet recommended. Measured on one machine, with simulated latency for the yield time · 2026-12-20, updated 2026-12-22 · measured by `tests/network/divergence.ts` (step 3)
+Status: on for new installs from `51400` (an existing network keeps its build until it raises it). Not recommended for wide-area networks: with 80 to 150 ms between nodes some rounds leave a node behind until the next transaction on the stream (measured below) · 2026-12-20, updated 2026-12-22 · measured by `tests/network/divergence.ts` (step 3)
 
 ## What happens
 
@@ -233,3 +233,51 @@ node level within 12 s; whether the nodes level later (the give-up repair
 looks again at 15 and 30 s) was not measured. Four rounds a cell is a small
 sample. `51400` should not be recommended for a wide-area network on these
 numbers.
+
+## Wide-area measurement with a 60 s heal window (2026-12-22)
+
+Step 3, 12 rounds per run, `HEAL_MS=60000`, yield 3 s (the default).
+`SUBMIT_TIMEOUT_MS=120000` for `51300` so that its slow answers count as answers.
+Per round: client answer time, then when every node held the same documents
+("level"), or "not level" if they still differed after 60 s.
+
+| One-way delay | Build | Answered median / max | Refused | Rounds not level within 60 s |
+|---|---|---|---|---|
+| 150 ms | `51300` | 65.7 / 97.2 s | 26 of 48 | 0 of 12 (all level within 0.3 s) |
+| 150 ms | `51400` | 7.8 / 10.0 s | 13 of 48 | 8 of 12 (rounds 5-12; round 3 levelled after 10.6 s) |
+| 80 ms | `51300` | 96.0 / 96.0 s | 48 of 48 | 0 of 12 (nothing committed) |
+| 80 ms | `51400` | 7.3 / 20.0 s | 17 of 48 | 4 of 12 (rounds 1, 7, 10, 11) |
+
+`51400` answers in seconds where `51300` takes a minute or more and refuses
+half, but with delay between nodes it leaves nodes apart in a third to two
+thirds of the rounds, which `51300` did not in these runs. A node left
+behind on a stream was brought level only by the next transaction on that
+stream (about 100 s later in round 5 at 150 ms).
+
+What the logs show (`node.log` of the 150 ms run; no data folders were kept):
+
+- **A node behind on a stream it did not give up.** Round 5: one node stayed
+  at revision 11 of a wallet while three held 12. It logged nothing for that
+  stream until the next round's transaction made SPI rewrite it (`SPI
+  REWRITING #2 ... @ 13 NOT 11`). The umids it had given up in that round
+  were looked for at 1, 2, 4, 8 and 15 s (`no node could supply it`) because
+  the network never committed them, so `repairGivenUp` had nothing to adopt.
+  Nothing else re-checks a stream on a node that missed a commit without
+  having given it up. Which transaction made revision 12 was not found in
+  the logs.
+- **Two against two.** Round 6: `SPI NOWINNER ... inconclusive - 2 agreed on
+  14 ... but 2 node(s) could not report`. SPI on purpose does not pick a
+  revision that only as many nodes hold as could not answer.
+- **`:umid` documents differing in content** (rounds 7 and 12): same revision
+  on every node, built by each node itself, never compared again (a node
+  that holds a `:umid` document does not adopt another node's). Which
+  fields differ was not determined; it may be cosmetic (order of keys or
+  streams), which needs the four copies to settle.
+- The delay did not hit a repair or SPI timeout (`SPI not moving`, `no
+  answer in time`: none).
+
+Smallest fix to propose (not built): when a node sees a position error for
+a stream (`Output/Input Stream Position Incorrect`) or a transaction on it
+ends without its commit, re-check that stream after a few seconds and adopt
+a revision a majority holds, as `repairGivenUp` does for given-up umids. The
+`:umid` difference needs the four copies first.
