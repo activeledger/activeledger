@@ -1026,7 +1026,7 @@ Owners asked for invite codes from the page and for basic permissions (read only
   it, `read` reads as `read`+`entry`, and `approve` as `update`+`approve`+`owners`, which is what those roles allowed;
   the new names are not taken from such a file. An older agent drops the new names and the marker.
 - Decision: the claim gives every role; a new invite gives `read` only unless it names more.
-- Decision: invites take `params.hours` (1 to 24), carry the approval id as their id, are listed without code or hash,
+- Decision: invites take `params.hours` (1 to 24, 8 by default), carry the approval id as their id, are listed without code or hash,
   are revoked without an approval (it only takes access away; `invite.revoke` is logged), and the code is compared with
   each held hash in constant time. They stay in memory; a restart ends them.
 - Decision: the invite code is shown once in the page as `/#invite=<code>`: the fragment is not sent to the agent, and

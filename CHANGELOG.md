@@ -8,7 +8,7 @@
   checks the roles on every route and answers `403` with the reason, written as `permission.denied`; the page hides what
   an owner cannot use. Only owners with `approve` count towards a threshold. See `docs/guide/dashboard/owners.md`.
 - **Owners card.** Lists owners with their roles, whether the host confirmed them, and their last sign-in (address
-  redacted); makes invites with chosen roles and a validity of 1 to 24 hours, shows the code once as a link and as text,
+  redacted); makes invites with chosen roles and a validity of 1 to 24 hours (8 by default), shows the code once as a link and as text,
   lists open invites and revokes them; changes an owner's roles and removes an owner (`owner.roles`, `owner.remove`),
   each through an approval.
 

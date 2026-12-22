@@ -58,7 +58,8 @@ export const SESSION_MAX_MS = 8 * 3600_000;
 /** An invite code is valid this long after the approval that made it */
 export const INVITE_MS = 24 * 3600_000;
 /** The validity an approved invite may ask for, in hours: at most INVITE_MS */
-export const INVITE_HOURS = { min: 1, max: INVITE_MS / 3600_000 };
+/** How long a dashboard invite is valid: 8 hours unless the owner chooses, from 1 to 24 */
+export const INVITE_HOURS = { min: 1, max: INVITE_MS / 3600_000, default: 8 };
 /** Login, claim and invite begins, and finishes, each, from one client address (an IPv6 client by its ipv6PrefixBits prefix) in a minute */
 export const AUTH_ATTEMPTS_PER_MINUTE = 10;
 /** Sign-in finishes of all addresses together in a minute, counting only those within each address's own limit; exact addresses with a live passkey session, and loopback, have another of the same size */

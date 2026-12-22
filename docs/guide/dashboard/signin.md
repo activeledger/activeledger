@@ -54,7 +54,7 @@ The claim is open only while `claimHash` is set, no passkey owner exists, and th
 
 ### Invites: more owners
 
-An owner with the `owners` role makes an invite from the **Owners** card: a name, the roles (view only unless more are ticked), and how long it is valid, up to 24 hours. It needs an `owner.invite` approval by owners with `approve`. The code is shown once, as a link and as text; the agent keeps only its hash, in memory. The new owner opens the link, or chooses **I have an invite code** and enters it, and creates a passkey. Open invites are listed in the card and can be revoked. See [Owners and permissions](owners.md#inviting-an-owner).
+An owner with the `owners` role makes an invite from the **Owners** card: a name, the roles (view only unless more are ticked), and how long it is valid: 8 hours unless another time is chosen, up to 24. It needs an `owner.invite` approval by owners with `approve`. The code is shown once, as a link and as text; the agent keeps only its hash, in memory. The new owner opens the link, or chooses **I have an invite code** and enters it, and creates a passkey. Open invites are listed in the card and can be revoked. See [Owners and permissions](owners.md#inviting-an-owner).
 
 An invite that gives `approve` needs more care, because one owner could otherwise invite a second passkey for themselves and then act as two people:
 

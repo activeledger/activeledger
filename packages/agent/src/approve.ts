@@ -341,7 +341,7 @@ export class Approvals {
     if (action === "owner.invite") {
       const roles = readRoles(params.roles);
       if (typeof roles === "string") return roles;
-      const hours = params.hours === undefined ? INVITE_HOURS.max : Number(params.hours);
+      const hours = params.hours === undefined ? INVITE_HOURS.default : Number(params.hours);
       if (!Number.isInteger(hours) || hours < INVITE_HOURS.min || hours > INVITE_HOURS.max) return `params.hours must be a whole number from ${INVITE_HOURS.min} to ${INVITE_HOURS.max}`;
       return { params: { roles, hours }, version: null, sha256: null };
     }
@@ -572,7 +572,7 @@ export class Approvals {
       }
     }
     if (record.action === "owner.invite") {
-      const invite = this.login.createInvite(record.target, record.params.roles as OwnerRole[], record.id, personOf(this.login.owners(), record.owners[0].keyHash), Number(record.params.hours ?? INVITE_HOURS.max));
+      const invite = this.login.createInvite(record.target, record.params.roles as OwnerRole[], record.id, personOf(this.login.owners(), record.owners[0].keyHash), Number(record.params.hours ?? INVITE_HOURS.default));
       if (!invite) return error(503, "too many invites open; wait for one to be used or to expire");
       result = { inviteCode: invite.code, inviteExpiresAt: invite.expiresAt };
     }

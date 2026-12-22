@@ -220,7 +220,7 @@ describe("Node agent owner roles and invites", () => {
 
     it("gives a new invite view only unless it names more", async () => {
       const r = await approve(rootCookie, root, { action: "owner.invite", target: "default" });
-      expect(r.body.approval.params).to.deep.equal({ roles: ["read"], hours: 24 });
+      expect(r.body.approval.params).to.deep.equal({ roles: ["read"], hours: 8 });
       await call("/o/approve/cancel", { body: { id: r.body.approval.id }, cookie: rootCookie });
     });
 
@@ -383,7 +383,7 @@ describe("Node agent owner roles and invites", () => {
     it("lists owners with roles, confirmation and a redacted last sign-in, and the keys pinned on the host", async () => {
       const r = await call("/o/owners", { cookie: rootCookie });
       expect(r.body.roles).to.deep.equal(OWNER_ROLES);
-      expect(r.body.inviteHours).to.deep.equal({ min: 1, max: 24 });
+      expect(r.body.inviteHours).to.deep.equal({ min: 1, max: 24, default: 8 });
       const rootRow = r.body.owners.find((o: any) => o.label === "root");
       expect(rootRow).to.include({ confirmed: true, invitedBy: null, passkeys: 1 });
       expect(rootRow.lastSeen.address).to.match(/^198\.51\.x\.x$/);

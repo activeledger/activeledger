@@ -66,7 +66,7 @@ A browser key pinned with `owner-add` gets `read` and `entry`, as before. It can
 ## Inviting an owner
 
 1. In **Status**, open the **Owners** card and choose **Invite an owner**. The card is there for owners with the `owners` role.
-2. Give the new owner's device a name, tick the roles (View is always given; nothing else is ticked to start with), and choose how long the invite is valid: 1, 4, 8 or 24 hours.
+2. Give the new owner's device a name, tick the roles (View is always given; nothing else is ticked to start with), and choose how long the invite is valid: 1, 4, 8 or 24 hours (8 unless another is chosen).
 3. Press **Approve and make the invite** and approve with your passkey. If the invite needs more owners (see [Thresholds](#thresholds)), it waits in **Approvals**; whoever presses **Run now** there gets the code.
 4. The code is shown **once**, as a link and as text, with **Copy link** and **Copy code**. Send it by a channel you trust. **Done** clears it from the page; the agent keeps only its sha256, in memory, and no audit entry holds it.
 5. The new owner opens the link (or types the code under **I have an invite code**) and creates a passkey. The code is in the link's fragment (`#invite=...`), which the browser does not send to the agent; the page takes it out of the address bar at once.

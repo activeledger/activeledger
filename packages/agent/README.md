@@ -261,7 +261,7 @@ The install step makes a one-time claim secret, gives it to the owner, and write
 
 ### Adding owners
 
-An owner with the `owners` role begins `owner.invite` with the new owner's label as the target, `params.roles` (any of the roles below; `read` is always added; `["read"]` by default) and `params.hours` (1 to 24, default 24). Running the approved invite returns a one-time code, valid that long and shown once; only its sha256 is kept, in memory, and compared in constant time. The page shows it as a link, `https://<origin>/#invite=<code>` (the fragment is not sent to the agent, and the page takes it out of the address bar), and as text. The new owner opens the link, or chooses "I have an invite code", and creates a passkey. `GET /o/owners` lists open invites without their codes; `POST /o/owners/invite/revoke {id}` ends one (`invite.revoke`).
+An owner with the `owners` role begins `owner.invite` with the new owner's label as the target, `params.roles` (any of the roles below; `read` is always added; `["read"]` by default) and `params.hours` (1 to 24, default 8). Running the approved invite returns a one-time code, valid that long and shown once; only its sha256 is kept, in memory, and compared in constant time. The page shows it as a link, `https://<origin>/#invite=<code>` (the fragment is not sent to the agent, and the page takes it out of the address bar), and as text. The new owner opens the link, or chooses "I have an invite code", and creates a passkey. `GET /o/owners` lists open invites without their codes; `POST /o/owners/invite/revoke {id}` ends one (`invite.revoke`).
 
 One owner must not be able to make a second approver and then act as two people:
 
