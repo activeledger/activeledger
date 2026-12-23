@@ -66,7 +66,9 @@ esac`,
   *) : ;;
 esac`,
   runuser: `echo "tls-info from the shim"`,
-  npm: `case "$1" in
+  npm: `if [ "$1 $2 $3 $4 $5 $6" = "--userconfig /dev/null --globalconfig /dev/null --registry https://registry.npmjs.org/" ]; then shift 6
+else echo "npm called without --userconfig /dev/null --globalconfig /dev/null --registry https://registry.npmjs.org/" >&2; exit 9; fi
+case "$1" in
   root) echo "$SHIM_NPM_ROOT" ;;
   pack) cp "$SHIM_TARBALLS/$(printf '%s' "$2" | tr -c 'A-Za-z0-9' _).tgz" "$4/" ;;
   install) n=$(tar -xzOf "$4" package/package.json | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8")).name')
@@ -405,6 +407,19 @@ describe("dashboard installer (install.sh)", function () {
     const changes = r2.out.split("\n").filter((l) => /^\+ \S+ /.test(l) && !/^\+ \S+ unchanged /.test(l));
     expect(changes).to.deep.equal([]);
     expect(r2.out).to.include("Everything was already in place");
+    expect(r2.out).to.include("unchanged npm @activeledger/activeagent@5.15.0 (its files match the checked tarball)");
+    // The pinned version already installed is still fetched and checked
+    expect(fs.readFileSync(w.log, "utf8").split("\n").filter((l) => l.startsWith("npm --userconfig /dev/null --globalconfig /dev/null --registry https://registry.npmjs.org/ pack @activeledger/activeagent@"))).to.have.length(2);
+
+    // An installed copy of the pinned version whose files differ is installed again
+    const installed = path.join(w.npmRoot, "@activeledger/activeagent/package.json");
+    const good = fs.readFileSync(installed, "utf8");
+    fs.writeFileSync(installed, good.replace("}", ',"x":1}'));
+    const rt = w.run(script, args);
+    expect(rt.status, rt.err).to.equal(0);
+    expect(rt.out).to.include("install npm @activeledger/activeagent@5.15.0 again: its files differ from the checked tarball");
+    expect(fs.readFileSync(installed, "utf8")).to.equal(good);
+    expect(w.run(script, args).out).to.include("Everything was already in place");
 
     cfg.thresholds = "two";
     const c3 = encode(cfg);
