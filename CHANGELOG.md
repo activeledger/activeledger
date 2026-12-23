@@ -2,16 +2,77 @@
 
 ## [Unreleased]
 
-No wire change and no new build level. See [Upgrading](docs/guide/operate/upgrading.md#changes-after-5160).
+## [5.17.0] - 2026-12-23
+
+No wire change and no new build level. New `config.json` keys, all optional: `security.helloBurst` (60),
+`security.helloRate` (10), `security.helloGlobalRate` (200), `security.encryptMaxAdac` (100),
+`security.encryptMaxNodes` (1000), `security.encryptMaxAdarDepth` (8), `security.encryptMaxOutputBytes` (33554432),
+`security.encryptMaxRoleLength` (256), `security.encryptMaxRsaBlocks` (10000), `security.encryptMaxKeyBytes` (16384),
+`security.encryptMaxConcurrent` (4) and `db.selfhost.maxBodyBytes` (268435456). `dashboard.exposeVolatile` keeps its
+default (`false`) and now also governs Live in node mode. See
+[Upgrading](docs/guide/operate/upgrading.md#changes-in-5170).
 
 ### Added
 - A warning at start when `build` is below `51103`, when `security.trustedProxies` is set and `security.adminToken` is not,
   and when `CORS` has an entry that cannot be used or lists no origin.
+- **Live in node mode.** With `storage.mode: "node"` the dashboard's Live tab polls the node every 2 s through a new
+  read-only view operation, `GET /a/storeview/<events db>/_live?since=<cursor>`, served only on the events database,
+  from loopback, signed, within the existing view limits. The node keeps the last 1,000 rows, reduced to labels, stream
+  names (64 at most) and each vote as yes or no. The node and the agent both need this release; an agent on an older
+  node says to update the node.
+- **`dashboard.exposeVolatile`** in the node's own `config.json` also decides what the node's store view and Live rows
+  carry. The node and the agent log at start whether volatile data is blocked or exposed, and the node logs it again on
+  reload.
+- **`security.helloBurst`, `security.helloRate`, `security.helloGlobalRate`**: `GET /a/hello` answers callers that are not
+  known neighbours `helloBurst` times (60), then `helloRate` a second (10), per address and IPv6 /64, and 429 above
+  that. All such callers together share `helloGlobalRate` answers a second (200), taken only after the caller's own
+  allowance admits it. Known neighbours are not limited.
+- **`security.encryptMaxAdac`, `encryptMaxNodes`, `encryptMaxAdarDepth`, `encryptMaxOutputBytes`,
+  `encryptMaxRoleLength`, `encryptMaxRsaBlocks`, `encryptMaxKeyBytes`, `encryptMaxConcurrent`**: limits for
+  `POST /a/encrypt` (deprecated); defaults 100, 1000, 8, 33554432, 256, 10000, 16384 and 4. See
+  [Configuration](docs/guide/operate/configuration.md).
+- **`db.selfhost.maxBodyBytes`** (default 256 MiB): the largest request body the storage process reads, before gzip.
+- **Agent proxy note.** When forwarded headers arrive from loopback and `security.trustedProxies` is empty, the agent
+  warns once on stderr, writes a `proxy.undeclared` audit entry and reports `undeclaredProxy` in `/o/status` (a **Proxy**
+  tile).
+- Dashboard screenshots for the one-row header, Live in node mode, Owners and blocked volatile data, and the install
+  wizard linked on the published site.
 
 ### Changed
 - The `CORS` list is read. `["*"]`, a missing key and `null` allow every origin as before; a list of origins allows
   exactly those, with `Vary: Origin`; an empty list, or one with no usable entry, allows no origin. From this release
   the `CORS` list is applied.
+- Explorer pages with volatile data blocked are filled past the volatile rows (`fillPage` in
+  `@activeledger/activeutilities`, at most 1,000 rows read from the store for one page), so a page has `limit` rows
+  whenever the range holds that many others. They carry no volatile count, and in direct mode no `total_rows` or
+  `offset`. A read going down is at most a chunk and one row. Direct mode answers 502 `answer too large` past 2 MiB.
+- Live drops a row that names volatile data whole, in both modes: no placeholder, no count and no place in the node's
+  ring, the cursor or the rate. The `[volatile hidden]` placeholder and the "Volatile streams hidden" count are gone.
+- Refused paths in the audit log show `[blocked]` for each part that names volatile data.
+- A neighbour that has answered a signed hello, or reported build 50900 or above, and then answers a non-hello reply is
+  put in `mismatch` and is not asked by status knock; it is asked by hello again on every poll. A 429, 502, 503 or
+  504, or an answer with no JSON other than a 200 or 404, counts as no answer and is asked again. Neighbours that
+  never answered the hello still use the status knock.
+- `ActiveCrypto.Secured.encrypt()` applies the `/a/encrypt` limits to every library caller: recipient keys must be RSA
+  public keys of 1024 to 8192 bits, `data` must be an object, and a second `limits` argument changes them. For a role
+  that encrypts several objects, they share that role's salt and key, each with its own IV, in the same format.
+- `/a/status` with a claimed reference does the rebase count and the immediate neighbour check only when the request
+  comes from that neighbour's configured address.
+- `AL_QUEUE_MAX_WAIT_MS`, `AL_QUEUE_RECHECK_MS`, `AL_QUEUE_SCAN_MIN_MS`, `AL_STORED_WINDOW_MS`, `AL_STORED_MAX` and
+  `AL_STORED_UNKNOWN_MAX` fall back to their defaults, with a warning, when set to a value that is not a number or is
+  negative. `0` is kept where it means off or ask storage every time (`AL_STORED_*`, `AL_QUEUE_RECHECK_MS`,
+  `AL_QUEUE_SCAN_MIN_MS`). `AL_NO_HELLO` is read only with `NODE_ENV=test`.
+- One contract scan, with the feed cursor read just before it, answers hybrid bootstraps for 10 s; concurrent
+  bootstraps share it and a failed scan is not kept.
+- `activeledger audit` reads each folder once (by device and inode).
+- Documentation corrections against the code (build table to 51300, configuration keys, route table, error codes, SDK
+  versions).
+
+### Fixed
+- A frame on the storage socket above the body limit is answered 413 by its id and its bytes are dropped; the connection
+  and other requests carry on. Over HTTP a larger body gets 413 and the connection is closed.
+- `AL_STORED_MAX=0` and `AL_STORED_UNKNOWN_MAX=0` keep their meaning.
+- `install.sh --uninstall` also removes the packages from a global-npmrc prefix folder.
 
 ### Security
 - The admin routes (`/a/hybrid/*` and `GET /a/admin-reload` from loopback) need `security.adminToken` when a request
@@ -20,6 +81,20 @@ No wire change and no new build level. See [Upgrading](docs/guide/operate/upgrad
   neighbour's access is unchanged. The loopback detail of `/a/status` and `/a/locks`, and loopback reads of
   `POST /a/stream`, need it only when a request carries a proxy header. Without a token those routes answer 403 (or
   leave the detail out), naming the setting to a caller on this machine.
+- `POST /a/encrypt` (deprecated) needs an `$ADAC` packet within the request tree limits (400 otherwise). It answers 413
+  above `security.encryptMaxAdac`, `encryptMaxNodes` or `encryptMaxAdarDepth`; role names are at most
+  `encryptMaxRoleLength` UTF-8 bytes; recipient keys are RSA public keys of 1024 to 8192 bits with a public exponent of
+  at most 65537 and at most `encryptMaxKeyBytes` characters, each parsed once and that parse used. Output is bounded by
+  `encryptMaxOutputBytes` and RSA blocks by `encryptMaxRsaBlocks`. At most `encryptMaxConcurrent` requests are encrypted
+  at once; more get 503.
+- With `dashboard.exposeVolatile` off, volatile data is blocked on every dashboard path in both modes: Explorer pages,
+  single documents, ranges, Live rows and the audit log. Only the node's own `config.json` turns it on.
+- The storage socket client, inside a contract, needs a single-use approval for its own host and port, as the contract
+  scope already requires for other hosts. The approval is spent only when the request goes on the socket.
+- `activeledger` upgrading `.identity` with the Ed25519 key writes it atomically with mode 0600.
+- `install.sh` fetches the pinned version and checks its sha512 on every run, compares the installed files with the
+  checked tarball and installs again if they differ, and runs every npm call with `--userconfig /dev/null
+  --globalconfig /dev/null --registry https://registry.npmjs.org/`. The stamped installer assets are rebuilt at release.
 
 ## [5.16.0] - 2026-12-22
 
