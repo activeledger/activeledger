@@ -257,6 +257,8 @@ export class AgentServer {
   public auditSize = { bytes: 0, warnBytes: 0, over: false, checkedAt: null as string | null };
   /** Listening on an address other than loopback with allowFrom unset (see listenExposed) */
   public exposed = false;
+  /** A request from loopback carried proxy headers while trustedProxies is empty (see address) */
+  public undeclaredProxy = false;
   private auditSizeChecked = { minute: -1, warnedDay: -1 };
   /** Request tokens by client address key (see rateLimited) */
   private buckets = new Map<string, { tokens: number; at: number }>();
@@ -1102,7 +1104,29 @@ export class AgentServer {
 
   /** The client address: the socket's, or X-Forwarded-For's when the socket is a trusted proxy */
   private address(req: http.IncomingMessage): string {
-    return clientAddress(req.socket.remoteAddress, header(req, "x-forwarded-for"), this.config.trustedProxies);
+    const forwarded = header(req, "x-forwarded-for");
+    if (
+      !this.undeclaredProxy &&
+      !this.config.trustedProxies.length &&
+      isLoopbackAddress(req.socket.remoteAddress ?? "") &&
+      (forwarded !== undefined || header(req, "forwarded") !== undefined || header(req, "x-real-ip") !== undefined)
+    ) {
+      this.proxyUndeclared();
+    }
+    return clientAddress(req.socket.remoteAddress, forwarded, this.config.trustedProxies);
+  }
+
+  /**
+   * A proxy on this machine forwards requests but is not in trustedProxies:
+   * every client behind it counts as the proxy's one loopback address for
+   * sign-in and request limits. Said once (stderr and a `proxy.undeclared`
+   * entry) and in /o/status; nothing else changes.
+   */
+  private proxyUndeclared(): void {
+    this.undeclaredProxy = true;
+    const detail = "requests from loopback carry X-Forwarded-For, Forwarded or X-Real-IP and trustedProxies is empty: every client behind the proxy shares the proxy's address for sign-in and request limits; add the proxy's address to trustedProxies";
+    console.error(`WARNING: activeagent ${detail}`);
+    this.audit.append({ owner: { label: "agent", keyHash: null }, action: "proxy.undeclared", result: "warning", detail });
   }
 
   private reply(res: http.ServerResponse, r: Reply): void {
@@ -1679,7 +1703,7 @@ const ROUTES: Record<string, Route> = {
     chainBroken: agent.chainBroken(),
   }),
 
-  "/o/status": async (agent) => ({ ...(await agent.status()), certificateFingerprint: agent.tlsMaterial?.fingerprint ?? null, auditSize: agent.auditSize, exposedWithoutAllowFrom: agent.exposed }),
+  "/o/status": async (agent) => ({ ...(await agent.status()), certificateFingerprint: agent.tlsMaterial?.fingerprint ?? null, auditSize: agent.auditSize, exposedWithoutAllowFrom: agent.exposed, undeclaredProxy: agent.undeclaredProxy }),
 
   "/o/version": async (agent) => {
     const s = await agent.status();

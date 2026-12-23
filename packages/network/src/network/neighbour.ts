@@ -125,11 +125,11 @@ export class Neighbour implements ActiveDefinitions.INeighbourBase {
 
   /**
    * Whether to ask for the signed hello. Off only for tests that need a node
-   * to behave like one from before it existed (AL_NO_HELLO=1, also read by the
-   * host, which then does not answer it).
+   * to behave like one from before it existed (AL_NO_HELLO=1 with
+   * NODE_ENV=test, also read by the host, which then does not answer it).
    */
   public static get helloEnabled(): boolean {
-    return process.env.AL_NO_HELLO !== "1";
+    return !(process.env.AL_NO_HELLO === "1" && process.env.NODE_ENV === "test");
   }
 
   /**
@@ -140,6 +140,9 @@ export class Neighbour implements ActiveDefinitions.INeighbourBase {
    */
   public helloSupport?: boolean;
   private helloFallbackAt: number = 0;
+
+  /** The first build that answers the hello (5.9.0) */
+  public static readonly HELLO_BUILD = 50900;
 
   /** What the neighbour said about itself in its last hello */
   public peer?: { version: string | null; build: number | null; features: string[] };
@@ -224,6 +227,8 @@ export class Neighbour implements ActiveDefinitions.INeighbourBase {
   /** Neighbours already warned about for being on another chain */
   private static chainWarned = new Set<string>();
   private static identityWarned = new Set<string>();
+  /** Neighbours already warned about for answering something other than a hello */
+  private static helloWarned = new Set<string>();
 
   /**
    * Expose Neighbours address
@@ -316,8 +321,11 @@ export class Neighbour implements ActiveDefinitions.INeighbourBase {
    *
    * A neighbour from before the hello answers 404 or 403 or something that is
    * not a hello: it is remembered as not having one and asked by status
-   * knock, so nodes can be upgraded one at a time. Only a connection that
-   * failed (no HTTP answer at all) is "not there".
+   * knock, so nodes can be upgraded one at a time. A neighbour that has
+   * already answered a signed hello (or reported a build that has it) is not:
+   * any other answer from it is a mismatch, and the hello is asked again on
+   * the next poll. Only a connection that failed (no HTTP answer at all) is
+   * "not there".
    */
   private async hello(): Promise<any> {
     Neighbour.statusKnocksSent++;
@@ -349,6 +357,31 @@ export class Neighbour implements ActiveDefinitions.INeighbourBase {
       hello.hello !== 1 ||
       typeof reply.signature !== "string"
     ) {
+      // A neighbour that has answered a signed hello, or reported a build
+      // that has it, answers every hello
+      if (this.helloSupport === true || (this.peer?.build ?? 0) >= Neighbour.HELLO_BUILD) {
+        // Busy, a gateway in front of it, or an answer with no JSON at all
+        // (other than a 404): not there for now, and asked again next poll
+        const status = response?.status;
+        if (
+          status === 429 || status === 502 || status === 503 || status === 504 ||
+          (reply === null && status !== 200 && status !== 404)
+        ) {
+          if (this.state === "booting" || this.state === "refused") {
+            this.setState("unreachable", `answered ${status}`);
+          }
+          throw new Error("Request Failed");
+        }
+        // A 200 or 404 that is not a signed hello is not from it
+        this.setState("mismatch", "answer is not a signed hello");
+        if (!Neighbour.helloWarned.has(this.reference)) {
+          Neighbour.helloWarned.add(this.reference);
+          ActiveLogger.warn(
+            `Neighbour ${this.host}:${this.port} answered the hello before but not now. Not pairing until it answers one.`
+          );
+        }
+        throw new Error("Neighbour answer is not a signed hello");
+      }
       // From before the hello (or no key to check it with): ask the old way
       this.helloSupport = false;
       this.helloFallbackAt = Date.now();

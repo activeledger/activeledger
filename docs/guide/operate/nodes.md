@@ -136,7 +136,9 @@ A node finds its neighbours by asking each one `GET /a/hello`. The answer says w
 | `refused` | Answered, but does not have this node in its neighbourhood. Add this node there. |
 | `mismatch` | On a different chain, or its answer was not signed by the key configured for it. Not paired until the configuration is fixed. |
 
-A neighbour from before this check answers `/a/hello` with a 404, and is asked with the older status request instead, so nodes can be upgraded one at a time. A neighbour that answered the hello also reports its `version` and `build`, shown as `peer` in the same local status.
+A neighbour from before this check answers `/a/hello` with a 404, and is asked with the older status request instead, so nodes can be upgraded one at a time. A neighbour that has answered a signed hello since this node started (or reported a build of 50900 or above) is expected to answer every hello: a 200 or 404 that is not a signed hello puts it in `mismatch` until it answers one again, which it is asked on every poll. A 429, 502, 503 or 504, or an answer with no JSON body, counts as no answer and is asked again. After moving a neighbour back to a release from before 5.9.0, restart the nodes that pair with it. A neighbour that answered the hello also reports its `version` and `build`, shown as `peer` in the same local status.
+
+Every hello answer is signed, so a caller that is not one of this node's neighbours (the reference it claims sent from that neighbour's configured address) gets `security.helloBurst` answers at once (default 60) and then `security.helloRate` more a second (default 10), counted per address (IPv6 by /64), and is answered `429 Too Many Requests` above that. All such callers together also share `security.helloGlobalRate` answers a second (default 200), used only by requests their own address's allowance admits. Neighbours are not limited.
 
 ## Adding a node
 

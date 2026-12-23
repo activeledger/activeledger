@@ -428,7 +428,8 @@ export class ContractScope {
     return /^127\.\d+\.\d+\.\d+$/.test(h) || h === "0.0.0.0";
   }
 
-  private static hostKey(host: string | undefined): string {
+  /** A host name as approvals compare it: every loopback name is one */
+  public static hostKey(host: string | undefined): string {
     const h = (host || "localhost").toLowerCase();
     return ContractScope.LOOPBACK.has(h) ? "loopback" : h;
   }

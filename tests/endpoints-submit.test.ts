@@ -1260,13 +1260,24 @@ describe("Endpoints transaction submission (Activeledger)", () => {
       ActiveOptions.set("rebaseThrottle", 2);
       const host: any = {
       resentAs: async () => undefined, mayBeStored: () => true, rememberResent: () => undefined,
-        neighbourhood: { get: () => undefined, keys: () => [] },
+        neighbourhood: {
+          get: (ref?: string) => (ref === "x" ? { reference: "x", isHome: true, graceStop: false } : undefined),
+          keys: () => ["x"],
+          checkFirewall: (addr: string, ref: string) => addr === "10.0.0.2" && ref === "x",
+        },
       };
       try {
-        await Endpoints.status(host, "x");
-        await Endpoints.status(host, "x");
+        await Endpoints.status(host, "x", undefined, "10.0.0.2");
+        await Endpoints.status(host, "x", undefined, "10.0.0.2");
         expect(rebases).to.equal(0);
-        await Endpoints.status(host, "x");
+        // Claims from other addresses and unknown references do not count
+        for (let i = 0; i < 5; i++) {
+          await Endpoints.status(host, "x", undefined, "10.9.9.9");
+          await Endpoints.status(host, "y", undefined, "10.0.0.2");
+        }
+        expect(rebases).to.equal(0);
+        expect(Endpoints.rebaseThrottle).to.equal(2);
+        await Endpoints.status(host, "x", undefined, "10.0.0.2");
         expect(rebases).to.equal(1);
         expect(Endpoints.rebaseThrottle).to.equal(0);
       } finally {

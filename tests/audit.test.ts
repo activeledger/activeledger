@@ -214,6 +214,18 @@ describe("audit: files, report and command", () => {
     expect(collect(path.join(dir, "missing"), notes)).to.deep.equal([]);
     expect(notes[0]).to.include("cannot read");
   });
+  it("reads each folder once when links lead back to a folder above or to one already read", () => {
+    put("a.ts", ""); put("sub/c.ts", "");
+    fs.symlinkSync(dir, path.join(dir, "sub", "up"));
+    fs.symlinkSync(path.join(dir, "sub"), path.join(dir, "again"));
+    put("shared/s.ts", "");
+    fs.symlinkSync(path.join(dir, "shared", "s.ts"), path.join(dir, "z.ts"));
+    const notes: string[] = [];
+    const found = collect(dir, notes).map((p) => path.relative(dir, p));
+    // Every folder once (sub is reached first through "again"), a linked file as itself
+    expect(found).to.deep.equal(["a.ts", path.join("again", "c.ts"), path.join("shared", "s.ts"), "z.ts"]);
+    expect(notes.filter((n) => n.includes("a folder already read"))).to.have.length(2);
+  });
   it("builds a report with a table per file and a summary", async () => {
     put("bad.ts", wrap("vote(){ return eval(this.x); }"));
     put("good.ts", wrap("vote(){ return true; }"));

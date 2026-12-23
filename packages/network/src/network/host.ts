@@ -93,15 +93,32 @@ const RR_SLOW_MS = 1000;
 // How long a transaction with an $expire is held, just after a start, for the list of resent
 // transactions to be read before it is told to try again (normally a few milliseconds).
 const RESENT_LOAD_WAIT_MS = 5 * 1000;
+
+/**
+ * A number from an environment setting. Unset or empty gives the default; a
+ * value that is not a finite number, is negative, or is 0 where 0 has no
+ * meaning (zeroAllowed false) gives the default too, with a warning naming
+ * the setting.
+ */
+export function envNumber(name: string, fallback: number, zeroAllowed = false): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const value = Number(raw);
+  if (Number.isFinite(value) && (value > 0 || (zeroAllowed && value === 0))) return value;
+  ActiveLogger.warn(
+    `${name}=${JSON.stringify(raw)} is not ${zeroAllowed ? "0 or a positive number" : "a positive number"}; using ${fallback}`
+  );
+  return fallback;
+}
 /**
  * How far ahead of now a transaction's $expire may be for this node to answer
  * "was it already committed?" from memory (see Host.mayBeStored). 0 turns that off.
  */
-const STORED_WINDOW_MS = Number(process.env.AL_STORED_WINDOW_MS ?? 5 * 60 * 1000);
-/** Most umids held for it at once; past this the node asks its storage instead */
-const STORED_MAX = Number(process.env.AL_STORED_MAX ?? 200000);
-/** Most far-off $expire minutes noted at once (numbers, not umids); past it memory says "maybe" to everything until they pass */
-const STORED_UNKNOWN_MAX = Number(process.env.AL_STORED_UNKNOWN_MAX ?? 10000);
+const STORED_WINDOW_MS = envNumber("AL_STORED_WINDOW_MS", 5 * 60 * 1000, true);
+/** Most umids held for it at once; past this the node asks its storage instead (0: always asks) */
+const STORED_MAX = envNumber("AL_STORED_MAX", 200000, true);
+/** Most far-off $expire minutes noted at once (numbers, not umids); past it memory says "maybe" to everything until they pass (0: always "maybe") */
+const STORED_UNKNOWN_MAX = envNumber("AL_STORED_UNKNOWN_MAX", 10000, true);
 const GRACEFUL_PROC_SHUTDOWN = 7 * 60 * 1000;
 const KILL_PROC_SHUTDOWN = 2.5 * 1000;
 // How long a transaction may wait for its streams before it is told the locks
@@ -118,7 +135,7 @@ const KILL_PROC_SHUTDOWN = 2.5 * 1000;
 //
 // 7s preserves the old quiet-node budget (35 x the 200ms re-check) and sits
 // well inside the 60s broadcast timeouts.
-const QUEUE_MAX_WAIT_MS = Number(process.env.AL_QUEUE_MAX_WAIT_MS || 7_000);
+const QUEUE_MAX_WAIT_MS = envNumber("AL_QUEUE_MAX_WAIT_MS", 7_000);
 
 // How long after a release before the lock queue is re-checked.
 //
@@ -134,7 +151,7 @@ const QUEUE_MAX_WAIT_MS = Number(process.env.AL_QUEUE_MAX_WAIT_MS || 7_000);
 // still bounding how often that scan can run. 25ms was measurably worse than
 // both, reproducibly, which is reason enough not to go lower without
 // understanding why.
-const QUEUE_RECHECK_MS = Number(process.env.AL_QUEUE_RECHECK_MS ?? 50);
+const QUEUE_RECHECK_MS = envNumber("AL_QUEUE_RECHECK_MS", 50, true);
 
 // The least time between two scans of a non-empty lock queue.
 //
@@ -152,7 +169,7 @@ const QUEUE_RECHECK_MS = Number(process.env.AL_QUEUE_RECHECK_MS ?? 50);
 // inside the gap still tries its own streams at once (as it already did while
 // a scan was running); it just does not trigger another scan of the queue.
 // An empty queue is never delayed. 0 turns the limit off.
-const QUEUE_SCAN_MIN_MS = Number(process.env.AL_QUEUE_SCAN_MIN_MS ?? 20);
+const QUEUE_SCAN_MIN_MS = envNumber("AL_QUEUE_SCAN_MIN_MS", 20, true);
 
 // The pre-deadline default, kept only so queue_retry keeps meaning what it did
 // for anyone who explicitly configured it.

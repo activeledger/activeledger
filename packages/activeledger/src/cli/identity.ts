@@ -1,5 +1,6 @@
 import * as fs from "fs";
 import { ActiveCrypto } from "@activeledger/activecrypto";
+import { writeAtomic } from "../project/files";
 
 /**
  * A node's identity file holds its RSA identity key and, beside it, an
@@ -39,9 +40,7 @@ export function ensureAttestKey(
     return { public: identity.attest.pub.pkcs8pem, created: false };
   }
   const upgraded = withAttestKey(identity);
-  const mode = fs.statSync(file).mode & 0o777;
-  const tmp = `${file}.tmp-${process.pid}`;
-  fs.writeFileSync(tmp, JSON.stringify(upgraded), { mode });
-  fs.renameSync(tmp, file);
+  // Holds private keys: owner only, through a temp file nobody can guess
+  writeAtomic(file, JSON.stringify(upgraded), 0o600);
   return { public: upgraded.attest.pub.pkcs8pem, created: true };
 }

@@ -146,6 +146,9 @@ import { IActiveHttpResponse } from "@activeledger/httpd/lib/httpd";
 
   // Create Light Server
   let http = new ActiveHttpd();
+  // Largest request body (db.selfhost.maxBodyBytes, passed by the node)
+  const maxBody = Number(process.env.ACTIVE_STORAGE_MAX_BODY_BYTES);
+  if (Number.isFinite(maxBody) && maxBody > 0) http.maxBodyBytes = maxBody;
 
   // Host names this store answers: loopback, the address or name it binds
   // to, this machine's host name, and the db.url host name and any listed in

@@ -114,6 +114,30 @@ describe("redteam 2: contract storage guard", function () {
       expect(frames).to.deep.equal([]);
     });
 
+    it("StorageSocket.request takes an approval only for its own host and port, and only once", async () => {
+      const s = StorageSocket.for(`http://127.0.0.1:${port}`)!;
+      const als = (globalThis as any)[Symbol.for("activeledger.contractScope")];
+      const withApproval = (approved: any, fn: () => unknown) =>
+        inContract(() => als.run(Object.freeze({ ...ContractScope.current(), approved }), fn));
+      const fresh = (over: any = {}) => ({ host: "127.0.0.1", port, expires: Date.now() + 5000, used: false, ...over });
+
+      for (const other of [fresh({ port: port + 1 }), fresh({ host: "10.0.0.9" }), fresh({ expires: Date.now() - 1 }), fresh({ used: true })]) {
+        expect(await refused(() => withApproval(other, () => s.request("GET", "/activeledger_x/doc", undefined, 1000))), JSON.stringify(other)).to.be.instanceOf(StorageAccessError);
+      }
+      expect(frames).to.deep.equal([]);
+
+      // localhost is the same host as 127.0.0.1; the approval is spent by the first request
+      const once = fresh({ host: "localhost" });
+      const results = await withApproval(once, async () => [
+        await s.request("GET", "/activeledger_x/doc", undefined, 1000),
+        await s.request("GET", "/activeledger_x/doc", undefined, 1000).catch((e: any) => e),
+      ]) as any[];
+      expect(results[0].status).to.equal(200);
+      expect(results[1]).to.be.instanceOf(StorageAccessError);
+      expect(once.used).to.equal(true);
+      expect(frames).to.deep.equal(["GET /activeledger_x/doc"]);
+    });
+
     it("StorageSocket.request is refused in the callbacks of an approved request (the approval's context outlives the call)", async () => {
       const s = StorageSocket.for(`http://127.0.0.1:${port}`)!;
       let outcome: any = "never ran";

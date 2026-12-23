@@ -82,6 +82,25 @@ describe("ActiveHttpd fixes", () => {
     });
   });
 
+  describe("request body size", () => {
+    it("answers 413 and closes the connection past maxBodyBytes, and keeps serving", async () => {
+      const before = httpd.maxBodyBytes;
+      expect(before).to.equal(256 * 1024 * 1024);
+      httpd.maxBodyBytes = 1024;
+      try {
+        const ok = await request(port, "POST", "/echo", JSON.stringify({ a: "x".repeat(900) }));
+        expect(ok.status).to.equal(200);
+        const big = await request(port, "POST", "/echo", JSON.stringify({ a: "x".repeat(2000) }));
+        expect(big.status).to.equal(413);
+        expect(JSON.parse(big.body)).to.deep.equal({ error: "Request body too large" });
+        expect(big.headers.connection).to.equal("close");
+      } finally {
+        httpd.maxBodyBytes = before;
+      }
+      expect((await request(port, "POST", "/echo", JSON.stringify({ a: "x".repeat(2000) }))).status).to.equal(200);
+    });
+  });
+
   describe("ALL routes", () => {
     it("answer every method", async () => {
       for (const method of ["GET", "POST", "PUT"]) {

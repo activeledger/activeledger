@@ -67,12 +67,25 @@ interface DecryptBucket {
   perSecond: number;
 }
 
+/** The buckets of one per-address limit, and its shared overflow bucket */
+interface BucketTable {
+  table: Map<string, DecryptBucket>;
+  overflow?: DecryptBucket;
+}
+
+/** A setting that is a positive finite number, else the fallback */
+const positive = (value: unknown, fallback: number) =>
+  typeof value === "number" && Number.isFinite(value) && value > 0 ? value : fallback;
+
 export class Endpoints {
   /** RSA blocks each non-neighbour address may still have decrypted */
-  private static decryptTokens = new Map<string, DecryptBucket>();
+  private static decryptBuckets: BucketTable = { table: new Map() };
 
-  /** Shared by new addresses while every bucket in the table is in use */
-  private static decryptOverflow?: DecryptBucket;
+  /** Hello answers each address that is not a known neighbour may still get */
+  private static helloBuckets: BucketTable = { table: new Map() };
+
+  /** Hello answers all callers that are not known neighbours may still get together */
+  private static helloGlobal: BucketTable = { table: new Map() };
 
   /**
    * The plaintext limit of an encrypted request from a client or any other
@@ -110,8 +123,56 @@ export class Endpoints {
    * @static
    */
   public static resetDecryptLimit(): void {
-    Endpoints.decryptTokens.clear();
-    Endpoints.decryptOverflow = undefined;
+    Endpoints.decryptBuckets = { table: new Map() };
+  }
+
+  /**
+   * Clear the hello limit (tests)
+   *
+   * @static
+   */
+  public static resetHelloLimit(): void {
+    Endpoints.helloBuckets = { table: new Map() };
+    Endpoints.helloGlobal = { table: new Map() };
+  }
+
+  /**
+   * Take one hello answer for a caller that is not a known neighbour. From
+   * the caller's address: security.helloBurst at once (default 60), then
+   * security.helloRate more each second (default 10), with the same
+   * per-address buckets as the encrypted request limit (see takeToken). Then
+   * from one bucket shared by all such callers, security.helloGlobalRate a
+   * second (default 200, the same at once); when that refuses, the address
+   * gets its token back, so a caller refused by its own allowance never uses
+   * the shared one. A request without an address (its connection already
+   * closed) is counted by the shared bucket only.
+   *
+   * @static
+   * @param {string} [remoteAddr]
+   * @returns {boolean} false when the caller has to wait
+   */
+  public static takeHelloToken(remoteAddr?: string): boolean {
+    const security = ActiveOptions.get<any>("security", {}) || {};
+    const global = positive(security.helloGlobalRate, 200);
+    if (
+      remoteAddr &&
+      !Endpoints.takeToken(
+        Endpoints.helloBuckets,
+        remoteAddr,
+        1,
+        positive(security.helloBurst, 60),
+        positive(security.helloRate, 10)
+      )
+    ) {
+      return false;
+    }
+    if (Endpoints.takeToken(Endpoints.helloGlobal, "all", 1, global, global)) return true;
+    if (remoteAddr) {
+      const buckets = Endpoints.helloBuckets;
+      const bucket = buckets.table.get(addressGroup(remoteAddr)) ?? buckets.overflow;
+      if (bucket) bucket.tokens = Math.min(bucket.burst, bucket.tokens + 1);
+    }
+    return false;
   }
 
   /**
@@ -137,8 +198,6 @@ export class Endpoints {
    */
   public static takeDecryptToken(remoteAddr: string, blocks: number = 1): boolean {
     const security = ActiveOptions.get<any>("security", {}) || {};
-    const positive = (value: unknown, fallback: number) =>
-      typeof value === "number" && Number.isFinite(value) && value > 0 ? value : fallback;
     const perSecond = positive(security.encryptedBlockRate, 500);
     // Never less than one request of the client limit takes with this
     // node's key
@@ -149,6 +208,31 @@ export class Endpoints {
       // No private key to size it by: 100 characters a block
     }
     const burst = Math.max(positive(security.encryptedBlockBurst, 1400), fullRequest);
+    return Endpoints.takeToken(Endpoints.decryptBuckets, remoteAddr, blocks, burst, perSecond);
+  }
+
+  /**
+   * Take cost tokens from the bucket of an address (IPv6 by /64) in one
+   * per-address limit. A request that asks for more than the address has is
+   * refused, and takes nothing.
+   *
+   * At most MAX_DECRYPT_ADDRESSES buckets are kept, in order of last use.
+   * When the table is full, buckets at the front that have refilled are
+   * dropped; a bucket that has not refilled is kept. When none can be
+   * dropped, a new address is charged to one shared bucket instead, which
+   * allows DECRYPT_OVERFLOW_FACTOR times the per-address rate.
+   *
+   * @private
+   * @static
+   * @returns {boolean} false when the address has to wait
+   */
+  private static takeToken(
+    buckets: BucketTable,
+    remoteAddr: string,
+    blocks: number,
+    burst: number,
+    perSecond: number
+  ): boolean {
     const cost = Math.max(1, blocks);
     const refill = (bucket: DecryptBucket, now: number): boolean => {
       bucket.tokens = Math.min(
@@ -161,7 +245,7 @@ export class Endpoints {
 
     const address = addressGroup(remoteAddr);
     const now = Date.now();
-    const table = Endpoints.decryptTokens;
+    const table = buckets.table;
     let bucket = table.get(address);
     if (bucket) {
       refill(bucket, now);
@@ -172,15 +256,15 @@ export class Endpoints {
         table.delete(oldest);
       }
       if (table.size >= MAX_DECRYPT_ADDRESSES) {
-        if (!Endpoints.decryptOverflow) {
-          Endpoints.decryptOverflow = {
+        if (!buckets.overflow) {
+          buckets.overflow = {
             tokens: burst * DECRYPT_OVERFLOW_FACTOR,
             at: now,
             burst: burst * DECRYPT_OVERFLOW_FACTOR,
             perSecond: perSecond * DECRYPT_OVERFLOW_FACTOR,
           };
         }
-        bucket = Endpoints.decryptOverflow;
+        bucket = buckets.overflow;
         refill(bucket, now);
         if (bucket.tokens < cost) return false;
         bucket.tokens -= cost;
@@ -1885,6 +1969,9 @@ export class Endpoints {
     return streamId;
   }
 
+  /** POST /a/encrypt requests being encrypted now */
+  public static encrypting = 0;
+
   /**
    * Exposes an endpoint to run through the ADAC encryption
    *
@@ -1906,6 +1993,48 @@ export class Endpoints {
   ): Promise<any> {
     return new Promise((resolve, reject) => {
       if (encHeader) {
+        // security.encryptMax* bound the work one request asks for
+        const security = ActiveOptions.get<any>("security", {}) || {};
+        const setting = (value: unknown) =>
+          typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
+        const limits = {
+          maxAdac: setting(security.encryptMaxAdac),
+          maxNodes: setting(security.encryptMaxNodes),
+          maxAdarDepth: setting(security.encryptMaxAdarDepth),
+          maxOutputBytes: setting(security.encryptMaxOutputBytes),
+          maxRoleLength: setting(security.encryptMaxRoleLength),
+          maxRsaBlocks: setting(security.encryptMaxRsaBlocks),
+          maxKeyBytes: setting(security.encryptMaxKeyBytes),
+        };
+        const badShape =
+          Endpoints.treeProblem(body) || ActiveCrypto.Secured.shapeProblem(body);
+        if (badShape) {
+          ActiveLogger.warn("Sent 400 Response (1302)");
+          return reject({
+            statusCode: 400,
+            content: badShape,
+          });
+        }
+        const tooMuch = ActiveCrypto.Secured.overLimit(body, limits);
+        if (tooMuch) {
+          ActiveLogger.warn("Sent 413 Response (1301)");
+          return reject({
+            statusCode: 413,
+            content: tooMuch,
+          });
+        }
+
+        // At most security.encryptMaxConcurrent requests (default 4) are
+        // encrypted at once on this node; more are answered 503
+        const concurrent = setting(security.encryptMaxConcurrent) ?? 4;
+        if (Endpoints.encrypting >= concurrent) {
+          ActiveLogger.warn("Sent 503 Response (1303)");
+          return reject({
+            statusCode: 503,
+            content: "Too many encrypt requests at once, try again",
+          });
+        }
+
         let secureTx = new ActiveCrypto.Secured(db, host.neighbourhood.get(), {
           reference: Home.reference,
           public: Buffer.from(Home.publicPem, "base64").toString("utf8"),
@@ -1913,8 +2042,10 @@ export class Endpoints {
         });
 
         // Walk all properties
+        Endpoints.encrypting++;
         secureTx
-          .encrypt(body as any)
+          .encrypt(body as any, limits)
+          .finally(() => Endpoints.encrypting--)
           .then((results) => {
             resolve({
               statusCode: 200,
@@ -2539,6 +2670,11 @@ export class Endpoints {
       !neighbour.graceStop &&
       !!peerAddress &&
       host.neighbourhood.checkFirewall(peerAddress, requester);
+    // Every answer is signed, so callers that are not known neighbours share
+    // a per-address allowance (see takeHelloToken); neighbours are not limited
+    if (!known && !Endpoints.takeHelloToken(peerAddress)) {
+      return Promise.resolve({ statusCode: 429, content: "Too Many Requests" });
+    }
     const mismatch =
       requester !== "NA"
         ? Endpoints.refuseChain(requester, peerChain, peerAddress)
@@ -2599,12 +2735,21 @@ export class Endpoints {
           resolve({ statusCode: 403, content: { chainMismatch: own } });
           return;
         }
+        // The reference is only a claim in a header: as in hello(), it
+        // counts towards a rebase or a check only from the address
+        // configured for that neighbour
+        const known =
+          !!neighbour &&
+          !neighbour.graceStop &&
+          !!peerAddress &&
+          host.neighbourhood.checkFirewall(peerAddress, requester);
+
         // Increase Count
-        Endpoints.rebaseThrottle++;
+        if (known) Endpoints.rebaseThrottle++;
 
         // A configured neighbour that is not home yet has just knocked: it is
         // up, so look at it now instead of waiting for the next poll
-        if (neighbour && !neighbour.isHome && !neighbour.graceStop) {
+        if (known && !neighbour.isHome) {
           Maintain.checkNeighbour(neighbour);
         }
 

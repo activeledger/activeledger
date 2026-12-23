@@ -58,6 +58,8 @@ describe("Neighbour knock edge cases (cov)", () => {
   beforeEach(() => {
     // These test the status knock itself, as an older neighbour is asked (the hello has its own tests)
     process.env.AL_NO_HELLO = "1";
+    saved.nodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = "test";
     requests = [];
     warnings = [];
     fatals = [];
@@ -72,6 +74,8 @@ describe("Neighbour knock edge cases (cov)", () => {
   });
   afterEach(() => {
     delete process.env.AL_NO_HELLO;
+    if (saved.nodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = saved.nodeEnv;
     ActiveOptions.set("security", saved.security);
     ActiveOptions.set("network", saved.network);
     (ActiveLogger as any).warn = realWarn;

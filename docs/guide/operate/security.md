@@ -35,7 +35,7 @@ Nodes identify each other by address. Each entry in `neighbourhood` has a `host`
 
 | Who may call | Endpoints |
 |---|---|
-| Anyone | `POST /` (send a transaction), `POST /a/encrypt` (deprecated: encrypt client side instead), `GET /a/status`, `GET /a/hello` (a signed answer saying who the node is; only a known neighbour is told its version and build), `GET /a/locks` (a view of the locks held: stream id, holding umid and time; and the queue by umid only), `GET /a/locks/check` (releases locks held too long), `POST /a/stream` (read streams by id; volatile and ids that are not stream ids are refused with 403) |
+| Anyone | `POST /` (send a transaction), `POST /a/encrypt` (deprecated: encrypt client side instead; the body must be an `$ADAC` packet, answered 400 otherwise, with at most `security.encryptMaxAdac` `$ADAC` entries and roles, `security.encryptMaxNodes` `$ADAR` objects nested at most `security.encryptMaxAdarDepth` deep, and `security.encryptMaxOutputBytes` of output a request), `GET /a/status`, `GET /a/hello` (a signed answer saying who the node is; only a known neighbour is told its version and build), `GET /a/locks` (a view of the locks held: stream id, holding umid and time; and the queue by umid only), `GET /a/locks/check` (releases locks held too long), `POST /a/stream` (read streams by id; volatile and ids that are not stream ids are refused with 403) |
 | A neighbour, from its listed address | `POST /a/init`, `GET /a/all`, `GET /a/umid/...`, and the TCP stream on `port + 1` |
 | This machine only (loopback) | `GET /a/hybrid/status`, `GET /a/hybrid/list`, `GET /a/hybrid/feeds`, `POST /a/hybrid/ban`, `POST /a/hybrid/unban` |
 | This machine or a neighbour, with `remote` on | `GET /a/admin-reload` |

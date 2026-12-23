@@ -92,7 +92,7 @@ export class StorageSocket {
   /** Use the socket for requests to this origin (http://127.0.0.1:5260) */
   public static register(origin: string, socketPath: string): void {
     if (!this.targets.has(origin)) {
-      this.targets.set(origin, new StorageSocket(socketPath));
+      this.targets.set(origin, new StorageSocket(socketPath, origin));
     }
   }
 
@@ -119,7 +119,19 @@ export class StorageSocket {
   private chunks: Buffer[] = [];
   private buffered = 0;
 
-  private constructor(private socketPath: string) {}
+  /** The host and port of the origin this socket stands in for */
+  private host?: string;
+  private port?: number;
+
+  private constructor(private socketPath: string, origin?: string) {
+    try {
+      const url = new URL(origin ?? "");
+      this.host = url.hostname.replace(/^\[|\]$/g, "");
+      this.port = Number(url.port || (url.protocol === "https:" ? 443 : 80));
+    } catch {
+      // No origin: no approval can match it
+    }
+  }
 
   public close(): void {
     this.socket?.destroy();
@@ -213,11 +225,27 @@ export class StorageSocket {
     timeoutMs: number
   ): Promise<StorageSocketReply> {
     // The engine's own route to its storage: not for contract code, except for a
-    // request ActiveRequest has just approved (which carries an approval)
+    // request ActiveRequest has just approved (which carries an approval for
+    // this host and port, used once)
     const scope = ContractScope.current();
     const approved = scope?.approved;
-    if (scope && !(approved && !approved.used && Date.now() < approved.expires)) throw new StorageAccessError("The node's storage");
+    if (
+      scope &&
+      !(
+        approved &&
+        !approved.used &&
+        Date.now() < approved.expires &&
+        this.port !== undefined &&
+        approved.port === this.port &&
+        ContractScope.hostKey(approved.host) === ContractScope.hostKey(this.host)
+      )
+    ) {
+      throw new StorageAccessError("The node's storage");
+    }
     if (!(await this.connect()) || !this.socket) return undefined;
+    // Spent only once the request goes on the socket: when it cannot, the
+    // same approval carries the request over HTTP instead
+    if (approved && scope) approved.used = true;
 
     const id = this.nextId;
     this.nextId = this.nextId >= 0xffffffff ? 1 : this.nextId + 1;

@@ -23,6 +23,8 @@ AL_PIN_UPDATER=''
 say() { printf '%s\n' "$*"; }
 warn() { printf 'activeledger installer: warning: %s\n' "$*" >&2; }
 die() { printf 'activeledger installer: %s\n' "$*" >&2; exit 1; }
+# npm with no settings from npmrc files (registry, scripts, proxies) and the public registry
+npm_clean() { npm --userconfig /dev/null --globalconfig /dev/null --registry https://registry.npmjs.org/ "$@"; }
 ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 
 usage() {
@@ -315,9 +317,17 @@ if [ "$MODE" = uninstall ]; then
     step "run systemctl daemon-reload"
     [ "$DRY" = 1 ] || systemctl daemon-reload
   fi
+  # An install from before npm ran without npmrc settings may be under the
+  # global folder a global npmrc names: remove it there too
+  np_other=$(npm --userconfig /dev/null --registry https://registry.npmjs.org/ root -g 2>/dev/null || true)
+  np_clean_root=$(npm_clean root -g 2>/dev/null || true)
   for p in $pkgs; do
     step "uninstall npm $p"
-    [ "$DRY" = 1 ] || npm uninstall -g "$p" || warn "npm uninstall $p failed"
+    [ "$DRY" = 1 ] || npm_clean uninstall -g "$p" || warn "npm uninstall $p failed"
+    if [ -n "$np_other" ] && [ "$np_other" != "$np_clean_root" ] && [ -d "$np_other/$p" ]; then
+      step "uninstall npm $p from $np_other"
+      [ "$DRY" = 1 ] || npm --userconfig /dev/null --registry https://registry.npmjs.org/ uninstall -g --ignore-scripts "$p" || warn "npm uninstall $p from $np_other failed"
+    fi
   done
   if [ "$DRY" = 0 ]; then
     rm -f "$MF"
@@ -553,7 +563,8 @@ try {
   const s = fs.lstatSync(at("/var/lib/activeledger"));
   if (!s.isDirectory() || String(s.uid) !== rootUid || (s.mode & 0o022) !== 0) fail("/var/lib/activeledger must be a folder owned by root and not writable by group or others");
 } catch (e) { if (e && e.code !== "ENOENT") fail("cannot check /var/lib/activeledger"); }
-const npmRoot = run("npm", ["root", "-g"]);
+// The same settings as every npm call below: none from npmrc files, the public registry
+const npmRoot = run("npm", ["--userconfig", "/dev/null", "--globalconfig", "/dev/null", "--registry", "https://registry.npmjs.org/", "root", "-g"]);
 if (npmRoot === null) fail("npm is needed (npm root -g failed)");
 absPath(npmRoot, "npm root -g");
 const nodeBin = absPath(process.execPath, "the node program's path");
@@ -707,20 +718,37 @@ npm_pin() {
   fi
   np_pv=${np_pin%% *}; np_int=${np_pin#* }; np_pkg=${np_pv%@*}; np_ver=${np_pv##*@}
   np_have=$(node -e 'try{process.stdout.write(String(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).version))}catch{}' "$NPM_ROOT/$np_pkg/package.json")
+  # The pinned version already there is checked too: its files are compared
+  # with the checked tarball's, and it is installed again when they differ
   if [ "$np_have" = "$np_ver" ]; then
-    same "npm $np_pkg@$np_ver"
-    return 0
+    if [ "$DRY" = 1 ]; then say "+ $(ts) would check npm $np_pkg@$np_ver (installed) against sha512 $np_int"; return 0; fi
+  else
+    step "install npm $np_pkg@$np_ver (checked against sha512 $np_int)"
+    [ "$DRY" = 0 ] || return 0
   fi
-  step "install npm $np_pkg@$np_ver (checked against sha512 $np_int)"
-  [ "$DRY" = 0 ] || return 0
   np_d="$WORK/pack/$(printf '%s' "$np_pkg" | tr -c 'A-Za-z0-9' _)"
   mkdir "$np_d"
-  npm pack "$np_pkg@$np_ver" --pack-destination "$np_d" >/dev/null
+  npm_clean pack "$np_pkg@$np_ver" --pack-destination "$np_d" >/dev/null
   set -- "$np_d"/*.tgz
   [ $# -eq 1 ] && [ -f "$1" ] || die "npm pack gave no single tarball for $np_pkg@$np_ver"
   np_got=$(node -e 'process.stdout.write("sha512-"+require("crypto").createHash("sha512").update(require("fs").readFileSync(process.argv[1])).digest("base64"))' "$1")
   [ "$np_got" = "$np_int" ] || die "$np_pkg@$np_ver: the tarball's sha512 is not the pinned one; nothing installed"
-  npm install -g --ignore-scripts "$1" >/dev/null
+  if [ "$np_have" = "$np_ver" ]; then
+    mkdir "$np_d/x"
+    tar -xzf "$1" -C "$np_d/x" || die "$np_pkg@$np_ver: cannot read the checked tarball"
+    # Every file of the package (its dependencies are pinned by the shrinkwrap)
+    if node -e '
+const fs = require("fs"), path = require("path");
+const walk = (d, rel = "") => { for (const n of fs.readdirSync(path.join(d, rel))) { const r = path.join(rel, n); const st = fs.lstatSync(path.join(d, r));
+  if (st.isDirectory()) walk(d, r); else if (!st.isFile()) process.exit(1);
+  else { let other; try { other = fs.readFileSync(path.join(process.argv[2], r)); } catch { process.exit(1); } if (!other.equals(fs.readFileSync(path.join(d, r)))) process.exit(1); } } };
+walk(process.argv[1]);' "$np_d/x/package" "$NPM_ROOT/$np_pkg"; then
+      same "npm $np_pkg@$np_ver (its files match the checked tarball)"
+      return 0
+    fi
+    step "install npm $np_pkg@$np_ver again: its files differ from the checked tarball (sha512 $np_int)"
+  fi
+  npm_clean install -g --ignore-scripts "$1" >/dev/null
   [ -n "$np_have" ] || manifest_add "npm $np_pkg"
 }
 [ "$WANT_AGENT" = 0 ] || npm_pin "$AL_PIN_AGENT" @activeledger/activeagent

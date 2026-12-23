@@ -297,6 +297,41 @@ describe("Node agent HTTPS", () => {
       expect(agent.exposed).to.equal(false);
     });
 
+    it("warns once when a proxy on loopback forwards requests and trustedProxies is empty, without changing the address", async () => {
+      const dir = nodeDir();
+      const config: AgentConfig = { ...AGENT_DEFAULTS, enabled: true, nodeDir: dir, tls: { ...AGENT_DEFAULTS.tls, mode: "local-ca" } };
+      const agent = new AgentServer(config, UI, SEPARATE_USER);
+      const a = agent as any;
+      const req = (remoteAddress: string, headers: any) => ({ socket: { remoteAddress }, headers }) as any;
+      const errors: string[] = [];
+      const original = console.error;
+      console.error = (m: string) => void errors.push(m);
+      try {
+        // Not from loopback, or no proxy header: nothing said
+        expect(a.address(req("192.0.2.7", { "x-forwarded-for": "198.51.100.1" }))).to.equal("192.0.2.7");
+        expect(a.address(req("127.0.0.1", {}))).to.equal("127.0.0.1");
+        expect(agent.undeclaredProxy).to.equal(false);
+        // The address used is still the socket's
+        expect(a.address(req("127.0.0.1", { "x-forwarded-for": "198.51.100.1" }))).to.equal("127.0.0.1");
+        expect(a.address(req("::1", { forwarded: "for=198.51.100.2" }))).to.equal("::1");
+        expect(a.address(req("127.0.0.1", { "x-real-ip": "198.51.100.3" }))).to.equal("127.0.0.1");
+      } finally {
+        console.error = original;
+      }
+      expect(agent.undeclaredProxy).to.equal(true);
+      expect(errors).to.have.length(1);
+      expect(errors[0]).to.include("WARNING").and.include("trustedProxies");
+      const entries = agent.audit.read(undefined, 20).entries.filter((e) => e.action === "proxy.undeclared");
+      expect(entries).to.have.length(1);
+      expect(fs.readFileSync(path.join(__dirname, "../packages/agent/src/server.ts"), "utf8")).to.include("undeclaredProxy: agent.undeclaredProxy");
+      expect(fs.readFileSync(path.join(__dirname, "../packages/agent/src/ui/app.js"), "utf8")).to.include("s.undeclaredProxy");
+
+      // With the proxy declared, nothing is said and the forwarded address is used
+      const declared = new AgentServer({ ...config, trustedProxies: ["127.0.0.1"] }, UI, SEPARATE_USER) as any;
+      expect(declared.address(req("127.0.0.1", { "x-forwarded-for": "198.51.100.1" }))).to.equal("198.51.100.1");
+      expect(declared.undeclaredProxy).to.equal(false);
+    });
+
     it("refuses to listen off loopback without tls, even with allowPrivateBind", async () => {
       const dir = nodeDir();
       const config: AgentConfig = { ...AGENT_DEFAULTS, enabled: true, nodeDir: dir, host: "192.168.77.1", allowPrivateBind: true };

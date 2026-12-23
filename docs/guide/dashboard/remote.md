@@ -272,7 +272,7 @@ The browser never reaches the node or its store: the agent reads them for it, af
 |---|---|---|
 | `rpId` | `""` | The host name the page is reached on, lower case, with no scheme or port |
 | `origins` | `[]` | Exactly the page's origins. Each is `https` (`http` only on `localhost`), on the `rpId` or under it. The agent answers each origin's host as a `Host` value |
-| `trustedProxies` | `[]` | Loopback addresses of your proxy. Only from these is `X-Forwarded-For` read. Any other address in the list stops the agent starting |
+| `trustedProxies` | `[]` | Loopback addresses of your proxy. Only from these is `X-Forwarded-For` read. Any other address in the list stops the agent starting. While it is empty, a request from loopback with a proxy header is noted once (stderr, `proxy.undeclared` in the audit log, a **Proxy** tile on Status) |
 | `allowFrom` | `[]` | Optional, and the main control you have. When set, only these client addresses and ranges (`203.0.113.0/24`, `2001:db8::/32`) are answered. Any other connection is closed before anything is read |
 | `maxConnections` | `1024` | Connections the agent holds at once, from all addresses together. More are closed at once |
 | `maxConnectionsPerAddress` | `32` | Connections, and TLS handshakes in progress, held at once from one client address (an IPv6 client by its prefix, below). An address with a live passkey session may hold four times this. Loopback and a trusted proxy (it limits its own clients) are bounded by their pools instead |

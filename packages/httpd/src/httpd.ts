@@ -174,6 +174,12 @@ export class ActiveHttpd {
   public allowedHosts: string[] = [];
 
   /**
+   * The largest request body read, before any gzip is undone: 256 MiB
+   * unless set. A larger body is answered 413 and the connection closed.
+   */
+  public maxBodyBytes: number = 256 * 1024 * 1024;
+
+  /**
    * Creates an instance of ActiveHttpd. CORS is always allowed - see
    * writeResponse() - there is no per-instance opt-out.
    */
@@ -301,8 +307,10 @@ export class ActiveHttpd {
       }
 
       if (method === "POST" || method === "PUT") {
-        // Read from Buffer
-        let body = await this.readBuffer(res);
+        // Read from Buffer (null: too large, already answered)
+        const raw = await this.readBuffer(res);
+        if (!raw) return;
+        let body: any = raw;
 
         // gzipped?
         // Sometimes internal transactions fail to be decompressed
@@ -426,14 +434,37 @@ export class ActiveHttpd {
     }
   }
 
-  private readBuffer(res: HttpResponse): Promise<Buffer> {
+  /**
+   * Reads the request body. Past maxBodyBytes the request is answered 413,
+   * the connection is closed and this resolves null.
+   */
+  private readBuffer(res: HttpResponse): Promise<Buffer | null> {
     return new Promise((resolve, reject) => {
       const chunks: Buffer[] = [];
+      let total = 0;
+      let over = false;
 
       /* Register data cb */
       res.onData((ab, isLast) => {
+        if (over) return;
         if (res.aborted) {
           reject(new Error("Request aborted"));
+          return;
+        }
+
+        total += ab.byteLength;
+        if (total > this.maxBodyBytes) {
+          over = true;
+          chunks.length = 0;
+          if (res.writable) {
+            res.writable = false;
+            res.cork(() => {
+              res.writeStatus("413");
+              res.writeHeader("Content-Type", "application/json");
+              res.end(JSON.stringify({ error: "Request body too large" }), true);
+            });
+          }
+          resolve(null);
           return;
         }
 

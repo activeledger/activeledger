@@ -220,17 +220,44 @@ export class HybridApi {
     return this.deps.ledgerConfig().minVersion;
   }
 
-  /** `GET /h/bootstrap` */
+  /** How long one scan for contract ids answers bootstrap requests */
+  public static readonly CONTRACTS_TTL_MS = 10_000;
+
+  /** The last scan: the feed cursor read first, then the contract ids */
+  private contractScan?: { at: number; value: Promise<{ contracts: string[]; cursor: string }> };
+
+  /**
+   * `GET /h/bootstrap`. The contract ids come from a full scan of the
+   * ledger, so one scan (and the cursor read just before it, which the
+   * hybrid follows the feed from, so a contract written after the scan
+   * started still reaches it) answers every bootstrap for CONTRACTS_TTL_MS.
+   */
   public async bootstrap(): Promise<any> {
     const cfg = this.deps.ledgerConfig();
     const setup = await safeGet(this.deps.db, this.deps.setupStreamId());
+    const now = (this.deps.now ?? Date.now)();
+    if (!this.contractScan || now - this.contractScan.at >= HybridApi.CONTRACTS_TTL_MS) {
+      const scan = {
+        at: now,
+        value: (async () => {
+          const cursor = await this.head();
+          return { contracts: await this.contractIds(), cursor };
+        })(),
+      };
+      this.contractScan = scan;
+      // A failed scan is not kept
+      scan.value.catch(() => {
+        if (this.contractScan === scan) this.contractScan = undefined;
+      });
+    }
+    const { contracts, cursor } = await this.contractScan.value;
     return {
       setup,
       required: cfg.required ?? [],
       window: cfg.window,
       minVersion: cfg.minVersion,
-      contracts: await this.contractIds(),
-      cursor: await this.head(),
+      contracts: contracts.slice(),
+      cursor,
     };
   }
 

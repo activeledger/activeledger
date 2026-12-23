@@ -69,11 +69,15 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
     console.log("== A node from before the hello still pairs ==");
     await harness.killNode(3);
+    const nodeEnv = process.env.NODE_ENV;
     process.env.AL_NO_HELLO = "1";
+    process.env.NODE_ENV = "test";
     try {
       await harness.restartNode(3);
     } finally {
       delete process.env.AL_NO_HELLO;
+      if (nodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = nodeEnv;
     }
     // Node 1 asks everyone afresh when it starts
     await harness.killNode(0);
