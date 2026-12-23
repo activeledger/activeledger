@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+- The connection to a neighbour over `p2pStream` goes to the neighbour's port plus one when the config holds the
+  port as text (`"5260"`): it was formed as the text `52601`, so the stream went to a port nothing listens on and
+  consensus traffic used HTTP instead. The port is now read as a number.
+
 ## [5.17.0] - 2026-12-23
 
 No wire change and no new build level. New `config.json` keys, all optional: `security.helloBurst` (60),

@@ -187,7 +187,8 @@ export class Neighbour implements ActiveDefinitions.INeighbourBase {
     public identity?: ActiveCrypto.KeyPair
   ) {
     if (ActiveOptions.get<boolean>("p2pStream", false)) {
-      this.p2pClient = new P2PClient(host, port + 1);
+      // The config may hold the port as text
+      this.p2pClient = new P2PClient(host, Number(port) + 1);
       this.p2pClient.connect();
     }
 
@@ -531,7 +532,7 @@ export class Neighbour implements ActiveDefinitions.INeighbourBase {
       // itself, and the neighbour may be perfectly reachable over HTTP.
       if (sent === false) {
         throw new Error(
-          `P2P frame not sent to ${this.host}:${this.port + 1}, socket not writable`
+          `P2P frame not sent to ${this.host}:${Number(this.port) + 1}, socket not writable`
         );
       }
       return { ok: 1 };
