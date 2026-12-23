@@ -171,7 +171,7 @@ Anything else is not committed, and `response.errors` carries an entry saying wh
 
 ## Reading state
 
-There is no read API. A node's storage service listens only on the node's own host, so a client cannot reach it. Read through a transaction: name streams with `.readonly()`, which fills `$r`, and have the contract return values with `returnToRemote`.
+The SDK has no read call (a node also answers `POST /a/stream` and `GET /a/status`: see [the API](../api.md)). A node's storage service listens only on the node's own host, so a client cannot reach it. Read through a transaction: name streams with `.readonly()`, which fills `$r`, and have the contract return values with `returnToRemote`.
 
 ```python
 tx = (

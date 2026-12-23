@@ -68,7 +68,7 @@ Pick the task you have. Each list is in the order to do it.
 - [The database explorer](operate/explorer.md)
 - [Keeping it safe](operate/security.md)
 - [When something is wrong](operate/troubleshooting.md)
-- [Upgrading to 5.12](operate/upgrading.md)
+- [Upgrading](operate/upgrading.md)
 
 ## Programs
 

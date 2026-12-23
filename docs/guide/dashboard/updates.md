@@ -37,7 +37,7 @@ The catalog is one JSON file with the releases on offer, and one Ed25519 signatu
       "shrinkwrap": "<sha256 hex of the npm-shrinkwrap.json inside the tarball>",
       "validFrom": "2026-12-21T09:00:00Z",
       "validUntil": "2027-03-21T09:00:00Z",
-      "minBuild": 51400,
+      "minBuild": 51300,
       "notes": "What changed, in a line"
     }
   ],

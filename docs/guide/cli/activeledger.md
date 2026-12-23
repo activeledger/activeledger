@@ -92,7 +92,7 @@ The first run in an empty directory creates `.identity` (the node's key pair) an
  / /__\ \  #       #    #   # #  #     #     #     #   # #   # #     #  #
 /_/    \_\  ####   #   ###   #   ##### ##### ##### ####   #### ##### #   #
 
-  activeledger 5.11.0
+  activeledger 5.16.0
   Every link holds.
 
 [###]==[###]==[...]   consensus  (4s)

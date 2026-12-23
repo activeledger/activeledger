@@ -1,6 +1,18 @@
-# Upgrading to 5.12 and 5.13
+# Upgrading
 
-What changes for a running network when its nodes move to 5.12.x and 5.13.x. Builds and the order to upgrade nodes in are in [How many nodes, consensus, builds and upgrades](nodes.md).
+What changes for a running network when its nodes move to a newer release: 5.12.x and 5.13.x, then 5.14 to 5.16, then the changes after 5.16.0. Builds and the order to upgrade nodes in are in [How many nodes, consensus, builds and upgrades](nodes.md).
+
+## Moving from 5.13 to 5.16
+
+5.14.0, 5.15.0 and 5.16.0 add the node dashboard, its agent and updater, and JSON log lines. They have no wire change and no new build level, so upgrade the nodes in any order and leave `build` alone. Everything new is off unless you turn it on (`dashboard.*`, `log.*`); see [Configuration](configuration.md) and [The node dashboard](../dashboard/index.md).
+
+## Changes after 5.16.0
+
+These apply to a node that runs a release with the changes below. None of them changes `build`.
+
+- **Admin routes and a reverse proxy.** `/a/hybrid/*` and `GET /a/admin-reload` from loopback need `security.adminToken` when the request carries a proxy header (PROXY protocol, `Forwarded`, `X-Forwarded-*`, `X-Real-IP`, `X-Client-IP`, `True-Client-IP`, `CF-Connecting-IP` or `Via`) or when `security.trustedProxies` is set; a listed neighbour's access to `/a/admin-reload` is unchanged. The loopback detail of `/a/status` and `/a/locks`, and loopback reads of `POST /a/stream`, need it only when the request carries a proxy header. Without a token those routes answer 403 (or leave the detail out). If a reverse proxy or tunnel fronts a node, set `security.adminToken` (letters and digits, for example `openssl rand -hex 32`) in its `config.json` and restart it. The `activeledger hybrid` and `activeledger reload` commands send the token from the same file. See [Security](security.md#which-addresses-may-talk-to-a-node).
+- **`CORS` is read.** From this release the `CORS` list is applied: `["*"]` (the generated default, and a missing or `null` key) allows every origin as before; a list of origins allows exactly those; an empty list, or one with no usable entry, allows no origin. A browser app that calls a node whose `CORS` is not `["*"]` must have its origin in the list. SDKs, the CLI and other nodes are not affected. See [Configuration](configuration.md#less-common-keys).
+- **Start-up warnings.** A node logs a warning at start when `build` is below `51103`, when `security.trustedProxies` is set and `security.adminToken` is not, and when `CORS` has an entry it cannot use or lists no origin.
 
 ## Networks below build 51103
 
