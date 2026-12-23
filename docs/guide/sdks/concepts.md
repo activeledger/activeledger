@@ -3,7 +3,7 @@
 The SDKs differ in names and style, but they do the same few jobs. This page describes those jobs once. For the wire formats themselves, see [Identities](../identities.md) and [Sending a transaction](../transactions.md).
 
 !!! note "Which version these pages describe"
-    The behaviour on these pages is what the SDK source did on 31 October 2026. Some of it, for example how a reply is judged to be committed and the checks on imported keys, is in each SDK's next release and not in the versions on the package registries on that date. If you are on an older release, treat a reply that is empty, not JSON, or not a 2xx status as a failure yourself, and check imported keys before you trust them. Each language page says where its behaviour changed.
+    The behaviour on these pages is what the SDK source does. Some of it, for example how a reply is judged to be committed and the checks on imported keys, is missing from older releases. If you are on an older release, treat a reply that is empty, not JSON, or not a 2xx status as a failure yourself, and check imported keys before you trust them. Each language page says where its behaviour changed.
 
 ## What an SDK does
 

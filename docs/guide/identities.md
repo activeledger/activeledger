@@ -16,6 +16,7 @@ Activeledger accepts these key types. The name in the left column is the string 
 |---|---|---|
 | `rsa` | RSA, 2048 bits. The default. | PEM text (`-----BEGIN PUBLIC KEY-----`) |
 | `secp256k1` | Elliptic curve, the curve used by Bitcoin and Ethereum. `bitcoin` and `ethereum` are accepted as aliases. | Hex string starting `0x` |
+| `ed25519` | Ed25519, Node's native implementation; about 17 times faster to sign than RSA. | PEM text, as for RSA |
 | `ml-dsa-65` | Post-quantum signatures (FIPS 204). | Raw key bytes, base64 |
 | `falcon-512` | Post-quantum signatures (FN-DSA, draft). Smaller signatures than ML-DSA. | Raw key bytes, base64 |
 

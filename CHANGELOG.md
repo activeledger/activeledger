@@ -1,5 +1,25 @@
 # Activeledger Changelog
 
+## [Unreleased]
+
+No wire change and no new build level. See [Upgrading](docs/guide/operate/upgrading.md#changes-after-5160).
+
+### Added
+- A warning at start when `build` is below `51103`, when `security.trustedProxies` is set and `security.adminToken` is not,
+  and when `CORS` has an entry that cannot be used or lists no origin.
+
+### Changed
+- The `CORS` list is read. `["*"]`, a missing key and `null` allow every origin as before; a list of origins allows
+  exactly those, with `Vary: Origin`; an empty list, or one with no usable entry, allows no origin. Releases up to 5.16.0
+  answered every origin whatever the list held.
+
+### Security
+- The admin routes (`/a/hybrid/*`, `GET /a/admin-reload` from loopback, and the loopback detail of `/a/status` and
+  `/a/locks`) need `security.adminToken` when a request carries a proxy header (PROXY protocol, `Forwarded`,
+  `X-Forwarded-*`, `X-Real-IP`, `X-Client-IP`, `True-Client-IP`, `CF-Connecting-IP` or `Via`), and `/a/hybrid/*` and
+  `/a/admin-reload` need it for every caller when `security.trustedProxies` is set. Without a token those routes answer
+  403, naming the setting to a caller on this machine.
+
 ## [5.16.0] - 2026-12-22
 
 A contract that throws inside an async executor now fails only its own transaction, not every transaction in flight on the worker.

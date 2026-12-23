@@ -139,13 +139,17 @@ Each message in `$summary.errors` is the reason. A contract's own refusal is wra
 | `Self signed signature not matching` / `Self signed publicKey property not found in $i <label>` | An onboarding transaction was wrongly formed: the signature does not match the `publicKey` in `$i`, or the `$i` entry (named by its label) has no `publicKey`. A bad self-signed signature can take about ten seconds to be refused, where other errors come back in milliseconds. | See [Identities](identities.md#onboard-the-identity). |
 | `Stream(s) not found` (as `Stream(s) not found - Error Default Error Id`) | A stream id in `$i` or `$o`, or the contract id, does not exist on this node. A missing `$r` stream does not fail the transaction; see the `$r` row above. | Check the ids. If the node is new or behind, see [Restore](operate/restore.md). |
 | `Input Stream Position Incorrect` / `Output Stream Position Incorrect` | This node's copy of a stream is at a different revision from the rest of the network. The node repairs itself. | Send the transaction again. |
+| `Stream <id> lock cannot be changed (...)` / `Stream <id> owner fields can only be changed by the default namespace (...)` / `A stream can only be created for the namespace of its contract` / `A stream's state and meta must name the same stream` | The transaction tried to change a stream's lock or owner fields, or to create or write a stream in a way its contract may not. These are refused at commit. | Change locks only as the contract's own namespace rules allow. See [Contracts](contracts/reference.md). |
+| `A contract can only write its own data document` | A contract wrote a `:data` document that is not its own (from build `51300`). | Write only the contract's own data document. |
+| `Contract data written by a transaction that did not declare it ($tx.$data)` | The transaction wrote the contract's data document without `$tx.$data: true` (from build `51300`). | Set `$tx.$data` to `true` in the transaction that writes it. |
+| `Self signed signature not found` / `Self signed - Must have inputs` | A self-signed onboarding transaction has no signature for its `$i` entry, or no inputs. | See [Identities](identities.md#onboard-the-identity). |
 | `Stream contract locked` / `Stream namespace locked` | The stream only accepts transactions from a particular contract or namespace. | Use that contract. |
 | `Read Only Stream Error` | The node could not fetch the `$r` streams from its own storage at all (the request to the storage service failed). It is not raised for an `$r` id that does not exist. | Check the node's storage service is running. See [Troubleshooting](operate/troubleshooting.md). |
 | `Failed Network Voting Round - No Quorum` | Not enough nodes voted yes. | Read the other errors in the list; they usually say why the nodes refused. |
 | `Failed Network Voting Timeout - Voters Timed Out` | Nodes did not answer in time. | Check the network is up. See [Troubleshooting](operate/troubleshooting.md). |
 | `Vote Failure - "<reason>"` | The contract itself refused the transaction in its `vote` step. The quoted text is the reason it gave, for example `Vote Failure - "Namespace Reserved"`. | Read the contract. |
 
-Every error is also stored on the node in its error database, with a numeric code (signature errors are 1220 to 1260, position errors 1200, voting errors 1500 to 1510). You only need those if you are reading node logs; see [Troubleshooting](operate/troubleshooting.md).
+Every error is also stored on the node in its error database, with a numeric code (position errors 1200, read-only stream 1210, signature errors 1220 to 1235 and 1250 to 1260, lock and stream-change refusals 1238 and 1239, contract-data refusals 1240 and 1241, voting errors 1500 to 1510). You only need those if you are reading node logs; see [Troubleshooting](operate/troubleshooting.md).
 
 ## A worked example
 
@@ -175,7 +179,7 @@ The transaction, as sent (public key shortened):
 
 What happens on the node:
 
-1. The node adds a timestamp and works out `$umid` from the whole message.
+1. The node adds a timestamp and works out `$umid`. From build `51103`, for a transaction with `$expire`, it is the hash of `$tx` alone (the part the signatures cover), so the same signed transaction has the same id however it is wrapped; otherwise it comes from the whole message.
 2. `$selfsign` is set, so it checks the signature under `$sigs.identity` against `$i.identity.publicKey`.
 3. It runs the `onboard` contract, which creates a new stream named `activeledger.default.identity.identity` and records the public key as the stream's authority.
 4. The nodes vote, then write the stream.

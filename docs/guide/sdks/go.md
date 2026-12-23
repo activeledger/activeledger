@@ -175,7 +175,7 @@ The SDK does not set `$expire`, so a retry of a signed transaction runs it again
 
 ## Reading state
 
-There is no separate read call. You read a stream by naming it in `$r` and having the contract return what you need.
+There is no separate read call in the SDK (a node also answers `POST /a/stream` and `GET /a/status`: see [the API](../api.md)). You read a stream by naming it in `$r` and having the contract return what you need.
 
 ```go
 tx, err := activeledger.NewBuilder().
