@@ -34,12 +34,16 @@ The release after 5.17.0 adds build `51350`. A node on that release left at an e
 
 No client, contract or hybrid needs a change for `51350` itself. From `51350`:
 
-- Every node records the same revision of the contract's data document (`<contract id>:data`) in a transaction's `$revs`, whether it had the document cached or read it from its database. A document that exists is recorded at its revision; one that does not exist yet adds no revision.
-- A node that holds another revision than the one recorded, does not hold the document, holds one the entry node did not have, or cannot read it votes no with `Output Stream Position Incorrect` (`1200`), drops its cached copy, and reads the database for the next transaction. A client sends such a transaction again, as for any other stream.
+- Nodes record the revision of the contract's data document (`<contract id>:data`) in a transaction's `$revs` by one rule, whether they had the document cached or read it from the database. A document that exists is recorded at its revision; one that does not exist yet adds no revision.
+- A node whose cached copy is not the revision recorded reads the database. If the document there is another revision, is missing, is one the entry node did not have, or cannot be read, the node votes no with `Output Stream Position Incorrect` (`1200`) and keeps no cached copy. A client sends such a transaction again, as for any other stream.
 
-While some nodes are at `51350` and others are still at `51300`, transactions commit as before: a node at `51350` accepts the entry a node below it writes for a document that does not exist (`0-context:undefined`). Until every node is raised, the `:umid` documents of transactions whose contract has no data document yet can name different `$revs` on different nodes, and more often than at `51300`, so raise all of them and keep the time between the first and the last short. With hybrids on, a node's signed vote covers its own `$revs`, so a hybrid counts fewer votes for those transactions until every node is at one level. A node left below `51350` keeps recording as 5.17.0 does. Records written before the change stay as they are.
+- One case is not settled by this level: when the entry node fails before it names the data document, the other nodes have nothing to compare with, and each records the revision it holds. If those differ at that moment, so do their `$revs`.
 
-A new node that joins an existing network must have its `build` set to that network's level before it starts: nodes do not compare builds when they connect. See [Builds](nodes.md#builds).
+While some nodes are at `51350` and others are still at `51300`, transactions commit as before: a node at `51350` accepts the entry a node below it writes for a document that does not exist (`0-context:undefined`). The `:umid` documents of transactions whose contract has no data document yet can then name different `$revs` on different nodes, and more often than when every node is at `51300`. Raise all of them, and keep the time between the first and the last short.
+
+**With hybrids on.** A node signs its vote over its own `$revs`, and a hybrid drops a whole transaction from its feed when one of the votes recorded with it does not match the `$revs` it was sent. It does not ask for it again. A hybrid can therefore miss transactions of contracts with no data document until every node is at one level; at `51300` this can already happen to a few of them. Raising the level does not repair records already made. Raise a network with hybrids in a quiet period, or pause traffic to those contracts while the nodes are raised.
+
+A new node that joins an existing network must have its `build` set to that network's level before it starts. Nodes with different builds still pair; each logs a warning naming both builds, once until one of them changes. The warning is expected while a network is being raised. See [Builds](nodes.md#builds).
 
 ## Networks below build 51103
 

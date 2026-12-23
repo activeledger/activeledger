@@ -9,12 +9,15 @@ raise `build` on all of them: see [Moving to build 51350](docs/guide/operate/upg
 ### Changed
 - **The default `build` is now `51350`** (was `51300`) in the `config.json` generated for a new node. An existing
   `config.json` is not changed. A new node joining an existing network needs `build` set to that network's level.
+- A node logs a warning when a neighbour runs at another `build`, once until either changes. They still pair.
+- Raise a network with hybrids in a quiet period: a hybrid can miss transactions while nodes are at different levels.
 
 ### Fixed
-- **From build `51350` every node records the same contract data revision for a transaction**, whether it had the
-  contract's data document cached or read it from its database. A document that does not exist yet adds no revision. A
-  node whose copy is not the one the entry node recorded, or that cannot read it, votes no with `Output Stream Position
-  Incorrect` and reads the database for the next transaction.
+- **From build `51350` nodes record a contract's data revision by one rule**, whether they had the contract's data
+  document cached or read it from the database. A document that does not exist yet adds no revision. A cached copy that
+  is not the one the entry node recorded is read again; a node whose document is still not that one, or that cannot
+  read it, votes no with `Output Stream Position Incorrect`. When the entry node failed before naming the document,
+  each node records the revision it holds.
 
 ## [5.17.0] - 2026-12-23
 

@@ -34,6 +34,8 @@ The reply to a transaction carries `$summary` with `total`, `vote`, `commit` and
 | What you see | Why | What to do |
 |---|---|---|
 | `vote` below `total`, `errors` has `Stream Position Incorrect` | One node's copy of a stream is behind. SPI repairs it on this very transaction. | Send the transaction again. If it keeps happening on one node, restore it. |
+| `Output Stream Position Incorrect`, and that node's log has `Contract data <id>:data could not be read for <umid>` | From build `51350` a node that cannot read a contract's data document votes no rather than run the contract without it. The stream is not behind: the read from the storage process failed. | Check the node's storage process and its disk, then send the transaction again. |
+| `Neighbour <host>:<port> runs at build N, this node at M` in the log | The two nodes have different `build` values. Expected while a network is being raised; otherwise often a new node still at the default. | Set the network's level in `config.json` on the node that differs and restart it: see [Builds](nodes.md#builds). |
 | `commit` is 0 and the same error from every node | The contract voted no; the text is the contract's own reason. | Fix the transaction. The node log has the full reason when the reply is short. |
 | `Contract Version Lock 1.0.1` or `Contract Global Lock` | That version, or the whole contract, is locked and cannot run. | Call another version, or unlock it: see [Deploy, update, lock and unlock](../contracts/deploy.md). |
 | `Locking versions on update needs build 40300`, `Hybrid changes need build 40300`, `Hybrid registry not enabled` | The node's `build` is below the level the feature needs. | Raise `build` on every node, after every node is upgraded: see [Nodes](nodes.md). |
