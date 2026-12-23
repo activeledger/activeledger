@@ -317,9 +317,17 @@ if [ "$MODE" = uninstall ]; then
     step "run systemctl daemon-reload"
     [ "$DRY" = 1 ] || systemctl daemon-reload
   fi
+  # An install from before npm ran without npmrc settings may be under the
+  # global folder a global npmrc names: remove it there too
+  np_other=$(npm --userconfig /dev/null --registry https://registry.npmjs.org/ root -g 2>/dev/null || true)
+  np_clean_root=$(npm_clean root -g 2>/dev/null || true)
   for p in $pkgs; do
     step "uninstall npm $p"
     [ "$DRY" = 1 ] || npm_clean uninstall -g "$p" || warn "npm uninstall $p failed"
+    if [ -n "$np_other" ] && [ "$np_other" != "$np_clean_root" ] && [ -d "$np_other/$p" ]; then
+      step "uninstall npm $p from $np_other"
+      [ "$DRY" = 1 ] || npm --userconfig /dev/null --registry https://registry.npmjs.org/ uninstall -g --ignore-scripts "$p" || warn "npm uninstall $p from $np_other failed"
+    fi
   done
   if [ "$DRY" = 0 ]; then
     rm -f "$MF"

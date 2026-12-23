@@ -67,6 +67,8 @@ esac`,
 esac`,
   runuser: `echo "tls-info from the shim"`,
   npm: `if [ "$1 $2 $3 $4 $5 $6" = "--userconfig /dev/null --globalconfig /dev/null --registry https://registry.npmjs.org/" ]; then shift 6
+elif [ "$1 $2 $3 $4" = "--userconfig /dev/null --registry https://registry.npmjs.org/" ] && [ -n "\${SHIM_NPM_ROOT_CONFIGURED:-}" ]; then shift 4
+  case "$1" in root) echo "$SHIM_NPM_ROOT_CONFIGURED" ;; uninstall) rm -rf "$SHIM_NPM_ROOT_CONFIGURED/$4" ;; esac; exit 0
 else echo "npm called without --userconfig /dev/null --globalconfig /dev/null --registry https://registry.npmjs.org/" >&2; exit 9; fi
 case "$1" in
   root) echo "$SHIM_NPM_ROOT" ;;
@@ -437,7 +439,12 @@ describe("dashboard installer (install.sh)", function () {
     const ud = w.run(script, ["--uninstall", "--dry-run"]);
     expect(ud.status, ud.err).to.equal(0);
     expect(snapshot(w.root)).to.deep.equal(dry);
-    const u = w.run(script, ["--uninstall"]);
+    // A copy left under the folder a global npmrc names is removed as well
+    const configured = path.join(w.tmp, "npm-root-configured");
+    fs.mkdirSync(path.join(configured, "@activeledger/activeagent"), { recursive: true });
+    const u = w.run(script, ["--uninstall"], { SHIM_NPM_ROOT_CONFIGURED: configured });
+    expect(u.out).to.include(`uninstall npm @activeledger/activeagent from ${configured}`);
+    expect(fs.existsSync(path.join(configured, "@activeledger/activeagent"))).to.equal(false);
     expect(u.status, u.err).to.equal(0);
     for (const gone of ["etc/activeledger/agent.json", "etc/activeledger/update.json", "etc/systemd/system/activeagent.service", "etc/systemd/system/activeupdate.service", "var/lib/activeledger/.dashboard-install", "opt/activeledger", "var/lib/activeledger/update", "var/lib/activeledger/agent-share"])
       expect(fs.existsSync(at(gone)), gone).to.equal(false);
