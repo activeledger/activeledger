@@ -516,7 +516,9 @@ describe("dashboard installer: setting the node up", function () {
     const c = JSON.parse(fs.readFileSync(w.at(`${node}/config.json`), "utf8"));
     expect(c).to.deep.include({ host: "10.0.0.11:5260", chain: { id: 7 }, dashboard: { enabled: true } });
     expect(c.neighbourhood).to.have.length(1);
-    expect(fs.statSync(w.at(`${node}/config.json`)).mode & 0o007).to.equal(0);
+    for (const f of ["config.json", ".identity"]) expect(fs.statSync(w.at(`${node}/${f}`)).mode & 0o007, f).to.equal(0);
+    // The agent reads it
+    expect(fs.statSync(w.at(`${node}/.PID`)).mode & 0o004).to.equal(0o004);
     expect(JSON.parse(fs.readFileSync(w.at(`${node}/owner/neighbours.json`), "utf8")).pending).to.deep.equal([{ host: "10.0.0.12", port: "5260" }]);
     expect(r.out).to.include('{"op":"neighbour.key","identity":{"type":"rsa","public":"-----BEGIN PUBLIC KEY-----');
     expect(r.out).to.include("does not start until the keys of all 1 other nodes are in").and.not.include("In the node's config.json, as");

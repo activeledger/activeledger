@@ -693,9 +693,11 @@ S="$WORK/stage"
 [ "$DRY" = 1 ] && say "Dry run: nothing is changed. These are the steps a real run would take."
 logline "+ $(ts) install start, config sha256 $got"
 
-# The node's own command, run as the node's user in the node's folder
+# The node's own command, run as the node's user in the node's folder. The
+# agent must be able to read .PID, so not this script's umask; the setup
+# closes config.json, and .identity is made closed.
 as_node() {
-  (cd "$P$NODE_DIR" && umask 027 && exec runuser -u "$NODE_USER" -- "$NODE_BIN" "$ENGINE" "$@") < /dev/null
+  (cd "$P$NODE_DIR" && umask 022 && exec runuser -u "$NODE_USER" -- "$NODE_BIN" "$ENGINE" "$@") < /dev/null
 }
 ENGINE=
 if [ "$SETUP" = 1 ]; then
