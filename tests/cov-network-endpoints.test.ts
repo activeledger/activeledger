@@ -108,6 +108,43 @@ describe("Endpoints small helpers (cov)", () => {
       expect(r).to.deep.equal({ statusCode: 200, content: { $packet: "sealed" } });
     });
 
+    it("answers 413 above the $ADAC and $ADAR limits, which security.* can raise", async () => {
+      let calls = 0;
+      proto.encrypt = async () => {
+        calls++;
+        return {};
+      };
+      const realWarn = (ActiveLogger as any).warn;
+      (ActiveLogger as any).warn = () => undefined;
+      const beforeSecurity = ActiveOptions.get<any>("security", {});
+      const body = () => ({
+        $ADAC: Array.from({ length: 101 }, (_, i) => ({ ref: "k" + i, type: "pubkey", roles: [] })),
+        data: { a: { $ADAR: "x" }, b: { $ADAR: "x" } },
+      });
+      try {
+        let caught: any;
+        await Endpoints.ExternalEncrypt(host, body(), true, {} as any).catch((e: any) => (caught = e));
+        expect(caught.statusCode).to.equal(413);
+        expect(caught.content).to.contain("$ADAC may list at most 100 entries");
+        expect(calls).to.equal(0);
+
+        ActiveOptions.set("security", { ...beforeSecurity, encryptMaxAdac: 200, encryptMaxNodes: 1 });
+        caught = undefined;
+        await Endpoints.ExternalEncrypt(host, body(), true, {} as any).catch((e: any) => (caught = e));
+        expect(caught.statusCode).to.equal(413);
+        expect(caught.content).to.contain("at most 1 objects");
+
+        // Not a positive number: the default applies
+        ActiveOptions.set("security", { ...beforeSecurity, encryptMaxAdac: 200, encryptMaxNodes: NaN });
+        const r = await Endpoints.ExternalEncrypt(host, body(), true, {} as any);
+        expect(r.statusCode).to.equal(200);
+        expect(calls).to.equal(1);
+      } finally {
+        ActiveOptions.set("security", beforeSecurity);
+        (ActiveLogger as any).warn = realWarn;
+      }
+    });
+
     it("answers 500 with the error when encryption fails", async () => {
       const failure = new Error("cannot seal");
       proto.encrypt = async () => {

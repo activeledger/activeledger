@@ -42,13 +42,92 @@ export class Secured {
    * @static
    * @param {string} seed
    * @param {number} [length=32]
-   * @returns {string}
+   * @returns {Promise<string>}
    */
-  private static createPassword(seed: string, length = 32): string {
-    let salt = crypto.randomBytes(32);
-    return crypto
-      .pbkdf2Sync(seed, salt, 1000, length, "sha256")
-      .toString("hex");
+  private static createPassword(seed: string, length = 32): Promise<string> {
+    const salt = crypto.randomBytes(32);
+    return Secured.pbkdf2(seed, salt, 1000, length, "sha256").then((key) =>
+      key.toString("hex")
+    );
+  }
+
+  /**
+   * crypto.pbkdf2 as a promise: the derivation runs off the event loop
+   *
+   * @private
+   * @static
+   */
+  private static pbkdf2(
+    password: string,
+    salt: Buffer,
+    iterations: number,
+    length: number,
+    digest: string
+  ): Promise<Buffer> {
+    return new Promise((resolve, reject) => {
+      crypto.pbkdf2(password, salt, iterations, length, digest, (error, key) =>
+        error ? reject(error) : resolve(key)
+      );
+    });
+  }
+
+  /**
+   * The most $ADAC entries a packet may list, and the most role names across
+   * them, unless the caller sets its own (see encrypt)
+   *
+   * @static
+   */
+  public static readonly MAX_ADAC = 100;
+
+  /**
+   * The most $ADAR objects a packet may ask to have encrypted, unless the
+   * caller sets its own (see encrypt)
+   *
+   * @static
+   */
+  public static readonly MAX_NODES = 1000;
+
+  /**
+   * Why a packet asks for more work than the limits allow, else undefined.
+   * Counts $ADAC entries, the role names listed across them, and the
+   * objects in data that carry $ADAR, without encrypting anything.
+   *
+   * @static
+   * @param {ISecured} packet
+   * @param {{ maxAdac?: number; maxNodes?: number }} [limits={}]
+   * @returns {(string | undefined)}
+   */
+  public static overLimit(
+    packet: ISecured,
+    limits: { maxAdac?: number; maxNodes?: number } = {}
+  ): string | undefined {
+    const maxAdac = limits.maxAdac ?? Secured.MAX_ADAC;
+    const maxNodes = limits.maxNodes ?? Secured.MAX_NODES;
+    const adac = Array.isArray(packet?.$ADAC) ? packet.$ADAC : [];
+    if (adac.length > maxAdac) {
+      return `Secured: $ADAC may list at most ${maxAdac} entries`;
+    }
+    let roles = 0;
+    for (const entry of adac) {
+      roles += Array.isArray(entry?.roles) ? entry.roles.length : 0;
+    }
+    if (roles > maxAdac) {
+      return `Secured: $ADAC may list at most ${maxAdac} roles`;
+    }
+    // Walked with a stack, so the depth of data does not matter here
+    let nodes = 0;
+    const stack: unknown[] = [packet?.data];
+    while (stack.length) {
+      const next = stack.pop();
+      if (!next || typeof next !== "object") continue;
+      if ((next as ISecuredData).$ADAR !== undefined && ++nodes > maxNodes) {
+        return `Secured: at most ${maxNodes} objects with $ADAR may be encrypted at once`;
+      }
+      for (const value of Object.values(next)) {
+        if (value && typeof value === "object") stack.push(value);
+      }
+    }
+    return undefined;
   }
 
   /**
@@ -65,63 +144,67 @@ export class Secured {
   ) {}
 
   /**
-   * Encryption Routine
+   * Encryption Routine. The key for a password is derived once per encrypt()
+   * call (keys holds it with its salt); every object gets its own IV.
    *
    * @private
    * @param {string} password
    * @param {string} data
+   * @param {Map<string, Promise<{ salt: Buffer; key: Buffer }>>} [keys]
    * @returns {Promise<string>}
    */
-  private cipherEncrypt(password: string, data: string): Promise<string> {
-    return new Promise((resolve, reject) => {
-      // Get IV
-      let iv = crypto.randomBytes(16);
+  private async cipherEncrypt(
+    password: string,
+    data: string,
+    keys: Map<string, Promise<{ salt: Buffer; key: Buffer }>> = new Map()
+  ): Promise<string> {
+    // Get IV
+    const iv = crypto.randomBytes(16);
 
-      // Get Salt
-      let salt = crypto.randomBytes(64);
+    // Get Salt and Key with high itterations, once per password
+    let derived = keys.get(password);
+    if (!derived) {
+      const salt = crypto.randomBytes(64);
+      derived = Secured.pbkdf2(password, salt, 10000, 32, "sha512").then((key) => ({
+        salt,
+        key,
+      }));
+      keys.set(password, derived);
+    }
+    const { salt, key } = await derived;
 
-      // Get Key with high itterations
-      var key = crypto.pbkdf2Sync(password, salt, 10000, 32, "sha512");
+    // Get Cipher Object
+    const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
 
-      // Get Cipher Object
-      var cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+    // Hold Encrypted Chunks
+    const encrypted = Buffer.concat([cipher.update(data, "utf8"), cipher.final()]);
 
-      // Hold Encrypted Chunks
-      var encrypted = Buffer.concat([
-        cipher.update(data, "utf8"),
-        cipher.final()
-      ]);
+    // extract the auth tag
+    const tag = cipher.getAuthTag();
 
-      // extract the auth tag
-      var tag = cipher.getAuthTag();
-
-      // generate output
-      resolve(Buffer.concat([salt, iv, tag, encrypted]).toString("base64"));
-    });
+    // generate output
+    return Buffer.concat([salt, iv, tag, encrypted]).toString("base64");
   }
 
-  private cipherDecrypt(password: string, data: string): Promise<string> {
-    return new Promise((resolve, reject) => {
-      // base64 decoding
-      var bData = Buffer.from(data, "base64");
+  private async cipherDecrypt(password: string, data: string): Promise<string> {
+    // base64 decoding
+    const bData = Buffer.from(data, "base64");
 
-      // convert data to buffers
-      let salt = bData.slice(0, 64);
-      let iv = bData.slice(64, 80);
-      let tag = bData.slice(80, 96);
-      let text = bData.slice(96);
+    // convert data to buffers
+    const salt = bData.subarray(0, 64);
+    const iv = bData.subarray(64, 80);
+    const tag = bData.subarray(80, 96);
+    const text = bData.subarray(96);
 
-      // Get Key
-      var key = crypto.pbkdf2Sync(password, salt, 10000, 32, "sha512");
+    // Get Key
+    const key = await Secured.pbkdf2(password, salt, 10000, 32, "sha512");
 
-      // Get Cipher Object
-      var decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
-      decipher.setAuthTag(tag);
+    // Get Cipher Object
+    const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+    decipher.setAuthTag(tag);
 
-      // Get Decryption
-      // resolve(decipher.update(text, "binary", "utf8") + decipher.final("utf8"));
-      resolve(decipher.update(text, undefined, "utf8") + decipher.final("utf8"));
-    });
+    // Get Decryption
+    return decipher.update(text, undefined, "utf8") + decipher.final("utf8");
   }
 
   /**
@@ -132,63 +215,68 @@ export class Secured {
    * @param {*} passwords
    * @returns {Promise<ISecuredData>}
    */
-  private deepMapEncrypt(data: any, passwords: any): Promise<ISecuredData> {
-    return new Promise(async (resolve, reject) => {
-      // Out Object
-      let out: any = {};
+  private async deepMapEncrypt(
+    data: any,
+    passwords: any,
+    derived: Map<string, Promise<{ salt: Buffer; key: Buffer }>> = new Map()
+  ): Promise<ISecuredData> {
+    // Out Object
+    let out: any = {};
 
-      // Loop all props
-      let keys = Object.keys(data);
-      let i = keys.length;
+    // Loop all props
+    let keys = Object.keys(data);
+    let i = keys.length;
 
-      while (i--) {
-        let property = keys[i];
-        let value = data[property];
+    while (i--) {
+      let property = keys[i];
+      let value = data[property];
 
-        // Is the value, not empty and an object
-        if (value !== null && typeof value === "object") {
-          // Process Nested Encryptions first
-          let nested = await this.deepMapEncrypt(
-            value as ISecuredData,
-            passwords
+      // Is the value, not empty and an object
+      if (value !== null && typeof value === "object") {
+        // Process Nested Encryptions first
+        let nested = await this.deepMapEncrypt(
+          value as ISecuredData,
+          passwords,
+          derived
+        );
+
+        // Do we need to encrypt the result (Make sure it hasn't been encrypted)
+        if (nested.$ADAR && passwords[nested.$ADAR] && !nested.$ADENC) {
+          let eData = await this.cipherEncrypt(
+            passwords[nested.$ADAR],
+            JSON.stringify(nested),
+            derived
           );
 
-          // Do we need to encrypt the result (Make sure it hasn't been encrypted)
-          if (nested.$ADAR && passwords[nested.$ADAR] && !nested.$ADENC) {
-            let eData = await this.cipherEncrypt(
-              passwords[nested.$ADAR],
-              JSON.stringify(nested)
-            );
-
-            // Update Object
-            out[property] = {
-              $ADENC: eData,
-              $ADAR: nested.$ADAR
-            };
-          } else {
-            out[property] = nested;
-          }
+          // Update Object
+          out[property] = {
+            $ADENC: eData,
+            $ADAR: nested.$ADAR
+          };
         } else {
-          // Assign to output
-          out[property] = value;
+          out[property] = nested;
         }
-      }
-
-      // Do we need to encrypt the root?
-      if (out.$ADAR && passwords[out.$ADAR]) {
-        let oData = await this.cipherEncrypt(
-          passwords[out.$ADAR],
-          JSON.stringify(out)
-        );
-        resolve({
-          $ADENC: oData,
-          $ADAR: out.$ADAR
-        });
       } else {
-        // Finished encryption loop
-        resolve(out);
+        // Assign to output
+        out[property] = value;
       }
-    });
+    }
+
+    // Do we need to encrypt the root?
+    if (out.$ADAR && passwords[out.$ADAR]) {
+      let oData = await this.cipherEncrypt(
+        passwords[out.$ADAR],
+        JSON.stringify(out),
+        derived
+      );
+      return {
+        $ADENC: oData,
+        $ADAR: out.$ADAR
+      };
+    }
+
+    // Finished encryption loop
+    return out;
   }
 
   /**
@@ -260,71 +348,72 @@ export class Secured {
         return reject(new Error("Secured: no $ADAC to encrypt with"));
       }
 
-      // Loop ADAC to create role passwords
-      let i = packet.$ADAC.length;
-      while (i--) {
-        // Temp roles rewrite
-        let tmpRoles: any = {};
+      // A throw inside an async executor would leave this promise pending
+      try {
+        // Loop ADAC to create role passwords
+        let i = packet.$ADAC.length;
+        while (i--) {
+          // Temp roles rewrite
+          let tmpRoles: any = {};
 
-        // Loop Roles
-        let roles = packet.$ADAC[i].roles as string[];
-        let ii = roles.length;
-        while (ii--) {
-          // Get Role
-          let role = roles[ii];
-          // Create the password the first time this role is seen
-          if (!passwords[role]) {
-            passwords[role] = Secured.createPassword(Date.now().toString());
+          // Loop Roles
+          let roles = packet.$ADAC[i].roles as string[];
+          let ii = roles.length;
+          while (ii--) {
+            // Get Role
+            let role = roles[ii];
+            // Create the password the first time this role is seen
+            if (!passwords[role]) {
+              passwords[role] = await Secured.createPassword(Date.now().toString());
+            }
+
+            // Every recipient gets its own wrapped copy of the role password
+            tmpRoles[role] = passwords[role];
           }
 
-          // Every recipient gets its own wrapped copy of the role password
-          tmpRoles[role] = passwords[role];
-        }
+          // Temporary storage of public rsa key
+          let pubRSA = "";
 
-        // Temporary storage of public rsa key
-        let pubRSA = "";
-
-        // Now to secure these role passwords
-        switch (packet.$ADAC[i].type) {
-          case ADACType.Node:
-            // Check self first (As Pem will be private)
-            if (packet.$ADAC[i].ref === this.self.reference) {
-              pubRSA = this.self.public;
-            } else {
-              // Look up other nodes
-              if (this.neighbour[packet.$ADAC[i].ref]) {
-                pubRSA = this.neighbour[packet.$ADAC[i].ref].identity.pem;
+          // Now to secure these role passwords
+          switch (packet.$ADAC[i].type) {
+            case ADACType.Node:
+              // Check self first (As Pem will be private)
+              if (packet.$ADAC[i].ref === this.self.reference) {
+                pubRSA = this.self.public;
               } else {
-                return reject("Unknown Neighbour : " + packet.$ADAC[i].ref);
+                // Look up other nodes
+                if (this.neighbour[packet.$ADAC[i].ref]) {
+                  pubRSA = this.neighbour[packet.$ADAC[i].ref].identity.pem;
+                } else {
+                  return reject("Unknown Neighbour : " + packet.$ADAC[i].ref);
+                }
               }
-            }
-            break;
-          case ADACType.Stream:
-            try {
-              pubRSA = (await this.db.get(packet.$ADAC[i].ref + ":stream"))
-                .public;
-            } catch (e) {
-              return reject("Unknown Stream : " + packet.$ADAC[i].ref);
-            }
-            break;
-          case ADACType.PubKey:
-            pubRSA = packet.$ADAC[i].ref;
-            break;
-          default:
-            return reject("Unknown $ADAC type");
+              break;
+            case ADACType.Stream:
+              try {
+                pubRSA = (await this.db.get(packet.$ADAC[i].ref + ":stream"))
+                  .public;
+              } catch (e) {
+                return reject("Unknown Stream : " + packet.$ADAC[i].ref);
+              }
+              break;
+            case ADACType.PubKey:
+              pubRSA = packet.$ADAC[i].ref;
+              break;
+            default:
+              return reject("Unknown $ADAC type");
+          }
+
+          // Ovewrite Roles with encrypted
+          packet.$ADAC[i].roles = new KeyPair("rsa", pubRSA).encrypt(tmpRoles);
         }
 
-        // Ovewrite Roles with encrypted
-        packet.$ADAC[i].roles = new KeyPair("rsa", pubRSA).encrypt(tmpRoles);
+        // Encrypt the Data
+        packet.data = await this.deepMapEncrypt(packet.data, passwords);
+        resolve(packet);
+      } catch (e) {
+        reject(e);
       }
-
-      // Encrypt the Data
-      this.deepMapEncrypt(packet.data, passwords)
-        .then(result => {
-          packet.data = result;
-          resolve(packet);
-        })
-        .catch(reject);
     });
   }
 

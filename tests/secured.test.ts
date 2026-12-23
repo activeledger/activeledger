@@ -233,3 +233,174 @@ describe("Secured ($ADAC envelopes)", () => {
     expect(err.message).to.contain("decrypt");
   });
 });
+
+describe("Secured: work per request", () => {
+  const nodeCrypto = require("crypto");
+  const db: any = { get: async () => { throw new Error("missing"); } };
+
+  /**
+   * The encrypt() of 5.17, kept here as the reference: synchronous pbkdf2,
+   * a new salt and key for every object.
+   */
+  function referenceEncrypt(packet: any): any {
+    const passwords: any = {};
+    let i = packet.$ADAC.length;
+    while (i--) {
+      const roles = packet.$ADAC[i].roles as string[];
+      let ii = roles.length;
+      while (ii--) {
+        const role = roles[ii];
+        if (!passwords[role]) {
+          const salt = nodeCrypto.randomBytes(32);
+          passwords[role] = nodeCrypto
+            .pbkdf2Sync(Date.now().toString(), salt, 1000, 32, "sha256")
+            .toString("hex");
+        }
+      }
+    }
+    const cipher = (password: string, data: string) => {
+      const iv = nodeCrypto.randomBytes(16);
+      const salt = nodeCrypto.randomBytes(64);
+      const key = nodeCrypto.pbkdf2Sync(password, salt, 10000, 32, "sha512");
+      const c = nodeCrypto.createCipheriv("aes-256-gcm", key, iv);
+      const enc = Buffer.concat([c.update(data, "utf8"), c.final()]);
+      return Buffer.concat([salt, iv, c.getAuthTag(), enc]).toString("base64");
+    };
+    const walk = (data: any): any => {
+      const out: any = {};
+      const keys = Object.keys(data);
+      let k = keys.length;
+      while (k--) {
+        const value = data[keys[k]];
+        if (value !== null && typeof value === "object") {
+          const nested = walk(value);
+          out[keys[k]] =
+            nested.$ADAR && passwords[nested.$ADAR] && !nested.$ADENC
+              ? { $ADENC: cipher(passwords[nested.$ADAR], JSON.stringify(nested)), $ADAR: nested.$ADAR }
+              : nested;
+        } else {
+          out[keys[k]] = value;
+        }
+      }
+      if (out.$ADAR && passwords[out.$ADAR]) {
+        return { $ADENC: cipher(passwords[out.$ADAR], JSON.stringify(out)), $ADAR: out.$ADAR };
+      }
+      return out;
+    };
+    return { passwords, data: walk(packet.data) };
+  }
+
+  /** Replaces crypto.randomBytes with a repeatable sequence while fn runs */
+  async function seeded<T>(fn: () => T | Promise<T>): Promise<T> {
+    const real = nodeCrypto.randomBytes;
+    let n = 0;
+    nodeCrypto.randomBytes = (size: number) => {
+      const out = Buffer.alloc(size);
+      for (let b = 0; b < size; b++) out[b] = (n * 31 + b * 7) & 0xff;
+      n++;
+      return out;
+    };
+    const realNow = Date.now;
+    Date.now = () => 1700000000000;
+    try {
+      return await fn();
+    } finally {
+      nodeCrypto.randomBytes = real;
+      Date.now = realNow;
+    }
+  }
+
+  it("produces the same bytes as the 5.17 encrypt() when each role encrypts one object", async () => {
+    const packet = () => ({
+      $ADAC: [
+        { ref: "node0", type: ADACType.Node, roles: ["admin", "audit"] },
+        { ref: own.pub, type: ADACType.PubKey, roles: ["ops"] },
+      ],
+      data: {
+        open: "visible",
+        vault: { $ADAR: "admin", secret: "s3cret", inner: { $ADAR: "audit", b: [1, 2, { c: "d" }] } },
+        ops: { $ADAR: "ops", n: 7 },
+        list: [{ x: null }, "y"],
+      },
+    });
+    const expected = await seeded(() => referenceEncrypt(packet()));
+    const enc: any = await seeded(() => new Secured(db, {}, self).encrypt(packet() as any));
+
+    expect(JSON.stringify(enc.data)).to.equal(JSON.stringify(expected.data));
+    // The role keys are RSA-wrapped with fresh padding, so compare them unwrapped
+    const forNode = recoverPasswords(enc.$ADAC[0], self.private);
+    expect(forNode).to.deep.equal({ admin: expected.passwords.admin, audit: expected.passwords.audit });
+    expect(recoverPasswords(enc.$ADAC[1], own.prv)).to.deep.equal({ ops: expected.passwords.ops });
+  });
+
+  it("derives each role key once, off the event loop, and every object still opens", async () => {
+    const sync = nodeCrypto.pbkdf2Sync;
+    const async = nodeCrypto.pbkdf2;
+    let syncCalls = 0;
+    const derivations: number[] = [];
+    nodeCrypto.pbkdf2Sync = (...a: any[]) => {
+      syncCalls++;
+      return sync(...a);
+    };
+    nodeCrypto.pbkdf2 = (...a: any[]) => {
+      derivations.push(a[2]);
+      return async(...a);
+    };
+    let enc: any;
+    try {
+      const data: any = {};
+      for (let n = 0; n < 20; n++) data["v" + n] = { $ADAR: n % 2 ? "a" : "b", n };
+      const secured = new Secured(db, {}, self);
+      enc = await secured.encrypt(
+        packetFor([{ ref: "node0", type: ADACType.Node, roles: ["a", "b"] }], data)
+      );
+      // Every object of a role carries that role's salt, with its own IV
+      const salts = new Set<string>();
+      const ivs = new Set<string>();
+      for (let n = 0; n < 20; n++) {
+        const raw = Buffer.from(enc.data["v" + n].$ADENC, "base64");
+        salts.add(raw.subarray(0, 64).toString("hex"));
+        ivs.add(raw.subarray(64, 80).toString("hex"));
+      }
+      expect(salts.size).to.equal(2);
+      expect(ivs.size).to.equal(20);
+      const dec = await openData(secured, enc, recoverPasswords(enc.$ADAC[0], self.private));
+      for (let n = 0; n < 20; n++) expect(dec["v" + n].n).to.equal(n);
+    } finally {
+      nodeCrypto.pbkdf2Sync = sync;
+      nodeCrypto.pbkdf2 = async;
+    }
+    expect(syncCalls).to.equal(0);
+    // Two role passwords (1000 rounds), then one key per role (10000 rounds)
+    // for the encrypting; the 20 opened above each derive their own
+    expect(derivations.slice(0, 4)).to.deep.equal([1000, 1000, 10000, 10000]);
+    expect(derivations.length).to.equal(4 + 20);
+  });
+
+  it("overLimit counts $ADAC entries, the roles across them and the $ADAR objects", () => {
+    const adac = (n: number, roles = 1) =>
+      Array.from({ length: n }, (_, i) => ({ ref: "r" + i, type: ADACType.PubKey, roles: Array.from({ length: roles }, (_, r) => "x" + r) }));
+    expect(Secured.overLimit({ $ADAC: adac(100), data: {} } as any)).to.equal(undefined);
+    expect(Secured.overLimit({ $ADAC: adac(101), data: {} } as any)).to.contain("at most 100 entries");
+    expect(Secured.overLimit({ $ADAC: adac(2, 51), data: {} } as any)).to.contain("at most 100 roles");
+    expect(Secured.overLimit({ $ADAC: adac(3), data: {} } as any, { maxAdac: 2 })).to.contain("at most 2 entries");
+
+    const data: any = {};
+    let at = data;
+    // Deep as well as wide: counted without recursion
+    for (let n = 0; n < 1000; n++) at = at.next = { $ADAR: "a" };
+    expect(Secured.overLimit({ $ADAC: adac(1), data } as any)).to.equal(undefined);
+    at.next = { $ADAR: "a" };
+    expect(Secured.overLimit({ $ADAC: adac(1), data } as any)).to.contain("at most 1000 objects");
+    expect(Secured.overLimit({ $ADAC: adac(1), data } as any, { maxNodes: 5000 })).to.equal(undefined);
+    expect(Secured.overLimit({ $ADAC: adac(1), data: [{ $ADAR: "a" }, { $ADAR: "a" }] } as any, { maxNodes: 1 })).to.contain("at most 1");
+  });
+
+  it("rejects instead of hanging when a recipient key cannot be used", async () => {
+    let err: any;
+    await new Secured(db, {}, self)
+      .encrypt(packetFor([{ ref: "not a key", type: ADACType.PubKey, roles: ["a"] }], { v: { $ADAR: "a" } }))
+      .catch((e) => (err = e));
+    expect(err).to.not.equal(undefined);
+  });
+});

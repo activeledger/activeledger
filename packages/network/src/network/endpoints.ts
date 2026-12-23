@@ -1906,6 +1906,23 @@ export class Endpoints {
   ): Promise<any> {
     return new Promise((resolve, reject) => {
       if (encHeader) {
+        // security.encryptMaxAdac and security.encryptMaxNodes bound the
+        // work one request asks for
+        const security = ActiveOptions.get<any>("security", {}) || {};
+        const positive = (value: unknown) =>
+          typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
+        const tooMuch = ActiveCrypto.Secured.overLimit(body, {
+          maxAdac: positive(security.encryptMaxAdac),
+          maxNodes: positive(security.encryptMaxNodes),
+        });
+        if (tooMuch) {
+          ActiveLogger.warn("Sent 413 Response (1301)");
+          return reject({
+            statusCode: 413,
+            content: tooMuch,
+          });
+        }
+
         let secureTx = new ActiveCrypto.Secured(db, host.neighbourhood.get(), {
           reference: Home.reference,
           public: Buffer.from(Home.publicPem, "base64").toString("utf8"),
