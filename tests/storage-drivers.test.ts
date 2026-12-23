@@ -362,7 +362,7 @@ describe("ActiveDataStore (Activestorage)", () => {
     expect(spawned[0].opts.env.ACTIVE_LEVEL_CACHE_MB).to.equal("512");
   });
 
-  it("passes db.selfhost.maxBodyBytes to the storage process when it is a positive number", () => {
+  it("passes db.selfhost.maxBodyBytes to the storage process when it is a positive number", async () => {
     setDb({ dir: "d", port: 5987, maxBodyBytes: 512 * 1024 * 1024 });
     new ActiveDataStore().launch();
     expect(spawned[0].opts.env.ACTIVE_STORAGE_MAX_BODY_BYTES).to.equal(String(512 * 1024 * 1024));
@@ -372,6 +372,9 @@ describe("ActiveDataStore (Activestorage)", () => {
       new ActiveDataStore().launch();
       expect(spawned[0].opts.env.ACTIVE_STORAGE_MAX_BODY_BYTES, String(maxBodyBytes)).to.equal(process.env.ACTIVE_STORAGE_MAX_BODY_BYTES);
     }
+    // Each launch records its pid in .PID after a read of this folder; let
+    // those finish here rather than in the next test's folder
+    await new Promise((r) => setTimeout(r, 100));
   });
 
   it("defaults the engine to level and binds to loopback", () => {
