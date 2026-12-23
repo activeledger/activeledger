@@ -1,6 +1,6 @@
 # Upgrading
 
-What changes for a running network when its nodes move to a newer release: 5.12.x and 5.13.x, then 5.14 to 5.16, then the changes after 5.16.0. Builds and the order to upgrade nodes in are in [How many nodes, consensus, builds and upgrades](nodes.md).
+What changes for a running network when its nodes move to a newer release: 5.12.x and 5.13.x, then 5.14 to 5.16, then 5.17.0, then the release after it (build `51350`). Builds and the order to upgrade nodes in are in [How many nodes, consensus, builds and upgrades](nodes.md).
 
 ## Moving from 5.13 to 5.16
 
@@ -25,9 +25,25 @@ These apply to a node that runs 5.17.0. None of them changes `build`.
 - **Identity file.** `.identity` is rewritten with mode 0600 when the Ed25519 key is added.
 - **Installer.** `install.sh` checks the pinned packages (sha512) on every run and ignores npmrc settings; packages go under npm's own global folder, not a prefix set in `/etc/npmrc`. `--uninstall` also removes packages from that prefix folder.
 
+## Moving to build 51350
+
+The release after 5.17.0 adds build `51350`. A node on that release left at an earlier build behaves as 5.17.0 at that build, so nodes on 5.17.0 and on the new release work together while every `build` stays below `51350`. New installs start at `51350`; an upgrade never changes the `build` in an existing `config.json`, so a network that is already running moves by hand.
+
+1. Upgrade every node, one at a time, keeping `build` as it is. After each node, send a transfer and see it committed before moving to the next.
+2. When every node runs the new release, raise `build` to `51350` on every node, close together, by a restart or [a reload](nodes.md#upgrading-the-network). A network below `51300` does what [Moving to build 51300](#moving-to-build-51300) asks first: `51350` includes everything below it.
+
+No client, contract or hybrid needs a change for `51350` itself. From `51350`:
+
+- Every node records the same revision of the contract's data document (`<contract id>:data`) in a transaction's `$revs`, whether it had the document cached or read it from its database. A document that exists is recorded at its revision; one that does not exist yet adds no revision.
+- A node that holds another revision than the one recorded, does not hold the document, holds one the entry node did not have, or cannot read it votes no with `Output Stream Position Incorrect` (`1200`), drops its cached copy, and reads the database for the next transaction. A client sends such a transaction again, as for any other stream.
+
+While some nodes are at `51350` and others are still at `51300`, transactions commit as before: a node at `51350` accepts the entry a node below it writes for a document that does not exist (`0-context:undefined`). Until every node is raised, the `:umid` documents of transactions whose contract has no data document yet can still name different `$revs` on different nodes, so raise all of them. A node left below `51350` keeps recording as 5.17.0 does. Records written before the change stay as they are.
+
+A new node that joins an existing network must have its `build` set to that network's level before it starts: nodes do not compare builds when they connect. See [Builds](nodes.md#builds).
+
 ## Networks below build 51103
 
-A node whose `build` is below `51103` logs a warning at start naming its build. Raise `build` to `51103` or later on every node: first upgrade every node to 5.11.3 or later, one at a time, keeping `build` as it is, then raise `build` on every node as described in [Builds](nodes.md#builds). A network that also moves to 5.13 can go straight to `51300` by following [Moving to build 51300](#moving-to-build-51300).
+A node whose `build` is below `51103` logs a warning at start naming its build. Raise `build` to `51103` or later on every node: first upgrade every node to 5.11.3 or later, one at a time, keeping `build` as it is, then raise `build` on every node as described in [Builds](nodes.md#builds). A network that also moves to 5.13 can go straight to `51300` by following [Moving to build 51300](#moving-to-build-51300), and one that moves past 5.17.0 straight to `51350` by following that section and [Moving to build 51350](#moving-to-build-51350).
 
 ## Storage
 

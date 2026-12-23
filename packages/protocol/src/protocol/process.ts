@@ -237,6 +237,13 @@ export class Process extends EventEmitter {
   private contractId: string;
 
   /**
+   * The transaction arrived with $revs: another node has recorded them
+   *
+   * @private
+   */
+  private revsReceived = false;
+
+  /**
    * Commiting State
    *
    * @private
@@ -653,6 +660,15 @@ export class Process extends EventEmitter {
    */
   public static readonly SIGNATURE_KEYS_BUILD = 51201;
 
+  /**
+   * Build level from which every node records the same contract data revision
+   * for a transaction, whether it held the document in its cache or read it
+   * from the database (see agreedContractData). Between 51300 and 51400 on
+   * purpose: 51400 and 51500 are kept for later levels, and each gate is a
+   * `>=` check.
+   */
+  public static readonly CONTRACT_REVISION_BUILD = 51350;
+
   private signatureKeysChecked(): boolean {
     return (
       ActiveOptions.get<number>("build", 0) >= Process.SIGNATURE_KEYS_BUILD
@@ -1043,6 +1059,8 @@ export class Process extends EventEmitter {
           $i: {},
           $o: {},
         };
+      } else {
+        this.revsReceived = true;
       }
 
       // Each stream may be named once in $sigs, in whatever spelling
@@ -1313,6 +1331,9 @@ export class Process extends EventEmitter {
   private async getContractDate(
     contractData: ActiveDefinitions.IContractData | undefined | null
   ): Promise<ActiveDefinitions.IContractData | undefined | null> {
+    if (ActiveOptions.get<number>("build", 0) >= Process.CONTRACT_REVISION_BUILD) {
+      return this.agreedContractData(contractData);
+    }
     // Default Contracts don't use context and are not available from the database
     if (!contractData && !this.isDefault) {
       // First we check it exists, If it doesn't we set a cache value to know it is empty
@@ -1382,6 +1403,84 @@ export class Process extends EventEmitter {
       }
     }
     return contractData;
+  }
+
+  /**
+   * getContractDate from CONTRACT_REVISION_BUILD: one rule for the cached copy
+   * and the database. A document that exists is recorded at its revision. One
+   * that does not exist records nothing. What the transaction already names
+   * must be what this node holds, or it is a position error and the cached
+   * copy is dropped, so the next transaction reads the database.
+   *
+   * @private
+   */
+  private async agreedContractData(
+    contractData: ActiveDefinitions.IContractData | undefined | null
+  ): Promise<ActiveDefinitions.IContractData | undefined | null> {
+    // Default contracts keep no data document
+    if (this.isDefault || !this.contractId) {
+      return contractData;
+    }
+
+    const id = `${this.contractId}:data`;
+    const revs = this.entry.$revs.$o;
+    // A node below the build names a missing document "0-context:undefined"
+    const none = "0-context:undefined";
+    const named = revs[id] === none ? undefined : revs[id];
+    // The entry node recorded every revision before it sent the transaction,
+    // so a document it did not name is one it did not have
+    const settled =
+      revs[id] !== undefined ||
+      (this.revsReceived &&
+        this.entry.$origin !== this.reference &&
+        !this.entry.$nodes?.[this.entry.$origin]?.error);
+    const agrees = (data: ActiveDefinitions.IContractData): boolean =>
+      !settled || named === (data._rev ? `0-context:${data._rev}` : undefined);
+
+    if (!contractData) {
+      try {
+        contractData = await this.readContractData(id);
+        if (!agrees(contractData)) {
+          // The write that moves it on may still be finishing
+          await this.sleep(250);
+          contractData = await this.readContractData(id);
+        }
+      } catch (error) {
+        // Not run without data the other nodes have
+        ActiveLogger.warn(error, `Contract data ${id} could not be read for ${this.entry.$umid}`);
+        contractData = undefined;
+      }
+      if (contractData && agrees(contractData)) {
+        this.emit("contractData", { contract: this.contractId, data: contractData });
+      }
+    }
+
+    if (!contractData || !agrees(contractData)) {
+      this.emit("contractData", { contract: this.contractId, data: null });
+      throw {
+        code: 1200,
+        reason: "Output Stream Position Incorrect",
+      };
+    }
+
+    if (contractData._rev) {
+      revs[id] = `0-context:${contractData._rev}`;
+    }
+    return contractData;
+  }
+
+  /**
+   * The contract's data document from the database, or the empty one when it
+   * does not exist. Fails when the database gave no answer.
+   *
+   * @private
+   */
+  private async readContractData(id: string): Promise<ActiveDefinitions.IContractData> {
+    const docs = await this.db.allDocs({ keys: [id], include_docs: true });
+    if (!Array.isArray(docs?.rows)) {
+      throw new Error("No answer from the database");
+    }
+    return docs.rows.find((row: any) => row?.doc?._id === id)?.doc ?? { _id: "", data: {} };
   }
 
   /**
