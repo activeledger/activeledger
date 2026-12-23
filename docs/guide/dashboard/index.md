@@ -6,7 +6,7 @@ It is for **node owners**: the people or organisations that run one node of a ne
 
 ![The Status page on a desktop, dark theme, with test data](../assets/dashboard/status-desktop-dark.png)
 
-*The Status page, signed in with a passkey. The node, store and neighbour names are test data.*
+*The Status page, signed in with a passkey: the Activeledger mark, the node's state and the views share one header row. The node, neighbours and numbers are test data.*
 
 !!! note "5.14.0 and 5.15.0"
     The dashboard came in two steps. 5.14.0 was a read-only preview reached through an SSH tunnel. 5.15.0 adds the rest:

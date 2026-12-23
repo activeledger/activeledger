@@ -34,6 +34,10 @@ The agent never reads `config.json`. It reads `owner/config.public.json`, which 
 
 A feed of what the node writes while the tab is open, grouped by transaction. Each transaction is a row you can open to see its parts: the commit on each stream it wrote, events a contract raised, the node's vote counts, a failure, or a resend under a new id.
 
+![The Live tab in node mode, dark theme, with test data](../assets/dashboard/live-node-desktop-dark.png)
+
+*Live in node mode: the line under the heading says the agent polls the node every 2 seconds. Transaction ids, contracts and streams are test data.*
+
 - **From now on only.** Nothing earlier is replayed. A viewer sees only rows that arrive after it joined.
 - **No bodies.** A row shows its kind, time, transaction id (umid), contract, event name, the streams a commit wrote and vote counts. Transaction bodies, event data and signatures are never sent.
 - **Limits.** The page keeps the last 100 transactions, 50 rows each. At most 8 viewers at once per agent, and 200 rows a second; rows past the rate are counted and reported as dropped.
