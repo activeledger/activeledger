@@ -130,7 +130,31 @@ describe("Each transaction gets its own copy of the contract's data (Activeproto
     expect(given.data.when).to.equal("1970-01-01T00:00:00.000Z");
   });
 
-  // Counts the copies made of a document (JSON.stringify calls toJSON once each time)
+  it("a contract with a constructor of its own is not given the worker's document", async () => {
+    const vm = newVm();
+    const cache = { _id: "c:data", _rev: "5-a", data: { fee: { rate: 1 } } };
+    const before = JSON.stringify(cache);
+    await start(vm, "first", "w0", "w1", false, cache);
+    await vm.initialise(
+      {
+        contractLocation: path.join(__dirname, "network/contracts/own-constructor-contract.ts"),
+        umid: "own", date: new Date(0), remoteAddress: "127.0.0.1", signatures: {}, readonly: {}, key: 1, contractData: cache,
+        transaction: { $namespace: "ns", $contract: "c", $i: { w2: {} }, $o: { w3: {} } },
+        inputs: [stream("w2")], outputs: [stream("w3")],
+      } as any,
+      "own"
+    );
+    await start(vm, "later", "w4", "w5", false, cache);
+
+    // Its changes were made, to its own copy
+    expect(dataOf(vm, "own")._rev).to.equal("0-changed");
+    expect(dataOf(vm, "own").data).to.deep.equal({ replaced: { fee: { rate: 200 }, added: true } });
+    expect(JSON.stringify(cache)).to.equal(before);
+    expect(JSON.stringify(dataOf(vm, "first"))).to.equal(before);
+    expect(JSON.stringify(dataOf(vm, "later"))).to.equal(before);
+  });
+
+  // Counts the copies made of a document's content (JSON.stringify calls toJSON once each time)
   const counted = (doc: any) => {
     const count = { copies: 0 };
     Object.defineProperty(doc, "toJSON", { enumerable: false, value: function () { count.copies++; return { ...this }; } });
@@ -140,7 +164,7 @@ describe("Each transaction gets its own copy of the contract's data (Activeproto
   it("makes no copy for a transaction that never uses the data", async () => {
     const vm = newVm();
     const cache = { _id: "c:data", _rev: "5-a", data: { transfers: 5 } };
-    const count = counted(cache);
+    const count = counted(cache.data);
     await vm.initialise(
       {
         contractLocation: path.join(__dirname, "network/contracts/returner-contract.ts"),
@@ -163,7 +187,7 @@ describe("Each transaction gets its own copy of the contract's data (Activeproto
     await db.bulkDocs([{ _id: "c:data", data: { transfers: 5 } }] as any, { new_edits: true } as any);
     const stored = await db.get("c:data");
     const cache = await db.get("c:data");
-    const count = counted(cache);
+    const count = counted(cache.data);
     const worker: any = { latest: cache };
     await start(vm, "one", "w0", "w1", false, worker.latest);
     expect(count.copies).to.equal(0);

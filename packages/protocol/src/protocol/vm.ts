@@ -754,7 +754,7 @@ export class VirtualMachine
     return Promise.resolve()
       .then(async () => {
         // Initialise Contract into VM
-        const contractData = payload.contractData?.data ? payload.contractData : {};
+        const contractData = payload.contractData?.data ? VirtualMachine.ownContractData(payload.contractData) : {};
 
         // Contract-isolation policy. "inprocess" (default) preserves the
         // historical behaviour: source is admitted by securityScan() and the
@@ -1324,6 +1324,41 @@ export class VirtualMachine
   private dropListeners(listeners?: Array<[string, (...args: any[]) => void]>): void {
     if (!listeners) return;
     for (const [event, wrapped] of listeners.splice(0)) this.emitter.removeListener(event, wrapped);
+  }
+
+  /**
+   * The contract's data document as one transaction gets it. The worker keeps
+   * one document for every transaction, which only a commit or a refresh
+   * replaces, so the kept one is never handed to contract code. Its content is
+   * copied at first use, as most transactions never read it. It was read from
+   * storage, so its JSON form is what a read gives; the keys keep their order.
+   *
+   * @private
+   * @static
+   */
+  private static ownContractData(kept: ActiveDefinitions.IContractData): ActiveDefinitions.IContractData {
+    const own: any = { ...kept };
+    for (const key of Object.keys(own)) {
+      let value = own[key];
+      if (!value || typeof value !== "object") continue;
+      let isOwn = false;
+      Object.defineProperty(own, key, {
+        configurable: true,
+        enumerable: true,
+        get: () => {
+          if (!isOwn) {
+            value = JSON.parse(JSON.stringify(value));
+            isOwn = true;
+          }
+          return value;
+        },
+        set: (replacement) => {
+          value = replacement;
+          isOwn = true;
+        },
+      });
+    }
+    return own;
   }
 
   /**

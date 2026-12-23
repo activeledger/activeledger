@@ -73,14 +73,6 @@ export class Stream {
   public updatedContractData: boolean = false;
 
   /**
-   * The contract's data document, this transaction's own copy (see the constructor)
-   *
-   * @private
-   * @type {ActiveDefinitions.IContractData}
-   */
-  private contractData!: ActiveDefinitions.IContractData;
-
-  /**
    * Are we throwing this transaction to another ledger
    *
    * @private
@@ -187,25 +179,12 @@ export class Stream {
     private inputs: ActiveDefinitions.LedgerStream[],
     private outputs: ActiveDefinitions.LedgerStream[],
     private reads: ActiveDefinitions.LedgerIORputs,
-    keptData: ActiveDefinitions.IContractData,
+    private contractData: ActiveDefinitions.IContractData,
     private sigs: ActiveDefinitions.LedgerSignatures,
     private key: number,
     private eventEmitter: EventEmitter,
     private selfHost: string
   ) {
-    // The worker keeps one data document for every transaction, which only a
-    // commit or a refresh replaces. This transaction works on its own copy,
-    // made at first use as most never read it. It was read from storage, so its
-    // JSON form is what a read gives. An own property, as it always was: a
-    // contract may define or assign a field of this name.
-    let ownData: ActiveDefinitions.IContractData | undefined;
-    Object.defineProperty(this, "contractData", {
-      configurable: true,
-      enumerable: true,
-      get: () => (ownData ??= JSON.parse(JSON.stringify(keptData))),
-      set: (value) => { ownData = value; },
-    });
-
     // A contract running in the `default` namespace is the node's own trusted
     // code (mirrors vm.ts isPrivileged and securityScan's privileged skip).
     // Only such a contract may write engine-managed authority state like an
