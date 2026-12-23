@@ -8,6 +8,7 @@
  */
 import { spawn, spawnSync } from "child_process";
 import * as fs from "fs";
+import * as net from "net";
 import * as path from "path";
 import { onboard } from "./actions";
 import { NetworkHarness } from "./harness";
@@ -17,7 +18,6 @@ import { Report } from "./report";
 const LEDGER = path.join(__dirname, "../../packages/activeledger/lib/index.js");
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const Wizard = require(path.join(__dirname, "../../docs/guide/dashboard/wizard/wizard.js"));
-const PORTS = [8210, 8220, 8230];
 const NAMES = ["leeds", "york", "hull"];
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -28,7 +28,24 @@ const until = async (what: () => Promise<boolean>, ms = 60000): Promise<boolean>
   return false;
 };
 
+/** Node ports nothing listens on, each with the one below (storage) and above (peer stream) free as well */
+const freePorts = async (count: number): Promise<number[]> => {
+  const free = (port: number) =>
+    new Promise<boolean>((done) => {
+      const s = net.createServer().once("error", () => done(false));
+      s.listen(port, () => s.close(() => done(true)));
+    });
+  const found: number[] = [];
+  // Below the range the system gives to outgoing connections
+  for (let port = 8210 + 10 * Math.floor(Math.random() * 2000); found.length < count && port < 32000; port += 10) {
+    if ((await free(port - 1)) && (await free(port)) && (await free(port + 1))) found.push(port);
+  }
+  if (found.length < count) throw new Error("no free ports");
+  return found;
+};
+
 async function main(): Promise<boolean> {
+  const PORTS = await freePorts(3);
   const report = new Report();
   let passed = true;
   const check = (ok: boolean, message: string) => {
@@ -77,7 +94,7 @@ async function main(): Promise<boolean> {
 
     report.phase("A node waiting for keys does not start");
     const refused = cli(0);
-    check(refused.code === 1 && /public key is missing for york from 0 \(127\.0\.0\.1:8220\), hull from 0/.test(refused.text), "node 0 exits 1 and names both nodes");
+    check(refused.code === 1 && refused.text.includes(`public key is missing for york from 0 (127.0.0.1:${PORTS[1]}), hull from 0`), "node 0 exits 1 and names both nodes");
     // What the setup printed for the other nodes' owners
     const entries = setups.map((text) => JSON.parse(text.split("\n").find((l) => l.startsWith('{"op":"neighbour.key"'))!));
     const addKeys = (i: number, from: number[]) => {
@@ -121,7 +138,7 @@ async function main(): Promise<boolean> {
     }
 
     report.phase("A later change, and going back");
-    fs.writeFileSync(path.join(dirs[2], "add.json"), JSON.stringify({ v: 1, kind: "activeledger.config-change", ops: [{ op: "neighbour.add", host: "127.0.0.1", port: 8240, name: "later" }] }), { mode: 0o600 });
+    fs.writeFileSync(path.join(dirs[2], "add.json"), JSON.stringify({ v: 1, kind: "activeledger.config-change", ops: [{ op: "neighbour.add", host: "127.0.0.1", port: PORTS[2] + 10, name: "later" }] }), { mode: 0o600 });
     const add = cli(2, "config", "apply", "--local", "add.json", "--yes");
     check(add.code === 0 && /Restart needed/.test(add.text), "a node added without its key on a running node: written, restart needed");
     await harness.killNode(2);

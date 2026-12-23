@@ -247,5 +247,6 @@ if ($null -ne $c.setup) {
   Write-Output 'To give the node its address and settings: copy setup.json to the node folder, then there, as the node''s own user, run'
   Write-Output '  activeledger --setup-only'
   Write-Output '  activeledger config apply --setup setup.json'
+  Write-Output 'activeledger config is supported on Linux only; it is not tested on Windows.'
 }
 Write-Output "Node $($c.name), owner $($c.ownerLabel). config sha256 $got, expires $($c.expires)"
