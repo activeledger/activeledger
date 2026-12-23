@@ -137,6 +137,8 @@ A node finds its neighbours by asking each one `GET /a/hello`. The answer says w
 
 A neighbour from before this check answers `/a/hello` with a 404, and is asked with the older status request instead, so nodes can be upgraded one at a time. A neighbour that answered the hello also reports its `version` and `build`, shown as `peer` in the same local status.
 
+Every hello answer is signed, so a caller that is not one of this node's neighbours (the reference it claims sent from that neighbour's configured address) gets `security.helloBurst` answers at once (default 60) and then `security.helloRate` more a second (default 10), counted per address (IPv6 by /64), and is answered `429 Too Many Requests` above that. Neighbours are not limited.
+
 ## Adding a node
 
 Once the network is [asserted](../first-network.md), the list of nodes lives on the ledger and is changed with a transaction to the `default/setup` contract. More than half of the existing nodes must sign it with their own node keys (the `.identity` file), and the signatures are named by each node's `host:port`.

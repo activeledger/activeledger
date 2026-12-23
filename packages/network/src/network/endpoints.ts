@@ -67,12 +67,22 @@ interface DecryptBucket {
   perSecond: number;
 }
 
+/** The buckets of one per-address limit, and its shared overflow bucket */
+interface BucketTable {
+  table: Map<string, DecryptBucket>;
+  overflow?: DecryptBucket;
+}
+
+/** A setting that is a positive finite number, else the fallback */
+const positive = (value: unknown, fallback: number) =>
+  typeof value === "number" && Number.isFinite(value) && value > 0 ? value : fallback;
+
 export class Endpoints {
   /** RSA blocks each non-neighbour address may still have decrypted */
-  private static decryptTokens = new Map<string, DecryptBucket>();
+  private static decryptBuckets: BucketTable = { table: new Map() };
 
-  /** Shared by new addresses while every bucket in the table is in use */
-  private static decryptOverflow?: DecryptBucket;
+  /** Hello answers each address that is not a known neighbour may still get */
+  private static helloBuckets: BucketTable = { table: new Map() };
 
   /**
    * The plaintext limit of an encrypted request from a client or any other
@@ -110,8 +120,37 @@ export class Endpoints {
    * @static
    */
   public static resetDecryptLimit(): void {
-    Endpoints.decryptTokens.clear();
-    Endpoints.decryptOverflow = undefined;
+    Endpoints.decryptBuckets = { table: new Map() };
+  }
+
+  /**
+   * Clear the hello limit (tests)
+   *
+   * @static
+   */
+  public static resetHelloLimit(): void {
+    Endpoints.helloBuckets = { table: new Map() };
+  }
+
+  /**
+   * Take one hello answer for an address that is not a known neighbour:
+   * security.helloBurst at once (default 60), then security.helloRate more
+   * each second (default 10). The same per-address buckets as the encrypted
+   * request limit (see takeToken).
+   *
+   * @static
+   * @param {string} remoteAddr
+   * @returns {boolean} false when the address has to wait
+   */
+  public static takeHelloToken(remoteAddr: string): boolean {
+    const security = ActiveOptions.get<any>("security", {}) || {};
+    return Endpoints.takeToken(
+      Endpoints.helloBuckets,
+      remoteAddr,
+      1,
+      positive(security.helloBurst, 60),
+      positive(security.helloRate, 10)
+    );
   }
 
   /**
@@ -137,8 +176,6 @@ export class Endpoints {
    */
   public static takeDecryptToken(remoteAddr: string, blocks: number = 1): boolean {
     const security = ActiveOptions.get<any>("security", {}) || {};
-    const positive = (value: unknown, fallback: number) =>
-      typeof value === "number" && Number.isFinite(value) && value > 0 ? value : fallback;
     const perSecond = positive(security.encryptedBlockRate, 500);
     // Never less than one request of the client limit takes with this
     // node's key
@@ -149,6 +186,31 @@ export class Endpoints {
       // No private key to size it by: 100 characters a block
     }
     const burst = Math.max(positive(security.encryptedBlockBurst, 1400), fullRequest);
+    return Endpoints.takeToken(Endpoints.decryptBuckets, remoteAddr, blocks, burst, perSecond);
+  }
+
+  /**
+   * Take cost tokens from the bucket of an address (IPv6 by /64) in one
+   * per-address limit. A request that asks for more than the address has is
+   * refused, and takes nothing.
+   *
+   * At most MAX_DECRYPT_ADDRESSES buckets are kept, in order of last use.
+   * When the table is full, buckets at the front that have refilled are
+   * dropped; a bucket that has not refilled is kept. When none can be
+   * dropped, a new address is charged to one shared bucket instead, which
+   * allows DECRYPT_OVERFLOW_FACTOR times the per-address rate.
+   *
+   * @private
+   * @static
+   * @returns {boolean} false when the address has to wait
+   */
+  private static takeToken(
+    buckets: BucketTable,
+    remoteAddr: string,
+    blocks: number,
+    burst: number,
+    perSecond: number
+  ): boolean {
     const cost = Math.max(1, blocks);
     const refill = (bucket: DecryptBucket, now: number): boolean => {
       bucket.tokens = Math.min(
@@ -161,7 +223,7 @@ export class Endpoints {
 
     const address = addressGroup(remoteAddr);
     const now = Date.now();
-    const table = Endpoints.decryptTokens;
+    const table = buckets.table;
     let bucket = table.get(address);
     if (bucket) {
       refill(bucket, now);
@@ -172,15 +234,15 @@ export class Endpoints {
         table.delete(oldest);
       }
       if (table.size >= MAX_DECRYPT_ADDRESSES) {
-        if (!Endpoints.decryptOverflow) {
-          Endpoints.decryptOverflow = {
+        if (!buckets.overflow) {
+          buckets.overflow = {
             tokens: burst * DECRYPT_OVERFLOW_FACTOR,
             at: now,
             burst: burst * DECRYPT_OVERFLOW_FACTOR,
             perSecond: perSecond * DECRYPT_OVERFLOW_FACTOR,
           };
         }
-        bucket = Endpoints.decryptOverflow;
+        bucket = buckets.overflow;
         refill(bucket, now);
         if (bucket.tokens < cost) return false;
         bucket.tokens -= cost;
@@ -2556,6 +2618,11 @@ export class Endpoints {
       !neighbour.graceStop &&
       !!peerAddress &&
       host.neighbourhood.checkFirewall(peerAddress, requester);
+    // Every answer is signed, so callers that are not known neighbours share
+    // a per-address allowance (see takeHelloToken); neighbours are not limited
+    if (!known && !Endpoints.takeHelloToken(peerAddress || "unknown")) {
+      return Promise.resolve({ statusCode: 429, content: "Too Many Requests" });
+    }
     const mismatch =
       requester !== "NA"
         ? Endpoints.refuseChain(requester, peerChain, peerAddress)

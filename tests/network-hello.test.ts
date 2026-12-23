@@ -300,6 +300,7 @@ describe("Neighbour hello", () => {
       Maintain.checkNeighbour = ((n: any) => void checked.push(n.reference)) as any;
       Maintain.rebaseNeighbourhood = (() => void rebased++) as any;
       Endpoints.rebaseThrottle = 0;
+      Endpoints.resetHelloLimit();
     });
 
     const hostWith = (neighbours: { [ref: string]: any }) =>
@@ -378,6 +379,56 @@ describe("Neighbour hello", () => {
       const host = hostWith({ peer: { reference: "peer", graceStop: false, isHome: true } });
       for (let i = 0; i < 10; i++) await Endpoints.hello(host, "peer", "1", "n", "10.0.0.2");
       expect(rebased).to.equal(1);
+    });
+
+    it("answers a caller that is not a known neighbour up to security.helloBurst at once, per address", async () => {
+      const host = hostWith({ peer: { reference: "peer", graceStop: false, isHome: true } });
+      for (let i = 0; i < 60; i++) {
+        expect((await Endpoints.hello(host, "NA", undefined, "n", "10.9.9.9")).statusCode, String(i)).to.equal(200);
+      }
+      const limited = await Endpoints.hello(host, "NA", undefined, "n", "10.9.9.9");
+      expect(limited.statusCode).to.equal(429);
+      expect(limited.content).to.not.have.property("signature");
+      // A claimed reference from the wrong address is counted the same way
+      expect((await Endpoints.hello(host, "peer", "1", "n", "10.9.9.9")).statusCode).to.equal(429);
+      // Another address has its own allowance
+      expect((await Endpoints.hello(host, "NA", undefined, "n", "10.9.9.8")).statusCode).to.equal(200);
+    });
+
+    it("never limits a known neighbour", async () => {
+      const host = hostWith({ peer: { reference: "peer", graceStop: false, isHome: true } });
+      for (let i = 0; i < 61; i++) await Endpoints.hello(host, "NA", undefined, "n", "10.0.0.2");
+      expect((await Endpoints.hello(host, "NA", undefined, "n", "10.0.0.2")).statusCode).to.equal(429);
+      for (let i = 0; i < 200; i++) {
+        expect((await Endpoints.hello(host, "peer", "1", "n", "10.0.0.2")).statusCode).to.equal(200);
+      }
+    });
+
+    it("takes security.helloBurst and security.helloRate, and the defaults for values that are not positive numbers", async () => {
+      const before = ActiveOptions.get<any>("security", {});
+      const host = hostWith({});
+      const realNow = Date.now;
+      let now = realNow();
+      Date.now = () => now;
+      try {
+        ActiveOptions.set("security", { ...before, helloBurst: 2, helloRate: 1 });
+        expect((await Endpoints.hello(host, "NA", undefined, "n", "10.1.1.1")).statusCode).to.equal(200);
+        expect((await Endpoints.hello(host, "NA", undefined, "n", "10.1.1.1")).statusCode).to.equal(200);
+        expect((await Endpoints.hello(host, "NA", undefined, "n", "10.1.1.1")).statusCode).to.equal(429);
+        now += 1000;
+        expect((await Endpoints.hello(host, "NA", undefined, "n", "10.1.1.1")).statusCode).to.equal(200);
+        expect((await Endpoints.hello(host, "NA", undefined, "n", "10.1.1.1")).statusCode).to.equal(429);
+
+        ActiveOptions.set("security", { ...before, helloBurst: NaN, helloRate: -1 });
+        Endpoints.resetHelloLimit();
+        for (let i = 0; i < 60; i++) await Endpoints.hello(host, "NA", undefined, "n", "10.1.1.2");
+        expect((await Endpoints.hello(host, "NA", undefined, "n", "10.1.1.2")).statusCode).to.equal(429);
+        now += 100; // 10 a second
+        expect((await Endpoints.hello(host, "NA", undefined, "n", "10.1.1.2")).statusCode).to.equal(200);
+      } finally {
+        Date.now = realNow;
+        ActiveOptions.set("security", before);
+      }
     });
 
     it("limits the nonce it echoes", async () => {
