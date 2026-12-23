@@ -507,6 +507,28 @@ describe("Neighbour hello", () => {
       }
     });
 
+    it("does not let one address use up the shared allowance of the others", async () => {
+      const before = ActiveOptions.get<any>("security", {});
+      const host = hostWith({});
+      const realNow = Date.now;
+      const now = realNow();
+      Date.now = () => now;
+      try {
+        ActiveOptions.set("security", { ...before, helloGlobalRate: 100, helloBurst: 20 });
+        // Far more than the shared rate from one address: it gets its own 20
+        let ok = 0;
+        for (let i = 0; i < 500; i++) if ((await Endpoints.hello(host, "NA", undefined, "n", "10.8.0.1")).statusCode === 200) ok++;
+        expect(ok).to.equal(20);
+        // Other addresses still get theirs, until the shared allowance is used
+        ok = 0;
+        for (let i = 0; i < 200; i++) if ((await Endpoints.hello(host, "NA", undefined, "n", `10.8.${1 + (i >> 4)}.${i & 15}`)).statusCode === 200) ok++;
+        expect(ok).to.equal(80);
+      } finally {
+        Date.now = realNow;
+        ActiveOptions.set("security", before);
+      }
+    });
+
     it("never limits a known neighbour", async () => {
       const host = hostWith({ peer: { reference: "peer", graceStop: false, isHome: true } });
       for (let i = 0; i < 61; i++) await Endpoints.hello(host, "NA", undefined, "n", "10.0.0.2");

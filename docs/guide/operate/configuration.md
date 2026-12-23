@@ -100,7 +100,7 @@ All of these are off unless you turn them on.
 | `security.encryptedBlockBurst` | How many such blocks one address may have decrypted at once. Never less than one request of `security.maxEncryptedBodyBytes` needs with the node's key, so a large `maxEncryptedBodyBytes` raises it (4 MiB: about 42,000 blocks). Addresses of configured neighbours are not limited. | `1400` |
 | `security.helloBurst` | `GET /a/hello` answers a caller that is not a neighbour may have at once. IPv6 addresses are counted by /64. Neighbours are not limited. | `60` |
 | `security.helloRate` | `GET /a/hello` answers such a caller may have per second after the burst; above it the answer is 429. | `10` |
-| `security.helloGlobalRate` | `GET /a/hello` answers all callers that are not neighbours may have together, per second (and at once). Checked before the per-address allowance. | `200` |
+| `security.helloGlobalRate` | `GET /a/hello` answers all callers that are not neighbours may have together, per second (and at once). Used only by requests their own address's allowance admits, so one address cannot use it up. | `200` |
 | `security.encryptMaxAdac` | `POST /a/encrypt` (deprecated): the most `$ADAC` entries a request may list, and the most role names across them. A request above it is answered 413. | `100` |
 | `security.encryptMaxNodes` | `POST /a/encrypt` (deprecated): the most objects with `$ADAR` one request may have encrypted. A request above it is answered 413. | `1000` |
 | `security.encryptMaxAdarDepth` | `POST /a/encrypt` (deprecated): how many objects with `$ADAR` may sit inside one another. A request above it is answered 413. | `8` |

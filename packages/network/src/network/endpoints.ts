@@ -137,13 +137,15 @@ export class Endpoints {
   }
 
   /**
-   * Take one hello answer for a caller that is not a known neighbour. First
+   * Take one hello answer for a caller that is not a known neighbour. From
+   * the caller's address: security.helloBurst at once (default 60), then
+   * security.helloRate more each second (default 10), with the same
+   * per-address buckets as the encrypted request limit (see takeToken). Then
    * from one bucket shared by all such callers, security.helloGlobalRate a
-   * second (default 200, the same at once), then from the caller's address:
-   * security.helloBurst at once (default 60), then security.helloRate more
-   * each second (default 10), with the same per-address buckets as the
-   * encrypted request limit (see takeToken). A request without an address
-   * (its connection already closed) is counted by the shared bucket only.
+   * second (default 200, the same at once); when that refuses, the address
+   * gets its token back, so a caller refused by its own allowance never uses
+   * the shared one. A request without an address (its connection already
+   * closed) is counted by the shared bucket only.
    *
    * @static
    * @param {string} [remoteAddr]
@@ -152,15 +154,25 @@ export class Endpoints {
   public static takeHelloToken(remoteAddr?: string): boolean {
     const security = ActiveOptions.get<any>("security", {}) || {};
     const global = positive(security.helloGlobalRate, 200);
-    if (!Endpoints.takeToken(Endpoints.helloGlobal, "all", 1, global, global)) return false;
-    if (!remoteAddr) return true;
-    return Endpoints.takeToken(
-      Endpoints.helloBuckets,
-      remoteAddr,
-      1,
-      positive(security.helloBurst, 60),
-      positive(security.helloRate, 10)
-    );
+    if (
+      remoteAddr &&
+      !Endpoints.takeToken(
+        Endpoints.helloBuckets,
+        remoteAddr,
+        1,
+        positive(security.helloBurst, 60),
+        positive(security.helloRate, 10)
+      )
+    ) {
+      return false;
+    }
+    if (Endpoints.takeToken(Endpoints.helloGlobal, "all", 1, global, global)) return true;
+    if (remoteAddr) {
+      const buckets = Endpoints.helloBuckets;
+      const bucket = buckets.table.get(addressGroup(remoteAddr)) ?? buckets.overflow;
+      if (bucket) bucket.tokens = Math.min(bucket.burst, bucket.tokens + 1);
+    }
+    return false;
   }
 
   /**
