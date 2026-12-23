@@ -115,10 +115,10 @@ export function envNumber(name: string, fallback: number, zeroAllowed = false): 
  * "was it already committed?" from memory (see Host.mayBeStored). 0 turns that off.
  */
 const STORED_WINDOW_MS = envNumber("AL_STORED_WINDOW_MS", 5 * 60 * 1000, true);
-/** Most umids held for it at once; past this the node asks its storage instead */
-const STORED_MAX = envNumber("AL_STORED_MAX", 200000);
-/** Most far-off $expire minutes noted at once (numbers, not umids); past it memory says "maybe" to everything until they pass */
-const STORED_UNKNOWN_MAX = envNumber("AL_STORED_UNKNOWN_MAX", 10000);
+/** Most umids held for it at once; past this the node asks its storage instead (0: always asks) */
+const STORED_MAX = envNumber("AL_STORED_MAX", 200000, true);
+/** Most far-off $expire minutes noted at once (numbers, not umids); past it memory says "maybe" to everything until they pass (0: always "maybe") */
+const STORED_UNKNOWN_MAX = envNumber("AL_STORED_UNKNOWN_MAX", 10000, true);
 const GRACEFUL_PROC_SHUTDOWN = 7 * 60 * 1000;
 const KILL_PROC_SHUTDOWN = 2.5 * 1000;
 // How long a transaction may wait for its streams before it is told the locks
