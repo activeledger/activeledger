@@ -474,14 +474,18 @@ describe("Secured: work per request", () => {
   it("limits the length of each role name (256 unless set)", async () => {
     const entry = (role: string) => [{ ref: "node0", type: ADACType.Node, roles: [role] }];
     expect(Secured.overLimit({ $ADAC: entry("r".repeat(256)), data: {} } as any)).to.equal(undefined);
-    expect(Secured.overLimit({ $ADAC: entry("r".repeat(257)), data: {} } as any)).to.contain("at most 256 characters");
+    expect(Secured.overLimit({ $ADAC: entry("r".repeat(257)), data: {} } as any)).to.contain("at most 256 bytes");
     expect(Secured.overLimit({ $ADAC: entry("r".repeat(20)), data: {} } as any, { maxRoleLength: 10 })).to.contain("at most 10");
+    // Counted as JSON writes it, in UTF-8 bytes
+    expect(Secured.overLimit({ $ADAC: entry("é".repeat(128)), data: {} } as any)).to.equal(undefined);
+    expect(Secured.overLimit({ $ADAC: entry("é".repeat(129)), data: {} } as any)).to.contain("at most 256 bytes");
+    expect(Secured.overLimit({ $ADAC: entry('"'.repeat(129)), data: {} } as any)).to.contain("at most 256 bytes");
     let err: any;
     await new Secured(db, {}, self).encrypt({ $ADAC: entry("r".repeat(257)), data: {} } as any).catch((e) => (err = e));
-    expect(err.message).to.contain("at most 256 characters");
+    expect(err.message).to.contain("at most 256 bytes");
   });
 
-  it("accepts recipient keys of 1024 to 16384 bits and refuses other keys", async () => {
+  it("accepts recipient keys of 1024 to 8192 bits with a usual exponent and refuses other keys", async () => {
     const data = () => ({ v: { $ADAR: "a", n: 1 } });
     for (const bits of [1024, 3072, 4096]) {
       const g = new KeyPair("rsa").generate(bits);
@@ -493,7 +497,11 @@ describe("Secured: work per request", () => {
     const small = nodeCrypto.generateKeyPairSync("rsa", { modulusLength: 512 }).publicKey.export({ type: "spki", format: "pem" });
     const ec = nodeCrypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" }).publicKey.export({ type: "spki", format: "pem" });
     for (const [ref, message] of [
-      [small, "1024 to 16384 bits"],
+      [small, "1024 to 8192 bits"],
+      [
+        nodeCrypto.generateKeyPairSync("rsa", { modulusLength: 1024, publicExponent: 65539 }).publicKey.export({ type: "spki", format: "pem" }),
+        "public exponent of at most 65537",
+      ],
       [ec, "not an RSA public key"],
       ["not a key", "not an RSA public key"],
     ]) {
@@ -518,6 +526,23 @@ describe("Secured: work per request", () => {
     let err: any;
     await new Secured(db, {}, self).encrypt(packet(), { maxOutputBytes: written - 1 }).catch((e) => (err = e));
     expect(err.message).to.contain("too large");
+  });
+
+  it("limits the RSA blocks role keys are wrapped in, larger keys counting for more", async () => {
+    const roles = Array.from({ length: 20 }, (_, i) => "role-" + i);
+    const big = new KeyPair("rsa").generate(4096);
+    const packet = (ref: string, type: any) => packetFor([{ ref, type, roles: roles.slice() }], {});
+    // About 2000 bytes of role keys: some 21 blocks with a 2048-bit key
+    await new Secured(db, {}, self).encrypt(packet("node0", ADACType.Node), { maxRsaBlocks: 30 });
+    let err: any;
+    await new Secured(db, {}, self).encrypt(packet("node0", ADACType.Node), { maxRsaBlocks: 15 }).catch((e) => (err = e));
+    expect(err.message).to.contain("too many RSA blocks");
+    // The same with a 4096-bit key counts four times as much
+    err = undefined;
+    await new Secured(db, {}, self).encrypt(packet(big.pub.pkcs8pem, ADACType.PubKey), { maxRsaBlocks: 30 }).catch((e) => (err = e));
+    expect(err.message).to.contain("too many RSA blocks");
+    const enc: any = await new Secured(db, {}, self).encrypt(packet(big.pub.pkcs8pem, ADACType.PubKey));
+    expect(Object.keys(recoverPasswords(enc.$ADAC[0], big.prv.pkcs8pem))).to.have.length(20);
   });
 
   it("treats role names such as constructor and __proto__ as plain names", async () => {

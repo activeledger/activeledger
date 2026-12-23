@@ -112,13 +112,24 @@ export class Secured {
   public static readonly MAX_ROLE_LENGTH = 256;
 
   /**
-   * The RSA key sizes accepted for a recipient, in bits: every size in use
-   * (1024 to 4096) and well above
+   * The RSA key sizes accepted for a recipient, in bits: the SDKs and the
+   * CLI make 2048-bit keys, and 1024 to 4096 are in use; 8192 leaves room
    *
    * @static
    */
   public static readonly MIN_RSA_BITS = 1024;
-  public static readonly MAX_RSA_BITS = 16384;
+  public static readonly MAX_RSA_BITS = 8192;
+
+  /** The largest public exponent accepted for a recipient key (F4) */
+  public static readonly MAX_RSA_EXPONENT = 65537n;
+
+  /**
+   * The most RSA blocks one encrypt() wraps role keys in, each counted as
+   * (key bits / 2048)^2 blocks, unless the caller sets its own
+   *
+   * @static
+   */
+  public static readonly MAX_RSA_BLOCKS = 10000;
 
   /** The most objects and arrays in data, whatever carries $ADAR */
   public static readonly MAX_OBJECTS = 100000;
@@ -182,8 +193,9 @@ export class Secured {
     const maxRoleLength = limits.maxRoleLength ?? Secured.MAX_ROLE_LENGTH;
     for (const entry of adac) {
       for (const role of entry.roles as string[]) {
-        if (role.length > maxRoleLength) {
-          return `Secured: a role name may be at most ${maxRoleLength} characters`;
+        // Measured as it is written into the wrapped role keys
+        if (Buffer.byteLength(JSON.stringify(role), "utf8") - 2 > maxRoleLength) {
+          return `Secured: a role name may be at most ${maxRoleLength} bytes`;
         }
       }
       roles += (entry.roles as string[]).length;
@@ -224,36 +236,47 @@ export class Secured {
   }
 
   /**
-   * The modulus size in bits of an RSA public key, else undefined
+   * The modulus size in bits and public exponent of an RSA public key, else
+   * undefined
    *
    * @private
    * @static
    */
-  private static rsaBits(pem: string): number | undefined {
+  private static rsaKey(pem: string): { bits: number; exponent: bigint } | undefined {
     try {
       const key = crypto.createPublicKey(pem);
-      return key.asymmetricKeyType === "rsa"
-        ? key.asymmetricKeyDetails?.modulusLength
-        : undefined;
+      const details = key.asymmetricKeyDetails;
+      if (key.asymmetricKeyType !== "rsa" || !details?.modulusLength) return undefined;
+      return { bits: details.modulusLength, exponent: details.publicExponent ?? 0n };
     } catch {
       return undefined;
     }
   }
 
   /**
+   * At most how many blocks KeyPair.encrypt() makes for this plaintext with
+   * a key of this size: every block but the last carries at least
+   * min(99, modulus bytes - 45) bytes
+   *
+   * @private
+   * @static
+   */
+  private static wrappedBlocks(plaintext: string, bits: number): number {
+    const perBlock = Math.max(1, Math.min(99, Math.ceil(bits / 8) - 45));
+    return Math.ceil(Buffer.byteLength(plaintext, "utf8") / perBlock) + 1;
+  }
+
+  /**
    * At most how many characters KeyPair.encrypt() writes for this plaintext
-   * with a key of this size: every block but the last carries at least
-   * min(99, modulus bytes - 45) bytes, and each is the base64 of one
-   * modulus plus a separator.
+   * with a key of this size: each block is the base64 of one modulus plus a
+   * separator.
    *
    * @private
    * @static
    */
   private static wrappedSize(plaintext: string, bits: number): number {
     const modulusBytes = Math.ceil(bits / 8);
-    const perBlock = Math.max(1, Math.min(99, modulusBytes - 45));
-    const blocks = Math.ceil(Buffer.byteLength(plaintext, "utf8") / perBlock) + 1;
-    return blocks * (Math.ceil(modulusBytes / 3) * 4 + 1);
+    return Secured.wrappedBlocks(plaintext, bits) * (Math.ceil(modulusBytes / 3) * 4 + 1);
   }
 
   /**
@@ -494,7 +517,10 @@ export class Secured {
       if (problem) return reject(new Error(problem));
 
       // Characters of output still allowed: the wrapped role keys, then the data
-      const budget = { left: limits.maxOutputBytes ?? Secured.MAX_OUTPUT_BYTES };
+      const budget = {
+        left: limits.maxOutputBytes ?? Secured.MAX_OUTPUT_BYTES,
+        rsaLeft: limits.maxRsaBlocks ?? Secured.MAX_RSA_BLOCKS,
+      };
 
       // A throw inside an async executor would leave this promise pending
       try {
@@ -552,25 +578,39 @@ export class Secured {
               return reject("Unknown $ADAC type");
           }
 
-          // Only RSA keys of a size in use, and the wrapped keys counted
-          // against the output before any RSA work
-          const bits = Secured.rsaBits(pubRSA);
-          if (bits === undefined) {
+          // Only RSA keys of a size and exponent in use, and the wrapped
+          // keys counted against the output and the RSA work before any
+          // RSA work
+          const rsa = Secured.rsaKey(pubRSA);
+          if (!rsa) {
             return reject(new Error("Secured: the key of " + packet.$ADAC[i].ref + " is not an RSA public key"));
           }
+          const bits = rsa.bits;
           if (bits < Secured.MIN_RSA_BITS || bits > Secured.MAX_RSA_BITS) {
             return reject(
               new Error(`Secured: recipient keys must be ${Secured.MIN_RSA_BITS} to ${Secured.MAX_RSA_BITS} bits`)
             );
           }
-          const wrapped = Secured.wrappedSize(JSON.stringify(tmpRoles), bits);
+          if (rsa.exponent < 3n || rsa.exponent > Secured.MAX_RSA_EXPONENT || rsa.exponent % 2n === 0n) {
+            return reject(new Error("Secured: recipient keys must have a public exponent of at most 65537"));
+          }
+          const plain = JSON.stringify(tmpRoles);
+          const wrapped = Secured.wrappedSize(plain, bits);
           if (wrapped > budget.left) {
             return reject(new Error("Secured: the encrypted output would be too large"));
           }
           budget.left -= wrapped;
+          const work = Secured.wrappedBlocks(plain, bits) * (bits / 2048) ** 2;
+          if (work > budget.rsaLeft) {
+            return reject(new Error("Secured: the role keys would take too many RSA blocks to wrap"));
+          }
+          budget.rsaLeft -= work;
 
           // Ovewrite Roles with encrypted
           packet.$ADAC[i].roles = new KeyPair("rsa", pubRSA).encrypt(tmpRoles);
+
+          // RSA has no async API: let other work run between recipients
+          await new Promise((next) => setImmediate(next));
         }
 
         // Encrypt the Data
@@ -669,8 +709,10 @@ export interface ISecuredLimits {
   maxNodes?: number;
   /** Objects with $ADAR on one path (MAX_ADAR_DEPTH) */
   maxAdarDepth?: number;
-  /** Characters of one role name (MAX_ROLE_LENGTH) */
+  /** UTF-8 bytes of one role name as JSON writes it (MAX_ROLE_LENGTH) */
   maxRoleLength?: number;
+  /** RSA blocks to wrap role keys in, as 2048-bit blocks (MAX_RSA_BLOCKS) */
+  maxRsaBlocks?: number;
   /** Characters of ciphertext over every level (MAX_OUTPUT_BYTES) */
   maxOutputBytes?: number;
 }

@@ -103,7 +103,8 @@ All of these are off unless you turn them on.
 | `security.encryptMaxNodes` | `POST /a/encrypt` (deprecated): the most objects with `$ADAR` one request may have encrypted. A request above it is answered 413. | `1000` |
 | `security.encryptMaxAdarDepth` | `POST /a/encrypt` (deprecated): how many objects with `$ADAR` may sit inside one another. A request above it is answered 413. | `8` |
 | `security.encryptMaxOutputBytes` | `POST /a/encrypt` (deprecated): the most characters of ciphertext one request may produce, the wrapped role keys and every nested level counted. A request that would pass it is answered 500 with the reason. | `33554432` |
-| `security.encryptMaxRoleLength` | `POST /a/encrypt` (deprecated): the longest role name in `$ADAC`. Recipient keys must also be RSA keys of 1024 to 16384 bits. | `256` |
+| `security.encryptMaxRoleLength` | `POST /a/encrypt` (deprecated): the longest role name in `$ADAC`, in UTF-8 bytes as JSON writes it. Recipient keys must also be RSA keys of 1024 to 8192 bits with a public exponent of at most 65537. | `256` |
+| `security.encryptMaxRsaBlocks` | `POST /a/encrypt` (deprecated): the most RSA blocks one request may have its role keys wrapped in, a block with a key of n bits counting as (n / 2048)² blocks. | `10000` |
 | `security.maxDecryptBytes` | The largest plaintext of an encrypted consensus packet or reply from a neighbour. At most 4 MiB. | `2097152` |
 | `security.encryptedConsensus` | Nodes encrypt those messages. With either of these on, consensus goes over HTTP, not the TCP stream. | `false` |
 | `security.hardenedKeys` | Every transaction must give a new public key (`$nhpk`) for the identities it uses, so a key is used once. | `false` |
