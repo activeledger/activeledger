@@ -17,6 +17,7 @@ import { hash8, publicConfig, reduceConfig, reduceField, removePublicConfig, syn
 import { MAX_CODES, summariseLog } from "../packages/agent/src/logs";
 import { AGENT_ID_FILE, AgentServer, agentIdAt } from "../packages/agent/src/server";
 import { TxCounters } from "../packages/network/src/network/txcounters";
+import { withoutVolatile } from "../packages/agent/src/proxy";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "agent-test-"));
 
@@ -1467,6 +1468,25 @@ describe("Node agent (activeagent)", () => {
       const entries = agent.audit.read(undefined, 50).entries;
       expect(entries.some((e) => e.action === "volatile.read")).to.equal(true);
       expect(entries.some((e) => e.action === "refused" && e.detail === "volatile data is not exposed")).to.equal(true);
+    });
+
+    it("never names volatile data in the audit log while the node does not expose it", async () => {
+      setVolatile(false);
+      const stream = "1f".repeat(32);
+      const asked = [`/o/db/activeledger/${stream}%3Avolatile`, `/o/db/activeledger/_all_docs?startkey=%22${stream}%3Avolatile%22`, "/o/status?id=VOL%2561TILE", `/o/x/${stream}:volatile/y`];
+      (agent as any).refusals = { minute: Math.floor(Date.now() / 60000), ownerCount: 0, dropped: 0, collapsed: new Map() };
+      for (const p of asked) expect((await request(p)).status, p).to.equal(403);
+      const refused = agent.audit.read(undefined, 1000).entries.filter((e) => e.detail === "volatile data is not exposed");
+      const paths = refused.map((e) => String(e.request?.path));
+      expect(paths).to.include.members(["/o/db/activeledger/[blocked]", "/o/db/activeledger/_all_docs?[blocked]", "/o/status?[blocked]", "/o/x/[blocked]/y"]);
+      expect(JSON.stringify(refused)).to.not.include(stream).and.not.include("VOL%2561TILE");
+    });
+
+    it("leaves a path alone that names no volatile data, and takes out each part that does", () => {
+      expect(withoutVolatile("/o/db/activeledger/abc")).to.equal("/o/db/activeledger/abc");
+      expect(withoutVolatile("/o/db/activeledger/abc:volatile")).to.equal("/o/db/activeledger/[blocked]");
+      expect(withoutVolatile("/o/db/activeledger/_all_docs?startkey=%22a%3Avolatile%22&limit=5")).to.equal("/o/db/activeledger/_all_docs?[blocked]");
+      expect(withoutVolatile("/o/vola/tile")).to.equal("/o/vola/tile");
     });
 
     it("keeps a separate refusal budget for owners and summarises what it did not log", () => {

@@ -53,6 +53,31 @@ const get = (port: number, urlPath: string, sign = true): Promise<{ status: numb
     req.end();
   });
 
+/** The Live tab's stream: signed like get, read for `ms` while `during` runs, then closed; the messages it sent */
+const watchLive = (port: number, ms: number, during: () => Promise<void>): Promise<{ status: number; messages: any[] }> =>
+  new Promise((resolve, reject) => {
+    const host = `127.0.0.1:${port}`;
+    const ts = Math.max(Date.now(), lastTs + 1);
+    lastTs = ts;
+    const headers: Record<string, string> = {
+      host,
+      "x-owner-key": keyHash,
+      "x-owner-timestamp": String(ts),
+      "x-owner-signature-version": "2",
+      "x-owner-request-signature": ActiveCrypto.signBoundRequest(pair, keyHash, ts, { method: "GET", host, path: "/o/live", body: "", audience: agentIds.get(port) }, 2),
+    };
+    const req = http.request({ host: "127.0.0.1", port, path: "/o/live", headers }, (res) => {
+      let text = "";
+      res.setEncoding("utf8");
+      res.on("data", (c) => (text += c));
+      const done = () => resolve({ status: res.statusCode!, messages: text.split("\n").filter(Boolean).map((l) => JSON.parse(l)) });
+      res.on("end", done);
+      during().then(() => setTimeout(() => (req.destroy(), done()), ms), reject);
+    });
+    req.on("error", (e: any) => (e?.code === "ECONNRESET" ? undefined : reject(e)));
+    req.end();
+  });
+
 async function main(): Promise<number> {
   await withNetwork({ nodeCount: 4, basePort: 5910, readyTimeoutMs: 60000, config: { dashboard: { enabled: true, storeView: true } } }, async (_h, nodes) => {
     const agents: Array<{ agent: AgentServer; port: number }> = [];
@@ -148,7 +173,17 @@ async function main(): Promise<number> {
         const status = await signedRaw(`/a/storeview/${encodeURIComponent(dbs[1])}/${id}`);
         check(status === 400 && Date.now() - started < 2000, `the node's view refuses the store route ${id} at once (${status})`);
       }
-      check((await get(viaNode, "/o/live")).status === 503, "Live says it is not available in node mode");
+      // Live in node mode: the agent polls the rows the node holds from its store's event stream
+      const watched = await watchLive(viaNode, 6000, async () => {
+        await sleep(3000); // the node opens its store's stream on the agent's first ask
+        for (let i = 0; i < 2; i++) await onboard(nodes[1].baseUrl);
+      });
+      const liveState = watched.messages.find((m) => m.type === "state" && m.state === "live");
+      check(watched.status === 200 && !!liveState && /polling in node mode/.test(String(liveState.note)), `Live is live in node mode and says it polls (${watched.status}, ${JSON.stringify(watched.messages.filter((m) => m.type === "state"))})`);
+      const committed = watched.messages.filter((m) => m.type === "tree" && m.tree.outcome === "committed");
+      const umidsSeen = new Set(committed.map((m) => m.tree.umid));
+      check(umidsSeen.size >= 2, `Live in node mode shows the transactions sent (${umidsSeen.size} committed)`);
+      check(committed.every((m) => m.tree.children.every((c: any) => !("data" in c))) && !JSON.stringify(watched.messages).includes('"sig"'), "Live in node mode sends no event data or signatures");
 
       const file = path.join(nodes[0].dataDir, "agent", "audit.jsonl");
       check(AuditLog.verify(file).chain.ok, "the audit chain is intact");

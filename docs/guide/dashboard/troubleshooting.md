@@ -98,7 +98,7 @@ In a container, run the connect test inside the agent's container (`docker exec 
 
 **Fix**, one of:
 
-- **Read through the node** (for a store fenced to the node's user): set `"dashboard": { "enabled": true, "storeView": true }` in the node's config and `"storage": { "mode": "node" }` in the agent's config, then reload the node and restart the agent. See [Reading the store through the node](enable.md#reading-the-store-through-the-node). Live is not available in this mode.
+- **Read through the node** (for a store fenced to the node's user): set `"dashboard": { "enabled": true, "storeView": true }` in the node's config and `"storage": { "mode": "node" }` in the agent's config, then reload the node and restart the agent. See [Reading the store through the node](enable.md#reading-the-store-through-the-node). Live works in this mode by polling the node every 2 seconds.
 - **Let the agent's user connect**, if your security rules allow it: for example, a firewall rule like `-p tcp --dport 5259 -m owner --uid-owner <agent uid> -j ACCEPT` before the rule that rejects everyone else. The store has no authentication, so anything allowed to connect can also write.
 - After switching to node mode, the Store panel can say why the node refused: `came through a proxy` means the agent's `node` setting goes through a proxy (use the node's own loopback address, such as `http://127.0.0.1:5260`); `can be read or written by others`, `is a link` or `is not owned by the node's user` mean `owner/storeview.key` needs fixing (mode 0640, a plain file owned by the node's user; or delete it and reload the node to make a new one).
 - **Point the agent at the store's address**: `"storage": { "host": "10.0.0.5", "port": 5259 }` in the agent's config, when the store listens on one address that is not loopback.
@@ -110,7 +110,10 @@ The line under the Live heading says why. The usual reasons:
 | What the line says | Cause and fix |
 |---|---|
 | `The node's events cannot be read: the store at ... refused the agent's connection` | The agent cannot read the store's event stream. See [The store cannot be read](#the-store-cannot-be-read) |
-| `Live is not available in node mode` | The agent reads through the node's store view, which does not give the event stream. The Store panel and Explorer work |
+| `Live updates use polling in node mode` (not a fault) | In node mode the agent asks the node for new rows every 2 seconds, so rows arrive in small batches. Nothing to fix |
+| `The node's events cannot be read: the node does not give Live rows through its store view` | Node mode with a node from before this release: the node's view has no Live rows. Update the node to the same release as the agent. The Store panel and Explorer work meanwhile |
+| `The node's events cannot be read: the node cannot read its store's events: ...` | Node mode: the node could not open its own store's event stream (the rest of the line says why, such as `the store answered 404`). The node tries again, waiting up to 30 seconds, while the agent asks. Check that the store is up and that the node's `db.url` reaches it |
+| `The node's events cannot be read: the node's store view is off ...` (or another store view message) | Node mode: the same reasons as for the Store panel in node mode, above |
 | `The connection to the agent dropped`, or `The stream ended` | Something between the browser and the agent closed the stream. Behind a proxy or CDN: turn buffering off (`proxy_buffering off` in nginx; the agent also sends `X-Accel-Buffering: no`), keep the read timeout above 15 seconds (the agent sends a blank line every 15 seconds), and do not compress or cache `/o/live`. A CDN that cuts idle connections at 100 seconds is fine. The stream is a plain long HTTP answer, not a WebSocket, so no WebSocket setting is needed. See [Live behind a proxy or CDN](remote.md#live-behind-a-proxy-or-cdn) |
 | `Waiting (429)` | Too many Live viewers: at most 8 in all and 2 for one owner. Close another tab |
 

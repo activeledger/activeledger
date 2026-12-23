@@ -83,9 +83,10 @@ const chip = (state, text) => {
   $("live-chip").textContent = text || names[state] || state;
   $("live-chip").className = `tag ${state === "live" ? "ok" : state === "reconnecting" ? "warn" : ""}`;
 };
-/** Why Live is not showing rows, under the bar; hidden while it is live */
-const liveWhy = (text) => {
+/** Why Live is not showing rows, under the bar; while it is live, only a note (node mode polls) */
+const liveWhy = (text, note = false) => {
   $("live-why").hidden = !text;
+  $("live-why").className = note ? "strip" : "strip warn";
   $("live-why").textContent = text ? `${text[0].toUpperCase()}${text.slice(1)}` : "";
 };
 
@@ -151,7 +152,8 @@ document.addEventListener("visibilitychange", () => (document.visibilityState ==
 const onLive = (m) => {
   if (m.type === "state") {
     chip(m.state);
-    liveWhy(m.state === "live" ? "" : m.reason ? `The node's events cannot be read: ${m.reason}.` : "");
+    if (m.state === "live") liveWhy(m.note || "", true);
+    else liveWhy(m.reason ? `The node's events cannot be read: ${m.reason}.` : "");
   }
   else if (m.type === "dropped") live.dropped += m.count;
   else if (m.type === "node") {
@@ -224,7 +226,6 @@ $("live-tree").addEventListener("click", (e) => {
     ["Phase", c.phase],
     ["Votes", c.votes ? `${c.votes.yes} yes, ${c.votes.no} no` : ""],
     ["Streams", (c.streams || []).join(", ")],
-    ["Volatile streams hidden", c.hiddenVolatile],
     ["Sent again as", c.to],
     ["Note", c.note],
   ]);
@@ -310,7 +311,7 @@ async function exLoad() {
   $("ex-rows").innerHTML = rows.length
     ? rows.map((x, i) => `<tr>${td("Id", `<button type="button" class="link mono" data-row="${i}" title="${esc(x.id)}">${esc(short(String(x.id)))}</button>`)}${td("Revision", esc(x.doc?._rev ?? ""), "mono muted")}${td("Fields", esc(Object.keys(x.doc || {}).filter((k) => !k.startsWith("_")).slice(0, 5).join(", ")), "muted")}</tr>`).join("")
     : `<tr><td colspan="3" class="muted">No rows.</td></tr>`;
-  $("ex-note").textContent = r.body.hiddenVolatile ? `${r.body.hiddenVolatile} volatile rows hidden on this page.` : "";
+  $("ex-note").textContent = "";
   $("ex-prev").disabled = ex.page === 0;
   $("ex-next").disabled = !more;
 }

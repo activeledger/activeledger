@@ -39,7 +39,8 @@ import { MAX_RESPONSE_BYTES } from "./proxy";
  *   config `node`, node config dashboard.storeView), for a store that accepts
  *   only the node's own user (a firewall rule by uid, or the agent in a
  *   container of its own). See docs/design/2026-12-22-node-store-view.md.
- *   Live is not available in this mode.
+ *   Live asks the node for new rows every few seconds in this mode (see
+ *   viewUpstream in live.ts).
  */
 export type StorageMode = "direct" | "node";
 export interface StorageConfig {
@@ -81,6 +82,14 @@ export const storeAddress = (storage: StorageConfig, store?: { port?: number | n
   if (!port) return { mode: "none", reason: "no self-hosted store in the public config; set storage.port in the agent config, or storage.mode \"node\"" };
   const host = storage.host || (typeof store?.host === "string" && store.host) || "127.0.0.1";
   return { mode: "direct", host, port, address: hostPort(host, port) };
+};
+
+/** The agent's line at start saying whether volatile data is shown, and who keeps it back */
+export const agentVolatileLine = (exposed: boolean, mode: StoreAddress["mode"]): string => {
+  if (exposed) return "volatile data: exposed to owners (the node's dashboard.exposeVolatile is true)";
+  if (mode === "node") return "volatile data: blocked; the node keeps it back (storage.mode \"node\", the node's dashboard.exposeVolatile is off)";
+  if (mode === "direct") return "volatile data: blocked by this agent (direct mode reads the store itself; the node's dashboard.exposeVolatile is off or not yet known)";
+  return "volatile data: blocked (no store to read)";
 };
 
 /** What to set when the store refuses or resets the agent's connection */

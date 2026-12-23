@@ -68,29 +68,37 @@ describe("Node agent, slice 2 views", () => {
 
       expect(reduceRow("fail:1795000000002,umidB", {}, false)).to.include({ kind: "failed", umid: "umidB", time: 1795000000002 });
       expect(reduceRow("resent:umidC", { to: "umidD", until: 1 }, false)).to.include({ kind: "resent", umid: "umidC", to: "umidD" });
+      // A volatile mark past the cut still counts: the whole row is blocked
+      const late = `${"a".repeat(600)}:volatile`;
+      for (const k of ["name", "contract", "phase"]) expect(reduceRow("1795000000000-1,umidA", { [k]: late }, false), k).to.equal(null);
+      expect(reduceRow("resent:umidC", { to: late }, false)).to.equal(null);
+      expect(reduceRow("1795000000000-1,umidA", { name: late }, true)!.name).to.include("aaa");
       expect(reduceRow("something-else", { name: "x" }, false)).to.include({ kind: "node", umid: null });
     });
 
-    it("hides volatile names and streams unless the node shows volatile data", () => {
+    it("blocks a row that names volatile data anywhere unless the node shows volatile data: not shown, not counted", () => {
       const doc = { revsOut: { s1: {}, "s1:volatile": {} } };
-      const off = reduceRow("umid:1795000000001,umidA", doc, false);
-      expect(off.streams).to.deep.equal(["s1"]);
-      expect(off.hiddenVolatile).to.equal(1);
-      const on = reduceRow("umid:1795000000001,umidA", doc, true);
-      expect(on.streams).to.deep.equal(["s1", "s1:volatile"]);
-      expect(reduceRow("1795000000000-1,umidA", { name: "vo-la_tile", contract: "c" }, false).name).to.equal("[volatile hidden]");
-      expect(reduceRow("1795000000000-1,umidA", { name: "vo-la_tile", contract: "c" }, true).name).to.equal("vo-la_tile");
+      expect(reduceRow("umid:1795000000001,umidA", doc, false)).to.equal(null);
+      expect(reduceRow("umid:1795000000001,umidA", doc, true)!.streams).to.deep.equal(["s1", "s1:volatile"]);
+      expect(reduceRow("umid:1795000000001,umidA", { revsOut: { s1: {}, s2: {} } }, false)!.streams).to.deep.equal(["s1", "s2"]);
+      // A stream name too long to keep whole could hide one: the row is blocked
+      expect(reduceRow("umid:1795000000001,umidA", { revsOut: { s1: {}, ["s".repeat(513)]: {} } }, false)).to.equal(null);
+      expect(reduceRow("1795000000000-1,umidA", { name: "vo-la_tile", contract: "c" }, false)).to.equal(null);
+      expect(reduceRow("1795000000000-1,umidA", { name: "vo-la_tile", contract: "c" }, true)!.name).to.equal("vo-la_tile");
+      expect(reduceRow("1795000000000-1,s1:volatile", { name: "e" }, false)).to.equal(null);
+      expect(reduceRow("node-event", { event: "volatile-reset" }, false)).to.equal(null);
+      for (const r of [reduceRow("umid:1795000000001,umidA", { revsOut: { s1: {} } }, false)]) expect(r).to.not.have.property("hiddenVolatile");
     });
 
     it("keeps row ids and umids whole up to 512 characters", () => {
       const umid = "u".repeat(100);
-      const r = reduceRow(`fail:1795000000000,${umid}`, {}, false);
+      const r = reduceRow(`fail:1795000000000,${umid}`, {}, false)!;
       expect(r.umid).to.equal(umid);
       expect(r.id).to.equal(`fail:1795000000000,${umid}`);
     });
 
     it("cuts long labels and drops control characters", () => {
-      const r = reduceRow("1795000000000-1,umidA", { name: "a\u0000b‮" + "x".repeat(200) }, false);
+      const r = reduceRow("1795000000000-1,umidA", { name: "a\u0000b‮" + "x".repeat(200) }, false)!;
       expect(r.name!.length).to.equal(64);
       expect(r.name).to.match(/^abx+…$/);
     });
@@ -99,10 +107,10 @@ describe("Node agent, slice 2 views", () => {
   describe("trees by transaction", () => {
     it("puts a transaction's events, commit and later mentions under one tree, and the rest in node events", () => {
       const t = new LiveTrees();
-      t.add(reduceRow("1795000000000-1,umidA", { name: "e1", contract: "c-1" }, false), 1);
-      t.add(reduceRow("umid:1795000000001,umidA", { revsOut: { s1: {} } }, false), 2);
-      t.add(reduceRow("umid:1795000000005,umidA", {}, false), 3);
-      t.add(reduceRow("odd-row", {}, false), 4);
+      t.add(reduceRow("1795000000000-1,umidA", { name: "e1", contract: "c-1" }, false)!, 1);
+      t.add(reduceRow("umid:1795000000001,umidA", { revsOut: { s1: {} } }, false)!, 2);
+      t.add(reduceRow("umid:1795000000005,umidA", {}, false)!, 3);
+      t.add(reduceRow("odd-row", {}, false)!, 4);
       const a = t.get("umidA")!;
       expect(a.outcome).to.equal("committed");
       expect(a.contract).to.equal("c-1");
@@ -115,27 +123,27 @@ describe("Node agent, slice 2 views", () => {
 
     it("links a resent transaction to the one it was sent again as, and a failure does not undo a commit", () => {
       const t = new LiveTrees();
-      t.add(reduceRow("fail:1795000000002,umidB", {}, false));
+      t.add(reduceRow("fail:1795000000002,umidB", {}, false)!);
       expect(t.get("umidB")!.outcome).to.equal("failed");
-      const changed = t.add(reduceRow("resent:umidB", { to: "umidC" }, false));
+      const changed = t.add(reduceRow("resent:umidB", { to: "umidC" }, false)!);
       expect(changed.map((x) => x.umid)).to.deep.equal(["umidB", "umidC"]);
       expect(t.get("umidC")!.children[0].note).to.equal("replaces umidB");
-      t.add(reduceRow("umid:1795000000003,umidC", {}, false));
-      t.add(reduceRow("fail:1795000000004,umidC", {}, false));
+      t.add(reduceRow("umid:1795000000003,umidC", {}, false)!);
+      t.add(reduceRow("fail:1795000000004,umidC", {}, false)!);
       expect(t.get("umidC")!.outcome).to.equal("committed");
       expect(t.list()[0].umid).to.equal("umidC");
     });
 
     it("keeps a bounded window: the least recently touched tree, the oldest rows and node events go first", () => {
       const t = new LiveTrees({ trees: 2, children: 3, nodeEvents: 2 });
-      for (const u of ["u1", "u2"]) t.add(reduceRow(`fail:1795000000000,${u}`, {}, false));
-      t.add(reduceRow("fail:1795000000000,u1", {}, false));
-      t.add(reduceRow("fail:1795000000000,u3", {}, false));
+      for (const u of ["u1", "u2"]) t.add(reduceRow(`fail:1795000000000,${u}`, {}, false)!);
+      t.add(reduceRow("fail:1795000000000,u1", {}, false)!);
+      t.add(reduceRow("fail:1795000000000,u3", {}, false)!);
       expect(t.get("u2")).to.equal(undefined);
       expect(t.get("u1")).to.not.equal(undefined);
-      for (let i = 0; i < 5; i++) t.add(reduceRow(`1795000000000-${i},u3`, { name: `e${i}` }, false));
+      for (let i = 0; i < 5; i++) t.add(reduceRow(`1795000000000-${i},u3`, { name: `e${i}` }, false)!);
       expect(t.get("u3")!.children.map((c) => c.name)).to.deep.equal(["e2", "e3", "e4"]);
-      for (let i = 0; i < 4; i++) t.add(reduceRow(`n${i}`, {}, false));
+      for (let i = 0; i < 4; i++) t.add(reduceRow(`n${i}`, {}, false)!);
       expect(t.nodeEvents.map((n) => n.id)).to.deep.equal(["n2", "n3"]);
     });
   });
@@ -230,7 +238,7 @@ describe("Node agent, slice 2 views", () => {
       hub.shutdown();
     });
 
-    it("parses a row only once it is within the rate, and skips one that is not JSON", async () => {
+    it("parses each row before the rate (to tell a blocked row first), and skips one that is not JSON", async () => {
       const f = fakeUpstream();
       const hub = new LiveHub(f.opener, () => false, limits, undefined, () => 9000);
       hub.join(viewer());
@@ -244,8 +252,9 @@ describe("Node agent, slice 2 views", () => {
       } finally {
         (JSON as any).parse = parse;
       }
-      expect(parsed).to.equal(3);
-      expect(hub.trees.size).to.equal(2);
+      // Every row is parsed (each at most MAX_EVENT_BYTES); the one that is not JSON takes no place in the rate (3)
+      expect(parsed).to.equal(6);
+      expect(hub.trees.size).to.equal(3);
       hub.shutdown();
     });
 
@@ -262,6 +271,25 @@ describe("Node agent, slice 2 views", () => {
       hub.shutdown();
     });
 
+    it("lets blocked rows take no place in the rate and no part in dropped", async () => {
+      const f = fakeUpstream();
+      let now = 5000;
+      const hub = new LiveHub(f.opener, () => false, limits, undefined, () => now);
+      const a = viewer();
+      hub.join(a);
+      await sleep(5);
+      for (let i = 0; i < 50; i++) f.row!(`umid:1795000000000,b${i}`, JSON.stringify({ revsOut: { "s:volatile": {} } }));
+      for (let i = 0; i < 50; i++) f.row!(`1795000000000-${i},b${i}`, JSON.stringify({ name: "vo.la.tile" }));
+      f.row!("fail:1795000000000,u1", "{}");
+      f.row!("fail:1795000000000,u2", "{}");
+      expect(hub.trees.size).to.equal(2);
+      now = 6000;
+      f.row!("fail:1795000000000,u3", "{}");
+      expect(a.messages.some((m) => m.type === "dropped")).to.equal(false);
+      expect(JSON.stringify(a.messages)).to.not.include("volatile").and.not.include("vo.la");
+      hub.shutdown();
+    });
+
     it("reduces rows with the volatile setting of the moment", async () => {
       const f = fakeUpstream();
       let exposed = false;
@@ -269,7 +297,8 @@ describe("Node agent, slice 2 views", () => {
       hub.join(viewer());
       await sleep(5);
       f.row!("umid:1795000000001,u1", { revsOut: { "s:volatile": {} } });
-      expect(hub.trees.get("u1")!.streams).to.deep.equal([]);
+      // Blocked: the commit is not shown at all
+      expect(hub.trees.get("u1")).to.equal(undefined);
       exposed = true;
       f.row!("umid:1795000000002,u2", { revsOut: { "s:volatile": {} } });
       expect(hub.trees.get("u2")!.streams).to.deep.equal(["s:volatile"]);
@@ -428,7 +457,9 @@ describe("Node agent, slice 2 views", () => {
 
     it("takes volatile rows and database names out unless the node shows them", () => {
       const body = { rows: [{ _id: "s1" }, { _id: "s1:volatile" }, { id: "s2", key: "s2" }] };
-      expect(filterProxied("list", body, false)).to.deep.equal({ rows: [{ _id: "s1" }, { id: "s2", key: "s2" }], hiddenVolatile: 1 });
+      // Not counted, and a count an older node sent is dropped
+      expect(filterProxied("list", body, false)).to.deep.equal({ rows: [{ _id: "s1" }, { id: "s2", key: "s2" }] });
+      expect(filterProxied("list", { ...body, hiddenVolatile: 3 }, false)).to.deep.equal({ rows: [{ _id: "s1" }, { id: "s2", key: "s2" }] });
       expect(filterProxied("list", body, true)).to.deep.equal(body);
       expect(filterProxied("dbs", ["a", "volatile-db"], false)).to.deep.equal(["a"]);
     });
@@ -538,6 +569,19 @@ describe("Node agent, slice 2 views", () => {
         storeHits.push(`${req.method} ${req.url}`);
         res.setHeader("Content-Type", "application/json");
         if (req.url === "/_all_dbs") return res.end(JSON.stringify(["activeledger", "activeledgerevents", "otherdb"]));
+        if (req.url?.startsWith("/activeledgerevents/_all_docs")) {
+          // A sorted range read: from startkey, up to limit; a continuation past "f1" fails
+          const q = new URL(req.url, "http://x").searchParams;
+          const from = JSON.parse(q.get("startkey") ?? '""');
+          if (from === "f1:volatile") {
+            res.statusCode = 500;
+            return res.end(JSON.stringify({ error: "internal" }));
+          }
+          const big = "x".repeat(600 * 1024);
+          const ids = from.startsWith("h") ? ["h0", "h0:volatile", "h1", "h1:volatile", "h2", "h2:volatile", "h3", "h4"] : ["f0", "f1", "f1:volatile", "f2"];
+          const rows = ids.filter((id) => id >= from).slice(0, Number(q.get("limit"))).map((id) => ({ _id: id, ...(id.includes("volatile") ? {} : { pad: id.startsWith("h") ? big : "" }) }));
+          return res.end(JSON.stringify({ rows }));
+        }
         if (req.url?.startsWith("/activeledger/_all_docs")) return res.end(JSON.stringify({ rows: [{ _id: "s1", _rev: "1-a" }, { _id: "s1:volatile", _rev: "1-b" }] }));
         if (req.url === "/activeledger/big") return res.end(JSON.stringify({ _id: "big", pad: "x".repeat(3 * 1024 * 1024) }));
         if (req.url === "/activeledger/s1") return res.end(JSON.stringify({ _id: "s1", _rev: "1-a" }));
@@ -590,7 +634,7 @@ describe("Node agent, slice 2 views", () => {
       const list = await request("/o/db/activeledger/_all_docs?include_docs=true&limit=9999");
       expect(list.status).to.equal(200);
       expect(list.body.rows.map((r: any) => r._id)).to.deep.equal(["s1"]);
-      expect(list.body.hiddenVolatile).to.equal(1);
+      expect(list.body).to.not.have.property("hiddenVolatile");
       expect(storeHits.pop()).to.include(`limit=${MAX_LIST_ROWS}`);
       expect((await request("/o/db/activeledger/s1")).body._id).to.equal("s1");
       expect((await request("/o/db/activeledger/nothere")).status).to.equal(404);
@@ -613,6 +657,21 @@ describe("Node agent, slice 2 views", () => {
       const r = await request("/o/db/activeledger/broken");
       expect(r.status).to.equal(502);
       expect(JSON.stringify(r.body)).to.not.include("not for output");
+    });
+
+    it("fills a page past volatile rows in direct mode, and answers a failed read or too large a page with 502", async () => {
+      const enc = (v: string) => encodeURIComponent(JSON.stringify(v));
+      // The read after the volatile row fails: the store's failure is not passed on
+      const failed = await request(`/o/db/activeledgerevents/_all_docs?startkey=${enc("f0")}&limit=3`);
+      expect(failed.status).to.equal(502);
+      expect(failed.body.error).to.equal("store not readable");
+      const filled = await request(`/o/db/activeledgerevents/_all_docs?startkey=${enc("f0")}&limit=2`);
+      expect(filled.status).to.equal(200);
+      expect(filled.body.rows.map((r: any) => r._id)).to.deep.equal(["f0", "f1"]);
+      // Each read from the store is under 2 MiB; the page kept grows past it
+      const big = await request(`/o/db/activeledgerevents/_all_docs?startkey=${enc("h0")}&limit=6`);
+      expect(big.status).to.equal(502);
+      expect(big.body).to.deep.equal({ error: "answer too large" });
     });
 
     it("refuses a store answer over the size cap", async () => {

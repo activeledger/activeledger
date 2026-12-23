@@ -756,9 +756,10 @@ export class CLIHandler {
         }
         return;
       }
-      const { syncPublicConfig } = require("@activeledger/activeagent");
+      const { syncPublicConfig, nodeVolatileLine } = require("@activeledger/activeagent");
       const warning = syncPublicConfig(config);
       if (warning) ActiveLogger.warn(`Node agent: ${warning}`);
+      ActiveLogger.info(nodeVolatileLine(config));
     } catch (e: any) {
       ActiveLogger.warn(`Public config for the node agent not written: ${e?.message ?? e}`);
     }
