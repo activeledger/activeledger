@@ -10,7 +10,7 @@ Gradle (Kotlin DSL):
 
 ```kotlin
 dependencies {
-    implementation("io.github.activeledger:activeledger:1.0.0")
+    implementation("io.github.activeledger:activeledger:1.2.0")
 }
 ```
 
@@ -20,7 +20,7 @@ Maven:
 <dependency>
   <groupId>io.github.activeledger</groupId>
   <artifactId>activeledger</artifactId>
-  <version>1.0.0</version>
+  <version>1.2.0</version>
 </dependency>
 ```
 
@@ -30,7 +30,7 @@ The published metadata pulls in BouncyCastle 1.85.2, OkHttp 4.12.0, kotlinx-coro
     BouncyCastle 1.84 or later is required. If another dependency in your build pins an older BouncyCastle, ML-DSA fails at run time with `NoClassDefFoundError: org/bouncycastle/crypto/generators/MLDSAKeyPairGenerator`, not at compile time. Override the version upwards (`org.bouncycastle:bcprov-jdk18on:1.85.2`).
 
 !!! note
-    Maven Central currently serves only 1.0.0. The source is at 1.1.0 plus fixes that have been merged but not released. Where this page says "from the next release", that behaviour is in the source on `master` and not in the 1.0.0 jar you can download today. Check that the version you use includes it before you rely on it.
+    Maven Central serves 1.0.0 and 1.2.0; the examples use 1.2.0. Where this page says "from the next release" or describes what 1.0.0 did, it was written against the 1.0.0 jar and the source after it; check that the version you use includes a behaviour before you rely on it.
 
 !!! note
     The 1.0.0 POM on Maven Central wrongly names the licence as Apache 2.0. The SDK is MIT, as its `LICENSE` file says. Later versions declare it correctly.
@@ -185,7 +185,7 @@ Java uses `getCommitted()`, `getErrors()`, `getNewStreams()`, `responses()` and 
 
 ## Reading state
 
-The SDK has no separate read call. A node's storage service is only reachable from the node's own host, so reads go through a transaction: name the streams in `$r` and have the contract return what you want.
+The SDK has no separate read call. A node's storage service is only reachable from the node's own host, so reads go through a transaction (a node also answers `POST /a/stream` and `GET /a/status`: see [the API](../api.md)): name the streams in `$r` and have the contract return what you want.
 
 ```kotlin
 val tx = Transaction.builder()

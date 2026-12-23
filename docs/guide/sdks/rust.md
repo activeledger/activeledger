@@ -157,7 +157,7 @@ A non-2xx status, a body that is not a JSON object (empty, HTML, `[]`, `null`) a
 
 ## Reading state
 
-There is no read API. Name the streams in `$r` and have the contract hand values back with `returnToRemote`:
+The SDK has no read call (a node also answers `POST /a/stream` and `GET /a/status`: see [the API](../api.md)). Name the streams in `$r` and have the contract hand values back with `returnToRemote`:
 
 ```rust
 let tx = Transaction::builder()

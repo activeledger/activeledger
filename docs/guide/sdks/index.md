@@ -13,7 +13,7 @@ Use the language your application is written in. The table shows what each needs
 | [JavaScript / TypeScript](js.md) | `npm install @activeledger/sdk-node` (Node) or `@activeledger/sdk-web` (browser, React Native) | Node 20.19+ for post-quantum keys | `secp256k1`, `ml-dsa-65`, `falcon-512` |
 | [Python](python.md) | `pip install activeledger` | Python 3.9+ | `secp256k1`, `ml-dsa-65`, `falcon-512` (extras) |
 | [Go](go.md) | `go get github.com/activeledger/SDK-Golang/v2@latest` | Go 1.25 | `secp256k1`, `ml-dsa-65` |
-| [JVM (Kotlin and Java)](jvm.md) | `io.github.activeledger:activeledger:1.0.0` | JDK 11, Android minSdk 26 | `secp256k1`, `ml-dsa-65`, `falcon-512` |
+| [JVM (Kotlin and Java)](jvm.md) | `io.github.activeledger:activeledger:1.2.0` | JDK 11, Android minSdk 26 | `secp256k1`, `ml-dsa-65`, `falcon-512` |
 | [C# / .NET](csharp.md) | `dotnet add package Activeledger.SDK` | netstandard2.0 or net8.0 | `secp256k1`, `ml-dsa-65`, `falcon-512` |
 | [Rust](rust.md) | `activeledger = "2"` | Rust 1.88 | `secp256k1`, `ml-dsa-65` |
 | [PHP](php.md) | `composer require activeledger/sdk` | PHP 8.1 | `secp256k1`, `ml-dsa-65` |

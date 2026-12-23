@@ -22,7 +22,7 @@
  */
 
 import * as http from "http";
-import { ContractScope } from "@activeledger/activeutilities";
+import { ContractScope, fillPage } from "@activeledger/activeutilities";
 
 /** The prefix the explorer view's reads go through */
 export const PROXY_PREFIX = "/o/db/";
@@ -114,6 +114,24 @@ export const proxyTarget = (url: string): ProxyTarget => {
 };
 
 /**
+ * A request path as the audit log keeps it while volatile data is not
+ * exposed: each part, and the query, that names volatile data replaced by
+ * "[blocked]", or the whole path when what is left still names it. A path
+ * that does not name volatile data is returned as it is.
+ */
+export const withoutVolatile = (url: string): string => {
+  if (!ContractScope.mentionsVolatileSquashed(url)) return url;
+  const q = url.indexOf("?");
+  const path = q >= 0 ? url.slice(0, q) : url;
+  const query = q >= 0 ? url.slice(q + 1) : undefined;
+  const out = path
+    .split("/")
+    .map((seg) => (ContractScope.mentionsVolatileSquashed(seg) ? "[blocked]" : seg))
+    .join("/") + (query === undefined ? "" : ContractScope.mentionsVolatileSquashed(query) ? "?[blocked]" : `?${query}`);
+  return ContractScope.mentionsVolatileSquashed(out) ? "[path blocked]" : out;
+};
+
+/**
  * Field names whose values are left out of every document the explorer view
  * passes on, at any depth, case ignored, whether or not volatile data is
  * shown: the client address a transaction arrived from.
@@ -144,10 +162,48 @@ export const filterProxied = (kind: "dbs" | "info" | "list" | "doc", body: any, 
   if (kind === "dbs" && Array.isArray(body)) return body.filter((n) => !named(n));
   if (kind === "list" && body && Array.isArray(body.rows)) {
     const rows = body.rows.filter((r: any) => !(named(r?._id) || named(r?.id) || named(r?.key)));
-    return { ...body, rows: redact(rows, names), ...(volatile ? {} : { hiddenVolatile: body.rows.length - rows.length }) };
+    // Volatile rows are not counted (a count for a narrow range would say whether one exists): the store's own
+    // totals for the range go too while volatile data is not shown, and a count from an older node is dropped
+    const { hiddenVolatile: _count, total_rows, offset, ...rest } = body;
+    return { ...rest, ...(volatile && total_rows !== undefined ? { total_rows } : {}), ...(volatile && offset !== undefined ? { offset } : {}), rows: redact(rows, names) };
   }
   if (kind === "doc") return redact(body, names);
   return body;
+};
+
+/**
+ * A list page read from the store on loopback while volatile data is not
+ * shown: volatile rows are dropped and the page filled from the rows after
+ * them (fillPage), so neither its length nor its rows say whether a volatile
+ * document is in the range. `path` is a list path from proxyTarget. A read
+ * the store does not answer with rows is passed on as it is; rows larger
+ * than MAX_RESPONSE_BYTES are a 502, as from the node's view.
+ */
+export const storeList = async (port: number, path: string, host?: string): Promise<{ status: number; body: any; tooLarge?: true }> => {
+  const q = path.indexOf("?");
+  const base = path.slice(0, q);
+  const given = new URLSearchParams(path.slice(q + 1));
+  const named = (v: unknown) => typeof v === "string" && ContractScope.mentionsVolatileSquashed(v);
+  let failed: { status: number; body: any } | undefined;
+  const rows = await fillPage(
+    async (change) => {
+      const p = new URLSearchParams(given);
+      p.set("limit", String(change.limit));
+      if (change.startkey !== undefined) p.set("startkey", JSON.stringify(change.startkey));
+      if (change.endkey !== undefined) p.set("endkey", JSON.stringify(change.endkey));
+      const r = await storeGet(port, `${base}?${p}`, undefined, host);
+      if (r.status !== 200 || !Array.isArray(r.body?.rows)) {
+        failed = r;
+        return [];
+      }
+      return r.body.rows;
+    },
+    { limit: Number(given.get("limit")), descending: given.get("descending") === "true", chunk: MAX_LIST_ROWS, maxBytes: MAX_RESPONSE_BYTES },
+    (r: any) => named(r?._id) || named(r?.id) || named(r?.key) || named(r?.doc?._id)
+  );
+  if (failed) return failed;
+  // Larger than a direct read may be, as in node mode
+  return rows === null ? { status: 502, body: { error: "answer too large" }, tooLarge: true } : { status: 200, body: { rows } };
 };
 
 /** GET from the store on loopback: status and parsed JSON, refused past MAX_RESPONSE_BYTES */

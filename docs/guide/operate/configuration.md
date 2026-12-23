@@ -131,14 +131,14 @@ All of these are off unless you turn them on.
 
 ## Hybrid
 
-The rules every supernode applies to hybrid nodes. Unknown keys are refused, so a typo cannot become a rule.
+The rules every supernode applies to hybrid nodes. All four keys are required: a section missing one is invalid. Unknown keys are refused, so a typo cannot become a rule. `activeledger hybrid enable` writes `admission` as `{ "allowlist": [] }` (nobody may register until a key is allowed), `required` as `[]`, `window` as `{ "days": 30 }` and `minVersion` as `"5.1.0"`; `activeledger hybrid enable open` sets `admission` to `"open"`.
 
 | Key | What it does | Default |
 |---|---|---|
-| `hybrid.admission` | `"open"`, or `{ "allowlist": [...] }` holding public keys or key hashes that may register. | `"open"` |
-| `hybrid.required` | Stream ids every hybrid must hold. | `[]` |
-| `hybrid.window.days` | How many days of history a hybrid keeps. A whole number, 1 or more. | `30` |
-| `hybrid.minVersion` | The oldest hybrid release allowed to follow the network. | `"5.1.0"` |
+| `hybrid.admission` | `"open"`, or `{ "allowlist": [...] }` holding public keys or key hashes that may register. | required |
+| `hybrid.required` | Stream ids every hybrid must hold. | required |
+| `hybrid.window.days` | How many days of history a hybrid keeps. A whole number, 1 or more. | required |
+| `hybrid.minVersion` | The oldest hybrid release allowed to follow the network. | required |
 
 Once the network is asserted the rules live on the ledger and are changed with `activeledger hybrid ...`: see [Operating hybrids](../hybrid/operate.md).
 
@@ -177,6 +177,15 @@ See [Restoring a node](restore.md) for what these mean in practice.
 | `dashboard.enabled` | Writes the reduced `owner/config.public.json` that the node dashboard's agent reads. See [Turn it on](../dashboard/enable.md). | `false` |
 | `dashboard.exposeVolatile` | Lets the dashboard show volatile data, only while the node is running and its audit chain is intact. See [what is hidden](../dashboard/using.md#what-is-hidden-by-default). | `false` |
 | `dashboard.publicConfig` | Where the reduced config is written. | `owner/config.public.json` |
+| `dashboard.storeView` | Serves the dashboard agent a read-only, signed view of the node's databases on the node's API, from loopback only. See [Reading the store through the node](../dashboard/enable.md#reading-the-store-through-the-node). | `false` |
+| `dashboard.storeViewKey` | Where the node writes the key the agent signs with, relative to the node's folder. | `owner/storeview.key` |
+| `dashboard.storeViewGroup` | A group (name or number) the node gives the key file. Unset, the file keeps the group of its folder. | none |
+| `debugToClient` | For development only, never for production. Puts the node's whole internal transaction, with every node's vote, into the client's reply as `$debug`. | `false` |
+| `proxy` | A string used in place of the port when the node works out its own reference (sha1 of host + proxy + network). Set it to the port the other nodes list for this node when that differs from this node's own port (a node behind a proxy). Use `neighbourhoodRemap` instead to map the hash. | none |
+| `neighbourhoodRemap` | An object mapping a node's reference hash to another reference hash, for a node whose reference differs from the one the network computes for it (a node reached through a proxy, say). It applies to this node's own reference and to each neighbour's. | `{}` |
+| `gzip` | Compress the requests of 16 KB or more that this node sends to neighbours over HTTP. | `true` |
+| `queue_retry` | When above `0`, the most times a queued transaction is retried before the node gives up on it. At `0` the node gives up on how long the transaction has waited (7 seconds). | `0` |
+| `rebaseThrottle` | How many calls from a known neighbour (a status knock or a hello) the node answers before it rebuilds its view of the neighbourhood. | `8` |
 
 The generated file also carries `CORS` and `experimental`. Nothing reads `experimental`.
 
@@ -202,7 +211,7 @@ Each line is one JSON object:
 | `level` | `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR` or `FATAL` |
 | `pid` | The process that wrote it: the node's main process or one of its workers, as the text line's `(Activeledger/<pid>)` |
 | `msg` | The message, as the text line has it (line breaks and quotes escaped by JSON, so a message cannot start a line of its own) |
-| `code` | Only when the logged object has a `code` (or `error.code`) that is one of the engine's own error codes (`950`, `1000` to `1800`, such as `"1610"`) or a system error name (such as `"EADDRINUSE"`), as a string. Never on a contract's line, and never from anything a contract threw or rejected with, even when engine code logs it. Many errors are logged without one, so a missing `code` does not mean a line is harmless |
+| `code` | Only when the logged object has a `code` (or `error.code`) that is one of the engine's own error codes (`950`, `1000`, `1100`, `1200`, `1220`, `1225`, `1230`, `1300`, `1400`, `1401`, `1500`, `1510`, `1600`, `1610`, `1700`, `1710` and `1800`, such as `"1610"`) or a system error name (such as `"EADDRINUSE"`), as a string. Never on a contract's line, and never from anything a contract threw or rejected with, even when engine code logs it. Many errors are logged without one, so a missing `code` does not mean a line is harmless |
 | `data` | The logged object, when a message is logged with it, as the text line prints it (an error shows only its own fields, such as `code`) |
 | `vm` | `true` when the line was written while contract code ran (or from a timer, promise or listener it started), with code from a contract's folder on the stack (a getter or `toJSON` of something a contract returned, run later by the node), or is about an error or rejection that came out of contract code. Such a line has no `code`, and neither has a line whose origin cannot be worked out; its object stays under `data`, so a contract cannot raise a code the updater's health gate or the dashboard counts |
 | `stack` | Trace lines only (`debug` on) |
@@ -239,7 +248,8 @@ Three nodes, embedded storage. This is what each node's file looks like before a
 {
   "configVersion": 1,
   "host": "10.0.0.11:5260",
-  "build": 40300,
+  "chain": { "id": 1 },
+  "build": 51300,
   "debug": false,
   "remote": false,
   "p2pStream": true,
@@ -257,7 +267,7 @@ Three nodes, embedded storage. This is what each node's file looks like before a
     "hardenedKeys": false,
     "contractIsolation": "inprocess"
   },
-  "hybrid": { "admission": "open", "required": [], "window": { "days": 30 }, "minVersion": "5.1.0" },
+  "hybrid": { "admission": { "allowlist": [] }, "required": [], "window": { "days": 30 }, "minVersion": "5.1.0" },
   "autostart": { "restore": true },
   "neighbourhood": [
     { "identity": { "type": "rsa", "public": "-----BEGIN PUBLIC KEY-----\n...node 1...\n-----END PUBLIC KEY-----" }, "host": "10.0.0.11", "port": 5260 },

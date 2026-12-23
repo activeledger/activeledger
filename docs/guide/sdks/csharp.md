@@ -3,7 +3,7 @@
 The C# SDK builds, signs and submits Activeledger transactions from .NET. It is published on NuGet as `Activeledger.SDK` and targets `netstandard2.0` and `net8.0`, so modern .NET, .NET Framework, Unity and Mono all work. Its one dependency is BouncyCastle, which is pure managed code. It supports the post-quantum key types (`ml-dsa-65`, `falcon-512`) as well as `secp256k1`. The SDK does not state a minimum Activeledger node version; the key types it signs with must be ones your node accepts (see [Identities](../identities.md#key-types)).
 
 !!! note
-    As of 31 October 2026 NuGet serves 2.4.0. Version 2.5.0 is tagged and released on GitHub but has not been published to NuGet, so `dotnet add package` gives you 2.4.0. The source on `master` has fixes made after 2.5.0 that are in no release yet. This page describes that source. Where it says a behaviour is new, the package from NuGet will not have it until a later version is published.
+    NuGet serves 2.4.0 and 2.6.0, and `dotnet add package` gives you 2.6.0. This page describes the source on `master`. Where it says a behaviour is new, check that the version you use includes it.
 
 ## Install
 

@@ -239,16 +239,23 @@ touches diverge.
 | 40300 | Hybrid nodes: signed votes and commit attestations, the `hybrid` section on the ledger, the `/h/*` API, contract update locks. Votes and attestations are only signed once the network turns hybrids on (below) | 5.3.0 |
 | 50300 | Nothing new: new installs started here from 5.3.0 to 5.5.0 so the number matched the release. Everything up to 40300 is on | 5.3.0 |
 | 50600 | A contract runs only for the namespace it lives in: the loaded-contract cache is keyed by namespace and contract | 5.6.0 |
+| 51000 | The entry node stamps the chain id into each stream's meta | 5.10.0 |
+| 51103 | A transaction with an `$expire` gets the same `$umid` however it is wrapped: the id is the hash of `$tx` | 5.11.3 |
+| 51200 | Frames between supernodes are written as plain msgpack maps | 5.12.0 |
+| 51201 | A stream may be named only once in `$sigs`; a contract is given only signatures the node verified | 5.12.1 |
+| 51300 | Signatures only as padded standard base64; a contract's data document is written only under its own id and declared with `$tx.$data`; hybrids sign each request; stricter checks on a contract's connection to a host name | 5.13.0 |
 
-A new node gets **50600**: its `config.json` is generated from the default the
+Every level and what it changes is in [Builds](https://activeledger.github.io/activeledger/operate/nodes/#builds).
+
+A new node gets **51300**: its `config.json` is generated from the default the
 first time it starts. An existing `config.json` is never changed by an upgrade.
 
 **Upgrading an existing network.** Upgrade every node first, leaving `build`
-alone. Once all of them run the new release, set `"build": 50600` in each
+alone. Once all of them run the new release, set `"build": 51300` in each
 node's `config.json` and restart it, or call `/a/admin-reload` on nodes with
 `remote` enabled. Raising it before every node is upgraded splits the network.
 
-**Adding a node to an existing network.** Its generated config says 50600. Set
+**Adding a node to an existing network.** Its generated config says 51300. Set
 `build` to whatever the rest of the network runs before it joins.
 
 #### Hybrid nodes

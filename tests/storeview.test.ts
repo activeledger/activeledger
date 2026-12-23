@@ -5,7 +5,7 @@ import * as os from "os";
 import * as path from "path";
 import { ActiveDSConnect } from "../packages/options/src";
 import { STOREVIEW_DOCS_CHUNK, STOREVIEW_MAX_INFLIGHT, STOREVIEW_READ_MS, StoreView, StoreViewDb, documentId } from "../packages/network/src/network/storeview";
-import { StoreViewAuth } from "../packages/utilities/src/storeview";
+import { PAGE_FILL_MAX_READ, StoreViewAuth, fillPage } from "../packages/utilities/src/storeview";
 import { syncStoreViewKey } from "../packages/agent/src/publicconfig";
 import { Storage, killAll, openStream, startStorage } from "./cov-storage-harness";
 
@@ -107,11 +107,11 @@ describe("Node store view for the dashboard agent", () => {
     for (const p of ["activeledger/s1%3Avolatile", `activeledger/_all_docs?startkey=${encodeURIComponent('"s1:volatile"')}`, `activeledger/_all_docs?endkey=${encodeURIComponent(JSON.stringify('s1:vo"latile'))}`]) {
       const a = await view.handle(signed(p));
       expect(a.status, p).to.equal(403);
-      expect(body(a).error).to.equal("volatile data is hidden on this node");
+      expect(body(a).error).to.equal("volatile data is blocked on this node");
     }
     const page = body(await view.handle(signed("activeledger/_all_docs?include_docs=true")));
     expect(page.rows.map((r: any) => r.id)).to.deep.equal(["s1", "s1:stream"]);
-    expect(page.hiddenVolatile).to.equal(1);
+    expect(page).to.not.have.property("hiddenVolatile");
     expect(JSON.stringify(page)).to.not.include("local");
     const shown = make({ volatile: true });
     expect((await shown.handle(signed("activeledger/s1%3Avolatile"))).status).to.equal(200);
@@ -315,5 +315,72 @@ describe("Node store view for the dashboard agent", () => {
       const down = body(await view.handle(signed(`activeledger/_all_docs?include_docs=true&descending=true&limit=50&startkey=${encodeURIComponent('"c"')}&endkey=${encodeURIComponent('"c~"')}`)));
       expect(down.rows.map((r: any) => r._id)).to.deep.equal(ids.slice().reverse().slice(0, 50));
     });
+  });
+});
+
+describe("A page filled past dropped rows (fillPage)", () => {
+  /** The self-hosted store's range: from startkey (included) to endkey with its last character made the largest, newest first when descending */
+  const store = (ids: string[], reads: number[] = []) => (base: { startkey?: string; endkey?: string; descending?: boolean }) => async (change: { limit: number; startkey?: string; endkey?: string }) => {
+    const o = { ...base, ...change };
+    const top = o.endkey === undefined ? undefined : o.endkey.slice(0, -1) + "\u9999";
+    let inRange = ids.slice().sort().filter((id) => (o.startkey === undefined || id >= o.startkey) && (top === undefined || id < top));
+    if (o.descending) inRange = inRange.reverse();
+    reads.push(o.limit);
+    return inRange.slice(0, o.limit).map((id) => ({ id, key: id }));
+  };
+  const named = (r: any) => /volatile/.test(r.id);
+  const plain = Array.from({ length: 40 }, (_, i) => `s${String(i).padStart(2, "0")}`);
+  // Volatile ids next to plain ones, and a plain id with ids that start with it
+  const volatile = ["s00:volatile", "s05:volatile", "s06:volatile", "s07:volatile", "s39:volatile", "s20:volatile"];
+  const prefixed = ["s10", "s10:a", "s10:b", "s10:c", "s10:volatile"];
+
+  it("gives the same rows whether or not volatile ids are in the range, going up and down, at every start and size", async () => {
+    for (const descending of [false, true]) {
+      for (const startkey of [undefined, "s00", "s04", "s05", "s05:", "s07", "s10", "s38"]) {
+        for (const endkey of [undefined, "s07~", "s10~", "s40"]) {
+          for (const limit of [1, 2, 3, 5, 12, 50]) {
+            // Chunks larger than the most ids that start with one id here (5); see the next test for fewer
+            for (const chunk of [5, 6, 50]) {
+              const base = { startkey, endkey, descending };
+              const ask = { limit, descending, chunk };
+              const a = await fillPage(store([...plain, ...prefixed.slice(1, 4)])(base), ask, named);
+              const b = await fillPage(store([...plain, ...prefixed.slice(1), ...volatile])(base), ask, named);
+              expect(b, JSON.stringify({ base, ask })).to.deep.equal(a);
+              expect(a!.length).to.be.at.most(limit);
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it("going down, passes over the ids that start with the last row taken, asking for twice as many up to a chunk and one row", async () => {
+    const ids = ["a", "b", ...Array.from({ length: 9 }, (_, i) => `b:${i}`), "c"];
+    const all = ids.slice().sort().reverse();
+    const reads: number[] = [];
+    const rows = await fillPage(store(ids, reads)({ descending: true }), { limit: 20, descending: true, chunk: 11 }, () => false);
+    expect(rows!.map((r) => r.id)).to.deep.equal(all);
+    // After "b", the nine "b:" ids and "b" itself come back before "a": 10 rows asked for, then 11; then the end
+    expect(reads).to.deep.equal([11, 10, 11, 9]);
+    // No read is larger than a chunk and one row: with more ids than that from the last row up, the page ends short
+    const small: number[] = [];
+    const short = await fillPage(store(ids, small)({ descending: true }), { limit: 20, descending: true, chunk: 1 }, () => false);
+    expect(short!.map((r) => r.id)).to.deep.equal(all.slice(0, 11));
+    expect(Math.max(...small)).to.equal(2);
+  });
+
+  it("stops after the read cap in a long run of dropped rows: a short page, bounded work", async () => {
+    const run = Array.from({ length: 5000 }, (_, i) => `v${String(i).padStart(5, "0")}:volatile`);
+    for (const descending of [false, true]) {
+      const reads: number[] = [];
+      const ids = ["a0", ...run, "z0"];
+      const rows = await fillPage(store(ids, reads)({ descending }), { limit: 10, descending, chunk: 50 }, named);
+      expect(rows!.map((r) => r.id)).to.deep.equal([descending ? "z0" : "a0"]);
+      expect(reads.reduce((x, y) => x + y, 0)).to.be.at.most(PAGE_FILL_MAX_READ + 60);
+    }
+  });
+
+  it("is null once the rows kept are larger than allowed", async () => {
+    expect(await fillPage(store(plain)({}), { limit: 30, chunk: 5, maxBytes: 200 }, () => false)).to.equal(null);
   });
 });

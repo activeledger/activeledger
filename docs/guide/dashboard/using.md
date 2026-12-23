@@ -41,6 +41,7 @@ A feed of what the node writes while the tab is open, grouped by transaction. Ea
 - **Ends with the session.** A feed opened after a passkey sign-in stops when that session ends (sign out, idle, 8 hours, or the owner removed); watching it does not keep the session alive. Any feed is ended after an hour and the page connects again.
 - **Pause and Clear** are buttons at the top. The feed only runs while the tab is open and visible.
 - If the connection to the node's store drops, the chip says reconnecting and the agent asks again while someone is watching. A second row for one transaction can appear as "indexed again": the node adopted it later, by SPI or a restore.
+- **In node mode** (`"storage": { "mode": "node" }`), the line under the Live heading says `Live updates use polling in node mode`. The node reads its own store's event stream while the agent asks for it and keeps the last 1,000 rows, already reduced to what Live shows; the agent asks for new rows every 2 seconds (at once again while the node holds more), so rows arrive in small batches rather than one by one. Rows the node no longer holds when the agent asks are not shown, and counted as not shown. An event whose row is over 64 KiB (large event data) cannot be checked for volatile data: it is shown, without its name and contract, only while `dashboard.exposeVolatile` is on. With `dashboard.exposeVolatile` off, the node does not send any row that names volatile data (a commit that wrote a volatile stream, an event or resend that names one): those rows are blocked on the node, not hidden by the agent. See [Reading the store through the node](enable.md#reading-the-store-through-the-node).
 
 Each viewing session writes one `live.watch` line to the audit log, not one per row.
 
@@ -67,10 +68,10 @@ Paste it into the other node's `neighbourhood` to add this one. See [Nodes, cons
 
 ## What is hidden by default
 
-Volatile data is what a stream keeps outside the ledger's consensus. It can be private to the node. By default the dashboard hides it everywhere: in the Explorer, in the Live feed, and in any request whose path or query names it.
+Volatile data is what a stream keeps outside the ledger's consensus. It can be private to the node. By default the dashboard blocks it everywhere: in the Explorer, in the Live feed, in the audit log, and in any request whose path or query names it. The full list, and who enforces it in each mode, is in [Keeping volatile data off the dashboard](security.md#keeping-volatile-data-off-the-dashboard).
 
-- Volatile rows and database names are taken out of Explorer answers. The page tells you how many it hid on a page.
-- Volatile streams are left out of the Live feed.
+- Volatile rows and database names are taken out of Explorer answers. They are not counted: a count would say whether a volatile document exists.
+- Live rows that name volatile data (a stream a commit wrote, an event's name, contract or phase, a resend target) are blocked, in both modes: the row is not shown, nothing stands in its place, and it is not counted.
 - A request that names volatile data is refused with 403.
 
 To show it, set `"dashboard": { "exposeVolatile": true }` in the node's `config.json` and restart or reload the node. It then works only while **all** of these hold:

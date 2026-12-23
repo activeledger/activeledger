@@ -22,7 +22,7 @@
  */
 
 import * as http from "http";
-import { ContractScope } from "@activeledger/activeutilities";
+import { liveRowVolatile } from "@activeledger/activeutilities";
 import { hostPort, storeErrorText } from "./storage";
 
 /**
@@ -64,11 +64,8 @@ export interface LiveItem {
   votes?: { yes: number; no: number };
   /** For `resent`: the umid it was sent again as */
   to?: string;
-  /** Streams left out because they name volatile data */
-  hiddenVolatile?: number;
 }
 
-const HIDDEN = "[volatile hidden]";
 const MAX_TEXT = 64;
 const MAX_STREAMS = 16;
 
@@ -88,15 +85,14 @@ const msFrom = (s: string): number | null => {
 };
 
 /**
- * One events-database row reduced to a summary. With `volatile` false, any
- * label naming volatile data is replaced and such streams are left out.
+ * One events-database row reduced to a summary. With `volatile` false, a row
+ * that names volatile data anywhere is blocked (null): not shown, not
+ * counted, decided on the whole row before anything is cut, the same check
+ * the node makes in node mode (liveRowVolatile).
  */
-export const reduceRow = (rawId: string, doc: any, volatile: boolean, now = Date.now()): LiveItem => {
+export const reduceRow = (rawId: string, doc: any, volatile: boolean, now = Date.now()): LiveItem | null => {
   const id = String(rawId ?? "");
-  const shown = (v: unknown, max = MAX_TEXT): string | undefined => {
-    const t = text(v, max);
-    return t !== undefined && !volatile && ContractScope.mentionsVolatileSquashed(t) ? HIDDEN : t;
-  };
+  if (!volatile && liveRowVolatile(id, doc)) return null;
   const colon = id.indexOf(":");
   const prefix = colon > 0 ? id.slice(0, colon) : "";
   const rest = colon > 0 ? id.slice(colon + 1) : id;
@@ -105,14 +101,12 @@ export const reduceRow = (rawId: string, doc: any, volatile: boolean, now = Date
     const item: LiveItem = {
       kind: prefix === "umid" ? "committed" : "failed",
       time: msFrom(ms ?? "") ?? now,
-      umid: shown(umid, MAX_ID) ?? null,
-      id: shown(id, MAX_ID) ?? "",
+      umid: text(umid, MAX_ID) ?? null,
+      id: text(id, MAX_ID) ?? "",
     };
     if (prefix === "umid" && doc && typeof doc === "object") {
       const revs = doc.revsOut && typeof doc.revsOut === "object" ? Object.keys(doc.revsOut) : [];
-      const visible = volatile ? revs : revs.filter((s) => !ContractScope.mentionsVolatileSquashed(s));
-      if (revs.length) item.streams = visible.slice(0, MAX_STREAMS).map((s) => text(s)!).filter(Boolean);
-      if (visible.length < revs.length) item.hiddenVolatile = revs.length - visible.length;
+      if (revs.length) item.streams = revs.slice(0, MAX_STREAMS).map((s) => text(s)!).filter(Boolean);
       const nodes = doc.nodes && typeof doc.nodes === "object" ? Object.values(doc.nodes) : [];
       if (nodes.length) {
         item.votes = {
@@ -124,7 +118,7 @@ export const reduceRow = (rawId: string, doc: any, volatile: boolean, now = Date
     return item;
   }
   if (prefix === "resent") {
-    return { kind: "resent", time: now, umid: shown(rest, MAX_ID) ?? null, id: shown(id, MAX_ID) ?? "", to: shown(doc?.to, MAX_ID) };
+    return { kind: "resent", time: now, umid: text(rest, MAX_ID) ?? null, id: text(id, MAX_ID) ?? "", to: text(doc?.to, MAX_ID) };
   }
   // An event row: "<ms>-<seq>,<umid>" (the stream drops its "event:" prefix)
   const ev = /^(\d{10,})-\d+,(.+)$/.exec(prefix === "event" ? rest : id);
@@ -132,14 +126,14 @@ export const reduceRow = (rawId: string, doc: any, volatile: boolean, now = Date
     return {
       kind: "event",
       time: Number(ev[1]),
-      umid: shown(ev[2], MAX_ID) ?? null,
-      id: shown(id, MAX_ID) ?? "",
-      name: shown(doc?.name),
-      contract: shown(doc?.contract),
-      phase: shown(doc?.phase),
+      umid: text(ev[2], MAX_ID) ?? null,
+      id: text(id, MAX_ID) ?? "",
+      name: text(doc?.name),
+      contract: text(doc?.contract),
+      phase: text(doc?.phase),
     };
   }
-  return { kind: "node", time: msFrom(rest) ?? now, umid: null, id: shown(id, MAX_ID) ?? "", name: shown(doc?.name ?? doc?.event) };
+  return { kind: "node", time: msFrom(rest) ?? now, umid: null, id: text(id, MAX_ID) ?? "", name: text(doc?.name ?? doc?.event) };
 };
 
 /** A transaction and what was seen about it */
@@ -242,7 +236,7 @@ export class LiveTrees {
 
 /** What the hub sends a viewer, one JSON object a line */
 export type LiveMessage =
-  | { type: "state"; state: "live" | "reconnecting" | "closed"; viewers: number; reason?: string }
+  | { type: "state"; state: "live" | "reconnecting" | "closed"; viewers: number; reason?: string; note?: string }
   | { type: "tree"; tree: LiveTree }
   | { type: "node"; item: LiveItem & { seen: number } }
   | { type: "dropped"; count: number };
@@ -257,7 +251,12 @@ export interface Upstream {
  * text, parsed only once the row is within the rate) and `state` when it
  * opens or fails (with the reason, when it fails)
  */
-export type UpstreamOpener = (row: (id: string, data: string | object) => void, state: (s: "open" | "error", reason?: string) => void) => Upstream;
+export type UpstreamOpener = (
+  row: (id: string, data: string | object) => void,
+  state: (s: "open" | "error", reason?: string) => void,
+  /** Rows the upstream knows it lost (node mode: dropped from the node's ring before they were asked for) */
+  lost?: (count: number) => void
+) => Upstream;
 
 export interface Viewer {
   /** Sends one message; false when the viewer cannot take more now */
@@ -301,6 +300,8 @@ export class LiveHub {
   /** The volatile setting the trees were gathered under */
   private gatheredVolatile = false;
   public readonly trees: LiveTrees;
+  /** Sent with every state message (in node mode, that Live polls) */
+  public note?: string;
 
   constructor(
     private open: UpstreamOpener,
@@ -372,7 +373,7 @@ export class LiveHub {
     this.viewers.set(viewer, { joined: now, key, until: Math.min(now + this.limits.sessionMs, session?.until ?? Infinity), session: session?.id });
     if (!this.upstream && !this.retryTimer) this.connect();
     const state = this.state === "closed" ? "reconnecting" : this.state;
-    viewer.send({ type: "state", state, viewers: this.viewers.size, ...(state === "reconnecting" && this.reason ? { reason: this.reason } : {}) });
+    viewer.send({ type: "state", state, viewers: this.viewers.size, ...(state === "reconnecting" && this.reason ? { reason: this.reason } : {}), ...(this.note ? { note: this.note } : {}) });
     return true;
   }
 
@@ -416,6 +417,10 @@ export class LiveHub {
           this.retryTimer = setTimeout(() => this.connect(), this.limits.retryMs);
           this.retryTimer.unref?.();
         }
+      },
+      (count) => {
+        // Told to viewers like rows over the rate, so the owner sees the loss
+        if (count > 0 && this.viewers.size) this.broadcast(() => ({ type: "dropped", count }));
       }
     );
   }
@@ -423,7 +428,8 @@ export class LiveHub {
   private setState(state: "live" | "reconnecting"): void {
     this.state = state;
     const reason = state === "reconnecting" ? this.reason : undefined;
-    this.broadcast(() => ({ type: "state", state, viewers: this.viewers.size, ...(reason ? { reason } : {}) }));
+    const note = this.note;
+    this.broadcast(() => ({ type: "state", state, viewers: this.viewers.size, ...(reason ? { reason } : {}), ...(note ? { note } : {}) }));
   }
 
   private broadcast(make: (joined: number) => LiveMessage | undefined): void {
@@ -433,7 +439,7 @@ export class LiveHub {
     }
   }
 
-  /** One upstream row: counted against the rate, then parsed, reduced, grouped and sent */
+  /** One upstream row: parsed, blocked if it names volatile data, counted against the rate, then reduced, grouped and sent */
   public row(id: string, data: string | object): void {
     if (!this.viewers.size) return;
     const now = this.now();
@@ -447,10 +453,6 @@ export class LiveHub {
       this.inSecond = 0;
       this.dropped = 0;
     }
-    if (++this.inSecond > this.limits.rowsPerSecond) {
-      this.dropped++;
-      return;
-    }
     let doc: any = data;
     if (typeof data === "string") {
       try {
@@ -461,7 +463,14 @@ export class LiveHub {
       }
     }
     const volatile = this.volatileNow();
+    // Blocked before the rate is counted: a blocked row takes no place in the second and is never part of `dropped`
+    if (!volatile && liveRowVolatile(String(id ?? ""), doc)) return;
+    if (++this.inSecond > this.limits.rowsPerSecond) {
+      this.dropped++;
+      return;
+    }
     const item = reduceRow(id, doc, volatile, now);
+    if (!item) return;
     const changed = this.trees.add(item, now);
     if (!changed.length) {
       const node = this.trees.nodeEvents[this.trees.nodeEvents.length - 1];
@@ -484,6 +493,52 @@ const MAX_EVENT_BYTES = 256 * 1024;
 export const UPSTREAM_CONNECT_MS = 10000;
 
 /**
+ * Reads server-sent events (`id:`, `data:`, blank line) chunk by chunk,
+ * calling `row` with each event's id and data text. An event or line over
+ * `max` is skipped; after a line too long to keep, the rest of that line is
+ * discarded up to its end, so its data cannot be read as a field.
+ */
+export const sseEvents = (row: (id: string, data: string) => void, max = MAX_EVENT_BYTES): ((chunk: string) => void) => {
+  let buffer = "";
+  let id = "";
+  let data = "";
+  let skipping = false;
+  let resync = false;
+  return (chunk: string) => {
+    buffer += chunk;
+    if (resync) {
+      const end = buffer.indexOf("\n");
+      if (end < 0) return void (buffer = "");
+      buffer = buffer.slice(end + 1);
+      resync = false;
+    }
+    let nl: number;
+    while ((nl = buffer.indexOf("\n")) >= 0) {
+      const line = buffer.slice(0, nl).replace(/\r$/, "");
+      buffer = buffer.slice(nl + 1);
+      if (line === "") {
+        if (data && !skipping) row(id, data);
+        id = data = "";
+        skipping = false;
+      } else if (line.startsWith("id:")) id = line.slice(3).trim().slice(0, 512);
+      else if (line.startsWith("data:") && !skipping) {
+        data += line.slice(5);
+        if (data.length > max) {
+          data = "";
+          skipping = true;
+        }
+      }
+    }
+    // A line longer than the cap is dropped up to its end
+    if (buffer.length > max) {
+      buffer = data = "";
+      skipping = true;
+      resync = true;
+    }
+  };
+};
+
+/**
  * The storage service's event stream on loopback, parsed as server-sent
  * events (`id:`, `data:`, blank line). Only the id and the data text reach
  * `row`; the data is reduced there and never kept. A store that has not
@@ -502,10 +557,6 @@ export const storageUpstream = (port: number, database: string, connectMs = UPST
     clearTimeout(timer);
     state("error", e === undefined ? `the store at ${address} ended the event stream` : storeErrorText(e, address).error);
   };
-  let buffer = "";
-  let id = "";
-  let data = "";
-  let skipping = false;
   const req = http.get(
     { host, port, path: `/${encodeURIComponent(database)}/events?also=umid,fail,resent`, headers: { accept: "text/event-stream" } },
     (res) => {
@@ -516,33 +567,8 @@ export const storageUpstream = (port: number, database: string, connectMs = UPST
       }
       state("open");
       res.setEncoding("utf8");
-      res.on("data", (chunk: string) => {
-        buffer += chunk;
-        let nl: number;
-        while ((nl = buffer.indexOf("\n")) >= 0) {
-          const line = buffer.slice(0, nl).replace(/\r$/, "");
-          buffer = buffer.slice(nl + 1);
-          if (line === "") {
-            // Parsed by the hub, after its rate check
-            if (data && !skipping) row(id, data);
-            id = data = "";
-            skipping = false;
-          } else if (line.startsWith("id:")) id = line.slice(3).trim().slice(0, 512);
-          else if (line.startsWith("data:")) {
-            data += line.slice(5);
-            if (data.length > MAX_EVENT_BYTES) {
-              data = "";
-              skipping = true;
-            }
-          }
-        }
-        // A line longer than the cap is dropped up to its end
-        if (buffer.length > MAX_EVENT_BYTES) {
-          buffer = "";
-          data = "";
-          skipping = true;
-        }
-      });
+      // Parsed by the hub, after its rate check
+      res.on("data", sseEvents((id, data) => closed || row(id, data)));
       res.on("end", () => fail());
       res.on("error", fail);
     }
@@ -559,5 +585,83 @@ export const storageUpstream = (port: number, database: string, connectMs = UPST
       clearTimeout(timer);
       req.destroy();
     },
+  };
+};
+
+/** How often the agent asks the node for new rows in node mode */
+export const LIVE_POLL_MS = 2000;
+/** Wait before asking again when the node said it holds more */
+export const LIVE_MORE_MS = 250;
+/** Wait before asking again while the node is still opening its store's stream */
+export const LIVE_OPENING_MS = 500;
+/** Longest wait between asks while they fail (with the hub's own retryMs on top) */
+export const LIVE_POLL_MAX_MS = 30000;
+
+/** What the Live tab says while it polls (node mode) */
+export const LIVE_POLLING_NOTE = `Live updates use polling in node mode: the agent asks the node for new rows every ${LIVE_POLL_MS / 1000} s.`;
+
+/**
+ * Live in node mode: the rows the node holds from its store's event stream,
+ * asked for through its read-only store view (`/<events db>/_live?since=`,
+ * see packages/network/src/network/storeview.ts) every LIVE_POLL_MS, at
+ * once again while the node says it holds more. A failed ask is reported as
+ * an error, so the hub opens the feed again; while asks keep failing, each
+ * new feed waits longer before its first ask (doubling up to
+ * LIVE_POLL_MAX_MS). `get` is the agent's signed store view read.
+ */
+export const viewUpstream = (
+  get: (path: string) => Promise<{ status: number; body: any }>,
+  database: () => string | undefined,
+  intervalMs = LIVE_POLL_MS
+): UpstreamOpener => {
+  let failures = 0;
+  return (row, state, lost) => {
+    let closed = false;
+    let opened = false;
+    let cursor = "";
+    let timer: NodeJS.Timeout | undefined;
+    const fail = (reason: string) => {
+      if (closed) return;
+      failures++;
+      state("error", reason);
+    };
+    const ask = async (): Promise<void> => {
+      const db = database();
+      if (!db) return fail("no events database in the public config");
+      let r: { status: number; body: any };
+      try {
+        r = await get(`/${encodeURIComponent(db)}/_live${cursor ? `?since=${cursor}` : ""}`);
+      } catch (e: any) {
+        return fail(`the node's store view could not be read: ${String(e?.message ?? e).slice(0, 160)}`);
+      }
+      if (closed) return;
+      const body = r.body;
+      if (r.status === 400 && body?.live === "not this database") return fail(`the node reads Live rows from another events database than ${db}, the one the public config names: ${String(body.error ?? "").slice(0, 200)}`);
+      if (r.status === 400 && !cursor) return fail("the node does not give Live rows through its store view; update the node to the same release as the agent");
+      if (r.status !== 200 || !body || typeof body.cursor !== "string" || !Array.isArray(body.rows)) return fail(typeof body?.error === "string" ? body.error : `the node's store view answered ${r.status}`);
+      cursor = body.cursor;
+      failures = 0;
+      // Not open yet, with no reason, is the node still opening its store's stream: asked again as usual
+      if (body.open !== true && typeof body.reason === "string") return fail(`the node cannot read its store's events: ${body.reason}`);
+      if (body.open === true && !opened) {
+        opened = true;
+        state("open");
+      }
+      if (Number.isInteger(body.missed) && body.missed > 0) lost?.(body.missed);
+      for (const x of body.rows) if (x && typeof x.id === "string") row(x.id, x.doc && typeof x.doc === "object" ? x.doc : {});
+      if (!closed) {
+        // Asked again soon while the node holds more, or is still opening its store's stream
+        timer = setTimeout(() => void ask(), body.more ? LIVE_MORE_MS : body.open !== true ? Math.min(intervalMs, LIVE_OPENING_MS) : intervalMs);
+        timer.unref?.();
+      }
+    };
+    timer = setTimeout(() => void ask(), failures ? Math.min(LIVE_POLL_MAX_MS, intervalMs * 2 ** (failures - 1)) : 0);
+    timer.unref?.();
+    return {
+      close: () => {
+        closed = true;
+        if (timer) clearTimeout(timer);
+      },
+    };
   };
 };

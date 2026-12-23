@@ -7,8 +7,8 @@ import * as os from "os";
 import * as path from "path";
 import { AGENT_DEFAULTS, loadAgentConfig } from "../packages/agent/src/config";
 import { Collectors } from "../packages/agent/src/collect";
-import { publicConfig, writePublicConfig } from "../packages/agent/src/publicconfig";
-import { NODE_MODE_HINT, StoreErrorLog, nodeViewGet, parseStorage, storeAddress, storeErrorText } from "../packages/agent/src/storage";
+import { nodeVolatileLine, publicConfig, writePublicConfig } from "../packages/agent/src/publicconfig";
+import { NODE_MODE_HINT, StoreErrorLog, agentVolatileLine, nodeViewGet, parseStorage, storeAddress, storeErrorText } from "../packages/agent/src/storage";
 import { StoreView, StoreViewDb } from "../packages/network/src/network/storeview";
 import { StoreViewAuth } from "../packages/utilities/src/storeview";
 import { storageUpstream } from "../packages/agent/src/live";
@@ -52,6 +52,16 @@ describe("Node agent, store access", () => {
       const none = storeAddress(direct, { port: null });
       expect(none.mode).to.equal("none");
       expect((none as any).reason).to.include("storage.port");
+    });
+  });
+
+  describe("the start-up lines about volatile data", () => {
+    it("say whether volatile data is exposed, and in node mode that the node keeps it back", () => {
+      expect(nodeVolatileLine({ dashboard: { enabled: true } })).to.include("blocked from the dashboard");
+      expect(nodeVolatileLine({ dashboard: { enabled: true, exposeVolatile: true } })).to.include("exposed to the dashboard's owners");
+      expect(agentVolatileLine(false, "node")).to.include("the node keeps it back");
+      expect(agentVolatileLine(false, "direct")).to.include("blocked by this agent");
+      expect(agentVolatileLine(true, "direct")).to.include("exposed to owners");
     });
   });
 

@@ -35,10 +35,11 @@ Nodes identify each other by address. Each entry in `neighbourhood` has a `host`
 
 | Who may call | Endpoints |
 |---|---|
-| Anyone | `POST /` (send a transaction), `POST /a/encrypt` (deprecated: encrypt client side instead; the body must be an `$ADAC` packet, answered 400 otherwise, with at most `security.encryptMaxAdac` `$ADAC` entries and roles, `security.encryptMaxNodes` `$ADAR` objects nested at most `security.encryptMaxAdarDepth` deep, and `security.encryptMaxOutputBytes` of output a request), `GET /a/status`, `POST /a/stream` (read streams by id; volatile and ids that are not stream ids are refused with 403) |
+| Anyone | `POST /` (send a transaction), `POST /a/encrypt` (deprecated: encrypt client side instead; the body must be an `$ADAC` packet, answered 400 otherwise, with at most `security.encryptMaxAdac` `$ADAC` entries and roles, `security.encryptMaxNodes` `$ADAR` objects nested at most `security.encryptMaxAdarDepth` deep, and `security.encryptMaxOutputBytes` of output a request), `GET /a/status`, `GET /a/hello` (a signed answer saying who the node is; only a known neighbour is told its version and build), `GET /a/locks` (a view of the locks held: stream id, holding umid and time; and the queue by umid only), `GET /a/locks/check` (releases locks held too long), `POST /a/stream` (read streams by id; volatile and ids that are not stream ids are refused with 403) |
 | A neighbour, from its listed address | `POST /a/init`, `GET /a/all`, `GET /a/umid/...`, and the TCP stream on `port + 1` |
-| This machine only (loopback) | `GET /a/hybrid/list`, `GET /a/hybrid/feeds`, `POST /a/hybrid/ban`, `POST /a/hybrid/unban` |
+| This machine only (loopback) | `GET /a/hybrid/status`, `GET /a/hybrid/list`, `GET /a/hybrid/feeds`, `POST /a/hybrid/ban`, `POST /a/hybrid/unban` |
 | This machine or a neighbour, with `remote` on | `GET /a/admin-reload` |
+| This machine only, with the dashboard agent's signature | `GET /a/storeview/*` (only with `dashboard.storeView` on) |
 | Registered hybrids, by signed request | `/h/*` |
 
 Anything else is answered 403 or 404. Set your firewall to match: the node port open to neighbours, clients and hybrids; `port + 1` open to neighbours only; the store port closed.
@@ -85,7 +86,7 @@ The node dashboard is off by default. When you turn it on it runs as a separate 
 
 ## Volatile data is private
 
-A contract can keep data on a stream that is never shared: the volatile part. It stays on the node that wrote it. No node serves it, a restore never copies it, and a hybrid never downloads it. Do not expect it to match between nodes, and do not treat it as a backup.
+A contract can keep data on a stream that is never shared: the volatile part. It stays on the node that wrote it. No node sends volatile data to another node, a hybrid or a client through its API, a restore never copies it, and a hybrid never downloads it. It can be read on the node's own host through the store port and Explorer; the dashboard shows it only when `dashboard.exposeVolatile` is on, see [the dashboard security page](../dashboard/security.md). Do not expect it to match between nodes, and do not treat it as a backup.
 
 By default another namespace's contract can still read a stream's volatile data through the engine. A contract that creates a stream can restrict that with a read lock (`setReadLock`, build `50600`; see [the contract reference](../contracts/reference.md#who-may-read-a-stream)), so that only its own namespace reads the volatile part. This is an engine check, not isolation: contract code runs in the node's worker process as the node's user, and can reach the storage port or the data folder directly. Do not keep key shares or other secrets on a node that runs contracts from people you do not trust.
 
@@ -93,7 +94,7 @@ The one direct route is closed by default: a contract's network calls to the nod
 
 ## What is logged
 
-The node logs to the console, one line per event, with a level (`INFO`, `WARN`, `ERROR`, `FATAL`). Under systemd or pm2 the start-up progress is printed as plain lines instead of the chain display. Logs carry transaction ids, repair activity (`SPI ...`), neighbour changes and start-up steps. They do not carry transaction bodies. A failed commit is logged with its reason, because the client only gets a short message.
+The node logs to standard output (or to a file, with `log.format` `"json"` and `log.file`: see [Configuration](configuration.md#json-log-lines)), one line per event, with a level (`INFO`, `WARN`, `ERROR`, `FATAL`). Under systemd or pm2 the start-up progress is printed as plain lines instead of the chain display. Logs carry transaction ids, repair activity (`SPI ...`), neighbour changes and start-up steps. They do not carry transaction bodies. A failed commit is logged with its reason, because the client only gets a short message.
 
 `"debug": true` adds `DEBUG` and `TRACE` lines, which include transaction ids as they arrive, and also returns full contract error text to the client. Keep it off in production.
 
