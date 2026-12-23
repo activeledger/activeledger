@@ -86,9 +86,10 @@ const pageRowId = (row: any): string | undefined => (typeof row?.id === "string"
  * (the store's startkey is included, so only later ids are kept); going down,
  * to that row plus one character (the store's endkey keeps all but its last
  * character as a prefix, so ids from that row up come back first and are
- * passed over, asking for more when a whole read was passed over). Stops when
- * the range ends, the page is full, or `maxRead` rows were read (a short
- * page). Null once the rows kept are larger
+ * passed over, asking for twice as many when a whole read was passed over, up
+ * to `chunk` + 1 rows). Stops when the range ends, the page is full, or
+ * `maxRead` rows were read; a page is also short going down when more than a
+ * chunk of ids start with the last row taken. Null once the rows kept are larger
  * than `maxBytes`, without reading the rest.
  */
 export const fillPage = async (
@@ -104,8 +105,9 @@ export const fillPage = async (
   let over = 1;
   while (rows.length < options.limit && rowsRead < maxRead) {
     const want = Math.min(options.chunk, options.limit - rows.length);
+    // A read is never more than a chunk and one row, so a page's reads stay the size they are measured for
     const change: PageRead =
-      after === undefined ? { limit: want } : options.descending ? { limit: want + over, endkey: `${after}~` } : { limit: want + 1, startkey: after };
+      after === undefined ? { limit: want } : options.descending ? { limit: Math.min(want + over, options.chunk + 1), endkey: `${after}~` } : { limit: want + 1, startkey: after };
     const raw = await read(change);
     rowsRead += raw.length;
     const from = after;
@@ -121,9 +123,10 @@ export const fillPage = async (
     // The range ended
     if (raw.length < change.limit) break;
     if (!got.length) {
-      // Going down, a whole read of ids from the last row up: ask for twice as many, within the read cap
-      if (from === undefined || over >= maxRead) break;
-      over = Math.min(over * 2, maxRead);
+      // Going down, a whole read of ids from the last row up: ask for twice as many, up to a chunk and one
+      // row; more ids than that from the last row up end the page short
+      if (from === undefined || change.limit >= options.chunk + 1) break;
+      over *= 2;
       continue;
     }
     const last = pageRowId(got[got.length - 1]);

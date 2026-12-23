@@ -238,7 +238,7 @@ describe("Node agent, slice 2 views", () => {
       hub.shutdown();
     });
 
-    it("parses a row only once it is within the rate, and skips one that is not JSON", async () => {
+    it("parses each row before the rate (to tell a blocked row first), and skips one that is not JSON", async () => {
       const f = fakeUpstream();
       const hub = new LiveHub(f.opener, () => false, limits, undefined, () => 9000);
       hub.join(viewer());
@@ -252,8 +252,9 @@ describe("Node agent, slice 2 views", () => {
       } finally {
         (JSON as any).parse = parse;
       }
-      expect(parsed).to.equal(3);
-      expect(hub.trees.size).to.equal(2);
+      // Every row is parsed (each at most MAX_EVENT_BYTES); the one that is not JSON takes no place in the rate (3)
+      expect(parsed).to.equal(6);
+      expect(hub.trees.size).to.equal(3);
       hub.shutdown();
     });
 
@@ -267,6 +268,25 @@ describe("Node agent, slice 2 views", () => {
       expect(a.messages.some((m) => m.type === "state" && m.state === "reconnecting")).to.equal(true);
       await sleep(40);
       expect(f.opens).to.equal(2);
+      hub.shutdown();
+    });
+
+    it("lets blocked rows take no place in the rate and no part in dropped", async () => {
+      const f = fakeUpstream();
+      let now = 5000;
+      const hub = new LiveHub(f.opener, () => false, limits, undefined, () => now);
+      const a = viewer();
+      hub.join(a);
+      await sleep(5);
+      for (let i = 0; i < 50; i++) f.row!(`umid:1795000000000,b${i}`, JSON.stringify({ revsOut: { "s:volatile": {} } }));
+      for (let i = 0; i < 50; i++) f.row!(`1795000000000-${i},b${i}`, JSON.stringify({ name: "vo.la.tile" }));
+      f.row!("fail:1795000000000,u1", "{}");
+      f.row!("fail:1795000000000,u2", "{}");
+      expect(hub.trees.size).to.equal(2);
+      now = 6000;
+      f.row!("fail:1795000000000,u3", "{}");
+      expect(a.messages.some((m) => m.type === "dropped")).to.equal(false);
+      expect(JSON.stringify(a.messages)).to.not.include("volatile").and.not.include("vo.la");
       hub.shutdown();
     });
 
@@ -549,6 +569,19 @@ describe("Node agent, slice 2 views", () => {
         storeHits.push(`${req.method} ${req.url}`);
         res.setHeader("Content-Type", "application/json");
         if (req.url === "/_all_dbs") return res.end(JSON.stringify(["activeledger", "activeledgerevents", "otherdb"]));
+        if (req.url?.startsWith("/activeledgerevents/_all_docs")) {
+          // A sorted range read: from startkey, up to limit; a continuation past "f1" fails
+          const q = new URL(req.url, "http://x").searchParams;
+          const from = JSON.parse(q.get("startkey") ?? '""');
+          if (from === "f1:volatile") {
+            res.statusCode = 500;
+            return res.end(JSON.stringify({ error: "internal" }));
+          }
+          const big = "x".repeat(600 * 1024);
+          const ids = from.startsWith("h") ? ["h0", "h0:volatile", "h1", "h1:volatile", "h2", "h2:volatile", "h3", "h4"] : ["f0", "f1", "f1:volatile", "f2"];
+          const rows = ids.filter((id) => id >= from).slice(0, Number(q.get("limit"))).map((id) => ({ _id: id, ...(id.includes("volatile") ? {} : { pad: id.startsWith("h") ? big : "" }) }));
+          return res.end(JSON.stringify({ rows }));
+        }
         if (req.url?.startsWith("/activeledger/_all_docs")) return res.end(JSON.stringify({ rows: [{ _id: "s1", _rev: "1-a" }, { _id: "s1:volatile", _rev: "1-b" }] }));
         if (req.url === "/activeledger/big") return res.end(JSON.stringify({ _id: "big", pad: "x".repeat(3 * 1024 * 1024) }));
         if (req.url === "/activeledger/s1") return res.end(JSON.stringify({ _id: "s1", _rev: "1-a" }));
@@ -624,6 +657,21 @@ describe("Node agent, slice 2 views", () => {
       const r = await request("/o/db/activeledger/broken");
       expect(r.status).to.equal(502);
       expect(JSON.stringify(r.body)).to.not.include("not for output");
+    });
+
+    it("fills a page past volatile rows in direct mode, and answers a failed read or too large a page with 502", async () => {
+      const enc = (v: string) => encodeURIComponent(JSON.stringify(v));
+      // The read after the volatile row fails: the store's failure is not passed on
+      const failed = await request(`/o/db/activeledgerevents/_all_docs?startkey=${enc("f0")}&limit=3`);
+      expect(failed.status).to.equal(502);
+      expect(failed.body.error).to.equal("store not readable");
+      const filled = await request(`/o/db/activeledgerevents/_all_docs?startkey=${enc("f0")}&limit=2`);
+      expect(filled.status).to.equal(200);
+      expect(filled.body.rows.map((r: any) => r._id)).to.deep.equal(["f0", "f1"]);
+      // Each read from the store is under 2 MiB; the page kept grows past it
+      const big = await request(`/o/db/activeledgerevents/_all_docs?startkey=${enc("h0")}&limit=6`);
+      expect(big.status).to.equal(502);
+      expect(big.body).to.deep.equal({ error: "answer too large" });
     });
 
     it("refuses a store answer over the size cap", async () => {

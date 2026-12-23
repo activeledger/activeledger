@@ -1447,6 +1447,10 @@ export class AgentServer {
           // The node's view says why (off, no key): passed on as this agent's 503
           status = 503;
           body = { error: r.body?.error ?? "the node's store view is not available" };
+        } else if ("tooLarge" in r) {
+          // Too large to send, measured while the page was read (as the node's view answers it)
+          status = 502;
+          body = { error: "answer too large" };
         } else if (r.status >= 500) {
           // The store's own failure is not passed on as this agent's
           status = 502;

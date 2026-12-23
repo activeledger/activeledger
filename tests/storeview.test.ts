@@ -339,7 +339,8 @@ describe("A page filled past dropped rows (fillPage)", () => {
       for (const startkey of [undefined, "s00", "s04", "s05", "s05:", "s07", "s10", "s38"]) {
         for (const endkey of [undefined, "s07~", "s10~", "s40"]) {
           for (const limit of [1, 2, 3, 5, 12, 50]) {
-            for (const chunk of [1, 2, 50]) {
+            // Chunks larger than the most ids that start with one id here (5); see the next test for fewer
+            for (const chunk of [5, 6, 50]) {
               const base = { startkey, endkey, descending };
               const ask = { limit, descending, chunk };
               const a = await fillPage(store([...plain, ...prefixed.slice(1, 4)])(base), ask, named);
@@ -353,16 +354,19 @@ describe("A page filled past dropped rows (fillPage)", () => {
     }
   });
 
-  it("going down, passes over the ids that start with the last row taken, asking for twice as many while a whole read was of them", async () => {
+  it("going down, passes over the ids that start with the last row taken, asking for twice as many up to a chunk and one row", async () => {
     const ids = ["a", "b", ...Array.from({ length: 9 }, (_, i) => `b:${i}`), "c"];
+    const all = ids.slice().sort().reverse();
     const reads: number[] = [];
-    const rows = await fillPage(store(ids, reads)({ descending: true }), { limit: 20, descending: true, chunk: 1 }, () => false);
-    expect(rows!.map((r) => r.id)).to.deep.equal(ids.slice().sort().reverse());
-    // After "b", the nine "b:" ids and "b" itself come back before "a": 2, 3, 5, 9, 17 rows asked for
-    expect(reads.slice(-5)).to.deep.equal([2, 3, 5, 9, 17]);
-    // Within the read cap only: a short page
-    const capped = await fillPage(store(ids)({ descending: true }), { limit: 20, descending: true, chunk: 1, maxRead: 20 }, () => false);
-    expect(capped!.map((r) => r.id)).to.deep.equal(ids.slice().sort().reverse().slice(0, 11));
+    const rows = await fillPage(store(ids, reads)({ descending: true }), { limit: 20, descending: true, chunk: 11 }, () => false);
+    expect(rows!.map((r) => r.id)).to.deep.equal(all);
+    // After "b", the nine "b:" ids and "b" itself come back before "a": 10 rows asked for, then 11; then the end
+    expect(reads).to.deep.equal([11, 10, 11, 9]);
+    // No read is larger than a chunk and one row: with more ids than that from the last row up, the page ends short
+    const small: number[] = [];
+    const short = await fillPage(store(ids, small)({ descending: true }), { limit: 20, descending: true, chunk: 1 }, () => false);
+    expect(short!.map((r) => r.id)).to.deep.equal(all.slice(0, 11));
+    expect(Math.max(...small)).to.equal(2);
   });
 
   it("stops after the read cap in a long run of dropped rows: a short page, bounded work", async () => {

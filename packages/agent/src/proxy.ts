@@ -176,9 +176,10 @@ export const filterProxied = (kind: "dbs" | "info" | "list" | "doc", body: any, 
  * shown: volatile rows are dropped and the page filled from the rows after
  * them (fillPage), so neither its length nor its rows say whether a volatile
  * document is in the range. `path` is a list path from proxyTarget. A read
- * the store does not answer with rows is passed on as it is.
+ * the store does not answer with rows is passed on as it is; rows larger
+ * than MAX_RESPONSE_BYTES are a 502, as from the node's view.
  */
-export const storeList = async (port: number, path: string, host?: string): Promise<{ status: number; body: any }> => {
+export const storeList = async (port: number, path: string, host?: string): Promise<{ status: number; body: any; tooLarge?: true }> => {
   const q = path.indexOf("?");
   const base = path.slice(0, q);
   const given = new URLSearchParams(path.slice(q + 1));
@@ -197,10 +198,12 @@ export const storeList = async (port: number, path: string, host?: string): Prom
       }
       return r.body.rows;
     },
-    { limit: Number(given.get("limit")), descending: given.get("descending") === "true", chunk: MAX_LIST_ROWS },
+    { limit: Number(given.get("limit")), descending: given.get("descending") === "true", chunk: MAX_LIST_ROWS, maxBytes: MAX_RESPONSE_BYTES },
     (r: any) => named(r?._id) || named(r?.id) || named(r?.key) || named(r?.doc?._id)
   );
-  return failed ?? { status: 200, body: { rows } };
+  if (failed) return failed;
+  // Larger than a direct read may be, as in node mode
+  return rows === null ? { status: 502, body: { error: "answer too large" }, tooLarge: true } : { status: 200, body: { rows } };
 };
 
 /** GET from the store on loopback: status and parsed JSON, refused past MAX_RESPONSE_BYTES */
