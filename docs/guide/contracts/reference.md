@@ -52,7 +52,7 @@ Methods on the contract itself for finding and creating streams.
 | `getAnyStreamReadOnly(streamId)` | `Promise<IStream>` | Fetches any stream's state from the ledger, read-only |
 | `getMofSignatures(m)` | `boolean` | True when the signatures given to the contract have at least `m` entries. The count includes an empty `$sig` entry the node always adds, so one signature counts as 2, and any other `$sigs` keys the transaction carries. |
 | `hasAuthorityStake(minimum, activity)` | `boolean` | True when the signers of `activity` hold at least `minimum` stake between them. An input's signatures are always verified; from build `51201` an output's are only given to the contract when `security.signedOutputs` verified them. Below build `51201` the signature map is built as earlier releases build it, so nodes on different releases give a contract the same signatures; from build `51201` a stream's verified signature is the one given, and a transaction that names one stream twice in `$sigs` is refused. |
-| `getContractData<T>()` | `T` | Data kept for the contract itself, across transactions |
+| `getContractData<T>()` | `T` | The document kept for the contract itself, across transactions: `_id`, `_rev` and, under `data`, what `setContractData` stored. Each transaction gets its own copy, so changing it has no effect on another transaction; only `setContractData` saves a change. The whole document is copied for every transaction the contract runs, so keep it small (about 0.4 ms at 100 KB, 5 ms at 1 MB) |
 | `setContractData<T>(data)` | `void` | Replaces that data |
 
 Stream names beginning `activeledger.default.` are reserved; creating one outside the `default` namespace throws.

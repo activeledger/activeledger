@@ -754,7 +754,10 @@ export class VirtualMachine
     return Promise.resolve()
       .then(async () => {
         // Initialise Contract into VM
-        const contractData = payload.contractData?.data ? payload.contractData : {};
+        // Its own copy of the contract's data: the worker keeps one document
+        // for every transaction, which only a commit or a refresh may replace.
+        // It was read from storage, so its JSON form is what a read gives
+        const contractData = payload.contractData?.data ? JSON.parse(JSON.stringify(payload.contractData)) : {};
 
         // Contract-isolation policy. "inprocess" (default) preserves the
         // historical behaviour: source is admitted by securityScan() and the

@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixed
+- Each transaction gets its own copy of its contract's data. What `getContractData()` returns is the data document as
+  stored at the revision the transaction's position is checked against, and a change made to it, or `setContractData()`,
+  is seen by that transaction only until it commits. No new build level: the document given is the one a read from
+  storage gives.
+
 ## [5.17.0] - 2026-12-23
 
 No wire change and no new build level. New `config.json` keys, all optional: `security.helloBurst` (60),
