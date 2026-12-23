@@ -1,7 +1,7 @@
 {
   "name": "@activeledger/activeagent",
   "description": "Activeledger node agent, a read-only status service for the node owner",
-  "version": "5.16.0",
+  "version": "5.17.0",
   "engines": {
     "node": ">=24.0.0"
   },
@@ -53,7 +53,7 @@
   "jsnext:main": "./es/agent.js",
   "module": "./es/agent.js",
   "dependencies": {
-    "@activeledger/activecrypto": "5.16.0",
-    "@activeledger/activeutilities": "5.16.0"
+    "@activeledger/activecrypto": "5.17.0",
+    "@activeledger/activeutilities": "5.17.0"
   }
 }
