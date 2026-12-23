@@ -156,7 +156,8 @@ describe("Live in node mode (the node's store view)", () => {
 
     it("blocks every row that names volatile data unless the node shows volatile data, without a count", () => {
       const { f, opener } = fakeStream();
-      const live = new StoreViewLive(opener);
+      // Held while the node shows volatile data; read with it off, still blocked
+      const live = new StoreViewLive(opener, undefined, undefined, () => true);
       try {
         const start = live.read(undefined, false).cursor;
         f.state("open");
@@ -182,9 +183,32 @@ describe("Live in node mode (the node's store view)", () => {
       }
     });
 
-    it("decides on the whole label, not a cut one, and blocks a commit with a stream name too long to keep", () => {
+    it("keeps no row that names volatile data while the node does not show it: no place in the ring, no number, no part in missed", () => {
       const { f, opener } = fakeStream();
       const live = new StoreViewLive(opener);
+      try {
+        const start = live.read(undefined, false).cursor;
+        f.state("open");
+        f.row(`fail:1795000000000,${UMID_A}`, "{}");
+        // More blocked rows than the ring holds, of every kind, and one too large to check
+        for (let i = 0; i < STOREVIEW_LIVE_ROWS + 50; i++) f.row(`umid:${1_795_000_000_001 + i},${UMID_B}`, JSON.stringify({ revsOut: { [`${STREAM}:volatile`]: "1-a" } }));
+        for (let i = 0; i < 10; i++) f.row(`${1_795_000_000_000 + i}-1,${UMID_C}`, JSON.stringify({ name: "vo.la.tile" }));
+        f.row(`${1_795_000_000_100}-1,${UMID_C}`, null);
+        f.row(`fail:1795000000200,${UMID_D}`, "{}");
+        const off = live.read(liveSince(`since=${start}`)!, false) as any;
+        expect(off.rows.map((r: any) => r.id)).to.deep.equal([`fail:1795000000000,${UMID_A}`, `fail:1795000000200,${UMID_D}`]);
+        expect(off).to.not.have.any.keys("missed", "more");
+        // The cursor counts the two rows kept, nothing else
+        expect(off.cursor).to.equal(`${live.epoch}-2`);
+        expect(live.read(liveSince(`since=${start}`)!, true).rows).to.have.length(2);
+      } finally {
+        live.close();
+      }
+    });
+
+    it("decides on the whole label, not a cut one, and blocks a commit with a stream name too long to keep", () => {
+      const { f, opener } = fakeStream();
+      const live = new StoreViewLive(opener, undefined, undefined, () => true);
       try {
         const start = live.read(undefined, false).cursor;
         f.state("open");
@@ -396,7 +420,7 @@ describe("Live in node mode (the node's store view)", () => {
       before(async () => {
         s = await startStorage(["level"]);
         expect((await s.req("PUT", "/activeledgerevents")).status).to.be.oneOf([200, 201]);
-        rows = new StoreViewLive(storeEventStream(() => `http://127.0.0.1:${s.port}`, () => "activeledgerevents"));
+        rows = new StoreViewLive(storeEventStream(() => `http://127.0.0.1:${s.port}`, () => "activeledgerevents"), undefined, undefined, () => showVolatile);
         let port = "";
         const file = keyFile();
         const view = new StoreView({
@@ -479,6 +503,8 @@ describe("Live in node mode (the node's store view)", () => {
         const ask = async (since: string) => (await nodeViewGet(base, SECRET, `/activeledgerevents/_live${since ? `?since=${since}` : ""}`)).body;
         const start = (await ask("")).cursor;
         await until(() => rows.read(undefined, false).open === true);
+        // Held while the node shows volatile data, then read with it off
+        showVolatile = true;
         const ms = Date.now();
         for (const doc of volatileRows(ms)) expect((await s.req("POST", "/activeledgerevents", doc)).status).to.be.oneOf([200, 201]);
         let off: any;
@@ -550,7 +576,7 @@ describe("Live in node mode (the node's store view)", () => {
       });
 
       it("keeps a row too large to parse by its id alone, and only while volatile data is shown (it cannot be checked)", async () => {
-        const live = new StoreViewLive(storeEventStream(() => `http://127.0.0.1:${s.port}`, () => "activeledgerevents"));
+        const live = new StoreViewLive(storeEventStream(() => `http://127.0.0.1:${s.port}`, () => "activeledgerevents"), undefined, undefined, () => true);
         try {
           const start = live.read(undefined, false).cursor;
           await until(() => live.read(undefined, false).open === true);

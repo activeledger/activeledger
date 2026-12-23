@@ -401,12 +401,16 @@ export class StoreViewLive {
   /**
    * `target` names what the stream reads (db.url and db.event); when it
    * changes (a reload), the stream is closed and opened again for the new
-   * one. `timers` is there for tests.
+   * one. `timers` is there for tests. `volatile` is the node's
+   * dashboard.exposeVolatile: while it is off, a row that names volatile data
+   * is not kept at all, so it takes no place in the ring, no number in the
+   * cursor and no part in `missed`.
    */
   constructor(
     private opener: LiveOpener,
     private target: () => string = () => "",
-    private timers: { set: (fn: () => void, ms: number) => any; clear: (t: any) => void } = { set: setTimeout, clear: clearTimeout }
+    private timers: { set: (fn: () => void, ms: number) => any; clear: (t: any) => void } = { set: setTimeout, clear: clearTimeout },
+    private volatile: () => boolean = () => false
   ) {}
 
   /** Whether the store's stream is held open now (for tests and the node's status) */
@@ -487,7 +491,10 @@ export class StoreViewLive {
           }
         }
         // A row too large to parse cannot be checked, so it is kept back like a volatile one
-        this.rows.push({ seq: ++this.seq, id, doc: liveDoc(doc), volatile: data === null || liveRowVolatile(id, doc) });
+        const volatile = data === null || liveRowVolatile(id, doc);
+        // Blocked: not kept, numbered or counted (one kept while volatile data was shown is still held back when read with it off)
+        if (volatile && !this.volatile()) return;
+        this.rows.push({ seq: ++this.seq, id, doc: liveDoc(doc), volatile });
         if (this.rows.length > STOREVIEW_LIVE_ROWS) this.rows.splice(0, this.rows.length - STOREVIEW_LIVE_ROWS);
       },
       (s, reason) => {

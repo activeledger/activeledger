@@ -439,7 +439,7 @@ export class LiveHub {
     }
   }
 
-  /** One upstream row: counted against the rate, then parsed, reduced, grouped and sent */
+  /** One upstream row: parsed, blocked if it names volatile data, counted against the rate, then reduced, grouped and sent */
   public row(id: string, data: string | object): void {
     if (!this.viewers.size) return;
     const now = this.now();
@@ -453,10 +453,6 @@ export class LiveHub {
       this.inSecond = 0;
       this.dropped = 0;
     }
-    if (++this.inSecond > this.limits.rowsPerSecond) {
-      this.dropped++;
-      return;
-    }
     let doc: any = data;
     if (typeof data === "string") {
       try {
@@ -467,8 +463,13 @@ export class LiveHub {
       }
     }
     const volatile = this.volatileNow();
+    // Blocked before the rate is counted: a blocked row takes no place in the second and is never part of `dropped`
+    if (!volatile && liveRowVolatile(String(id ?? ""), doc)) return;
+    if (++this.inSecond > this.limits.rowsPerSecond) {
+      this.dropped++;
+      return;
+    }
     const item = reduceRow(id, doc, volatile, now);
-    // Blocked: not shown and not counted
     if (!item) return;
     const changed = this.trees.add(item, now);
     if (!changed.length) {

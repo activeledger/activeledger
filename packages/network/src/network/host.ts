@@ -420,7 +420,9 @@ export class Host extends Home {
         () => {
           const db = ActiveOptions.get<any>("db", {});
           return `${db?.url ?? ""}|${db?.event ?? ""}`;
-        }
+        },
+        undefined,
+        () => ActiveOptions.get<any>("dashboard", {})?.exposeVolatile === true
       ),
     },
   });
