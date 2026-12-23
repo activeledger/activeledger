@@ -227,6 +227,8 @@ export class Neighbour implements ActiveDefinitions.INeighbourBase {
   /** Neighbours already warned about for being on another chain */
   private static chainWarned = new Set<string>();
   private static identityWarned = new Set<string>();
+  /** Neighbours already warned about for answering something other than a hello */
+  private static helloWarned = new Set<string>();
 
   /**
    * Expose Neighbours address
@@ -356,11 +358,24 @@ export class Neighbour implements ActiveDefinitions.INeighbourBase {
       typeof reply.signature !== "string"
     ) {
       // A neighbour that has answered a signed hello, or reported a build
-      // that has it, answers every hello: anything else is not from it
+      // that has it, answers every hello
       if (this.helloSupport === true || (this.peer?.build ?? 0) >= Neighbour.HELLO_BUILD) {
+        // Busy, a gateway in front of it, or an answer with no JSON at all
+        // (other than a 404): not there for now, and asked again next poll
+        const status = response?.status;
+        if (
+          status === 429 || status === 502 || status === 503 || status === 504 ||
+          (reply === null && status !== 200 && status !== 404)
+        ) {
+          if (this.state === "booting" || this.state === "refused") {
+            this.setState("unreachable", `answered ${status}`);
+          }
+          throw new Error("Request Failed");
+        }
+        // A 200 or 404 that is not a signed hello is not from it
         this.setState("mismatch", "answer is not a signed hello");
-        if (!Neighbour.identityWarned.has(this.reference)) {
-          Neighbour.identityWarned.add(this.reference);
+        if (!Neighbour.helloWarned.has(this.reference)) {
+          Neighbour.helloWarned.add(this.reference);
           ActiveLogger.warn(
             `Neighbour ${this.host}:${this.port} answered the hello before but not now. Not pairing until it answers one.`
           );

@@ -286,6 +286,47 @@ describe("Neighbour hello", () => {
       expect(n.helloSupport).to.equal(true);
     });
 
+    it("counts a busy or gateway answer from a neighbour that has said hello as no answer, and pairs on the next poll", async () => {
+      const n = peer();
+      await n.knock("status");
+      for (const [status, body] of [[502, "Bad Gateway"], [503, ""], [504, "x"], [429, '{"x":1}'], [500, "oops"]] as [number, string][]) {
+        answer = (_req, res) => {
+          res.statusCode = status;
+          res.end(body);
+        };
+        seen.length = 0;
+        const error = await refused(n);
+        expect(error.message, String(status)).to.equal("Request Failed");
+        expect(n.state, String(status)).to.not.equal("mismatch");
+        expect(seen.map((s) => s.url), String(status)).to.deep.equal(["/a/hello"]);
+      }
+      answer = (req, res) => json(res, signedHello(req));
+      expect((await n.knock("status")).data.ready).to.equal(true);
+      expect(n.helloSupport).to.equal(true);
+    });
+
+    it("warns separately for an answer that is not a hello and for a bad signature", async () => {
+      const { ActiveLogger } = await import("@activeledger/activelogger");
+      const realWarn = (ActiveLogger as any).warn;
+      const warned: string[] = [];
+      (ActiveLogger as any).warn = (m: string) => void warned.push(String(m));
+      try {
+        const n = peer();
+        n.reference = "remote-ref";
+        (Neighbour as any).helloWarned.delete("remote-ref");
+        (Neighbour as any).identityWarned.delete("remote-ref");
+        await n.knock("status");
+        answer = oldNode;
+        await refused(n);
+        answer = (req, res) => json(res, signedHello(req, {}, stranger));
+        await refused(n);
+      } finally {
+        (ActiveLogger as any).warn = realWarn;
+      }
+      expect(warned.filter((w) => w.includes("answered the hello before"))).to.have.length(1);
+      expect(warned.filter((w) => w.includes("bad signature"))).to.have.length(1);
+    });
+
     it("is not asked the old way when it reported a build that has the hello", async () => {
       answer = oldNode;
       const n = peer();
@@ -442,6 +483,28 @@ describe("Neighbour hello", () => {
       expect((await Endpoints.hello(host, "peer", "1", "n", "10.9.9.9")).statusCode).to.equal(429);
       // Another address has its own allowance
       expect((await Endpoints.hello(host, "NA", undefined, "n", "10.9.9.8")).statusCode).to.equal(200);
+    });
+
+    it("shares security.helloGlobalRate among all callers that are not neighbours, before their own allowance", async () => {
+      const before = ActiveOptions.get<any>("security", {});
+      const host = hostWith({ peer: { reference: "peer", graceStop: false, isHome: true } });
+      try {
+        ActiveOptions.set("security", { ...before, helloGlobalRate: 5 });
+        for (let i = 0; i < 5; i++) {
+          expect((await Endpoints.hello(host, "NA", undefined, "n", `10.7.0.${i}`)).statusCode).to.equal(200);
+        }
+        expect((await Endpoints.hello(host, "NA", undefined, "n", "10.7.1.1")).statusCode).to.equal(429);
+        // Without an address only the shared allowance counts
+        expect((await Endpoints.hello(host, "NA", undefined, "n", undefined)).statusCode).to.equal(429);
+        // Known neighbours are not counted
+        expect((await Endpoints.hello(host, "peer", "1", "n", "10.0.0.2")).statusCode).to.equal(200);
+        Endpoints.resetHelloLimit();
+        for (let i = 0; i < 5; i++) {
+          expect((await Endpoints.hello(host, "NA", undefined, "n", undefined)).statusCode).to.equal(200);
+        }
+      } finally {
+        ActiveOptions.set("security", before);
+      }
     });
 
     it("never limits a known neighbour", async () => {
