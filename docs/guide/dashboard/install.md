@@ -61,25 +61,25 @@ The installer then:
 
 Until a release stamps them, the page shows "No installer release yet" and the command is a preview: its expected sha256 is all zeros and never matches, and an unstamped installer refuses a real run.
 
-## Installer release 5.16.0
+## Installer release 5.17.0
 
-The wizard in these docs is stamped for 5.16.0. That release is **not signed**: there are no `.sig` files, and the commands check the installer's sha256 only, not a signature. The sha256 written in the command is the only check on the downloaded file, so compare it with the table below.
+The wizard in these docs is stamped for 5.17.0. That release is **not signed**: there are no `.sig` files, and the commands check the installer's sha256 only, not a signature. The sha256 written in the command is the only check on the downloaded file, so compare it with the table below.
 
 | File | sha256 |
 |---|---|
-| `activeledger-dashboard-install.sh` | `e0afdbd7737aa2a98fd109f40f5c27c3a08e3c107b86690498377bb57e7b2922` |
-| `activeledger-dashboard-install.ps1` | `c3b3fe485041e9d5974bdef9d722d190298f109114219e169da63d876265aeb2` |
-| `activeledger-dashboard-wizard.js` | `b1d12b4d12e6fe17e52e3398e37b2cfa6f114ed2df1563bc7870dbf137ac8542` |
-| `activeledger-dashboard-wizard.html` | `ee9ca54d045afac957b9b3f0bdeca6e783f9ac9460390059d29d2dfad5a03b7a` |
+| `activeledger-dashboard-install.sh` | `12ba597df30f4cbc11fc5f81dcfdb1aaff885772eb1fb5951ef982f008d6c214` |
+| `activeledger-dashboard-install.ps1` | `8e5a1da3248b7d6f24e4f185492f28353928397ad58aef347f1f029ad9b73ddb` |
+| `activeledger-dashboard-wizard.js` | `d2f7267afe28624a5ac56e8d8f073c4a7e7d0579b278fbd5f45af92ed2c417ec` |
+| `activeledger-dashboard-wizard.html` | `4b67e226ff43e640e2159bfb350c5a69d041c72e5e4dc1e38bf1a002fbc4b2c3` |
 
 The Linux installer pins these packages, and refuses a tarball whose sha512 differs:
 
 | Package | Integrity |
 |---|---|
-| `@activeledger/activeagent@5.16.0` | `sha512-EtxRol98qeqQ0SAXij8oRn5YQ5hwsNV+ERIwl4mFCI74iYO4ftSPZcTh6h3dGVEc3uR1rPmuUS/UPoiWrEvung==` |
-| `@activeledger/activeupdate@5.16.0` | `sha512-PlKeKAZ1Be/hBw71GmKk35DDEvtY/etEarygrKVnUoijkUVARmikUckcsgUNUMWTwmP6knUOLYG3WsH0CYsG+A==` |
+| `@activeledger/activeagent@5.17.0` | `sha512-BtQiPlcvMIPvG1/Xqm++WwbYmfPoWWErWJD7dtFkkVptiX8hpsYeIafVgcCROL2Qdd6Ur1D0Y1v6Dy5WAESOVQ==` |
+| `@activeledger/activeupdate@5.17.0` | `sha512-Wlr88NeIzq4iuI0tNy98NcGjhYc46lM0MQgt2qvayLDkHDXj6PYrb65QsH0QBL9J8iA4LXULA5LO4w4kn9t/UA==` |
 
-The 5.16.0 agent tarball carries an `npm-shrinkwrap.json`, which pins the versions and integrity of the third-party packages below it. The updater tarball has none, by design: its `@activeledger/*` dependencies are exact versions, but the third-party ones below it (for example `undici` and `msgpackr`) are version ranges that npm resolves from the registry at install time, with no pinned integrity.
+The 5.17.0 agent tarball carries an `npm-shrinkwrap.json`, which pins the versions and integrity of the third-party packages below it. The updater tarball has none, by design: its `@activeledger/*` dependencies are exact versions, but the third-party ones below it (for example `undici` and `msgpackr`) are version ranges that npm resolves from the registry at install time, with no pinned integrity.
 
 ## What the config hash does and does not protect
 
