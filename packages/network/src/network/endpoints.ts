@@ -84,6 +84,9 @@ export class Endpoints {
   /** Hello answers each address that is not a known neighbour may still get */
   private static helloBuckets: BucketTable = { table: new Map() };
 
+  /** Hello answers all callers that are not known neighbours may still get together */
+  private static helloGlobal: BucketTable = { table: new Map() };
+
   /**
    * The plaintext limit of an encrypted request from a client or any other
    * sender that is not a checked neighbour: security.maxEncryptedBodyBytes,
@@ -130,20 +133,27 @@ export class Endpoints {
    */
   public static resetHelloLimit(): void {
     Endpoints.helloBuckets = { table: new Map() };
+    Endpoints.helloGlobal = { table: new Map() };
   }
 
   /**
-   * Take one hello answer for an address that is not a known neighbour:
+   * Take one hello answer for a caller that is not a known neighbour. First
+   * from one bucket shared by all such callers, security.helloGlobalRate a
+   * second (default 200, the same at once), then from the caller's address:
    * security.helloBurst at once (default 60), then security.helloRate more
-   * each second (default 10). The same per-address buckets as the encrypted
-   * request limit (see takeToken).
+   * each second (default 10), with the same per-address buckets as the
+   * encrypted request limit (see takeToken). A request without an address
+   * (its connection already closed) is counted by the shared bucket only.
    *
    * @static
-   * @param {string} remoteAddr
-   * @returns {boolean} false when the address has to wait
+   * @param {string} [remoteAddr]
+   * @returns {boolean} false when the caller has to wait
    */
-  public static takeHelloToken(remoteAddr: string): boolean {
+  public static takeHelloToken(remoteAddr?: string): boolean {
     const security = ActiveOptions.get<any>("security", {}) || {};
+    const global = positive(security.helloGlobalRate, 200);
+    if (!Endpoints.takeToken(Endpoints.helloGlobal, "all", 1, global, global)) return false;
+    if (!remoteAddr) return true;
     return Endpoints.takeToken(
       Endpoints.helloBuckets,
       remoteAddr,
@@ -2634,7 +2644,7 @@ export class Endpoints {
       host.neighbourhood.checkFirewall(peerAddress, requester);
     // Every answer is signed, so callers that are not known neighbours share
     // a per-address allowance (see takeHelloToken); neighbours are not limited
-    if (!known && !Endpoints.takeHelloToken(peerAddress || "unknown")) {
+    if (!known && !Endpoints.takeHelloToken(peerAddress)) {
       return Promise.resolve({ statusCode: 429, content: "Too Many Requests" });
     }
     const mismatch =
