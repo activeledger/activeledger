@@ -53,7 +53,9 @@ const committed = (r: any) => r?.$summary?.commit > 0 && !r?.$summary?.errors?.l
 const why = (r: any) => JSON.stringify(r?.$summary?.errors ?? r?.$summary ?? r).slice(0, 160);
 
 async function main(): Promise<number> {
-  await withNetwork({ nodeCount: 4, basePort: 6210, readyTimeoutMs: 60000 }, async (harness: NetworkHarness, nodes: NetworkNode[]) => {
+  // One worker per node, as on a small machine: transactions of one contract then
+  // always share a worker, and with it the contract data it keeps
+  await withNetwork({ nodeCount: 4, basePort: 6210, readyTimeoutMs: 60000, config: { cpus: 1 } }, async (harness: NetworkHarness, nodes: NetworkNode[]) => {
     const admin = await onboard(nodes[0].baseUrl);
     await registerNamespace(nodes[0].baseUrl, admin, NAMESPACE);
     await sleep(1000);
@@ -136,6 +138,14 @@ async function main(): Promise<number> {
     for (let i = 0; i < users.length; i++) {
       const r = await send(i % 4, i, i, { op: "open" }, i === 0);
       check(committed(r), `wallet ${i} opens (${why(r)})`);
+      // The entry node answers once it has committed. Another node can still be
+      // on the revision before it, and a transaction entering there is refused
+      // on position: wait for the first data write to reach every node, and a
+      // moment more for its workers to drop their note that there is no data
+      if (i === 0) {
+        await identical("after the first data write");
+        await sleep(250);
+      }
     }
     await step("after opening");
 
