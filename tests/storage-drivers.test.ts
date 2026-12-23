@@ -362,6 +362,18 @@ describe("ActiveDataStore (Activestorage)", () => {
     expect(spawned[0].opts.env.ACTIVE_LEVEL_CACHE_MB).to.equal("512");
   });
 
+  it("passes db.selfhost.maxBodyBytes to the storage process when it is a positive number", () => {
+    setDb({ dir: "d", port: 5987, maxBodyBytes: 512 * 1024 * 1024 });
+    new ActiveDataStore().launch();
+    expect(spawned[0].opts.env.ACTIVE_STORAGE_MAX_BODY_BYTES).to.equal(String(512 * 1024 * 1024));
+    for (const maxBodyBytes of [0, -1, "big", NaN]) {
+      spawned.length = 0;
+      setDb({ dir: "d", port: 5987, maxBodyBytes });
+      new ActiveDataStore().launch();
+      expect(spawned[0].opts.env.ACTIVE_STORAGE_MAX_BODY_BYTES, String(maxBodyBytes)).to.equal(process.env.ACTIVE_STORAGE_MAX_BODY_BYTES);
+    }
+  });
+
   it("defaults the engine to level and binds to loopback", () => {
     setDb({ dir: "d", port: 5985 });
     new ActiveDataStore().launch();

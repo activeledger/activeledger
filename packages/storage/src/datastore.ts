@@ -211,6 +211,10 @@ export class ActiveDataStore {
           ...(dbInfo.selfhost.cacheMb > 0
             ? { ACTIVE_LEVEL_CACHE_MB: `${dbInfo.selfhost.cacheMb}` }
             : {}),
+          // Largest request body the store reads (db.selfhost.maxBodyBytes)
+          ...(dbInfo.selfhost.maxBodyBytes > 0
+            ? { ACTIVE_STORAGE_MAX_BODY_BYTES: `${dbInfo.selfhost.maxBodyBytes}` }
+            : {}),
         },
       }
     );

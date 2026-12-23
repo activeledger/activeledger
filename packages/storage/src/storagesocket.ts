@@ -36,6 +36,9 @@ import { ActiveHttpd } from "@activeledger/httpd";
  * The socket file is mode 0600, so only the node's user can connect, which
  * is no wider than the loopback port it sits beside.
  */
+/** Room in a frame for its id, head length and head (method and path) */
+const FRAME_HEAD_ROOM = 4 + 2 + 0xffff;
+
 export function serveStorageSocket(http: ActiveHttpd, socketPath: string): net.Server {
   // The socket lives in a folder only this user can write to, which is what
   // keeps another local user from binding the path first (or swapping it) and
@@ -77,6 +80,16 @@ export function serveStorageSocket(http: ActiveHttpd, socketPath: string): net.S
         // A bad frame must not end the storage process: drop that client
         handle(socket, item).catch(() => socket.destroy());
         frame = buffered ? ActiveFrame.read(chunks, buffered) : null;
+      }
+      // What is left is the start of one frame: one longer than a request
+      // body may be (http.maxBodyBytes) closes the connection
+      if (buffered >= 4) {
+        const head = chunks[0].length >= 4 ? chunks[0] : Buffer.concat(chunks);
+        if (head.readUInt32BE(0) > http.maxBodyBytes + FRAME_HEAD_ROOM) {
+          chunks = [];
+          buffered = 0;
+          socket.destroy();
+        }
       }
     });
     socket.on("error", () => {

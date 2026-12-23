@@ -67,6 +67,33 @@ describe("Storage socket", () => {
       all.forEach((r: any, i) => expect(r.data).to.deep.equal({ got: { n: i }, q: { i: String(i) } }));
     });
 
+    it("closes a connection that announces a frame longer than the body limit allows, and serves others", async () => {
+      const app = routes();
+      app.maxBodyBytes = 1000;
+      const small = path.join(dir, "small.sock");
+      const limited = serveStorageSocket(app, small);
+      await new Promise((r) => limited.once("listening", r));
+      try {
+        const closed = await new Promise<boolean>((resolve) => {
+          const c = net.connect(small, () => {
+            const head = Buffer.alloc(4);
+            head.writeUInt32BE(1000 + 6 + 0xffff + 1, 0);
+            c.write(head);
+          });
+          c.on("close", () => resolve(true));
+          c.on("error", () => undefined);
+          setTimeout(() => resolve(false), 1000);
+        });
+        expect(closed).to.equal(true);
+        // A frame within the limit is still answered
+        StorageSocket.register("http://127.0.0.1:59872", small);
+        const r: any = await ActiveRequest.send("http://127.0.0.1:59872/echo", "POST", undefined, { n: "x".repeat(500) });
+        expect(r.data.got.n).to.have.length(500);
+      } finally {
+        limited.close();
+      }
+    });
+
     it("sends a reply with multi-byte characters intact", async () => {
       StorageSocket.register("http://127.0.0.1:59871", sock);
       const text = "héllo ✓ 日本語 😀".repeat(200);
