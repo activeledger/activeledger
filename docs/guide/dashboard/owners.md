@@ -108,4 +108,8 @@ The rules for how many owners an action needs are those of [Two owners](signin.m
 
 ## Owners card
 
+![The Approvals and Owners cards on the Status page, dark theme, with test data](../assets/dashboard/owners-desktop-dark.png)
+
+*An invite waiting for a second owner's approval, four owners with their roles and last sign-in (client addresses with their end hidden), a browser key pinned on the host, and an open invite. Owner names and addresses are test data.*
+
 For owners with `owners`: each passkey owner's label, key hash (shortened), roles, last sign-in, and whether the host has confirmed them. The last sign-in shows the time and the client address with its end hidden (`203.0.113.9` is shown as `203.0.x.x`; an IPv6 address by its first 32 bits). The address is held in memory only, since the agent's last start; before that only the passkey's last use is known, and no address is kept on disk.
