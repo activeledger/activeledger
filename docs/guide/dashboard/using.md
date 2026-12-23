@@ -53,10 +53,6 @@ Each viewing session writes one `live.watch` line to the audit log, not one per 
 
 A read-only view of the node's own databases: the ledger (streams), the transactions and failures in the events database, and the errors database. Pick a database, search by the start of an id, page through, and open a document as JSON in a drawer. An id starting `_` is refused, and so is any path that tries to climb out of the database.
 
-![The Explorer refusing a search that names volatile data, dark theme, with test data](../assets/dashboard/explorer-volatile-blocked-desktop-dark.png)
-
-*With `dashboard.exposeVolatile` off, a search that names volatile data is refused: `Volatile data is not exposed on this node.` See [Keeping volatile data off the dashboard](security.md#keeping-volatile-data-off-the-dashboard). Test data.*
-
 It is not the [database explorer](../operate/explorer.md) that the store serves on the node's host. That one can edit and delete. This one cannot: no write, delete, bulk, find, raw, changes or maintenance route exists in the agent, so it cannot be made to write by a crafted request.
 
 - A page of rows is 51 by default and at most 201.
