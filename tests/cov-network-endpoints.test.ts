@@ -103,8 +103,9 @@ describe("Endpoints small helpers (cov)", () => {
         seen = body;
         return { $packet: "sealed" };
       };
-      const r = await Endpoints.ExternalEncrypt(host, { secret: 1 }, true, {} as any);
-      expect(seen).to.deep.equal({ secret: 1 });
+      const packet = { $ADAC: [{ ref: "me", type: "node", roles: ["r"] }], data: { secret: 1 } };
+      const r = await Endpoints.ExternalEncrypt(host, packet, true, {} as any);
+      expect(seen).to.deep.equal(packet);
       expect(r).to.deep.equal({ statusCode: 200, content: { $packet: "sealed" } });
     });
 
@@ -145,13 +146,61 @@ describe("Endpoints small helpers (cov)", () => {
       }
     });
 
+    it("answers 400 for a body that is not an $ADAC packet, before any work", async () => {
+      let calls = 0;
+      proto.encrypt = async () => {
+        calls++;
+        return {};
+      };
+      const realWarn = (ActiveLogger as any).warn;
+      (ActiveLogger as any).warn = () => undefined;
+      try {
+        let deep: any = {};
+        const root = deep;
+        for (let i = 0; i < 1100; i++) deep = deep.next = {};
+        for (const body of [
+          { secret: 1 },
+          { $ADAC: { 0: { roles: [] } }, data: {} },
+          { $ADAC: [null], data: {} },
+          { $ADAC: [{ roles: "admin" }], data: {} },
+          { $ADAC: [{ roles: [1] }], data: {} },
+          { $ADAC: [], data: "text" },
+          { $ADAC: [], data: root },
+        ]) {
+          let caught: any;
+          await Endpoints.ExternalEncrypt(host, body, true, {} as any).catch((e: any) => (caught = e));
+          expect(caught?.statusCode, JSON.stringify(body).slice(0, 60)).to.equal(400);
+          expect(caught.content).to.be.a("string");
+        }
+        expect(calls).to.equal(0);
+      } finally {
+        (ActiveLogger as any).warn = realWarn;
+      }
+    });
+
+    it("passes the security.encryptMax* settings on to encrypt()", async () => {
+      let given: any;
+      proto.encrypt = async (_: any, limits: any) => {
+        given = limits;
+        return {};
+      };
+      const beforeSecurity = ActiveOptions.get<any>("security", {});
+      try {
+        ActiveOptions.set("security", { ...beforeSecurity, encryptMaxAdarDepth: 3, encryptMaxOutputBytes: 5000, encryptMaxNodes: "x" });
+        await Endpoints.ExternalEncrypt(host, { $ADAC: [], data: {} }, true, {} as any);
+        expect(given).to.deep.equal({ maxAdac: undefined, maxNodes: undefined, maxAdarDepth: 3, maxOutputBytes: 5000 });
+      } finally {
+        ActiveOptions.set("security", beforeSecurity);
+      }
+    });
+
     it("answers 500 with the error when encryption fails", async () => {
       const failure = new Error("cannot seal");
       proto.encrypt = async () => {
         throw failure;
       };
       let caught: any;
-      await Endpoints.ExternalEncrypt(host, {}, true, {} as any).catch((e: any) => (caught = e));
+      await Endpoints.ExternalEncrypt(host, { $ADAC: [], data: {} }, true, {} as any).catch((e: any) => (caught = e));
       expect(caught).to.deep.equal({ statusCode: 500, content: failure });
       expect(logged[0][1]).to.equal("Sent 500 Response (1300)");
     });

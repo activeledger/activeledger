@@ -101,6 +101,8 @@ All of these are off unless you turn them on.
 | `security.helloRate` | `GET /a/hello` answers such a caller may have per second after the burst; above it the answer is 429. | `10` |
 | `security.encryptMaxAdac` | `POST /a/encrypt` (deprecated): the most `$ADAC` entries a request may list, and the most role names across them. A request above it is answered 413. | `100` |
 | `security.encryptMaxNodes` | `POST /a/encrypt` (deprecated): the most objects with `$ADAR` one request may have encrypted. A request above it is answered 413. | `1000` |
+| `security.encryptMaxAdarDepth` | `POST /a/encrypt` (deprecated): how many objects with `$ADAR` may sit inside one another. A request above it is answered 413. | `8` |
+| `security.encryptMaxOutputBytes` | `POST /a/encrypt` (deprecated): the most characters of ciphertext one request may produce, every nested level counted. A request that would pass it is answered 500 with the reason. | `33554432` |
 | `security.maxDecryptBytes` | The largest plaintext of an encrypted consensus packet or reply from a neighbour. At most 4 MiB. | `2097152` |
 | `security.encryptedConsensus` | Nodes encrypt those messages. With either of these on, consensus goes over HTTP, not the TCP stream. | `false` |
 | `security.hardenedKeys` | Every transaction must give a new public key (`$nhpk`) for the identities it uses, so a key is used once. | `false` |

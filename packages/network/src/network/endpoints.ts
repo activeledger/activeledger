@@ -1968,15 +1968,26 @@ export class Endpoints {
   ): Promise<any> {
     return new Promise((resolve, reject) => {
       if (encHeader) {
-        // security.encryptMaxAdac and security.encryptMaxNodes bound the
-        // work one request asks for
+        // security.encryptMax* bound the work one request asks for
         const security = ActiveOptions.get<any>("security", {}) || {};
-        const positive = (value: unknown) =>
+        const setting = (value: unknown) =>
           typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
-        const tooMuch = ActiveCrypto.Secured.overLimit(body, {
-          maxAdac: positive(security.encryptMaxAdac),
-          maxNodes: positive(security.encryptMaxNodes),
-        });
+        const limits = {
+          maxAdac: setting(security.encryptMaxAdac),
+          maxNodes: setting(security.encryptMaxNodes),
+          maxAdarDepth: setting(security.encryptMaxAdarDepth),
+          maxOutputBytes: setting(security.encryptMaxOutputBytes),
+        };
+        const badShape =
+          Endpoints.treeProblem(body) || ActiveCrypto.Secured.shapeProblem(body);
+        if (badShape) {
+          ActiveLogger.warn("Sent 400 Response (1302)");
+          return reject({
+            statusCode: 400,
+            content: badShape,
+          });
+        }
+        const tooMuch = ActiveCrypto.Secured.overLimit(body, limits);
         if (tooMuch) {
           ActiveLogger.warn("Sent 413 Response (1301)");
           return reject({
@@ -1993,7 +2004,7 @@ export class Endpoints {
 
         // Walk all properties
         secureTx
-          .encrypt(body as any)
+          .encrypt(body as any, limits)
           .then((results) => {
             resolve({
               statusCode: 200,

@@ -386,14 +386,102 @@ describe("Secured: work per request", () => {
     expect(Secured.overLimit({ $ADAC: adac(3), data: {} } as any, { maxAdac: 2 })).to.contain("at most 2 entries");
 
     const data: any = {};
-    let at = data;
-    // Deep as well as wide: counted without recursion
-    for (let n = 0; n < 1000; n++) at = at.next = { $ADAR: "a" };
+    for (let n = 0; n < 1000; n++) data["k" + n] = { $ADAR: "a" };
     expect(Secured.overLimit({ $ADAC: adac(1), data } as any)).to.equal(undefined);
-    at.next = { $ADAR: "a" };
+    data.extra = { $ADAR: "a" };
     expect(Secured.overLimit({ $ADAC: adac(1), data } as any)).to.contain("at most 1000 objects");
     expect(Secured.overLimit({ $ADAC: adac(1), data } as any, { maxNodes: 5000 })).to.equal(undefined);
     expect(Secured.overLimit({ $ADAC: adac(1), data: [{ $ADAR: "a" }, { $ADAR: "a" }] } as any, { maxNodes: 1 })).to.contain("at most 1");
+  });
+
+  it("refuses a packet whose $ADAC or roles are not the expected shape, in overLimit and in encrypt()", async () => {
+    const bad: any[] = [
+      null,
+      [],
+      { $ADAC: "x", data: {} },
+      { $ADAC: { length: 1, 0: { ref: "node0", type: "node", roles: ["a"] } }, data: {} },
+      { $ADAC: [null], data: {} },
+      { $ADAC: [["node0"]], data: {} },
+      { $ADAC: [{ ref: "node0", type: ADACType.Node, roles: "admin" }], data: {} },
+      { $ADAC: [{ ref: "node0", type: ADACType.Node, roles: ["a", { b: 1 }] }], data: {} },
+      { $ADAC: [{ ref: "node0", type: ADACType.Node, roles: ["a"] }], data: "text" },
+      { $ADAC: [{ ref: "node0", type: ADACType.Node, roles: ["a"] }] },
+    ];
+    for (const packet of bad) {
+      const label = JSON.stringify(packet);
+      expect(Secured.overLimit(packet), label).to.be.a("string");
+      let err: any;
+      await new Secured(db, {}, self).encrypt(packet).catch((e) => (err = e));
+      expect(err, label).to.be.instanceOf(Error);
+    }
+  });
+
+  it("refuses data that holds one object twice or inside itself, or is nested too deep", () => {
+    const adac = [{ ref: "node0", type: ADACType.Node, roles: ["a"] }];
+    const shared = { $ADAR: "a", v: 1 };
+    expect(Secured.overLimit({ $ADAC: adac, data: { x: shared, y: shared } } as any)).to.contain("same object");
+    const loop: any = { $ADAR: "a" };
+    loop.self = loop;
+    expect(Secured.overLimit({ $ADAC: adac, data: loop } as any)).to.contain("same object");
+    let deep: any = {};
+    const root = deep;
+    for (let n = 0; n < Secured.MAX_DEPTH; n++) deep = deep.next = {};
+    expect(Secured.overLimit({ $ADAC: adac, data: root } as any)).to.contain("nested at most");
+    const wide: any = {};
+    for (let n = 0; n <= Secured.MAX_OBJECTS; n++) wide["k" + n] = {};
+    expect(Secured.overLimit({ $ADAC: adac, data: wide } as any)).to.contain("at most 100000 objects");
+  });
+
+  it("limits how deep objects with $ADAR nest (8 unless set)", async () => {
+    const adac = () => [{ ref: "node0", type: ADACType.Node, roles: ["a"] }];
+    const nested = (levels: number) => {
+      const root: any = {};
+      let at = root;
+      for (let n = 0; n < levels; n++) at = at.inner = { $ADAR: "a", plain: { v: n } };
+      return root;
+    };
+    expect(Secured.overLimit({ $ADAC: adac(), data: nested(8) } as any)).to.equal(undefined);
+    expect(Secured.overLimit({ $ADAC: adac(), data: nested(9) } as any)).to.contain("nested at most 8 deep");
+    expect(Secured.overLimit({ $ADAC: adac(), data: nested(9) } as any, { maxAdarDepth: 9 })).to.equal(undefined);
+    expect(Secured.overLimit({ $ADAC: adac(), data: nested(3) } as any, { maxAdarDepth: 2 })).to.contain("at most 2 deep");
+
+    const secured = new Secured(db, {}, self);
+    let err: any;
+    await secured.encrypt({ $ADAC: adac(), data: nested(3) } as any, { maxAdarDepth: 2 }).catch((e) => (err = e));
+    expect(err.message).to.contain("at most 2 deep");
+    const enc: any = await secured.encrypt({ $ADAC: adac(), data: nested(8) } as any);
+    const dec = await openData(secured, enc, recoverPasswords(enc.$ADAC[0], self.private));
+    let at = dec;
+    for (let n = 0; n < 8; n++) {
+      at = at.inner;
+      expect(at.plain.v).to.equal(n);
+    }
+  });
+
+  it("stops when the ciphertext of every level together would pass maxOutputBytes", async () => {
+    const adac = () => [{ ref: "node0", type: ADACType.Node, roles: ["a"] }];
+    const data = () => ({ a: { $ADAR: "a", text: "x".repeat(3000) }, b: { $ADAR: "a", text: "y".repeat(3000) } });
+    // Each object is about 4.1k characters of base64: one fits in 5000, two do not
+    let err: any;
+    await new Secured(db, {}, self).encrypt({ $ADAC: adac(), data: data() } as any, { maxOutputBytes: 5000 }).catch((e) => (err = e));
+    expect(err.message).to.contain("too large");
+    const enc: any = await new Secured(db, {}, self).encrypt({ $ADAC: adac(), data: data() } as any, { maxOutputBytes: 9000 });
+    expect(enc.data.a.$ADENC).to.be.a("string");
+    expect(enc.data.b.$ADENC).to.be.a("string");
+  });
+
+  it("treats role names such as constructor and __proto__ as plain names", async () => {
+    const secured = new Secured(db, {}, self);
+    const enc: any = await secured.encrypt(
+      packetFor([{ ref: "node0", type: ADACType.Node, roles: ["constructor", "__proto__"] }], {
+        c: { $ADAR: "constructor", v: 1 },
+        p: { $ADAR: "__proto__", v: 2 },
+      })
+    );
+    const passwords = recoverPasswords(enc.$ADAC[0], self.private);
+    expect(Object.keys(passwords).sort()).to.deep.equal(["__proto__", "constructor"]);
+    expect(enc.data.c.$ADENC).to.be.a("string");
+    expect(enc.data.p.$ADENC).to.be.a("string");
   });
 
   it("rejects instead of hanging when a recipient key cannot be used", async () => {

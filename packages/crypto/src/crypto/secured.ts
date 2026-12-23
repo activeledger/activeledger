@@ -73,7 +73,7 @@ export class Secured {
 
   /**
    * The most $ADAC entries a packet may list, and the most role names across
-   * them, unless the caller sets its own (see encrypt)
+   * them, unless the caller sets its own (see ISecuredLimits)
    *
    * @static
    */
@@ -81,50 +81,118 @@ export class Secured {
 
   /**
    * The most $ADAR objects a packet may ask to have encrypted, unless the
-   * caller sets its own (see encrypt)
+   * caller sets its own
    *
    * @static
    */
   public static readonly MAX_NODES = 1000;
 
   /**
-   * Why a packet asks for more work than the limits allow, else undefined.
-   * Counts $ADAC entries, the role names listed across them, and the
-   * objects in data that carry $ADAR, without encrypting anything.
+   * The most $ADAR objects on one path from data down, unless the caller
+   * sets its own: every level encrypts the levels below it again
+   *
+   * @static
+   */
+  public static readonly MAX_ADAR_DEPTH = 8;
+
+  /**
+   * The most characters of ciphertext one encrypt() writes, counting every
+   * level, unless the caller sets its own
+   *
+   * @static
+   */
+  public static readonly MAX_OUTPUT_BYTES = 32 * 1024 * 1024;
+
+  /** The most objects and arrays in data, whatever carries $ADAR */
+  public static readonly MAX_OBJECTS = 100000;
+
+  /** The deepest data may be nested */
+  public static readonly MAX_DEPTH = 1024;
+
+  /**
+   * Why a packet is not one encrypt() takes, else undefined: $ADAC must be
+   * an array of objects, each with roles as an array of strings, and data an
+   * object or array.
+   *
+   * @static
+   * @param {*} packet
+   * @returns {(string | undefined)}
+   */
+  public static shapeProblem(packet: any): string | undefined {
+    const isObject = (value: unknown) =>
+      !!value && typeof value === "object" && !Array.isArray(value);
+    if (!isObject(packet)) return "Secured: the packet must be an object";
+    if (!Array.isArray(packet.$ADAC)) return "Secured: $ADAC must be an array";
+    for (const entry of packet.$ADAC) {
+      if (!isObject(entry)) return "Secured: every $ADAC entry must be an object";
+      if (
+        !Array.isArray(entry.roles) ||
+        !entry.roles.every((role: unknown) => typeof role === "string")
+      ) {
+        return "Secured: the roles of every $ADAC entry must be an array of strings";
+      }
+    }
+    if (!packet.data || typeof packet.data !== "object") {
+      return "Secured: data must be an object";
+    }
+    return undefined;
+  }
+
+  /**
+   * Why a packet is not one encrypt() takes (see shapeProblem) or asks for
+   * more work than the limits allow, else undefined. Counts $ADAC entries,
+   * the role names listed across them, the objects in data that carry $ADAR
+   * and how deep they nest, and all objects in data and their depth, without
+   * encrypting anything. An object that appears twice in data (or inside
+   * itself) is refused.
    *
    * @static
    * @param {ISecured} packet
-   * @param {{ maxAdac?: number; maxNodes?: number }} [limits={}]
+   * @param {ISecuredLimits} [limits={}]
    * @returns {(string | undefined)}
    */
-  public static overLimit(
-    packet: ISecured,
-    limits: { maxAdac?: number; maxNodes?: number } = {}
-  ): string | undefined {
+  public static overLimit(packet: ISecured, limits: ISecuredLimits = {}): string | undefined {
+    const shape = Secured.shapeProblem(packet);
+    if (shape) return shape;
     const maxAdac = limits.maxAdac ?? Secured.MAX_ADAC;
     const maxNodes = limits.maxNodes ?? Secured.MAX_NODES;
-    const adac = Array.isArray(packet?.$ADAC) ? packet.$ADAC : [];
+    const maxAdarDepth = limits.maxAdarDepth ?? Secured.MAX_ADAR_DEPTH;
+    const adac = packet.$ADAC;
     if (adac.length > maxAdac) {
       return `Secured: $ADAC may list at most ${maxAdac} entries`;
     }
     let roles = 0;
-    for (const entry of adac) {
-      roles += Array.isArray(entry?.roles) ? entry.roles.length : 0;
-    }
+    for (const entry of adac) roles += (entry.roles as string[]).length;
     if (roles > maxAdac) {
       return `Secured: $ADAC may list at most ${maxAdac} roles`;
     }
-    // Walked with a stack, so the depth of data does not matter here
+    // Walked with a stack: [value, depth, $ADAR objects on the path to it]
     let nodes = 0;
-    const stack: unknown[] = [packet?.data];
+    let objects = 0;
+    const seen = new WeakSet<object>();
+    const stack: [unknown, number, number][] = [[packet.data, 1, 0]];
     while (stack.length) {
-      const next = stack.pop();
+      const [next, depth, adarDepth] = stack.pop()!;
       if (!next || typeof next !== "object") continue;
-      if ((next as ISecuredData).$ADAR !== undefined && ++nodes > maxNodes) {
-        return `Secured: at most ${maxNodes} objects with $ADAR may be encrypted at once`;
+      if (seen.has(next)) return "Secured: data contains the same object more than once";
+      seen.add(next);
+      if (++objects > Secured.MAX_OBJECTS) {
+        return `Secured: data may hold at most ${Secured.MAX_OBJECTS} objects`;
+      }
+      if (depth > Secured.MAX_DEPTH) {
+        return `Secured: data may be nested at most ${Secured.MAX_DEPTH} deep`;
+      }
+      let below = adarDepth;
+      if ((next as ISecuredData).$ADAR !== undefined) {
+        if (++nodes > maxNodes) {
+          return `Secured: at most ${maxNodes} objects with $ADAR may be encrypted at once`;
+        }
+        if (++below > maxAdarDepth) {
+          return `Secured: objects with $ADAR may be nested at most ${maxAdarDepth} deep`;
+        }
       }
       for (const value of Object.values(next)) {
-        if (value && typeof value === "object") stack.push(value);
+        if (value && typeof value === "object") stack.push([value, depth + 1, below]);
       }
     }
     return undefined;
@@ -151,13 +219,22 @@ export class Secured {
    * @param {string} password
    * @param {string} data
    * @param {Map<string, Promise<{ salt: Buffer; key: Buffer }>>} [keys]
+   * @param {{ left: number }} [budget] characters of output still allowed
    * @returns {Promise<string>}
    */
   private async cipherEncrypt(
     password: string,
     data: string,
-    keys: Map<string, Promise<{ salt: Buffer; key: Buffer }>> = new Map()
+    keys: Map<string, Promise<{ salt: Buffer; key: Buffer }>> = new Map(),
+    budget: { left: number } = { left: Infinity }
   ): Promise<string> {
+    // The base64 of salt, IV, tag and the data, counted before any work
+    const size = Math.ceil((96 + Buffer.byteLength(data, "utf8")) / 3) * 4;
+    if (size > budget.left) {
+      throw new Error("Secured: the encrypted output would be too large");
+    }
+    budget.left -= size;
+
     // Get IV
     const iv = crypto.randomBytes(16);
 
@@ -218,7 +295,8 @@ export class Secured {
   private async deepMapEncrypt(
     data: any,
     passwords: any,
-    derived: Map<string, Promise<{ salt: Buffer; key: Buffer }>> = new Map()
+    derived: Map<string, Promise<{ salt: Buffer; key: Buffer }>> = new Map(),
+    budget: { left: number } = { left: Infinity }
   ): Promise<ISecuredData> {
     // Out Object
     let out: any = {};
@@ -237,7 +315,8 @@ export class Secured {
         let nested = await this.deepMapEncrypt(
           value as ISecuredData,
           passwords,
-          derived
+          derived,
+          budget
         );
 
         // Do we need to encrypt the result (Make sure it hasn't been encrypted)
@@ -245,7 +324,8 @@ export class Secured {
           let eData = await this.cipherEncrypt(
             passwords[nested.$ADAR],
             JSON.stringify(nested),
-            derived
+            derived,
+            budget
           );
 
           // Update Object
@@ -267,7 +347,8 @@ export class Secured {
       let oData = await this.cipherEncrypt(
         passwords[out.$ADAR],
         JSON.stringify(out),
-        derived
+        derived,
+        budget
       );
       return {
         $ADENC: oData,
@@ -336,17 +417,23 @@ export class Secured {
    * Encrypt data object with permissioned roles
    *
    * @param {ISecured} packet
+   * @param {ISecuredLimits} [limits={}] the work allowed (see overLimit)
    * @returns {Promise<{}>}
    */
-  public encrypt(packet: ISecured): Promise<{}> {
+  public encrypt(packet: ISecured, limits: ISecuredLimits = {}): Promise<{}> {
     return new Promise(async (resolve, reject) => {
-      // Hold Password data for targetted encryption to node
-      let passwords: any = {};
+      // Hold Password data for targetted encryption to node (no prototype,
+      // so any role name is only a name)
+      let passwords: any = Object.create(null);
 
       // Return object if no root ADAC (Activeledger Data Access Controller)
-      if (!packet.$ADAC) {
+      if (!packet?.$ADAC) {
         return reject(new Error("Secured: no $ADAC to encrypt with"));
       }
+
+      // The same checks a caller can make first with overLimit()
+      const problem = Secured.overLimit(packet, limits);
+      if (problem) return reject(new Error(problem));
 
       // A throw inside an async executor would leave this promise pending
       try {
@@ -354,7 +441,7 @@ export class Secured {
         let i = packet.$ADAC.length;
         while (i--) {
           // Temp roles rewrite
-          let tmpRoles: any = {};
+          let tmpRoles: any = Object.create(null);
 
           // Loop Roles
           let roles = packet.$ADAC[i].roles as string[];
@@ -409,7 +496,9 @@ export class Secured {
         }
 
         // Encrypt the Data
-        packet.data = await this.deepMapEncrypt(packet.data, passwords);
+        packet.data = await this.deepMapEncrypt(packet.data, passwords, new Map(), {
+          left: limits.maxOutputBytes ?? Secured.MAX_OUTPUT_BYTES,
+        });
         resolve(packet);
       } catch (e) {
         reject(e);
@@ -489,6 +578,23 @@ export class Secured {
         .catch(reject);
     });
   }
+}
+
+/**
+ * The work one encrypt() may do; each defaults to the Secured constant
+ *
+ * @export
+ * @interface ISecuredLimits
+ */
+export interface ISecuredLimits {
+  /** $ADAC entries, and role names across them (MAX_ADAC) */
+  maxAdac?: number;
+  /** Objects with $ADAR (MAX_NODES) */
+  maxNodes?: number;
+  /** Objects with $ADAR on one path (MAX_ADAR_DEPTH) */
+  maxAdarDepth?: number;
+  /** Characters of ciphertext over every level (MAX_OUTPUT_BYTES) */
+  maxOutputBytes?: number;
 }
 
 /**
