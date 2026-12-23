@@ -461,13 +461,63 @@ describe("Secured: work per request", () => {
   it("stops when the ciphertext of every level together would pass maxOutputBytes", async () => {
     const adac = () => [{ ref: "node0", type: ADACType.Node, roles: ["a"] }];
     const data = () => ({ a: { $ADAR: "a", text: "x".repeat(3000) }, b: { $ADAR: "a", text: "y".repeat(3000) } });
-    // Each object is about 4.1k characters of base64: one fits in 5000, two do not
+    // Each object is about 4.1k characters of base64, the wrapped role key
+    // under 1k: one object fits in 5000, two do not
     let err: any;
     await new Secured(db, {}, self).encrypt({ $ADAC: adac(), data: data() } as any, { maxOutputBytes: 5000 }).catch((e) => (err = e));
     expect(err.message).to.contain("too large");
-    const enc: any = await new Secured(db, {}, self).encrypt({ $ADAC: adac(), data: data() } as any, { maxOutputBytes: 9000 });
+    const enc: any = await new Secured(db, {}, self).encrypt({ $ADAC: adac(), data: data() } as any, { maxOutputBytes: 10000 });
     expect(enc.data.a.$ADENC).to.be.a("string");
     expect(enc.data.b.$ADENC).to.be.a("string");
+  });
+
+  it("limits the length of each role name (256 unless set)", async () => {
+    const entry = (role: string) => [{ ref: "node0", type: ADACType.Node, roles: [role] }];
+    expect(Secured.overLimit({ $ADAC: entry("r".repeat(256)), data: {} } as any)).to.equal(undefined);
+    expect(Secured.overLimit({ $ADAC: entry("r".repeat(257)), data: {} } as any)).to.contain("at most 256 characters");
+    expect(Secured.overLimit({ $ADAC: entry("r".repeat(20)), data: {} } as any, { maxRoleLength: 10 })).to.contain("at most 10");
+    let err: any;
+    await new Secured(db, {}, self).encrypt({ $ADAC: entry("r".repeat(257)), data: {} } as any).catch((e) => (err = e));
+    expect(err.message).to.contain("at most 256 characters");
+  });
+
+  it("accepts recipient keys of 1024 to 16384 bits and refuses other keys", async () => {
+    const data = () => ({ v: { $ADAR: "a", n: 1 } });
+    for (const bits of [1024, 3072, 4096]) {
+      const g = new KeyPair("rsa").generate(bits);
+      const enc: any = await new Secured(db, {}, self).encrypt(
+        packetFor([{ ref: g.pub.pkcs8pem, type: ADACType.PubKey, roles: ["a"] }], data())
+      );
+      expect(recoverPasswords(enc.$ADAC[0], g.prv.pkcs8pem)).to.have.property("a");
+    }
+    const small = nodeCrypto.generateKeyPairSync("rsa", { modulusLength: 512 }).publicKey.export({ type: "spki", format: "pem" });
+    const ec = nodeCrypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" }).publicKey.export({ type: "spki", format: "pem" });
+    for (const [ref, message] of [
+      [small, "1024 to 16384 bits"],
+      [ec, "not an RSA public key"],
+      ["not a key", "not an RSA public key"],
+    ]) {
+      let err: any;
+      await new Secured(db, {}, self)
+        .encrypt(packetFor([{ ref, type: ADACType.PubKey, roles: ["a"] }], data()))
+        .catch((e) => (err = e));
+      expect(err?.message, message).to.contain(message);
+    }
+  });
+
+  it("counts the wrapped role keys against maxOutputBytes before any RSA work, never below what is written", async () => {
+    const roles = Array.from({ length: 100 }, (_, i) => "rôle-☃-𝄞-" + i);
+    const packet = () => packetFor([{ ref: "node0", type: ADACType.Node, roles: roles.slice() }], {});
+    const sizeOf = (S: any) => S.wrappedSize.bind(S);
+    const enc: any = await new Secured(db, {}, self).encrypt(packet());
+    const written = (enc.$ADAC[0].roles as string).length;
+    const tmp: any = {};
+    for (const r of roles) tmp[r] = "x".repeat(64);
+    const estimate = sizeOf(Secured)(JSON.stringify(tmp), 2048);
+    expect(estimate).to.be.at.least(written);
+    let err: any;
+    await new Secured(db, {}, self).encrypt(packet(), { maxOutputBytes: written - 1 }).catch((e) => (err = e));
+    expect(err.message).to.contain("too large");
   });
 
   it("treats role names such as constructor and __proto__ as plain names", async () => {

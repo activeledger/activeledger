@@ -1977,6 +1977,7 @@ export class Endpoints {
           maxNodes: setting(security.encryptMaxNodes),
           maxAdarDepth: setting(security.encryptMaxAdarDepth),
           maxOutputBytes: setting(security.encryptMaxOutputBytes),
+          maxRoleLength: setting(security.encryptMaxRoleLength),
         };
         const badShape =
           Endpoints.treeProblem(body) || ActiveCrypto.Secured.shapeProblem(body);
