@@ -37,7 +37,7 @@ import { UpdatesClient } from "./updates";
 import { AuditBudget, AuditEntry, AuditInput, AuditLog, ChainCheck, auditSegments, ownersFromLog } from "./audit";
 import { Cached, Collectors } from "./collect";
 import { HUB_LIMITS, HubLimits, LIVE_POLLING_NOTE, LiveHub, UpstreamOpener, Viewer, storageUpstream, viewUpstream } from "./live";
-import { PROXY_PREFIX, filterProxied, proxyTarget, storeGet, withoutVolatile } from "./proxy";
+import { PROXY_PREFIX, filterProxied, proxyTarget, storeGet, storeList, withoutVolatile } from "./proxy";
 import { NODE_MODE_HINT, nodeErrorText, storeErrorText } from "./storage";
 import { readPlainFile } from "./safefile";
 import { nextOpening, windowOpen } from "./windows";
@@ -1437,7 +1437,12 @@ export class AgentServer {
     } else {
       try {
         // The same allow-listed, rebuilt path either way: to the store's port, or through the node's signed read-only view
-        const r = at.mode === "node" ? await this.collect.viewGet(target.path) : await storeGet(at.port, target.path, undefined, at.host);
+        const r =
+          at.mode === "node"
+            ? await this.collect.viewGet(target.path)
+            : target.kind === "list" && !this.volatileExposed()
+              ? await storeList(at.port, target.path, at.host)
+              : await storeGet(at.port, target.path, undefined, at.host);
         if (at.mode === "node" && r.status >= 500) {
           // The node's view says why (off, no key): passed on as this agent's 503
           status = 503;

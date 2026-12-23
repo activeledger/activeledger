@@ -112,7 +112,7 @@ Volatile data is what a stream keeps outside the ledger's consensus, in `<stream
 
 | Dashboard path | With `exposeVolatile` off |
 |---|---|
-| Explorer: a page of a database (`_all_docs`, with or without documents, any range, either direction) | Volatile rows are left out and not counted (a count for a narrow range would say whether a volatile document exists). In direct mode the store's own `total_rows` and `offset` for the range are dropped too |
+| Explorer: a page of a database (`_all_docs`, with or without documents, any range, either direction) | Volatile rows are left out and not counted (a count for a narrow range would say whether a volatile document exists), and the page is filled from the rows after them, so it is the same whether or not a volatile document is in the range. Filling reads at most 1000 rows for one page. In direct mode the store's own `total_rows` and `offset` for the range are dropped too |
 | Explorer: one document | A volatile id, in any case or encoding, is refused with 403 before the store is asked |
 | Explorer: search, by id or by range | As the two rows above: a range naming volatile data is refused, and a range that covers it comes back without it |
 | Explorer: the list of databases, and each database's size | Only the node's three databases. Sizes are totals that include volatile documents, as bare numbers |

@@ -22,7 +22,7 @@
  */
 
 import * as http from "http";
-import { ContractScope } from "@activeledger/activeutilities";
+import { ContractScope, fillPage } from "@activeledger/activeutilities";
 
 /** The prefix the explorer view's reads go through */
 export const PROXY_PREFIX = "/o/db/";
@@ -169,6 +169,38 @@ export const filterProxied = (kind: "dbs" | "info" | "list" | "doc", body: any, 
   }
   if (kind === "doc") return redact(body, names);
   return body;
+};
+
+/**
+ * A list page read from the store on loopback while volatile data is not
+ * shown: volatile rows are dropped and the page filled from the rows after
+ * them (fillPage), so neither its length nor its rows say whether a volatile
+ * document is in the range. `path` is a list path from proxyTarget. A read
+ * the store does not answer with rows is passed on as it is.
+ */
+export const storeList = async (port: number, path: string, host?: string): Promise<{ status: number; body: any }> => {
+  const q = path.indexOf("?");
+  const base = path.slice(0, q);
+  const given = new URLSearchParams(path.slice(q + 1));
+  const named = (v: unknown) => typeof v === "string" && ContractScope.mentionsVolatileSquashed(v);
+  let failed: { status: number; body: any } | undefined;
+  const rows = await fillPage(
+    async (change) => {
+      const p = new URLSearchParams(given);
+      p.set("limit", String(change.limit));
+      if (change.startkey !== undefined) p.set("startkey", JSON.stringify(change.startkey));
+      if (change.endkey !== undefined) p.set("endkey", JSON.stringify(change.endkey));
+      const r = await storeGet(port, `${base}?${p}`, undefined, host);
+      if (r.status !== 200 || !Array.isArray(r.body?.rows)) {
+        failed = r;
+        return [];
+      }
+      return r.body.rows;
+    },
+    { limit: Number(given.get("limit")), descending: given.get("descending") === "true", chunk: MAX_LIST_ROWS },
+    (r: any) => named(r?._id) || named(r?.id) || named(r?.key) || named(r?.doc?._id)
+  );
+  return failed ?? { status: 200, body: { rows } };
 };
 
 /** GET from the store on loopback: status and parsed JSON, refused past MAX_RESPONSE_BYTES */

@@ -26,7 +26,7 @@ import { ActiveGZip } from "./gzip";
 import { ActiveClone } from "./clone";
 export { ActiveRequest, ActiveGZip, ActiveClone, ActiveFrame, StorageSocket, ContractScope, StorageAccessError, IContractScope, IContractDestination };
 export { clientAddress, normaliseAddress } from "./address";
-export { StoreViewAuth } from "./storeview";
+export { StoreViewAuth, fillPage, PageRead, PAGE_FILL_MAX_READ } from "./storeview";
 import { ContractScope, StorageAccessError, IContractScope, IContractDestination } from "./contractscope";
 import { StorageSocket } from "./storagesocket";
 import { ActiveFrame } from "./frame";

@@ -238,4 +238,49 @@ describe("Volatile data is blocked from the dashboard unless the node exposes it
       }
     }
   });
+
+  it("the Explorer's page is the same whether or not volatile documents are in the range, going up or down, in both modes", async () => {
+    nodeExposes = false;
+    for (const a of agents) writeConfig(a.dir, false);
+    const ids = Array.from({ length: 8 }, (_, i) => `e0${i}`);
+    expect((await s.req("POST", "/activeledgererrors/_bulk_docs", { docs: ids.map((id, i) => ({ _id: id, _rev: `1-${i}`, n: i })), new_edits: false })).status).to.equal(200);
+    const q = (o: Record<string, string | number | boolean>) =>
+      new URLSearchParams(Object.entries(o).map(([k, v]) => [k, k === "startkey" || k === "endkey" ? JSON.stringify(v) : String(v)])).toString();
+    const queries = [
+      q({ startkey: "e03", limit: 1 }),
+      q({ startkey: "e03", limit: 2, include_docs: true }),
+      q({ startkey: "e03:", endkey: "e03~", limit: 1 }),
+      q({ startkey: "e05", endkey: "e05~", limit: 3, include_docs: true }),
+      q({ startkey: "e02", endkey: "e05~", descending: true, limit: 1 }),
+      q({ startkey: "e02", endkey: "e05~", descending: true, limit: 2, include_docs: true }),
+      q({ startkey: "e00", endkey: "e07~", descending: true, limit: 3 }),
+    ];
+    const ask = async () => {
+      const out: Record<string, any> = {};
+      for (const a of agents) {
+        for (const query of queries) {
+          const r = await get(a, `/o/db/activeledgererrors/_all_docs?${query}`);
+          expect(r.status, `${a.mode} ${query} -> ${r.text.slice(0, 200)}`).to.equal(200);
+          expect(leaks(r.text)).to.deep.equal([]);
+          out[`${a.mode} ${query}`] = JSON.parse(r.text);
+          await sleep(60);
+        }
+      }
+      return out;
+    };
+    const without = await ask();
+    // Volatile documents at the edges of each range: first going up, first going down, and the only row of a range
+    const volatileDocs = ["e03:volatile", "e05:volatile", "e07:volatile"].map((id, i) => ({ _id: id, _rev: `1-v${i}`, pan: SECRETS[0] }));
+    expect((await s.req("POST", "/activeledgererrors/_bulk_docs", { docs: volatileDocs, new_edits: false })).status).to.equal(200);
+    const withVolatile = await ask();
+    expect(withVolatile).to.deep.equal(without);
+    const idsOf = (key: string) => withVolatile[key].rows.map((r: any) => r._id ?? r.id);
+    for (const mode of ["direct", "node"]) {
+      expect(idsOf(`${mode} ${queries[1]}`)).to.deep.equal(["e03", "e04"]);
+      expect(idsOf(`${mode} ${queries[2]}`)).to.deep.equal([]);
+      expect(idsOf(`${mode} ${queries[4]}`)).to.deep.equal(["e05"]);
+      expect(idsOf(`${mode} ${queries[5]}`)).to.deep.equal(["e05", "e04"]);
+      expect(idsOf(`${mode} ${queries[6]}`)).to.deep.equal(["e07", "e06", "e05"]);
+    }
+  });
 });

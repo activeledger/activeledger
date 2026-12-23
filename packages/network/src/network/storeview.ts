@@ -26,7 +26,7 @@ import * as fs from "fs";
 import * as http from "http";
 import * as https from "https";
 import { randomBytes } from "crypto";
-import { ContractScope, StoreViewAuth } from "@activeledger/activeutilities";
+import { ContractScope, StoreViewAuth, fillPage } from "@activeledger/activeutilities";
 
 /** The store client calls the view uses, and no others: it cannot write */
 export interface StoreViewDb {
@@ -257,11 +257,15 @@ export class StoreView {
       const options = listOptions(req.query);
       if ("error" in options) return { status: 400, body: options };
       if (named(options.startkey) || named(options.endkey)) return { status: 403, body: { error: "volatile data is blocked on this node" } };
-      const rows = options.include_docs ? await this.pageOfDocs(db, options) : await db.allDocs(options).then((page: any) => (Array.isArray(page?.rows) ? page.rows : []));
+      // Volatile rows are dropped and the page filled from the rows after them, so neither its length nor its
+      // rows say whether a volatile document is in the range; not counted either, for the same reason
+      const rows = await fillPage(
+        (change) => db.allDocs({ ...options, ...change }).then((page: any) => (Array.isArray(page?.rows) ? page.rows : [])),
+        { limit: options.limit, descending: options.descending, chunk: options.include_docs ? STOREVIEW_DOCS_CHUNK : STOREVIEW_MAX_ROWS, maxBytes: STOREVIEW_MAX_BYTES },
+        (r: any) => named(r?.id) || named(r?.key) || named(r?._id) || named(r?.doc?._id)
+      );
       if (rows === null) return { status: 502, body: { error: "answer too large" } };
-      const kept = rows.filter((r: any) => !(named(r?.id) || named(r?.key) || named(r?._id) || named(r?.doc?._id)));
-      // Not counted: a count for a narrow range would say whether a volatile document exists
-      return { status: 200, body: { rows: kept } };
+      return { status: 200, body: { rows } };
     }
     if (req.query) return { status: 400, body: { error: "no query is accepted here" } };
     const id = segs[1];
@@ -271,39 +275,6 @@ export class StoreView {
     // The store answers a missing id with a marker ({ notFound: true }), not a document
     if (!doc || typeof doc !== "object" || doc.error || typeof doc._id !== "string") return { status: 404, body: { error: "not_found" } };
     return { status: 200, body: doc };
-  }
-
-  /**
-   * A page with include_docs, going up, read STOREVIEW_DOCS_CHUNK rows at a
-   * time from where the last chunk ended, and measured as it grows: null once
-   * it is larger than an answer may be, without reading the rest. Each chunk
-   * starts at the last id read (the store's startkey is included) and keeps
-   * only the ids after it. (Going down, the store's endkey is not exact, so
-   * listOptions allows one chunk only.) The store's rows here are the
-   * documents themselves.
-   */
-  private async pageOfDocs(db: StoreViewDb, options: ListOptions): Promise<any[] | null> {
-    const idOf = (row: any): string | undefined => (typeof row?.id === "string" ? row.id : typeof row?._id === "string" ? row._id : undefined);
-    const rows: any[] = [];
-    let bytes = 0;
-    let after: string | undefined;
-    while (rows.length < options.limit) {
-      const want = Math.min(STOREVIEW_DOCS_CHUNK, options.limit - rows.length);
-      const ask = after === undefined ? { ...options, limit: want } : { ...options, startkey: after, limit: want + 1 };
-      const page = await db.allDocs(ask);
-      const raw: any[] = Array.isArray(page?.rows) ? page.rows : [];
-      const from = after;
-      const got = (from === undefined ? raw : raw.filter((r) => (idOf(r) ?? "") > from)).slice(0, want);
-      for (const row of got) {
-        bytes += Buffer.byteLength(JSON.stringify(row) ?? "");
-        if (bytes > STOREVIEW_MAX_BYTES) return null;
-        rows.push(row);
-      }
-      const last = idOf(got[got.length - 1]);
-      if (raw.length < ask.limit || !got.length || last === undefined || options.descending) break;
-      after = last;
-    }
-    return rows;
   }
 }
 
