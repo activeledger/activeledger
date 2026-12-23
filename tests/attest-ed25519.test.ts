@@ -98,7 +98,7 @@ describe("Attesting with an Ed25519 key (Activeprotocol)", () => {
     const file = path.join(dir, ".identity");
     after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-    it("gets an Ed25519 key added once, keeping the RSA key and the file's mode", () => {
+    it("gets an Ed25519 key added once, keeping the RSA key, owner-only", () => {
       const rsaKeys = new ActiveCrypto.KeyPair("rsa").generate();
       fs.writeFileSync(file, JSON.stringify(rsaKeys), { mode: 0o600 });
       const first = ensureAttestKey(file)!;
@@ -113,6 +113,25 @@ describe("Attesting with an Ed25519 key (Activeprotocol)", () => {
       const second = ensureAttestKey(file)!;
       expect(second).to.deep.equal({ public: first.public, created: false });
       expect(fs.readdirSync(dir)).to.deep.equal([".identity"]);
+    });
+
+    it("is written owner-only through a temp file with an unpredictable name, whatever its mode was", () => {
+      const sub = fs.mkdtempSync(path.join(os.tmpdir(), "attest-tmp-"));
+      try {
+        const id = path.join(sub, ".identity");
+        fs.writeFileSync(id, JSON.stringify(new ActiveCrypto.KeyPair("rsa").generate()), { mode: 0o644 });
+        // Whatever sits at the name the temp file used to have is not written through
+        const other = path.join(sub, "other.json");
+        fs.writeFileSync(other, "unchanged");
+        fs.symlinkSync(other, `${id}.tmp-${process.pid}`);
+        expect(ensureAttestKey(id)!.created).to.equal(true);
+        expect(fs.statSync(id).mode & 0o777).to.equal(0o600);
+        expect(fs.readFileSync(other, "utf8")).to.equal("unchanged");
+        expect(JSON.parse(fs.readFileSync(id, "utf8")).attest.pub.pkcs8pem).to.be.a("string");
+        expect(fs.readdirSync(sub).sort()).to.deep.equal([".identity", `.identity.tmp-${process.pid}`, "other.json"]);
+      } finally {
+        fs.rmSync(sub, { recursive: true, force: true });
+      }
     });
 
     it("is left alone when it cannot be read", () => {

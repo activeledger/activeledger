@@ -26,6 +26,9 @@ export interface AuditOptions {
 export const collect = (target: string, notes: string[] = []): string[] => {
   const out: string[] = [];
   let javascript = 0;
+  // Folders already walked, by device and inode: a link back to a folder
+  // above (or to one walked already) is not walked again
+  const walked = new Set<string>();
   const visit = (p: string) => {
     let st: fs.Stats;
     try {
@@ -35,6 +38,12 @@ export const collect = (target: string, notes: string[] = []): string[] => {
       return;
     }
     if (st.isDirectory()) {
+      const id = `${st.dev}:${st.ino}`;
+      if (walked.has(id)) {
+        notes.push(`skipped ${p}: a folder already read`);
+        return;
+      }
+      walked.add(id);
       for (const name of fs.readdirSync(p).sort()) if (!SKIP_DIRS.has(name) && !name.startsWith(".")) visit(path.join(p, name));
     } else if (JAVASCRIPT.test(p)) {
       javascript++;
