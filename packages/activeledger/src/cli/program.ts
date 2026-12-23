@@ -65,6 +65,10 @@ export const supernodeProgram = (version: string): Cli.CliProgram => ({
   commands: [
     ...Cli.COMMON_COMMANDS,
     { name: "reload", description: "Make the running node re-read config.json (needs \"remote\": true)" },
+    { name: "config", usage: "apply|show-diff|validate|rollback [backup id]", description: "Change this node's config.json from a change file, check it, or go back. Run by the node's own user, never root", flags: [
+      { name: "setup", arg: "<file>", description: "apply, show-diff: the first setup of a new node (made by the install wizard)" },
+      { name: "local", arg: "<file>", description: "apply, show-diff: a change file made on this host (nodes and their keys, settings)" },
+    ] },
     { name: "prune", usage: "[days]", description: "Remove old errors (and, if asked, old events and umids) from this node's stores, keeping the last [days] days (default 30). Never touches the ledger" },
     { name: "project", ownBanner: true, usage: "init|identity|namespace|contract|tx|deploy|status|help", description: "Set up a project from the command line: register a namespace, upload and update contracts, run example transactions, all kept in a .activeledger file. Run `activeledger project` for the list" },
     { name: "audit", usage: "<file|folder>", description: "Check contract source for security problems, bad practice, duplicate code and risky dependencies, and print a risk score. Changes nothing" },
