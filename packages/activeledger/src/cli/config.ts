@@ -286,6 +286,10 @@ interface NodeState {
   neighbours: NeighboursFile;
 }
 
+/** Whether a node with this state would start as a network of its own */
+const startsAlone = ({ config, neighbours }: NodeState): boolean =>
+  !config.network && nodesOf(config).length < 2 && !(neighbours.pending.length && neighbours.setup?.state === "waiting");
+
 /** What a change may touch, in one spelling, for `base`. It holds no secret */
 export const editableBase = (state: NodeState): string => {
   const { config, neighbours } = state;
@@ -585,7 +589,7 @@ const store = (dir: string, configFile: string, loaded: Loaded, after: Loaded, a
       } catch {
         // A damaged file is being replaced
       }
-      writeWhole(file, JSON.stringify({ ...during, writing: id }, null, 2) + "\n", 0o640);
+      writeWhole(file, JSON.stringify({ ...during, writing: id }, null, 2) + "\n", 0o600);
     }
     if (after.configText !== loaded.configText) {
       try {
@@ -596,14 +600,14 @@ const store = (dir: string, configFile: string, loaded: Loaded, after: Loaded, a
         // Not written (no space, not allowed): take the mark off again, or the node could not restart
         if (nodesChange && fs.readFileSync(configFile, "utf8") === loaded.configText) {
           if (loaded.neighboursText === null) fs.rmSync(file);
-          else writeWhole(file, loaded.neighboursText, 0o640);
+          else writeWhole(file, loaded.neighboursText, 0o600);
         }
         throw e;
       }
     }
     if (nodesChange) {
       if (after.neighboursText === null) fs.rmSync(file);
-      else writeWhole(file, after.neighboursText, 0o640);
+      else writeWhole(file, after.neighboursText, 0o600);
     }
     for (const old of [...ids, id].slice(0, -KEEP_BACKUPS)) fs.rmSync(path.join(dir, BACKUP_DIR, `${old}.json`), { force: true });
     return id;
@@ -631,7 +635,7 @@ export interface ConfigDeps {
 
 export const defaultDeps = (): ConfigDeps => ({
   dir: process.cwd(),
-  uid: () => process.getuid?.(),
+  uid: () => process.geteuid?.(),
   interactive: !!process.stdin.isTTY && !!process.stdout.isTTY,
   confirm: (question) =>
     new Promise((resolve) => {
@@ -664,7 +668,7 @@ const readChangeFile = (file: string, uid: number | undefined): string => {
     if (!st.isFile() || st.nlink !== 1) refuse(`${file} is not a plain file with one link`);
     if (st.size > MAX_CHANGE_BYTES) refuse(`${file} is larger than ${MAX_CHANGE_BYTES} bytes`);
     if (uid !== undefined && st.uid !== uid && st.uid !== 0) refuse(`${file} is owned by another user`);
-    if (uid !== undefined && st.mode & 0o002) refuse(`${file} can be written by everyone`);
+    if (uid !== undefined && st.mode & 0o022) refuse(`${file} can be written by its group or by everyone: run "chmod go-w" on it first`);
     return fs.readFileSync(fd, "utf8");
   } finally {
     fs.closeSync(fd);
@@ -783,18 +787,42 @@ export const configCommand = async (args: string[], options: ConfigCommandOption
         before = load(configText, neighboursText);
       } catch (e: any) {
         say(`warning: ${e.message}`);
-        before = { config: {}, neighbours: { v: 1, names: {}, pending: [] }, configText, neighboursText };
+        // What can still be read of them
+        let config: any = {};
+        let neighbours: NeighboursFile = { v: 1, names: {}, pending: [] };
+        try {
+          config = load(configText, null).config;
+        } catch {
+          // Said above
+        }
+        try {
+          neighbours = parseNeighbours(neighboursText);
+        } catch {
+          // Said above
+        }
+        before = { config, neighbours, configText, neighboursText };
       }
       let backup: Backup | undefined;
       if (args[1]) backup = readBackup(dir, args[1]);
       else {
-        const ids = backupIds(dir);
-        const reached = ids.length ? readBackup(dir, ids[ids.length - 1]).of : undefined;
-        for (const id of ids.reverse()) {
+        let newest = true;
+        let reached: string | undefined;
+        for (const id of backupIds(dir).reverse()) {
           if (reached && id >= reached) continue;
-          const b = readBackup(dir, id);
+          let b: Backup;
+          let unfinished: boolean;
+          try {
+            b = readBackup(dir, id);
+            unfinished = !!parseNeighbours(b.neighbours).writing;
+          } catch {
+            say(`warning: backup ${id} is damaged and is skipped`);
+            continue;
+          }
+          if (newest) reached = b.of;
+          newest = false;
+          if (reached && id >= reached) continue;
           // One taken while an earlier change was unfinished is not a config to go back to
-          if (b.action !== "rollback" && !parseNeighbours(b.neighbours).writing && (b.config !== configText || b.neighbours !== neighboursText)) {
+          if (b.action !== "rollback" && !unfinished && (b.config !== configText || b.neighbours !== neighboursText)) {
             backup = b;
             break;
           }
@@ -804,6 +832,12 @@ export const configCommand = async (args: string[], options: ConfigCommandOption
       after = load(backup.config, backup.neighbours);
       if (before.config.host && (before.config.network ?? "") !== (after.config.network ?? "")) {
         refuse("that backup is from before (or after) this network's settings moved to the ledger, so it is not restored");
+      }
+      if (startsAlone(after) && !startsAlone(before)) {
+        refuse(
+          `backup ${backup.id} lists only this node, which would then start as a network of its own, so it is not restored. ` +
+            `Change the nodes with "activeledger config apply --local <file>", or correct a first setup with "activeledger config apply --setup <file>".`
+        );
       }
       wentTo = backup.id;
       say(`Going back to backup ${backup.id}.`);
@@ -855,6 +889,14 @@ export const configCommand = async (args: string[], options: ConfigCommandOption
       warnings.push("every other node needs the same change; add or remove one node at a time, and finish on all of them before the next");
       const all = quorum(after).all;
       if (all < 4) warnings.push(`with ${all} nodes the network may stop when one is down; four or more is safer`);
+    }
+    if (kind === "rollback") {
+      // A backup holds the whole file, so it can take back more than a change file can set
+      const own = ["host", "neighbourhood", "debug", "dashboard"];
+      const differ = [...new Set([...Object.keys(before.config), ...Object.keys(after.config)])].filter(
+        (k) => !own.includes(k) && JSON.stringify(before.config[k]) !== JSON.stringify(after.config[k])
+      );
+      if (differ.length) warnings.push(`this also changes ${differ.join(", ")}: every other node needs the same chain, consensus, build and security settings`);
     }
     for (const line of diff) say(line);
     for (const w of warnings) say(`warning: ${w}`);

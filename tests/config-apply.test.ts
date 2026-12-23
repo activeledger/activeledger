@@ -207,7 +207,11 @@ describe("config: apply, show-diff and rollback", () => {
   const setup = (doc: any = SETUP) => run(["apply"], { setup: write(doc, "setup.json") });
 
   // Root owns nothing here that the command would accept
-  before(function () { if (process.getuid?.() === 0) this.skip(); });
+  before(function () {
+    if (process.geteuid?.() !== 0) return;
+    console.warn("      NOTICE: the config command tests are skipped: they cannot run as root. Run them as another user.");
+    this.skip();
+  });
   beforeEach(() => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), "al-cfg-"));
     fs.writeFileSync(at(".identity"), JSON.stringify({ pub: { pkcs8pem: OWN.pub }, prv: { pkcs8pem: OWN.prv } }), { mode: 0o600 });
@@ -319,7 +323,9 @@ describe("config: apply, show-diff and rollback", () => {
     fs.linkSync(at("real.json"), at("hard.json"));
     expect((await run(["apply"], { setup: "hard.json" })).text).to.match(/one link/);
     fs.chmodSync(at(write(SETUP, "open.json")), 0o666);
-    expect((await run(["apply"], { setup: "open.json" })).text).to.match(/written by everyone/);
+    expect((await run(["apply"], { setup: "open.json" })).text).to.match(/written by its group or by everyone/);
+    fs.chmodSync(at(write(SETUP, "group.json")), 0o660);
+    expect((await run(["apply"], { setup: "group.json" })).text).to.match(/written by its group or by everyone/);
     expect((await run(["apply"], { setup: write(" ".repeat(65537), "big.json") })).text).to.match(/larger than/);
     expect(fs.readFileSync(at("config.json"), "utf8")).to.equal(before);
     expect(fs.existsSync(at(BACKUP_DIR))).to.equal(false);
@@ -369,7 +375,7 @@ describe("config: apply, show-diff and rollback", () => {
     expect(fs.existsSync(at("owner"))).to.equal(false);
     await setup();
     expect(fs.statSync(at("config.json")).mode & 0o777).to.equal(0o640);
-    expect(fs.statSync(at(NEIGHBOURS_FILE)).mode & 0o777).to.equal(0o640);
+    expect(fs.statSync(at(NEIGHBOURS_FILE)).mode & 0o777).to.equal(0o600);
     expect(fs.statSync(at(BACKUP_DIR)).mode & 0o777).to.equal(0o700);
     for (const f of fs.readdirSync(at(BACKUP_DIR))) expect(fs.statSync(at(path.join(BACKUP_DIR, f))).mode & 0o777).to.equal(0o600);
     expect(fs.readdirSync(dir).filter((f) => f.endsWith(".tmp"))).to.deep.equal([]);
@@ -400,6 +406,20 @@ describe("config: apply, show-diff and rollback", () => {
 
   it("rollback goes back one change at a time, and can itself be undone by id", async () => {
     const first = fs.readFileSync(at("config.json"), "utf8");
+    // A setup of one node: going back from it leaves a node that starts alone, as it did before
+    await setup(change({ op: "self", host: "10.0.0.11", port: 5260 }));
+    await local({ op: "neighbour.add", host: "10.0.0.12", port: 5260 });
+    let r = await run(["rollback"]);
+    expect(r.code, r.text).to.equal(0);
+    r = await run(["rollback"]);
+    expect(r.code, r.text).to.equal(0);
+    expect(fs.readFileSync(at("config.json"), "utf8")).to.equal(first);
+    expect(fs.existsSync(at(NEIGHBOURS_FILE))).to.equal(false);
+    expect((await run(["rollback"])).text).to.match(/no earlier config/);
+    for (const id of ["../../etc/passwd", "20000101T000000000Z"]) expect((await run(["rollback", id])).code).to.equal(1);
+  });
+
+  it("rollback never leaves a node that would start as a network of its own when it did not before", async () => {
     await setup();
     const second = fs.readFileSync(at("config.json"), "utf8");
     await local(key("10.0.0.12", LEEDS));
@@ -408,16 +428,57 @@ describe("config: apply, show-diff and rollback", () => {
     expect(r.code, r.text).to.equal(0);
     expect(fs.readFileSync(at("config.json"), "utf8")).to.equal(second);
     expect(read(NEIGHBOURS_FILE).pending).to.have.length(2);
-    r = await run(["rollback"]);
-    expect(r.code, r.text).to.equal(0);
-    expect(fs.readFileSync(at("config.json"), "utf8")).to.equal(first);
-    expect(fs.existsSync(at(NEIGHBOURS_FILE))).to.equal(false);
-    expect((await run(["rollback"])).text).to.match(/no earlier config/);
     const ids = fs.readdirSync(at(BACKUP_DIR)).sort().map((f) => f.slice(0, -5));
+    const refused = async (args: string[]) => {
+      const was = [fs.readFileSync(at("config.json"), "utf8"), fs.readFileSync(at(NEIGHBOURS_FILE), "utf8")];
+      const back = await run(args);
+      expect(back.code, back.text).to.equal(1);
+      expect(back.text).to.match(/network of its own, so it is not restored/);
+      expect([fs.readFileSync(at("config.json"), "utf8"), fs.readFileSync(at(NEIGHBOURS_FILE), "utf8")]).to.deep.equal(was);
+    };
+    // Waiting for keys, back to before the setup: by default and by id
+    await refused(["rollback"]);
+    await refused(["rollback", ids[0]]);
+    expect(startCheck(read("config.json"), dir).refuse).to.match(/key is missing/);
+    // The same with a config.json that cannot be read
+    const good = fs.readFileSync(at("config.json"), "utf8");
+    fs.writeFileSync(at("config.json"), "{broken");
+    await refused(["rollback", ids[0]]);
+    fs.writeFileSync(at("config.json"), good);
+    // Undone by id
     r = await run(["rollback", ids[2]]);
     expect(r.code, r.text).to.equal(0);
     expect(fs.readFileSync(at("config.json"), "utf8")).to.equal(third);
-    for (const id of ["../../etc/passwd", "20000101T000000000Z"]) expect((await run(["rollback", id])).code).to.equal(1);
+    // Every key in: nothing waits any more, and the first config is still refused
+    expect((await local(key("10.0.0.13", YORK))).code).to.equal(0);
+    expect(startCheck(read("config.json"), dir)).to.deep.equal({});
+    await refused(["rollback", ids[0]]);
+  });
+
+  it("rollback says when it takes back a setting every node must share, and not for debug", async () => {
+    await local({ op: "set", key: "debug", value: true });
+    expect((await run(["rollback"])).text).to.not.match(/every other node/);
+    await local({ op: "set", key: "debug", value: true });
+    // Changed by hand since the backup
+    const c = read("config.json");
+    fs.writeFileSync(at("config.json"), JSON.stringify({ ...c, build: 1, consensus: { reached: 90 } }));
+    const r = await run(["rollback"]);
+    expect(r.code, r.text).to.equal(0);
+    expect(r.text).to.match(/also changes build, consensus: every other node needs the same/);
+  });
+
+  it("the default rollback skips a damaged backup and says so", async () => {
+    const first = fs.readFileSync(at("config.json"), "utf8");
+    await local({ op: "set", key: "debug", value: true });
+    await local({ op: "set", key: "debug", value: false });
+    const newest = fs.readdirSync(at(BACKUP_DIR)).sort().pop()!;
+    fs.writeFileSync(at(path.join(BACKUP_DIR, newest)), "{");
+    // Something else to go back from
+    fs.writeFileSync(at("config.json"), JSON.stringify({ ...read("config.json"), debug: true }));
+    const r = await run(["rollback"]);
+    expect(r.code, r.text).to.equal(0);
+    expect(r.text).to.contain(`backup ${newest.slice(0, -5)} is damaged and is skipped`);
+    expect(fs.readFileSync(at("config.json"), "utf8")).to.equal(first);
   });
 
   it("rollback works when config.json is damaged, and refuses a damaged backup or one from before an assert", async () => {
