@@ -267,6 +267,58 @@ describe("HybridApi", () => {
       expect(b.contracts).to.deep.equal(["c1"]);
       expect(b.cursor).to.equal("umid:1000,u1");
     });
+
+    it("answers bootstraps within CONTRACTS_TTL_MS from one scan, with the cursor read before it", async () => {
+      let clock = 10_000;
+      const { api, db, events } = make({}, [], () => clock);
+      db.put({ _id: "setup", network: true });
+      db.put({ _id: "c1", namespace: "ns", contract: {}, compiled: {} });
+      events.put({ _id: "umid:1000,u1" });
+      let scans = 0;
+      const allDocs = db.allDocs.bind(db);
+      db.allDocs = async (o: any) => {
+        if (o.include_docs) scans++;
+        return allDocs(o);
+      };
+      const [a, b] = await Promise.all([api.bootstrap(), api.bootstrap()]);
+      expect(scans).to.equal(1);
+      expect(a.contracts).to.deep.equal(["c1"]);
+      expect(b.contracts).to.deep.equal(["c1"]);
+      // A contract written now is in the next scan; until then the cursor
+      // given is the one read before the scan, so the feed carries it
+      db.put({ _id: "c2", namespace: "ns", contract: {}, compiled: {} });
+      events.put({ _id: "umid:2000,u2" });
+      clock += HybridApi.CONTRACTS_TTL_MS - 1;
+      const cached = await api.bootstrap();
+      expect(cached.contracts).to.deep.equal(["c1"]);
+      expect(cached.cursor).to.equal("umid:1000,u1");
+      expect(scans).to.equal(1);
+      clock += 1;
+      const fresh = await api.bootstrap();
+      expect(fresh.contracts).to.deep.equal(["c1", "c2"]);
+      expect(fresh.cursor).to.equal("umid:2000,u2");
+      expect(scans).to.equal(2);
+      // The setup document is read every time
+      db.put({ _id: "setup", network: "changed" });
+      expect((await api.bootstrap()).setup.network).to.equal("changed");
+    });
+
+    it("does not keep a scan that failed", async () => {
+      let clock = 10_000;
+      const { api, db } = make({}, [], () => clock);
+      db.put({ _id: "c1", namespace: "ns", contract: {}, compiled: {} });
+      const allDocs = db.allDocs.bind(db);
+      let fail = true;
+      db.allDocs = async (o: any) => {
+        if (o.include_docs && fail) throw new Error("store busy");
+        return allDocs(o);
+      };
+      let err: any;
+      await api.bootstrap().catch((e) => (err = e));
+      expect(err?.message).to.equal("store busy");
+      fail = false;
+      expect((await api.bootstrap()).contracts).to.deep.equal(["c1"]);
+    });
   });
 });
 
