@@ -42,7 +42,7 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
 
 $Dir = Join-Path $env:ProgramData 'Activeledger'
 $Manifest = Join-Path $Dir 'dashboard-install.manifest'
-$Known = @('agent.json', 'update.json')
+$Known = @('agent.json', 'update.json', 'setup.json')
 
 if ($Uninstall) {
   if ($Config -ne '' -or $ConfigSha256 -ne '') { Fail '-Uninstall takes no config' }
@@ -74,7 +74,7 @@ Write-Output 'Compare it with the one the wizard showed before you go on.'
 try { $text = (New-Object Text.UTF8Encoding($false, $true)).GetString($bytes) } catch { Fail 'the config is not UTF-8' }
 try { $c = $text | ConvertFrom-Json } catch { Fail 'the config is not JSON' }
 
-$keys = @('v', 'release', 'os', 'expires', 'expectHost', 'nodeDir', 'nodeUser', 'name', 'ownerLabel', 'components', 'claimHash', 'listen', 'tls', 'windows', 'thresholds', 'updates', 'profile')
+$keys = @('v', 'release', 'os', 'expires', 'expectHost', 'nodeDir', 'nodeUser', 'name', 'ownerLabel', 'components', 'claimHash', 'listen', 'tls', 'windows', 'thresholds', 'updates', 'profile', 'setup')
 $have = @($c.PSObject.Properties.Name)
 foreach ($k in $have) { if ($keys -cnotcontains $k) { Fail "unknown key config.$k" } }
 foreach ($k in $keys) { if ($have -cnotcontains $k) { Fail "missing config.$k" } }
@@ -158,6 +158,11 @@ if ($wantUpdater) {
   $files['update.json'] = ($u | ConvertTo-Json -Depth 8)
 }
 
+if ($null -ne $c.setup) {
+  if ($c.setup.v -ne 1 -or $c.setup.kind -cne 'activeledger.config-change') { Fail 'setup is not a config change file' }
+  $files['setup.json'] = ($c.setup | ConvertTo-Json -Depth 8)
+}
+
 # Folders and files are created with their final ACL: Administrators and
 # SYSTEM only, nothing inherited. Nothing is written before that ACL is set.
 # This uses the .NET Framework overloads of Windows PowerShell 5.1.
@@ -238,4 +243,9 @@ Write-Output 'Next steps'
 Write-Output "Only the configuration was written, in $Dir. No package was installed and no service registered:"
 Write-Output 'running the agent or the updater as a Windows service is not supported or tested in this release.'
 Write-Output 'Run the dashboard agent on a Linux host (see the guide: Turn it on), or by hand at your own risk.'
+if ($null -ne $c.setup) {
+  Write-Output 'To give the node its address and settings: copy setup.json to the node folder, then there, as the node''s own user, run'
+  Write-Output '  activeledger --setup-only'
+  Write-Output '  activeledger config apply --setup setup.json'
+}
 Write-Output "Node $($c.name), owner $($c.ownerLabel). config sha256 $got, expires $($c.expires)"

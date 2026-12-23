@@ -392,6 +392,91 @@
     return n >= lo && n <= hi ? n : null;
   }
 
+  // ---------- the node's own setup ----------
+
+  /** The node also uses port-1 (its store) and port+1 (the stream between nodes) */
+  function nodePort(v) {
+    return /^[1-9]/.test(String(v)) ? intIn(v, 2, 65534) : null;
+  }
+
+  /** An IPv4 address another node can be told: not every address at once (0.0.0.0) */
+  function isNodeAddress(s) {
+    return !!parseIPv4(s) && s !== "0.0.0.0";
+  }
+
+  /** Other nodes, one per line: ip[:port] [name]. Returns { nodes } or { error } naming the line */
+  function nodeLines(text) {
+    var nodes = [], seen = {};
+    var lines = String(text || "").split(/\r\n|\r|\n/);
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i].trim();
+      if (!line) continue;
+      var where = "line " + (i + 1) + ": ";
+      var m = /^([^\s:]+)(?::([^\s]*))?(?:[ \t]+(.+))?$/.exec(line);
+      if (!m || !isNodeAddress(m[1])) return { error: where + "start with an IPv4 address, such as 10.0.0.12 or 10.0.0.12:5260 leeds" };
+      var port = m[2] === undefined ? 5260 : nodePort(m[2]);
+      if (port === null) return { error: where + "the port is a whole number from 2 to 65534" };
+      if (m[3] !== undefined && !isLabel(m[3])) return { error: where + "a name is 1 to 64 letters, digits, spaces, dots, _ or -" };
+      if (seen[m[1] + ":" + port]) return { error: where + m[1] + ":" + port + " is listed twice" };
+      seen[m[1] + ":" + port] = true;
+      nodes.push(m[3] === undefined ? { host: m[1], port: port } : { host: m[1], port: port, name: m[3] });
+      if (nodes.length > 50) return { error: "at most 50 other nodes" };
+    }
+    return { nodes: nodes };
+  }
+
+  /** The least number of yes votes that reaches the percentage, as the node counts it */
+  function votesNeeded(nodes, percent) {
+    for (var v = 1; v < nodes; v++) if ((v / nodes) * 100 >= percent) return v;
+    return nodes;
+  }
+
+  /**
+   * The change file `activeledger config apply --setup` reads, from the
+   * answers. The command checks it again; keys of the other nodes are not
+   * known yet, so each is added without one. Adds to errors when it cannot.
+   */
+  function buildSetup(a, withUpdater, errors) {
+    if (!isNodeAddress(a.nodeAddress)) errors.nodeAddress = "the IPv4 address the other nodes reach this node on, such as 10.0.0.11";
+    var port = nodePort(a.nodePort);
+    if (port === null) errors.nodePort = "a whole number from 2 to 65534";
+    var other = nodeLines(a.otherNodes);
+    if (other.error) errors.otherNodes = other.error;
+    else if (other.nodes.some(function (n) { return n.host === a.nodeAddress && n.port === port; })) errors.otherNodes = "this node is in the list: list only the others";
+    else if (other.nodes.some(function (n) { return n.host.indexOf("127.") !== 0; }) && a.nodeAddress && a.nodeAddress.indexOf("127.") === 0) {
+      errors.nodeAddress = "other machines cannot reach a 127.x address: give this node's network address";
+    }
+    var chain = null;
+    if (a.purpose === "test") chain = 1;
+    else if (a.purpose === "production") {
+      chain = typeof a.chainId === "string" && /^[1-9][0-9]{0,9}$/.test(a.chainId) ? Number(a.chainId) : null;
+      if (chain === null || chain < 2 || chain > 2147483647) errors.chainId = "a whole number from 2 to 2147483647, the same on every node (1 is for test networks)";
+    } else errors.purpose = "choose test or production";
+    var reached = intIn(a.consensus, 51, 100);
+    if (reached === null) errors.consensus = "a whole number from 51 to 100";
+    if (typeof a.dashboardOn !== "boolean") errors.dashboardOn = "yes or no";
+    var agentPort = intIn(a.port, 1, 65535);
+    if (port !== null && agentPort !== null && Math.abs(agentPort - port) <= 1 && !errors.nodePort) {
+      errors.nodePort = "the node uses " + (port - 1) + " to " + (port + 1) + ", and the dashboard is on " + agentPort + ": change one of them";
+    }
+    if (other.error) return null;
+    var ops = [
+      { op: "self", host: a.nodeAddress, port: port },
+      { op: "set", key: "chain.id", value: chain },
+      { op: "set", key: "consensus.reached", value: reached },
+    ];
+    if (a.dashboardOn) {
+      ops.push({ op: "set", key: "dashboard.enabled", value: true });
+      if (withUpdater) ops.push({ op: "set", key: "dashboard.agentShare", value: VARLIB + "/agent-share" });
+    }
+    other.nodes.forEach(function (n) {
+      var op = { op: "neighbour.add", host: n.host, port: n.port };
+      if (n.name !== undefined) op.name = n.name;
+      ops.push(op);
+    });
+    return { v: 1, kind: "activeledger.config-change", ops: ops };
+  }
+
   // ---------- the config ----------
 
   /** The answers a fresh page starts with */
@@ -401,6 +486,14 @@
       nodeDir: "/var/lib/activeledger/node",
       nodeUser: "activeledger",
       name: "",
+      nodeSetup: "new",
+      nodeAddress: "",
+      nodePort: "5260",
+      otherNodes: "",
+      purpose: "production",
+      chainId: "",
+      consensus: "60",
+      dashboardOn: true,
       components: "agent",
       hostnames: "",
       addresses: "",
@@ -522,6 +615,13 @@
       }
     }
 
+    // Only an installer release that knows the key is sent it
+    var setup = null;
+    if (RELEASE.setup) {
+      if (a.nodeSetup === "new") setup = buildSetup(a, !!withUpdater && !win, errors);
+      else if (a.nodeSetup !== "existing") errors.nodeSetup = "choose whether to set the node up";
+    }
+
     if (a.expectHost && !isHostname(a.expectHost)) errors.expectHost = "a host name (lower case) or empty";
     if (typeof a.dryRun !== "boolean") errors.dryRun = "yes or no";
     var expires;
@@ -530,33 +630,33 @@
     if (!isSha256(opts.claimHash)) errors.claim = "no claim code yet";
 
     if (Object.keys(errors).length) return { errors: errors };
-    return {
-      config: {
-        v: 1,
-        release: RELEASE.version,
-        os: a.os,
-        expires: expires,
-        expectHost: a.expectHost || "",
-        nodeDir: a.nodeDir,
-        nodeUser: a.nodeUser,
-        name: a.name,
-        ownerLabel: a.ownerLabel,
-        components: components,
-        claimHash: opts.claimHash,
-        listen: { host: a.listenHost, port: port },
-        tls: {
-          mode: mode,
-          hostnames: hostnames,
-          addresses: addresses,
-          certFile: mode === "files" ? a.certFile : "",
-          keyFile: mode === "files" ? a.keyFile : "",
-        },
-        windows: WINDOW_PRESETS[a.windowPreset] ? { timezone: a.timezone, windows: WINDOW_PRESETS[a.windowPreset] } : null,
-        thresholds: a.thresholds,
-        updates: updates,
-        profile: profile,
+    var config = {
+      v: 1,
+      release: RELEASE.version,
+      os: a.os,
+      expires: expires,
+      expectHost: a.expectHost || "",
+      nodeDir: a.nodeDir,
+      nodeUser: a.nodeUser,
+      name: a.name,
+      ownerLabel: a.ownerLabel,
+      components: components,
+      claimHash: opts.claimHash,
+      listen: { host: a.listenHost, port: port },
+      tls: {
+        mode: mode,
+        hostnames: hostnames,
+        addresses: addresses,
+        certFile: mode === "files" ? a.certFile : "",
+        keyFile: mode === "files" ? a.keyFile : "",
       },
+      windows: WINDOW_PRESETS[a.windowPreset] ? { timezone: a.timezone, windows: WINDOW_PRESETS[a.windowPreset] } : null,
+      thresholds: a.thresholds,
+      updates: updates,
+      profile: profile,
     };
+    if (RELEASE.setup) config.setup = setup;
+    return { config: config };
   }
 
   /** Canonical JSON, its base64 and its sha256 */
@@ -601,6 +701,27 @@
     return { command: sh, url: url, b64: enc.b64, sha256: enc.sha256, json: enc.json };
   }
 
+  /** The node's part of the summary, from its change file */
+  function describeSetup(setup) {
+    var get = function (key) {
+      var op = setup.ops.filter(function (o) { return o.op === "set" && o.key === key; })[0];
+      return op && op.value;
+    };
+    var self = setup.ops.filter(function (o) { return o.op === "self"; })[0];
+    var others = setup.ops.filter(function (o) { return o.op === "neighbour.add"; });
+    var n = others.length + 1;
+    var items = [
+      "Address " + self.host + ":" + self.port + ". Open " + self.port + " and " + (self.port + 1) + " between the nodes; " + (self.port - 1) + " is the node's store and stays on this host.",
+      "chain.id " + get("chain.id") + (get("chain.id") === 1 ? " (test)" : "") + ": the same on every node, and fixed at the first start.",
+      "Consensus " + get("consensus.reached") + "%: " + votesNeeded(n, get("consensus.reached")) + " of " + n + (n === 1 ? " node" : " nodes") + " must agree.",
+      others.length
+        ? "Other nodes, waiting for their public keys: " + others.map(function (o) { return (o.name ? o.name + " " : "") + o.host + ":" + o.port; }).join(", ") + "."
+        : "No other nodes: this node is a complete network of one and commits transactions alone.",
+      get("dashboard.enabled") ? "Turns the dashboard on in the node." : "Leaves the dashboard off in the node.",
+    ];
+    return { items: items, waiting: others.length > 0, dashboard: !!get("dashboard.enabled") };
+  }
+
   /** A readable list of what the installer will do with this config: [{ title, items: [text] }] */
   function summary(config, dryRun) {
     var out = [];
@@ -609,6 +730,7 @@
     var updater = config.components.indexOf("updater") >= 0;
     var v = config.release;
     var t = THRESHOLDS[config.thresholds];
+    var setup = config.setup ? describeSetup(config.setup) : null;
     var url = installerUrl(config.os, v);
     var first = [
       "Downloads " + url + " over HTTPS and runs it only when its sha256 is " + (config.os === "windows" ? RELEASE.ps1.sha256 : RELEASE.sh.sha256) + ".",
@@ -621,9 +743,10 @@
     if (config.os === "windows") {
       add("Windows: configuration only", [
         "Writes agent.json" + (updater ? " and update.json" : "") + " under %ProgramData%\\Activeledger, readable by Administrators and SYSTEM only, and a manifest of what it wrote.",
+      ].concat(setup ? ["Writes setup.json, this node's address and settings, for you to apply as the node's user with activeledger config apply --setup."] : [], [
         "Prints the next steps.",
         "It does not install Node packages, users or services: running the agent or the updater as a Windows service is not supported or tested in this release.",
-      ]);
+      ]));
     } else {
       var users = ["Creates the system user al-agent (no home, no login shell) if it is missing.", "Checks that the node user " + config.nodeUser + " exists."];
       add("Users", users);
@@ -638,6 +761,12 @@
         dirs.push(VARLIB + "/agent-share al-agent:al-agent 0755", "/opt/activeledger " + config.nodeUser + " 0755", VARLIB + "/update " + config.nodeUser + " 0700");
       }
       add("Folders", dirs);
+      if (setup) {
+        add("The node's config, written as " + config.nodeUser + " (never as root)", [
+          "Runs activeledger --setup-only in " + config.nodeDir + " when it has no config.json yet. The engine must be installed already.",
+          "Runs activeledger config apply --setup there. It refuses a node that already has ledger data, and keeps a backup in config-backups/.",
+        ].concat(setup.items));
+      }
       var pk = [];
       if (agent || updater) pk.push("Checks that Node.js 24 or later is on PATH.");
       if (agent) pk.push("@activeledger/activeagent@" + v + ", sha512 checked against the pin in the installer, installed with npm install -g --ignore-scripts.");
@@ -679,10 +808,12 @@
           : "Claim at https://" + config.tls.hostnames[0] + ":" + config.listen.port + "/ as " + config.ownerLabel + " with the claim code.");
         if (config.tls.mode === "local-ca") next.push("Trust the agent's CA on each device after comparing its fingerprint with tls-info on the host.");
       }
-      next.push("Set \"dashboard\": {\"enabled\": true, \"agentShare\": \"" + VARLIB + "/agent-share\"} in the node's config.json yourself.");
+      if (setup && setup.waiting) next.push("Add the public key of each other node with activeledger config apply --local. The node does not start until every one is in.");
+      if (setup) next.push("Start the node.");
+      if (!setup || !setup.dashboard) next.push("Set \"dashboard\": {\"enabled\": true, \"agentShare\": \"" + VARLIB + "/agent-share\"} in the node's config.json yourself.");
       add("Next steps (printed at the end)", next);
       add("It will not", [
-        "Edit the node's config.json, its key or its data.",
+        setup ? "Write the node's config.json itself (the node's own command does, as its user), or touch its key or its data." : "Edit the node's config.json, its key or its data.",
         "Start, stop or restart the node.",
         "Open a firewall port, or send anything anywhere except the downloads above.",
         "Enable the updater.",
@@ -740,6 +871,8 @@
     isSignerKey: isSignerKey,
     isTimezone: isTimezone,
     pemKeys: pemKeys,
+    nodeLines: nodeLines,
+    votesNeeded: votesNeeded,
     expiryFor: expiryFor,
     expiryOk: expiryOk,
     defaults: defaults,

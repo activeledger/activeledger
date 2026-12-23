@@ -8,7 +8,9 @@
 # The config comes from the install wizard. The installer checks it, then makes
 # the agent's user and folders, installs the pinned npm packages, writes the
 # agent's (and the updater's) config and systemd units, and starts the agent.
-# It never edits the node's own config or data. Every change it makes is
+# For a new node it also runs the engine's own `config apply --setup`, as the
+# node's user, to give the node its address and settings; the installer itself
+# never writes the node's config or data. Every change it makes is
 # recorded in /var/lib/activeledger/.dashboard-install/manifest, and
 # --uninstall removes only what is recorded there.
 set -eu
@@ -88,7 +90,8 @@ LOG="$P/var/log/activeledger-dashboard-install.log"
 MDIR="$P/var/lib/activeledger/.dashboard-install"
 MF="$MDIR/manifest"
 WORK=$(mktemp -d)
-trap 'rm -rf "$WORK"' EXIT
+SETUP_DIR=
+trap 'rm -rf "$WORK" ${SETUP_DIR:+"$SETUP_DIR"}' EXIT
 CHANGED=0
 
 logline() {
@@ -461,7 +464,7 @@ const signers = (list, where) => {
 };
 const threshold = (t, n, where) => { if (!Number.isInteger(t) || t < 1 || t > n) fail(`${where} must be a whole number from 1 to ${n}`); return t; };
 
-shape(c, "config", ["v", "release", "os", "expires", "expectHost", "nodeDir", "nodeUser", "name", "ownerLabel", "components", "claimHash", "listen", "tls", "windows", "thresholds", "updates", "profile"]);
+shape(c, "config", ["v", "release", "os", "expires", "expectHost", "nodeDir", "nodeUser", "name", "ownerLabel", "components", "claimHash", "listen", "tls", "windows", "thresholds", "updates", "profile", "setup"]);
 if (c.v !== 1) fail("config v must be 1");
 if (typeof c.release !== "string" || !/^\d+\.\d+\.\d+$/.test(c.release)) fail("config release must be x.y.z");
 if (c.os !== "linux") fail(`this config is for ${String(c.os).slice(0, 16)}, not linux`);
@@ -520,6 +523,18 @@ if (c.profile !== null) {
   profileSigners = signers(c.profile.signers, "profile.signers");
   threshold(c.profile.threshold, profileSigners.length, "profile.threshold");
 }
+// The node's own setup: `config apply --setup` checks every field; here only
+// that it is that file, and that it does nothing but a first setup
+if (c.setup !== null) {
+  shape(c.setup, "setup", ["v", "kind", "ops"]);
+  if (c.setup.v !== 1 || c.setup.kind !== "activeledger.config-change") fail("setup is not a config change file");
+  if (!Array.isArray(c.setup.ops) || c.setup.ops.length < 1 || c.setup.ops.length > 64) fail("setup.ops must list 1 to 64 operations");
+  c.setup.ops.forEach((o, i) => {
+    if (!isObj(o) || !["self", "set", "neighbour.add"].includes(o.op)) fail(`setup.ops[${i}] is not a setup operation`);
+    if (o.op !== "set" && !ipv4(o.host)) fail(`setup.ops[${i}].host must be an IPv4 address`);
+    if (o.op !== "set" && (!Number.isInteger(o.port) || o.port < 2 || o.port > 65534)) fail(`setup.ops[${i}].port must be a whole number from 2 to 65534`);
+  });
+}
 if (wantUpdater !== (c.updates !== null)) fail("updates must be set exactly when the updater is a component");
 if (c.profile !== null && !wantUpdater) fail("profile needs the updater");
 
@@ -548,8 +563,10 @@ const check = (p, what, needDir) => {
   }
 };
 check(c.nodeDir, "a folder", true);
-check(c.nodeDir + "/config.json", "a file", false);
-check(c.nodeDir + "/.identity", "a file", false);
+if (c.setup === null) {
+  check(c.nodeDir + "/config.json", "a file", false);
+  check(c.nodeDir + "/.identity", "a file", false);
+}
 const nodeUid = run("id", ["-u", c.nodeUser]);
 if (!nodeUid || !/^\d+$/.test(nodeUid)) fail(`user ${c.nodeUser} does not exist`);
 const nodeGroup = run("id", ["-gn", c.nodeUser]);
@@ -628,10 +645,14 @@ if (wantUpdater) {
   if (c.profile) out("profile.url", c.profile.url);
 }
 
+if (c.setup) out("setup.json", json(c.setup));
+const setOp = (key) => c.setup !== null && c.setup.ops.some((o) => o.op === "set" && o.key === key && o.value === true);
+const others = c.setup === null ? 0 : c.setup.ops.filter((o) => o.op === "neighbour.add").length;
+
 const steps = ["Next steps", ""];
 let k = 1;
 const add = (s) => steps.push(`${k++}. ${s}`);
-add(`In the node's config.json, as ${c.nodeUser}, set:\n   "dashboard": ${wantUpdater ? `{"enabled": true, "agentShare": "/var/lib/activeledger/agent-share"}` : `{"enabled": true}`}\n   then restart the node. This installer never edits the node's config or data.`);
+if (!setOp("dashboard.enabled")) add(`In the node's config.json, as ${c.nodeUser}, set:\n   "dashboard": ${wantUpdater ? `{"enabled": true, "agentShare": "/var/lib/activeledger/agent-share"}` : `{"enabled": true}`}\n   then ${c.setup ? "start" : "restart"} the node.`);
 if (wantAgent) {
   if (tlsOn) {
     if (c.tls.mode === "local-ca") add("Trust the agent's CA on each device you sign in from: export it with\n   sudo -u al-agent activeagent tls-ca-export --config /etc/activeledger/agent.json --format mobileconfig|der|pem --out <file>\n   move it by a channel you control, and before you trust it compare its SHA-256 fingerprint with the\n   'CA SHA-256 fingerprint' line of tls-info (printed below). See the guide: Reaching it from another device.");
@@ -642,25 +663,27 @@ if (wantAgent) {
   }
 }
 if (wantUpdater) add("The updater is installed but not enabled: it needs the node's id and an approver pinned after the claim.\n   Set nodeId in /etc/activeledger/update.json, pin your passkey (guide: Updates, 'Pin who may approve'),\n   set \"enabled\": true, then: sudo systemctl enable --now activeupdate");
+if (others) add(`Give each other node's owner this node's entry ("Copy our entry" in the dashboard, or "self" in\n   ${c.nodeDir}/owner/config.public.json) and add theirs: as ${c.nodeUser}, in ${c.nodeDir}, run\n   activeledger config apply --local <file>\n   The guide shows the file (Install with one command, 'Adding the other nodes' keys').\n   The node does not start until the keys of all ${others} other nodes are in.`);
+if (c.setup) add(`Start the node, as ${c.nodeUser}, in ${c.nodeDir}. This installer does not start it.`);
 steps.push("", `Node ${c.name}, owner ${c.ownerLabel}. The install log is /var/log/activeledger-dashboard-install.log.`, "");
 out("next-steps.txt", steps.join("\n"));
 
 const v = {
   NODE_DIR: c.nodeDir, NODE_USER: c.nodeUser, NODE_GROUP: nodeGroup, WANT_AGENT: wantAgent ? 1 : 0, WANT_UPDATER: wantUpdater ? 1 : 0,
-  LOW_PORT: lowPort ? 1 : 0, TLS_ON: tlsOn ? 1 : 0, PROFILE: c.profile ? 1 : 0, PROFILE_SHA: c.profile ? c.profile.sha256 : "none",
+  LOW_PORT: lowPort ? 1 : 0, TLS_ON: tlsOn ? 1 : 0, SETUP: c.setup ? 1 : 0, PROFILE: c.profile ? 1 : 0, PROFILE_SHA: c.profile ? c.profile.sha256 : "none",
   NPM_ROOT: npmRoot, NODE_BIN: nodeBin, EXPIRES: c.expires,
 };
 out("vars", Object.entries(v).map(([key, val]) => `${key}=${val}\n`).join(""));
 process.stdout.write(`config ok: node ${c.name}, owner ${c.ownerLabel}, components ${c.components.join("+")}, ${host}:${port}, tls ${c.tls.mode}, expires ${c.expires}\n`);
 NODE
 
-NODE_DIR='' NODE_USER='' NODE_GROUP='' WANT_AGENT='' WANT_UPDATER='' LOW_PORT='' TLS_ON='' PROFILE='' PROFILE_SHA='' NPM_ROOT='' NODE_BIN='' EXPIRES=''
+NODE_DIR='' NODE_USER='' NODE_GROUP='' WANT_AGENT='' WANT_UPDATER='' SETUP='' LOW_PORT='' TLS_ON='' PROFILE='' PROFILE_SHA='' NPM_ROOT='' NODE_BIN='' EXPIRES=''
 while IFS='=' read -r k v; do
   case $v in *[!A-Za-z0-9._/:-]*) die "unexpected value from the config check" ;; esac
   case $k in
     NODE_DIR) NODE_DIR=$v ;; NODE_USER) NODE_USER=$v ;; NODE_GROUP) NODE_GROUP=$v ;;
     WANT_AGENT) WANT_AGENT=$v ;; WANT_UPDATER) WANT_UPDATER=$v ;; LOW_PORT) LOW_PORT=$v ;; TLS_ON) TLS_ON=$v ;;
-    PROFILE) PROFILE=$v ;; PROFILE_SHA) PROFILE_SHA=$v ;; NPM_ROOT) NPM_ROOT=$v ;; NODE_BIN) NODE_BIN=$v ;; EXPIRES) EXPIRES=$v ;;
+    SETUP) SETUP=$v ;; PROFILE) PROFILE=$v ;; PROFILE_SHA) PROFILE_SHA=$v ;; NPM_ROOT) NPM_ROOT=$v ;; NODE_BIN) NODE_BIN=$v ;; EXPIRES) EXPIRES=$v ;;
     *) die "unexpected output from the config check" ;;
   esac
 done < "$WORK/stage/vars"
@@ -669,6 +692,28 @@ S="$WORK/stage"
 
 [ "$DRY" = 1 ] && say "Dry run: nothing is changed. These are the steps a real run would take."
 logline "+ $(ts) install start, config sha256 $got"
+
+# The node's own command, run as the node's user in the node's folder
+as_node() {
+  (cd "$P$NODE_DIR" && umask 027 && exec runuser -u "$NODE_USER" -- "$NODE_BIN" "$ENGINE" "$@") < /dev/null
+}
+ENGINE=
+if [ "$SETUP" = 1 ]; then
+  check_node_dir
+  ENGINE="$NPM_ROOT/@activeledger/activeledger/lib/index.js"
+  if [ ! -f "$ENGINE" ]; then
+    en=$(command -v activeledger || true)
+    [ -n "$en" ] || die "the engine is not installed: npm install -g @activeledger/activeledger@$AL_RELEASE_VERSION, then run this again"
+    ENGINE=$(realpath -e -- "$en") || die "cannot resolve $en"
+  fi
+  # Before anything is changed: an engine from before this command cannot do the setup
+  if [ "$DRY" = 0 ]; then
+    case "$(as_node help config 2>&1 || true)" in
+      *"Usage: activeledger config "*) ;;
+      *) die "the installed engine has no config command, or $NODE_USER cannot run it: install @activeledger/activeledger@$AL_RELEASE_VERSION first" ;;
+    esac
+  fi
+fi
 
 # The agent's user
 if getent passwd al-agent >/dev/null 2>&1; then
@@ -698,6 +743,32 @@ if [ "$WANT_AGENT" = 1 ]; then
   else
     step "chmod o+x $NODE_DIR"
     [ "$DRY" = 1 ] || fix_obj "$P$NODE_DIR" - - +x dir 0
+  fi
+fi
+if [ "$SETUP" = 1 ]; then
+  if [ ! -e "$P$NODE_DIR/config.json" ] || [ ! -e "$P$NODE_DIR/.identity" ]; then
+    step "run activeledger --setup-only in $NODE_DIR as $NODE_USER"
+    if [ "$DRY" = 0 ]; then
+      as_node --setup-only > "$WORK/setup-only.log" 2>&1 || { cat "$WORK/setup-only.log" >&2; die "activeledger --setup-only failed"; }
+    fi
+  fi
+  if [ "$DRY" = 1 ]; then
+    step "run activeledger config apply --setup in $NODE_DIR as $NODE_USER, with this file"
+    cat "$S/setup.json"
+  else
+    # A folder of root's that only the node's group may read, removed at the end
+    SETUP_DIR=$(mktemp -d /tmp/al-setup.XXXXXXXX)
+    cat "$S/setup.json" > "$SETUP_DIR/setup.json"
+    chown root:"$NODE_GROUP" "$SETUP_DIR" "$SETUP_DIR/setup.json"
+    chmod 0640 "$SETUP_DIR/setup.json"
+    chmod 0750 "$SETUP_DIR"
+    as_node config apply --setup "$SETUP_DIR/setup.json" --yes > "$WORK/apply.log" 2>&1 || { cat "$WORK/apply.log" >&2; die "the node's setup was not applied. If this node is already set up, choose 'Already set up' in the wizard"; }
+    if grep -q "already applied" "$WORK/apply.log"; then
+      same "the node's config in $NODE_DIR (this setup is already applied)"
+    else
+      step "ran activeledger config apply --setup in $NODE_DIR as $NODE_USER"
+      cat "$WORK/apply.log"
+    fi
   fi
 fi
 if [ "$WANT_UPDATER" = 1 ]; then

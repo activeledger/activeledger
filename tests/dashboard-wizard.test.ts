@@ -1,8 +1,11 @@
 import { expect } from "chai";
 import "mocha";
 import * as crypto from "crypto";
+import * as fs from "fs";
 import * as path from "path";
 import { execFileSync } from "child_process";
+import { parseChange } from "../packages/activeledger/src/cli/config";
+import { votesNeeded } from "../packages/activeledger/src/cli/configcheck";
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const W = require(path.join(__dirname, "../docs/guide/dashboard/wizard/wizard.js"));
@@ -350,6 +353,105 @@ describe("Install wizard: the config", () => {
     const r = W.plan(linux({ os: "macos" }), { now: NOW, claimHash: HASH });
     expect(r.command).to.equal(undefined);
     expect(r.errors.os).to.match(/not supported/);
+  });
+});
+
+describe("Install wizard: the node's setup", () => {
+  // A release whose installer takes config.setup; 5.17.0 and before do not
+  before(() => { W.RELEASE.setup = true; });
+  after(() => { delete W.RELEASE.setup; });
+  const answers = { nodeAddress: "10.0.0.11", otherNodes: "10.0.0.12 leeds\n\n 10.0.0.13:5300 york two \n10.0.0.14", chainId: "7" };
+  const build = (over: Record<string, unknown> = {}) => W.buildConfig(linux({ ...answers, ...over }), { now: NOW, claimHash: HASH });
+
+  it("a release that does not take it is not sent it, and asks nothing about it", () => {
+    delete W.RELEASE.setup;
+    try {
+      expect(build({ nodeAddress: "" }).config).to.not.have.property("setup");
+    } finally {
+      W.RELEASE.setup = true;
+    }
+  });
+
+  it("makes a change file the command accepts, with every node kept without a key", () => {
+    const { config, errors } = build({ consensus: "67" });
+    expect(errors).to.equal(undefined);
+    expect(config.setup).to.deep.equal({
+      v: 1, kind: "activeledger.config-change",
+      ops: [
+        { op: "self", host: "10.0.0.11", port: 5260 },
+        { op: "set", key: "chain.id", value: 7 },
+        { op: "set", key: "consensus.reached", value: 67 },
+        { op: "set", key: "dashboard.enabled", value: true },
+        { op: "neighbour.add", host: "10.0.0.12", port: 5260, name: "leeds" },
+        { op: "neighbour.add", host: "10.0.0.13", port: 5300, name: "york two" },
+        { op: "neighbour.add", host: "10.0.0.14", port: 5260 },
+      ],
+    });
+    // Through the canonical JSON the installer hands over
+    const doc = JSON.stringify(JSON.parse(W.encodeConfig(config).json).setup);
+    expect(parseChange(doc, "setup").ops).to.have.length(7);
+    const both = build({ components: "both", catalogUrl: "https://x/c", updateSigners: pem(), purpose: "test", chainId: "" }).config.setup;
+    expect(both.ops).to.deep.include({ op: "set", key: "dashboard.agentShare", value: "/var/lib/activeledger/agent-share" });
+    expect(both.ops).to.deep.include({ op: "set", key: "chain.id", value: 1 });
+    expect(() => parseChange(JSON.stringify(both), "setup")).to.not.throw();
+    expect(build({ dashboardOn: false, otherNodes: "" }).config.setup.ops).to.have.length(3);
+  });
+
+  it("an existing node gets no setup", () => {
+    expect(build({ nodeSetup: "existing", nodeAddress: "", chainId: "" }).config.setup).to.equal(null);
+  });
+
+  it("refuses each bad answer against its field", () => {
+    const cases: [Record<string, unknown>, string][] = [
+      [{ nodeAddress: "" }, "nodeAddress"], [{ nodeAddress: "node.lan" }, "nodeAddress"], [{ nodeAddress: "::1" }, "nodeAddress"], [{ nodeAddress: "0.0.0.0" }, "nodeAddress"], [{ nodeAddress: "127.0.0.1" }, "nodeAddress"],
+      [{ nodePort: "1" }, "nodePort"], [{ nodePort: "65535" }, "nodePort"], [{ nodePort: "5264" }, "nodePort"], [{ port: "5261" }, "nodePort"],
+      [{ otherNodes: "leeds 10.0.0.12" }, "otherNodes"], [{ otherNodes: "10.0.0.12:" }, "otherNodes"], [{ otherNodes: "10.0.0.12:x" }, "otherNodes"], [{ otherNodes: "10.0.0.12 a;b" }, "otherNodes"],
+      [{ otherNodes: "10.0.0.12\n10.0.0.12:5260" }, "otherNodes"], [{ otherNodes: "10.0.0.11" }, "otherNodes"], [{ otherNodes: Array.from({ length: 51 }, (_, i) => `10.0.1.${i}`).join("\n") }, "otherNodes"],
+      [{ purpose: "x" }, "purpose"], [{ chainId: "" }, "chainId"], [{ chainId: "1" }, "chainId"], [{ chainId: "2147483648" }, "chainId"], [{ chainId: "07" }, "chainId"],
+      [{ consensus: "50" }, "consensus"], [{ consensus: "101" }, "consensus"], [{ consensus: "60%" }, "consensus"], [{ dashboardOn: "yes" }, "dashboardOn"], [{ nodeSetup: "x" }, "nodeSetup"],
+    ];
+    for (const [over, field] of cases) {
+      const r = build(over);
+      expect(r.config, JSON.stringify(over)).to.equal(undefined);
+      expect(r.errors, JSON.stringify(over)).to.have.property(field);
+    }
+    for (const f of ["nodeAddress", "nodePort", "chainId", "consensus"]) for (const s of HOSTILE) expect(build({ [f]: s }).errors, f + JSON.stringify(s)).to.have.property(f);
+  });
+
+  it("the page and the node agree on addresses, ports, names and votes", () => {
+    for (const host of ["10.0.0.1", "255.255.255.255", "010.0.0.1", "10.0.0", "0.0.0.0", "a.b", "1.2.3.256"]) {
+      for (const port of ["2", "1", "65534", "65535", "0", "5260", "052"]) {
+        for (const name of ["leeds", "a b", "\u4e2d", "x".repeat(65), "a/b"]) {
+          const op = { op: "neighbour.add", host, port, name };
+          let node = true;
+          try {
+            parseChange(JSON.stringify({ v: 1, kind: "activeledger.config-change", ops: [op] }), "local");
+          } catch {
+            node = false;
+          }
+          expect(!W.nodeLines(`${host}:${port} ${name}`).error, `${host}:${port} ${name}`).to.equal(node);
+        }
+      }
+    }
+    for (let n = 1; n < 40; n++) for (const p of [51, 60, 67, 75, 100]) expect(W.votesNeeded(n, p)).to.equal(votesNeeded(n, p));
+  });
+
+  it("keeps the addresses inside the base64, and the summary says what happens", () => {
+    for (const os of ["linux", "windows"]) {
+      const r = W.plan(linux({ ...answers, os, ...(os === "windows" ? { nodeDir: "C:\\activeledger\\node" } : {}) }), { now: NOW, claimHash: HASH });
+      expect(r.errors).to.equal(undefined);
+      for (const m of ["10.0.0.11", "10.0.0.12", "leeds"]) expect(r.command.replace(r.b64, "")).to.not.contain(m);
+      const text = JSON.stringify(r.summary);
+      if (os === "windows") expect(text).to.contain("setup.json");
+      else for (const s of ["never as root", "leeds 10.0.0.12:5260", "3 of 4 nodes must agree", "does not start until every one is in", "chain.id 7"]) expect(text, s).to.contain(s);
+    }
+  });
+
+  it("every field of the page has its error line, and the page still allows no connection", () => {
+    const html = fs.readFileSync(path.join(__dirname, "../docs/guide/dashboard/wizard/index.html"), "utf8");
+    for (const f of ["nodeAddress", "nodePort", "otherNodes", "chainId", "consensus"]) expect(html, f).to.include(`data-f="${f}"`).and.include(`id="e-${f}"`);
+    expect(html).to.include("connect-src 'none'").and.include("default-src 'none'").and.include("form-action 'none'");
+    for (const f of ["wizard.js", "ui.js"]) expect(fs.readFileSync(path.join(__dirname, "../docs/guide/dashboard/wizard", f), "utf8")).to.not.match(/\bfetch\(|XMLHttpRequest|WebSocket|sendBeacon|EventSource/);
   });
 });
 

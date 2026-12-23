@@ -35,6 +35,18 @@ const baseConfig = (): any => ({
   thresholds: "one",
   updates: { catalogUrl: "https://releases.example/catalog.json", signers: [{ id: "r1", key: KEY }], threshold: 1, firstInstall: true },
   profile: null,
+  setup: null,
+});
+const SETUP = () => ({
+  v: 1,
+  kind: "activeledger.config-change",
+  ops: [
+    { op: "self", host: "10.0.0.11", port: 5260 },
+    { op: "set", key: "chain.id", value: 7 },
+    { op: "set", key: "consensus.reached", value: 60 },
+    { op: "set", key: "dashboard.enabled", value: true },
+    { op: "neighbour.add", host: "10.0.0.12", port: 5260, name: "leeds" },
+  ],
 });
 const encode = (c: any, raw?: string) => {
   const json = raw ?? JSON.stringify(canon(c));
@@ -65,7 +77,7 @@ esac`,
   disable) rm -f "$SHIM_STATE/on-$3" ;;
   *) : ;;
 esac`,
-  runuser: `echo "tls-info from the shim"`,
+  runuser: `case "$1 $2 $3" in "-u activeledger --") shift 3; exec "$@" ;; *) echo "tls-info from the shim" ;; esac`,
   npm: `if [ "$1 $2 $3 $4 $5 $6" = "--userconfig /dev/null --globalconfig /dev/null --registry https://registry.npmjs.org/" ]; then shift 6
 elif [ "$1 $2 $3 $4" = "--userconfig /dev/null --registry https://registry.npmjs.org/" ] && [ -n "\${SHIM_NPM_ROOT_CONFIGURED:-}" ]; then shift 4
   case "$1" in root) echo "$SHIM_NPM_ROOT_CONFIGURED" ;; uninstall) rm -rf "$SHIM_NPM_ROOT_CONFIGURED/$4" ;; esac; exit 0
@@ -223,11 +235,14 @@ describe("dashboard installer (install.sh)", function () {
 
   it("accepts the configs the wizard makes (wizard.js plan)", () => {
     const wizFile = path.join(repo, "docs/guide/dashboard/wizard/wizard.js");
+    delete require.cache[require.resolve(wizFile)];
     const W = require(wizFile);
+    // As make-installer-release stamps it beside this installer
+    W.RELEASE.setup = true;
     const pem = crypto.generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString();
     const cases: Record<string, any>[] = [
-      { tlsMode: "off", components: "both", catalogUrl: "https://releases.example/catalog.json", updateSigners: pem, windowPreset: "weekdays", thresholds: "two" },
-      { tlsMode: "local-ca", components: "agent", listenHost: "192.168.1.10", port: "443", hostnames: "node.lan", addresses: "192.168.1.10" },
+      { tlsMode: "off", components: "both", catalogUrl: "https://releases.example/catalog.json", updateSigners: pem, windowPreset: "weekdays", thresholds: "two", nodeAddress: "10.0.0.11", otherNodes: "10.0.0.12 leeds", chainId: "7" },
+      { nodeSetup: "existing", tlsMode: "local-ca", components: "agent", listenHost: "192.168.1.10", port: "443", hostnames: "node.lan", addresses: "192.168.1.10" },
     ];
     for (const extra of cases) {
       const a = { ...W.defaults("Europe/London"), name: "Node A", ...extra };
@@ -323,6 +338,14 @@ describe("dashboard installer (install.sh)", function () {
         refuse((c) => (c.expectHost = `x${h}`), /expectHost is not a lower-case host name/);
       });
     }
+    it("a setup that is not a first setup", () => {
+      for (const damage of [
+        (s: any) => (s.kind = "x"), (s: any) => (s.ops = []), (s: any) => (s.extra = 1), (s: any) => s.ops.push({ op: "neighbour.remove", host: "10.0.0.1", port: 5260 }),
+        (s: any) => (s.ops[0].host = "$(id)"), (s: any) => (s.ops[0].port = "5260"),
+      ]) {
+        refuse((c) => { c.setup = SETUP(); damage(c.setup); }, /setup/);
+      }
+    });
     it("other bad fields", () => {
       refuse((c) => (c.nodeDir = "/var/lib/../etc"), /nodeDir/);
       refuse((c) => (c.nodeUser = "root"), /nodeUser/);
@@ -459,6 +482,87 @@ describe("dashboard installer (install.sh)", function () {
   });
 });
 
+describe("dashboard installer: setting the node up", function () {
+  this.timeout(60000);
+  const ENGINE = path.join(repo, "packages/activeledger");
+  const node = "var/lib/activeledger/node";
+  const world = (engine = true) => {
+    const w = makeWorld();
+    const s = stamp(w);
+    expect(s.status, s.err).to.equal(0);
+    for (const f of ["config.json", ".identity"]) fs.rmSync(path.join(w.root, node, f));
+    if (engine) {
+      fs.mkdirSync(path.join(w.npmRoot, "@activeledger"), { recursive: true });
+      fs.symlinkSync(ENGINE, path.join(w.npmRoot, "@activeledger/activeledger"));
+    }
+    return { ...w, script: path.join(s.dir, "activeledger-dashboard-install.sh"), at: (p: string) => path.join(w.root, p) };
+  };
+  const args = (setup: any) => {
+    const c = baseConfig();
+    c.components = ["agent"];
+    c.updates = null;
+    c.setup = setup;
+    const e = encode(c);
+    return ["--config", e.b64, "--config-sha256", e.sha];
+  };
+
+  it("runs the engine's own commands as the node's user, and a second run changes nothing", function () {
+    if (process.getuid?.() === 0) this.skip();
+    const w = world();
+    const r = w.run(w.script, args(SETUP()));
+    expect(r.status, r.err + r.out).to.equal(0);
+    const calls = fs.readFileSync(w.log, "utf8").split("\n").filter((l) => l.startsWith("runuser -u activeledger"));
+    expect(calls.map((l) => l.split("lib/index.js ")[1].replace(/\S*al-setup\S*/, "FILE"))).to.deep.equal(["help config", "--setup-only", "config apply --setup FILE --yes"]);
+    const c = JSON.parse(fs.readFileSync(w.at(`${node}/config.json`), "utf8"));
+    expect(c).to.deep.include({ host: "10.0.0.11:5260", chain: { id: 7 }, dashboard: { enabled: true } });
+    expect(c.neighbourhood).to.have.length(1);
+    expect(fs.statSync(w.at(`${node}/config.json`)).mode & 0o007).to.equal(0);
+    expect(JSON.parse(fs.readFileSync(w.at(`${node}/owner/neighbours.json`), "utf8")).pending).to.deep.equal([{ host: "10.0.0.12", port: "5260" }]);
+    expect(JSON.parse(fs.readFileSync(w.at(`${node}/owner/config.public.json`), "utf8")).self).to.deep.include({ host: "10.0.0.11", port: "5260" });
+    expect(r.out).to.include("does not start until the keys of all 1 other nodes are in").and.not.include("In the node's config.json, as");
+    expect(fs.readdirSync("/tmp").filter((f) => f.startsWith("al-setup."))).to.deep.equal([]);
+    const r2 = w.run(w.script, args(SETUP()));
+    expect(r2.status, r2.err).to.equal(0);
+    expect(r2.out).to.include("this setup is already applied").and.include("Everything was already in place");
+  });
+
+  it("a dry run says what it would run and runs nothing of the node's", () => {
+    const w = world();
+    const before = snapshot(w.root);
+    const r = w.run(w.script, [...args(SETUP()), "--dry-run"]);
+    expect(r.status, r.err).to.equal(0);
+    expect(r.out).to.include("would run activeledger --setup-only").and.include("would run activeledger config apply --setup").and.include('"10.0.0.12"');
+    expect(snapshot(w.root)).to.deep.equal(before);
+    expect(fs.readFileSync(w.log, "utf8")).to.not.include("runuser");
+  });
+
+  it("changes nothing without an engine that has the command", () => {
+    const none = world(false);
+    const before = snapshot(path.join(none.root, "etc"));
+    let r = none.run(none.script, args(SETUP()), { PATH: `${path.join(none.tmp, "shim")}:/usr/bin:/bin:${path.dirname(process.execPath)}` });
+    expect(r.status).to.equal(1);
+    expect(r.err).to.match(/engine is not installed|no config command/);
+    const old = world(false);
+    fs.mkdirSync(path.join(old.npmRoot, "@activeledger/activeledger/lib"), { recursive: true });
+    fs.writeFileSync(path.join(old.npmRoot, "@activeledger/activeledger/lib/index.js"), `console.log('Unknown command "config"');`);
+    r = old.run(old.script, args(SETUP()));
+    expect(r.status).to.equal(1);
+    expect(r.err).to.match(/no config command/);
+    expect(snapshot(path.join(none.root, "etc"))).to.deep.equal(before);
+    expect(fs.existsSync(path.join(old.state, "al-agent"))).to.equal(false);
+  });
+
+  it("stops when the node already has a ledger", function () {
+    if (process.getuid?.() === 0) this.skip();
+    const w = world();
+    fs.mkdirSync(w.at(`${node}/.ds/activeledger`), { recursive: true });
+    const r = w.run(w.script, args(SETUP()));
+    expect(r.status).to.equal(1);
+    expect(r.err).to.include("already has ledger data").and.include("Already set up");
+    expect(fs.existsSync(w.at("etc/activeledger/agent.json"))).to.equal(false);
+  });
+});
+
 describe("dashboard installer: no path can be swapped under it", function () {
   this.timeout(60000);
   const real = () => {
@@ -551,6 +655,11 @@ describe("dashboard installer (install.ps1, static checks only: pwsh is not inst
     expect(ps).to.match(/Assert-AdminOnly \$f\n/);
     expect(ps).to.include("UNTESTED: this script has never been run on a real Windows host");
   });
+  it("writes the node's setup file for the owner to apply, and removes it again", () => {
+    expect(ps).to.include("$files['setup.json'] = ($c.setup | ConvertTo-Json -Depth 8)");
+    expect(ps).to.include("activeledger config apply --setup setup.json");
+    expect(ps).to.include("$Known = @('agent.json', 'update.json', 'setup.json')");
+  });
   it("never evaluates strings and registers no service", () => {
     expect(ps).not.to.match(/Invoke-Expression|\biex\b|New-Service|sc\.exe|Start-Process/i);
     expect(ps).to.include("not supported or tested");
@@ -577,7 +686,7 @@ describe("make-installer-release", function () {
     for (const [, f, h] of rows) expect(sha256(fs.readFileSync(path.join(s.dir, f))), f).to.equal(h);
     const wiz = fs.readFileSync(path.join(s.dir, "activeledger-dashboard-wizard.js"), "utf8");
     const rel = JSON.parse(/\/\*RELEASE-BEGIN\*\/(.*?)\/\*RELEASE-END\*\//.exec(wiz)![1]);
-    expect(rel).to.deep.equal({ version: V, stamped: true, sh: { sha256: sha256(sh), sig: false }, ps1: { sha256: rows.find((m) => m[1].endsWith(".ps1"))![2], sig: false }, signerPem: "" });
+    expect(rel).to.deep.equal({ version: V, stamped: true, setup: true, sh: { sha256: sha256(sh), sig: false }, ps1: { sha256: rows.find((m) => m[1].endsWith(".ps1"))![2], sig: false }, signerPem: "" });
     const html = fs.readFileSync(path.join(s.dir, "activeledger-dashboard-wizard.html"), "utf8");
     expect(html).not.to.match(/<script[^>]*src=/);
     const inline = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);

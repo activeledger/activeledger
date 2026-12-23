@@ -162,7 +162,7 @@ export const parseChange = (text: string, source: ChangeSource): ConfigChange =>
       if (!setting.check(entry.value)) refuse(`${where}: ${key} must be ${setting.expects}`);
       return { op: "set", key, value: entry.value };
     }
-    if (!isIPv4(entry.host)) refuse(`${where}: host must be an IPv4 address (names and IPv6 cannot be used for a node yet)`);
+    if (!isIPv4(entry.host) || entry.host === "0.0.0.0") refuse(`${where}: host must be an IPv4 address (names and IPv6 cannot be used for a node yet)`);
     if (nodePort(entry.port) === undefined) refuse(`${where}: port must be a whole number from 2 to 65534`);
     const at = { host: entry.host as string, port: String(entry.port) };
     const readKey = (field: "identity" | "attest"): PublicKeyEntry | undefined => {

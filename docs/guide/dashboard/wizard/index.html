@@ -103,7 +103,7 @@ pre.cmd { background: var(--bg); border: 1px solid var(--line); border-radius: 8
   <p class="strip bad" id="unstamped" hidden>No installer release yet: this command is a preview and the installer will refuse it.</p>
   <section class="card">
     <h2>Set up the dashboard on a node</h2>
-    <p>Answer the questions, then copy one command and run it on the node's host. The installer adds the dashboard agent (and, if you want, the updater) next to a node that is already installed and running. <span id="relver" class="muted"></span></p>
+    <p>Answer the questions, then copy one command and run it on the node's host. The installer adds the dashboard agent (and, if you want, the updater) next to a node. <span id="relver" class="muted"></span></p>
     <p class="small muted">This page makes no network calls: nothing you type leaves the browser. To check the page, compare its sha256 with the one published for each release, or open the single-file copy <span class="mono">activeledger-dashboard-wizard.html</span> from the release, which works offline.</p>
   </section>
 
@@ -128,7 +128,7 @@ pre.cmd { background: var(--bg); border: 1px solid var(--line); border-radius: 8
         <label class="field" for="f-nodeDir">Node folder</label>
         <input class="input mono" id="f-nodeDir" data-f="nodeDir" autocomplete="off" autocapitalize="off" spellcheck="false">
         <p class="err" id="e-nodeDir"></p>
-        <p class="hint">The folder holding the node's config.json and .identity. The node must be installed and run once first.</p>
+        <p class="hint" id="hint-folder"></p>
         <label class="field" for="f-nodeUser">Node user</label>
         <input class="input mono" id="f-nodeUser" data-f="nodeUser" autocomplete="off" autocapitalize="off" spellcheck="false">
         <p class="err" id="e-nodeUser"></p>
@@ -142,6 +142,52 @@ pre.cmd { background: var(--bg); border: 1px solid var(--line); border-radius: 8
           <button type="button" data-v="both">Both</button>
         </div>
         <p class="err" id="e-components"></p>
+      </section>
+
+      <section class="card" id="nodesetup" hidden>
+        <h2>The node's network</h2>
+        <div class="seg" role="group" aria-label="The node's config" data-seg="nodeSetup">
+          <button type="button" data-v="new">Set this node up</button>
+          <button type="button" data-v="existing">Already set up</button>
+        </div>
+        <p class="err" id="e-nodeSetup"></p>
+        <div id="newnode">
+          <div class="pair">
+            <div>
+              <label class="field" for="f-nodeAddress">This node's IPv4 address</label>
+              <input class="input mono" id="f-nodeAddress" data-f="nodeAddress" placeholder="10.0.0.11" autocomplete="off" autocapitalize="off" spellcheck="false">
+              <p class="err" id="e-nodeAddress"></p>
+            </div>
+            <div>
+              <label class="field" for="f-nodePort">Port</label>
+              <input class="input mono" id="f-nodePort" data-f="nodePort" inputmode="numeric" autocomplete="off">
+              <p class="err" id="e-nodePort"></p>
+            </div>
+          </div>
+          <p class="hint">The address the other nodes reach this one on. They also use the next port up; the port below is the node's own store.</p>
+          <label class="field" for="f-otherNodes">Other nodes, one on each line: address, port if not 5260, and a name if you like</label>
+          <textarea class="input" id="f-otherNodes" data-f="otherNodes" placeholder="10.0.0.12 leeds&#10;10.0.0.13:5260 york" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+          <p class="err" id="e-otherNodes"></p>
+          <p class="hint">Their public keys are added later. Until every one is in, the node does not start: alone, it would be a network of its own.</p>
+          <span class="field" id="l-purpose">What the network is for</span>
+          <div class="seg" role="group" aria-labelledby="l-purpose" data-seg="purpose">
+            <button type="button" data-v="production">Production</button>
+            <button type="button" data-v="test">Test</button>
+          </div>
+          <p class="err" id="e-purpose"></p>
+          <div id="chainbox">
+            <label class="field" for="f-chainId">Chain id: any number from 2 up, the same on every node</label>
+            <input class="input mono" id="f-chainId" data-f="chainId" inputmode="numeric" autocomplete="off">
+            <p class="err" id="e-chainId"></p>
+          </div>
+          <p class="hint">The chain id cannot be changed once the node has started. Test networks use 1.</p>
+          <label class="field" for="f-consensus">Consensus: percentage of nodes that must agree, the same on every node</label>
+          <input class="input mono" id="f-consensus" data-f="consensus" inputmode="numeric" autocomplete="off">
+          <p class="err" id="e-consensus"></p>
+          <p class="hint" id="hint-votes"></p>
+          <label class="check"><input type="checkbox" id="f-dashboardOn" data-f="dashboardOn"> Turn the dashboard on in the node</label>
+          <p class="hint">Everything else keeps the node's defaults. The addresses are inside the command you copy, so share it only with people who may see them. To join a network that is already running, use its chain id and consensus, and check that <span class="mono">build</span> is the same on every node.</p>
+        </div>
       </section>
 
       <section class="card">
