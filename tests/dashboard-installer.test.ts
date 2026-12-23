@@ -518,12 +518,12 @@ describe("dashboard installer: setting the node up", function () {
     expect(c.neighbourhood).to.have.length(1);
     expect(fs.statSync(w.at(`${node}/config.json`)).mode & 0o007).to.equal(0);
     expect(JSON.parse(fs.readFileSync(w.at(`${node}/owner/neighbours.json`), "utf8")).pending).to.deep.equal([{ host: "10.0.0.12", port: "5260" }]);
-    expect(JSON.parse(fs.readFileSync(w.at(`${node}/owner/config.public.json`), "utf8")).self).to.deep.include({ host: "10.0.0.11", port: "5260" });
+    expect(r.out).to.include('{"op":"neighbour.key","identity":{"type":"rsa","public":"-----BEGIN PUBLIC KEY-----');
     expect(r.out).to.include("does not start until the keys of all 1 other nodes are in").and.not.include("In the node's config.json, as");
     expect(fs.readdirSync("/tmp").filter((f) => f.startsWith("al-setup."))).to.deep.equal([]);
     const r2 = w.run(w.script, args(SETUP()));
     expect(r2.status, r2.err).to.equal(0);
-    expect(r2.out).to.include("this setup is already applied").and.include("Everything was already in place");
+    expect(r2.out).to.include('{"op":"neighbour.key"').and.include("this setup is already applied").and.include("Everything was already in place");
   });
 
   it("a dry run says what it would run and runs nothing of the node's", () => {

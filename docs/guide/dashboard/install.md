@@ -190,9 +190,9 @@ A node that lists only itself is a complete network and commits transactions alo
 
 On each node:
 
-1. Get the node's own entry. With the dashboard claimed, press **Copy our entry** on the Entry tab; it works before the node's first start. On the host, it is `self` in `owner/config.public.json`.
+1. Take the node's own entry from the end of the installer's output: the line that starts `{"op":"neighbour.key"`. Run the same command again to see it again. (**Copy our entry** in the dashboard gives the same keys and address, but only once the node is running.)
 2. Give it to the owner of every other node. The entry holds public keys and an address, nothing secret, but it must arrive unchanged: use a channel you both trust, and compare the key hash by another one.
-3. Make a file, `keys.json`, with one operation for each entry you were given: the entry as it is, with `"op": "neighbour.key"` added.
+3. Make a file, `keys.json`, with each line you were given in `ops`. An entry from **Copy our entry** needs `"op": "neighbour.key"` added.
 
     ```json
     {

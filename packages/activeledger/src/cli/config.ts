@@ -684,6 +684,13 @@ export const configCommand = async (args: string[], options: ConfigCommandOption
   const say = (text: string): void => {
     if (!json) out.log(text);
   };
+  // This node's entry as the operation the other nodes apply: public keys and its address
+  const ownOp = (config: any): any => ({ op: "neighbour.key", ...nodesOf(config).find((n) => at(n) === config.host) });
+  const sayOwn = (config: any): void => {
+    if (nodesOf(config).length + parseNeighbours(readOptional(path.join(dir, NEIGHBOURS_FILE))).pending.length < 2) return;
+    out.log("For the other nodes: add this to the ops of their change files, so they have this node's public key:");
+    out.log(JSON.stringify(ownOp(config)));
+  };
   try {
     const action = args[0];
     if (!["apply", "show-diff", "validate", "rollback"].includes(action) || args.length > 2) refuse(USAGE);
@@ -797,8 +804,11 @@ export const configCommand = async (args: string[], options: ConfigCommandOption
       if (change.node && change.node !== fingerprint(own)) refuse("this change is for another node");
       if (source === "setup") {
         if (before.neighbours.setup?.sha256 === change.sha256 && !before.neighbours.writing) {
-          if (json) out.log(JSON.stringify({ applied: false, unchanged: true }));
-          else out.log("This setup is already applied: nothing changed.");
+          if (json) out.log(JSON.stringify({ applied: false, unchanged: true, entry: ownOp(before.config) }));
+          else {
+            out.log("This setup is already applied: nothing changed.");
+            sayOwn(before.config);
+          }
           return Cli.ExitCode.OK;
         }
         if (before.config.network) refuse("this node's network is on the ledger, so it cannot be set up again");
@@ -849,22 +859,13 @@ export const configCommand = async (args: string[], options: ConfigCommandOption
     const backup = store(dir, configFile, before, after, kind, wentTo);
 
     const running = nodeRunning(dir);
-    if (after.config.dashboard?.enabled === true && !running) {
-      // So the dashboard can show this node's entry, to copy to the others, before the first start
-      try {
-        const { writePublicConfig } = require("@activeledger/activeagent");
-        const target = after.config.dashboard.publicConfig ?? "owner/config.public.json";
-        writePublicConfig(after.config, path.resolve(dir, target));
-      } catch (e: any) {
-        say(`warning: the dashboard's copy of the public config was not written: ${e.message}`);
-      }
-    }
     const start = startCheck(after.config, dir);
-    if (json) out.log(JSON.stringify({ applied: true, backup, needs: running ? "restart" : "none", diff, warnings, waiting: start.refuse }));
+    if (json) out.log(JSON.stringify({ applied: true, backup, needs: running ? "restart" : "none", diff, warnings, waiting: start.refuse, ...(kind === "setup" ? { entry: ownOp(after.config) } : {}) }));
     else {
       out.log(`Written. The config from before is backup ${backup}.`);
       if (running) out.log('Restart needed: the running node still uses the old config. Run "activeledger restart".');
       if (start.refuse) out.log(start.refuse);
+      if (kind === "setup") sayOwn(after.config);
     }
     return Cli.ExitCode.OK;
   } catch (e: any) {

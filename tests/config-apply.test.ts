@@ -482,12 +482,13 @@ describe("config: apply, show-diff and rollback", () => {
     }
   });
 
-  it("with the dashboard on, the entry to copy is there before the first start", async () => {
-    const doc = structuredClone(SETUP);
-    doc.ops.push({ op: "set", key: "dashboard.enabled", value: true });
-    const r = await setup(doc);
-    expect(r.code, r.text).to.equal(0);
-    expect(read("owner/config.public.json").self).to.deep.include({ host: "10.0.0.11", port: "5260" });
+  it("a setup prints this node's entry as the operation the other nodes apply, and prints it again", async () => {
+    for (const r of [await setup(), await setup()]) {
+      const op = JSON.parse(r.text.split("\n").pop()!);
+      expect(op).to.deep.equal({ op: "neighbour.key", ...read("config.json").neighbourhood[0] });
+      expect(() => parseChange(JSON.stringify(change(op)), "local")).to.not.throw();
+      expect(r.text).to.not.contain("PRIVATE");
+    }
   });
 
   it("a dashboard change id, a missing file name and unknown words are refused", async () => {

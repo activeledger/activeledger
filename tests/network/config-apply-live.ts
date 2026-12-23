@@ -48,6 +48,7 @@ async function main(): Promise<boolean> {
   try {
     report.phase("Three nodes set up from their addresses, with the wizard's files");
     Wizard.RELEASE.setup = true;
+    const setups: string[] = [];
     for (const [i, dir] of dirs.entries()) {
       fs.mkdirSync(dir, { recursive: true });
       const built = Wizard.buildConfig(
@@ -71,15 +72,16 @@ async function main(): Promise<boolean> {
       const applied = cli(i, "config", "apply", "--setup", "setup.json", "--yes");
       check(first.code === 0 && applied.code === 0 && read(i, "config.json").chain.id === 77, `node ${i}: setup applied, chain 77`);
       if (applied.code) report.info(applied.text);
+      setups.push(applied.text);
     }
 
     report.phase("A node waiting for keys does not start");
     const refused = cli(0);
     check(refused.code === 1 && /public key is missing for york from 0 \(127\.0\.0\.1:8220\), hull from 0/.test(refused.text), "node 0 exits 1 and names both nodes");
-    // The entry the dashboard shows for copying, written before the first start
-    const entries = dirs.map((_, i) => read(i, "owner/config.public.json").self);
+    // What the setup printed for the other nodes' owners
+    const entries = setups.map((text) => JSON.parse(text.split("\n").find((l) => l.startsWith('{"op":"neighbour.key"'))!));
     const addKeys = (i: number, from: number[]) => {
-      const ops = from.map((j) => ({ op: "neighbour.key", ...entries[j] }));
+      const ops = from.map((j) => entries[j]);
       fs.writeFileSync(path.join(dirs[i], "keys.json"), JSON.stringify({ v: 1, kind: "activeledger.config-change", ops }), { mode: 0o600 });
       return cli(i, "config", "apply", "--local", "keys.json", "--yes");
     };

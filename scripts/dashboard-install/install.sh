@@ -663,7 +663,7 @@ if (wantAgent) {
   }
 }
 if (wantUpdater) add("The updater is installed but not enabled: it needs the node's id and an approver pinned after the claim.\n   Set nodeId in /etc/activeledger/update.json, pin your passkey (guide: Updates, 'Pin who may approve'),\n   set \"enabled\": true, then: sudo systemctl enable --now activeupdate");
-if (others) add(`Give each other node's owner this node's entry ("Copy our entry" in the dashboard, or "self" in\n   ${c.nodeDir}/owner/config.public.json) and add theirs: as ${c.nodeUser}, in ${c.nodeDir}, run\n   activeledger config apply --local <file>\n   The guide shows the file (Install with one command, 'Adding the other nodes' keys').\n   The node does not start until the keys of all ${others} other nodes are in.`);
+if (others) add(`Give each other node's owner this node's entry (printed above, starting {"op":"neighbour.key"; run this\n   installer again to see it again) and add theirs: as ${c.nodeUser}, in ${c.nodeDir}, run\n   activeledger config apply --local <file>\n   The guide shows the file (Install with one command, 'Adding the other nodes' keys').\n   The node does not start until the keys of all ${others} other nodes are in.`);
 if (c.setup) add(`Start the node, as ${c.nodeUser}, in ${c.nodeDir}. This installer does not start it.`);
 steps.push("", `Node ${c.name}, owner ${c.ownerLabel}. The install log is /var/log/activeledger-dashboard-install.log.`, "");
 out("next-steps.txt", steps.join("\n"));
@@ -767,8 +767,8 @@ if [ "$SETUP" = 1 ]; then
       same "the node's config in $NODE_DIR (this setup is already applied)"
     else
       step "ran activeledger config apply --setup in $NODE_DIR as $NODE_USER"
-      cat "$WORK/apply.log"
     fi
+    cat "$WORK/apply.log"
   fi
 fi
 if [ "$WANT_UPDATER" = 1 ]; then
