@@ -71,7 +71,7 @@ Paste it into the other node's `neighbourhood` to add this one. See [Nodes, cons
 Volatile data is what a stream keeps outside the ledger's consensus. It can be private to the node. By default the dashboard blocks it everywhere: in the Explorer, in the Live feed, in the audit log, and in any request whose path or query names it. The full list, and who enforces it in each mode, is in [Keeping volatile data off the dashboard](security.md#keeping-volatile-data-off-the-dashboard).
 
 - Volatile rows and database names are taken out of Explorer answers. They are not counted: a count would say whether a volatile document exists.
-- Volatile streams are left out of the Live feed.
+- Live rows that name volatile data (a stream a commit wrote, an event's name, contract or phase, a resend target) are blocked, in both modes: the row is not shown, nothing stands in its place, and it is not counted.
 - A request that names volatile data is refused with 403.
 
 To show it, set `"dashboard": { "exposeVolatile": true }` in the node's `config.json` and restart or reload the node. It then works only while **all** of these hold:

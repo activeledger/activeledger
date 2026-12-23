@@ -23,6 +23,7 @@
 
 
 import { createHash, createHmac, timingSafeEqual } from "crypto";
+import { ContractScope } from "./contractscope";
 
 /**
  * The agent's read-only view of the node's store (docs/design/2026-12-22-node-store-view.md):
@@ -131,4 +132,26 @@ export const fillPage = async (
     over = 1;
   }
   return rows;
+};
+
+/** Longest Live label, resend target or stream name kept whole */
+export const LIVE_ROW_TEXT = 512;
+
+/**
+ * Whether a Live row is kept back while volatile data is not exposed,
+ * decided on the row as the store sent it, before anything is cut or left
+ * out: its id, a label, the resend target or any stream it wrote names
+ * volatile data, or a resend target or stream name is too long to keep
+ * whole (treated as volatile, so a commit is never sent without one of its
+ * streams). The same check on the node (store view) and in the agent's
+ * direct mode, so a row is blocked the same way in both.
+ */
+export const liveRowVolatile = (id: string, doc: any): boolean => {
+  const names = (v: unknown) => typeof v === "string" && ContractScope.mentionsVolatileSquashed(v);
+  if (names(id)) return true;
+  if (!doc || typeof doc !== "object") return false;
+  if (["name", "event", "contract", "phase", "to"].some((k) => names(doc[k]))) return true;
+  if (typeof doc.to === "string" && doc.to.length > LIVE_ROW_TEXT) return true;
+  const streams = doc.revsOut && typeof doc.revsOut === "object" ? Object.keys(doc.revsOut) : [];
+  return streams.some((s) => s.length > LIVE_ROW_TEXT || names(s));
 };

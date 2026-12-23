@@ -226,7 +226,6 @@ $("live-tree").addEventListener("click", (e) => {
     ["Phase", c.phase],
     ["Votes", c.votes ? `${c.votes.yes} yes, ${c.votes.no} no` : ""],
     ["Streams", (c.streams || []).join(", ")],
-    ["Volatile streams hidden", c.hiddenVolatile],
     ["Sent again as", c.to],
     ["Note", c.note],
   ]);

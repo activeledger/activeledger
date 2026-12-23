@@ -26,7 +26,7 @@ import * as fs from "fs";
 import * as http from "http";
 import * as https from "https";
 import { randomBytes } from "crypto";
-import { ContractScope, StoreViewAuth, fillPage } from "@activeledger/activeutilities";
+import { ContractScope, StoreViewAuth, fillPage, liveRowVolatile, LIVE_ROW_TEXT } from "@activeledger/activeutilities";
 
 /** The store client calls the view uses, and no others: it cannot write */
 export interface StoreViewDb {
@@ -336,7 +336,7 @@ export const STOREVIEW_LIVE_RETRY_MS = 3000;
 export const STOREVIEW_LIVE_RETRY_MAX_MS = 30000;
 /** Longest stream event parsed; a longer one is kept by its id alone, without labels, so the node does not parse large event data */
 export const STOREVIEW_LIVE_EVENT_BYTES = 64 * 1024;
-const LIVE_TEXT = 512;
+const LIVE_TEXT = LIVE_ROW_TEXT;
 const LIVE_STREAMS = 64;
 const LIVE_NODES = 256;
 
@@ -374,23 +374,8 @@ export const liveDoc = (doc: any): Record<string, unknown> => {
   return out;
 };
 
-/**
- * Whether a Live row is kept back while volatile data is not exposed,
- * decided on the row as the store sent it, before anything is cut or left
- * out: its id, a label, the resend target or any stream it wrote names
- * volatile data, or a resend target or stream name is too long to keep
- * whole (treated as volatile, so a commit is never sent without one of its
- * streams).
- */
-export const liveRowVolatile = (id: string, doc: any): boolean => {
-  const names = (v: unknown) => typeof v === "string" && ContractScope.mentionsVolatileSquashed(v);
-  if (names(id)) return true;
-  if (!doc || typeof doc !== "object") return false;
-  if (["name", "event", "contract", "phase", "to"].some((k) => names(doc[k]))) return true;
-  if (typeof doc.to === "string" && doc.to.length > LIVE_TEXT) return true;
-  const streams = doc.revsOut && typeof doc.revsOut === "object" ? Object.keys(doc.revsOut) : [];
-  return streams.some((s) => s.length > LIVE_TEXT || names(s));
-};
+/** Whether a Live row is kept back while volatile data is not exposed (shared with the agent's direct mode) */
+export { liveRowVolatile };
 
 /**
  * The rows the node's store streams from its events database (the same

@@ -154,7 +154,7 @@ describe("Live in node mode (the node's store view)", () => {
       }
     });
 
-    it("blocks every row that names volatile data unless the node shows volatile data, keeping only a count", () => {
+    it("blocks every row that names volatile data unless the node shows volatile data, without a count", () => {
       const { f, opener } = fakeStream();
       const live = new StoreViewLive(opener);
       try {
@@ -442,7 +442,7 @@ describe("Live in node mode (the node's store view)", () => {
         const ms = Date.now();
         for (const doc of realistic(ms)) expect((await s.req("POST", "/activeledgerevents", doc)).status).to.be.oneOf([200, 201]);
         await until(() => polled.trees.size >= 4 && direct.trees.size >= 4);
-        const shape = (h: LiveHub) => h.trees.list().map((t) => ({ umid: t.umid, outcome: t.outcome, contract: t.contract, streams: t.streams, kids: t.children.map((c) => [c.kind, c.name ?? null, c.votes ?? null, c.to ?? null, c.hiddenVolatile ?? null, c.note ?? null]) }));
+        const shape = (h: LiveHub) => h.trees.list().map((t) => ({ umid: t.umid, outcome: t.outcome, contract: t.contract, streams: t.streams, kids: t.children.map((c) => [c.kind, c.name ?? null, c.votes ?? null, c.to ?? null, c.note ?? null]) }));
         expect(shape(polled)).to.deep.equal(shape(direct));
         const a = polled.trees.get(UMID_A)!;
         expect(a).to.deep.include({ outcome: "committed", contract: "token@1.0.0", streams: [STREAM, STREAM2] });
@@ -453,6 +453,26 @@ describe("Live in node mode (the node's store view)", () => {
         const sent = JSON.stringify(vp.messages);
         expect(sent).to.not.include("not-for-output");
         expect(sent).to.not.include(":volatile");
+      });
+
+      it("blocks the same rows in direct mode as the node does, with nothing in their place and no count", async () => {
+        showVolatile = false;
+        const polled = new LiveHub(viewUpstream((p) => nodeViewGet(base, SECRET, p), () => "activeledgerevents", 200), () => false);
+        const direct = new LiveHub(storageUpstream(s.port, "activeledgerevents"), () => false);
+        hubs.push(polled, direct);
+        const vp = viewer();
+        const vd = viewer();
+        polled.join(vp, "k");
+        direct.join(vd, "k");
+        await until(() => vp.messages.some((m) => m.type === "state" && m.state === "live") && vd.messages.some((m) => m.type === "state" && m.state === "live"));
+        const ms = Date.now() + 2000000;
+        // Volatile rows, then one ordinary row of the same transaction, so both hubs are known to have read past them
+        for (const doc of [...volatileRows(ms).filter((d) => !d._id.startsWith("resent:")), { _id: `fail:${ms + 9},${UMID_C}` }]) expect((await s.req("POST", "/activeledgerevents", doc)).status).to.be.oneOf([200, 201]);
+        await until(() => !!polled.trees.get(UMID_C) && !!direct.trees.get(UMID_C));
+        const kids = (h: LiveHub) => h.trees.get(UMID_C)!.children.map((c) => ({ kind: c.kind, id: c.id, name: c.name ?? null, streams: c.streams ?? null }));
+        expect(kids(direct)).to.deep.equal(kids(polled));
+        expect(kids(direct)).to.deep.equal([{ kind: "failed", id: `fail:${ms + 9},${UMID_C}`, name: null, streams: null }]);
+        for (const v of [vp, vd]) expect(JSON.stringify(v.messages)).to.not.include(":volatile").and.not.include(SECRET_VALUE).and.not.include("hidden");
       });
 
       it("never lets volatile names leave the node with the option off, and gives them with it on", async () => {

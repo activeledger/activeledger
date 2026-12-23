@@ -22,7 +22,7 @@
  */
 
 import * as http from "http";
-import { ContractScope } from "@activeledger/activeutilities";
+import { liveRowVolatile } from "@activeledger/activeutilities";
 import { hostPort, storeErrorText } from "./storage";
 
 /**
@@ -64,11 +64,8 @@ export interface LiveItem {
   votes?: { yes: number; no: number };
   /** For `resent`: the umid it was sent again as */
   to?: string;
-  /** Streams left out because they name volatile data */
-  hiddenVolatile?: number;
 }
 
-const HIDDEN = "[volatile hidden]";
 const MAX_TEXT = 64;
 const MAX_STREAMS = 16;
 
@@ -88,16 +85,14 @@ const msFrom = (s: string): number | null => {
 };
 
 /**
- * One events-database row reduced to a summary. With `volatile` false, any
- * label naming volatile data is replaced and such streams are left out.
+ * One events-database row reduced to a summary. With `volatile` false, a row
+ * that names volatile data anywhere is blocked (null): not shown, not
+ * counted, decided on the whole row before anything is cut, the same check
+ * the node makes in node mode (liveRowVolatile).
  */
-export const reduceRow = (rawId: string, doc: any, volatile: boolean, now = Date.now()): LiveItem => {
+export const reduceRow = (rawId: string, doc: any, volatile: boolean, now = Date.now()): LiveItem | null => {
   const id = String(rawId ?? "");
-  // Checked on the whole value before it is cut, so a mark past the cut still counts
-  const shown = (v: unknown, max = MAX_TEXT): string | undefined => {
-    const t = text(v, max);
-    return t !== undefined && !volatile && typeof v === "string" && ContractScope.mentionsVolatileSquashed(v) ? HIDDEN : t;
-  };
+  if (!volatile && liveRowVolatile(id, doc)) return null;
   const colon = id.indexOf(":");
   const prefix = colon > 0 ? id.slice(0, colon) : "";
   const rest = colon > 0 ? id.slice(colon + 1) : id;
@@ -106,14 +101,12 @@ export const reduceRow = (rawId: string, doc: any, volatile: boolean, now = Date
     const item: LiveItem = {
       kind: prefix === "umid" ? "committed" : "failed",
       time: msFrom(ms ?? "") ?? now,
-      umid: shown(umid, MAX_ID) ?? null,
-      id: shown(id, MAX_ID) ?? "",
+      umid: text(umid, MAX_ID) ?? null,
+      id: text(id, MAX_ID) ?? "",
     };
     if (prefix === "umid" && doc && typeof doc === "object") {
       const revs = doc.revsOut && typeof doc.revsOut === "object" ? Object.keys(doc.revsOut) : [];
-      const visible = volatile ? revs : revs.filter((s) => !ContractScope.mentionsVolatileSquashed(s));
-      if (revs.length) item.streams = visible.slice(0, MAX_STREAMS).map((s) => text(s)!).filter(Boolean);
-      if (visible.length < revs.length) item.hiddenVolatile = revs.length - visible.length;
+      if (revs.length) item.streams = revs.slice(0, MAX_STREAMS).map((s) => text(s)!).filter(Boolean);
       const nodes = doc.nodes && typeof doc.nodes === "object" ? Object.values(doc.nodes) : [];
       if (nodes.length) {
         item.votes = {
@@ -125,7 +118,7 @@ export const reduceRow = (rawId: string, doc: any, volatile: boolean, now = Date
     return item;
   }
   if (prefix === "resent") {
-    return { kind: "resent", time: now, umid: shown(rest, MAX_ID) ?? null, id: shown(id, MAX_ID) ?? "", to: shown(doc?.to, MAX_ID) };
+    return { kind: "resent", time: now, umid: text(rest, MAX_ID) ?? null, id: text(id, MAX_ID) ?? "", to: text(doc?.to, MAX_ID) };
   }
   // An event row: "<ms>-<seq>,<umid>" (the stream drops its "event:" prefix)
   const ev = /^(\d{10,})-\d+,(.+)$/.exec(prefix === "event" ? rest : id);
@@ -133,14 +126,14 @@ export const reduceRow = (rawId: string, doc: any, volatile: boolean, now = Date
     return {
       kind: "event",
       time: Number(ev[1]),
-      umid: shown(ev[2], MAX_ID) ?? null,
-      id: shown(id, MAX_ID) ?? "",
-      name: shown(doc?.name),
-      contract: shown(doc?.contract),
-      phase: shown(doc?.phase),
+      umid: text(ev[2], MAX_ID) ?? null,
+      id: text(id, MAX_ID) ?? "",
+      name: text(doc?.name),
+      contract: text(doc?.contract),
+      phase: text(doc?.phase),
     };
   }
-  return { kind: "node", time: msFrom(rest) ?? now, umid: null, id: shown(id, MAX_ID) ?? "", name: shown(doc?.name ?? doc?.event) };
+  return { kind: "node", time: msFrom(rest) ?? now, umid: null, id: text(id, MAX_ID) ?? "", name: text(doc?.name ?? doc?.event) };
 };
 
 /** A transaction and what was seen about it */
@@ -475,6 +468,8 @@ export class LiveHub {
     }
     const volatile = this.volatileNow();
     const item = reduceRow(id, doc, volatile, now);
+    // Blocked: not shown and not counted
+    if (!item) return;
     const changed = this.trees.add(item, now);
     if (!changed.length) {
       const node = this.trees.nodeEvents[this.trees.nodeEvents.length - 1];
