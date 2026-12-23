@@ -169,9 +169,9 @@ See [Restoring a node](restore.md) for what these mean in practice.
 | `dashboard.storeViewKey` | Where the node writes the key the agent signs with, relative to the node's folder. | `owner/storeview.key` |
 | `dashboard.storeViewGroup` | A group (name or number) the node gives the key file. Unset, the file keeps the group of its folder. | none |
 | `debugToClient` | For development only, never for production. Puts the node's whole internal transaction, with every node's vote, into the client's reply as `$debug`. | `false` |
-| `proxy` | A string naming the proxy this node is reached through. It is part of the node's reference hash, so the neighbours must hold the same value for it. | none |
+| `proxy` | A string used in place of the port when the node works out its own reference (sha1 of host + proxy + network). Set it to the port the other nodes list for this node when that differs from this node's own port (a node behind a proxy). Use `neighbourhoodRemap` instead to map the hash. | none |
 | `neighbourhoodRemap` | An object mapping a node's reference hash to another reference hash, for a node whose reference differs from the one the network computes for it (a node reached through a proxy, say). It applies to this node's own reference and to each neighbour's. | `{}` |
-| `gzip` | Compress the requests this node sends to neighbours over HTTP. | `true` |
+| `gzip` | Compress the requests of 16 KB or more that this node sends to neighbours over HTTP. | `true` |
 | `queue_retry` | When above `0`, the most times a queued transaction is retried before the node gives up on it. At `0` the node gives up on how long the transaction has waited (7 seconds). | `0` |
 | `rebaseThrottle` | How many calls from a known neighbour (a status knock or a hello) the node answers before it rebuilds its view of the neighbourhood. | `8` |
 
