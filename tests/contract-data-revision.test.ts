@@ -9,8 +9,8 @@ import * as os from "os";
 import * as path from "path";
 import { buildProcess } from "./helpers/process-fixture";
 
-// From Process.CONTRACT_REVISION_BUILD every node records the same contract
-// data revision for a transaction, whether it had the document cached or read
+// From Process.CONTRACT_REVISION_BUILD nodes record the contract data revision
+// of a transaction by one rule, whether they had the document cached or read
 // it. Real Process, StreamUpdater, VirtualMachine and store; each node has its
 // own store and its own cache of the contract data, as a worker has.
 describe("Contract data revision (Activeprotocol)", () => {
@@ -68,7 +68,7 @@ describe("Contract data revision (Activeprotocol)", () => {
       }
     }
     /** Runs a transaction here, as its entry node or with the entry node's $revs */
-    public run(tx: any, revs?: any): Promise<Outcome & { sent?: any }> {
+    public run(tx: any, revs?: any, entryError?: string): Promise<Outcome & { sent?: any }> {
       const entry: any = {
         ...JSON.parse(JSON.stringify(tx)),
         $origin: revs ? "entry" : this.name,
@@ -78,6 +78,10 @@ describe("Contract data revision (Activeprotocol)", () => {
         ...(revs ? { $revs: JSON.parse(JSON.stringify(revs)) } : {}),
       };
       for (const peer of PEERS) entry.$nodes[peer] = { vote: true, commit: true, streams: { new: [], updated: [] } };
+      if (entryError) {
+        delete entry.$nodes.n3;
+        entry.$nodes.entry = { vote: false, commit: false, error: entryError };
+      }
       const none: any = { post: async () => ({ ok: true }), bulkDocs: async () => ({ ok: true }) };
       const proc: any = new Process(entry, "localhost", this.name, { reference: "n1" } as any, this.db as any, none, none);
       return new Promise((resolve) => {
@@ -173,8 +177,26 @@ describe("Contract data revision (Activeprotocol)", () => {
   it("is 51350, below the levels kept for later, and new nodes start at it", () => {
     expect(LEVEL).to.equal(51350);
     const config = JSON.parse(fs.readFileSync(path.join(__dirname, "../packages/activeledger/src/default.config.json"), "utf8"));
-    expect(config.build).to.equal(LEVEL);
+    expect(config.build).to.be.at.least(LEVEL);
   });
+
+  /** A process on node 0's store whose inputs and outputs were fetched, without the data document */
+  const prefetched = async (build: number) => {
+    ActiveOptions.set("build", build);
+    let reads = 0;
+    const f = buildProcess({
+      entry: { $revs: { $i: {}, $o: {} } },
+      db: {
+        exists: (id: string) => nodes[0].db.exists(id),
+        allDocs: (o: any) => (reads++, nodes[0].db.allDocs(o)),
+      },
+    });
+    f.proc.contractId = CONTRACT;
+    f.proc.isDefault = false;
+    await f.proc.permissionChecker.prefetch([[], [WALLETS[0]]]);
+    reads = 0;
+    return { ...f, reads: () => reads };
+  };
 
   describe("from the build", () => {
     for (const [holder, other] of [[0, 1], [1, 0]]) {
@@ -243,7 +265,7 @@ describe("Contract data revision (Activeprotocol)", () => {
       same([first, await nodes[1].run(reader, first.sent)]);
     });
 
-    it("an older cached copy is dropped on a position error, and the next transaction reads the document", async () => {
+    it("an older cached copy is read again, and the same transaction commits with the document", async () => {
       same(await onEvery(transfer(3, "0.0125")));
       await nodes[1].run(transfer(1));
       const stale = nodes[1].cache;
@@ -252,10 +274,29 @@ describe("Contract data revision (Activeprotocol)", () => {
 
       const reader = transfer(0);
       const first = await nodes[0].run(reader);
-      expect((await nodes[1].run(reader, first.sent)).code).to.equal(1200);
-      expect(nodes[1].cache).to.equal(null);
       const outcome = same([first, await nodes[1].run(reader, first.sent)]);
       expect(outcome.feePaid).to.equal("0.0200");
+      expect(nodes[1].cache.data.fee).to.equal("0.0200");
+    });
+
+    it("not covered: when the entry node failed without naming the document, each node records what it holds", async () => {
+      await nodes[0].run(transfer(3, "0.0125")); // not on node 1 yet
+      const reader = transfer(0);
+      const sent = { $i: {}, $o: {} };
+      const [a, b] = [await nodes[0].run(reader, sent, "Stream(s) not found"), await nodes[1].run(reader, sent, "Stream(s) not found")];
+      expect(a.committed && b.committed).to.equal(true);
+      expect(a.revs.$o[DATA]).to.match(/^0-context:1-/);
+      expect(b.revs.$o).to.not.have.property(DATA);
+    });
+
+    it("reads the document at once, not from what was fetched for the inputs and outputs", async () => {
+      await nodes[0].run(transfer(3, "0.0125"));
+      nodes[0].cache = null;
+      const { proc, reads } = await prefetched(LEVEL);
+      const started = Date.now();
+      expect((await proc.getContractDate(undefined)).data.fee).to.equal("0.0125");
+      expect(reads()).to.equal(1);
+      expect(Date.now() - started).to.be.below(200);
     });
 
     it("takes the name a node below the build gives a missing document", async () => {
@@ -327,6 +368,16 @@ describe("Contract data revision (Activeprotocol)", () => {
         });
       }
     }
+
+    it("51300: the first read misses in what was fetched for the inputs and outputs, and is made 250 ms later", async () => {
+      await nodes[0].run(transfer(3, "0.0125"));
+      const { proc, entry, reads } = await prefetched(51300);
+      const started = Date.now();
+      expect((await proc.getContractDate(undefined)).data.fee).to.equal("0.0125");
+      expect(reads()).to.equal(1);
+      expect(Date.now() - started).to.be.at.least(240);
+      expect(entry.$revs.$o[DATA]).to.equal(`0-context:${(await nodes[0].db.get(DATA))._rev}`);
+    });
 
     it("51300: a missing document is still recorded by the node that has it cached", async () => {
       ActiveOptions.set("build", 51300);

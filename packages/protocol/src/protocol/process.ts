@@ -661,9 +661,9 @@ export class Process extends EventEmitter {
   public static readonly SIGNATURE_KEYS_BUILD = 51201;
 
   /**
-   * Build level from which every node records the same contract data revision
-   * for a transaction, whether it held the document in its cache or read it
-   * from the database (see agreedContractData). Between 51300 and 51400 on
+   * Build level from which nodes record the contract data revision by one
+   * rule, whether a node held the document in its cache or read it from the
+   * database (see agreedContractData). Between 51300 and 51400 on
    * purpose: 51400 and 51500 are kept for later levels, and each gate is a
    * `>=` check.
    */
@@ -1409,8 +1409,12 @@ export class Process extends EventEmitter {
    * getContractDate from CONTRACT_REVISION_BUILD: one rule for the cached copy
    * and the database. A document that exists is recorded at its revision. One
    * that does not exist records nothing. What the transaction already names
-   * must be what this node holds, or it is a position error and the cached
-   * copy is dropped, so the next transaction reads the database.
+   * must be what this node holds (a cached copy that is not is read again), or
+   * it is a position error and the cached copy is dropped.
+   *
+   * When the entry node failed before it named the document there is nothing
+   * to compare with: each node records what it holds, and those can differ.
+   * Settling that needs votes bound to their revisions.
    *
    * @private
    */
@@ -1436,6 +1440,11 @@ export class Process extends EventEmitter {
         !this.entry.$nodes?.[this.entry.$origin]?.error);
     const agrees = (data: ActiveDefinitions.IContractData): boolean =>
       !settled || named === (data._rev ? `0-context:${data._rev}` : undefined);
+
+    // A cached copy that is not the one named may only be old
+    if (contractData && !agrees(contractData)) {
+      contractData = undefined;
+    }
 
     if (!contractData) {
       try {
