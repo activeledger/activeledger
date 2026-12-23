@@ -4,7 +4,13 @@ import { ActiveOptions } from "@activeledger/activeoptions";
 import { Endpoints } from "../packages/network/src/network/endpoints";
 
 const hostWith = (neighbours: { [ref: string]: any }) =>
-  ({ neighbourhood: { get: (ref?: string) => (ref ? neighbours[ref] : neighbours), keys: () => Object.keys(neighbours) } }) as any;
+  ({
+    neighbourhood: {
+      get: (ref?: string) => (ref ? neighbours[ref] : neighbours),
+      keys: () => Object.keys(neighbours),
+      checkFirewall: (addr: string, ref: string) => addr === "10.0.0.2" && !!neighbours[ref],
+    },
+  }) as any;
 
 describe("Neighbour status and the chain id", () => {
   let saved: any;

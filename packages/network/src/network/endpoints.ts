@@ -2694,12 +2694,21 @@ export class Endpoints {
           resolve({ statusCode: 403, content: { chainMismatch: own } });
           return;
         }
+        // The reference is only a claim in a header: as in hello(), it
+        // counts towards a rebase or a check only from the address
+        // configured for that neighbour
+        const known =
+          !!neighbour &&
+          !neighbour.graceStop &&
+          !!peerAddress &&
+          host.neighbourhood.checkFirewall(peerAddress, requester);
+
         // Increase Count
-        Endpoints.rebaseThrottle++;
+        if (known) Endpoints.rebaseThrottle++;
 
         // A configured neighbour that is not home yet has just knocked: it is
         // up, so look at it now instead of waiting for the next poll
-        if (neighbour && !neighbour.isHome && !neighbour.graceStop) {
+        if (known && !neighbour.isHome) {
           Maintain.checkNeighbour(neighbour);
         }
 

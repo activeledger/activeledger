@@ -217,7 +217,11 @@ describe("Neighbour state and reason", () => {
       return {
         reference: "me",
         getStatus: () => 4,
-        neighbourhood: { get: (ref?: string) => (ref ? hood[ref] ?? null : hood), keys: () => Object.keys(hood) },
+        neighbourhood: {
+          get: (ref?: string) => (ref ? hood[ref] ?? null : hood),
+          keys: () => Object.keys(hood),
+          checkFirewall: (addr: string, ref: string) => hood[ref]?.host === addr,
+        },
       };
     };
 
@@ -238,6 +242,16 @@ describe("Neighbour state and reason", () => {
       await Endpoints.status(host, "not-configured", undefined, "203.0.113.9");
       await Endpoints.status(host, "NA", undefined, "127.0.0.1");
       expect(looked).to.deep.equal([]);
+    });
+
+    it("and not for a configured reference claimed from some other address", async () => {
+      const n = new Neighbour("10.0.0.6", 5260);
+      const host = hostOf([n]);
+      await Endpoints.status(host, n.reference, undefined, "203.0.113.9");
+      await Endpoints.status(host, n.reference, undefined, undefined as any);
+      expect(looked).to.deep.equal([]);
+      await Endpoints.status(host, n.reference, undefined, "10.0.0.6");
+      expect(looked).to.deep.equal([n.reference]);
     });
 
     it("and not for a neighbour on another chain, which the status route refuses first", async () => {
