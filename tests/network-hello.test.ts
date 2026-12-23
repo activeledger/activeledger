@@ -302,11 +302,24 @@ describe("Neighbour hello", () => {
       expect(older.helloSupport).to.equal(false);
     });
 
-    it("is asked by status knock only, when told not to say hello", async () => {
+    it("is asked by status knock only, when told not to say hello under NODE_ENV=test", async () => {
+      const nodeEnv = process.env.NODE_ENV;
       process.env.AL_NO_HELLO = "1";
       answer = oldNode;
-      await peer().knock("status");
-      expect(seen.map((s) => s.url)).to.deep.equal(["/a/status"]);
+      try {
+        // Outside tests the setting is not read
+        delete process.env.NODE_ENV;
+        expect(Neighbour.helloEnabled).to.equal(true);
+        process.env.NODE_ENV = "production";
+        expect(Neighbour.helloEnabled).to.equal(true);
+        process.env.NODE_ENV = "test";
+        expect(Neighbour.helloEnabled).to.equal(false);
+        await peer().knock("status");
+        expect(seen.map((s) => s.url)).to.deep.equal(["/a/status"]);
+      } finally {
+        if (nodeEnv === undefined) delete process.env.NODE_ENV;
+        else process.env.NODE_ENV = nodeEnv;
+      }
     });
 
     it("is asked by status knock when there is no key to check a hello with", async () => {

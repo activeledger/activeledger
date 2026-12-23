@@ -125,11 +125,11 @@ export class Neighbour implements ActiveDefinitions.INeighbourBase {
 
   /**
    * Whether to ask for the signed hello. Off only for tests that need a node
-   * to behave like one from before it existed (AL_NO_HELLO=1, also read by the
-   * host, which then does not answer it).
+   * to behave like one from before it existed (AL_NO_HELLO=1 with
+   * NODE_ENV=test, also read by the host, which then does not answer it).
    */
   public static get helloEnabled(): boolean {
-    return process.env.AL_NO_HELLO !== "1";
+    return !(process.env.AL_NO_HELLO === "1" && process.env.NODE_ENV === "test");
   }
 
   /**

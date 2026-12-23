@@ -80,6 +80,8 @@ describe("Neighbour and Neighbourhood", () => {
   beforeEach(() => {
     // These test the status knock itself, as an older neighbour is asked (the hello has its own tests)
     process.env.AL_NO_HELLO = "1";
+    saved.nodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = "test";
     seen = [];
     saved.security = ActiveOptions.get("security", undefined);
     saved.network = ActiveOptions.get("network", undefined);
@@ -93,6 +95,8 @@ describe("Neighbour and Neighbourhood", () => {
 
   afterEach(() => {
     delete process.env.AL_NO_HELLO;
+    if (saved.nodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = saved.nodeEnv;
     ActiveOptions.set("security", saved.security);
     ActiveOptions.set("network", saved.network);
   });
