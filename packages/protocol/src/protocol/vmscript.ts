@@ -71,8 +71,7 @@ class ContractControl implements IVMObject {
   ): void {
     // If no contract data set then provide an empty object so the contract
     // doesn't just get null
-    // (its own copy, as in vm.ts: the worker's document is shared)
-    const contractData = payload.contractData?.data ? JSON.parse(JSON.stringify(payload.contractData)) : {};
+    const contractData = payload.contractData?.data ? payload.contractData : {};
 
     // Fetch Contract Constructable 
     if (!this.contracts[payload.contractLocation]) {

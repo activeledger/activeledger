@@ -1,9 +1,12 @@
 import { expect } from "chai";
 import "mocha";
 import * as crypto from "crypto";
+import * as path from "path";
 import { ActiveOptions } from "@activeledger/activeoptions";
 import { ActiveLogger } from "@activeledger/activelogger";
 import { ActiveProtocol } from "@activeledger/activeprotocol";
+import { VirtualMachine } from "../packages/protocol/src/protocol/vm";
+import { StreamUpdater } from "../packages/protocol/src/protocol/streamUpdater";
 import { Home } from "../packages/network/src/network/home";
 
 // The worker Processor lives in a module that starts itself on import: it
@@ -568,6 +571,97 @@ describe("Network worker Processor (process.ts)", () => {
     it("stores contract data pushed by the host", () => {
       handler({ type: "contractData", data: { contract: "cd1", data: { n: 1 } } });
       expect(cachedFor("cd1").data).to.deep.equal({ n: 1 });
+    });
+  });
+
+  describe("contract data", () => {
+    // The worker's document, the position check, the contract VM and the step after the write, together
+    it("a contract's data moves on only when a write drops the worker's document", async () => {
+      const build = ActiveOptions.get<any>("build", 0);
+      const security = ActiveOptions.get<any>("security", {});
+      ActiveOptions.set("build", 51300);
+      ActiveOptions.set("security", {});
+      const id = "racedata";
+      const key = `${id}:data`;
+      let stored = JSON.stringify({ _id: key, _rev: "5-a", data: { transfers: 5 } });
+      let reads = 0;
+      const vm = new VirtualMachine("localhost:5260", {} as any, {} as any);
+      const wallet = (name: string) => ({ meta: { _id: `${name}:stream`, _rev: "1-m" }, state: { _id: name, _rev: "1-s", balance: 1000 } });
+
+      // As Process.start does: check the position of the worker's document, then hand it to the contract
+      const begin = async (umid: string, writeData: boolean, $o: any = {}) => {
+        const entry = entryFor(umid, {
+          $tx: { $namespace: "ns", $contract: id, $i: { [`${umid}a`]: {} }, $o: { [`${umid}b`]: { op: "transfer", amount: 1, writeData } } },
+          $revs: { $i: {}, $o },
+        });
+        const p = tx(entry);
+        const [, kept] = started[started.length - 1];
+        p.contractId = id;
+        p.db = { exists: async () => true };
+        p.permissionChecker = { process: async () => (reads++, [{ state: JSON.parse(stored) }]) };
+        const contractData = await p.getContractDate(kept);
+        await vm.initialise(
+          {
+            contractLocation: path.join(__dirname, "network/contracts/race-wallet-contract.ts"),
+            umid, date: new Date(0), remoteAddress: "127.0.0.1", signatures: {}, readonly: {}, key: 1, contractData,
+            transaction: entry.$tx, inputs: [wallet(`${umid}a`)], outputs: [wallet(`${umid}b`)],
+          } as any,
+          "race"
+        );
+        await vm.vote({} as any, umid);
+        return { p, entry };
+      };
+      const seen = (umid: string) =>
+        (vm.getActivityStreamsFromVM(umid) as any[]).map((s) => s.state).find((s) => s?._id === `${umid}a`).seenTransfers;
+
+      try {
+        await begin("warm", false);
+        expect(reads).to.equal(1);
+        const reader = await begin("reader", false);
+        const writer = await begin("writer", true);
+        expect(reads).to.equal(1);
+        expect(reader.entry.$revs.$o[key]).to.equal("0-context:5-a");
+
+        // The writer has run and not yet written: the reader's position is still 5-a, and so is what it reads
+        await vm.commit({} as any, false, "writer");
+        await vm.commit({} as any, false, "reader");
+        expect(seen("reader")).to.equal(5);
+        expect(cachedFor(id).data).to.deep.equal(JSON.parse(stored));
+
+        // The writer's real step around the write
+        const updater: any = Object.create(StreamUpdater.prototype);
+        Object.assign(updater, {
+          entry: writer.entry, virtualMachine: vm, emitter: writer.p, contractId: id, reference: "self-ref",
+          nodeResponse: {}, refStreams: { new: [], updated: [] }, docs: [], db: {},
+          shared: { clearAllComms: () => writer.entry, raiseLedgerError: (code: number, e: Error) => { throw e; } },
+          reconcileVolatile: async () => undefined,
+          recordAfterCommit: () => undefined,
+          saveDocs: async () => {
+            const doc = (vm.getActivityStreamsFromVM("writer") as any[]).find((s) => s._id === key);
+            stored = JSON.stringify({ ...doc, _rev: "6-b" });
+            return {};
+          },
+        });
+        await updater.append();
+        expect(cachedFor(id).data).to.equal(null);
+
+        // The next transaction reads the new document with its new revision
+        const next = await begin("next", false);
+        expect(reads).to.equal(2);
+        await vm.commit({} as any, false, "next");
+        expect(seen("next")).to.equal(6);
+        expect(cachedFor(id).data).to.deep.equal({ _id: key, _rev: "6-b", data: { transfers: 6 } });
+        expect(next.p).to.not.equal(reader.p);
+
+        // One that comes with the earlier position is refused, not run on newer data
+        let refused: any;
+        await begin("late", false, { [key]: "0-context:5-a" }).catch((e) => (refused = e));
+        expect(refused?.code).to.equal(1200);
+      } finally {
+        handler({ type: "contractData", data: { contract: id, data: null } });
+        ActiveOptions.set("build", build);
+        ActiveOptions.set("security", security);
+      }
     });
   });
 

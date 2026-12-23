@@ -130,6 +130,53 @@ describe("Each transaction gets its own copy of the contract's data (Activeproto
     expect(given.data.when).to.equal("1970-01-01T00:00:00.000Z");
   });
 
+  // Counts the copies made of a document (JSON.stringify calls toJSON once each time)
+  const counted = (doc: any) => {
+    const count = { copies: 0 };
+    Object.defineProperty(doc, "toJSON", { enumerable: false, value: function () { count.copies++; return { ...this }; } });
+    return count;
+  };
+
+  it("makes no copy for a transaction that never uses the data", async () => {
+    const vm = newVm();
+    const cache = { _id: "c:data", _rev: "5-a", data: { transfers: 5 } };
+    const count = counted(cache);
+    await vm.initialise(
+      {
+        contractLocation: path.join(__dirname, "network/contracts/returner-contract.ts"),
+        umid: "none", date: new Date(0), remoteAddress: "127.0.0.1", signatures: {}, readonly: {}, key: 1, contractData: cache,
+        transaction: { $namespace: "ns", $contract: "c", $i: { w0: {} }, $o: { w1: { message: "hello" } } },
+        inputs: [stream("w0")], outputs: [stream("w1")],
+      } as any,
+      "returner"
+    );
+    await vm.vote({} as any, "none");
+    await vm.commit({} as any, false, "none");
+    expect(exported(vm, "none").map((s) => s.state.message)).to.deep.equal(["hello"]);
+    expect(vm.getNewContractData("none")).to.not.be.ok;
+    expect(count.copies).to.equal(0);
+  });
+
+  it("makes one copy, at first use, of the document the transaction started with", async () => {
+    const vm = newVm();
+    const db = new LevelMe(dir + path.sep, "lazy", "level", true);
+    await db.bulkDocs([{ _id: "c:data", data: { transfers: 5 } }] as any, { new_edits: true } as any);
+    const stored = await db.get("c:data");
+    const cache = await db.get("c:data");
+    const count = counted(cache);
+    const worker: any = { latest: cache };
+    await start(vm, "one", "w0", "w1", false, worker.latest);
+    expect(count.copies).to.equal(0);
+    // The worker's entry is replaced before the first use
+    worker.latest = { _id: "c:data", _rev: "9-z", data: { transfers: 9 } };
+    await vm.commit({} as any, false, "one");
+    expect(count.copies).to.equal(1);
+    expect(dataOf(vm, "one")).to.deep.equal(stored);
+    expect(dataOf(vm, "one")).to.equal(dataOf(vm, "one"));
+    expect(count.copies).to.equal(1);
+    expect(exported(vm, "one").map((s) => s.state).find((s) => s?._id === "w0").seenTransfers).to.equal(5);
+  });
+
   it("copies a large document whole", async () => {
     const vm = newVm();
     const data: any = {};

@@ -3,10 +3,11 @@
 ## [Unreleased]
 
 ### Fixed
-- Each transaction gets its own copy of its contract's data. What `getContractData()` returns is the data document as
-  stored at the revision the transaction's position is checked against, and a change made to it, or `setContractData()`,
-  is seen by that transaction only until it commits. No new build level: the document given is the one a read from
-  storage gives.
+- Each transaction works on its own copy of its contract's data, copied when the transaction first uses it. What
+  `getContractData()` returns is the data document as stored at the revision the transaction's position is checked
+  against. No new build level: the document given is the one a read from storage gives. Upgrade note: a contract that
+  edits the returned document in place without calling `setContractData` sees that edit only within its own transaction
+  (it was never stored); call `setContractData` to keep a change.
 
 ## [5.17.0] - 2026-12-23
 
