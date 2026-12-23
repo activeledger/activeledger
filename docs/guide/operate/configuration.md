@@ -108,6 +108,7 @@ All of these are off unless you turn them on.
 | `security.encryptMaxRoleLength` | `POST /a/encrypt` (deprecated): the longest role name in `$ADAC`, in UTF-8 bytes as JSON writes it. Recipient keys must also be RSA keys of 1024 to 8192 bits with a public exponent of at most 65537. | `256` |
 | `security.encryptMaxRsaBlocks` | `POST /a/encrypt` (deprecated): the most RSA blocks one request may have its role keys wrapped in, a block with a key of n bits counting as (n / 2048)² blocks. | `10000` |
 | `security.encryptMaxKeyBytes` | `POST /a/encrypt` (deprecated): the longest recipient key text read, in characters; a 2048-bit public key PEM is about 450. | `16384` |
+| `security.encryptMaxConcurrent` | `POST /a/encrypt` (deprecated): how many requests the node encrypts at once; more are answered 503 and may be sent again. | `4` |
 | `security.maxDecryptBytes` | The largest plaintext of an encrypted consensus packet or reply from a neighbour. At most 4 MiB. | `2097152` |
 | `security.encryptedConsensus` | Nodes encrypt those messages. With either of these on, consensus goes over HTTP, not the TCP stream. | `false` |
 | `security.hardenedKeys` | Every transaction must give a new public key (`$nhpk`) for the identities it uses, so a key is used once. | `false` |

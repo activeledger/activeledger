@@ -194,6 +194,50 @@ describe("Endpoints small helpers (cov)", () => {
       }
     });
 
+    it("encrypts at most security.encryptMaxConcurrent requests at once, answering 503 above", async () => {
+      const releases: (() => void)[] = [];
+      proto.encrypt = () => new Promise((r) => releases.push(() => r({ done: true })));
+      const realWarn = (ActiveLogger as any).warn;
+      (ActiveLogger as any).warn = () => undefined;
+      const beforeSecurity = ActiveOptions.get<any>("security", {});
+      const packet = () => ({ $ADAC: [], data: {} });
+      try {
+        const running = [1, 2, 3, 4].map(() => Endpoints.ExternalEncrypt(host, packet(), true, {} as any));
+        let caught: any;
+        await Endpoints.ExternalEncrypt(host, packet(), true, {} as any).catch((e: any) => (caught = e));
+        expect(caught.statusCode).to.equal(503);
+        expect(Endpoints.encrypting).to.equal(4);
+        // One finishing makes room for one more
+        releases.shift()!();
+        await running[0];
+        const fifth = Endpoints.ExternalEncrypt(host, packet(), true, {} as any);
+        expect(Endpoints.encrypting).to.equal(4);
+        releases.forEach((r) => r());
+        await Promise.all([...running.slice(1), fifth]);
+        expect(Endpoints.encrypting).to.equal(0);
+
+        // A failure frees its place too, and the setting is read
+        ActiveOptions.set("security", { ...beforeSecurity, encryptMaxConcurrent: 1 });
+        proto.encrypt = async () => {
+          throw new Error("x");
+        };
+        (ActiveLogger as any).error = () => undefined;
+        await Endpoints.ExternalEncrypt(host, packet(), true, {} as any).catch(() => undefined);
+        expect(Endpoints.encrypting).to.equal(0);
+        proto.encrypt = () => new Promise((r) => releases.push(() => r({})));
+        releases.length = 0;
+        const one = Endpoints.ExternalEncrypt(host, packet(), true, {} as any);
+        caught = undefined;
+        await Endpoints.ExternalEncrypt(host, packet(), true, {} as any).catch((e: any) => (caught = e));
+        expect(caught.statusCode).to.equal(503);
+        releases[0]();
+        await one;
+      } finally {
+        ActiveOptions.set("security", beforeSecurity);
+        (ActiveLogger as any).warn = realWarn;
+      }
+    });
+
     it("answers 500 with the error when encryption fails", async () => {
       const failure = new Error("cannot seal");
       proto.encrypt = async () => {

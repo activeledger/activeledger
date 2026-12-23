@@ -1957,6 +1957,9 @@ export class Endpoints {
     return streamId;
   }
 
+  /** POST /a/encrypt requests being encrypted now */
+  public static encrypting = 0;
+
   /**
    * Exposes an endpoint to run through the ADAC encryption
    *
@@ -2009,6 +2012,17 @@ export class Endpoints {
           });
         }
 
+        // At most security.encryptMaxConcurrent requests (default 4) are
+        // encrypted at once on this node; more are answered 503
+        const concurrent = setting(security.encryptMaxConcurrent) ?? 4;
+        if (Endpoints.encrypting >= concurrent) {
+          ActiveLogger.warn("Sent 503 Response (1303)");
+          return reject({
+            statusCode: 503,
+            content: "Too many encrypt requests at once, try again",
+          });
+        }
+
         let secureTx = new ActiveCrypto.Secured(db, host.neighbourhood.get(), {
           reference: Home.reference,
           public: Buffer.from(Home.publicPem, "base64").toString("utf8"),
@@ -2016,8 +2030,10 @@ export class Endpoints {
         });
 
         // Walk all properties
+        Endpoints.encrypting++;
         secureTx
           .encrypt(body as any, limits)
+          .finally(() => Endpoints.encrypting--)
           .then((results) => {
             resolve({
               statusCode: 200,
