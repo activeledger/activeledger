@@ -1979,6 +1979,7 @@ export class Endpoints {
           maxOutputBytes: setting(security.encryptMaxOutputBytes),
           maxRoleLength: setting(security.encryptMaxRoleLength),
           maxRsaBlocks: setting(security.encryptMaxRsaBlocks),
+          maxKeyBytes: setting(security.encryptMaxKeyBytes),
         };
         const badShape =
           Endpoints.treeProblem(body) || ActiveCrypto.Secured.shapeProblem(body);

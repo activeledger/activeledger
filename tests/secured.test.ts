@@ -528,6 +528,33 @@ describe("Secured: work per request", () => {
     expect(err.message).to.contain("too large");
   });
 
+  it("reads recipient keys only up to 16 KB (unless set), takes PKCS#1 and SPKI public keys, and no private key", async () => {
+    const pair = nodeCrypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const spki = pair.publicKey.export({ type: "spki", format: "pem" });
+    const pkcs1 = pair.publicKey.export({ type: "pkcs1", format: "pem" });
+    const prv = pair.privateKey.export({ type: "pkcs8", format: "pem" });
+    const data = () => ({ v: { $ADAR: "a", n: 1 } });
+    for (const ref of [spki, pkcs1]) {
+      const enc: any = await new Secured(db, {}, self).encrypt(packetFor([{ ref, type: ADACType.PubKey, roles: ["a"] }], data()));
+      expect(recoverPasswords(enc.$ADAC[0], prv)).to.have.property("a");
+    }
+    let err: any;
+    await new Secured(db, {}, self).encrypt(packetFor([{ ref: prv, type: ADACType.PubKey, roles: ["a"] }], data())).catch((e) => (err = e));
+    expect(err.message).to.contain("not an RSA public key");
+
+    const long = spki + " ".repeat(16 * 1024);
+    expect(Secured.overLimit(packetFor([{ ref: long, type: ADACType.PubKey, roles: ["a"] }], data()))).to.contain("at most 16384 characters");
+    expect(Secured.overLimit(packetFor([{ ref: spki, type: ADACType.PubKey, roles: ["a"] }], data()), { maxKeyBytes: 100 })).to.contain("at most 100 characters");
+    err = undefined;
+    await new Secured(db, {}, self).encrypt(packetFor([{ ref: long, type: ADACType.PubKey, roles: ["a"] }], data())).catch((e) => (err = e));
+    expect(err.message).to.contain("at most 16384 characters");
+    // A stream's key from the store is held to the same length
+    const streamDb: any = { get: async () => ({ public: long }) };
+    err = undefined;
+    await new Secured(streamDb, {}, self).encrypt(packetFor([{ ref: "s", type: ADACType.Stream, roles: ["a"] }], data())).catch((e) => (err = e));
+    expect(err.message).to.contain("at most 16384 characters");
+  });
+
   it("limits the RSA blocks role keys are wrapped in, larger keys counting for more", async () => {
     const roles = Array.from({ length: 20 }, (_, i) => "role-" + i);
     const big = new KeyPair("rsa").generate(4096);

@@ -599,10 +599,11 @@ export class KeyPair {
         );
       } else {
         // Split data
-        // OAEP (SHA-1) carries the modulus size minus 42 bytes a block
+        // OAEP (SHA-1) carries the modulus size minus 42 bytes a block. The
+        // key is parsed once for every block.
+        const publicKey = crypto.createPublicKey(this.handler.pub.pkcs8pem);
         const modulusBytes =
-          (crypto.createPublicKey(this.handler.pub.pkcs8pem)
-            .asymmetricKeyDetails?.modulusLength || 2048) / 8;
+          (publicKey.asymmetricKeyDetails?.modulusLength || 2048) / 8;
         let chunked = this.chunkString(
           this.getString(data),
           100,
@@ -611,7 +612,7 @@ export class KeyPair {
         return chunked
           .map((chunk) =>
             crypto
-              .publicEncrypt(this.handler.pub.pkcs8pem, Buffer.from(chunk))
+              .publicEncrypt(publicKey, Buffer.from(chunk))
               .toString(encoding)
           )
           .join("|");

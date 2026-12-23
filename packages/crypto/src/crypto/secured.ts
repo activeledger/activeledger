@@ -120,6 +120,14 @@ export class Secured {
   public static readonly MIN_RSA_BITS = 1024;
   public static readonly MAX_RSA_BITS = 8192;
 
+  /**
+   * The longest recipient key text read (a PEM), unless the caller sets its
+   * own: an 8192-bit public key is about 1.5 KB
+   *
+   * @static
+   */
+  public static readonly MAX_KEY_BYTES = 16 * 1024;
+
   /** The largest public exponent accepted for a recipient key (F4) */
   public static readonly MAX_RSA_EXPONENT = 65537n;
 
@@ -191,7 +199,11 @@ export class Secured {
     }
     let roles = 0;
     const maxRoleLength = limits.maxRoleLength ?? Secured.MAX_ROLE_LENGTH;
+    const maxKeyBytes = limits.maxKeyBytes ?? Secured.MAX_KEY_BYTES;
     for (const entry of adac) {
+      if (entry.type === ADACType.PubKey && typeof entry.ref === "string" && entry.ref.length > maxKeyBytes) {
+        return `Secured: recipient keys may be at most ${maxKeyBytes} characters`;
+      }
       for (const role of entry.roles as string[]) {
         // Measured as it is written into the wrapped role keys
         if (Buffer.byteLength(JSON.stringify(role), "utf8") - 2 > maxRoleLength) {
@@ -236,18 +248,21 @@ export class Secured {
   }
 
   /**
-   * The modulus size in bits and public exponent of an RSA public key, else
-   * undefined
+   * An RSA public key as parsed, with its modulus size in bits and public
+   * exponent, else undefined. A private key is not taken as a recipient.
    *
    * @private
    * @static
    */
-  private static rsaKey(pem: string): { bits: number; exponent: bigint } | undefined {
+  private static rsaKey(
+    pem: string
+  ): { key: crypto.KeyObject; bits: number; exponent: bigint } | undefined {
+    if (typeof pem !== "string" || pem.indexOf("PRIVATE") !== -1) return undefined;
     try {
       const key = crypto.createPublicKey(pem);
       const details = key.asymmetricKeyDetails;
       if (key.asymmetricKeyType !== "rsa" || !details?.modulusLength) return undefined;
-      return { bits: details.modulusLength, exponent: details.publicExponent ?? 0n };
+      return { key, bits: details.modulusLength, exponent: details.publicExponent ?? 0n };
     } catch {
       return undefined;
     }
@@ -581,6 +596,10 @@ export class Secured {
           // Only RSA keys of a size and exponent in use, and the wrapped
           // keys counted against the output and the RSA work before any
           // RSA work
+          const maxKeyBytes = limits.maxKeyBytes ?? Secured.MAX_KEY_BYTES;
+          if (typeof pubRSA === "string" && pubRSA.length > maxKeyBytes) {
+            return reject(new Error(`Secured: recipient keys may be at most ${maxKeyBytes} characters`));
+          }
           const rsa = Secured.rsaKey(pubRSA);
           if (!rsa) {
             return reject(new Error("Secured: the key of " + packet.$ADAC[i].ref + " is not an RSA public key"));
@@ -607,7 +626,11 @@ export class Secured {
           budget.rsaLeft -= work;
 
           // Ovewrite Roles with encrypted
-          packet.$ADAC[i].roles = new KeyPair("rsa", pubRSA).encrypt(tmpRoles);
+          // with the key as it was parsed and measured above
+          packet.$ADAC[i].roles = new KeyPair(
+            "rsa",
+            rsa.key.export({ type: "spki", format: "pem" }) as string
+          ).encrypt(tmpRoles);
 
           // RSA has no async API: let other work run between recipients
           await new Promise((next) => setImmediate(next));
@@ -711,6 +734,8 @@ export interface ISecuredLimits {
   maxAdarDepth?: number;
   /** UTF-8 bytes of one role name as JSON writes it (MAX_ROLE_LENGTH) */
   maxRoleLength?: number;
+  /** Characters of a recipient key (MAX_KEY_BYTES) */
+  maxKeyBytes?: number;
   /** RSA blocks to wrap role keys in, as 2048-bit blocks (MAX_RSA_BLOCKS) */
   maxRsaBlocks?: number;
   /** Characters of ciphertext over every level (MAX_OUTPUT_BYTES) */

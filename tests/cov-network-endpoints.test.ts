@@ -188,7 +188,7 @@ describe("Endpoints small helpers (cov)", () => {
       try {
         ActiveOptions.set("security", { ...beforeSecurity, encryptMaxAdarDepth: 3, encryptMaxOutputBytes: 5000, encryptMaxNodes: "x" });
         await Endpoints.ExternalEncrypt(host, { $ADAC: [], data: {} }, true, {} as any);
-        expect(given).to.deep.equal({ maxAdac: undefined, maxNodes: undefined, maxAdarDepth: 3, maxOutputBytes: 5000, maxRoleLength: undefined, maxRsaBlocks: undefined });
+        expect(given).to.deep.equal({ maxAdac: undefined, maxNodes: undefined, maxAdarDepth: 3, maxOutputBytes: 5000, maxRoleLength: undefined, maxRsaBlocks: undefined, maxKeyBytes: undefined });
       } finally {
         ActiveOptions.set("security", beforeSecurity);
       }
