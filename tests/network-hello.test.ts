@@ -266,6 +266,42 @@ describe("Neighbour hello", () => {
       expect(n.state).to.equal("mismatch");
     });
 
+    it("is not asked the old way once it has answered a signed hello, and pairs again when it answers one", async () => {
+      const n = peer();
+      await n.knock("status");
+      expect(n.helloSupport).to.equal(true);
+      answer = oldNode;
+      seen.length = 0;
+      await refused(n);
+      expect(n.state).to.equal("mismatch");
+      expect(n.reason).to.equal("answer is not a signed hello");
+      expect(seen.map((s) => s.url)).to.deep.equal(["/a/hello"]);
+      // A JSON answer that is not a hello is treated the same
+      answer = (req, res) => (req.url === "/a/hello" ? json(res, { nothing: true }) : json(res, { statusCode: 200 }));
+      await refused(n);
+      expect(seen.map((s) => s.url)).to.deep.equal(["/a/hello", "/a/hello"]);
+      // Asked by hello again on the next poll
+      answer = (req, res) => json(res, signedHello(req));
+      expect((await n.knock("status")).data.ready).to.equal(true);
+      expect(n.helloSupport).to.equal(true);
+    });
+
+    it("is not asked the old way when it reported a build that has the hello", async () => {
+      answer = oldNode;
+      const n = peer();
+      n.peer = { version: "5.9.0", build: Neighbour.HELLO_BUILD, features: [] };
+      await refused(n);
+      expect(n.state).to.equal("mismatch");
+      expect(seen.map((s) => s.url)).to.deep.equal(["/a/hello"]);
+
+      const older = peer();
+      older.peer = { version: "5.8.0", build: Neighbour.HELLO_BUILD - 100, features: [] };
+      seen.length = 0;
+      await older.knock("status");
+      expect(seen.map((s) => s.url)).to.deep.equal(["/a/hello", "/a/status"]);
+      expect(older.helloSupport).to.equal(false);
+    });
+
     it("is asked by status knock only, when told not to say hello", async () => {
       process.env.AL_NO_HELLO = "1";
       answer = oldNode;

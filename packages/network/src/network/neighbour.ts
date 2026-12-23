@@ -141,6 +141,9 @@ export class Neighbour implements ActiveDefinitions.INeighbourBase {
   public helloSupport?: boolean;
   private helloFallbackAt: number = 0;
 
+  /** The first build that answers the hello (5.9.0) */
+  public static readonly HELLO_BUILD = 50900;
+
   /** What the neighbour said about itself in its last hello */
   public peer?: { version: string | null; build: number | null; features: string[] };
 
@@ -316,8 +319,11 @@ export class Neighbour implements ActiveDefinitions.INeighbourBase {
    *
    * A neighbour from before the hello answers 404 or 403 or something that is
    * not a hello: it is remembered as not having one and asked by status
-   * knock, so nodes can be upgraded one at a time. Only a connection that
-   * failed (no HTTP answer at all) is "not there".
+   * knock, so nodes can be upgraded one at a time. A neighbour that has
+   * already answered a signed hello (or reported a build that has it) is not:
+   * any other answer from it is a mismatch, and the hello is asked again on
+   * the next poll. Only a connection that failed (no HTTP answer at all) is
+   * "not there".
    */
   private async hello(): Promise<any> {
     Neighbour.statusKnocksSent++;
@@ -349,6 +355,18 @@ export class Neighbour implements ActiveDefinitions.INeighbourBase {
       hello.hello !== 1 ||
       typeof reply.signature !== "string"
     ) {
+      // A neighbour that has answered a signed hello, or reported a build
+      // that has it, answers every hello: anything else is not from it
+      if (this.helloSupport === true || (this.peer?.build ?? 0) >= Neighbour.HELLO_BUILD) {
+        this.setState("mismatch", "answer is not a signed hello");
+        if (!Neighbour.identityWarned.has(this.reference)) {
+          Neighbour.identityWarned.add(this.reference);
+          ActiveLogger.warn(
+            `Neighbour ${this.host}:${this.port} answered the hello before but not now. Not pairing until it answers one.`
+          );
+        }
+        throw new Error("Neighbour answer is not a signed hello");
+      }
       // From before the hello (or no key to check it with): ask the old way
       this.helloSupport = false;
       this.helloFallbackAt = Date.now();
