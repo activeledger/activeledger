@@ -2,7 +2,7 @@
 
 *5.15.0.* A page that asks a few questions about your node and gives you one command. Run the command on the node's host and it sets up the agent, and the updater if you want it, as [Turn it on](enable.md) and [Updates](updates.md) describe by hand.
 
-**[Open the install wizard](wizard/index.html)**
+**[Open the install wizard](https://activeledger.github.io/activeledger/dashboard/wizard/index.html)**
 
 !!! warning "Linux with systemd only"
     The command sets up services on Linux with systemd. On Windows it writes the configuration only (see [Windows](#windows)). There is nothing for macOS yet: follow [Turn it on](enable.md).

@@ -190,7 +190,7 @@ nothing in the page writes to the node or its databases.
 Quick start:
 
 1. Install and start a node as usual, then read [What the dashboard is](docs/guide/dashboard/index.md).
-2. Open the [install wizard](docs/guide/dashboard/wizard/index.html), answer its questions and write down the claim code.
+2. Open the [install wizard](https://activeledger.github.io/activeledger/dashboard/wizard/index.html), answer its questions and write down the claim code.
 3. Run the command it gives you on the node's host (try `--dry-run` first), or follow [Turn it on](docs/guide/dashboard/enable.md) by hand.
 4. Trust the agent's CA on your device: [Reaching it from another device](docs/guide/dashboard/remote.md).
 5. Open the page, enter the claim code and create your passkey: [Sign-in and approvals](docs/guide/dashboard/signin.md).
