@@ -465,7 +465,12 @@ const writeWhole = (file: string, text: string, mode: number, gid?: number): voi
     throw e;
   }
   fs.closeSync(fd);
-  fs.renameSync(tmp, file);
+  try {
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    fs.rmSync(tmp, { force: true });
+    throw e;
+  }
   if (process.platform === "win32") return;
   const dir = fs.openSync(path.dirname(file), "r");
   try {
@@ -583,9 +588,18 @@ const store = (dir: string, configFile: string, loaded: Loaded, after: Loaded, a
       writeWhole(file, JSON.stringify({ ...during, writing: id }, null, 2) + "\n", 0o640);
     }
     if (after.configText !== loaded.configText) {
-      const st = fs.statSync(configFile);
-      // A first setup closes the file to others: the dashboard agent must not be able to read it
-      writeWhole(configFile, after.configText, st.mode & (action === "setup" ? 0o750 : 0o777), st.gid);
+      try {
+        const st = fs.statSync(configFile);
+        // A first setup closes the file to others: the dashboard agent must not be able to read it
+        writeWhole(configFile, after.configText, st.mode & (action === "setup" ? 0o750 : 0o777), st.gid);
+      } catch (e) {
+        // Not written (no space, not allowed): take the mark off again, or the node could not restart
+        if (nodesChange && fs.readFileSync(configFile, "utf8") === loaded.configText) {
+          if (loaded.neighboursText === null) fs.rmSync(file);
+          else writeWhole(file, loaded.neighboursText, 0o640);
+        }
+        throw e;
+      }
     }
     if (nodesChange) {
       if (after.neighboursText === null) fs.rmSync(file);
@@ -657,8 +671,9 @@ const readChangeFile = (file: string, uid: number | undefined): string => {
   }
 };
 
-/** Whether the node has ever kept a ledger here */
+/** Whether the node has ever kept a ledger. One in a separate database cannot be seen from here, so a node that has started counts */
 const hasLedger = (dir: string, config: any): boolean => {
+  if (!config.db?.selfhost) return fs.existsSync(path.join(dir, ".chain"));
   const given = config.db?.selfhost?.dir || ".ds";
   return [path.resolve(dir, given), path.join(dir, given)].some((folder) => {
     try {

@@ -6,6 +6,13 @@ What changes for a running network when its nodes move to a newer release: 5.12.
 
 5.14.0, 5.15.0 and 5.16.0 add the node dashboard, its agent and updater, and JSON log lines. They have no wire change and no new build level, so upgrade the nodes in any order and leave `build` alone. Everything new is off unless you turn it on (`dashboard.*`, `log.*`); see [Configuration](configuration.md) and [The node dashboard](../dashboard/index.md).
 
+## Changes after 5.17.0
+
+No change to `build`, and nothing to do before upgrading.
+
+- **`check-config` checks more.** It now also reads the chain id, `hybrid`, `consensus.reached` and each `neighbourhood` entry, so a file it accepted before can be reported as not valid, with exit code 2. A script that stops on that code will stop. The node itself does not refuse to start for these new checks.
+- **Start-up warning.** A node that lists only itself, and has not been asserted, logs that it is a complete network of one.
+
 ## Changes in 5.17.0
 
 These apply to a node that runs 5.17.0. None of them changes `build`.

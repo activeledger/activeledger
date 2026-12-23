@@ -288,6 +288,14 @@ describe("config: apply, show-diff and rollback", () => {
     expect((await setup()).text).to.match(/already lists other nodes/);
   });
 
+  it("a node with a separate database that has started is not set up again", async () => {
+    const c = read("config.json");
+    delete c.db.selfhost;
+    fs.writeFileSync(at("config.json"), JSON.stringify(c));
+    fs.writeFileSync(at(".chain"), "7\n");
+    expect((await setup()).text).to.match(/already has ledger data/);
+  });
+
   it("a recorded chain that differs is refused", async () => {
     fs.writeFileSync(at(".chain"), "3\n");
     const r = await setup();
@@ -444,6 +452,7 @@ describe("config: apply, show-diff and rollback", () => {
     // The last key arriving: neighbours.json marked, then config.json, then neighbours.json
     const steps: (() => Promise<any>)[] = [() => setup(), () => local(key("10.0.0.12", LEEDS), key("10.0.0.13", YORK))];
     const real = fs.renameSync;
+    const realRm = fs.rmSync;
     // The module itself, so the command sees the change
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const module = require("fs");
@@ -458,14 +467,20 @@ describe("config: apply, show-diff and rollback", () => {
         const start = fs.readFileSync(at("config.json"), "utf8");
         let n = 0;
         module.renameSync = (a: string, b: string) => {
-          if (++n === stopAt) throw new Error("stopped here");
+          if (++n >= stopAt) throw new Error("stopped here");
           return real(a, b);
+        };
+        // A process that is gone cannot tidy up either
+        module.rmSync = (f: string, o: any) => {
+          if (n >= stopAt && String(f).endsWith("neighbours.json")) throw new Error("stopped here");
+          return realRm(f, o);
         };
         let r;
         try {
           r = await step();
         } finally {
           module.renameSync = real;
+          module.rmSync = realRm;
         }
         expect(r.code, `step ${i} write ${stopAt}`).to.equal(1);
         const config = read("config.json");
@@ -480,6 +495,31 @@ describe("config: apply, show-diff and rollback", () => {
         expect(read(NEIGHBOURS_FILE).setup.state).to.equal(i === 0 ? "waiting" : "done");
       }
     }
+  });
+
+  it("when config.json cannot be written, nothing is left changed and the node can restart", async () => {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const module = require("fs");
+    const real = fs.renameSync;
+    const failing = async (step: () => Promise<any>) => {
+      module.renameSync = (a: string, b: string) => {
+        if (b.endsWith("config.json")) throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
+        return real(a, b);
+      };
+      try {
+        return await step();
+      } finally {
+        module.renameSync = real;
+      }
+    };
+    expect((await failing(setup)).text).to.match(/ENOSPC/);
+    expect(fs.existsSync(at(NEIGHBOURS_FILE))).to.equal(false);
+    await setup();
+    const before = [fs.readFileSync(at("config.json"), "utf8"), fs.readFileSync(at(NEIGHBOURS_FILE), "utf8")];
+    expect((await failing(() => local(key("10.0.0.12", LEEDS)))).code).to.equal(1);
+    expect([fs.readFileSync(at("config.json"), "utf8"), fs.readFileSync(at(NEIGHBOURS_FILE), "utf8")]).to.deep.equal(before);
+    expect(fs.readdirSync(dir).filter((f) => f.endsWith(".tmp"))).to.deep.equal([]);
+    expect(fs.existsSync(at(`${BACKUP_DIR}/lock`))).to.equal(false);
   });
 
   it("a setup prints this node's entry as the operation the other nodes apply, and prints it again", async () => {

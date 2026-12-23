@@ -249,6 +249,9 @@ describe("dashboard installer (install.sh)", function () {
       const p = W.plan(a, { now: Date.now(), claimHash: "a".repeat(64) });
       expect(p.errors, JSON.stringify(p.errors)).to.equal(undefined);
       const w = makeWorld();
+      // A dry run only looks for the engine
+      fs.mkdirSync(path.join(w.npmRoot, "@activeledger/activeledger/lib"), { recursive: true });
+      fs.writeFileSync(path.join(w.npmRoot, "@activeledger/activeledger/lib/index.js"), "");
       const r = w.run(SH, ["--dry-run", "--config", p.b64, "--config-sha256", p.sha256]);
       expect(r.status, r.err).to.equal(0);
       expect(r.out).to.include(`config sha256 ${p.sha256}`);
