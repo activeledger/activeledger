@@ -67,28 +67,56 @@ describe("Storage socket", () => {
       all.forEach((r: any, i) => expect(r.data).to.deep.equal({ got: { n: i }, q: { i: String(i) } }));
     });
 
-    it("closes a connection that announces a frame longer than the body limit allows, and serves others", async () => {
+    it("answers a frame longer than the body limit allows with 413 by its id, drops its bytes, and keeps the connection", async () => {
       const app = routes();
       app.maxBodyBytes = 1000;
       const small = path.join(dir, "small.sock");
       const limited = serveStorageSocket(app, small);
       await new Promise((r) => limited.once("listening", r));
+      const frame = (id: number, head: string, body: Buffer) => {
+        const h = Buffer.from(head);
+        const out = Buffer.alloc(4 + 4 + 2 + h.length + body.length);
+        out.writeUInt32BE(out.length - 4, 0);
+        out.writeUInt32BE(id, 4);
+        out.writeUInt16BE(h.length, 8);
+        h.copy(out, 10);
+        body.copy(out, 10 + h.length);
+        return out;
+      };
       try {
-        const closed = await new Promise<boolean>((resolve) => {
-          const c = net.connect(small, () => {
-            const head = Buffer.alloc(4);
-            head.writeUInt32BE(1000 + 6 + 0xffff + 1, 0);
-            c.write(head);
-          });
-          c.on("close", () => resolve(true));
-          c.on("error", () => undefined);
-          setTimeout(() => resolve(false), 1000);
+        const replies: { id: number; status: number; body: string }[] = [];
+        let closed = false;
+        const c = net.connect(small);
+        await new Promise((r) => c.once("connect", r));
+        let buf = Buffer.alloc(0);
+        c.on("data", (d) => {
+          buf = Buffer.concat([buf, d]);
+          while (buf.length >= 4 && buf.length >= 4 + buf.readUInt32BE(0)) {
+            const len = buf.readUInt32BE(0);
+            replies.push({ id: buf.readUInt32BE(4), status: buf.readUInt16BE(8), body: buf.subarray(10, 4 + len).toString() });
+            buf = buf.subarray(4 + len);
+          }
         });
-        expect(closed).to.equal(true);
-        // A frame within the limit is still answered
-        StorageSocket.register("http://127.0.0.1:59872", small);
-        const r: any = await ActiveRequest.send("http://127.0.0.1:59872/echo", "POST", undefined, { n: "x".repeat(500) });
-        expect(r.data.got.n).to.have.length(500);
+        c.on("close", () => (closed = true));
+        // A request within the limit, then one far over it sent in pieces,
+        // then another within the limit, all on one connection
+        c.write(frame(1, "POST /echo", Buffer.from('{"n":1}')));
+        const big = frame(2, "POST /echo", Buffer.alloc(200000, 0x20));
+        for (let at = 0; at < big.length; at += 7000) {
+          c.write(big.subarray(at, at + 7000));
+          await new Promise((r) => setImmediate(r));
+        }
+        c.write(frame(3, "POST /echo", Buffer.from('{"n":3}')));
+        for (let i = 0; i < 100 && replies.length < 3; i++) await new Promise((r) => setTimeout(r, 10));
+        expect(closed).to.equal(false);
+        c.destroy();
+        const byId = Object.fromEntries(replies.map((r) => [r.id, r]));
+        expect(byId[1].status).to.equal(200);
+        expect(JSON.parse(byId[1].body).got).to.deep.equal({ n: 1 });
+        expect(byId[2].status).to.equal(413);
+        expect(JSON.parse(byId[2].body)).to.deep.equal({ error: "Request body too large" });
+        expect(byId[3].status).to.equal(200);
+        expect(JSON.parse(byId[3].body).got).to.deep.equal({ n: 3 });
       } finally {
         limited.close();
       }

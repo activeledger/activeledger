@@ -65,31 +65,59 @@ export function serveStorageSocket(http: ActiveHttpd, socketPath: string): net.S
     return net.createServer();
   }
 
+  /** Answers request id on the socket: [length][id][status][body] */
+  const send = (socket: net.Socket, id: number, status: number, body: string) => {
+    const length = Buffer.byteLength(body);
+    const out = Buffer.allocUnsafe(4 + 4 + 2 + length);
+    out.writeUInt32BE(out.length - 4, 0);
+    out.writeUInt32BE(id, 4);
+    out.writeUInt16BE(status, 8);
+    out.write(body, 10);
+    socket.write(out);
+  };
+
   const server = net.createServer((socket) => {
     let chunks: Buffer[] = [];
     let buffered = 0;
+    // Bytes still to drop of a frame longer than a request may be
+    let skip = 0;
 
     socket.on("data", (chunk: Buffer) => {
+      if (skip > 0) {
+        if (chunk.length <= skip) {
+          skip -= chunk.length;
+          return;
+        }
+        chunk = chunk.subarray(skip);
+        skip = 0;
+      }
       chunks.push(chunk);
       buffered += chunk.length;
-      let frame = ActiveFrame.read(chunks, buffered);
-      while (frame) {
+      for (;;) {
+        // A frame announced as longer than a request body may be
+        // (http.maxBodyBytes, plus its head) is answered 413 by its id and
+        // its bytes dropped as they arrive; the connection and the other
+        // requests on it carry on
+        if (buffered >= 8) {
+          const head = chunks[0].length >= 8 ? chunks[0] : Buffer.concat(chunks);
+          const length = head.readUInt32BE(0);
+          if (length > http.maxBodyBytes + FRAME_HEAD_ROOM) {
+            send(socket, head.readUInt32BE(4), 413, JSON.stringify({ error: "Request body too large" }));
+            const all = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
+            const rest = all.length >= 4 + length ? all.subarray(4 + length) : Buffer.alloc(0);
+            skip = all.length >= 4 + length ? 0 : 4 + length - all.length;
+            chunks = rest.length ? [rest] : [];
+            buffered = rest.length;
+            continue;
+          }
+        }
+        const frame = buffered ? ActiveFrame.read(chunks, buffered) : null;
+        if (!frame) break;
         const item = frame.item;
         chunks = frame.remaining.length ? [frame.remaining] : [];
         buffered = frame.remaining.length;
         // A bad frame must not end the storage process: drop that client
         handle(socket, item).catch(() => socket.destroy());
-        frame = buffered ? ActiveFrame.read(chunks, buffered) : null;
-      }
-      // What is left is the start of one frame: one longer than a request
-      // body may be (http.maxBodyBytes) closes the connection
-      if (buffered >= 4) {
-        const head = chunks[0].length >= 4 ? chunks[0] : Buffer.concat(chunks);
-        if (head.readUInt32BE(0) > http.maxBodyBytes + FRAME_HEAD_ROOM) {
-          chunks = [];
-          buffered = 0;
-          socket.destroy();
-        }
       }
     });
     socket.on("error", () => {
@@ -110,13 +138,7 @@ export function serveStorageSocket(http: ActiveHttpd, socketPath: string): net.S
       body.length ? body : undefined
     );
     if (socket.destroyed) return;
-    const length = Buffer.byteLength(reply.body);
-    const out = Buffer.allocUnsafe(4 + 4 + 2 + length);
-    out.writeUInt32BE(out.length - 4, 0);
-    out.writeUInt32BE(id, 4);
-    out.writeUInt16BE(reply.status, 8);
-    out.write(reply.body, 10);
-    socket.write(out);
+    send(socket, id, reply.status, reply.body);
   };
 
   // The socket is an extra route to the same store. If it cannot be bound
