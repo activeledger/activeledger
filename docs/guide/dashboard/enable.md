@@ -2,7 +2,7 @@
 
 How to enable the dashboard on a node, start the agent, and sign in for the first time. You need shell access to the node's host, and `sudo`.
 
-*5.15.0.* The [install wizard](install.md) makes one command that does steps 1, 3 and 4 for you, and prints step 2 for you to do: it never edits the node's config.
+*5.15.0.* The [install wizard](install.md) makes one command that does steps 1, 3 and 4 for you. For a new node (from the release after 5.17.0) it does step 2 as well, by running the node's own `config apply` command as the node's user; for a node that is already set up it prints step 2 for you to do.
 
 !!! note "5.14.0 and 5.15.0"
     This page covers the agent, owner keys and the SSH tunnel, which 5.14.0 has. Passkeys, HTTPS, the reverse proxy, action windows and the updater came in 5.15.0 and have their own pages, linked below. A 5.14.0 agent ignores the `agent.json` keys for them.
@@ -43,6 +43,7 @@ Make the node's public config and owners file readable by the group, and keep th
 | `owner/` | node user | `al-agent` | 2750 (setgid) | reads |
 | `owner/config.public.json` | node user | `al-agent` | 0640 | reads |
 | `owner/owners.json` | node user | `al-agent` | 0640 | reads |
+| `owner/neighbours.json` | node user | `al-agent` | 0640 | does not use it yet |
 | `agent/` | `al-agent` | `al-agent` | 0700 | writes the audit log |
 | `.identity`, `config.json` | node user | node group | 0600 / 0640 | cannot read |
 

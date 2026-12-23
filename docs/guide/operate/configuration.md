@@ -283,4 +283,44 @@ Check a file before starting the node:
 activeledger check-config
 ```
 
-You should see `./config.json is valid`. It exits 2 with the reason when the file is missing, is not JSON, or has no `host` or `db`.
+You should see `./config.json is valid`. It exits 2 with the reason when the file is missing, is not JSON, or has no `host` or `db`. From the release after 5.17.0 it also checks the chain id, the `hybrid` section, `consensus.reached`, and each `neighbourhood` entry: address, port, a public key that can be read, nothing listed twice, and an entry for this node. It prints a `warning:` line for what the node accepts but you may not want, such as a node that lists only itself.
+
+## Change the config from a file
+
+*From the release after 5.17.0.* `activeledger config` changes `config.json` for you, from a file of operations. Run it in the node's folder as the node's own user. It refuses to run as root.
+
+| Command | What it does |
+|---|---|
+| `activeledger config apply --local <file>` | Check the file and the config it would make, show what differs, ask for `yes`, back up, write |
+| `activeledger config apply --setup <file>` | The same, for the first setup of a node that has never run. The [install wizard](../dashboard/install.md) makes this file |
+| `activeledger config show-diff --local <file>` | Show what differs and change nothing (`--setup` as well) |
+| `activeledger config validate` | Check `config.json` with this node's key, recorded chain and waiting nodes. Exit 2 when it is not valid |
+| `activeledger config rollback [<backup id>]` | Go back to the config from before the last change, or to one backup |
+
+`--yes` skips the question, never a check. `--json` prints the result for a program. The commands exit 0 when done and 1 when refused.
+
+```json
+{
+  "v": 1,
+  "kind": "activeledger.config-change",
+  "ops": [
+    { "op": "neighbour.add", "host": "10.0.0.14", "port": 5260, "name": "hull" },
+    { "op": "set", "key": "debug", "value": false }
+  ]
+}
+```
+
+| Operation | Fields |
+|---|---|
+| `neighbour.add` | `host`, `port`; optional `name`, `identity`, `attest`. Without `identity` the node is kept as waiting |
+| `neighbour.key` | `host`, `port`, `identity`; optional `attest`. Gives a waiting node its key, or replaces a listed node's |
+| `neighbour.remove` | `host`, `port` |
+| `set` | `key`, `value`. Only `debug` |
+| `self`, and `set` for `chain.id`, `consensus.reached`, `dashboard.enabled`, `dashboard.agentShare` | Only in a `--setup` file |
+
+Anything else is refused: change it by hand. This node's own entry is refused too, and so is any change to the nodes once the network is [asserted](#after-the-network-is-asserted).
+
+- **Restart the node** after a change. A reload does not take up a changed neighbourhood.
+- **Make the same change on every node**, one node added or removed at a time, and finish it everywhere before the next. Each node counts votes over its own list.
+- **Names and waiting nodes** are in `owner/neighbours.json`, not in `config.json`: every node's `neighbourhood` must read the same to be asserted, and a node cannot start with an entry that has no key.
+- **Backups** are in `config-backups/`, the last ten, readable by the node's user only. Each holds `config.json` and `owner/neighbours.json` from before one change. A rollback is backed up as well, so you can go back to where you were by its id.

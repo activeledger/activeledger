@@ -13,6 +13,7 @@ Run it from the directory that holds the node's `config.json` and `.identity`. E
 | `restart` | Stop the node, then run it attached to this terminal, as `start` does. |
 | `status` | Print the node's state. Exit 0 when running, 2 when not. |
 | `check-config` | Validate the config file. Exit 2 with the reason if it is wrong. |
+| `config <subcommand>` | Change `config.json` from a file, check it, or go back: `apply`, `show-diff`, `validate`, `rollback`. Run by the node's own user, never root. See [Change the config from a file](../operate/configuration.md#change-the-config-from-a-file). |
 | `version` | Print the version. |
 | `help [command]` | Show usage for the program or one command. |
 | `project <command>` | Set up and deploy from a project file: identities, namespaces, contracts and example transactions. Run it on its own for the list. See [Project commands](project.md). |

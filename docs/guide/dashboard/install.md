@@ -11,7 +11,12 @@
 
 The wizard is a static page: HTML, one script with the logic (`wizard.js`) and one for the page (`ui.js`). It sends nothing anywhere. Its content security policy allows no network requests (`connect-src 'none'`), and it loads no fonts, images or scripts from elsewhere. It keeps only your light or dark choice, in the browser's local storage.
 
-The node must be installed and run once before you use the command: the installer refuses a node folder without `config.json` and `.identity`.
+## A new node, or one that is already set up
+
+*From the release after 5.17.0.* The page can also set the node itself up. All it needs is this node's IPv4 address and the addresses of the other nodes. (The page for 5.17.0 and earlier does not ask, because those installers do not do it.)
+
+- **Set this node up.** For a node that has never started. The engine must be installed (`npm install -g @activeledger/activeledger`), and the node's user and an empty folder owned by it must exist. The installer runs the node's own commands, as the node's user, to make its key and write its config. The nodes' public keys are added after that: see [Adding the other nodes' keys](#adding-the-other-nodes-keys).
+- **Already set up.** For a node that has run. The installer refuses a folder without `config.json` and `.identity`, and leaves the config alone.
 
 ## The questions
 
@@ -21,6 +26,12 @@ The node must be installed and run once before you use the command: the installe
 | Node folder | The folder holding the node's `config.json` and `.identity`. Default `/var/lib/activeledger/node` |
 | Node user | The user the node runs as. Not `root` and not `al-agent`. Default `activeledger` |
 | Node name | Shown in the dashboard. Letters, digits, spaces, `.`, `_` and `-`, up to 64 characters |
+| The node's network | **Set this node up** or **Already set up**. The next five rows are for a new node |
+| This node's IPv4 address, Port | The address the other nodes reach this one on, and its port (default 5260). The nodes also use the port above (5261) between them, so open both. The port below (5259) is the node's store and stays on the host. Names and IPv6 cannot be used for a node yet |
+| Other nodes | One on each line: the address, `:port` if it is not 5260, and a name if you like. For example `10.0.0.12 leeds`. Names are for people only and never reach the node's config |
+| Production or Test, Chain id | A test network uses chain id 1. A production network uses any other number, the same on every node. It cannot be changed after the node's first start |
+| Consensus | The percentage of nodes that must agree, 51 to 100 (default 60), the same on every node. The page shows what that means for your list, such as "3 of 4 nodes must agree" |
+| Turn the dashboard on in the node | On by default. Sets `dashboard.enabled` (and `dashboard.agentShare` with the updater) |
 | Agent, Updater or Both | What to install. The agent serves the dashboard; the updater installs approved releases |
 | How the page is reached | **Local CA** (the agent's own CA, trusted once on each device), **Certificate files** (your own certificate and key) or **Off** (plain HTTP on loopback, reached over an SSH tunnel). See [HTTPS from the agent](remote.md#https-from-the-agent) |
 | Host names, IP addresses | The names and addresses the certificate is for. At least one host name with HTTPS on; up to 20 of each |
@@ -33,7 +44,9 @@ The node must be installed and run once before you use the command: the installe
 | Expires | 1 hour, 24 hours (default) or 7 days. The installer refuses the command after that. It never accepts more than 30 days |
 | Dry run | The command shows every step and changes nothing |
 
-Every value is checked by the page and again by the installer. A value that is wrong is refused, never changed to fit.
+Every value is checked by the page and again by the installer (the node's own answers by the node's `config apply` command). A value that is wrong is refused, never changed to fit.
+
+Everything you type is inside the command, the nodes' addresses too. Share it only with people who may see them.
 
 ## The claim code
 
@@ -103,6 +116,9 @@ Folders and files, with the node user `activeledger` and node folder `/var/lib/a
 | `/etc/activeledger` | root:root | 0755 | always |
 | `/var/lib/activeledger` | root:root | 0755 | if missing |
 | `<node folder>/owner` | activeledger:al-agent | 2750 | agent |
+| `<node folder>/config.json`, `.identity` and what `--setup-only` makes | activeledger | 0640, 0600 | a new node, by the node's own command |
+| `<node folder>/owner/neighbours.json` | activeledger:al-agent | 0640 | a new node: names, and nodes waiting for a key |
+| `<node folder>/config-backups` | activeledger | 0700 | a new node: the config from before each change |
 | `<node folder>/agent` | al-agent:al-agent | 0700 | agent |
 | `<node folder>` | | `o+x` added | agent |
 | `/etc/activeledger/agent.json` | root:al-agent | 0640 | agent |
@@ -121,7 +137,14 @@ Packages: `@activeledger/activeagent` and `@activeledger/activeupdate` at the ve
 
 The agent's unit runs as `al-agent` with `NoNewPrivileges`, no capabilities, `ProtectSystem=strict` and write access only to its own folders. The installer reloads systemd and enables and starts the agent (the socket too, below port 1024). With HTTPS on it then runs `tls-info`, so you see the certificate.
 
-It never touches the node's `config.json`, its data, or the node's own service. It refuses to go on when `al-agent` is in the node user's group, when the node's group is `root` or `al-agent`, or when `/var/lib/activeledger` is not owned by root or is writable by its group or others.
+The installer never writes the node's `config.json` itself, and never touches its data or its own service. For a node you asked it to set up, it runs these as the node's user, never as root:
+
+1. `activeledger --setup-only`, when the folder has no `config.json` or `.identity`.
+2. `activeledger config apply --setup <file>`, with the file from the wizard. The command checks everything again, refuses a node that already has ledger data, and keeps the old config in `config-backups/`.
+
+Running the same command again changes nothing. When either fails, the installer stops there and says why. It does not start the node.
+
+It refuses to go on when `al-agent` is in the node user's group, when the node's group is `root` or `al-agent`, or when `/var/lib/activeledger` is not owned by root or is writable by its group or others.
 
 It also refuses, so that nobody else can swap a path under it:
 
@@ -149,9 +172,54 @@ The updater needs the node's id and an approver pinned after the claim, so its u
 
 The installer prints these steps:
 
-1. In the node's `config.json`, as the node user, set `"dashboard": {"enabled": true}` (with the updater: `{"enabled": true, "agentShare": "/var/lib/activeledger/agent-share"}`) and restart the node.
+1. For a node that was already set up, or with **Turn the dashboard on** off: in the node's `config.json`, as the node user, set `"dashboard": {"enabled": true}` (with the updater: `{"enabled": true, "agentShare": "/var/lib/activeledger/agent-share"}`) and restart the node.
 2. With a local CA: export the CA and install it on each device you sign in from, and compare its fingerprint with the one `tls-info` printed. See [Install the CA on a device](remote.md#install-the-ca-on-a-device).
 3. Open `https://<first host name>:<port>/` (with HTTPS off: an SSH tunnel to `http://localhost:<port>/`) and claim the node with the claim code you wrote down, as your label. See [Claim the node](signin.md#claim-the-node-the-first-owner).
+
+For a node it set up, two more: add the other nodes' keys, then start the node.
+
+## Adding the other nodes' keys
+
+A node only trusts another when it holds its public key, and an address does not say what the key is. So a new node keeps the other nodes in `owner/neighbours.json` as waiting, and **does not start** until each has a key:
+
+```
+This node is not set up yet: the public key is missing for leeds (10.0.0.12:5260), 10.0.0.13:5260. ...
+```
+
+A node that lists only itself is a complete network and commits transactions alone. Started too early, it would hold a different ledger from the others.
+
+On each node:
+
+1. Get the node's own entry. With the dashboard claimed, press **Copy our entry** on the Entry tab; it works before the node's first start. On the host, it is `self` in `owner/config.public.json`.
+2. Give it to the owner of every other node. The entry holds public keys and an address, nothing secret, but it must arrive unchanged: use a channel you both trust, and compare the key hash by another one.
+3. Make a file, `keys.json`, with one operation for each entry you were given: the entry as it is, with `"op": "neighbour.key"` added.
+
+    ```json
+    {
+      "v": 1,
+      "kind": "activeledger.config-change",
+      "ops": [
+        {
+          "op": "neighbour.key",
+          "identity": { "type": "rsa", "public": "-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----" },
+          "attest": { "type": "ed25519", "public": "-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----" },
+          "host": "10.0.0.12",
+          "port": "5260"
+        }
+      ]
+    }
+    ```
+
+4. As the node's user, in the node's folder:
+
+    ```bash
+    activeledger config show-diff --local keys.json   # see it, change nothing
+    activeledger config apply --local keys.json
+    ```
+
+    It shows each node with its full key hash, and how many nodes must agree. Type `yes` to write it.
+
+When every node has every key, start them. A wrong address is corrected in the same way: `neighbour.add` the right one and `neighbour.remove` the wrong one, in one file. See [Change the config from a file](../operate/configuration.md#change-the-config-from-a-file).
 
 ## Running it again, and removing it
 
@@ -168,7 +236,7 @@ It stops and removes the units, removes the files and packages it recorded as ma
 
 ## Windows
 
-The Windows command downloads `activeledger-dashboard-install.ps1`, checks its sha256, and runs it with `-Config` and `-ConfigSha256`. It makes the same checks as the Linux installer, then writes `agent.json` (and `update.json` with the updater) under `%ProgramData%\Activeledger`, readable by Administrators and SYSTEM only, with a manifest. `-Uninstall` removes what that manifest lists.
+The Windows command downloads `activeledger-dashboard-install.ps1`, checks its sha256, and runs it with `-Config` and `-ConfigSha256`. It makes the same checks as the Linux installer, then writes `agent.json` (and `update.json` with the updater) under `%ProgramData%\Activeledger`, readable by Administrators and SYSTEM only, with a manifest. For a new node it also writes `setup.json` there and prints the two commands to run as the node's own user. `-Uninstall` removes what that manifest lists.
 
 The folder and each file are created with that access list already in place, protected from inheritance (a file is written to a temporary file with the access list, then moved). An existing folder or file that is a link, is owned by anyone but Administrators or SYSTEM, inherits access, or grants access to anyone else is refused.
 
@@ -196,7 +264,7 @@ It reads the integrities of `@activeledger/activeagent` and `@activeledger/activ
 
 - `activeledger-dashboard-install.sh` and `.ps1`, with the version and package pins stamped in;
 - their `.sig` files when `--sign-key` is given;
-- `activeledger-dashboard-wizard.js`, with the release's hashes stamped in;
+- `activeledger-dashboard-wizard.js`, with the release's hashes stamped in (and `"setup": true`, which makes the page ask for the node's address and the other nodes);
 - `activeledger-dashboard-wizard.html`, the single-file page, its CSP pinned to the hashes of its inline scripts;
 - `RELEASE-HASHES.md`, a table of each file's sha256 for the release notes.
 

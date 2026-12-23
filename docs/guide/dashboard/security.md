@@ -102,7 +102,15 @@ The agent makes no changes. Of the actions that do, the updater is the only one 
 - **Every step is recorded**, in the updater's own hash-chained log, and in the agent's audit log.
 - **One run at a time**, and, if you set a roll, only in this node's time slot.
 
-Other changes the design describes (editing the node's config, pause, restart, a build raise from the dashboard) are not built. Change those by hand on the host, as before.
+Other changes the design describes (editing the node's config, pause, restart, a build raise from the dashboard) are not built: do those on the host.
+
+The node's config is changed on the host by the node's own user, by hand or with [`activeledger config`](../operate/configuration.md#change-the-config-from-a-file) (from the release after 5.17.0). That command:
+
+- runs as the node's user and refuses to run as root;
+- takes a file of named operations and refuses anything else: keys, `security`, `db`, `build`, `remote`, the dashboard's own settings and the rest are never changed by it on a running node;
+- checks the whole config, shows what differs, asks for `yes`, and keeps the last ten configs to go back to.
+
+The installer uses it once, to set up a new node. It never writes `config.json` itself. The agent still cannot read or write `config.json`, and the command takes nothing from the agent.
 
 ## Keeping volatile data off the dashboard
 

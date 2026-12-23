@@ -124,6 +124,12 @@ The API of the first node is at `http://127.0.0.1:5260`, the second at
     next to a testnet needs `--port`. The instances are set up with
     `--disable-autostart`, so they do not each run an `activerestore`.
 
+## A network from addresses alone
+
+The [install wizard](dashboard/install.md) (from the release after 5.17.0) sets each
+node up from its own address and the addresses of the others, with the dashboard. The
+nodes' owners then exchange public keys. Use it for nodes on separate Linux machines.
+
 ## A network by hand
 
 This is what `--testnet` does, done yourself. It is the way to build a network
