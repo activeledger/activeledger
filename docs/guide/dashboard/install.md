@@ -117,7 +117,7 @@ Folders and files, with the node user `activeledger` and node folder `/var/lib/a
 | `/var/lib/activeledger` | root:root | 0755 | if missing |
 | `<node folder>/owner` | activeledger:al-agent | 2750 | agent |
 | `<node folder>/config.json`, `.identity` and what `--setup-only` makes | activeledger | 0640, 0600 | a new node, by the node's own command |
-| `<node folder>/owner/neighbours.json` | activeledger:al-agent | 0640 | a new node: names, and nodes waiting for a key |
+| `<node folder>/owner/neighbours.json` | activeledger:al-agent | 0600 | a new node: names, and nodes waiting for a key |
 | `<node folder>/config-backups` | activeledger | 0700 | a new node: the config from before each change |
 | `<node folder>/agent` | al-agent:al-agent | 0700 | agent |
 | `<node folder>` | | `o+x` added | agent |
@@ -210,7 +210,7 @@ On each node:
     }
     ```
 
-4. As the node's user, in the node's folder:
+4. As the node's user, in the node's folder (if the file is refused as writable by its group, run `chmod go-w keys.json`):
 
     ```bash
     activeledger config show-diff --local keys.json   # see it, change nothing
@@ -219,7 +219,7 @@ On each node:
 
     It shows each node with its full key hash, and how many nodes must agree. Type `yes` to write it.
 
-When every node has every key, start them. A wrong address is corrected in the same way: `neighbour.add` the right one and `neighbour.remove` the wrong one, in one file. See [Change the config from a file](../operate/configuration.md#change-the-config-from-a-file).
+When every node has every key, start them. A wrong address is corrected in the same way: `neighbour.add` the right one and `neighbour.remove` the wrong one, in one file. See [the command's reference](../cli/activeledger.md#change-the-config-from-a-file) and [Change the config from a file](../operate/configuration.md#change-the-config-from-a-file).
 
 ## Running it again, and removing it
 
@@ -236,7 +236,7 @@ It stops and removes the units, removes the files and packages it recorded as ma
 
 ## Windows
 
-The Windows command downloads `activeledger-dashboard-install.ps1`, checks its sha256, and runs it with `-Config` and `-ConfigSha256`. It makes the same checks as the Linux installer, then writes `agent.json` (and `update.json` with the updater) under `%ProgramData%\Activeledger`, readable by Administrators and SYSTEM only, with a manifest. For a new node it also writes `setup.json` there and prints the two commands to run as the node's own user. `-Uninstall` removes what that manifest lists.
+The Windows command downloads `activeledger-dashboard-install.ps1`, checks its sha256, and runs it with `-Config` and `-ConfigSha256`. It makes the same checks as the Linux installer, then writes `agent.json` (and `update.json` with the updater) under `%ProgramData%\Activeledger`, readable by Administrators and SYSTEM only, with a manifest. For a new node it also writes `setup.json` there and prints the two commands to run as the node's own user. `activeledger config` is supported on Linux only and is not tested on Windows. `-Uninstall` removes what that manifest lists.
 
 The folder and each file are created with that access list already in place, protected from inheritance (a file is written to a temporary file with the access list, then moved). An existing folder or file that is a link, is owned by anyone but Administrators or SYSTEM, inherits access, or grants access to anyone else is refused.
 

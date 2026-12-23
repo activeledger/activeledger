@@ -43,7 +43,7 @@ Make the node's public config and owners file readable by the group, and keep th
 | `owner/` | node user | `al-agent` | 2750 (setgid) | reads |
 | `owner/config.public.json` | node user | `al-agent` | 0640 | reads |
 | `owner/owners.json` | node user | `al-agent` | 0640 | reads |
-| `owner/neighbours.json` | node user | `al-agent` | 0640 | does not use it yet |
+| `owner/neighbours.json` | node user | `al-agent` | 0600 | cannot read it, and does not use it |
 | `agent/` | `al-agent` | `al-agent` | 0700 | writes the audit log |
 | `.identity`, `config.json` | node user | node group | 0600 / 0640 | cannot read |
 

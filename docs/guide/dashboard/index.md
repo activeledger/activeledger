@@ -37,6 +37,13 @@ It is for **node owners**: the people or organisations that run one node of a ne
 
 See [Using the dashboard](using.md).
 
+## Changing the node's config
+
+The dashboard does not change the node's config or its list of neighbours. Do that on the host, as the node's user, with [`activeledger config apply`](../cli/activeledger.md#change-the-config-from-a-file).
+
+!!! note "Not yet available"
+    A later release is planned to let owners with a `config` role propose a change to the config or the neighbours in the dashboard, and the owners approve it with their passkeys. Approving will not write anything: someone on the host will then apply the approved change with `activeledger config apply`, which checks the approvals itself. No release has this. Today that command takes a file only, and refuses a change id.
+
 ## Two small programs
 
 The dashboard is two programs. Neither is part of the node, and neither runs as root.

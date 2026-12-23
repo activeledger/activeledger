@@ -287,7 +287,7 @@ You should see `./config.json is valid`. It exits 2 with the reason when the fil
 
 ## Change the config from a file
 
-*From the release after 5.17.0.* `activeledger config` changes `config.json` for you, from a file of operations. Run it in the node's folder as the node's own user. It refuses to run as root.
+*From the release after 5.17.0.* `activeledger config` changes `config.json` for you, from a file of operations. Run it in the node's folder as the node's own user, on Linux. It refuses to run as root, so a container that runs the node as root cannot use it. Every option, field and refusal is in [The activeledger command](../cli/activeledger.md#change-the-config-from-a-file).
 
 | Command | What it does |
 |---|---|
@@ -297,7 +297,7 @@ You should see `./config.json is valid`. It exits 2 with the reason when the fil
 | `activeledger config validate` | Check `config.json` with this node's key, recorded chain and waiting nodes. Exit 2 when it is not valid |
 | `activeledger config rollback [<backup id>]` | Go back to the config from before the last change, or to one backup |
 
-`--yes` skips the question, never a check. `--json` prints the result for a program. The commands exit 0 when done and 1 when refused.
+`--yes` skips the question, never a check. `--json` prints the result for a program. The commands exit 0 when done and 1 when refused; `validate` exits 2 when the config is not valid.
 
 ```json
 {
@@ -323,4 +323,4 @@ Anything else is refused: change it by hand. This node's own entry is refused to
 - **Restart the node** after a change. A reload does not take up a changed neighbourhood.
 - **Make the same change on every node**, one node added or removed at a time, and finish it everywhere before the next. Each node counts votes over its own list.
 - **Names and waiting nodes** are in `owner/neighbours.json`, not in `config.json`: every node's `neighbourhood` must read the same to be asserted, and a node cannot start with an entry that has no key.
-- **Backups** are in `config-backups/`, the last ten, readable by the node's user only. Each holds `config.json` and `owner/neighbours.json` from before one change. A rollback is backed up as well, so you can go back to where you were by its id.
+- **Backups** are in `config-backups/`, the last ten, readable by the node's user only. Each holds `config.json` and `owner/neighbours.json` from before one change. A rollback is backed up as well, so you can go back to where you were by its id. A rollback puts back the whole `config.json`, also what you changed by hand since, and refuses to leave a node that would start as a network of its own.

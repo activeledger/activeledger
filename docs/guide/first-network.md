@@ -128,7 +128,9 @@ The API of the first node is at `http://127.0.0.1:5260`, the second at
 
 The [install wizard](dashboard/install.md) (from the release after 5.17.0) sets each
 node up from its own address and the addresses of the others, with the dashboard. The
-nodes' owners then exchange public keys. Use it for nodes on separate Linux machines.
+nodes' owners then exchange public keys, and each adds them with
+[`activeledger config apply`](cli/activeledger.md#change-the-config-from-a-file). A
+node does not start until it has them all. Use it for nodes on separate Linux machines.
 
 ## A network by hand
 

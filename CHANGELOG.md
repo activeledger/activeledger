@@ -17,7 +17,8 @@
 
 ### Changed
 - `check-config` also checks the chain id, `hybrid`, `consensus.reached` and every `neighbourhood` entry, and prints
-  warnings. A file it accepted before can now be reported as not valid, with exit code 2.
+  warnings. A file it accepted before can now be reported as not valid, with exit code 2: the same key on more than one
+  entry, no entry for this node, or no `consensus.reached`. CI scripts that run it may need the config corrected.
 
 ### Fixed
 - A port written as text in `neighbourhood` (`"5260"`, as `activeledger --setup` writes it) gave the peer stream the wrong

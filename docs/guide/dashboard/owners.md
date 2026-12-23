@@ -35,6 +35,9 @@ Roles are separate: an owner may have `update` without `approve`, for example. B
 
 The page hides what an owner cannot use: the Entry tab without `entry`, the Owners card without `owners`, the Updates buttons without `update`, and in Approvals the buttons the owner's roles do not allow. Hiding is for clarity only; the agent's check is what counts.
 
+!!! note "Not yet available"
+    There is no role for changing the node's config or neighbours, and no dashboard route that does it. A later release is planned to add a `config` role for owners who may propose such a change; owners with `approve` will approve it, and it will then be applied on the host by [`activeledger config apply`](../cli/activeledger.md#change-the-config-from-a-file). Until then use that command with a file.
+
 ### What a view-only owner sees
 
 An owner with `read` only cannot change anything, but sees a lot. Give `read` to people you would show the node's state to:

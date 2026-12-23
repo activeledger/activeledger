@@ -10,7 +10,7 @@ What changes for a running network when its nodes move to a newer release: 5.12.
 
 No change to `build`, and nothing to do before upgrading.
 
-- **`check-config` checks more.** It now also reads the chain id, `hybrid`, `consensus.reached` and each `neighbourhood` entry, so a file it accepted before can be reported as not valid, with exit code 2. A script that stops on that code will stop. The node itself does not refuse to start for these new checks.
+- **`check-config` checks more.** It now also reads the chain id, `hybrid`, `consensus.reached` and each `neighbourhood` entry, so a file it accepted before can be reported as not valid, with exit code 2. New reasons are the same key on more than one entry, no entry for this node (without `neighbourhoodRemap`), and no `consensus.reached`. A script or CI job that stops on that code may need the config corrected first. The node itself does not refuse to start for these new checks.
 - **Start-up warning.** A node that lists only itself, and has not been asserted, logs that it is a complete network of one.
 
 ## Changes in 5.17.0
