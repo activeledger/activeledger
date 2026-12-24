@@ -16,8 +16,8 @@ raise `build` on all of them: see [Moving to build 51350](docs/guide/operate/upg
 - **From build `51350` nodes record a contract's data revision by one rule**, whether they had the contract's data
   document cached or read it from the database. A document that does not exist yet adds no revision. A cached copy that
   is not the one the entry node recorded is read again; a node whose document is still not that one, or that cannot
-  read it, votes no with `Output Stream Position Incorrect`. When the entry node failed before naming the document,
-  each node records the revision it holds.
+  read it, votes no with `Output Stream Position Incorrect`. When the entry node named no document and
+  reported an error (it failed first, or its contract voted no), each node records the revision it holds.
 
 ## [5.17.1] - 2026-12-24
 

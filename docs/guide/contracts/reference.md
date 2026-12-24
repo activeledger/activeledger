@@ -109,6 +109,8 @@ The data a contract keeps with `setContractData` is written under its own contra
 
 A transaction whose contract calls `setContractData` declares it in the transaction, with `$tx.$data: true`. Each node then locks the data document while the transaction runs (under `$contract` as spelled: a label and an id take different locks, so name the contract the same way in every transaction that writes its data), so two writers through one contract run in turn and one of them is answered `Output Stream Position Incorrect` (it can be sent again) instead of one update being lost. Declared writers of one contract therefore run one at a time on each node, which suits occasional writes such as a fee change, not a counter every transfer updates. A transaction that only reads it (`getContractData`) declares nothing and takes no lock, but it is still refused with `Output Stream Position Incorrect` when a write lands while it runs. From build `51300` a write by a transaction that did not declare it is refused with code `1241`; below it, it is accepted as before.
 
+Send transactions that rely on a contract's first data write after that write has been answered. One sent while the write is still in flight can be refused with `Output Stream Position Incorrect`; it can be sent again.
+
 ### Editing contract data
 
 **Declare `$tx.$data: true`, or make a deep copy, before you edit what `getContractData` returns.** Without the declaration the content is shared, and an edit in place can be seen by later transactions of the contract in the same worker until it refreshes the document. These are all edits in place:
