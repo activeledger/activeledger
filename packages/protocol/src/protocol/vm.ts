@@ -65,7 +65,10 @@ const sysConfigCopy = (): any => {
   }
   return v8Deserialize(sysConfigSnapshot);
 };
+import { installContractModules } from "./contractmodules";
 //import { ContractControl } from "./vmscript";
+
+installContractModules();
 
 /**
  * Contract Virtual Machine Controller

@@ -24,6 +24,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import { createRequire } from "module";
+import { ActiveLogger } from "@activeledger/activelogger";
 import {
   CONTRACTS_PACKAGE,
   DEFAULT_CONTRACT_PACKAGES,
@@ -76,7 +77,7 @@ export function prepareWorkspace(cwd: string = process.cwd()): void {
 
   const contracts = path.join(cwd, "contracts");
   fs.mkdirSync(contracts, { recursive: true });
-  linkContractModules(contracts, modules);
+  linkContractModules(contracts, modules, ActiveLogger);
 
   const target = path.join(cwd, "default_contracts");
   fs.mkdirSync(target, { recursive: true });
@@ -86,6 +87,7 @@ export function prepareWorkspace(cwd: string = process.cwd()): void {
   linkDefaultContractModules(
     target,
     modules,
-    Object.fromEntries(DEFAULT_CONTRACT_PACKAGES.map((pkg) => [pkg, resolveDefaultPackage(pkg)]))
+    Object.fromEntries(DEFAULT_CONTRACT_PACKAGES.map((pkg) => [pkg, resolveDefaultPackage(pkg)])),
+    ActiveLogger
   );
 }

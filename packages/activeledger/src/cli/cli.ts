@@ -492,12 +492,13 @@ export class CLIHandler {
         resolveModulesDir(),
         Object.fromEntries(
           DEFAULT_CONTRACT_PACKAGES.map((pkg) => [pkg, path.join(resolveModulesDir(pkg), pkg)])
-        )
+        ),
+        ActiveLogger
       );
     }
 
     // Check for modules link for running contracts
-    linkContractModules(fs.realpathSync("contracts"), resolveModulesDir());
+    linkContractModules(fs.realpathSync("contracts"), resolveModulesDir(), ActiveLogger);
 
     // Move config based to merged ledger configuration
     if (
