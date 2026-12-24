@@ -4,10 +4,11 @@
 
 ### Fixed
 - Each transaction gets its own contract data document. What a transaction sets with `setContractData` is seen by that
-  transaction only, until it is committed. Transactions that only read share the content and copy nothing; one that
-  declares `$tx.$data: true` gets its own copy of the content when it first uses it, and may edit it in place. A document
-  edited in place without that declaration can still be seen by later transactions in the same worker until the worker
-  refreshes it, as before: declare `$data`, or give `setContractData` a new object. No new build level.
+  transaction only, until it is committed. Transactions of one contract that only read share one copy of the content,
+  made once each time the worker refreshes the document; one that declares `$tx.$data: true` gets its own copy when it
+  first uses it, and may edit it in place. An edit in place without that declaration can still be seen by later
+  transactions of the same contract in the same worker until the refresh, as before: declare `$data`, or copy the
+  content before editing it. No new build level.
 
 ## [5.17.0] - 2026-12-23
 

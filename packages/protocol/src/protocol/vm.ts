@@ -754,7 +754,7 @@ export class VirtualMachine
     return Promise.resolve()
       .then(async () => {
         // Initialise Contract into VM
-        const contractData = payload.contractData?.data ? VirtualMachine.ownContractData(payload.contractData, payload.transaction) : {};
+        const contractData = payload.contractData?.data ? VirtualMachine.ownContractData(payload.contractData, payload.transaction, payload.contractLocation) : {};
 
         // Contract-isolation policy. "inprocess" (default) preserves the
         // historical behaviour: source is admitted by securityScan() and the
@@ -1327,45 +1327,67 @@ export class VirtualMachine
   }
 
   /**
+   * The content readers share, by the kept document's content and then by
+   * contract. It goes when the worker drops the document.
+   *
+   * @private
+   * @static
+   */
+  private static readonly sharedContractData = new WeakMap<object, Map<string, unknown>>();
+
+  /**
    * The contract's data document as one transaction gets it. The worker keeps
    * one document for every transaction, which only a commit or a refresh
-   * replaces. Each transaction gets an object of its own, so setContractData
-   * replaces the content for that transaction only.
+   * replaces, so contract code is never given it. Each transaction gets an
+   * object of its own, so setContractData replaces the content for that
+   * transaction only.
    *
-   * The content is shared with the kept document, at no cost, unless the
-   * transaction declares that it writes it ($tx.$data): that one gets a copy at
-   * first use, which it may edit in place. It was read from storage, so its
-   * JSON form is what a read gives.
+   * The content is copied at first use. A transaction that declares that it
+   * writes it ($tx.$data) gets its own copy, which it may edit in place. All
+   * others of the same contract share one, made once per refresh. It is held by
+   * the contract's file, as a label names a different contract in each
+   * namespace and the document goes by the name the transaction gives. It was
+   * read from storage, so its JSON form is what a read gives.
    *
    * @private
    * @static
    */
   private static ownContractData(
     kept: ActiveDefinitions.IContractData,
-    tx: ActiveDefinitions.LedgerTransaction
+    tx: ActiveDefinitions.LedgerTransaction,
+    location: string
   ): ActiveDefinitions.IContractData {
-    const own: any = { ...kept };
-    if (!ActiveDefinitions.declaresContractData(tx)) return own;
-    for (const key of Object.keys(own)) {
-      let value = own[key];
-      if (!value || typeof value !== "object") continue;
-      let isOwn = false;
-      Object.defineProperty(own, key, {
-        configurable: true,
-        enumerable: true,
-        get: () => {
-          if (!isOwn) {
-            value = JSON.parse(JSON.stringify(value));
-            isOwn = true;
-          }
-          return value;
-        },
-        set: (replacement) => {
-          value = replacement;
+    const content: unknown = kept.data;
+    const own = { ...kept };
+    if (!content || typeof content !== "object") return own;
+
+    const declared = ActiveDefinitions.declaresContractData(tx);
+    const copy = () => JSON.parse(JSON.stringify(content));
+    const shared = () => {
+      let byContract = VirtualMachine.sharedContractData.get(content);
+      if (!byContract) VirtualMachine.sharedContractData.set(content, (byContract = new Map()));
+      // Every version of a contract is the same contract
+      const contract = location.replace(/(@[^/\\]*)?\.js$/, "");
+      if (!byContract.has(contract)) byContract.set(contract, copy());
+      return byContract.get(contract);
+    };
+    let value: unknown;
+    let isOwn = false;
+    Object.defineProperty(own, "data", {
+      configurable: true,
+      enumerable: true,
+      get: () => {
+        if (!isOwn) {
+          value = declared ? copy() : shared();
           isOwn = true;
-        },
-      });
-    }
+        }
+        return value;
+      },
+      set: (replacement) => {
+        value = replacement;
+        isOwn = true;
+      },
+    });
     return own;
   }
 
