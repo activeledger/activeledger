@@ -1,6 +1,6 @@
 {
   "name": "@activeledger/httpd",
-  "version": "5.17.0",
+  "version": "5.17.1",
   "engines": {
     "node": ">=24.0.0"
   },
@@ -45,8 +45,8 @@
   "jsnext:main": "./es/index.js",
   "module": "./es/index.js",
   "dependencies": {
-    "@activeledger/activelogger": "5.17.0",
-    "@activeledger/activeutilities": "5.17.0",
+    "@activeledger/activelogger": "5.17.1",
+    "@activeledger/activeutilities": "5.17.1",
     "uWebSockets.js": "github:uNetworking/uWebSockets.js#9ec36de7709996c58dce03d63796216c90a17136"
   }
 }

@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-Adds build level `51350`; new nodes start at it. Below `51350` a node behaves as 5.17.0, so nodes on 5.17.0 and on this
+Adds build level `51350`; new nodes start at it. Below `51350` a node behaves as 5.17.1, so nodes on 5.17.1 and on this
 release work together while every `build` stays below it. To move a running network, upgrade every node first, then
 raise `build` on all of them: see [Moving to build 51350](docs/guide/operate/upgrading.md#moving-to-build-51350).
 
@@ -18,6 +18,25 @@ raise `build` on all of them: see [Moving to build 51350](docs/guide/operate/upg
   is not the one the entry node recorded is read again; a node whose document is still not that one, or that cannot
   read it, votes no with `Output Stream Position Incorrect`. When the entry node failed before naming the document,
   each node records the revision it holds.
+
+## [5.17.1] - 2026-12-24
+
+No wire change and no new build level, no new `config.json` keys. A node whose config holds a neighbour port as text
+(`"5260"`, as `activeledger --setup` without `--port` writes it) now sends consensus traffic to that neighbour over the
+peer stream, as the default `p2pStream` setting intends, where before it used HTTP.
+
+### Fixed
+- The connection to a neighbour over `p2pStream` goes to the neighbour's port plus one when the config holds the
+  port as text (`"5260"`): it was formed as the text `52601`, so the stream went to a port nothing listens on and
+  consensus traffic used HTTP instead. The port is now read as a number.
+- Each transaction gets its own contract data document. A new object given to `setContractData` is seen by that
+  transaction only, until it is committed. Transactions of one contract that only read share a copy of the content in
+  each worker; one that declares `$tx.$data: true` gets its own copy when it first uses it, and may edit it in place.
+  Without that declaration an edit in place, also one then passed to `setContractData`, can still be seen by later
+  transactions of the same contract in the same worker until it refreshes the document, as before: declare `$data`, or
+  make a deep copy before editing. No new build level.
+- Upgrade note: a declared writer no longer builds on an edit in place that an undeclared transaction left in the same
+  worker (5.17.0 could store it). Which transactions saw such an edit already differed from node to node.
 
 ## [5.17.0] - 2026-12-23
 

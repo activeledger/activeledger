@@ -318,7 +318,7 @@ describe("Contract data revision (Activeprotocol)", () => {
     });
   });
 
-  describe("below the build, as 5.17.0", () => {
+  describe("below the build, as 5.17.1", () => {
     const rev = "4-8f14e45fceea167a5a36dedd4bea2543";
     const older = "0-context:3-c9f0f895fb98ab9159f51fd0297e236d";
     const doc = { _id: DATA, _rev: rev, data: { fee: "0.0125", treasury: WALLETS[3] } };

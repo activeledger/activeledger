@@ -754,7 +754,7 @@ export class VirtualMachine
     return Promise.resolve()
       .then(async () => {
         // Initialise Contract into VM
-        const contractData = payload.contractData?.data ? payload.contractData : {};
+        const contractData = payload.contractData?.data ? VirtualMachine.ownContractData(payload.contractData, payload.transaction, payload.contractLocation) : {};
 
         // Contract-isolation policy. "inprocess" (default) preserves the
         // historical behaviour: source is admitted by securityScan() and the
@@ -1324,6 +1324,73 @@ export class VirtualMachine
   private dropListeners(listeners?: Array<[string, (...args: any[]) => void]>): void {
     if (!listeners) return;
     for (const [event, wrapped] of listeners.splice(0)) this.emitter.removeListener(event, wrapped);
+  }
+
+  /**
+   * The content readers share, by the kept document and then by contract. It goes when the worker drops the document.
+   *
+   * @private
+   * @static
+   */
+  private static readonly sharedContractData = new WeakMap<object, Map<string, ActiveDefinitions.IContractData>>();
+
+  /**
+   * The contract's data document as one transaction gets it. The worker keeps
+   * one document for every transaction, which only a commit or a refresh
+   * replaces, so contract code is never given it. Each transaction gets an
+   * object of its own, so setContractData replaces the content for that
+   * transaction only.
+   *
+   * The content is copied at first use. A transaction that declares that it
+   * writes it ($tx.$data) gets its own copy, which it may edit in place. All
+   * others of the same contract share one, made once per refresh. It is held by
+   * the contract's file, as a label names a different contract in each
+   * namespace and the document goes by the name the transaction gives. It was
+   * read from storage, so its JSON form is what a read gives.
+   *
+   * @private
+   * @static
+   */
+  private static ownContractData(
+    kept: ActiveDefinitions.IContractData,
+    tx: ActiveDefinitions.LedgerTransaction,
+    location: string
+  ): ActiveDefinitions.IContractData {
+    const declared = ActiveDefinitions.declaresContractData(tx);
+    const shared = (document: ActiveDefinitions.IContractData) => {
+      let byContract = VirtualMachine.sharedContractData.get(document);
+      if (!byContract) VirtualMachine.sharedContractData.set(document, (byContract = new Map()));
+      // Every version of a contract is the same contract
+      const contract = location.replace(/(@[^/\\]*)?\.js$/, "");
+      if (!byContract.has(contract)) byContract.set(contract, JSON.parse(JSON.stringify(document)));
+      return byContract.get(contract);
+    };
+    const own: any = { ...kept };
+    let source: ActiveDefinitions.IContractData | undefined = kept;
+    let content: any;
+    // Not only data: a contract can store fields of its own beside it
+    for (const key of Object.keys(own)) {
+      if (!own[key] || typeof own[key] !== "object") continue;
+      const field = (value: unknown) => ({ value, configurable: true, enumerable: true, writable: true });
+      Object.defineProperty(own, key, {
+        configurable: true,
+        enumerable: true,
+        get: () => {
+          if (source) {
+            content = declared ? JSON.parse(JSON.stringify(source)) : shared(source);
+            // Not held once copied: a transaction outlives the worker's document
+            source = undefined;
+          }
+          // An ordinary property from now on, unless the contract froze the document
+          Reflect.defineProperty(own, key, field(content[key]));
+          return content[key];
+        },
+        set: (value) => {
+          Object.defineProperty(own, key, field(value));
+        },
+      });
+    }
+    return own;
   }
 
   /**
