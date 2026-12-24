@@ -26,6 +26,8 @@ import * as path from "path";
 import * as readline from "readline";
 import { createHash, randomBytes } from "crypto";
 import { ActiveChain, Cli } from "@activeledger/activeoptions";
+import type { FileAccess } from "@activeledger/activeagent";
+import type { ApprovedChange } from "./approved";
 import {
   ConfigCheck,
   NeighbourEntry,
@@ -41,7 +43,8 @@ import {
 
 /**
  * `activeledger config`: the only commands that change a node's config.json,
- * from a file of typed operations. Run by the node's own user in the node's
+ * from a file of typed operations, or from a change the node's owners approved
+ * in the dashboard (see approved.ts). Run by the node's own user in the node's
  * folder, never by root. Nodes whose key is not known yet are kept in
  * owner/neighbours.json, because the node cannot start with an entry without
  * a key, and names are kept there because every node's list must read the same.
@@ -53,21 +56,33 @@ const KEEP_BACKUPS = 10;
 const MAX_CHANGE_BYTES = 64 * 1024;
 const MAX_OPS = 64;
 
-export class ConfigError extends Error {}
-const refuse = (message: string): never => {
-  throw new ConfigError(message);
+/** How a refusal of an approved change is named in its result, for the dashboard */
+export type RefusalCode = "POLICY" | "FILE" | "BASE" | "INVALID" | "CHECK" | "UNFINISHED" | (string & {});
+
+export class ConfigError extends Error {
+  constructor(
+    message: string,
+    public code?: RefusalCode
+  ) {
+    super(message);
+  }
+}
+const refuse = (message: string, code?: RefusalCode): never => {
+  throw new ConfigError(message, code);
 };
 const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
 
 // ---------------------------------------------------------------- the change
 
-/** Where a change came from. A dashboard proposal is a later release */
-export type ChangeSource = "setup" | "local";
+/** Where a change came from: the first setup, a file made on this host, or the owners' approval in the dashboard */
+export type ChangeSource = "setup" | "local" | "approval";
 
 export type ConfigOp =
   | { op: "self"; host: string; port: string }
   | { op: "neighbour.add"; host: string; port: string; name?: string; identity?: PublicKeyEntry; attest?: PublicKeyEntry }
   | { op: "neighbour.key"; host: string; port: string; identity: PublicKeyEntry; attest?: PublicKeyEntry }
+  | { op: "neighbour.address"; host: string; port: string; to: { host: string; port: string } }
+  | { op: "neighbour.name"; host: string; port: string; name: string }
   | { op: "neighbour.remove"; host: string; port: string }
   | { op: "set"; key: string; value: unknown };
 
@@ -75,6 +90,7 @@ export interface ConfigChange {
   ops: ConfigOp[];
   /** sha256 of the operations alone, so the same setup made twice is known to be the same */
   sha256: string;
+  id?: string;
   node?: string;
   base?: string;
 }
@@ -89,6 +105,8 @@ interface Setting {
 /** The settings `set` may change. Anything not named here is refused */
 export const EDITABLE: ReadonlyMap<string, Setting> = new Map<string, Setting>([
   ["debug", { setupOnly: false, check: (v) => typeof v === "boolean", expects: "true or false" }],
+  ["autostart.restore", { setupOnly: false, check: (v) => typeof v === "boolean", expects: "true or false" }],
+  ["catchUp", { setupOnly: false, check: (v) => typeof v === "boolean", expects: "true or false" }],
   ["chain.id", { setupOnly: true, check: (v) => Number.isInteger(v) && v >= 1 && v <= ActiveChain.MAX, expects: `a whole number from 1 to ${ActiveChain.MAX}` }],
   ["consensus.reached", { setupOnly: true, check: (v) => Number.isInteger(v) && v >= 51 && v <= 100, expects: "a whole number from 51 to 100" }],
   ["dashboard.enabled", { setupOnly: true, check: (v) => typeof v === "boolean", expects: "true or false" }],
@@ -121,6 +139,8 @@ const FIELDS: Record<ConfigOp["op"], { needs: string[]; may: string[]; setupOnly
   self: { needs: ["host", "port"], may: [], setupOnly: true },
   "neighbour.add": { needs: ["host", "port"], may: ["name", "identity", "attest"] },
   "neighbour.key": { needs: ["host", "port", "identity"], may: ["attest"] },
+  "neighbour.address": { needs: ["host", "port", "to"], may: [] },
+  "neighbour.name": { needs: ["host", "port", "name"], may: [] },
   "neighbour.remove": { needs: ["host", "port"], may: [] },
   set: { needs: ["key", "value"], may: [] },
 };
@@ -143,6 +163,7 @@ export const parseChange = (text: string, source: ChangeSource): ConfigChange =>
   if (raw.v !== 1 || raw.kind !== "activeledger.config-change") refuse('the change file must have "v": 1 and "kind": "activeledger.config-change"');
   if (raw.id !== undefined && !(typeof raw.id === "string" && /^cc_[A-Za-z0-9_-]{1,64}$/.test(raw.id))) refuse("id is not a change id (cc_...)");
   for (const k of ["node", "base"]) if (raw[k] !== undefined && !/^[0-9a-f]{64}$/.test(String(raw[k]))) refuse(`${k} must be 64 lower-case hex characters`);
+  if (source === "approval") for (const k of ["id", "node", "base"]) if (raw[k] === undefined) refuse(`the change file: ${k} is missing`);
   if (!Array.isArray(raw.ops) || !raw.ops.length || raw.ops.length > MAX_OPS) refuse(`ops must list 1 to ${MAX_OPS} operations`);
 
   const ops = raw.ops.map((entry: any, i: number): ConfigOp => {
@@ -162,9 +183,16 @@ export const parseChange = (text: string, source: ChangeSource): ConfigChange =>
       if (!setting.check(entry.value)) refuse(`${where}: ${key} must be ${setting.expects}`);
       return { op: "set", key, value: entry.value };
     }
-    if (!isIPv4(entry.host) || entry.host === "0.0.0.0") refuse(`${where}: host must be an IPv4 address (names and IPv6 cannot be used for a node yet)`);
-    if (nodePort(entry.port) === undefined) refuse(`${where}: port must be a whole number from 2 to 65534`);
-    const at = { host: entry.host as string, port: String(entry.port) };
+    const address = (n: any): { host: string; port: string } => {
+      if (!isIPv4(n.host) || n.host === "0.0.0.0") refuse(`${where}: host must be an IPv4 address (names and IPv6 cannot be used for a node yet)`);
+      if (nodePort(n.port) === undefined) refuse(`${where}: port must be a whole number from 2 to 65534`);
+      return { host: n.host, port: String(n.port) };
+    };
+    const at = address(entry);
+    const name = entry.name;
+    if (name !== undefined && !(typeof name === "string" && [...name].length <= 64 && /^[\p{L}\p{N} ._-]+$/u.test(name))) {
+      refuse(`${where}: name must be 1 to 64 letters, digits, spaces, dots, dashes or underscores`);
+    }
     const readKey = (field: "identity" | "attest"): PublicKeyEntry | undefined => {
       if (entry[field] === undefined || entry[field] === null) return undefined;
       try {
@@ -178,13 +206,14 @@ export const parseChange = (text: string, source: ChangeSource): ConfigChange =>
     const attest = readKey("attest");
     if (attest && !identity) refuse(`${where}: attest needs identity as well`);
     switch (entry.op) {
-      case "neighbour.add": {
-        const name = entry.name;
-        if (name !== undefined && !(typeof name === "string" && [...name].length <= 64 && /^[\p{L}\p{N} ._-]+$/u.test(name))) {
-          refuse(`${where}: name must be 1 to 64 letters, digits, spaces, dots, dashes or underscores`);
-        }
+      case "neighbour.add":
         return { op: "neighbour.add", ...at, ...(name === undefined ? {} : { name }), ...(identity ? { identity } : {}), ...(attest ? { attest } : {}) };
-      }
+      case "neighbour.address":
+        if (!isObject(entry.to)) return refuse(`${where}: to must hold the new host and port`);
+        onlyFields(entry.to, ["host", "port"], [], `${where} (to)`);
+        return { op: "neighbour.address", ...at, to: address(entry.to) };
+      case "neighbour.name":
+        return { op: "neighbour.name", ...at, name };
       case "neighbour.key":
         if (!identity) return refuse(`${where}: identity is missing`);
         return { op: "neighbour.key", ...at, identity, ...(attest ? { attest } : {}) };
@@ -195,7 +224,7 @@ export const parseChange = (text: string, source: ChangeSource): ConfigChange =>
     }
   });
   if (source === "setup" && ops.filter((o: ConfigOp) => o.op === "self").length !== 1) refuse("a setup file needs exactly one self operation, with this node's address");
-  return { ops, sha256: sha256(JSON.stringify(ops)), node: raw.node, base: raw.base };
+  return { ops, sha256: sha256(JSON.stringify(ops)), id: raw.id, node: raw.node, base: raw.base };
 };
 
 // ---------------------------------------------------------------- the state
@@ -235,7 +264,7 @@ const parseNeighbours = (text: string | null): NeighboursFile => {
   return raw;
 };
 
-const readOptional = (file: string): string | null => {
+export const readOptional = (file: string): string | null => {
   try {
     return fs.readFileSync(file, "utf8");
   } catch (e: any) {
@@ -349,6 +378,21 @@ export const applyOps = (before: NodeState, change: ConfigChange, source: Change
     if (address === config.host) refuse(`${address} is this node: its own entry cannot be changed here`);
     const listed = list.findIndex((n) => at(n) === address);
     const waiting = file.pending.findIndex((n) => at(n) === address);
+    if (op.op === "neighbour.address") {
+      const to = at(op.to);
+      const taken = list.some((n) => at(n) === to) || file.pending.some((n) => at(n) === to);
+      const moved = again && taken && listed < 0 && waiting < 0;
+      if (to === config.host) refuse(`${to} is this node`);
+      if (taken && !moved) refuse(`${to} is already listed`);
+      if (listed < 0 && waiting < 0 && !moved) refuse(`${address} is not listed`);
+      if (listed >= 0) list[listed] = { ...list[listed], ...op.to };
+      if (waiting >= 0) file.pending[waiting] = { ...op.to };
+      if (Object.prototype.hasOwnProperty.call(file.names, address)) {
+        file.names[to] = file.names[address];
+        delete file.names[address];
+      }
+      continue;
+    }
     if (op.op === "neighbour.add") {
       if ((listed >= 0 && !again) || waiting >= 0) refuse(`${address} is already listed: use neighbour.key to give it a key`);
       if (op.identity) list.splice(listed >= 0 ? listed : list.length, 1, entry(op, op.identity, op.attest));
@@ -357,6 +401,10 @@ export const applyOps = (before: NodeState, change: ConfigChange, source: Change
       continue;
     }
     if (listed < 0 && waiting < 0 && !(again && op.op === "neighbour.remove")) refuse(`${address} is not listed`);
+    if (op.op === "neighbour.name") {
+      file.names[address] = op.name;
+      continue;
+    }
     if (waiting >= 0) file.pending.splice(waiting, 1);
     if (op.op === "neighbour.key") {
       if (listed >= 0) list[listed] = entry(op, op.identity, op.attest);
@@ -367,7 +415,7 @@ export const applyOps = (before: NodeState, change: ConfigChange, source: Change
     }
   }
 
-  if (source === "local" && change.ops.some((o) => o.op === "neighbour.remove") && list.length + file.pending.length < 2) {
+  if (source !== "setup" && change.ops.some((o) => o.op === "neighbour.remove") && list.length + file.pending.length < 2) {
     refuse("that would leave only this node, which would then be a network of its own");
   }
   if (source === "setup") file.setup = { state: file.pending.length ? "waiting" : "done", sha256: change.sha256 };
@@ -454,7 +502,7 @@ const quorumLines = (before: NodeState, after: NodeState): string[] => {
 // ---------------------------------------------------------------- the files
 
 /** Writes a file whole or not at all: a new file, synced, renamed over the old one, and the folder synced */
-const writeWhole = (file: string, text: string, mode: number, gid?: number): void => {
+export const writeWhole = (file: string, text: string, mode: number, gid?: number): void => {
   const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${randomBytes(8).toString("hex")}.tmp`);
   const { O_WRONLY, O_CREAT, O_EXCL, O_NOFOLLOW } = fs.constants;
   const fd = fs.openSync(tmp, O_WRONLY | O_CREAT | O_EXCL | (O_NOFOLLOW ?? 0), 0o600);
@@ -487,7 +535,7 @@ const writeWhole = (file: string, text: string, mode: number, gid?: number): voi
 interface Backup {
   v: 1;
   id: string;
-  action: "setup" | "local" | "rollback";
+  action: ChangeSource | "rollback";
   config: string;
   neighbours: string | null;
   sha256: string;
@@ -564,8 +612,14 @@ interface Loaded extends NodeState {
   neighboursText: string | null;
 }
 
+/** Marks an approval as used: `begin` before the first write, `finish` after the last */
+export interface UsedMark {
+  begin(backup?: string): void;
+  finish(): void;
+}
+
 /** Backs up, then writes both files so that a crash at any point leaves a node that starts as before or says why not */
-const store = (dir: string, configFile: string, loaded: Loaded, after: Loaded, action: Backup["action"], of?: string): string =>
+const store = (dir: string, configFile: string, loaded: Loaded, after: Loaded, action: Backup["action"], of?: string, used?: UsedMark): string =>
   withLock(dir, () => {
     if (fs.readFileSync(configFile, "utf8") !== loaded.configText || readOptional(path.join(dir, NEIGHBOURS_FILE)) !== loaded.neighboursText) {
       refuse("the config changed while this was waiting for an answer: run it again");
@@ -576,6 +630,8 @@ const store = (dir: string, configFile: string, loaded: Loaded, after: Loaded, a
     while (ids.length && idOf(time) <= ids[ids.length - 1]) time++;
     const id = idOf(time);
     const pair = { config: loaded.configText, neighbours: loaded.neighboursText };
+    // An approval is recorded as used before anything is written, with the backup that says where it began
+    used?.begin(id);
     writeWhole(path.join(dir, BACKUP_DIR, `${id}.json`), JSON.stringify({ v: 1, id, action, ...(of ? { of } : {}), ...pair, sha256: backupSum(pair) }), 0o600);
 
     const file = path.join(dir, NEIGHBOURS_FILE);
@@ -609,15 +665,150 @@ const store = (dir: string, configFile: string, loaded: Loaded, after: Loaded, a
       if (after.neighboursText === null) fs.rmSync(file);
       else writeWhole(file, after.neighboursText, 0o600);
     }
+    used?.finish();
     for (const old of [...ids, id].slice(0, -KEEP_BACKUPS)) fs.rmSync(path.join(dir, BACKUP_DIR, `${old}.json`), { force: true });
     return id;
   });
+
+// ---------------------------------------------------------------- for the dashboard
+
+/** What the agent reads about this node's config: see writeConfigState */
+export const STATE_FILE = "owner/config.state.json";
+export const RESULTS_DIR = "owner/changes";
+const KEEP_RESULTS = 50;
+export const CHANGE_ID = /^cc_[A-Za-z0-9_-]{1,64}$/;
+/** Refusals after which the change can never be applied */
+const FINAL: readonly string[] = ["BASE", "MISMATCH", "EXPIRED", "REPLAY", "INVALID"];
+
+/** What happened to a change, written by this command and read by the agent */
+export interface ChangeResult {
+  v: 1;
+  id: string;
+  source: Backup["action"];
+  outcome: "applied" | "rolled-back" | "refused";
+  code?: string;
+  reason?: string;
+  /** A refusal that will not change: the change must be made again */
+  final?: boolean;
+  /** Of the approved change, as its approval names it */
+  sha256?: string;
+  base?: { before: string; after: string };
+  backup?: string;
+  /** Operations by kind; never an address */
+  counts?: Record<string, number>;
+  needs: "restart" | "none";
+  at: string;
+}
+
+export const countOps = (change: ConfigChange): Record<string, number> => {
+  const counts: Record<string, number> = {};
+  for (const o of change.ops) counts[o.op] = (counts[o.op] ?? 0) + 1;
+  return counts;
+};
+
+/** One operation in words, for a person on this host */
+export const describeOp = (o: ConfigOp): string => {
+  const key = (k?: PublicKeyEntry): string => (k ? `, ${k.type} key ${fingerprint(k)}` : "");
+  switch (o.op) {
+    case "set":
+      return `set ${o.key} to ${JSON.stringify(o.value)}`;
+    case "neighbour.add":
+      return `add ${o.name ? `${o.name} (${at(o)})` : at(o)}${key(o.identity) || ", key needed"}`;
+    case "neighbour.key":
+      return `give ${at(o)} a key${key(o.identity)}`;
+    case "neighbour.address":
+      return `move ${at(o)} to ${at(o.to)}`;
+    case "neighbour.name":
+      return `name ${at(o)} ${o.name}`;
+    case "neighbour.remove":
+      return `remove ${at(o)}`;
+    default:
+      return `this node is ${at(o)}`;
+  }
+};
+
+/** Makes a folder the agent's group can read when its parent's group is passed on (setgid), whatever this shell's umask */
+const sharedDir = (folder: string): void => {
+  const was = process.umask(0o027);
+  try {
+    fs.mkdirSync(folder, { recursive: true, mode: 0o750 });
+  } finally {
+    process.umask(was);
+  }
+};
+
+/** Writes the result of a change for the agent (0640), keeping the last KEEP_RESULTS */
+export const writeResult = (dir: string, result: Omit<ChangeResult, "v" | "at">, now = Date.now()): void => {
+  if (!CHANGE_ID.test(result.id)) return;
+  const folder = path.join(dir, RESULTS_DIR);
+  sharedDir(folder);
+  writeWhole(path.join(folder, `${result.id}.json`), JSON.stringify({ v: 1, ...result, at: new Date(now).toISOString() }, null, 2) + "\n", 0o640);
+  const old = fs
+    .readdirSync(folder)
+    .filter((f) => f.endsWith(".json"))
+    .map((f) => ({ f, at: fs.lstatSync(path.join(folder, f)).mtimeMs }))
+    .sort((a, b) => b.at - a.at)
+    .slice(KEEP_RESULTS);
+  for (const { f } of old) fs.rmSync(path.join(folder, f), { force: true });
+};
+
+/**
+ * Writes what the agent may know of this node's config (0640): the settings
+ * the dashboard can propose to change, the nodes with the hash of each key,
+ * and `base`. Written at the node's start and after each change, while the
+ * dashboard is on, and removed when it is off. No key, token or path.
+ */
+export const writeConfigState = (configFile: string, identityFile: string, dir = "."): void => {
+  const file = path.join(dir, STATE_FILE);
+  const config = JSON.parse(fs.readFileSync(configFile, "utf8"));
+  if (config?.dashboard?.enabled !== true) {
+    fs.rmSync(file, { force: true });
+    return;
+  }
+  const state: NodeState = { config, neighbours: parseNeighbours(readOptional(path.join(dir, NEIGHBOURS_FILE))) };
+  const own = readPublicKey({ type: "rsa", public: JSON.parse(fs.readFileSync(identityFile, "utf8")).pub.pkcs8pem });
+  const names = state.neighbours.names;
+  const name = (n: any): { name?: string } => (Object.prototype.hasOwnProperty.call(names, at(n)) ? { name: names[at(n)] } : {});
+  const keyOf = (k: unknown): { type: string; hash: string } | null => {
+    try {
+      const key = readPublicKey(k);
+      return { type: key.type, hash: fingerprint(key) };
+    } catch {
+      return null;
+    }
+  };
+  const settings = Object.fromEntries([...EDITABLE.keys()].filter((k) => !k.startsWith("dashboard.")).map((k) => [k, getSetting(config, k) ?? null]));
+  sharedDir(path.dirname(file));
+  writeWhole(
+    file,
+    JSON.stringify(
+      {
+        v: 1,
+        writtenAt: new Date().toISOString(),
+        node: fingerprint(own),
+        base: editableBase(state),
+        asserted: !!config.network,
+        settings,
+        neighbours: [
+          ...nodesOf(config).map((n) => ({ host: String(n.host), port: String(n.port), ...name(n), key: keyOf(n.identity), ...(n.attest ? { attest: keyOf(n.attest) } : {}), ...(at(n) === config.host ? { self: true } : {}) })),
+          ...state.neighbours.pending.map((n) => ({ host: n.host, port: String(n.port), ...name(n), key: null, pending: true })),
+        ],
+        quorum: config.network ? null : quorum(state),
+        backups: backupIds(dir),
+      },
+      null,
+      2
+    ) + "\n",
+    0o640
+  );
+};
 
 // ---------------------------------------------------------------- the command
 
 export interface ConfigCommandOptions {
   setup?: unknown;
   local?: unknown;
+  dryRun?: boolean;
   yes?: boolean;
   json?: boolean;
   /** The --config and --identity files */
@@ -631,6 +822,10 @@ export interface ConfigDeps {
   interactive: boolean;
   confirm: (question: string) => Promise<boolean>;
   out: { log(t: string): void; error(t: string): void };
+  /** The policy the host administrator owns, and what is asked of the host about it; seams for tests */
+  policyFile?: string;
+  access?: FileAccess;
+  now?: () => number;
 }
 
 export const defaultDeps = (): ConfigDeps => ({
@@ -650,8 +845,9 @@ export const defaultDeps = (): ConfigDeps => ({
 });
 
 const USAGE =
-  "usage: activeledger config apply --setup <file> | --local <file>\n" +
-  "       activeledger config show-diff --setup <file> | --local <file>\n" +
+  "usage: activeledger config pending\n" +
+  "       activeledger config apply [<change id>] | --setup <file> | --local <file> [--dry-run]\n" +
+  "       activeledger config show-diff [<change id>] | --setup <file> | --local <file>\n" +
   "       activeledger config validate\n" +
   "       activeledger config rollback [<backup id>]";
 
@@ -710,9 +906,14 @@ export const configCommand = async (args: string[], options: ConfigCommandOption
     out.log("For the other nodes: add this to the ops of their change files, so they have this node's public key:");
     out.log(JSON.stringify(ownOp(config)));
   };
+  // Set once a change approved in the dashboard is being handled: a refusal is then written for the dashboard
+  let approved: ApprovedChange | undefined;
+  let refusals: ((e: ConfigError) => void) | undefined;
   try {
-    const action = args[0];
-    if (!["apply", "show-diff", "validate", "rollback"].includes(action) || args.length > 2) refuse(USAGE);
+    // What apply would change, with every check, and nothing written
+    if (options.dryRun && args[0] !== "apply") refuse(`--dry-run is for apply\n${USAGE}`);
+    const action = options.dryRun ? "show-diff" : args[0];
+    if (!["pending", "apply", "show-diff", "validate", "rollback"].includes(action) || args.length > 2) refuse(USAGE);
     const uid = deps.uid();
     if (uid === 0) refuse("do not run this as root: run it as the node's own user, in the node's folder");
 
@@ -773,12 +974,43 @@ export const configCommand = async (args: string[], options: ConfigCommandOption
       return errors.length ? Cli.ExitCode.STATE : Cli.ExitCode.OK;
     }
 
+    // Only what the dashboard's approvals need loads the agent package: the node starts without it
+    const dashboard = (): typeof import("./approved") => require("./approved");
+    const now = deps.now ?? Date.now;
+    const waitingChanges = () => dashboard().openChanges({ dir, policyFile: deps.policyFile, access: deps.access, node: fingerprint(own), now });
+    if (action === "pending") {
+      if (args.length > 1 || options.setup !== undefined || options.local !== undefined) refuse(USAGE);
+      const base = editableBase(load(fs.readFileSync(configFile, "utf8"), neighboursText));
+      const list = waitingChanges().list(base);
+      if (json) out.log(JSON.stringify({ changes: list }));
+      else if (!list.length) out.log("No approved change is waiting.");
+      else {
+        for (const c of list) {
+          out.log(`${c.id}  ${c.ready ? `ready to apply, approved by ${c.owners.join(", ")}` : `cannot be applied: ${c.reason}`}`);
+          for (const line of c.ops) out.log(`    ${line}`);
+        }
+        if (list.some((c) => c.ready)) out.log("Apply one with: activeledger config apply <change id>");
+      }
+      return Cli.ExitCode.OK;
+    }
+
     // What is there now, and what is wanted
     const configText = fs.readFileSync(configFile, "utf8");
     let before: Loaded;
     let after: Loaded;
     let kind: Backup["action"];
     let wentTo: string | undefined;
+    let counts: Record<string, number> = {};
+    // For the dashboard, when it is on. What was written stands whether or not this works
+    const recorded = (state: NodeState, result: Omit<ChangeResult, "v" | "at">): void => {
+      if (state.config.dashboard?.enabled !== true) return;
+      try {
+        writeResult(dir, result, now());
+        writeConfigState(configFile, identityFile, dir);
+      } catch (e: any) {
+        out.error(`warning: the dashboard was not told: ${e.message}`);
+      }
+    };
     if (action === "rollback") {
       if (options.setup !== undefined || options.local !== undefined) refuse(USAGE);
       kind = "rollback";
@@ -842,15 +1074,34 @@ export const configCommand = async (args: string[], options: ConfigCommandOption
       wentTo = backup.id;
       say(`Going back to backup ${backup.id}.`);
     } else {
-      if (args[1]) refuse(`changes approved in the dashboard (${args[1].slice(0, 40)}) are not supported by this release: use --setup <file> or --local <file>`);
-      if ((options.setup === undefined) === (options.local === undefined)) refuse(USAGE);
-      const source: ChangeSource = options.setup !== undefined ? "setup" : "local";
+      if (options.setup !== undefined && options.local !== undefined) refuse(USAGE);
+      const file = options.setup ?? options.local;
+      if (file !== undefined && args[1]) refuse(USAGE);
+      const source: ChangeSource = file === undefined ? "approval" : options.setup !== undefined ? "setup" : "local";
       kind = source;
-      const file = options[source];
-      if (typeof file !== "string" || !file) return refuse(`--${source} needs a file\n${USAGE}`);
-      const change = parseChange(readChangeFile(path.resolve(dir, file), uid), source);
+      let change: ConfigChange;
+      if (source === "approval") {
+        const waiting = waitingChanges();
+        const id = args[1] ?? waiting.only(USAGE);
+        if (action === "apply") {
+          refusals = (e) => writeResult(dir, { id, source, outcome: "refused", code: e.code, final: FINAL.includes(e.code ?? ""), reason: e.message.slice(0, 1000), needs: "none" }, now());
+        }
+        approved = waiting.open(id);
+        change = approved.change;
+        say(`Change ${id}, approved by ${approved.owners.join(", ")}.`);
+      } else {
+        if (typeof file !== "string" || !file) return refuse(`--${source} needs a file\n${USAGE}`);
+        change = parseChange(readChangeFile(path.resolve(dir, file), uid), source);
+      }
       before = load(configText, neighboursText);
-      if (change.node && change.node !== fingerprint(own)) refuse("this change is for another node");
+      if (change.node && change.node !== fingerprint(own)) refuse("this change is for another node", "MISMATCH");
+      // One that was stopped halfway goes on from the config it began with
+      const began = approved?.began.find((b) => backupIds(dir).includes(b));
+      const begun = began ? readBackup(dir, began) : undefined;
+      const from: NodeState = begun ? load(begun.config, begun.neighbours) : before;
+      if (approved && before.neighbours.writing && !approved.began.includes(before.neighbours.writing)) {
+        refuse(`another change to this node's neighbours did not finish: finish it, or run "activeledger config rollback" first`, "UNFINISHED");
+      }
       if (source === "setup") {
         if (before.neighbours.setup?.sha256 === change.sha256 && !before.neighbours.writing) {
           if (json) out.log(JSON.stringify({ applied: false, unchanged: true, entry: ownOp(before.config) }));
@@ -864,8 +1115,14 @@ export const configCommand = async (args: string[], options: ConfigCommandOption
         if (hasLedger(dir, before.config)) refuse("this node already has ledger data, so it cannot be set up again: change it with --local instead");
         if (!before.neighbours.writing && nodesOf(before.config).length > 1) refuse("this node already lists other nodes: change it with --local instead");
       }
-      if (change.base && change.base !== editableBase(before)) refuse("the config changed since this change was made: make it again");
-      const next = applyOps(before, change, source, own);
+      if (change.base && change.base !== editableBase(from)) refuse("the config changed since this change was made: make it again", "BASE");
+      counts = countOps(change);
+      let next: NodeState;
+      try {
+        next = applyOps(from, change, source, own);
+      } catch (e: any) {
+        return refuse(e.message, "INVALID");
+      }
       // A file with nothing in it is not made for a change that has nothing to do with nodes
       const nothing = neighboursText === null && !next.neighbours.pending.length && !Object.keys(next.neighbours.names).length && !next.neighbours.setup;
       const same = JSON.stringify(next.config) === JSON.stringify(before.config);
@@ -875,7 +1132,28 @@ export const configCommand = async (args: string[], options: ConfigCommandOption
         configText: same ? configText : JSON.stringify(next.config, null, 2) + "\n",
         neighboursText: nothing ? null : sameNodes ? neighboursText : JSON.stringify(next.neighbours, null, 2) + "\n",
       };
+      if (begun) {
+        const parts = (s: NodeState): string[] => [JSON.stringify(s.config), JSON.stringify({ ...s.neighbours, writing: undefined })];
+        const [now, was, will] = [parts(before), parts(from), parts(next)];
+        if (!now.every((p, i) => p === was[i] || p === will[i])) refuse("the config changed since this change was begun: make it again", "BASE");
+      }
       if (after.configText === configText && after.neighboursText === neighboursText) {
+        if (approved && action === "apply") {
+          const mark = approved.used;
+          withLock(dir, () => {
+            mark.begin();
+            mark.finish();
+          });
+          recorded(after, {
+            id: approved.id,
+            source,
+            outcome: "applied",
+            sha256: approved.sha256,
+            base: { before: editableBase(from), after: editableBase(after) },
+            counts,
+            needs: JSON.stringify(from.config) !== JSON.stringify(after.config) ? "restart" : "none",
+          });
+        }
         if (json) out.log(JSON.stringify({ applied: false, unchanged: true }));
         else out.log("Nothing to change: the config already says this.");
         return Cli.ExitCode.OK;
@@ -884,15 +1162,16 @@ export const configCommand = async (args: string[], options: ConfigCommandOption
 
     const { errors, warnings } = check(after);
     const diff = [...describeDiff(before, after), ...quorumLines(before, after)];
-    const nodesDiffer = !after.config.network && JSON.stringify(quorum(before)) !== JSON.stringify(quorum(after));
-    if (kind !== "setup" && nodesDiffer) {
+    const countDiffers = JSON.stringify(quorum(before)) !== JSON.stringify(quorum(after));
+    const nodesDiffer = countDiffers || JSON.stringify(before.config.neighbourhood) !== JSON.stringify(after.config.neighbourhood);
+    if (kind !== "setup" && !after.config.network && nodesDiffer) {
       warnings.push("every other node needs the same change; add or remove one node at a time, and finish on all of them before the next");
       const all = quorum(after).all;
-      if (all < 4) warnings.push(`with ${all} nodes the network may stop when one is down; four or more is safer`);
+      if (countDiffers && all < 4) warnings.push(`with ${all} nodes the network may stop when one is down; four or more is safer`);
     }
     if (kind === "rollback") {
       // A backup holds the whole file, so it can take back more than a change file can set
-      const own = ["host", "neighbourhood", "debug", "dashboard"];
+      const own = ["host", "neighbourhood", "debug", "dashboard", "autostart", "catchUp"];
       const differ = [...new Set([...Object.keys(before.config), ...Object.keys(after.config)])].filter(
         (k) => !own.includes(k) && JSON.stringify(before.config[k]) !== JSON.stringify(after.config[k])
       );
@@ -900,7 +1179,7 @@ export const configCommand = async (args: string[], options: ConfigCommandOption
     }
     for (const line of diff) say(line);
     for (const w of warnings) say(`warning: ${w}`);
-    if (errors.length) refuse(`the config would not be valid, so nothing is changed:\n  ${errors.join("\n  ")}`);
+    if (errors.length) refuse(`the config would not be valid, so nothing is changed:\n  ${errors.join("\n  ")}`, "CHECK");
     if (action === "show-diff") {
       if (json) out.log(JSON.stringify({ diff, warnings }));
       return Cli.ExitCode.OK;
@@ -913,7 +1192,19 @@ export const configCommand = async (args: string[], options: ConfigCommandOption
         return Cli.ExitCode.FAIL;
       }
     }
-    const backup = store(dir, configFile, before, after, kind, wentTo);
+    // Cancelled, expired or outside the action window while the question waited: looked at again
+    approved?.again();
+    const backup = store(dir, configFile, before, after, kind, wentTo, approved?.used);
+    recorded(after, {
+      id: approved?.id ?? `cc_host-${backup}`,
+      source: kind,
+      outcome: kind === "rollback" ? "rolled-back" : "applied",
+      sha256: approved?.sha256,
+      base: { before: editableBase(before), after: editableBase(after) },
+      backup,
+      counts,
+      needs: after.configText !== configText ? "restart" : "none",
+    });
 
     const running = nodeRunning(dir);
     const start = startCheck(after.config, dir);
@@ -926,6 +1217,13 @@ export const configCommand = async (args: string[], options: ConfigCommandOption
     }
     return Cli.ExitCode.OK;
   } catch (e: any) {
+    if (e instanceof ConfigError && e.code) {
+      try {
+        refusals?.(e);
+      } catch {
+        // The refusal itself is still said here
+      }
+    }
     if (!(e instanceof ConfigError)) e.message = `config: ${e.message}`;
     if (json) out.log(JSON.stringify({ error: e.message }));
     else out.error(e.message);

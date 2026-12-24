@@ -83,7 +83,7 @@ describe("config: the change file", () => {
     for (const [k, s] of EDITABLE) {
       if (s.setupOnly) expect(() => parse(change({ op: "set", key: k, value: 1 })), k).to.throw(/first set up/);
     }
-    expect([...EDITABLE.keys()].filter((k) => !EDITABLE.get(k)!.setupOnly)).to.deep.equal(["debug"]);
+    expect([...EDITABLE.keys()].filter((k) => !EDITABLE.get(k)!.setupOnly)).to.deep.equal(["debug", "autostart.restore", "catchUp"]);
   });
 
   it("checks each setting's value", () => {
@@ -593,8 +593,11 @@ describe("config: apply, show-diff and rollback", () => {
   });
 
   it("a dashboard change id, a missing file name and unknown words are refused", async () => {
-    expect((await run(["apply", "cc_abc"])).text).to.match(/not supported by this release/);
-    expect((await run(["apply"])).text).to.match(/usage/);
+    const policyFile = at("no-policy.json");
+    expect((await run(["apply", "cc_abc"], {}, { policyFile })).text).to.match(/no change from the dashboard can be applied/);
+    expect((await run(["apply"], {}, { policyFile })).text).to.match(/usage/);
+    expect((await run(["apply", "cc_abc"], { local: "b" })).text).to.match(/usage/);
+    expect((await run(["rollback"], { dryRun: true })).text).to.match(/--dry-run is for apply/);
     expect((await run(["apply"], { setup: true })).text).to.match(/needs a file/);
     expect((await run(["apply"], { setup: "a", local: "b" })).text).to.match(/usage/);
     expect((await run(["edit"])).text).to.match(/usage/);

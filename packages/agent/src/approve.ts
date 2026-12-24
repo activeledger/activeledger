@@ -28,7 +28,7 @@ import { AuditLog } from "./audit";
 import { OWNER_ROLES, OwnerRole, cleanLabel } from "./auth";
 import { INVITE_HOURS, OwnerLogin, PasskeyOwner, Reply, Session, peopleAmong, personOf } from "./login";
 import { CHALLENGE_APPROVE, b64url, clientDataChallenge } from "./webauthn";
-import { windowRefusal } from "./windows";
+import { ActionWindows, windowRefusal } from "./windows";
 
 /**
  * Step-up approvals. Every state-changing action needs a fresh passkey
@@ -59,6 +59,22 @@ const ENDED_SHOWN_MS = 10 * 60_000;
 const MAX_PARAMS_BYTES = 2048;
 /** The shortest cancel window an owner removal or role change has, whatever approvalCancelSeconds says, so the other owners have time to see it and cancel it */
 export const OWNER_CANCEL_SECONDS = 10;
+
+/** The approval of a change to the node's config, applied on the host by `activeledger config apply` */
+export const CONFIG_CHANGE = "config.change";
+/** Applied by a person at the host, so it lives longer than an approval the dashboard runs itself */
+export const CONFIG_CHANGE_TTL_MS = 24 * 3600_000;
+/** The shortest cancel window of a change to the node's neighbours, even when one owner is enough */
+export const NEIGHBOUR_CANCEL_SECONDS = 60;
+/** An approved change as the agent hands it over: the change (64 KiB at most) and its approval */
+export const MAX_CHANGE_FILE_BYTES = 128 * 1024;
+
+/** Whether a config change touches the nodes of the network, its name for one included */
+export const changesNeighbours = (ops: readonly { op: string }[]): boolean => ops.some((o) => o.op !== "set");
+
+/** The most owners any action needs: 2 at least when action windows are set, as break-glass does */
+export const highestThreshold = (thresholds: Record<string, number> | undefined, windows: ActionWindows | undefined): number =>
+  Math.max(1, ...Object.values(thresholds ?? {}), windows ? 2 : 1);
 
 export type ApprovalState = "pending" | "approved" | "cancelled" | "used" | "expired";
 
@@ -192,7 +208,7 @@ export class Approvals {
    */
   public threshold(action: string, params?: Record<string, unknown>): number {
     const own = this.config.approvalThresholds?.[action] ?? 1;
-    const highest = Math.max(1, ...Object.values(this.config.approvalThresholds ?? {}), this.config.actionWindows ? 2 : 1);
+    const highest = highestThreshold(this.config.approvalThresholds, this.config.actionWindows);
     const roles = Array.isArray(params?.roles) ? params.roles : [];
     const target = typeof params?.keyHash === "string" ? this.login.owners().find((o) => o.keyHash === params.keyHash) : undefined;
     const gives = roles.includes("approve") && (action === "owner.invite" || (action === "owner.roles" && !target?.roles.includes("approve")));

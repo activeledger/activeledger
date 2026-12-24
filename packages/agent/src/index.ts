@@ -42,6 +42,7 @@ const USAGE = `activeagent: read-only node agent for the node owner
   activeagent key-hash <public key PEM file>
   activeagent owner-add --label <name> --pem <public key PEM file> [--type ed25519] [--node-dir <dir> | --owners <path>/owners.json]
   activeagent owner-confirm <label> [--key-hash <hash>] [--config ...]
+  activeagent approver-pin --passkeys <the agent's passkey copy> [--credential <credential id>]
   activeagent claim-reset [--config ...]
   activeagent audit-verify [--config ...]
   activeagent tls-info [--config ...]
@@ -60,7 +61,7 @@ const flag = (args: string[], name: string): string | undefined => {
 
 const main = async (args: string[]): Promise<number> => {
   const command = args[0] && !args[0].startsWith("--") ? args[0] : "start";
-  const config = command === "owner-add" ? (undefined as unknown as AgentConfig) : loadAgentConfig(flag(args, "config") ?? "agent.json", {
+  const config = command === "owner-add" || command === "approver-pin" ? (undefined as unknown as AgentConfig) : loadAgentConfig(flag(args, "config") ?? "agent.json", {
     identity: args.includes("--skip-identity-check"),
     config: args.includes("--skip-config-check"),
     group: args.includes("--skip-group-check"),
@@ -114,6 +115,28 @@ const main = async (args: string[]): Promise<number> => {
       const owner = confirmOwner(new PasskeyStore(nodePath(config, config.passkeys)), label, flag(args, "key-hash"), new Date());
       // The audit log is the agent's alone: it enters owner.confirm when it next reads the store
       console.log(`confirmed ${owner.label}: ${owner.keyHash} now counts as its own person for approvals`);
+      return 0;
+    }
+    case "approver-pin": {
+      // Prints the pins; the host's administrator adds them to approvals.approvers in the root-owned policy file
+      const file = flag(args, "passkeys");
+      if (!file) {
+        console.error(USAGE);
+        return 2;
+      }
+      const store = new PasskeyStore(file);
+      store.reload();
+      const id = flag(args, "credential");
+      const pins = store
+        .owners()
+        .filter((o) => id !== undefined || o.roles.includes("approve"))
+        .flatMap((o) => o.credentials.filter((c) => id === undefined || c.id === id).map((c) => ({ label: o.label, keyHash: o.keyHash, credentialId: c.id, publicKeyHash: ActiveCrypto.keyHash(c.publicPem) })));
+      if (!pins.length) {
+        console.error(id === undefined ? `no owner with the approve role in ${file}` : `no credential ${id} in ${file}`);
+        return 1;
+      }
+      for (const pin of pins) console.log(JSON.stringify(pin));
+      console.error("Compare each key hash with the one the owner's Owners card shows, then add its line to approvals.approvers in /etc/activeledger/config-policy.json, as root.");
       return 0;
     }
     case "claim-reset": {
