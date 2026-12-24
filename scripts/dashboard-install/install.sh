@@ -863,7 +863,7 @@ if (!isObj(was)) process.exit(1);
 const kept = [], old1 = was.approvalThresholds ?? {};
 if (!isObj(old1) || !Object.values(old1).every((n) => Number.isInteger(n) && n >= 1)) process.exit(1);
 for (const [k, n] of Object.entries(old1)) {
-  if (n > (now.approvalThresholds[k] ?? 1)) kept.push(`approvalThresholds.${k} (${n})`);
+  if (n > (now.approvalThresholds[k] ?? 1)) kept.push("approvalThresholds." + k + " (" + n + ")");
   now.approvalThresholds[k] = Math.max(n, now.approvalThresholds[k] ?? 1);
 }
 for (const k of ["allowFrom", "trustedProxies"]) {
