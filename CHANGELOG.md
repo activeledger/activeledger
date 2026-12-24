@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [5.18.0] - 2026-12-24
+
 Adds build level `51350`; new nodes start at it. Below `51350` a node behaves as 5.17.1, so nodes on 5.17.1 and on this
 release work together while every `build` stays below it. To move a running network, upgrade every node first, then
 raise `build` on all of them: see [Moving to build 51350](docs/guide/operate/upgrading.md#moving-to-build-51350).
