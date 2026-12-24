@@ -9,7 +9,7 @@
 })(typeof self !== "undefined" ? self : this, function () {
   "use strict";
 
-  var RELEASE = /*RELEASE-BEGIN*/{"version":"5.17.0","stamped":true,"sh":{"sha256":"12ba597df30f4cbc11fc5f81dcfdb1aaff885772eb1fb5951ef982f008d6c214","sig":false},"ps1":{"sha256":"8e5a1da3248b7d6f24e4f185492f28353928397ad58aef347f1f029ad9b73ddb","sig":false},"signerPem":""}/*RELEASE-END*/;
+  var RELEASE = /*RELEASE-BEGIN*/{"version":"5.18.0","stamped":true,"sh":{"sha256":"a62f90d1f12e76cfd685bf16485a2c54fd903e0cde1dd5836596e6bd6b59ae7e","sig":false},"ps1":{"sha256":"3ac2d110ba2284f7fe40d52edd4211ffbc48b3f491154395200a250dc93f0b39","sig":false},"signerPem":""}/*RELEASE-END*/;
 
   var REPO_DOWNLOADS = "https://github.com/activeledger/activeledger/releases/download/";
   var VARLIB = "/var/lib/activeledger";

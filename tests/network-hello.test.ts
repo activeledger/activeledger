@@ -327,6 +327,41 @@ describe("Neighbour hello", () => {
       expect(warned.filter((w) => w.includes("bad signature"))).to.have.length(1);
     });
 
+    it("warns once when a neighbour runs at another build, again when that changes, and pairs all the same", async () => {
+      const { ActiveLogger } = await import("@activeledger/activelogger");
+      const realWarn = (ActiveLogger as any).warn;
+      const savedBuild = ActiveOptions.get("build", undefined);
+      const warned: string[] = [];
+      let build: number | undefined = 51300;
+      answer = (req, res) => json(res, signedHello(req, { build }));
+      (Neighbour as any).buildWarned.delete("remote-ref");
+      (ActiveLogger as any).warn = (m: string) => void warned.push(String(m));
+      const asked = async (expected: number, what: string) => {
+        // A new object each time, as after a reload
+        expect((await peer().knock("status")).data.ready, what).to.equal(true);
+        expect(warned.filter((w) => w.includes("runs at build")), what).to.have.length(expected);
+      };
+      try {
+        ActiveOptions.set("build", 51350);
+        await asked(1, "another build");
+        expect(warned[0]).to.contain("runs at build 51300, this node at 51350");
+        await asked(1, "the same again");
+        build = 51201;
+        await asked(2, "the neighbour's changed");
+        ActiveOptions.set("build", 51300);
+        await asked(3, "ours changed");
+        build = 51300;
+        await asked(3, "the same build");
+        build = undefined;
+        await asked(3, "no build given");
+        build = 51201;
+        await asked(4, "differs again");
+      } finally {
+        (ActiveLogger as any).warn = realWarn;
+        ActiveOptions.set("build", savedBuild);
+      }
+    });
+
     it("is not asked the old way when it reported a build that has the hello", async () => {
       answer = oldNode;
       const n = peer();

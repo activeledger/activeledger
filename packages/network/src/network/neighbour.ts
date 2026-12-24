@@ -230,6 +230,8 @@ export class Neighbour implements ActiveDefinitions.INeighbourBase {
   private static identityWarned = new Set<string>();
   /** Neighbours already warned about for answering something other than a hello */
   private static helloWarned = new Set<string>();
+  /** Builds last warned about, by reference: static, as a reload makes new neighbours */
+  private static buildWarned = new Map<string, string>();
 
   /**
    * Expose Neighbours address
@@ -426,7 +428,27 @@ export class Neighbour implements ActiveDefinitions.INeighbourBase {
       build: typeof hello.build === "number" ? hello.build : null,
       features: Array.isArray(hello.features) ? hello.features.map(String) : [],
     };
+    this.warnBuild(this.peer.build);
     return { data: hello };
+  }
+
+  /**
+   * Say so when this neighbour runs at another build, once until either
+   * changes. It pairs all the same: builds differ while a network is raised.
+   */
+  private warnBuild(theirs: number | null): void {
+    if (theirs === null) return;
+    const ours = ActiveOptions.get<number>("build", 0);
+    if (theirs === ours) {
+      Neighbour.buildWarned.delete(this.reference);
+      return;
+    }
+    const pair = `${ours}:${theirs}`;
+    if (Neighbour.buildWarned.get(this.reference) === pair) return;
+    Neighbour.buildWarned.set(this.reference, pair);
+    ActiveLogger.warn(
+      `Neighbour ${this.host}:${this.port} runs at build ${theirs}, this node at ${ours}. Every node of a network must have the same "build" in config.json.`
+    );
   }
 
   /**

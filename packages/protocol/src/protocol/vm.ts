@@ -569,6 +569,17 @@ export class VirtualMachine
   }
 
   /**
+   * Did the contract call setContractData, refused or not? Does not export the
+   * data, so it answers after a contract failed as well.
+   *
+   * @param {string} umid
+   * @return {*}  {boolean}
+   */
+  public wroteContractData(umid: string): boolean {
+    return !!this.getContract(umid, "wroteContractData")?.updatedContractData;
+  }
+
+  /**
    * Clear transaction from memory by umid
    *
    * @param {string} umid
@@ -720,6 +731,18 @@ export class VirtualMachine
       this.contractReferences = {};
     }
 
+    // A contract gets its own copy of $tx (it is signed and stored as JSON), so
+    // the one the engine checks, stores and passes on is the one submitted.
+    // Below the build, the same object, as older nodes give: what a contract
+    // changed there is part of what they store.
+    const submittedRules = StreamUpdater.submittedTransactionRules();
+    const contractTx = submittedRules
+      ? JSON.parse(JSON.stringify(payload.transaction))
+      : payload.transaction;
+
+    // Read now, before the contract is loaded
+    const dataDeclared = ActiveDefinitions.declaresContractData(payload.transaction);
+
     this.contractReferences[payload.umid] = {
       contractName,
       contractLocation: payload.contractLocation,
@@ -754,7 +777,7 @@ export class VirtualMachine
     return Promise.resolve()
       .then(async () => {
         // Initialise Contract into VM
-        const contractData = payload.contractData?.data ? payload.contractData : {};
+        const contractData = payload.contractData?.data ? VirtualMachine.ownContractData(payload.contractData, payload.transaction, payload.contractLocation) : {};
 
         // Contract-isolation policy. "inprocess" (default) preserves the
         // historical behaviour: source is admitted by securityScan() and the
@@ -772,7 +795,7 @@ export class VirtualMachine
           payload.date,
           payload.remoteAddress,
           payload.umid,
-          payload.transaction,
+          contractTx,
           payload.inputs,
           payload.outputs,
           payload.readonly,
@@ -821,6 +844,18 @@ export class VirtualMachine
           });
         }
 
+        // From here the host only reaches the contract through a facade that runs every call
+        // inside the contract's sandbox (see scopedContract). Below the build that is once the
+        // calls that set it up are made: a contract can have its own methods of those names
+        const scope = () => {
+          this.smartContracts[payload.umid] = this.scopedContract(
+            payload.umid,
+            this.smartContracts[payload.umid]
+          );
+          this.contractListeners.set(this.smartContracts[payload.umid], listeners);
+        };
+        if (submittedRules) scope();
+
         // Calls into the contract (it may replace these methods): with JSON log lines on, what they log is the
         // contract's. Entered without a callback, so a contract's stack has the frames it always had
         const outside = JsonLog.enter();
@@ -844,6 +879,16 @@ export class VirtualMachine
             );
           }
 
+          // A contract data write the commit would refuse fails at the call
+          if (
+            submittedRules &&
+            !dataDeclared &&
+            typeof this.smartContracts[payload.umid].refuseContractData ===
+              "function"
+          ) {
+            this.smartContracts[payload.umid].refuseContractData();
+          }
+
           if ("setEvent" in this.smartContracts[payload.umid]) {
             (this.smartContracts[payload.umid] as PostProcessEvent).setEvent(
               this.events[payload.umid]
@@ -862,13 +907,7 @@ export class VirtualMachine
           JsonLog.leave(outside);
         }
 
-        // From here the host only reaches the contract through a facade that runs every call
-        // inside the contract's sandbox (see scopedContract)
-        this.smartContracts[payload.umid] = this.scopedContract(
-          payload.umid,
-          this.smartContracts[payload.umid]
-        );
-        this.contractListeners.set(this.smartContracts[payload.umid], listeners);
+        if (!submittedRules) scope();
 
         // Set the maximum timeout for this contract execution
         this.maxTimeout = new Date();
@@ -1324,6 +1363,73 @@ export class VirtualMachine
   private dropListeners(listeners?: Array<[string, (...args: any[]) => void]>): void {
     if (!listeners) return;
     for (const [event, wrapped] of listeners.splice(0)) this.emitter.removeListener(event, wrapped);
+  }
+
+  /**
+   * The content readers share, by the kept document and then by contract. It goes when the worker drops the document.
+   *
+   * @private
+   * @static
+   */
+  private static readonly sharedContractData = new WeakMap<object, Map<string, ActiveDefinitions.IContractData>>();
+
+  /**
+   * The contract's data document as one transaction gets it. The worker keeps
+   * one document for every transaction, which only a commit or a refresh
+   * replaces, so contract code is never given it. Each transaction gets an
+   * object of its own, so setContractData replaces the content for that
+   * transaction only.
+   *
+   * The content is copied at first use. A transaction that declares that it
+   * writes it ($tx.$data) gets its own copy, which it may edit in place. All
+   * others of the same contract share one, made once per refresh. It is held by
+   * the contract's file, as a label names a different contract in each
+   * namespace and the document goes by the name the transaction gives. It was
+   * read from storage, so its JSON form is what a read gives.
+   *
+   * @private
+   * @static
+   */
+  private static ownContractData(
+    kept: ActiveDefinitions.IContractData,
+    tx: ActiveDefinitions.LedgerTransaction,
+    location: string
+  ): ActiveDefinitions.IContractData {
+    const declared = ActiveDefinitions.declaresContractData(tx);
+    const shared = (document: ActiveDefinitions.IContractData) => {
+      let byContract = VirtualMachine.sharedContractData.get(document);
+      if (!byContract) VirtualMachine.sharedContractData.set(document, (byContract = new Map()));
+      // Every version of a contract is the same contract
+      const contract = location.replace(/(@[^/\\]*)?\.js$/, "");
+      if (!byContract.has(contract)) byContract.set(contract, JSON.parse(JSON.stringify(document)));
+      return byContract.get(contract);
+    };
+    const own: any = { ...kept };
+    let source: ActiveDefinitions.IContractData | undefined = kept;
+    let content: any;
+    // Not only data: a contract can store fields of its own beside it
+    for (const key of Object.keys(own)) {
+      if (!own[key] || typeof own[key] !== "object") continue;
+      const field = (value: unknown) => ({ value, configurable: true, enumerable: true, writable: true });
+      Object.defineProperty(own, key, {
+        configurable: true,
+        enumerable: true,
+        get: () => {
+          if (source) {
+            content = declared ? JSON.parse(JSON.stringify(source)) : shared(source);
+            // Not held once copied: a transaction outlives the worker's document
+            source = undefined;
+          }
+          // An ordinary property from now on, unless the contract froze the document
+          Reflect.defineProperty(own, key, field(content[key]));
+          return content[key];
+        },
+        set: (value) => {
+          Object.defineProperty(own, key, field(value));
+        },
+      });
+    }
+    return own;
   }
 
   /**

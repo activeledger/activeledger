@@ -28,6 +28,7 @@ import { IReferenceStreams } from "./interfaces/process.interface";
 import { Shared } from "./shared";
 import { IVirtualMachine } from "./interfaces/vm.interface";
 import { ActiveOptions, ActiveDSConnect, ActiveChain } from "@activeledger/activeoptions";
+import { Process } from "./process";
 import { EventEmitter } from "events";
 import { ActiveLogger, ActiveTiming } from "@activeledger/activelogger";
 
@@ -48,6 +49,17 @@ export class StreamUpdater {
 
   private contractDataChecked(): boolean {
     return ActiveOptions.get<number>("build", 0) >= StreamUpdater.CONTRACT_DATA_BUILD;
+  }
+
+  /**
+   * From Process.CONTRACT_REVISION_BUILD a contract is kept to the transaction
+   * as it was submitted: it gets its own copy of $tx, whether $tx declares a
+   * contract data write is read before the contract runs, and an undeclared
+   * setContractData throws at the call. Gated because each changes which
+   * transactions pass, or what is stored of them.
+   */
+  public static submittedTransactionRules(): boolean {
+    return ActiveOptions.get<number>("build", 0) >= Process.CONTRACT_REVISION_BUILD;
   }
 
   /**
@@ -135,7 +147,8 @@ export class StreamUpdater {
     private dbev: ActiveDSConnect,
     private emitter: EventEmitter,
     private shared: Shared,
-    private contractId: string
+    private contractId: string,
+    private dataDeclared: boolean
   ) {
     // Determanistic Collision Managamenent
     this.collisions = [];
@@ -410,7 +423,10 @@ export class StreamUpdater {
         }
         // Only a transaction that declared the write took the data
         // document's lock; an undeclared write would race another writer
-        if (!ActiveDefinitions.declaresContractData(this.entry.$tx)) {
+        const declared = StreamUpdater.submittedTransactionRules()
+          ? this.dataDeclared
+          : ActiveDefinitions.declaresContractData(this.entry.$tx);
+        if (!declared) {
           return this.shared.raiseLedgerError(
             1241,
             new Error("Contract data written by a transaction that did not declare it ($tx.$data)")

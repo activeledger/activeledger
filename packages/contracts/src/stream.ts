@@ -33,6 +33,10 @@ import {
   validateAdoptShape,
 } from "./adopt";
 
+/** The data document a contract writes, as the transaction names the contract */
+const contractDataName = (contract: string): string =>
+  `${contract.substring(0, 64)}:data`;
+
 /**
  * Stream management class. This will control ACL and permissions for activeledger
  *
@@ -71,6 +75,18 @@ export class Stream {
    * @type {boolean}
    */
   public updatedContractData: boolean = false;
+
+  /** What setContractData throws when the transaction did not declare the write */
+  public static readonly UNDECLARED_CONTRACT_DATA =
+    "setContractData: the transaction did not declare that it writes contract data, set $data: true in $tx";
+
+  /**
+   * True once the host VM refuses contract data writes by this transaction
+   * (build 51350, $tx.$data not declared) - see refuseContractData.
+   *
+   * @private
+   */
+  private contractDataRefused: boolean = false;
 
   /**
    * Are we throwing this transaction to another ledger
@@ -386,17 +402,22 @@ export class Stream {
   }
 
   /**
-   * Set data linked to this contract
+   * Set data linked to this contract. From build 51350 it throws unless the
+   * transaction declares the write ($tx.$data: true).
    *
    * @param {T} contractData
    * @returns {void}
    */
   public setContractData<T>(contractData: T): void {
+    if (this.contractDataRefused) {
+      // Still marked as a write, so the commit refuses the transaction on
+      // every node even if the contract catches this
+      this.updatedContractData = true;
+      throw new Error(Stream.UNDECLARED_CONTRACT_DATA);
+    }
+
     if (!this.contractData._id) {
-      this.contractData._id = `${this.transactions.$contract.substring(
-        0,
-        64
-      )}:data`;
+      this.contractData._id = contractDataName(this.transactions.$contract);
     }
 
     this.contractData.data = contractData as any;
@@ -409,7 +430,21 @@ export class Stream {
    * @returns {ActiveDefinitions.IContractData}
    */
   public exportContractData(): ActiveDefinitions.IContractData {
+    // A refused write kept nothing: only the name, for the commit to refuse
+    if (this.contractDataRefused) {
+      // (the contract may have changed its own $tx)
+      return { _id: contractDataName(String(this.transactions?.$contract ?? "")), data: {} } as ActiveDefinitions.IContractData;
+    }
     return this.contractData;
+  }
+
+  /**
+   * Called by the host VM before any contract phase runs, when the commit
+   * would refuse a contract data write by this transaction. setContractData
+   * then throws. Only turns on, never off.
+   */
+  public refuseContractData(): void {
+    this.contractDataRefused = true;
   }
 
   /**

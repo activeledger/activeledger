@@ -20,9 +20,56 @@
   warnings. A file it accepted before can now be reported as not valid, with exit code 2: the same key on more than one
   entry, no entry for this node, or no `consensus.reached`. CI scripts that run it may need the config corrected.
 
+## [5.18.0] - 2026-12-24
+
+Adds build level `51350`; new nodes start at it. Below `51350` a node behaves as 5.17.1, so nodes on 5.17.1 and on this
+release work together while every `build` stays below it. To move a running network, upgrade every node first, then
+raise `build` on all of them: see [Moving to build 51350](docs/guide/operate/upgrading.md#moving-to-build-51350).
+
+### Changed
+- **The default `build` is now `51350`** (was `51300`) in the `config.json` generated for a new node. An existing
+  `config.json` is not changed. A new node joining an existing network needs `build` set to that network's level.
+- **From build `51350` `setContractData` throws when the transaction does not declare the write** with `$tx.$data: true`,
+  and the message says to set it. From `51300` the commit already refuses such a transaction with `1241`. In `commit` the
+  code is still `1241`; in `vote` the node votes no and in `verify` the transaction fails with `1310`. In a `read`
+  transaction and in `postProcess`, where contract data is never stored, the call now throws too: the read answers with
+  the error, and a committed transaction stays committed. See [Contracts](docs/guide/contracts/reference.md).
+- **From build `51350` a contract gets its own copy of the transaction** (`this.transactions`). The `$tx` the node checks,
+  stores in the `:umid` document and passes on is the one submitted, and whether it declares a contract data write is
+  read from it before the contract runs. A contract that changed its `$tx` had the change stored before; a value it
+  blanked there is now stored in full. `$tx` only: the signatures a contract is given are not copied.
+- A hybrid runs a contract on its own copy of the received transaction, at every build, so a contract that edits its
+  `$tx` no longer stops the hybrid storing the `:umid` document.
+- From build `51350` the calls that set a contract up (`setHostMode`, `setReservedStreams`, `setEvent`) run in the
+  contract's sandbox, as every later call does. This matters only to a contract with its own method of one of those names.
+- A node logs a warning when a neighbour runs at another `build`, once until either changes. They still pair.
+- Raise a network with hybrids in a quiet period: a hybrid can miss transactions while nodes are at different levels.
+
 ### Fixed
-- A port written as text in `neighbourhood` (`"5260"`, as `activeledger --setup` writes it) gave the peer stream the wrong
-  port (`52601` instead of `5261`): the stream to that node was never made, and a node on a port from 6554 up did not start.
+- **From build `51350` nodes record a contract's data revision by one rule**, whether they had the contract's data
+  document cached or read it from the database. A document that does not exist yet adds no revision. A cached copy that
+  is not the one the entry node recorded is read again; a node whose document is still not that one, or that cannot
+  read it, votes no with `Output Stream Position Incorrect`. When the entry node named no document and
+  reported an error (it failed first, or its contract voted no), each node records the revision it holds.
+
+## [5.17.1] - 2026-12-24
+
+No wire change and no new build level, no new `config.json` keys. A node whose config holds a neighbour port as text
+(`"5260"`, as `activeledger --setup` without `--port` writes it) now sends consensus traffic to that neighbour over the
+peer stream, as the default `p2pStream` setting intends, where before it used HTTP.
+
+### Fixed
+- The connection to a neighbour over `p2pStream` goes to the neighbour's port plus one when the config holds the
+  port as text (`"5260"`): it was formed as the text `52601`, so the stream went to a port nothing listens on and
+  consensus traffic used HTTP instead. The port is now read as a number.
+- Each transaction gets its own contract data document. A new object given to `setContractData` is seen by that
+  transaction only, until it is committed. Transactions of one contract that only read share a copy of the content in
+  each worker; one that declares `$tx.$data: true` gets its own copy when it first uses it, and may edit it in place.
+  Without that declaration an edit in place, also one then passed to `setContractData`, can still be seen by later
+  transactions of the same contract in the same worker until it refreshes the document, as before: declare `$data`, or
+  make a deep copy before editing. No new build level.
+- Upgrade note: a declared writer no longer builds on an edit in place that an undeclared transaction left in the same
+  worker (5.17.0 could store it). Which transactions saw such an edit already differed from node to node.
 
 ## [5.17.0] - 2026-12-23
 
