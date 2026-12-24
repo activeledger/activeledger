@@ -24,6 +24,30 @@ What a message means and what to do about it. Find the line you see in the log, 
 | `All known nodes must been online for assertion` from `--assert` | Every node in `neighbourhood` must be up and recognised before the settings move to the ledger. | Start the missing nodes, check `GET /a/status`, try again. |
 | `Network has already been asserted` | The file already has a `network` key. | Nothing; change settings with transactions instead: see [Nodes](nodes.md). |
 
+## Keep a node running
+
+Run each node under something that starts it again when it ends, and at boot. A node that has an error it cannot carry on from logs it and exits with a code other than 0; one stopped with `activeledger --stop` or a stop signal exits with 0. With systemd:
+
+```ini
+[Unit]
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=activeledger
+WorkingDirectory=/opt/activeledger/node
+ExecStart=/usr/bin/activeledger
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+```
+
+`User`, `WorkingDirectory` (the folder with `config.json`) and the path in `ExecStart` are examples: use your own. systemd also ends the storage and restore processes the node started before it starts it again, so keep `KillMode` at its default. With another supervisor, make sure it does the same, because a storage process left running keeps its port.
+
+On the node's own machine `GET /a/status` shows `unhandledRejections`: errors the main process logged and carried on from since it started. It is normally 0; if it is not, look for `UnhandledRejection in the host` in the log.
+
 ## A node will not start: chain.id
 
 - `chain.id is required`: the node has no chain id in `config.json`. Add `"chain": { "id": 1 }` (1 for a test or local network, another number for production), the same on every node. See [Chain id](configuration.md#chain-id).

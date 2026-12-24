@@ -515,7 +515,7 @@ export class Endpoints {
             ActiveLogger.error(error, "Transaction not processed, sent 500 response");
             reject({
               statusCode: 500,
-              content: { error: error?.message || "Transaction could not be processed" },
+              content: { error: "Transaction could not be processed" },
             });
           };
           (async () => {
@@ -582,6 +582,11 @@ export class Endpoints {
               ) {
                 return resolve(this.successfulFailure(`Invalid ${field}`));
               }
+            }
+
+            const problem = ActiveDefinitions.transactionProblem(tx.$tx);
+            if (problem) {
+              return resolve(this.successfulFailure(problem));
             }
 
             // Check transaction hasn't expired
@@ -1269,7 +1274,7 @@ export class Endpoints {
                 .catch((error) => {
                   // Safe to release right now (dnr shouldn't be here to check)
                   // Only if the pending entry is ours, not an original we replayed
-                  host.release(initTx.$umid, initTx);
+                  Endpoints.tidyUp(host, initTx);
                   if (error?.status == 100 && error.error) {
                     if (
                       counter <= MAX_COUNTERS &&
@@ -2173,6 +2178,18 @@ export class Endpoints {
       //   });
       // }
 
+      // A reply can leave $tx out; what is there has to be a transaction
+      const problem =
+        typeof body?.$umid !== "string" || !body.$umid
+          ? "Invalid $umid"
+          : body.$tx === undefined || body.$tx === null
+            ? undefined
+            : ActiveDefinitions.transactionProblem(body.$tx);
+      if (problem) {
+        ActiveLogger.warn(`Sent 400 Response (1601) ${problem}`);
+        return reject({ statusCode: 400, content: problem });
+      }
+
       // Cast Body
       let tx = body as ActiveDefinitions.LedgerEntry;
 
@@ -2559,7 +2576,7 @@ export class Endpoints {
           ActiveLogger.error(error, "Sent 500 Response (1600)");
           // DNR shouldn't be here
           // Only if the pending entry is ours, not an original we replayed
-          host.release(tx.$umid, tx);
+          Endpoints.tidyUp(host, tx);
           return reject({
             statusCode: 500,
             content: error,
@@ -2580,6 +2597,20 @@ export class Endpoints {
       delete forwarded[stamp];
     }
     return forwarded;
+  }
+
+  /**
+   * Release what a failed submission holds. The answer to it never depends on this.
+   *
+   * @private
+   * @static
+   */
+  private static tidyUp(host: Host, tx: ActiveDefinitions.LedgerEntry): void {
+    try {
+      host.release(tx.$umid, tx);
+    } catch (error) {
+      ActiveLogger.error(error as any, "Could not release a failed transaction");
+    }
   }
 
   /**
@@ -2671,7 +2702,7 @@ export class Endpoints {
           ActiveLogger.fatal(error, "error that is bubbling");
           // DNR shouldn't be here
           // Only if the pending entry is ours, not an original we replayed
-          host.release(tx.$umid, tx);
+          Endpoints.tidyUp(host, tx);
           reject(error);
         });
     });
@@ -2982,6 +3013,8 @@ export class Endpoints {
       transactions: (host as any).txCounters?.summary?.() ?? null,
       // Unhandled rejections that failed no transaction (see process.ts onRejection)
       unattributedRejections: (host as any).unattributedRejections ?? 0,
+      // Unhandled rejections in the host process itself (see Host.watchUnhandled)
+      unhandledRejections: (host as any).unhandledRejections ?? 0,
     };
   }
 
@@ -4154,7 +4187,7 @@ export class Endpoints {
     type: string;
     data: number[];
   }): Promise<unknown> {
-    if (obj.type === "Buffer" && obj.data?.length) {
+    if (obj.type === "Buffer" && Array.isArray(obj.data) && obj.data.length) {
       // This shouldn't be like that
       // Question is why and where this happens. This solution comes across in research
       // as a global coverage as so far "$i undefined" has has a Buffer with $i instead!

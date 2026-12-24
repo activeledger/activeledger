@@ -211,7 +211,7 @@ describe("Endpoints - a rejected replay doesn't release the original (Activenetw
   const entry = (): any => ({
     $umid: UMID,
     $broadcast: true,
-    $tx: { $i: { a: {} }, $o: { b: {} } },
+    $tx: { $contract: "c", $i: { a: {} }, $o: { b: {} } },
   });
 
   it("leaves the in-flight original's locks alone when the replay rejects", async () => {

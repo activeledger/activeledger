@@ -1496,6 +1496,63 @@ describe("Host HTTP listener (Activeledger)", () => {
       restore();
     });
 
+    it("replaces a processor that ended, and answers what it was given", async () => {
+      const { proc, before, restore } = crashable();
+      const entry: any = { $umid: "ended-1" };
+      let answered: any;
+      host.processPending["ended-1"] = { entry, pid: proc.pid, finished: false, resolve: (r: any) => (answered = r) };
+      try {
+        proc.emit("exit", 1, null);
+        timers[timers.length - 1].fn();
+        expect(proc.stop).to.equal(true);
+        expect(children.length).to.equal(before + 1);
+        expect(answered.data.$nodes[host.reference].error).to.match(/Contract Thread Error/);
+      } finally {
+        delete host.processPending["ended-1"];
+        restore();
+      }
+    });
+
+    it("replaces nothing for a processor that ended while the node is stopping", async () => {
+      const { proc, before } = crashable();
+      host.shuttingDown = true;
+      try {
+        proc.emit("exit", null, "SIGTERM");
+        timers[timers.length - 1].fn();
+        expect(children.length).to.equal(before);
+      } finally {
+        host.shuttingDown = false;
+      }
+    });
+
+    it("carries on after a processor message it cannot handle", () => {
+      const { proc } = crashable();
+      expect(() => proc.emit("message", { type: "failed" })).to.not.throw();
+    });
+
+    it("logs and counts what is left unhandled in the host process", () => {
+      const added: { [name: string]: (reason: any) => void } = {};
+      const on = process.on;
+      (process as any).on = (name: string, fn: any) => (added[name] = fn);
+      const before = host.unhandledRejections;
+      try {
+        host.watchUnhandled();
+      } finally {
+        (process as any).on = on;
+      }
+      expect(Object.keys(added)).to.deep.equal(["unhandledRejection", "uncaughtExceptionMonitor"]);
+      added.unhandledRejection(undefined);
+      expect(host.unhandledRejections).to.equal(before + 1);
+    });
+
+    it("takes a wrapped body only when its data is a list of bytes", async () => {
+      const text = '{"type":"Buffer","data":{"length":1000000}}';
+      expect(await host.makeSureNotBuffer(Buffer.from(text))).to.equal(text);
+      const wrapped = { type: "Buffer", data: { length: 1000000 } };
+      expect(await host.makeSureNotBuffer(wrapped)).to.equal(wrapped);
+      expect(await (Endpoints as any).makeSureNotBuffer(wrapped)).to.equal(wrapped);
+    });
+
     it("counts a rejection a worker put down to no transaction, for the node's status", () => {
       const before = host.unattributedRejections;
       message(children[0], { type: "unattributedRejection", data: { umid: null } });

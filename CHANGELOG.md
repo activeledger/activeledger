@@ -32,6 +32,11 @@
 - A batch request (`$multi`) is an array of at most `security.maxBatchTransactions` transactions (default 100), none of
   them a batch itself; anything else is answered 400. Each entry gets an answer: one that is refused has the reason in its
   `$summary.errors`, and the others are processed as usual.
+- A transaction's `$contract` is a string, its `$expire` (when set) a string or number, and `$stream` in `$i` and `$o`
+  (when set) a string. A client is told which one is not, and a message between nodes is answered 400.
+- A worker process that ends is replaced, and the transactions it was given are answered.
+- The main process logs an unhandled rejection and carries on; `GET /a/status` on the node's own machine counts them as
+  `unhandledRejections`. The guide has a [restart policy](docs/guide/operate/troubleshooting.md#keep-a-node-running).
 - The "is on chain" warning is logged for nodes in the neighbourhood only.
 - The dashboard installer always makes `/var/lib/activeledger/agent-share`, not only with the updater, and writes
   `/etc/activeledger/config-policy.json`. Approvers you pinned there are kept when it runs again.

@@ -514,7 +514,7 @@ describe("Endpoints.InternalInitalise - non-origin SPI repair (Activeledger)", (
     const bulk: any[] = [];
     const errorDocs: any[] = [];
     const released: any[] = [];
-    const entry: any = { $umid: `umid-${id}`, $tx: {}, $broadcast: true, $unanimous: opts.unanimous };
+    const entry: any = { $umid: `umid-${id}`, $tx: { $contract: "c" }, $broadcast: true, $unanimous: opts.unanimous };
     const replies = [
       () =>
         Promise.resolve({

@@ -793,7 +793,7 @@ describe("Host lock queue, release and broadcast (Activeledger)", () => {
   describe("release", () => {
     it("frees the locks, schedules destruction and a queue re-check", () => {
       const host = makeHost();
-      const e = entry("rel-1");
+      const e = entry("rel-1", { $$labelOrKey: [S("in-rel-1"), S("out-rel-1")] });
       addPending(host, e);
       Locker.hold([S("in-rel-1"), S("out-rel-1")], "rel-1");
       claimed.push("rel-1");
@@ -921,9 +921,65 @@ describe("Host lock queue, release and broadcast (Activeledger)", () => {
       expect(timers).to.have.length(0);
     });
 
+    it("releases an entry that never got as far as its locks", () => {
+      const host = makeHost();
+      const e: any = { $umid: "rel-none" };
+      addPending(host, e);
+      expect(() => host.release("rel-none", e)).to.not.throw();
+    });
+
+    it("answers and drops a queued transaction that cannot be started, and carries on", () => {
+      const host = makeHost();
+      const bad = entry("q-bad", { $$labelOrKey: [S("q-bad")] });
+      const good = entry("q-good", { $$labelOrKey: [S("q-good")] });
+      const calls = addPending(host, bad);
+      addPending(host, good);
+      const item = (e: any) => ({ running: false, entry: e, retry: 1, queuedAt: Date.now() });
+      host.busyLocksQueue.external.push(item(bad), item(good));
+      const tried: string[] = [];
+      host.hold = (e: any) => {
+        tried.push(e.$umid);
+        if (e === bad) throw new Error("cannot start");
+        return true;
+      };
+      host.processQueue();
+      expect(tried).to.deep.equal(["q-bad", "q-good"]);
+      expect(calls.rejected).to.deep.equal([{ status: 100, error: "Transaction could not be started" }]);
+      expect(host.busyLocksQueue.external).to.have.length(0);
+    });
+
+    it("looks at the queue again after a new transaction could not be started", () => {
+      const host = makeHost();
+      const waiting = entry("q-wait", { $$labelOrKey: [S("q-wait")] });
+      addPending(host, waiting);
+      host.busyLocksQueue.external.push({ running: false, entry: waiting, retry: 1, queuedAt: Date.now() });
+      host.hold = (e: any) => {
+        if (e !== waiting) throw new Error("cannot start");
+        return false;
+      };
+      expect(() => host.processQueue(entry("q-new"))).to.throw("cannot start");
+      expect(host.processingBLQ).to.equal(false);
+    });
+
+    it("keeps the queue timer going when a check fails", () => {
+      const host = makeHost();
+      host.processQueue = () => { throw new Error("scan"); };
+      host.timerQueue();
+      const armed = timers.length;
+      expect(() => timers[armed - 1].fn()).to.not.throw();
+      expect(timers).to.have.length(armed + 1);
+    });
+
+    it("notes nothing for an $expire that is not a string or number", () => {
+      const host = makeHost();
+      const expire = { toString: 1, valueOf: 1 };
+      expect(() => host.noteStored("n1", expire)).to.not.throw();
+      expect(() => host.rememberResent("n1", "n2", expire)).to.not.throw();
+    });
+
     it("releases when the owner is the pending entry", () => {
       const host = makeHost();
-      const e = entry("rel-4");
+      const e = entry("rel-4", { $$labelOrKey: [S("in-rel-4"), S("out-rel-4")] });
       addPending(host, e);
       Locker.hold([S("in-rel-4"), S("out-rel-4")], "rel-4");
       claimed.push("rel-4");

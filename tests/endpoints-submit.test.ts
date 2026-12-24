@@ -1175,23 +1175,48 @@ describe("Endpoints transaction submission (Activeledger)", () => {
       const submit = (host: any, body: any) =>
         Endpoints.ExternalInitalise(host, body, "1.2.3.4", db());
 
-      it("when a field cannot be read", async () => {
-        const { host } = makeHost({ replies: [] });
+      it("when a step on the way fails", async () => {
+        const { host } = makeHost({ replies: [] }, { resentAs: async () => undefined, mayBeStored: () => { throw new Error("detail"); } });
         const body = tx();
-        body.$tx.$expire = { toString: 1, valueOf: 1 };
+        body.$tx.$expire = "2999-01-01T00:00:00.000Z";
         let caught: any;
         await submit(host, body).catch((e: any) => (caught = e));
-        expect(caught.statusCode).to.equal(500);
-        expect(caught.content.error).to.be.a("string");
+        expect(caught).to.deep.equal({ statusCode: 500, content: { error: "Transaction could not be processed" } });
       });
+
+      it("when cleaning up after it fails too", async () => {
+        const { host } = makeHost(
+          { replies: [() => Promise.reject(new Error("no worker"))] },
+          { release: () => { throw new Error("release"); } }
+        );
+        let caught: any;
+        await submit(host, tx()).catch((e: any) => (caught = e));
+        expect(caught).to.deep.equal({ statusCode: 500, content: { error: "no worker" } });
+      });
+
+      const object = { toString: 1, valueOf: 1 };
+      for (const [reason, over] of [
+        ["Invalid $expire", { $expire: object }],
+        ["Invalid $contract", { $contract: undefined }],
+        ["Invalid $contract", { $contract: 5 }],
+        ["Invalid $stream in $i", { $i: { signer: { $stream: object } } }],
+        ["Invalid $stream in $o", { $o: { a: { $stream: object } } }],
+      ] as [string, any][]) {
+        it(`as a refusal: ${reason} (${JSON.stringify(over)})`, async () => {
+          const { host, pendingCalls } = makeHost({ replies: [] });
+          const reply = await submit(host, tx({ $tx: { ...tx().$tx, ...over } }));
+          expect(reply.content.$summary.errors).to.deep.equal([reason]);
+          expect(pendingCalls).to.have.length(0);
+        });
+      }
 
       const positionError = { vote: false, commit: false, error: "Stream Position Incorrect" };
       for (const [what, input] of [
         ["names no stream", "signer"],
-        ["names no contract", "a".repeat(64)],
+        ["names a stream that cannot be looked up", "a".repeat(64)],
       ]) {
         it(`with the votes, when it ${what} and the nodes report a position error`, async () => {
-          const body = { $tx: { $i: { [input]: {} } }, $sigs: { [input]: "sig" } };
+          const body = { $tx: { $contract: "c", $i: { [input]: {} } }, $sigs: { [input]: "sig" } };
           const { host, released } = makeHost({
             replies: [
               async () => ({
@@ -1199,7 +1224,7 @@ describe("Endpoints transaction submission (Activeledger)", () => {
                 data: { ...body, $umid: "u1", $nodes: { me: { ...positionError }, other: { ...positionError } } },
               }),
             ],
-          });
+          }, { neighbourhood: { count: () => { throw new Error("no neighbourhood"); } } });
           const reply = await submit(host, body);
           expect(reply.statusCode).to.equal(200);
           expect(reply.content.$summary.errors).to.deep.equal([positionError.error, positionError.error]);
@@ -1212,7 +1237,7 @@ describe("Endpoints transaction submission (Activeledger)", () => {
   describe("InternalInitalise", () => {
     const entry = (over: any = {}): any => ({
       $umid: "int-1",
-      $tx: {},
+      $tx: { $contract: "c" },
       $broadcast: true,
       ...over,
     });
@@ -1299,6 +1324,28 @@ describe("Endpoints transaction submission (Activeledger)", () => {
       expect(caught.statusCode).to.equal(500);
       expect(caught.content).to.be.an("error");
       expect(released).to.deep.equal([["int-1", e]]);
+    });
+
+    it("answers 400 for a message that is not a transaction, and takes one without $tx", async () => {
+      const object = { toString: 1, valueOf: 1 };
+      for (const [body, content] of [
+        [null, "Invalid $umid"],
+        [entry({ $umid: object }), "Invalid $umid"],
+        [entry({ $tx: "text" }), "Invalid $tx"],
+        [entry({ $tx: {} }), "Invalid $contract"],
+        [entry({ $tx: { $contract: 5 } }), "Invalid $contract"],
+        [entry({ $tx: { $contract: "c", $expire: object } }), "Invalid $expire"],
+        [entry({ $tx: { $contract: "c", $i: { a: { $stream: object } } } }), "Invalid $stream in $i"],
+      ] as [any, string][]) {
+        const { host, pendingCalls } = makeHost({ replies: [] });
+        let caught: any;
+        await Endpoints.InternalInitalise(host, body, "10.0.0.2").catch((e: any) => (caught = e));
+        expect(caught).to.deep.equal({ statusCode: 400, content });
+        expect(pendingCalls).to.have.length(0);
+      }
+      const { host, pendingCalls } = makeHost({ replies: [() => Promise.resolve({ status: 200, data: {} })] });
+      expect((await Endpoints.InternalInitalise(host, { $umid: "slim" }, "10.0.0.2")).statusCode).to.equal(200);
+      expect(pendingCalls).to.have.length(1);
     });
 
     it("logs a repair that does not finish after the answer has gone", async () => {
@@ -1452,9 +1499,10 @@ describe("Endpoints transaction submission (Activeledger)", () => {
       // A caller from this machine gets the detail: counts, and since
       const reply = await Endpoints.status(host, "NA", undefined, "127.0.0.1");
       expect(reply.statusCode).to.equal(200);
-      const { node, quorum, pending, transactions, unattributedRejections, ...content } = reply.content;
+      const { node, quorum, pending, transactions, unattributedRejections, unhandledRejections, ...content } = reply.content;
       expect(transactions.sinceStart).to.deep.equal({ committed: 1, failed: 0 });
       expect(unattributedRejections).to.equal(2);
+      expect(unhandledRejections).to.equal(0);
       expect(node).to.have.all.keys("chain", "build", "version", "uptimeSeconds");
       expect(quorum).to.have.all.keys("configured", "home", "needed", "reached");
       expect(pending).to.equal(0);

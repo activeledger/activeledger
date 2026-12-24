@@ -223,118 +223,123 @@ class Processor {
           this.housekeeping(m.data.right ?? Home.right, m.data.neighbourhood);
           break;
         case "tx":
-          ActiveTiming.mark(m.entry.$umid, "worker.recv");
-          // Create new Protocol Process object for transaction
-          this.protocols[m.entry.$umid] = new ActiveProtocol.Process(
-            m.entry,
-            Home.host,
-            Home.reference,
-            Home.right,
-            this.db,
-            this.dbe,
-            this.dbev
-          );
+          try {
+            ActiveTiming.mark(m.entry.$umid, "worker.recv");
+            // Create new Protocol Process object for transaction
+            this.protocols[m.entry.$umid] = new ActiveProtocol.Process(
+              m.entry,
+              Home.host,
+              Home.reference,
+              Home.right,
+              this.db,
+              this.dbe,
+              this.dbev
+            );
 
-          // An unhandled rejection from this transaction's contract code fails it (and no other)
-          this.unhandledRejection[m.entry.$umid] = (reason: Error) => {
-            // Make sure the object exists
-            if (
-              this.protocols[m.entry.$umid] &&
-              !(this.protocols[m.entry.$umid] as any).unhandled
-            ) {
-              // Reason should always be an error but checking to prevent cascade of error problems
-              ActiveLogger.warn(
-                {
-                  name: reason?.name ?? "Unknown",
-                  message: reason?.message ?? "Unknown",
-                  stack: reason?.stack ?? "Unknown",
-                },
-                "UnhandledRejection - " + m.entry.$umid
-              );
-              this.unhandled(m.entry, reason);
-              // Only call once (TODO remove any)
-              (this.protocols[m.entry.$umid] as any).unhandled = true;
-            }
-          };
-
-          // Unhandled rejections reach this transaction through the one
-          // process listener, via this.unhandledRejection.
-          this.listenForRejections();
-
-          // Event: Manage Commits
-          this.protocols[m.entry.$umid].on("commited", (response: any) => {
-            this.committed(m.entry, response);
-          });
-
-          // Event: Manage Failed
-          this.protocols[m.entry.$umid].on("failed", (error: any) => {
-            // Clear contract data cache, This should fixed with SPI
-            // however it is ineffiecent due to the fact all errors will reset contract data
-            // TODO: find better location to catch and throw if its contract data relevent
-            // SPI is fixing it, This just makes sure the cache gets cleared.
-            // (Maybe the throw at rev check instead on cache will work, as this could cause unnessary fetching)
-            const contract = m.entry.$tx.$contract.substring(0, 64);
-            if (this.latestContractData[contract]) {
-              this.send("contractData", {
-                contract: contract,
-                data: null,
-              });
-            }
-
-            this.failed(m.entry, error.error);
-          });
-
-          // Event: Manage broadcast
-          this.protocols[m.entry.$umid].on("broadcast", (early) => {
-            this.broadcast(m.entry, early);
-          });
-
-          // Event: Manage Reload Requests
-          this.protocols[m.entry.$umid].on("reload", () => {
-            this.reloadUp(m.entry.$umid);
-          });
-
-          // Disable
-          // Event: Manage Throw Transactions
-          // this.protocols[m.entry.$umid].on(
-          //   "throw",
-          //   (response: any) => {
-          //     this.throw(m.entry, response);
-          //   }
-          // );
-
-          // Event: Latest Contract Version
-          this.protocols[m.entry.$umid].on(
-            "contractLatestVersion",
-            (response: { contract: string; file: string }) => {
-              if (response) {
-                this.latestContractVersion[response.contract] = response.file;
-                this.send("contractLatestVersion", response);
+            // An unhandled rejection from this transaction's contract code fails it (and no other)
+            this.unhandledRejection[m.entry.$umid] = (reason: Error) => {
+              // Make sure the object exists
+              if (
+                this.protocols[m.entry.$umid] &&
+                !(this.protocols[m.entry.$umid] as any).unhandled
+              ) {
+                // Reason should always be an error but checking to prevent cascade of error problems
+                ActiveLogger.warn(
+                  {
+                    name: reason?.name ?? "Unknown",
+                    message: reason?.message ?? "Unknown",
+                    stack: reason?.stack ?? "Unknown",
+                  },
+                  "UnhandledRejection - " + m.entry.$umid
+                );
+                this.unhandled(m.entry, reason);
+                // Only call once (TODO remove any)
+                (this.protocols[m.entry.$umid] as any).unhandled = true;
               }
-            }
-          );
+            };
 
-          // Event: Contract Data
-          this.protocols[m.entry.$umid].on(
-            "contractData",
-            (response: { contract: string; data: any }) => {
-              if (response) {
-                this.latestContractData[response.contract] = response.data;
-                this.send("contractData", response);
+            // Unhandled rejections reach this transaction through the one
+            // process listener, via this.unhandledRejection.
+            this.listenForRejections();
+
+            // Event: Manage Commits
+            this.protocols[m.entry.$umid].on("commited", (response: any) => {
+              this.committed(m.entry, response);
+            });
+
+            // Event: Manage Failed
+            this.protocols[m.entry.$umid].on("failed", (error: any) => {
+              // Clear contract data cache, This should fixed with SPI
+              // however it is ineffiecent due to the fact all errors will reset contract data
+              // TODO: find better location to catch and throw if its contract data relevent
+              // SPI is fixing it, This just makes sure the cache gets cleared.
+              // (Maybe the throw at rev check instead on cache will work, as this could cause unnessary fetching)
+              const contract = String(m.entry.$tx?.$contract ?? "").substring(0, 64);
+              if (this.latestContractData[contract]) {
+                this.send("contractData", {
+                  contract: contract,
+                  data: null,
+                });
               }
-            }
-          );
 
-          // Start the process. Everything it does runs as this transaction, the
-          // node's own steps as well as the contract's, so what it leaves
-          // unhandled fails this transaction and no other.
-          ActiveTiming.mark(m.entry.$umid, "worker.start");
-          ActiveProtocol.runAsTransaction(m.entry.$umid, () =>
-            this.protocols[m.entry.$umid].start(
-              this.latestContractVersion[m.entry.$tx.$contract],
-              this.latestContractData[m.entry.$tx.$contract.substring(0, 64)]
-            )
-          );
+              this.failed(m.entry, error.error);
+            });
+
+            // Event: Manage broadcast
+            this.protocols[m.entry.$umid].on("broadcast", (early) => {
+              this.broadcast(m.entry, early);
+            });
+
+            // Event: Manage Reload Requests
+            this.protocols[m.entry.$umid].on("reload", () => {
+              this.reloadUp(m.entry.$umid);
+            });
+
+            // Disable
+            // Event: Manage Throw Transactions
+            // this.protocols[m.entry.$umid].on(
+            //   "throw",
+            //   (response: any) => {
+            //     this.throw(m.entry, response);
+            //   }
+            // );
+
+            // Event: Latest Contract Version
+            this.protocols[m.entry.$umid].on(
+              "contractLatestVersion",
+              (response: { contract: string; file: string }) => {
+                if (response) {
+                  this.latestContractVersion[response.contract] = response.file;
+                  this.send("contractLatestVersion", response);
+                }
+              }
+            );
+
+            // Event: Contract Data
+            this.protocols[m.entry.$umid].on(
+              "contractData",
+              (response: { contract: string; data: any }) => {
+                if (response) {
+                  this.latestContractData[response.contract] = response.data;
+                  this.send("contractData", response);
+                }
+              }
+            );
+
+            // Start the process. Everything it does runs as this transaction, the
+            // node's own steps as well as the contract's, so what it leaves
+            // unhandled fails this transaction and no other.
+            ActiveTiming.mark(m.entry.$umid, "worker.start");
+            ActiveProtocol.runAsTransaction(m.entry.$umid, () =>
+              this.protocols[m.entry.$umid].start(
+                this.latestContractVersion[m.entry.$tx.$contract],
+                this.latestContractData[m.entry.$tx.$contract.substring(0, 64)]
+              )
+            );
+          } catch (error) {
+            // Fails this transaction and no other
+            this.failed(m.entry, error as Error);
+          }
           break;
         case "broadcast":
           if (this.protocols[m.data.umid]) {
@@ -453,6 +458,7 @@ class Processor {
     //entry.$nodes[Home.reference].error = error?.toString();
 
     if (Home.reference) {
+      entry.$nodes ??= {};
       if (entry.$nodes[Home.reference]?.error) {
         entry.$nodes[Home.reference].error = error?.toString();
       } else {
