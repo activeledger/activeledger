@@ -85,7 +85,9 @@ describe("Node agent owner roles and invites", () => {
     });
   });
 
-  describe("HTTP", () => {
+  describe("HTTP", function () {
+    // Each step waits on a real agent over HTTP, slower than mocha's default on a busy runner
+    this.timeout(20000);
     let dir = "";
     let port = 0;
     let agent: AgentServer;
