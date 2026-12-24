@@ -39,7 +39,6 @@ const ROUNDS = Number(process.env.DIVERGENCE_ROUNDS || 6);
 const SEEDS = (process.env.DIVERGENCE_SEEDS || "7,19,31").split(",").map(Number);
 /** DIVERGENCE_ONLY=3,5 runs only those steps */
 const ONLY = (process.env.DIVERGENCE_ONLY || "").split(",").filter(Boolean).map(Number);
-const runs = (n: number) => !ONLY.length || ONLY.includes(n);
 const NAMESPACE = "divergence";
 
 let failures = 0;
@@ -52,10 +51,11 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const committed = (r: any) => r?.$summary?.commit > 0 && !r?.$summary?.errors?.length;
 const why = (r: any) => JSON.stringify(r?.$summary?.errors ?? r?.$summary ?? r).slice(0, 160);
 
-async function main(): Promise<number> {
-  // One worker per node, as on a small machine: transactions of one contract then
-  // always share a worker, and with it the contract data it keeps
-  await withNetwork({ nodeCount: 4, basePort: 6210, readyTimeoutMs: 60000, config: { cpus: 1 } }, async (harness: NetworkHarness, nodes: NetworkNode[]) => {
+async function main(cpus: number, only: number[]): Promise<number> {
+  const runs = (n: number) => !only.length || only.includes(n);
+  failures = 0;
+  console.log(`== ${cpus} worker(s) per node`);
+  await withNetwork({ nodeCount: 4, basePort: 6210, readyTimeoutMs: 60000, config: { cpus } }, async (harness: NetworkHarness, nodes: NetworkNode[]) => {
     const admin = await onboard(nodes[0].baseUrl);
     await registerNamespace(nodes[0].baseUrl, admin, NAMESPACE);
     await sleep(1000);
@@ -315,4 +315,14 @@ async function main(): Promise<number> {
   return failures ? 1 : 0;
 }
 
-main().then((code) => process.exit(code), (error) => { console.error(error); console.log("FAILED"); process.exit(1); });
+/**
+ * One worker per node, as on a small machine: transactions of one contract then
+ * always share a worker, and with it the contract data it keeps. Then, briefly,
+ * two, where a write also has to refresh what the node's other worker keeps.
+ */
+async function both(): Promise<number> {
+  const one = await main(1, ONLY);
+  return ONLY.length ? one : one || main(2, [2]);
+}
+
+both().then((code) => process.exit(code), (error) => { console.error(error); console.log("FAILED"); process.exit(1); });

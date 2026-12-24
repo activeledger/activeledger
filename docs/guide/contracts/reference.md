@@ -52,8 +52,8 @@ Methods on the contract itself for finding and creating streams.
 | `getAnyStreamReadOnly(streamId)` | `Promise<IStream>` | Fetches any stream's state from the ledger, read-only |
 | `getMofSignatures(m)` | `boolean` | True when the signatures given to the contract have at least `m` entries. The count includes an empty `$sig` entry the node always adds, so one signature counts as 2, and any other `$sigs` keys the transaction carries. |
 | `hasAuthorityStake(minimum, activity)` | `boolean` | True when the signers of `activity` hold at least `minimum` stake between them. An input's signatures are always verified; from build `51201` an output's are only given to the contract when `security.signedOutputs` verified them. Below build `51201` the signature map is built as earlier releases build it, so nodes on different releases give a contract the same signatures; from build `51201` a stream's verified signature is the one given, and a transaction that names one stream twice in `$sigs` is refused. |
-| `getContractData<T>()` | `T` | The document kept for the contract itself, across transactions: `_id`, `_rev` and, under `data`, what `setContractData` stored. **To edit it, declare `$tx.$data: true` or copy it first.** A transaction that declares `$data` gets its own copy of the content when it first uses it, and may edit it in place before it calls `setContractData`. All others share the content with other transactions of the contract in the same worker, so treat it as read-only: an edit in place is not stored, and later transactions of the contract can see it until the worker refreshes the document |
-| `setContractData<T>(data)` | `void` | Replaces that data. Until the transaction is committed, only the transaction itself sees it. Giving it a new object is always safe |
+| `getContractData<T>()` | `T` | The document kept for the contract itself, across transactions: `_id`, `_rev` and, under `data`, what `setContractData` stored. A transaction that declares `$tx.$data: true` gets its own copy of the content and may edit it in place before it calls `setContractData`. All others share the content with other transactions of the contract in the same worker, so treat it as read-only. See [Editing contract data](#editing-contract-data) |
+| `setContractData<T>(data)` | `void` | Replaces that data. A new object is seen by the transaction itself only, until it is committed |
 
 Stream names beginning `activeledger.default.` are reserved; creating one outside the `default` namespace throws.
 
@@ -108,6 +108,16 @@ A transaction outside the `default` namespace may not change who owns a stream i
 The data a contract keeps with `setContractData` is written under its own contract id (`<contract id>:data`). From build `51300` a commit that would write a data document under any other id is refused with code `1240` (a label longer than 64 characters, which `setContractData` names by its first 64, is still the contract's own and is written under the whole label). Below that build nothing is enforced.
 
 A transaction whose contract calls `setContractData` declares it in the transaction, with `$tx.$data: true`. Each node then locks the data document while the transaction runs (under `$contract` as spelled: a label and an id take different locks, so name the contract the same way in every transaction that writes its data), so two writers through one contract run in turn and one of them is answered `Output Stream Position Incorrect` (it can be sent again) instead of one update being lost. Declared writers of one contract therefore run one at a time on each node, which suits occasional writes such as a fee change, not a counter every transfer updates. A transaction that only reads it (`getContractData`) declares nothing and takes no lock, but it is still refused with `Output Stream Position Incorrect` when a write lands while it runs. From build `51300` a write by a transaction that did not declare it is refused with code `1241`; below it, it is accepted as before.
+
+### Editing contract data
+
+**Declare `$tx.$data: true`, or make a deep copy, before you edit what `getContractData` returns.** Without the declaration the content is shared, and an edit in place can be seen by later transactions of the contract in the same worker until it refreshes the document. These are all edits in place:
+
+- `const d = getContractData().data; d.n++; setContractData(d)`: `d` is the shared content. From build `51300` the commit is also refused with code `1241`, as the write was not declared.
+- `const d = { ...getContractData().data }; d.fee.rate = 2`: the copy is shallow, so `fee` is still shared.
+- `state.fee = getContractData().data.fee`, and then changing `state.fee.rate`.
+
+A deep copy, `structuredClone(getContractData().data)`, is safe to edit.
 
 !!! warning
     A read lock stops contract code that reads through the engine. It is not a sandbox. Contracts run in the node's worker process, as the node's user, next to its storage client, so a contract that deliberately goes around the engine (straight to the storage port or its local socket, or to the data folder) is not stopped by it. Treat it as a guard against mistakes and against contracts that follow the rules, and do not keep secrets such as key shares on a node that executes contracts you do not trust.

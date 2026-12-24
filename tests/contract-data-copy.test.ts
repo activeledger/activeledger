@@ -110,7 +110,7 @@ describe("The contract's data document each transaction gets (Activeprotocol)", 
     await start(vm, "one", "w0", "w1", false, cache);
     await start(vm, "two", "w2", "w3", false, cache);
     dataOf(vm, "one").data.fee.rate = 2;
-    // Stated in the contracts reference: declare $data, or copy before editing
+    // Stated in the contracts reference: declare $data, or make a deep copy before editing
     expect(dataOf(vm, "two").data.fee.rate).to.equal(2);
     // Not by a declared writer, nor after the worker reads the document again
     await start(vm, "writer", "w4", "w5", true, cache);
@@ -118,6 +118,47 @@ describe("The contract's data document each transaction gets (Activeprotocol)", 
     expect(cache.data.fee.rate).to.equal(1);
     await start(vm, "next", "w6", "w7", false, JSON.parse(JSON.stringify(cache)));
     expect(dataOf(vm, "next").data.fee.rate).to.equal(1);
+  });
+
+  it("LIMIT: editing the shared content and then setting it, undeclared, is an edit in place", async () => {
+    const vm = newVm();
+    const cache = { _id: "c:data", _rev: "5-a", data: { n: 1, fee: { rate: 1 } } };
+    await start(vm, "one", "w0", "w1", false, cache);
+    const d = dataOf(vm, "one").data;
+    d.n++;
+    contract(vm, "one").setContractData(d);
+    await start(vm, "two", "w2", "w3", false, cache);
+    expect(dataOf(vm, "two").data.n).to.equal(2);
+
+    // A copy of the top level only still shares what is below it, a deep one does not
+    await start(vm, "three", "w4", "w5", false, cache);
+    const shallow = { ...dataOf(vm, "three").data };
+    shallow.n = 9;
+    shallow.fee.rate = 2;
+    expect(dataOf(vm, "two").data).to.deep.equal({ n: 2, fee: { rate: 2 } });
+    const deep = structuredClone(dataOf(vm, "three").data);
+    deep.fee.rate = 3;
+    contract(vm, "three").setContractData(deep);
+    expect(dataOf(vm, "two").data).to.deep.equal({ n: 2, fee: { rate: 2 } });
+    expect(cache.data).to.deep.equal({ n: 1, fee: { rate: 1 } });
+  });
+
+  it("the document is an ordinary object once used, also when the contract froze it first", async () => {
+    const vm = newVm();
+    const cache = { _id: "c:data", _rev: "5-a", data: { fee: { rate: 1 } } };
+    for (const declare of [false, true]) {
+      await start(vm, `plain${declare}`, "w0", "w1", false, cache, declare);
+      const doc = dataOf(vm, `plain${declare}`);
+      const data = doc.data;
+      expect(Object.getOwnPropertyDescriptor(doc, "data")).to.deep.equal({ value: data, configurable: true, enumerable: true, writable: true });
+      expect(Object.keys(doc)).to.deep.equal(["_id", "_rev", "data"]);
+
+      await start(vm, `frozen${declare}`, "w2", "w3", false, cache, declare);
+      const frozen = Object.freeze(dataOf(vm, `frozen${declare}`));
+      expect(frozen.data).to.deep.equal({ fee: { rate: 1 } });
+      expect(frozen.data).to.equal(frozen.data);
+      expect(() => { frozen.data = {}; }).to.throw(TypeError);
+    }
   });
 
   it("a field a contract stored beside data is given, and kept apart, as data is", async () => {

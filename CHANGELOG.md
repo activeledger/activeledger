@@ -3,12 +3,14 @@
 ## [Unreleased]
 
 ### Fixed
-- Each transaction gets its own contract data document. What a transaction sets with `setContractData` is seen by that
-  transaction only, until it is committed. Transactions of one contract that only read share one copy of the content,
-  made once each time the worker refreshes the document; one that declares `$tx.$data: true` gets its own copy when it
-  first uses it, and may edit it in place. An edit in place without that declaration can still be seen by later
-  transactions of the same contract in the same worker until the refresh, as before: declare `$data`, or copy the
-  content before editing it. No new build level.
+- Each transaction gets its own contract data document. A new object given to `setContractData` is seen by that
+  transaction only, until it is committed. Transactions of one contract that only read share a copy of the content in
+  each worker; one that declares `$tx.$data: true` gets its own copy when it first uses it, and may edit it in place.
+  Without that declaration an edit in place, also one then passed to `setContractData`, can still be seen by later
+  transactions of the same contract in the same worker until it refreshes the document, as before: declare `$data`, or
+  make a deep copy before editing. No new build level.
+- Upgrade note: a declared writer no longer builds on an edit in place that an undeclared transaction left in the same
+  worker (5.17.0 could store it). Which transactions saw such an edit already differed from node to node.
 
 ## [5.17.0] - 2026-12-23
 

@@ -1357,36 +1357,36 @@ export class VirtualMachine
     location: string
   ): ActiveDefinitions.IContractData {
     const declared = ActiveDefinitions.declaresContractData(tx);
-    const copy = () => JSON.parse(JSON.stringify(kept));
-    const shared = () => {
-      let byContract = VirtualMachine.sharedContractData.get(kept);
-      if (!byContract) VirtualMachine.sharedContractData.set(kept, (byContract = new Map()));
+    const shared = (document: ActiveDefinitions.IContractData) => {
+      let byContract = VirtualMachine.sharedContractData.get(document);
+      if (!byContract) VirtualMachine.sharedContractData.set(document, (byContract = new Map()));
       // Every version of a contract is the same contract
       const contract = location.replace(/(@[^/\\]*)?\.js$/, "");
-      if (!byContract.has(contract)) byContract.set(contract, copy());
+      if (!byContract.has(contract)) byContract.set(contract, JSON.parse(JSON.stringify(document)));
       return byContract.get(contract);
     };
-    let content: any;
     const own: any = { ...kept };
+    let source: ActiveDefinitions.IContractData | undefined = kept;
+    let content: any;
     // Not only data: a contract can store fields of its own beside it
     for (const key of Object.keys(own)) {
       if (!own[key] || typeof own[key] !== "object") continue;
-      let value: unknown;
-      let isOwn = false;
+      const field = (value: unknown) => ({ value, configurable: true, enumerable: true, writable: true });
       Object.defineProperty(own, key, {
         configurable: true,
         enumerable: true,
         get: () => {
-          if (!isOwn) {
-            content ??= declared ? copy() : shared();
-            value = content[key];
-            isOwn = true;
+          if (source) {
+            content = declared ? JSON.parse(JSON.stringify(source)) : shared(source);
+            // Not held once copied: a transaction outlives the worker's document
+            source = undefined;
           }
-          return value;
+          // An ordinary property from now on, unless the contract froze the document
+          Reflect.defineProperty(own, key, field(content[key]));
+          return content[key];
         },
-        set: (replacement) => {
-          value = replacement;
-          isOwn = true;
+        set: (value) => {
+          Object.defineProperty(own, key, field(value));
         },
       });
     }
