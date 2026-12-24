@@ -86,11 +86,26 @@ interface Setting {
   expects: string;
 }
 
+/** The lowest `build` a generated config.json has had; nothing is gated at or below it */
+const FIRST_BUILD = 40000;
+/** The `build` this release gives a new node, and the highest it knows */
+const defaultBuild = (): number => JSON.parse(fs.readFileSync(path.join(__dirname, "../default.config.json"), "utf8")).build;
+
 /** The settings `set` may change. Anything not named here is refused */
 export const EDITABLE: ReadonlyMap<string, Setting> = new Map<string, Setting>([
   ["debug", { setupOnly: false, check: (v) => typeof v === "boolean", expects: "true or false" }],
   ["chain.id", { setupOnly: true, check: (v) => Number.isInteger(v) && v >= 1 && v <= ActiveChain.MAX, expects: `a whole number from 1 to ${ActiveChain.MAX}` }],
   ["consensus.reached", { setupOnly: true, check: (v) => Number.isInteger(v) && v >= 51 && v <= 100, expects: "a whole number from 51 to 100" }],
+  [
+    "build",
+    {
+      setupOnly: true,
+      check: (v) => Number.isInteger(v) && v >= FIRST_BUILD && v <= defaultBuild(),
+      get expects() {
+        return `a whole number from ${FIRST_BUILD} to ${defaultBuild()} (the default of this release)`;
+      },
+    },
+  ],
   ["dashboard.enabled", { setupOnly: true, check: (v) => typeof v === "boolean", expects: "true or false" }],
   [
     "dashboard.agentShare",
@@ -103,7 +118,6 @@ export const NEVER_EDITABLE: readonly string[] = [
   "identity",
   "chain",
   "network",
-  "build",
   "host",
   "db",
   "security",

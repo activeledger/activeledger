@@ -230,10 +230,11 @@ An unknown field, operation or setting is refused, never ignored.
 | `debug` | `true` or `false` | Any time |
 | `chain.id` | A whole number from 1 | `--setup` only |
 | `consensus.reached` | 51 to 100 | `--setup` only |
+| `build` | A whole number from 40000 to the default of the installed release. Without it `build` stays as it is | `--setup` only |
 | `dashboard.enabled` | `true` or `false` | `--setup` only |
 | `dashboard.agentShare` | An absolute folder | `--setup` only |
 
-Outside those, a change file never sets `identity`, `chain`, `network`, `build`, `host`, `db`, `security`, `remote`, `dashboard`, `hybrid`, `CORS`, `log`, `consensus`, `neighbourhood` (use the `neighbour` operations) or `neighbourhoodRemap`, nor anything else that is not in the table. Edit `config.json` by hand for those. A setup also moves `db.selfhost.port` to one below the node's port.
+Outside those, a change file never sets `identity`, `chain`, `network`, `host`, `db`, `security`, `remote`, `dashboard`, `hybrid`, `CORS`, `log`, `consensus`, `neighbourhood` (use the `neighbour` operations) or `neighbourhoodRemap`, nor anything else that is not in the table. Edit `config.json` by hand for those. A setup also moves `db.selfhost.port` to one below the node's port.
 
 It also refuses:
 

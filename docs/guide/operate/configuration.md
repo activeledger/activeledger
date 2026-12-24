@@ -316,7 +316,7 @@ You should see `./config.json is valid`. It exits 2 with the reason when the fil
 | `neighbour.key` | `host`, `port`, `identity`; optional `attest`. Gives a waiting node its key, or replaces a listed node's |
 | `neighbour.remove` | `host`, `port` |
 | `set` | `key`, `value`. Only `debug` |
-| `self`, and `set` for `chain.id`, `consensus.reached`, `dashboard.enabled`, `dashboard.agentShare` | Only in a `--setup` file |
+| `self`, and `set` for `chain.id`, `consensus.reached`, `build`, `dashboard.enabled`, `dashboard.agentShare` | Only in a `--setup` file |
 
 Anything else is refused: change it by hand. This node's own entry is refused too, and so is any change to the nodes once the network is [asserted](#after-the-network-is-asserted).
 

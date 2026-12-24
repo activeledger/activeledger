@@ -397,6 +397,26 @@ describe("Install wizard: the node's setup", () => {
     expect(build({ dashboardOn: false, otherNodes: "" }).config.setup.ops).to.have.length(3);
   });
 
+  it("the page and the node take the same build levels, and blank sends none", () => {
+    const level = JSON.parse(fs.readFileSync(path.join(__dirname, "../packages/activeledger/src/default.config.json"), "utf8")).build;
+    const ops = (setup: any) => setup.ops.filter((o: any) => o.key === "build");
+    expect(ops(build().config.setup)).to.deep.equal([]);
+    for (const [value, ok] of [[40000, true], [40300, true], [51300, true], [level, true], [level + 1, false], [39999, false], [0, false], [5130, false], [513000, false], [51300.5, false], [-51300, false]] as [number, boolean][]) {
+      const r = build({ build: String(value) });
+      const op = { op: "set", key: "build", value };
+      const doc = JSON.stringify({ v: 1, kind: "activeledger.config-change", ops: [{ op: "self", host: "10.0.0.11", port: 5260 }, op] });
+      if (ok) {
+        expect(ops(r.config.setup), String(value)).to.deep.equal([op]);
+        expect(() => parseChange(doc, "setup"), String(value)).to.not.throw();
+      } else {
+        expect(r.config, String(value)).to.equal(undefined);
+        expect(r.errors, String(value)).to.have.property("build");
+        expect(() => parseChange(doc, "setup"), String(value)).to.throw(/build must be/);
+      }
+    }
+    for (const s of [...HOSTILE.filter(Boolean), "051300", " 51300", "5e4", undefined, null]) expect(build({ build: s }).errors, JSON.stringify(s)).to.have.property("build");
+  });
+
   it("an existing node gets no setup", () => {
     expect(build({ nodeSetup: "existing", nodeAddress: "", chainId: "" }).config.setup).to.equal(null);
   });
@@ -443,13 +463,14 @@ describe("Install wizard: the node's setup", () => {
       for (const m of ["10.0.0.11", "10.0.0.12", "leeds"]) expect(r.command.replace(r.b64, "")).to.not.contain(m);
       const text = JSON.stringify(r.summary);
       if (os === "windows") expect(text).to.contain("setup.json");
-      else for (const s of ["never as root", "leeds 10.0.0.12:5260", "3 of 4 nodes must agree", "does not start until every one is in", "chain.id 7"]) expect(text, s).to.contain(s);
+      else for (const s of ["never as root", "leeds 10.0.0.12:5260", "3 of 4 nodes must agree", "does not start until every one is in", "chain.id 7", "Build: left at the node's default"]) expect(text, s).to.contain(s);
+      if (os === "linux") expect(JSON.stringify(W.plan(linux({ ...answers, build: "51300" }), { now: NOW, claimHash: HASH }).summary)).to.contain("Build 51300: the same on every node");
     }
   });
 
   it("every field of the page has its error line, and the page still allows no connection", () => {
     const html = fs.readFileSync(path.join(__dirname, "../docs/guide/dashboard/wizard/index.html"), "utf8");
-    for (const f of ["nodeAddress", "nodePort", "otherNodes", "chainId", "consensus"]) expect(html, f).to.include(`data-f="${f}"`).and.include(`id="e-${f}"`);
+    for (const f of ["nodeAddress", "nodePort", "otherNodes", "chainId", "consensus", "build"]) expect(html, f).to.include(`data-f="${f}"`).and.include(`id="e-${f}"`);
     expect(html).to.include("connect-src 'none'").and.include("default-src 'none'").and.include("form-action 'none'");
     for (const f of ["wizard.js", "ui.js"]) expect(fs.readFileSync(path.join(__dirname, "../docs/guide/dashboard/wizard", f), "utf8")).to.not.match(/\bfetch\(|XMLHttpRequest|WebSocket|sendBeacon|EventSource/);
   });
