@@ -207,13 +207,16 @@ fix_obj() {
 # KEPT_MARK in it. give: back again, from the bottom up, with the top folder
 # last, so the new owner reaches nothing before it is done. Entries are reached
 # through the open handle of their folder, never by a path from the top, and
-# links are not followed. A file with other hard links is refused. Either can
-# be run again after it stopped half way.
+# links are not followed. Every entry must belong to al-agent or root, and a
+# file with other hard links is refused. A top folder that is root's already
+# needs KEPT_MARK. Folders in it lose write access for group and others.
+# Either can be run again after it stopped half way.
 # path uid gid take|give
 KEPT_MARK=.kept-by-uninstall
 TREEJS='
 const fs = require("fs"), C = fs.constants;
-const [p, u, g, way, mark] = process.argv.slice(1), uid = Number(u), gid = Number(g), take = way === "take";
+const [p, u, g, way, mark, ag] = process.argv.slice(1), uid = Number(u), gid = Number(g), take = way === "take";
+const root = Number(process.env.AL_ROOT_UID), agent = Number(ag);
 const top = p.slice((process.env.AL_ROOT_PREFIX || "").length);
 const die = (s) => { process.stderr.write("activeledger installer: " + s + "; refused\n"); process.exit(3); };
 const open = (at, name) => {
@@ -221,30 +224,45 @@ const open = (at, name) => {
   catch (e) { die(name + " cannot be opened safely as a folder (" + e.code + ")"); }
 };
 const fd = open(p, top), dir = "/proc/self/fd/" + fd, a = fs.fstatSync(fd);
+const known = (s, name) => { if (s.uid !== agent && s.uid !== root) die(name + " belongs to neither al-agent nor root"); };
+const marked = () => {
+  try { const s = fs.lstatSync(dir + "/" + mark); return s.isFile() && s.uid === root && s.nlink === 1; } catch { return false; }
+};
+const putMark = () => {
+  fs.rmSync(dir + "/" + mark, { force: true });
+  fs.writeFileSync(dir + "/" + mark, "Given to root by the dashboard uninstall. The installer gives this folder back to al-agent.\n", { flag: "wx", mode: 0o600 });
+};
 const walk = (at, name) => {
   for (const n of fs.readdirSync(at)) {
     if (name === top && n === mark) continue;
     const e = at + "/" + n, s = fs.lstatSync(e);
     if (s.isDirectory()) {
-      const d = open(e, name + "/" + n);
+      const d = open(e, name + "/" + n), o = fs.fstatSync(d);
+      known(o, name + "/" + n);
       if (take) fs.fchownSync(d, uid, gid);
+      fs.fchmodSync(d, o.mode & 0o7755);
       walk("/proc/self/fd/" + d, name + "/" + n);
       if (!take) fs.fchownSync(d, uid, gid);
       fs.closeSync(d);
     } else {
+      known(s, name + "/" + n);
       if (s.nlink !== 1) die(name + "/" + n + " has other hard links");
       fs.lchownSync(e, uid, gid);
     }
   }
 };
 if (take) {
+  known(a, top);
+  if (a.uid !== agent && !marked()) die(top + " is owned by root and was not left by an uninstall");
+  // Written first, so a run that stops after the next line can be taken up again
+  if (!marked()) putMark();
   fs.fchownSync(fd, uid, gid);
   fs.fchmodSync(fd, 0o700);
-  fs.rmSync(dir + "/" + mark, { force: true });
-  fs.writeFileSync(dir + "/" + mark, "Given to root by the dashboard uninstall. The installer gives this folder back to al-agent.\n", { flag: "wx", mode: 0o600 });
+  if (!marked()) putMark();
   walk(dir, top);
 } else {
-  if (a.uid !== Number(process.env.AL_ROOT_UID)) die(top + " is not owned by root");
+  if (a.uid !== root) die(top + " is not owned by root");
+  if (!marked()) die(top + " was not left by an uninstall");
   walk(dir, top);
   fs.rmSync(dir + "/" + mark);
   fs.fchmodSync(fd, 0o700);
@@ -256,8 +274,9 @@ if (c.dev !== a.dev || c.ino !== a.ino) die(top + " was replaced while it was ch
 '
 own_tree() {
   ot_u=$(uid_of "$2"); ot_g=$(gid_of "$3")
-  [ -n "$ot_u" ] && [ -n "$ot_g" ] || die "$1: unknown user $2 or group $3"
-  node -e "$TREEJS" "$1" "$ot_u" "$ot_g" "$4" "$KEPT_MARK"
+  ot_a=$(uid_of al-agent)
+  [ -n "$ot_u" ] && [ -n "$ot_g" ] && [ -n "$ot_a" ] || die "$1: unknown user $2 or group $3"
+  node -e "$TREEJS" "$1" "$ot_u" "$ot_g" "$4" "$KEPT_MARK" "$ot_a"
 }
 
 # path owner group mode record(1/0) tree(root|node)
@@ -400,6 +419,10 @@ process.stdout.write(d + "/agent");' "$P/etc/activeledger/agent.json" 2>/dev/nul
       [ "$DRY" = 1 ] || npm --userconfig /dev/null --registry https://registry.npmjs.org/ uninstall -g --ignore-scripts "$p" || warn "npm uninstall $p from $np_other failed"
     fi
   done
+  if [ -n "$user" ] && [ -z "$(uid_of al-agent)" ]; then
+    warn "the user al-agent is gone already, so the kept agent/ folder is left as it is: give it to root yourself"
+    user=
+  fi
   # The kept agent/ folder belongs to root before its user is removed
   if [ -n "$user" ]; then
     for a in $agents; do

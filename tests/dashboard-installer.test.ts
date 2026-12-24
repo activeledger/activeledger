@@ -59,7 +59,7 @@ const SHIMS: Record<string, string> = {
   -u) echo "\${SHIM_UID:-0}" ;;
   "-u root"|"-u activeledger") echo "$REAL_UID" ;;
   "-gn activeledger") echo nodegrp ;;
-  "-u al-agent") [ -f "$SHIM_STATE/al-agent" ] && echo "$REAL_UID" || exit 1 ;;
+  "-u al-agent") [ -f "$SHIM_STATE/al-agent" ] && echo "\${SHIM_AGENT_UID:-$REAL_UID}" || exit 1 ;;
   "-Gn al-agent") [ -f "$SHIM_STATE/al-agent" ] && echo al-agent || exit 1 ;;
   *) exit 1 ;;
 esac`,
@@ -702,7 +702,12 @@ describe("dashboard installer: running it again, and removing it", function () {
       hook,
       `const fs = require("fs"), path = require("path");
 const log = (p, u, g) => fs.appendFileSync(${JSON.stringify(chowns)}, p + " " + u + ":" + g + "\\n");
-const f = fs.fchownSync, l = fs.lchownSync;
+const f = fs.fchownSync, l = fs.lchownSync, fst = fs.fstatSync, lst = fs.lstatSync;
+// Owners the test gives to some paths, as only root could
+const uids = JSON.parse(process.env.SHIM_UIDS || "{}");
+const as = (p, s) => { if (p in uids) s.uid = uids[p]; return s; };
+fs.fstatSync = (fd, ...o) => { let p = ""; try { p = fs.readlinkSync("/proc/self/fd/" + fd); } catch {} return as(p, fst(fd, ...o)); };
+fs.lstatSync = (p, ...o) => { const s = lst(p, ...o); return String(p).startsWith("/proc/self/fd/") ? as(path.join(fs.readlinkSync(path.dirname(p)), path.basename(p)), s) : s; };
 fs.fchownSync = (fd, u, g) => { log(fs.readlinkSync("/proc/self/fd/" + fd), u, g); f(fd, u, g); };
 fs.lchownSync = (p, u, g) => { log(path.join(fs.realpathSync(path.dirname(p)), path.basename(p)), u, g); l(p, u, g); };`,
     );
@@ -712,8 +717,14 @@ fs.lchownSync = (p, u, g) => { log(path.join(fs.realpathSync(path.dirname(p)), p
       fs.rmSync(chowns, { force: true });
       return lines.map((x) => path.relative(fs.realpathSync(at(FOLDER)), x.split(" ")[0]) || ".");
     };
-    const uninstall = (extra: string[] = []) => w.run(script, ["--uninstall", ...extra], env);
-    return { w, at, cfg, go, env, changed, uninstall, read: (p: string) => JSON.parse(fs.readFileSync(at(p), "utf8")) };
+    const uninstall = (extra: string[] = [], more: Record<string, string> = {}) => w.run(script, ["--uninstall", ...extra], { ...env, ...more });
+    /** al-agent as user 4242, owning these paths of agent/, and others as given */
+    const owned = (mine: string[], others: Record<string, number> = {}) => {
+      const real = (p: string) => path.join(fs.realpathSync(at(FOLDER)), p);
+      const uids = Object.fromEntries([...mine.map((p) => [real(p), 4242]), ...Object.entries(others).map(([p, u]) => [real(p), u])]);
+      return { SHIM_AGENT_UID: "4242", SHIM_UIDS: JSON.stringify(uids) };
+    };
+    return { w, at, cfg, go, env, changed, uninstall, owned, read: (p: string) => JSON.parse(fs.readFileSync(at(p), "utf8")) };
   };
   /** An install whose agent/ holds a local CA, a link and a folder in a folder */
   const installed = () => {
@@ -825,6 +836,63 @@ fs.lchownSync = (p, u, g) => { log(path.join(fs.realpathSync(path.dirname(p)), p
     expect(again.out).to.include("remove user al-agent");
     expect(fs.existsSync(path.join(w.state, "al-agent"))).to.equal(false);
     expect(uninstall().out).to.include("nothing is removed");
+  });
+
+  it("takes only a folder and entries that belong to al-agent or root, and closes the folders in it to group and others", () => {
+    const mine = ["", "tls", "audit.jsonl", "link"];
+    // ca.key is root's: accepted
+    const ok = installed();
+    fs.chmodSync(ok.at(`${FOLDER}/tls`), 0o777);
+    const u = ok.uninstall([], ok.owned(mine));
+    expect(u.out, u.err).to.include("remove user al-agent");
+    expect(ok.changed()).to.have.members(ALL);
+    expect(fs.statSync(ok.at(`${FOLDER}/tls`)).mode & 0o7777).to.equal(0o755);
+
+    for (const [other, re] of [["", /node\/agent belongs to neither/], ["tls", /agent\/tls belongs to neither/], ["tls/ca.key", /ca\.key belongs to neither/], ["link", /agent\/link belongs to neither/]] as [string, RegExp][]) {
+      const x = installed();
+      const r = x.uninstall([], x.owned(mine, { [other]: 5353 }));
+      expect(r.err).to.match(re).and.include("al-agent is kept");
+      expect(x.changed()).to.not.include(other || ".");
+      expect(fs.existsSync(path.join(x.w.state, "al-agent"))).to.equal(true);
+    }
+  });
+
+  it("takes a folder that is root's only with the uninstall's own marker in it", () => {
+    const x = installed();
+    const plain = x.uninstall([], x.owned([]));
+    expect(plain.err).to.include("was not left by an uninstall; refused").and.include("al-agent is kept");
+    expect(x.changed()).to.deep.equal([]);
+    fs.writeFileSync(x.at(MARK), "");
+    // Not root's marker
+    expect(x.uninstall([], x.owned([".kept-by-uninstall"])).err).to.include("was not left by an uninstall; refused");
+    // A run that stopped half way
+    const resumed = x.uninstall([], x.owned(["audit.jsonl", "link"]));
+    expect(resumed.out, resumed.err).to.include("remove user al-agent");
+    expect(x.changed()).to.have.members(ALL);
+  });
+
+  it("gives back only a marked folder whose entries belong to root or al-agent", () => {
+    const x = installed();
+    expect(x.uninstall().status).to.equal(0);
+    const other = x.go([], { ...x.env, SHIM_UIDS: x.owned([], { "tls/ca.key": 5353 }).SHIM_UIDS });
+    expect(other.status).to.equal(1);
+    expect(other.err).to.include("ca.key belongs to neither al-agent nor root; refused");
+    expect(fs.existsSync(x.at(MARK))).to.equal(true);
+    const mark = x.go([], { ...x.env, SHIM_UIDS: x.owned([], { ".kept-by-uninstall": 5353 }).SHIM_UIDS });
+    expect(mark.status).to.equal(1);
+    expect(mark.err).to.include("was not left by an uninstall; refused");
+    const r = x.go([], x.env);
+    expect(r.status, r.err).to.equal(0);
+    expect(fs.existsSync(x.at(MARK))).to.equal(false);
+  });
+
+  it("leaves the folder as it is when al-agent is gone already", () => {
+    const x = installed();
+    fs.rmSync(path.join(x.w.state, "al-agent"));
+    const u = x.uninstall();
+    expect(u.status, u.err).to.equal(0);
+    expect(u.err).to.include("al-agent is gone already");
+    expect(x.changed()).to.deep.equal([]);
   });
 
   it("finds the agent folder from agent.json when the manifest does not name it, and keeps the user when neither does", () => {
