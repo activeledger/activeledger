@@ -245,18 +245,19 @@ touches diverge.
 | 51200 | Frames between supernodes are written as plain msgpack maps | 5.12.0 |
 | 51201 | A stream may be named only once in `$sigs`; a contract is given only signatures the node verified | 5.12.1 |
 | 51300 | Signatures only as padded standard base64; a contract's data document is written only under its own id and declared with `$tx.$data`; hybrids sign each request; stricter checks on a contract's connection to a host name | 5.13.0 |
+| 51350 | Nodes record a contract's data revision by one rule, whether they had the document cached or read it | 5.18.0 |
 
 Every level and what it changes is in [Builds](docs/guide/operate/nodes.md#builds).
 
-A new node gets **51300**: its `config.json` is generated from the default the
+A new node gets **51350**: its `config.json` is generated from the default the
 first time it starts. An existing `config.json` is never changed by an upgrade.
 
 **Upgrading an existing network.** Upgrade every node first, leaving `build`
-alone. Once all of them run the new release, set `"build": 51300` in each
+alone. Once all of them run the new release, set `"build": 51350` in each
 node's `config.json` and restart it, or call `/a/admin-reload` on nodes with
 `remote` enabled. Raising it before every node is upgraded splits the network.
 
-**Adding a node to an existing network.** Its generated config says 51300. Set
+**Adding a node to an existing network.** Its generated config says 51350. Set
 `build` to whatever the rest of the network runs before it joins.
 
 #### Hybrid nodes

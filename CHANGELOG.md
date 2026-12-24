@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+Adds build level `51350`; new nodes start at it. Below `51350` a node behaves as 5.17.1, so nodes on 5.17.1 and on this
+release work together while every `build` stays below it. To move a running network, upgrade every node first, then
+raise `build` on all of them: see [Moving to build 51350](docs/guide/operate/upgrading.md#moving-to-build-51350).
+
+### Changed
+- **The default `build` is now `51350`** (was `51300`) in the `config.json` generated for a new node. An existing
+  `config.json` is not changed. A new node joining an existing network needs `build` set to that network's level.
+- A node logs a warning when a neighbour runs at another `build`, once until either changes. They still pair.
+- Raise a network with hybrids in a quiet period: a hybrid can miss transactions while nodes are at different levels.
+
+### Fixed
+- **From build `51350` nodes record a contract's data revision by one rule**, whether they had the contract's data
+  document cached or read it from the database. A document that does not exist yet adds no revision. A cached copy that
+  is not the one the entry node recorded is read again; a node whose document is still not that one, or that cannot
+  read it, votes no with `Output Stream Position Incorrect`. When the entry node named no document and
+  reported an error (it failed first, or its contract voted no), each node records the revision it holds.
+
 ## [5.17.1] - 2026-12-24
 
 No wire change and no new build level, no new `config.json` keys. A node whose config holds a neighbour port as text
