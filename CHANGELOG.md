@@ -33,6 +33,13 @@
   `/etc/activeledger/config-policy.json`. Approvers you pinned there are kept when it runs again.
 - With the dashboard on, the node writes `owner/config.state.json`: its neighbours' addresses and key hashes and the
   settings above, for the agent. It is removed when the dashboard is off.
+- An open dashboard invite works only while the owner who began it and the owner who ran it both hold the `owners` role.
+  It is revoked (`invite.revoke` in the audit log) when either is removed or loses the role.
+- When the dashboard installer runs again it keeps `allowFrom`, `trustedProxies` and stricter approval thresholds from the
+  existing `agent.json`, and names the other settings the new file does not carry. It stops before changing anything when
+  that file cannot be read.
+- The dashboard uninstall gives the kept `agent/` folder to root before it removes `al-agent`, and says what to do with the
+  local CA's key. Installing again gives the folder back.
 - `check-config` also checks the chain id, `hybrid`, `consensus.reached` and every `neighbourhood` entry, and prints
   warnings. A file it accepted before can now be reported as not valid, with exit code 2: the same key on more than one
   entry, no entry for this node, or no `consensus.reached`. CI scripts that run it may need the config corrected.

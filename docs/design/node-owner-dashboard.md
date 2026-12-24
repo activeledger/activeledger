@@ -909,7 +909,9 @@ The page has a tab bar (Status, Live, Explorer, Entry), along the bottom below 9
 - Decision: `agent-share` is made, and put in the agent unit's `ReadWritePaths`, with the agent (first only with the updater; config changes need it too).
 - Decision: the updater unit is installed but not enabled; `update.json` has `enabled: false`, `approvers: []`, `nodeId: ""` and covers the engine only, with target `linux-<arch>-node<major>`.
 - Decision: a re-run reports what is right as `unchanged`, replaces a file only when its bytes differ (keeping `.bak-<stamp>`), and restarts a running agent when its config or unit changed; a port moving to 1024 or above removes the socket unit it made.
-- Decision: the manifest records only what the installer made; it never records `owner/`, `agent/`, an existing `/var/lib/activeledger`, or a package that was there before at another version. `--uninstall` acts only on manifest paths from a fixed list, uses `rmdir` on empty folders only, and says what it kept.
+- Decision: the manifest records only what the installer made; it never records `owner/`, an existing `/var/lib/activeledger`, or a package that was there before at another version. `--uninstall` acts only on manifest paths from a fixed list, uses `rmdir` on empty folders only, and says what it kept. The agent's folder has a line of its own (`agent-dir`), which is never removed, only given to root.
+- Decision: a re-run keeps `allowFrom`, `trustedProxies` and each stricter threshold of an existing `agent.json`, and warns with the names of its other settings that the new file does not carry (top level, and under `tls`). An existing file that cannot be read stops the run before anything is changed.
+- Decision: before `--uninstall` removes `al-agent`, the kept `agent/` goes to root, top down through open folder handles, without following links and refusing hard-linked files; a marker in it (`.kept-by-uninstall`) lets a later install give it back, bottom up. If it cannot be given to root the user is kept, with a manifest that lets `--uninstall` be run again.
 - Decision: a dry run prints `agent.json` and `update.json` in full and does not fetch the profile; `tls-info` is tried 5 times after a real run.
 - Decision: Windows gets configuration only (`%ProgramData%\Activeledger`, Administrators and SYSTEM only), no services: the agent's start checks are written for Unix. The Windows command checks the sha256 but no signature (PowerShell has no built-in Ed25519).
 - Decision: `make-installer-release.mjs` stamps the installers, `wizard.js` and the single-file page, signs when given a key, writes `RELEASE-HASHES.md`, and uploads nothing.
@@ -1048,6 +1050,10 @@ Owners asked for invite codes from the page and for basic permissions (read only
 - Decision: an invite's `invitedBy` is the person its beginner counts as (`personOf`), and `removeOwner` points the
   removed owner's unconfirmed invitees and open invites at the person it counted as, so removing an owner in the middle
   of a chain never splits one approver into two people.
+- Decision: an invite keeps the key hashes of its makers: the owner who began the approval and the owner who ran it and
+  was shown the code. It is accepted only while both are owners with `owners`, checked against the store at begin and
+  finish. `removeOwner` and `setRoles` revoke the others at once, and the 2 s sweep does so after a change on the host
+  (`invite.revoke`, by the agent). This is apart from `invitedBy`, which only counts people.
 - Decision: the Approve dialog shows owner changes from the approval record's params (roles, from, hours, key hash),
   not the before and after text the page that began it sent.
 - Decision: `ready()` gives the updater a copy holding only the grants of owners who hold `approve` now; the updater
