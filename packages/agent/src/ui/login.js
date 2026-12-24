@@ -11,7 +11,7 @@ let authInfo = null;
 /** The signed-in owner holds `role`; the agent checks it again on every request */
 const hasRole = (role) => !!authInfo?.session?.roles?.includes(role);
 /** The role that may begin, run and cancel each action (the agent's ACTION_PERMISSION) */
-const ACTION_ROLE = { "owner.invite": "owners", "owner.remove": "owners", "owner.roles": "owners", update: "update", rollback: "update", "test-noop": "approve" };
+const ACTION_ROLE = { "owner.invite": "owners", "owner.remove": "owners", "owner.roles": "owners", update: "update", rollback: "update", "config.change": "config", "test-noop": "approve" };
 const actionRole = (action) => ACTION_ROLE[action] || "approve";
 
 const postJson = async (path, body) => {
@@ -170,6 +170,8 @@ const roleList = (v) => (Array.isArray(v) ? v.join(", ") || "none" : null);
 const renderApprove = (spec, bound) => {
   const p = { ...(spec.params || {}), ...(bound?.params || {}) };
   const owner = /^owner\./.test(spec.action);
+  const config = spec.action === "config.change";
+  $("approve-life").textContent = config ? "24 hours" : "5 minutes";
   $("approve-h").textContent = spec.title || `Approve: ${spec.action}`;
   const rows = [
     ["Action", spec.action],
@@ -178,6 +180,7 @@ const renderApprove = (spec, bound) => {
     ["Roles now", owner ? roleList(p.from) : null],
     [spec.action === "owner.roles" ? "Roles after" : "Roles", owner ? roleList(p.roles) : null],
     ["Valid for", owner && p.hours ? `${Number(p.hours)} hours` : null],
+    ["Change", config ? spec.change || configChangeText(spec.target, p) : null],
     ["Component", p.component],
     ["Version", p.version],
     ["Integrity (sha512)", p.integrity ? `<span class="mono hash" title="${esc(p.integrity)}">${esc(short(p.integrity, 24))}</span> <button type="button" class="btn ghost small" data-copy="${esc(p.integrity)}">Copy</button>` : null],
@@ -261,11 +264,11 @@ const refreshApprovals = async () => {
         const ready = a.state === "approved" && Date.parse(a.applyAfter) <= Date.now();
         const buttons = !sessionMode ? "" : [
           a.state === "pending" && !mine && hasRole("approve") ? `<button type="button" class="btn small" data-approve-id="${esc(a.id)}">Approve</button>` : "",
-          ready && hasRole(actionRole(a.action)) ? `<button type="button" class="btn small" data-apply-id="${esc(a.id)}" data-apply-action="${esc(a.action)}">Run now</button>` : "",
+          ready && a.action !== "config.change" && hasRole(actionRole(a.action)) ? `<button type="button" class="btn small" data-apply-id="${esc(a.id)}" data-apply-action="${esc(a.action)}">Run now</button>` : "",
           hasRole("approve") || hasRole(actionRole(a.action)) ? `<button type="button" class="btn ghost small" data-cancel-id="${esc(a.id)}">Cancel</button>` : "",
         ].join("");
-        const state = a.state === "pending" ? `${a.owners.length} of ${a.needed} owners` : ready ? "Approved" : `Cancel window until ${new Date(a.applyAfter).toLocaleTimeString()}`;
-        return `<li class="appr"><div><strong>${esc(a.action)}</strong> <span class="muted">${esc(a.target)}${a.version ? ` · ${esc(a.version)}` : ""}</span><div class="small muted">${esc(state)} · expires ${esc(new Date(a.expiresAt).toLocaleTimeString())}</div></div><div class="row">${buttons}</div></li>`;
+        const state = a.state === "pending" ? `${a.owners.length} of ${a.needed} owners` : ready ? (a.action === "config.change" ? "Approved: waiting to be applied on the host" : "Approved") : `Cancel window until ${new Date(a.applyAfter).toLocaleTimeString()}`;
+        return `<li class="appr"><div><strong>${esc(a.action)}</strong> <span class="muted">${esc(a.target)}${a.version ? ` · ${esc(a.version)}` : ""}</span><div class="small muted">${esc(state)} · expires ${esc(new Date(a.expiresAt)[a.action === "config.change" ? "toLocaleString" : "toLocaleTimeString"]())}</div></div><div class="row">${buttons}</div></li>`;
       }).join("")
     : `<li class="muted appr">No approvals waiting.</li>`;
 };

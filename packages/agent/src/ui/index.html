@@ -14,6 +14,7 @@
 <script src="views.js" defer></script>
 <script src="updates.js" defer></script>
 <script src="owners.js" defer></script>
+<script src="neighbours.js" defer></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -27,6 +28,7 @@
     <button type="button" data-view="explorer"><span aria-hidden="true" class="ico">▤</span>Explorer</button>
     <button type="button" data-view="entry"><span aria-hidden="true" class="ico">⇄</span>Entry</button>
     <button type="button" data-view="updates"><span aria-hidden="true" class="ico">⇪</span>Updates</button>
+    <button type="button" data-view="neighbours" hidden><span aria-hidden="true" class="ico">⚭</span>Nodes</button>
   </nav>
   <div class="grow"></div>
   <button type="button" class="btn ghost icon" id="refresh" aria-label="Refresh" title="Refresh"><span aria-hidden="true">↻</span><span class="label">Refresh</span></button>
@@ -235,6 +237,45 @@
       <div class="scroll"><table class="stack compact wrap"><thead><tr><th scope="col">Time</th><th scope="col">Step</th><th scope="col">Result</th><th scope="col">Detail</th></tr></thead><tbody id="up-log"></tbody></table></div>
     </section>
   </section>
+
+  <section id="neighbours" hidden aria-labelledby="nb-h">
+    <p class="strip warn" id="nb-why" role="status" hidden></p>
+    <section class="card pad" id="nb-list-card" hidden>
+      <div class="bar"><h2 id="nb-h">Neighbours</h2><div class="grow"></div><span class="tag" id="nb-votes" hidden></span></div>
+      <p class="muted small">The nodes this one works with. A change is approved here with a passkey and applied by a person on the host. Add or remove one node at a time, and make the same change on every node before the next.</p>
+      <p class="note-line" id="nb-few" hidden>With fewer than 4 nodes the network may stop when one is down.</p>
+      <p id="nb-ledger" hidden>This network's list is on the ledger, so it is not changed here. The network's operator adds or removes a node with a transaction: send them this node's entry from the Entry tab.</p>
+      <div class="scroll" id="nb-table"><table class="stack"><thead><tr><th scope="col">Node</th><th scope="col">Key hash</th><th scope="col">State</th><th scope="col"><span class="sr">Change</span></th></tr></thead><tbody id="nb-rows"></tbody></table></div>
+      <div class="row"><button type="button" class="btn ghost" id="nb-add">Add neighbour</button></div>
+      <div class="sub" id="nb-form" hidden>
+        <h3 id="nb-form-h">Add a neighbour</h3>
+        <div id="nb-place">
+          <label class="field" for="nb-host">Address (IPv4)</label>
+          <input id="nb-host" class="input full" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="for example: 10.0.0.12">
+          <label class="field" for="nb-port">Port</label>
+          <input id="nb-port" class="input full" type="text" inputmode="numeric" autocomplete="off" placeholder="5260" maxlength="5">
+          <label class="field" for="nb-name">Name (optional, shown on this node only)</label>
+          <input id="nb-name" class="input full" type="text" autocomplete="off" maxlength="64">
+        </div>
+        <div id="nb-entry-row">
+          <label class="field" for="nb-entry">Their entry, from "Copy our entry" on that node's Entry tab. Without it the node is listed but not used until its key is added</label>
+          <textarea id="nb-entry" class="input full mono" rows="5" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+        </div>
+        <div class="row"><button type="button" class="btn" id="nb-form-go">Propose and approve</button><button type="button" class="btn ghost" id="nb-form-close">Close</button></div>
+      </div>
+    </section>
+    <p id="nb-msg" role="status" class="muted"></p>
+    <section class="card pad" aria-labelledby="nb-changes-h">
+      <h2 id="nb-changes-h">Changes</h2>
+      <ul class="apprs" id="nb-changes" aria-live="polite"></ul>
+    </section>
+    <section class="card pad" id="nb-settings-card" hidden aria-labelledby="nb-settings-h">
+      <h2 id="nb-settings-h">Settings</h2>
+      <p class="muted small">Changed in the same way, and used after the node restarts.</p>
+      <div id="nb-settings"></div>
+      <div class="row"><button type="button" class="btn ghost" id="nb-settings-go">Propose and approve</button></div>
+    </section>
+  </section>
 </main>
 <div class="scrim" id="scrim" hidden></div>
 <section class="modal" id="approve" role="dialog" aria-modal="true" aria-labelledby="approve-h" hidden>
@@ -242,7 +283,7 @@
   <dl class="kv" id="approve-what"></dl>
   <div class="diff" id="approve-diff" hidden></div>
   <dl class="kv" id="approve-notes"></dl>
-  <p class="muted small">Your passkey confirms this one action, on this node, with this target and hash. The approval works once and expires in 5 minutes.</p>
+  <p class="muted small">Your passkey confirms this one action, on this node, with this target and hash. The approval works once and expires in <span id="approve-life">5 minutes</span>.</p>
   <p id="approve-msg" role="status" class="muted"></p>
   <div class="row end"><button type="button" class="btn ghost" id="approve-cancel">Cancel</button><button type="button" class="btn" id="approve-go">Approve with passkey</button></div>
 </section>

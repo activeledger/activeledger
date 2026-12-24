@@ -10,18 +10,21 @@ const ROLE_TEXT = {
   read: ["View", "Status, Live, Explorer, logs summary, audit log and the approvals list"],
   entry: ["Entry", "Copy this node's neighbourhood entry"],
   update: ["Update", "Propose, start and cancel updates and rollbacks"],
+  config: ["Config", "Propose changes to the node's neighbours and settings, and see the other nodes' addresses"],
   approve: ["Approve", "Approve changes; counted towards every threshold"],
   owners: ["Owners", "Invite, remove and change owners, and see this list"],
 };
 const roleNames = (roles) => (roles || []).map((r) => (ROLE_TEXT[r] || [r])[0]).join(", ") || "none";
 const owners = { data: null, editing: null };
 
-/** Shows or hides what the signed-in owner's roles allow: the Entry tab and this card */
+/** Shows or hides what the signed-in owner's roles allow: the Entry and Nodes tabs and this card */
 const applyRoles = () => {
-  const tab = document.querySelector('#tabs [data-view="entry"]');
-  const noEntry = sessionMode && !hasRole("entry");
-  if (tab) tab.hidden = noEntry;
-  if (noEntry && view === "entry") showView("status", false);
+  // The Nodes tab is for a passkey session: a change is approved with a passkey
+  for (const [name, off] of [["entry", sessionMode && !hasRole("entry")], ["neighbours", !(sessionMode && hasRole("config"))]]) {
+    const tab = document.querySelector(`#tabs [data-view="${name}"]`);
+    if (tab) tab.hidden = off;
+    if (off && view === name) showView("status", false);
+  }
   $("owners-card").hidden = !(sessionMode && hasRole("owners"));
 };
 
@@ -158,7 +161,7 @@ $("owner-edit-remove").addEventListener("click", async () => {
     target: o.label,
     params: { keyHash: o.keyHash },
     title: `Approve: remove ${o.label}`,
-    risk: "Their passkey stops working at once and their sessions end. If the updater pins this passkey, also remove it from the updater's config on the host.",
+    risk: "Their passkey stops working at once and their sessions end. If this passkey is pinned on the host (update.json or config-policy.json), also remove it there.",
     undo: "Invite them again; they make a new passkey.",
   });
   if (await applyIfReady(a)) ownersMsg(`${o.label} removed.`, "ok");

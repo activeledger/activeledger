@@ -1,0 +1,257 @@
+// The Neighbours tab, for owners with the config role: this node's list of
+// nodes with their addresses, a few settings, and the changes proposed to
+// them. A change is proposed and approved here with a passkey; a person at
+// the host then applies it with the command shown, which checks the approval
+// again. Uses $, esc, short, td, signedGet (app.js) and postJson,
+// approveDialog, hasRole, sessionMode and authInfo (login.js).
+"use strict";
+
+const nb = { timer: null, data: null, form: null };
+const SETTING_TEXT = {
+  debug: "Debug logging",
+  "autostart.restore": "Start the restore process with the node",
+  catchUp: "Fetch missed transactions at the start",
+};
+const OP_COUNT_TEXT = {
+  "neighbour.add": "nodes added",
+  "neighbour.key": "keys set",
+  "neighbour.address": "addresses changed",
+  "neighbour.name": "names changed",
+  "neighbour.remove": "nodes removed",
+  set: "settings changed",
+};
+const STAGE_TONE = { "ready to apply": "ok", "in use": "ok", applied: "ok", "restart needed": "warn", "waiting for owners": "warn", "cancel window": "warn", refused: "bad" };
+
+const nbAt = (n) => `${n.host}:${n.port}`;
+/** One operation in words, with every key hash in full: the owners compare it */
+const opText = (o) => {
+  const key = (k, name) => (k ? `, ${name} ${k.type} ${k.hash}` : "");
+  const keys = key(o.identity, "key") + key(o.attest, "signing key");
+  switch (o.op) {
+    case "set":
+      return `Set ${SETTING_TEXT[o.key] || o.key} to ${o.value ? "on" : "off"}`;
+    case "neighbour.add":
+      return `Add ${o.name ? `${o.name} (${nbAt(o)})` : nbAt(o)}${keys || ", key needed before it is used"}`;
+    case "neighbour.key":
+      return `Set the key of ${nbAt(o)}${keys}`;
+    case "neighbour.address":
+      return `Move ${nbAt(o)} to ${nbAt(o.to)}`;
+    case "neighbour.name":
+      return `Name ${nbAt(o)} ${o.name}`;
+    default:
+      return `Remove ${nbAt(o)}`;
+  }
+};
+/** What an approval of a config change shows: in full to an owner who can read it here, or only how many of each */
+const configChangeText = (id, params) => {
+  const c = nb.data?.changes?.find((x) => x.id === id);
+  if (c) return c.ops.map(opText).join("; ");
+  const counts = Object.entries(params?.counts || {}).map(([op, n]) => `${OP_COUNT_TEXT[op] || op}: ${Number(n)}`);
+  return `${counts.join(", ") || "not known"}. Only an owner with the config role sees which: compare the sha256 with them before you approve.`;
+};
+/** The command for the host, its folder quoted when it needs it */
+const applyCommand = (id) => {
+  const dir = String(nb.data?.nodeDir || "");
+  return `cd ${/^[\w./-]+$/.test(dir) ? dir : `'${dir.replace(/'/g, "'\\''")}'`} && activeledger config apply ${id}`;
+};
+const nbVotes = (q) => `${q.needed} of ${q.nodes}`;
+
+const nbMsg = (text, tone) => {
+  $("nb-msg").textContent = text || "";
+  $("nb-msg").className = tone || "muted";
+};
+
+const nbRow = (n, asserted) => {
+  const state = n.self ? "This node" : n.pending ? "Key needed: not in use yet" : n.home === null ? "Not known" : n.home ? "Home" : `Not home${n.connection ? ` (${n.connection})` : ""}`;
+  const buttons = n.self || asserted ? "" : `<button type="button" class="btn ghost small" data-nb-key="${esc(nbAt(n))}">${n.pending ? "Add key" : "Change key"}</button><button type="button" class="btn ghost small" data-nb-edit="${esc(nbAt(n))}">Edit</button><button type="button" class="btn ghost small" data-nb-remove="${esc(nbAt(n))}">Remove</button>`;
+  const key = n.key ? `<span class="mono" title="${esc(n.key.hash)}">${esc(short(n.key.hash))}</span> <button type="button" class="btn ghost small" data-copy="${esc(n.key.hash)}" aria-label="Copy the key hash of ${esc(n.name || nbAt(n))}">Copy</button>` : "–";
+  return `<tr>${td("Node", `<strong>${esc(n.name || nbAt(n))}</strong>${n.name ? `<div class="muted small mono">${esc(nbAt(n))}</div>` : ""}`)}${td("Key hash", key)}${td("State", esc(state))}${td("", `<span class="row">${buttons}</span>`)}</tr>`;
+};
+
+const nbChange = (c) => {
+  const open = ["proposed", "waiting for owners", "cancel window", "ready to apply"].includes(c.stage);
+  const mine = c.owners.some((o) => o.keyHash === authInfo?.session?.keyHash);
+  const lines = [];
+  if (c.after && c.neighbours) lines.push(`Votes needed: ${nbVotes(nb.data.quorum)} now, ${nbVotes(c.after)} after.`);
+  if (c.stage === "waiting for owners") lines.push(`${c.owners.length} of ${c.needed} owners approved${c.owners.length ? ` (${c.owners.map((o) => o.label).join(", ")})` : ""}.`);
+  else if (c.owners.length) lines.push(`Approved by ${c.owners.map((o) => o.label).join(", ")}.`);
+  if (c.stage === "cancel window") lines.push(`An owner can cancel until ${new Date(c.applyAfter).toLocaleTimeString()}.`);
+  if (open) lines.push(`Expires ${new Date(c.expiresAt).toLocaleString()}.`);
+  if (c.stage === "restart needed") lines.push("Applied. Restart the node to use it.");
+  if (c.outdated) lines.push("The node's config changed since this was proposed, so it cannot be applied: cancel it and propose it again.");
+  if (c.refusal) lines.push(`The host refused it at ${new Date(c.refusal.at).toLocaleString()}: ${c.refusal.reason}`);
+  const others = c.after ? c.after.all - 1 : 0;
+  const host = c.stage === "ready to apply" && !c.outdated
+    ? `<p class="small">On the host, as the node's own user:</p><pre class="mono box">${esc(applyCommand(c.id))}</pre><div class="row"><button type="button" class="btn ghost small" data-copy="${esc(applyCommand(c.id))}">Copy the command</button></div>
+       <p class="small muted">It checks the approvals itself and asks before it writes. ${c.neighbours ? "The first time it sees this change it may ask you to wait a minute, in which an owner can still cancel; then run it again. " : ""}Then restart the node.${c.neighbours && others > 0 ? ` Make the same change on ${others === 1 ? "the other node" : `each of the ${others} other nodes`} before the next one.` : ""}</p>`
+    : "";
+  const buttons = [
+    c.stage === "proposed" && !c.outdated ? `<button type="button" class="btn small" data-nb-approve="${esc(c.id)}">Approve</button>` : "",
+    c.stage === "waiting for owners" && !mine && hasRole("approve") ? `<button type="button" class="btn small" data-approve-id="${esc(c.approvalId)}">Approve</button>` : "",
+    open ? `<button type="button" class="btn ghost small" data-nb-cancel="${esc(c.id)}">Cancel</button>` : "",
+  ].join("");
+  return `<li class="appr"><div class="grow"><ul class="plain">${c.ops.map((o) => `<li class="hash">${esc(opText(o))}</li>`).join("")}</ul>
+    <div class="small muted"><span class="tag ${STAGE_TONE[c.stage] || ""}">${esc(c.stage)}</span> proposed by ${esc(c.by)}, ${esc(new Date(c.at).toLocaleString())}</div>
+    <p class="small hash">${esc(lines.join(" "))}</p>${host}</div><div class="row">${buttons}</div></li>`;
+};
+
+const nbRefresh = async () => {
+  const r = await signedGet("/o/neighbours");
+  const d = r.status === 200 ? r.body : null;
+  nb.data = d;
+  const usable = !!d?.enabled && Array.isArray(d.neighbours);
+  $("nb-why").hidden = usable && !d.problem;
+  $("nb-why").textContent = usable ? `Approved changes cannot be handed to the host: ${d.problem}` : d?.reason || r.body?.error || "The node's list cannot be read.";
+  $("nb-list-card").hidden = $("nb-settings-card").hidden = !usable;
+  $("nb-changes").innerHTML = usable && d.changes.length ? d.changes.map(nbChange).join("") : `<li class="muted appr">No changes proposed.</li>`;
+  if (usable) {
+    $("nb-votes").hidden = !d.quorum;
+    $("nb-votes").textContent = d.quorum ? `${nbVotes(d.quorum)} needed to agree` : "";
+    $("nb-ledger").hidden = !d.asserted;
+    $("nb-table").hidden = d.asserted;
+    $("nb-add").hidden = d.asserted;
+    $("nb-few").hidden = !d.quorum || d.quorum.all >= 4;
+    $("nb-rows").innerHTML = d.neighbours.map((n) => nbRow(n, d.asserted)).join("");
+    // Not drawn again while an owner is choosing
+    if (!$("nb-settings").contains(document.activeElement)) {
+      $("nb-settings").innerHTML = Object.entries(d.settings)
+        .map(([k, v]) => `<label class="field" for="nb-set-${esc(k)}">${esc(SETTING_TEXT[k] || k)}</label><select id="nb-set-${esc(k)}" class="input" data-nb-setting="${esc(k)}">${v === null ? `<option value="" selected>Not set (the node's default)</option>` : ""}<option value="true"${v === true ? " selected" : ""}>On</option><option value="false"${v === false ? " selected" : ""}>Off</option></select>`)
+        .join("");
+    }
+  }
+  nbSchedule();
+};
+function nbSchedule() {
+  clearTimeout(nb.timer);
+  if (view !== "neighbours" || $("tabs").hidden) return;
+  nb.timer = setTimeout(() => nbRefresh().catch(() => nbSchedule()), 10000);
+}
+function neighboursOpen() {
+  nbRefresh().catch((e) => nbMsg(String(e.message || e), "err"));
+}
+function neighboursClose() {
+  clearTimeout(nb.timer);
+  nb.timer = null;
+}
+
+/** Asks for the passkey approval of a change that is proposed */
+const approveChange = async (id) => {
+  const c = nb.data?.changes.find((x) => x.id === id);
+  if (!c) return;
+  const a = await approveDialog({
+    action: "config.change",
+    target: id,
+    params: { sha256: c.sha256 },
+    title: c.neighbours ? "Approve: change this node's neighbours" : "Approve: change this node's settings",
+    change: c.ops.map(opText).join("; "),
+    risk: c.neighbours && c.after ? `Votes needed: ${nbVotes(nb.data.quorum)} now, ${nbVotes(c.after)} after. Compare each key hash with that node's owner by another channel.` : "Takes effect when the node restarts.",
+    undo: "Propose the reverse change, or run activeledger config rollback on the host.",
+  });
+  if (a) nbMsg(a.state === "approved" ? "Approved. See the change below for the command to run on the host." : "Approved by you. Another owner with the approve role must approve it too.", "ok");
+  await nbRefresh();
+};
+const proposeOps = async (ops) => {
+  nbMsg("Checking the change…");
+  const r = await postJson("/o/config/propose", { base: nb.data?.base, ops });
+  if (r.status !== 200) {
+    nbMsg(r.body.error || `Refused (${r.status})`, "err");
+    return false;
+  }
+  nbMsg("");
+  await nbRefresh();
+  await approveChange(r.body.id);
+  return true;
+};
+
+/**
+ * Another node's entry as its owner copied it: from its Entry tab, or the
+ * neighbour.key line `activeledger config` prints. Throws with the reason.
+ */
+const readEntry = (text) => {
+  let e;
+  try {
+    e = JSON.parse(text);
+  } catch {
+    throw new Error("The entry is not complete: paste all of it, from { to }.");
+  }
+  if (/PRIVATE KEY/.test(text)) throw new Error("This holds a private key. It must never leave its node: ask for the entry from the Entry tab.");
+  if (!e || typeof e !== "object" || !e.identity?.type || !e.identity?.public || !e.host || !e.port) throw new Error("This is not a node's entry: it needs identity, host and port.");
+  const key = (k) => ({ type: String(k.type), public: String(k.public) });
+  return { host: String(e.host), port: String(e.port), identity: key(e.identity), ...(e.attest?.public ? { attest: key(e.attest) } : {}) };
+};
+/** The operations the form asks for */
+const formOps = (form, v) => {
+  const entry = v.entry ? readEntry(v.entry) : null;
+  const keys = entry ? { identity: entry.identity, ...(entry.attest ? { attest: entry.attest } : {}) } : {};
+  if (form.kind === "add") {
+    const at = { host: v.host || entry?.host, port: v.port || entry?.port || "5260" };
+    if (!at.host) throw new Error("Enter the node's address, or paste its entry.");
+    if (entry && nbAt(entry) !== nbAt(at)) throw new Error(`The entry is for ${nbAt(entry)}, not ${nbAt(at)}.`);
+    return [{ op: "neighbour.add", ...at, ...(v.name ? { name: v.name } : {}), ...keys }];
+  }
+  const at = { host: form.node.host, port: form.node.port };
+  if (form.kind === "key") {
+    if (!entry) throw new Error("Paste the node's entry.");
+    if (nbAt(entry) !== nbAt(at)) throw new Error(`The entry is for ${nbAt(entry)}, not ${nbAt(at)}. Change the address first if the node moved.`);
+    return [{ op: "neighbour.key", ...at, ...keys }];
+  }
+  const ops = [];
+  if (v.name && v.name !== (form.node.name || "")) ops.push({ op: "neighbour.name", ...at, name: v.name });
+  const to = { host: v.host, port: v.port };
+  if (nbAt(to) !== nbAt(at)) ops.push({ op: "neighbour.address", ...at, to });
+  if (!ops.length) throw new Error("Nothing is different.");
+  return ops;
+};
+
+const openForm = (kind, node) => {
+  nb.form = { kind, node };
+  $("nb-form-h").textContent = kind === "add" ? "Add a neighbour" : kind === "key" ? `Key of ${node.name || nbAt(node)}` : `Edit ${node.name || nbAt(node)}`;
+  $("nb-place").hidden = kind === "key";
+  $("nb-entry-row").hidden = kind === "edit";
+  $("nb-host").value = node?.host || "";
+  $("nb-port").value = node?.port || "";
+  $("nb-name").value = node?.name || "";
+  $("nb-entry").value = "";
+  $("nb-form").hidden = false;
+  nbMsg("");
+  $(kind === "key" ? "nb-entry" : "nb-host").focus();
+};
+const closeForm = () => {
+  $("nb-form").hidden = true;
+  nb.form = null;
+};
+$("nb-add").addEventListener("click", () => openForm("add"));
+$("nb-form-close").addEventListener("click", closeForm);
+$("nb-form-go").addEventListener("click", async () => {
+  if (!nb.form) return;
+  try {
+    const value = (id) => $(id).value.trim();
+    if (await proposeOps(formOps(nb.form, { host: value("nb-host"), port: value("nb-port"), name: value("nb-name"), entry: value("nb-entry") }))) closeForm();
+  } catch (e) {
+    nbMsg(String(e.message || e), "err");
+  }
+});
+$("nb-settings-go").addEventListener("click", async () => {
+  const ops = [...document.querySelectorAll("[data-nb-setting]")]
+    .filter((s) => s.value !== "" && (s.value === "true") !== nb.data?.settings[s.dataset.nbSetting])
+    .map((s) => ({ op: "set", key: s.dataset.nbSetting, value: s.value === "true" }));
+  if (!ops.length) return nbMsg("No setting is different.", "err");
+  await proposeOps(ops).catch((e) => nbMsg(String(e.message || e), "err"));
+});
+document.addEventListener("click", async (e) => {
+  const of = (name) => e.target.closest(`[data-nb-${name}]`)?.getAttribute(`data-nb-${name}`);
+  const node = nb.data?.neighbours?.find((n) => nbAt(n) === (of("key") || of("edit") || of("remove")));
+  try {
+    if (node && of("key")) openForm("key", node);
+    else if (node && of("edit")) openForm("edit", node);
+    else if (node && of("remove")) await proposeOps([{ op: "neighbour.remove", host: node.host, port: node.port }]);
+    else if (of("approve")) await approveChange(of("approve"));
+    else if (of("cancel")) {
+      const r = await postJson("/o/config/cancel", { id: of("cancel") });
+      nbMsg(r.status === 200 ? "Cancelled." : r.body.error || `Refused (${r.status})`, r.status === 200 ? "ok" : "err");
+      await nbRefresh();
+    }
+  } catch (x) {
+    nbMsg(String(x.message || x), "err");
+  }
+});
