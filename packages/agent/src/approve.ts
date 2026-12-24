@@ -24,7 +24,7 @@
 import { createHash, randomBytes } from "crypto";
 import { ActiveCrypto } from "@activeledger/activecrypto";
 import { AgentConfig } from "./config";
-import { AuditLog } from "./audit";
+import { AuditInput, AuditLog } from "./audit";
 import { OWNER_ROLES, OwnerRole, cleanLabel } from "./auth";
 import { INVITE_HOURS, OwnerLogin, PasskeyOwner, Reply, Session, peopleAmong, personOf } from "./login";
 import { CHALLENGE_APPROVE, b64url, clientDataChallenge } from "./webauthn";
@@ -41,8 +41,9 @@ import { ActionWindows, windowRefusal } from "./windows";
  * apply, and nothing is approved or applied while the audit chain is broken.
  *
  * The actions are `owner.invite`, `owner.remove` and `owner.roles`, the
- * harmless `test-noop` (when the config enables it), and `update` and
- * `rollback` when an updater is configured. Who may begin, apply or cancel
+ * harmless `test-noop` (when the config enables it), `update` and
+ * `rollback` when an updater is configured, and `config.change` when
+ * `configChanges` is set (applied on the host, see configchanges.ts). Who may begin, apply or cancel
  * one is set by ACTION_PERMISSION; only owners with `approve` grant it and
  * count towards its threshold. An update or rollback is not run here: the record, with each
  * owner's salt and assertion, goes to the updater, which verifies it again.
@@ -129,6 +130,7 @@ export const ACTION_PERMISSION: Record<string, OwnerRole> = {
   "owner.roles": "owners",
   update: "update",
   rollback: "update",
+  [CONFIG_CHANGE]: "config",
   "test-noop": "approve",
 };
 
@@ -160,6 +162,10 @@ export const bindingOf = (
   nonce: r.nonce,
 });
 
+/** The shortest cancel window an action has, whatever approvalCancelSeconds says; 0 when one owner's approval may be applied at once */
+const leastCancel = (action: string, params: Record<string, unknown>): number =>
+  action === "owner.remove" || action === "owner.roles" ? OWNER_CANCEL_SECONDS : action === CONFIG_CHANGE && params.neighbours === true ? NEIGHBOUR_CANCEL_SECONDS : 0;
+
 const error = (status: number, message: string, extra: object = {}): Reply => ({ status, body: { error: message, ...extra } });
 
 /** The plain reason given with a 403 for a missing role */
@@ -172,6 +178,8 @@ export interface ApprovalDeps {
   nodeId: () => string;
   /** The host's break-glass file, when it is valid now */
   breakGlass: () => { until: string; reason: string } | undefined;
+  /** What an approval of a config change is bound to, or why it cannot be approved */
+  configChange?: (id: string) => { sha256: string; node: string; params: Record<string, unknown> } | string;
   now?: () => number;
 }
 
@@ -192,7 +200,7 @@ export class Approvals {
 
   /** The actions this agent approves */
   public actions(): string[] {
-    return [...OWNER_ACTIONS, ...(this.config.enableTestNoop ? ["test-noop"] : []), ...(this.config.updater ? UPDATER_ACTIONS : [])];
+    return [...OWNER_ACTIONS, ...(this.config.enableTestNoop ? ["test-noop"] : []), ...(this.config.updater ? UPDATER_ACTIONS : []), ...(this.config.configChanges ? [CONFIG_CHANGE] : [])];
   }
 
   /**
@@ -204,7 +212,9 @@ export class Approvals {
    * `owner.roles` that takes `approve` from an owner needs the same, counting
    * that owner among the people (their own grant counts as their consent),
    * so no fewer approvals than configured can take an approver out. An
-   * approver who is lost and cannot be outvoted is removed on the host.
+   * approver who is lost and cannot be outvoted is removed on the host. A
+   * `config.change` of the neighbours, which decide who votes, needs the
+   * highest threshold in the same way.
    */
   public threshold(action: string, params?: Record<string, unknown>): number {
     const own = this.config.approvalThresholds?.[action] ?? 1;
@@ -212,8 +222,9 @@ export class Approvals {
     const roles = Array.isArray(params?.roles) ? params.roles : [];
     const target = typeof params?.keyHash === "string" ? this.login.owners().find((o) => o.keyHash === params.keyHash) : undefined;
     const gives = roles.includes("approve") && (action === "owner.invite" || (action === "owner.roles" && !target?.roles.includes("approve")));
+    const nodes = action === CONFIG_CHANGE && params?.neighbours === true;
     const takes = !!target?.roles.includes("approve") && (action === "owner.remove" || (action === "owner.roles" && !roles.includes("approve")));
-    if (gives || takes) return Math.max(own, Math.min(highest, this.approvers()));
+    if (gives || takes || nodes) return Math.max(own, Math.min(highest, this.approvers()));
     return own;
   }
 
@@ -340,7 +351,12 @@ export class Approvals {
     }
   }
 
-  private readParams(action: string, raw: any): { params: Record<string, unknown>; version: string | null; sha256: string | null; target?: string } | string {
+  private readParams(action: string, raw: any, id?: unknown): { params: Record<string, unknown>; version: string | null; sha256: string | null; target?: string; node?: string } | string {
+    if (action === CONFIG_CHANGE) {
+      // Bound to the change the agent holds, whatever the page sent
+      const change = this.deps.configChange?.(String(id)) ?? "no open config change has this id";
+      return typeof change === "string" ? change : { ...change, version: null, target: String(id) };
+    }
     const params = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
     if (Buffer.byteLength(JSON.stringify(params)) > MAX_PARAMS_BYTES) return "params are too large";
     const version = params.version === undefined ? null : String(params.version).slice(0, 64);
@@ -415,10 +431,11 @@ export class Approvals {
     } else {
       const action = String(body?.action ?? "");
       if (!this.actions().includes(action)) return error(400, `action not known here (${this.actions().join(", ")})`);
-      const read = this.readParams(action, body?.params);
+      const read = this.readParams(action, body?.params, body?.target);
       if (typeof read === "string") return error(400, read);
       const changeRefused = this.ownerChangeRefusal(action, read.params);
       if (changeRefused) return error(409, changeRefused);
+      if (action === CONFIG_CHANGE && this.openFor(read.target!)) return error(409, "this change already has an open approval; approve that one");
       const target = read.target ?? cleanLabel(body?.target);
       if (!target) return error(400, "target is required");
       const now = this.now();
@@ -429,13 +446,13 @@ export class Approvals {
         version: read.version,
         sha256: read.sha256,
         params: read.params,
-        node: this.deps.nodeId(),
+        node: read.node ?? this.deps.nodeId(),
         nonce: b64url(randomBytes(16)),
         issuedAt: new Date(now).toISOString(),
-        expiresAt: new Date(now + APPROVAL_TTL_MS).toISOString(),
+        expiresAt: new Date(now + (action === CONFIG_CHANGE ? CONFIG_CHANGE_TTL_MS : APPROVAL_TTL_MS)).toISOString(),
         needed: this.threshold(action, read.params),
         breakGlass: false,
-        cancelSeconds: action === "owner.remove" || action === "owner.roles" ? Math.max(OWNER_CANCEL_SECONDS, this.config.approvalCancelSeconds) : this.config.approvalCancelSeconds,
+        cancelSeconds: Math.max(leastCancel(action, read.params), this.config.approvalCancelSeconds),
         owners: [],
         state: "pending",
         applyAfter: null,
@@ -494,6 +511,11 @@ export class Approvals {
       if (this.records.has(issued.bound.id)) return error(409, "approval already exists");
       if (this.records.size >= MAX_RECORDS) return error(503, "too many approvals held; cancel or wait for one to end");
       record = issued.bound.record;
+      if (record.action === CONFIG_CHANGE) {
+        const change = this.deps.configChange?.(record.target);
+        if (typeof change !== "object") return error(409, change ?? "no open config change has this id");
+        if (this.openFor(record.target)) return error(409, "this change already has an open approval; approve that one");
+      }
     } else {
       const existing = this.records.get(issued.bound.id);
       if (!existing || existing.state !== "pending") return error(409, "the approval is no longer waiting for owners");
@@ -525,8 +547,8 @@ export class Approvals {
     const people = this.people(record);
     if (people >= record.needed) {
       record.state = "approved";
-      // A removal or role change always has the cancel window, so the owner it is about can see it and object
-      const windowed = record.needed > 1 || record.action === "owner.remove" || record.action === "owner.roles";
+      // A removal or role change always has the cancel window, so the owner it is about can see it and object; so has a change of the neighbours
+      const windowed = record.needed > 1 || leastCancel(record.action, record.params) > 0;
       record.applyAfter = new Date(nowMs + (windowed ? record.cancelSeconds * 1000 : 0)).toISOString();
     }
     this.records.set(record.id, record);
@@ -576,6 +598,7 @@ export class Approvals {
     const ready = this.ready(owner, body);
     if ("status" in ready) return ready;
     const record = ready.record;
+    if (record.action === CONFIG_CHANGE) return error(409, `a config change is applied on the host, as the node's user: activeledger config apply ${record.target}`);
     if (UPDATER_ACTIONS.includes(record.action)) return error(409, `${record.action} is started from the Updates tab, which passes it to the updater`);
     let result: Record<string, unknown> = {};
     if (OWNER_ACTIONS.includes(record.action)) {
@@ -624,19 +647,8 @@ export class Approvals {
     if (!record) return error(404, "no approval has this id");
     if (record.state === "used") return error(409, "this approval was already used");
     if (record.state !== "approved") return error(409, `this approval is ${record.state}`);
-    // An owner removed since it granted (in the cancel window, say) no longer counts: its grant is dropped. One whose
-    // approve role was taken away stays in the record but no longer counts (see people)
-    const listed = new Set(this.login.owners().map((o) => o.keyHash));
-    const removed = record.owners.some((o) => !listed.has(o.keyHash));
-    record.owners = record.owners.filter((o) => listed.has(o.keyHash));
-    record.grants = record.grants.filter((g) => listed.has(g.keyHash));
-    if (this.people(record) < record.needed) {
-      record.state = "pending";
-      record.applyAfter = null;
-      const why = removed ? "an owner who granted it was removed" : "an owner who granted it no longer has the approve role";
-      this.audit.append({ owner: { label: owner.label, keyHash: owner.keyHash, via: "session" }, action: "approval.refused", result: 409, detail: `${record.action}: ${why}`, approval: this.snapshot(record) });
-      return error(409, `${why}; it needs another owner's approval`);
-    }
+    const why = this.lostOwner(record, { label: owner.label, keyHash: owner.keyHash, via: "session" });
+    if (why) return error(409, `${why}; it needs another owner's approval`);
     if (this.deps.chainBroken()) return error(423, "no change is applied while the audit log's chain is broken");
     if (Date.parse(record.applyAfter!) > this.now()) return error(409, `the cancel window is open until ${record.applyAfter}`, { applyAfter: record.applyAfter });
     const window = this.windowCheck(record.action, owner, record);
@@ -644,10 +656,65 @@ export class Approvals {
       this.audit.append({ owner: { label: owner.label, keyHash: owner.keyHash, via: "session" }, action: "approval.refused", result: 409, detail: `${record.action}: ${window.refusal.reason}` });
       return error(409, window.refusal.reason, { next: window.refusal.next });
     }
-    // What is passed on (to the updater): the grants of owners who hold approve now, and no others
+    return { record, approval: this.passOn(record) };
+  }
+
+  /** What is passed on (to the updater or the config command): the grants of owners who hold approve now, and no others */
+  public passOn(record: ApprovalRecord): ApprovalRecord {
     const approvers = new Set(this.login.owners().filter((o) => o.roles.includes("approve")).map((o) => o.keyHash));
-    const approval = { ...this.snapshot(record), owners: record.owners.filter((o) => approvers.has(o.keyHash)), grants: record.grants.filter((g) => approvers.has(g.keyHash)) } as ApprovalRecord;
-    return { record, approval };
+    return { ...this.snapshot(record), owners: record.owners.filter((o) => approvers.has(o.keyHash)), grants: record.grants.filter((g) => approvers.has(g.keyHash)) } as ApprovalRecord;
+  }
+
+  /** Returns an approved record to `pending`, with the reason, when the owners who granted it no longer reach what it needs */
+  private lostOwner(record: ApprovalRecord, by: AuditInput["owner"]): string | undefined {
+    // An owner removed since it granted (in the cancel window, say) no longer counts: its grant is dropped. One whose
+    // approve role was taken away stays in the record but no longer counts (see people)
+    const listed = new Set(this.login.owners().map((o) => o.keyHash));
+    const removed = record.owners.some((o) => !listed.has(o.keyHash));
+    record.owners = record.owners.filter((o) => listed.has(o.keyHash));
+    record.grants = record.grants.filter((g) => listed.has(g.keyHash));
+    if (this.people(record) >= record.needed) return undefined;
+    record.state = "pending";
+    record.applyAfter = null;
+    const why = removed ? "an owner who granted it was removed" : "an owner who granted it no longer has the approve role";
+    this.audit.append({ owner: by, action: "approval.refused", result: 409, detail: `${record.action}: ${why}`, approval: this.snapshot(record) });
+    return why;
+  }
+
+  /** The open approval of a config change */
+  private openFor(change: string): ApprovalRecord | undefined {
+    return [...this.records.values()].find((r) => r.action === CONFIG_CHANGE && r.target === change && (r.state === "pending" || r.state === "approved"));
+  }
+
+  /** Takes back a config change's approval kept over a restart of the agent */
+  public restore(record: ApprovalRecord): void {
+    this.records.set(record.id, record);
+  }
+
+  /**
+   * A config change's approval as it is now. One that was approved and lost
+   * an owner it needs ends, with the reason: the host may have seen it, and
+   * takes an approval that was withdrawn once as withdrawn for good.
+   */
+  public recheck(record: ApprovalRecord): { record: ApprovalRecord; why?: string } {
+    this.expire();
+    const held = this.records.get(record.id) ?? record;
+    const why = held.state === "approved" ? this.lostOwner(held, { label: "agent", keyHash: null }) : undefined;
+    if (why) this.end(held, "cancelled");
+    return { record: held, why };
+  }
+
+  /** Marks a config change's approval used: the host reported that it was applied */
+  public close(record: ApprovalRecord): ApprovalRecord {
+    const held = this.records.get(record.id) ?? record;
+    this.end(held, "used");
+    this.audit.append({ owner: { label: "activeledger config", keyHash: null }, action: "approval.use", result: "used", approval: this.snapshot(held) });
+    return held;
+  }
+
+  private end(record: ApprovalRecord, state: "used" | "cancelled"): void {
+    record.state = state;
+    record.usedAt = new Date(this.now()).toISOString();
   }
 
   /** The record itself (not a copy), for the updater routes */

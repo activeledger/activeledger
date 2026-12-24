@@ -35,8 +35,8 @@ import { ActiveCrypto } from "@activeledger/activecrypto";
  * role changes, and lists owners and invites. Every change still needs the
  * approval threshold of owners with `approve`.
  */
-export type OwnerRole = "read" | "entry" | "update" | "approve" | "owners";
-export const OWNER_ROLES: OwnerRole[] = ["read", "entry", "update", "approve", "owners"];
+export type OwnerRole = "read" | "entry" | "update" | "config" | "approve" | "owners";
+export const OWNER_ROLES: OwnerRole[] = ["read", "entry", "update", "config", "approve", "owners"];
 
 /**
  * The owners and passkeys files carry `rolesVersion: 2` once written with the
@@ -51,7 +51,7 @@ export const ROLES_VERSION = 2;
 export const cleanRoles = (raw: unknown, legacy: boolean): OwnerRole[] => {
   const given = new Set<string>((Array.isArray(raw) ? raw : ["read"]).filter((r) => typeof r === "string"));
   if (legacy) {
-    for (const r of ["entry", "update", "owners"]) given.delete(r);
+    for (const r of ["entry", "update", "config", "owners"]) given.delete(r);
     if (given.has("read")) given.add("entry");
     if (given.has("approve")) ["update", "owners"].forEach((r) => given.add(r));
   }

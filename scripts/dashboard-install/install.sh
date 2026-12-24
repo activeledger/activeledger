@@ -297,7 +297,7 @@ if [ "$MODE" = uninstall ]; then
     case $ml in
       "file /etc/systemd/system/activeagent.service"|"file /etc/systemd/system/activeagent.socket"|"file /etc/systemd/system/activeupdate.service")
         units="$units ${ml##*/}"; files="$files ${ml#file }" ;;
-      "file /etc/activeledger/agent.json"|"file /etc/activeledger/update.json"|"file /etc/activeledger/updater.npmrc"|"file /etc/activeledger/profile.json")
+      "file /etc/activeledger/agent.json"|"file /etc/activeledger/config-policy.json"|"file /etc/activeledger/update.json"|"file /etc/activeledger/updater.npmrc"|"file /etc/activeledger/profile.json")
         files="$files ${ml#file }" ;;
       "dir /etc/activeledger"|"dir /var/lib/activeledger"|"dir /var/lib/activeledger/agent-share"|"dir /opt/activeledger"|"dir /var/lib/activeledger/update")
         dirs="${ml#dir } $dirs" ;;
@@ -607,15 +607,20 @@ if (wantAgent) {
   if (!tlsOn) Object.assign(a, { rpId, origins });
   if (c.windows) a.actionWindows = { timezone: c.windows.timezone, windows: c.windows.windows };
   a.approvalThresholds = n === 2 ? { update: 2, rollback: 2, "build.raise": 2, "config.change": 2 } : {};
-  if (wantUpdater) Object.assign(a, { updater: "/run/activeledger/update.sock", updaterPasskeys: "/var/lib/activeledger/agent-share/passkeys.json" });
+  if (wantUpdater) a.updater = "/run/activeledger/update.sock";
+  Object.assign(a, { updaterPasskeys: "/var/lib/activeledger/agent-share/passkeys.json", configChanges: "/var/lib/activeledger/agent-share/changes" });
   out("agent.json", json(a));
+  // Who may approve a config change made in the dashboard: read by "activeledger config apply", written by root only
+  const policy = { passkeys: a.updaterPasskeys, rpId, origins, approvers: [], thresholds: a.approvalThresholds, cancelSeconds: 60 };
+  if (a.actionWindows) policy.actionWindows = a.actionWindows;
+  out("config-policy.json", json({ v: 1, approvals: policy }));
   out("activeagent.service", [
     "[Unit]", "Description=Activeledger node agent",
     ...(lowPort ? ["Requires=activeagent.socket", "After=network-online.target activeagent.socket"] : ["After=network-online.target"]),
     "", "[Service]", "User=al-agent", "Group=al-agent",
     `ExecStart=${nodeBin} ${agentJs} start --config /etc/activeledger/agent.json`,
     "NoNewPrivileges=yes", "CapabilityBoundingSet=", "ProtectSystem=strict",
-    `ReadWritePaths=${c.nodeDir}/agent${wantUpdater ? " /var/lib/activeledger/agent-share" : ""}`,
+    `ReadWritePaths=${c.nodeDir}/agent /var/lib/activeledger/agent-share`,
     "PrivateTmp=yes", "Restart=on-failure", "", "[Install]", "WantedBy=multi-user.target", ""].join("\n"));
   if (lowPort) out("activeagent.socket", ["[Unit]", "Description=Activeledger node agent, HTTPS socket", "", "[Socket]", `ListenStream=${hostPort}`, "FreeBind=yes", "", "[Install]", "WantedBy=sockets.target", ""].join("\n"));
 }
@@ -663,6 +668,7 @@ if (wantAgent) {
   }
 }
 if (wantUpdater) add("The updater is installed but not enabled: it needs the node's id and an approver pinned after the claim.\n   Set nodeId in /etc/activeledger/update.json, pin your passkey (guide: Updates, 'Pin who may approve'),\n   set \"enabled\": true, then: sudo systemctl enable --now activeupdate");
+if (wantAgent) add("To change neighbours and settings from the dashboard, pin who may approve in /etc/activeledger/config-policy.json\n   and give an owner the config role (guide: Neighbours and settings). Until then such a change is refused on this host.");
 if (others) add(`Give each other node's owner this node's entry (printed above, starting {"op":"neighbour.key"; run this\n   installer again to see it again) and add theirs: as ${c.nodeUser}, in ${c.nodeDir}, run\n   activeledger config apply --local <file>\n   The guide shows the file (Install with one command, 'Adding the other nodes' keys').\n   The node does not start until the keys of all ${others} other nodes are in.`);
 if (c.setup) add(`Start the node, as ${c.nodeUser}, in ${c.nodeDir}. This installer does not start it.`);
 steps.push("", `Node ${c.name}, owner ${c.ownerLabel}. The install log is /var/log/activeledger-dashboard-install.log.`, "");
@@ -773,8 +779,9 @@ if [ "$SETUP" = 1 ]; then
     cat "$WORK/apply.log"
   fi
 fi
+# The agent's passkey copy and approved config changes, for the node's user to read
+ensure_dir /var/lib/activeledger/agent-share al-agent al-agent 0755 1 root
 if [ "$WANT_UPDATER" = 1 ]; then
-  ensure_dir /var/lib/activeledger/agent-share al-agent al-agent 0755 1 root
   ensure_dir /opt/activeledger "$NODE_USER" "$NODE_GROUP" 0755 1 root
   ensure_dir /var/lib/activeledger/update "$NODE_USER" "$NODE_GROUP" 0700 1 root
 fi
@@ -833,6 +840,18 @@ UNITS_CHANGED=0
 if [ "$WANT_AGENT" = 1 ]; then
   FILE_CHANGED=0; put_file "$S/agent.json" /etc/activeledger/agent.json root al-agent 0640; [ "$FILE_CHANGED" = 0 ] || AGENT_CHANGED=1
   [ "$DRY" = 0 ] || { say "--- /etc/activeledger/agent.json"; cat "$S/agent.json"; }
+  # The approvers pinned in an earlier policy are kept: only the host's administrator adds or removes one
+  if [ -f "$P/etc/activeledger/config-policy.json" ] && [ ! -L "$P/etc/activeledger/config-policy.json" ]; then
+    node -e '
+const fs = require("fs"), [old, stage] = process.argv.slice(1);
+const kept = JSON.parse(fs.readFileSync(old, "utf8")).approvals.approvers;
+if (!Array.isArray(kept)) process.exit(1);
+const next = JSON.parse(fs.readFileSync(stage, "utf8"));
+next.approvals.approvers = kept;
+fs.writeFileSync(stage, JSON.stringify(next, null, 2) + "\n");' "$P/etc/activeledger/config-policy.json" "$S/config-policy.json" 2>/dev/null || die "/etc/activeledger/config-policy.json cannot be read, so its approvers would be lost: correct it or move it away, then run this again"
+  fi
+  put_file "$S/config-policy.json" /etc/activeledger/config-policy.json root root 0644
+  [ "$DRY" = 0 ] || { say "--- /etc/activeledger/config-policy.json"; cat "$S/config-policy.json"; }
   FILE_CHANGED=0; put_file "$S/activeagent.service" /etc/systemd/system/activeagent.service root root 0644
   [ "$FILE_CHANGED" = 0 ] || { AGENT_CHANGED=1; UNITS_CHANGED=1; }
   if [ "$LOW_PORT" = 1 ]; then

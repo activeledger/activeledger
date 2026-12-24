@@ -36,3 +36,4 @@ export * from "./safefile";
 export * from "./updates";
 export * from "./hostcheck";
 export * from "./verify";
+export * from "./configchanges";

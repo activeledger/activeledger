@@ -878,7 +878,8 @@ export class OwnerLogin {
       body,
       address,
       issued,
-      [...OWNER_ROLES],
+      // Not `config`: an owner gets that by an approved role change
+      OWNER_ROLES.filter((r) => r !== "config"),
       null,
       "claim",
       () => {

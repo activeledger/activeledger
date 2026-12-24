@@ -32,8 +32,9 @@ import { ActiveCrypto } from "@activeledger/activecrypto";
 import { AgentConfig, HostAccess, PROCESS_ACCESS, addressList, bindRefusal, isLoopbackAddress, loginConfigRefusal, nodePath, nodeRefusal, startRefusal } from "./config";
 import { OWNER_ROLES, Owner, OwnerAuth, OwnerRole, cleanLabel, loadOwners } from "./auth";
 import { CLAIM_RESET, INVITE_HOURS, OwnerLogin, Reply, SESSION_MAX_MS, Session, addressKey, clientAddress, redactAddress, readSessionCookie, sessionCookie } from "./login";
-import { Approvals, permissionText } from "./approve";
+import { Approvals, CONFIG_CHANGE, permissionText } from "./approve";
 import { UpdatesClient } from "./updates";
+import { ConfigChanges } from "./configchanges";
 import { AuditBudget, AuditEntry, AuditInput, AuditLog, ChainCheck, auditSegments, ownersFromLog } from "./audit";
 import { Cached, Collectors } from "./collect";
 import { HUB_LIMITS, HubLimits, LIVE_POLLING_NOTE, LiveHub, UpstreamOpener, Viewer, storageUpstream, viewUpstream } from "./live";
@@ -146,6 +147,8 @@ export const POST_ROUTES = new Set([
   "/o/updates/start",
   "/o/updates/cancel",
   "/o/owners/invite/revoke",
+  "/o/config/propose",
+  "/o/config/cancel",
 ]);
 
 /** Name of the file holding the agent id, in the audit log's folder */
@@ -176,7 +179,7 @@ export const agentIdAt = (file: string): string => {
 };
 
 /** The role each GET route needs; every other one needs `read` (view) */
-const READ_PERMISSION: Record<string, OwnerRole> = { "/o/entry": "entry", "/o/owners": "owners" };
+const READ_PERMISSION: Record<string, OwnerRole> = { "/o/entry": "entry", "/o/owners": "owners", "/o/neighbours": "config" };
 
 /** Test seams: the live upstream and its limits, and the clock for passkeys and approvals */
 export interface AgentOptions {
@@ -247,6 +250,10 @@ export class AgentServer {
   public readonly approvals: Approvals;
   /** The updater, over its socket */
   public readonly updates: UpdatesClient;
+  /** Changes to the node's config, proposed here and applied on the host */
+  public readonly changes: ConfigChanges;
+  /** Sessions whose first look at the neighbours is in the audit log */
+  private neighboursSeen = new Set<string>();
   private allowFrom?: net.BlockList;
   /** Open connections by client address key, and in all (see limitConnection) */
   private connections = new Map<string, number>();
@@ -298,7 +305,7 @@ export class AgentServer {
         this.currentOwners();
         // A new passkey is in the updater's copy at once, so the host operator can pin it (activeupdate approver-add)
         try {
-          if (this.config.updater) this.updates.writePasskeyCopy();
+          if (this.config.updater || this.config.configChanges) this.updates.writePasskeyCopy();
         } catch {
           // Written again at the agent's next start and before each update start
         }
@@ -309,6 +316,7 @@ export class AgentServer {
       sessionEnded: (idHash) => {
         this.live.endWhere((_key, _until, session) => session === idHash);
         this.forgetSession(idHash);
+        this.neighboursSeen.delete(idHash);
       },
     });
     this.approvals = new Approvals(config, this.audit, this.login, {
@@ -318,9 +326,11 @@ export class AgentServer {
         return self ? ActiveCrypto.keyHash(self.identity.public) : "unknown";
       },
       breakGlass: () => this.breakGlass(),
+      configChange: (id) => this.changes.forApproval(id),
       now: options.now,
     });
     this.updates = new UpdatesClient(config, this.audit, this.approvals, this.login);
+    this.changes = new ConfigChanges(config, this.audit, this.approvals, options.now);
   }
 
   /**
@@ -498,8 +508,9 @@ export class AgentServer {
     this.agentId = agentIdAt(path.join(path.dirname(auditFile), AGENT_ID_FILE));
     this.startChain = this.audit.start(new Date(), `${auditFile}.verified`);
     this.enterClaimReset();
-    // The updater reads the passkey owners' public keys from this copy
-    if (this.config.updater) this.updates.writePasskeyCopy();
+    // The updater and `activeledger config apply` read the passkey owners' public keys from this copy
+    if (this.config.updater || this.config.configChanges) this.updates.writePasskeyCopy();
+    this.changes.load();
     this.fullVerify = { time: new Date().toISOString(), chain: this.startChain };
     this.verifyTimer = setInterval(() => this.runFullVerify(), 60 * 60 * 1000);
     this.verifyTimer.unref();
@@ -513,6 +524,7 @@ export class AgentServer {
         // The minute's summary of entries not written in full
         this.auditBudget.flush();
         this.checkAuditSize();
+        this.changes.tick();
       } catch {
         // Retried at the next tick
       }
@@ -1302,6 +1314,7 @@ export class AgentServer {
     if (proxied) return this.proxy(res, method, url, owner);
     if (pathname === "/o/live") return this.watch(req, res, url, owner, session);
     if (pathname === "/o/entry") return this.entry(res, url, owner);
+    if (pathname === "/o/neighbours") return this.neighbours(res, url, owner, session);
 
     const query = new URL(url, "http://agent").searchParams;
     const route = ROUTES[pathname];
@@ -1335,6 +1348,7 @@ export class AgentServer {
     if (pathname.startsWith("/o/approve/")) return this.approvals.permission(pathname, body);
     if (pathname.startsWith("/o/updates/")) return ["update"];
     if (pathname.startsWith("/o/owners/")) return ["owners"];
+    if (pathname.startsWith("/o/config/")) return ["config"];
     return [];
   }
 
@@ -1403,11 +1417,13 @@ export class AgentServer {
         const record = r.status === 200 ? this.approvals.get((r.body as any)?.approval?.id) : undefined;
         // The updater's own cancel window for an update or rollback runs from when it first sees the approval
         if (record?.state === "approved") await this.updates.seen(record);
+        if (record?.action === CONFIG_CHANGE) this.changes.approvalChanged(record);
         return this.reply(res, r);
       }
       case "/o/approve/cancel": {
         const r = this.approvals.cancel(s.owner, body);
         const record = r.status === 200 ? this.approvals.get(body?.id) : undefined;
+        if (record?.action === CONFIG_CHANGE) this.changes.approvalChanged(record);
         // The updater refuses a cancelled update or rollback approval from now on
         if (record) {
           const told = await this.updates.revoke(record, s.owner);
@@ -1428,6 +1444,10 @@ export class AgentServer {
         this.audit.append({ owner: { label: s.owner.label, keyHash: s.owner.keyHash, via: "session" }, action: "invite.revoke", result: "ok", detail: `invite ${gone.id} for ${gone.label}` });
         return this.reply(res, { status: 200, body: { revoked: true, id: gone.id } });
       }
+      case "/o/config/propose":
+        return this.reply(res, this.changes.propose(s.owner, body));
+      case "/o/config/cancel":
+        return this.reply(res, this.changes.cancel(s.owner, body));
       default:
         return this.reply(res, this.approvals.apply(s.owner, body));
     }
@@ -1580,6 +1600,19 @@ export class AgentServer {
       });
     }
     this.send(res, 200, { asOf: new Date().toISOString(), writtenAt: pub!.writtenAt, entry: self });
+  }
+
+  /**
+   * The Neighbours panel: the only answer that carries other nodes'
+   * addresses, for owners with the `config` role. A session's first look is
+   * written to the audit log as `config.view`; a signed key's, once an hour.
+   */
+  private async neighbours(res: http.ServerResponse, url: string, owner: AuditInput["owner"] & { keyHash: string }, session?: Session): Promise<void> {
+    if (session ? !this.neighboursSeen.has(session.idHash) : this.firstReadThisHour(owner.keyHash, "/o/neighbours", 200)) {
+      this.audit.append({ owner, action: "config.view", request: { method: "GET", path: url.slice(0, 256) }, result: 200 });
+      if (session) this.neighboursSeen.add(session.idHash);
+    }
+    this.send(res, 200, { asOf: new Date().toISOString(), ...(await this.changes.view(() => this.collect.node.get())) });
   }
 
   /**

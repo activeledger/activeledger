@@ -199,6 +199,7 @@ describe("dashboard installer (install.sh)", function () {
       "would install npm @activeledger/activeagent (no pin",
       "would install npm @activeledger/activeupdate (no pin",
       "would create file /etc/activeledger/agent.json root:al-agent 0640",
+      "would create file /etc/activeledger/config-policy.json root:root 0644",
       "would create file /etc/activeledger/update.json root:nodegrp 0640",
       "would create file /etc/activeledger/updater.npmrc root:root 0644",
       "would create file /etc/systemd/system/activeagent.service root:root 0644",
@@ -229,7 +230,9 @@ describe("dashboard installer (install.sh)", function () {
     expect(r.out).to.include("would enable and start unit activeagent.socket");
     expect(r.out).to.include('"allowPrivateBind": true');
     expect(r.out).to.include("https://node.lan/");
-    expect(r.out).not.to.include("agent-share");
+    // Approved config changes go there, with or without the updater
+    expect(r.out).to.include("would create dir /var/lib/activeledger/agent-share al-agent:al-agent 0755");
+    expect(r.out).to.include('"configChanges": "/var/lib/activeledger/agent-share/changes"');
     expect(r.out).not.to.include("update.json");
   });
 
@@ -382,6 +385,10 @@ describe("dashboard installer (install.sh)", function () {
     expect(agent.approvalThresholds).to.deep.equal({});
     expect(agent.updater).to.equal("/run/activeledger/update.sock");
     expect(agent.updaterPasskeys).to.equal("/var/lib/activeledger/agent-share/passkeys.json");
+    expect(agent.configChanges).to.equal("/var/lib/activeledger/agent-share/changes");
+    const policyFile = at("etc/activeledger/config-policy.json");
+    expect(JSON.parse(fs.readFileSync(policyFile, "utf8"))).to.deep.equal({ v: 1, approvals: { passkeys: agent.updaterPasskeys, rpId: "localhost", origins: agent.origins, approvers: [], thresholds: {}, cancelSeconds: 60 } });
+    expect(fs.statSync(policyFile).mode & 0o7777).to.equal(0o644);
     const upd = JSON.parse(fs.readFileSync(at("etc/activeledger/update.json"), "utf8"));
     expect(upd.enabled).to.equal(false);
     expect(upd.nodeId).to.equal("");
@@ -419,6 +426,7 @@ describe("dashboard installer (install.sh)", function () {
       "npm @activeledger/activeagent",
       "npm @activeledger/activeupdate",
       "file /etc/activeledger/agent.json",
+      "file /etc/activeledger/config-policy.json",
       "file /etc/systemd/system/activeagent.service",
       "file /etc/activeledger/update.json",
       "file /etc/activeledger/updater.npmrc",
@@ -449,12 +457,27 @@ describe("dashboard installer (install.sh)", function () {
     expect(fs.readFileSync(installed, "utf8")).to.equal(good);
     expect(w.run(script, args).out).to.include("Everything was already in place");
 
+    // Approvers pinned by the administrator stay when the rest of the policy changes
+    const pinned = JSON.parse(fs.readFileSync(policyFile, "utf8"));
+    pinned.approvals.approvers = [{ label: "ann", keyHash: "a".repeat(64), credentialId: "c".repeat(32), publicKeyHash: "a".repeat(64) }];
+    fs.writeFileSync(policyFile, JSON.stringify(pinned, null, 2) + "\n");
+    expect(w.run(script, args).out).to.include("Everything was already in place");
+
     cfg.thresholds = "two";
     const c3 = encode(cfg);
     const r3 = w.run(script, ["--config", c3.b64, "--config-sha256", c3.sha]);
     expect(r3.status, r3.err).to.equal(0);
     expect(r3.out).to.match(/replace file \/etc\/activeledger\/agent.json .*bak-/);
     expect(r3.out).to.include("restart unit activeagent.service");
+    const policy = JSON.parse(fs.readFileSync(policyFile, "utf8")).approvals;
+    expect(policy.approvers).to.deep.equal(pinned.approvals.approvers);
+    expect(policy.thresholds["config.change"]).to.equal(2);
+    fs.writeFileSync(policyFile, "{");
+    const broken = w.run(script, ["--config", c3.b64, "--config-sha256", c3.sha]);
+    expect(broken.status).to.not.equal(0);
+    expect(broken.err + broken.out).to.include("its approvers would be lost");
+    expect(fs.readFileSync(policyFile, "utf8")).to.equal("{");
+    fs.writeFileSync(policyFile, JSON.stringify({ v: 1, approvals: policy }, null, 2) + "\n");
     const baks = fs.readdirSync(at("etc/activeledger")).filter((f) => f.startsWith("agent.json.bak-"));
     expect(baks).to.have.length(1);
     expect(JSON.parse(fs.readFileSync(at(`etc/activeledger/${baks[0]}`), "utf8")).approvalThresholds).to.deep.equal({});
@@ -472,7 +495,7 @@ describe("dashboard installer (install.sh)", function () {
     expect(u.out).to.include(`uninstall npm @activeledger/activeagent from ${configured}`);
     expect(fs.existsSync(path.join(configured, "@activeledger/activeagent"))).to.equal(false);
     expect(u.status, u.err).to.equal(0);
-    for (const gone of ["etc/activeledger/agent.json", "etc/activeledger/update.json", "etc/systemd/system/activeagent.service", "etc/systemd/system/activeupdate.service", "var/lib/activeledger/.dashboard-install", "opt/activeledger", "var/lib/activeledger/update", "var/lib/activeledger/agent-share"])
+    for (const gone of ["etc/activeledger/agent.json", "etc/activeledger/config-policy.json", "etc/activeledger/update.json", "etc/systemd/system/activeagent.service", "etc/systemd/system/activeupdate.service", "var/lib/activeledger/.dashboard-install", "opt/activeledger", "var/lib/activeledger/update", "var/lib/activeledger/agent-share"])
       expect(fs.existsSync(at(gone)), gone).to.equal(false);
     expect(fs.existsSync(path.join(w.npmRoot, "@activeledger/activeagent"))).to.equal(false);
     for (const kept of ["var/lib/activeledger/node", "var/lib/activeledger/node/owner", "var/lib/activeledger/node/agent/audit.jsonl", "var/lib/activeledger/node/.identity", `etc/activeledger/${baks[0]}`])
