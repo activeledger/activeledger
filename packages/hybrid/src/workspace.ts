@@ -23,6 +23,15 @@
 
 import * as fs from "fs";
 import * as path from "path";
+import { createRequire } from "module";
+import { ActiveLogger } from "@activeledger/activelogger";
+import {
+  CONTRACTS_PACKAGE,
+  DEFAULT_CONTRACT_PACKAGES,
+  findModulesDir,
+  linkContractModules,
+  linkDefaultContractModules,
+} from "@activeledger/activeledger/lib/cli/modules";
 
 /**
  * The directories Process runs contracts from, set up the way a supernode
@@ -32,14 +41,19 @@ import * as path from "path";
  */
 
 /** The node_modules directory that holds `pkg`, searched from here */
-export function resolveModulesDir(pkg = "@activeledger/activecontracts"): string {
-  const searched = require.resolve.paths(pkg) || [];
-  for (const dir of searched) {
-    if (fs.existsSync(path.join(dir, pkg))) return fs.realpathSync(dir);
-  }
-  throw new Error(
-    `Could not find a node_modules containing ${pkg} (searched ${searched.length} locations): contracts would have nothing to require`
-  );
+export function resolveModulesDir(pkg = CONTRACTS_PACKAGE): string {
+  return findModulesDir(pkg, require.resolve.paths(pkg) || []);
+}
+
+/**
+ * The directory of a package the default contracts import. The hybrid does not
+ * depend on typescript-api itself, so that one is searched for from the
+ * contracts package, which pins the same version as the engine.
+ */
+function resolveDefaultPackage(pkg: string): string {
+  if (pkg !== "typescript-api") return path.join(resolveModulesDir(pkg), pkg);
+  const from = fs.realpathSync(path.join(resolveModulesDir(), CONTRACTS_PACKAGE));
+  return path.join(findModulesDir(pkg, createRequire(path.join(from, "package.json")).resolve.paths(pkg) || []), pkg);
 }
 
 /** The directory the supernode's compiled default contracts live in */
@@ -53,11 +67,6 @@ export function resolveDefaultContracts(): string {
   throw new Error(`Could not find the default contracts of ${pkg}`);
 }
 
-const linkModules = (dir: string, modules: string) => {
-  const link = path.join(dir, "node_modules");
-  if (!fs.existsSync(link)) fs.symlinkSync(modules, link, "dir");
-};
-
 /**
  * Create `contracts/` and `default_contracts/` under `cwd`. Default contracts
  * are copied afresh each time, so an upgraded hybrid runs the upgraded ones.
@@ -68,12 +77,17 @@ export function prepareWorkspace(cwd: string = process.cwd()): void {
 
   const contracts = path.join(cwd, "contracts");
   fs.mkdirSync(contracts, { recursive: true });
-  linkModules(contracts, modules);
+  linkContractModules(contracts, modules, ActiveLogger);
 
   const target = path.join(cwd, "default_contracts");
   fs.mkdirSync(target, { recursive: true });
   for (const file of fs.readdirSync(defaults)) {
     if (file.endsWith(".js")) fs.copyFileSync(path.join(defaults, file), path.join(target, file));
   }
-  linkModules(target, modules);
+  linkDefaultContractModules(
+    target,
+    modules,
+    Object.fromEntries(DEFAULT_CONTRACT_PACKAGES.map((pkg) => [pkg, resolveDefaultPackage(pkg)])),
+    ActiveLogger
+  );
 }

@@ -39,6 +39,13 @@ import { TestnetHandler } from "./testnet";
 import { Startup } from "./startup";
 import { PIDHandler, EPIDChild } from "./pid";
 import { StatsHandler } from "./stats";
+import {
+  CONTRACTS_PACKAGE,
+  DEFAULT_CONTRACT_PACKAGES,
+  findModulesDir,
+  linkContractModules,
+  linkDefaultContractModules,
+} from "./modules";
 import { STATE_FILE, startCheck, writeConfigState } from "./config";
 
 /**
@@ -62,20 +69,8 @@ import { STATE_FILE, startCheck, writeConfigState } from "./config";
  * definition the one a contract will resolve through - in a package
  * folder, a workspace root, or a global install alike.
  */
-function resolveModulesDir(): string {
-  // Any dependency a contract needs would do; this is the one they all use
-  const needed = "@activeledger/activecontracts";
-  const searched = require.resolve.paths(needed) || [];
-
-  for (const dir of searched) {
-    if (fs.existsSync(path.join(dir, needed))) {
-      return fs.realpathSync(dir);
-    }
-  }
-
-  throw new Error(
-    `Could not find a node_modules containing ${needed} (searched ${searched.length} locations from ${__dirname}) - contracts would have nothing to require`
-  );
+function resolveModulesDir(pkg: string = CONTRACTS_PACKAGE): string {
+  return findModulesDir(pkg, require.resolve.paths(pkg) || []);
 }
 
 /**
@@ -492,21 +487,18 @@ export class CLIHandler {
         );
       }
 
-      if (!fs.existsSync("default_contracts/node_modules"))
-        fs.symlinkSync(
-          resolveModulesDir(),
-          fs.realpathSync("default_contracts") + "/node_modules",
-          "dir"
-        );
+      linkDefaultContractModules(
+        fs.realpathSync("default_contracts"),
+        resolveModulesDir(),
+        Object.fromEntries(
+          DEFAULT_CONTRACT_PACKAGES.map((pkg) => [pkg, path.join(resolveModulesDir(pkg), pkg)])
+        ),
+        ActiveLogger
+      );
     }
 
     // Check for modules link for running contracts
-    if (!fs.existsSync("contracts/node_modules"))
-      fs.symlinkSync(
-        resolveModulesDir(),
-        fs.realpathSync("contracts") + "/node_modules",
-        "dir"
-      );
+    linkContractModules(fs.realpathSync("contracts"), resolveModulesDir(), ActiveLogger);
 
     // Move config based to merged ledger configuration
     if (

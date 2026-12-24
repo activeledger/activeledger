@@ -232,6 +232,33 @@ A rejection passed to `reject` reaches the caller with its message. An unhandled
 !!! warning
     Commit runs on every node on its own. Writing `Date.now()`, `new Date()` or `Math.random()` into a stream gives each node a different result and the network fails to agree. Keep everything you store a pure function of the transaction and the streams.
 
+## Use an npm package in a contract
+
+The operator of every node that runs the contract does this:
+
+1. Install the package in the node folder, the one that holds `config.json` and `contracts/`:
+
+   ```
+   cd /srv/activeledger
+   npm init -y        # only if the folder has no package.json
+   npm install --save-exact dayjs@1.11.13
+   ```
+
+   Use the same version on every node. Nodes with different versions can reach different results and vote differently.
+2. Allow it for the namespace in `config.json`, then restart the node:
+
+   ```json
+   "security": { "namespace": { "myorg": { "external": ["dayjs"] } } }
+   ```
+
+The contract can then use `import * as dayjs from "dayjs"`, `import dayjs = require("dayjs")` or `const dayjs = require("dayjs")`.
+
+Keep packages in the node folder: upgrading the engine does not touch them. A package installed next to the engine (in the same project, or with `npm install -g`) also works, as it did before 5.16.0. If the updater installs your engine, use the node folder only, because it puts each release in a new folder.
+
+A package you install that itself loads `@activeledger/activecontracts` or another `@activeledger` package must list it in its own dependencies.
+
+If one package is in more than one place, the contract gets the first that Node finds from `contracts/`: through the `contracts/node_modules` link, then in the node folder, and last next to the engine. The link can lead to the engine's own dependencies, so a package the engine also uses may come from there.
+
 ## Next
 
 - [The contract API](reference.md) for every method you can call.

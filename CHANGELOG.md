@@ -37,6 +37,19 @@
   warnings. A file it accepted before can now be reported as not valid, with exit code 2: the same key on more than one
   entry, no entry for this node, or no `consensus.reached`. CI scripts that run it may need the config corrected.
 
+### Fixed
+- **Contract deploys after an upgrade to 5.16.0 or later.** On a node first started with an older release and installed
+  with a plain `npm install`, deploys failed with `Cannot find module 'typescript-api'` or
+  `'@activeledger/activecontracts'`: 5.16.0 moved where npm puts the engine's dependencies, and the node kept a link to
+  the old place. The node, and the hybrid, now check the link for the default contracts at each start and correct it. A
+  link to an install that has been removed no longer stops the node with `EEXIST`. A changed link is logged, and one
+  that may not be rewritten is a warning, not a failed start.
+- **Packages your contracts import are found in the old place and the new one.** A package on a namespace's `external`
+  list can be in the node folder or next to the engine, as before 5.16.0, and a contract's own `require` and `import` of
+  them work as before. A package that loads `@activeledger/*` itself must list it as its own dependency. The node folder is now the documented place, because an engine upgrade does not touch it. Which
+  packages a contract may import has not changed. See
+  [Use an npm package in a contract](docs/guide/contracts/write.md#use-an-npm-package-in-a-contract).
+
 ## [5.18.0] - 2026-12-24
 
 Adds build level `51350`; new nodes start at it. Below `51350` a node behaves as 5.17.1, so nodes on 5.17.1 and on this
