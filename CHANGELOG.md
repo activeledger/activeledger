@@ -6,12 +6,21 @@
 - **`activeledger config`**: `apply`, `show-diff`, `validate` and `rollback` change a node's `config.json` from a file of
   named operations (`neighbour.add`, `neighbour.key`, `neighbour.remove`, `set`). It runs as the node's own user and
   refuses root, checks the whole config, shows what differs, asks for `yes`, keeps the last ten configs in
-  `config-backups/`, and writes each file whole. Only the nodes and `debug` can be changed this way after a first setup.
+  `config-backups/`, and writes each file whole. Only the nodes and a few settings can be changed this way after a first setup.
   See [Change the config from a file](docs/guide/operate/configuration.md#change-the-config-from-a-file).
 - **A new node from addresses alone.** The install wizard asks for this node's IPv4 address and port, the other nodes, a
   test or production chain id and the consensus percentage, and the installer sets the node up by running
   `activeledger --setup-only` and `activeledger config apply --setup` as the node's user. The other nodes' public keys are
   added afterwards. The published wizard asks from the next installer release on.
+- **Neighbours and settings from the dashboard.** Owners with the new `config` role propose changes to the node's
+  neighbours and to `debug`, `autostart.restore` and `catchUp` on the **Nodes** tab. Owners with both `approve` and
+  `config` approve them with a passkey, and a person on the host applies them with `activeledger config apply <id>`,
+  which checks the approvals itself against `/etc/activeledger/config-policy.json`. No owner has the role until it is
+  given to them, and no change is accepted until an approver is pinned on the host. See
+  [Neighbours and settings](docs/guide/dashboard/neighbours.md).
+- `activeledger config pending`, `apply <id>`, `show-diff <id>` and `apply --dry-run`; the operations `neighbour.address`
+  and `neighbour.name`; the settings `autostart.restore` and `catchUp`.
+- `activeagent approver-pin` prints the line that pins a passkey for config changes, and what to confirm first.
 - **Build level in a first setup.** The wizard has an optional question for the `build` of the network a new node joins,
   and a `--setup` file can `set` it: a whole number from 40000 to the default of the installed release. Left blank,
   `build` stays as it is, which on a new node is the default. After the first setup `activeledger config apply` does not
@@ -20,6 +29,10 @@
   be a network of its own. A node that lists only itself logs a warning at each start.
 
 ### Changed
+- The dashboard installer always makes `/var/lib/activeledger/agent-share`, not only with the updater, and writes
+  `/etc/activeledger/config-policy.json`. Approvers you pinned there are kept when it runs again.
+- With the dashboard on, the node writes `owner/config.state.json`: its neighbours' addresses and key hashes and the
+  settings above, for the agent. It is removed when the dashboard is off.
 - `check-config` also checks the chain id, `hybrid`, `consensus.reached` and every `neighbourhood` entry, and prints
   warnings. A file it accepted before can now be reported as not valid, with exit code 2: the same key on more than one
   entry, no entry for this node, or no `consensus.reached`. CI scripts that run it may need the config corrected.

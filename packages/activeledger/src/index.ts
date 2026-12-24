@@ -76,6 +76,7 @@ if (cli.command === "config") {
   configCommand(cli.positionals.slice(1), {
     setup: cli.flags.setup,
     local: cli.flags.local,
+    dryRun: !!cli.flags["dry-run"],
     yes: !!cli.flags.yes,
     json: !!cli.flags.json,
     config: ActiveOptions.get<string>("config", "./config.json"),

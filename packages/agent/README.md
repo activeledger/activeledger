@@ -15,6 +15,8 @@ is healthy, what it is doing and what it holds, without a shell on the host.
 - **Live**: what the node writes as it happens, grouped by transaction.
 - **Explorer**: a read-only view of the node's own databases.
 - **Entry**: this node's neighbourhood entry, to add it to another node.
+- **Nodes**: the neighbours and a few settings, and the changes owners propose and approve. A person on the host applies
+  them with `activeledger config apply`; see "Config changes" below.
 - **Updates**: the running and offered releases and the steps of an update, when the updater
   ([`@activeledger/activeupdate`](https://www.npmjs.com/package/@activeledger/activeupdate)) is installed.
 
@@ -277,10 +279,11 @@ Each owner has roles; the agent checks them on every route, for a session and a 
 
 | Role | Allows |
 |---|---|
-| `read` | every `GET /o/*` read except the two below; every owner has it |
+| `read` | every `GET /o/*` read except the three below; every owner has it |
 | `entry` | `GET /o/entry` |
 | `update` | `/o/updates/*`; beginning, running and cancelling `update` and `rollback` approvals |
-| `approve` | granting approvals (joining with `{id}`), `test-noop`; the only role counted towards a threshold |
+| `config` | `GET /o/neighbours`, `POST /o/config/propose` and `/o/config/cancel`; beginning and cancelling `config.change`. Given only by `owner.roles` |
+| `approve` | granting approvals (joining with `{id}`), `test-noop`; the only role counted towards a threshold, together with `config` for `config.change` |
 | `owners` | `GET /o/owners`, `POST /o/owners/invite/revoke`; beginning, running and cancelling `owner.invite`, `owner.remove` and `owner.roles` |
 
 An owner without `approve` who begins an action signs it; the grant is kept but counts for no one. `agent/passkeys.json` and `owner/owners.json` carry `"rolesVersion": 2`; a file without it is read with the rights its roles had before (`read` gives `read` and `entry`; `approve` also gives `update` and `owners`), and the agent writes the full roles back at its next write. See `docs/guide/dashboard/owners.md`.
@@ -385,6 +388,18 @@ With `"updater"` set in the agent config, the Updates tab shows the running and 
 - `update` and `rollback` approvals keep each owner's grant (salt, grant time and assertion); the updater verifies them again and counts only credentials pinned in its own config. `/o/approve/apply` does not run them; the Updates tab passes them to the updater. Cancelling one tells the updater, which refuses it from then on.
 - Login and approval challenges carry their own prefix (`al-login-v1`, `al-approve-v1`), so an assertion made for one is not accepted as the other.
 
+## Config changes
+
+With `"configChanges": "<the folder of updaterPasskeys>/changes"` owners with the `config` role propose changes to the node's neighbours and to `debug`, `autostart.restore` and `catchUp`. Empty (the default) turns it off.
+
+- `POST /o/config/propose {base, ops}` answers `{id, sha256}`; `POST /o/config/cancel {id}` ends it. At most 8 changes are open at once.
+- The approval is `config.change` with the change id as its target. It counts only from owners with both `approve` and `config`, lives 24 hours, and for the neighbours needs the highest threshold configured and can be cancelled for at least 60 seconds.
+- An approved change is written to the `configChanges` folder with its approval. The agent never reads or writes `config.json`. `activeledger config apply <id>`, run as the node's user, checks the approvals against `/etc/activeledger/config-policy.json` and writes the config.
+- A change ends when it is cancelled, when an owner it needs is removed or loses a role, and when the audit log's chain is broken.
+- `activeagent approver-pin --passkeys <copy> --credential <id>` prints the line that pins a passkey in the policy file.
+
+See `docs/guide/dashboard/neighbours.md`.
+
 ## Audit log
 
 `agent/audit.jsonl` is appended to only. Each line carries `seq`, `time`, the owner's label and key hash, the action, the request path, the result, the hash of the line before (`prev`) and its own hash.
@@ -426,6 +441,7 @@ All routes return `asOf`, the time of the answer. Routes that read through a cac
 | `/o/live` | store `GET /<events db>/events?also=umid,fail,resent` on its loopback port (node mode: the node's `_live` view, polled every 2 s), live only, reduced to summaries (below) | one upstream while at least one viewer watches; streamed |
 | `/o/db/...` | store reads on its loopback port, allow-listed (below); the explorer view | per request, capped |
 | `/o/entry` | the public config: this node's own neighbourhood entry (`entry` role) | on a tap; every copy is written to the audit log |
+| `/o/neighbours` | `owner/config.state.json`, the node's status and the changes held (`config` role): addresses, key hashes, settings | per request; each session's first look is in the audit log |
 | `/o/owners` | the passkey store, the owners file and open invites (`owners` role): labels, key hashes, roles, confirmation, last sign-in since the agent started with the address redacted; never a code, hash of a code, public key or full address | per request |
 
 The node's local status details (version, quorum, pending, transaction counts) are given only to a caller on the node's machine, and only with the admin token when `security.adminToken` is set. The agent does not hold that token, so on such a node it shows the reduced status.

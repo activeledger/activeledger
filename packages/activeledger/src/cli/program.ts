@@ -65,7 +65,7 @@ export const supernodeProgram = (version: string): Cli.CliProgram => ({
   commands: [
     ...Cli.COMMON_COMMANDS,
     { name: "reload", description: "Make the running node re-read config.json (needs \"remote\": true)" },
-    { name: "config", usage: "apply|show-diff|validate|rollback [backup id]", description: "Change this node's config.json from a change file, check it, or go back. Run by the node's own user, never root", flags: [
+    { name: "config", usage: "pending|apply [change id]|show-diff [change id]|validate|rollback [backup id]", description: "Change this node's config.json from a change the owners approved in the dashboard or from a file, check it, or go back. Run by the node's own user, never root", flags: [
       { name: "setup", arg: "<file>", description: "apply, show-diff: the first setup of a new node (made by the install wizard)" },
       { name: "local", arg: "<file>", description: "apply, show-diff: a change file made on this host (nodes and their keys, settings)" },
     ] },
@@ -103,7 +103,7 @@ export const supernodeProgram = (version: string): Cli.CliProgram => ({
     { name: "disable-autostart", description: "Do not start the helper processes", group: "Setup" },
     { name: "include-umids", type: "boolean", description: "prune: also remove old umid index rows (umid: and fail:) from the events database", group: "Prune" },
     { name: "include-events", type: "boolean", description: "prune: also remove old contract events from the events database", group: "Prune" },
-    { name: "dry-run", type: "boolean", description: "prune: say what would be removed and remove nothing", group: "Prune" },
+    { name: "dry-run", type: "boolean", description: "prune, config apply: say what would be done and change nothing (config apply still records when it first saw an approval)", group: "Prune" },
     { name: "delete-db", arg: "<name>", description: "prune: delete this whole database (other than the node's own); repeat for more", group: "Prune" },
     { name: "no-compact", type: "boolean", description: "prune: do not compact after removing, so the disk space is not given back yet", group: "Prune" },
     { name: "project", arg: "<name|path>", description: "project: which project file (staging means staging.activeledger)", group: "Project" },

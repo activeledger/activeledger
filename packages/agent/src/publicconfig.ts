@@ -208,7 +208,7 @@ export interface NeighbourEntry {
  * a public key, of a type other than rsa or ed25519 (the node identity
  * types), or of another type than it says is refused.
  */
-const publicKey = (k: any): { type: string; public: string } | undefined => {
+export const readPublicPem = (k: any): { type: string; public: string } | undefined => {
   if (!k || typeof k.type !== "string" || typeof k.public !== "string") return undefined;
   const pem = k.public.trim();
   if (/PRIVATE/i.test(pem) || !/^-----BEGIN PUBLIC KEY-----[\s\S]+-----END PUBLIC KEY-----$/.test(pem)) return undefined;
@@ -231,9 +231,9 @@ const publicKey = (k: any): { type: string; public: string } | undefined => {
 export const selfEntry = (config: any): NeighbourEntry | null => {
   const list: any[] = Array.isArray(config?.neighbourhood) ? config.neighbourhood : [];
   const own = list.find((n) => n && `${n.host}:${n.port}` === String(config?.host ?? ""));
-  const identity = publicKey(own?.identity);
+  const identity = readPublicPem(own?.identity);
   if (!own || !identity) return null;
-  const attest = publicKey(own.attest);
+  const attest = readPublicPem(own.attest);
   return { identity, ...(attest ? { attest } : {}), host: String(own.host), port: String(own.port) };
 };
 

@@ -1,0 +1,205 @@
+import { expect } from "chai";
+import "mocha";
+import * as fs from "fs";
+import * as path from "path";
+import * as vm from "vm";
+
+const UI = path.join(__dirname, "../packages/agent/src/ui");
+const HASH = "ab".repeat(32);
+const KEY = { type: "rsa", public: "-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----" };
+
+/** Runs the Neighbours page script with the sign-in script and stand-ins for the page and the agent */
+const page = (data: any, answers: Record<string, any> = {}) => {
+  const els: Record<string, any> = {};
+  const clicks: any[] = [];
+  const el = (id: string) =>
+    (els[id] = els[id] ?? { id, className: "", textContent: "", innerHTML: "", value: "", hidden: false, handlers: {}, addEventListener: (t: string, f: any) => (els[id].handlers[t] = f), closest: () => ({ open: false }), contains: () => false, focus: () => undefined });
+  const posts: { route: string; body: any }[] = [];
+  const settings: any[] = [];
+  const ctx: any = {
+    $: el,
+    document: { addEventListener: (t: string, f: any) => t === "click" && clicks.push(f), querySelectorAll: () => settings, activeElement: null },
+    addEventListener: () => undefined,
+    location: { hash: "", pathname: "/", search: "" },
+    history: {},
+    setTimeout: () => 0,
+    clearTimeout: () => undefined,
+    view: "neighbours",
+    activityHeaders: () => ({}),
+    signedGet: async () => ({ status: 200, body: data }),
+  };
+  vm.createContext(ctx);
+  const app = fs.readFileSync(path.join(UI, "app.js"), "utf8");
+  vm.runInContext(["const esc", "const short", "const td"].map((n) => app.split("\n").find((l) => l.startsWith(n))).join("\n") + "\nglobalThis.esc = esc; globalThis.short = short; globalThis.td = td;", ctx);
+  vm.runInContext(fs.readFileSync(path.join(UI, "login.js"), "utf8") + "\n" + fs.readFileSync(path.join(UI, "neighbours.js"), "utf8").replace('"use strict";', "") +
+    `\nglobalThis.t = { nbRefresh, readEntry, formOps, applyCommand, neighboursClear, approveChange, refreshApprovals, proposeOps, set: (o) => { if (o.info) authInfo = o.info; } };`, ctx);
+  ctx.t.set({ info: { session: { keyHash: "me", roles: ["read", "config", "approve"] } } });
+  // The dialog and the posts, after the script that defines them
+  const dialogs: any[] = [];
+  ctx.answers = async (route: string, body: any) => {
+    posts.push({ route, body });
+    return answers[route] ?? { status: 200, body: {} };
+  };
+  ctx.fetch = async (route: string, o: any) => {
+    const r = await ctx.answers(route, JSON.parse(o.body));
+    return { status: r.status, json: async () => r.body };
+  };
+  return { els, ctx, posts, clicks, settings, dialogs };
+};
+
+const change = (over: any = {}) => ({
+  id: "cc_1", sha256: HASH, by: "Ann", at: "2026-12-24T12:00:00Z", stage: "ready to apply", outdated: false, neighbours: true,
+  ops: [{ op: "neighbour.add", host: "10.0.0.14", port: "5260", name: "hull", identity: { type: "rsa", hash: HASH } }],
+  after: { nodes: 4, all: 4, needed: 3 }, approvalId: "ap_1", owners: [{ label: "Ann", keyHash: "me" }], approved: 1, needed: 1, applyAfter: "2026-12-24T12:01:00Z", expiresAt: "2026-12-25T12:00:00Z", refusal: null, ...over,
+});
+const state = (over: any = {}) => ({
+  enabled: true, asserted: false, base: "b".repeat(64), settings: { debug: true, "autostart.restore": null, catchUp: false }, quorum: { nodes: 3, all: 3, needed: 2 }, nodeDir: "/var/lib/activeledger/node", problem: null, changes: [],
+  neighbours: [
+    { host: "10.0.0.11", port: "5260", key: { type: "rsa", hash: HASH }, self: true, home: null },
+    { host: "10.0.0.12", port: "5260", name: "leeds", key: { type: "rsa", hash: HASH }, home: true },
+    { host: "10.0.0.13", port: "5260", key: null, pending: true, home: null },
+  ],
+  ...over,
+});
+
+describe("Neighbours page script", () => {
+  it("lists the nodes, their state and the votes needed, with nothing to press on this node's own row", async () => {
+    const { ctx, els } = page(state());
+    await ctx.t.nbRefresh();
+    const rows = els["nb-rows"].innerHTML.split("<tr>").slice(1);
+    expect(rows[0]).to.include("This node").and.not.include("data-nb-");
+    expect(rows[1]).to.include("leeds").and.include("Home").and.include('data-nb-remove="10.0.0.12:5260"').and.include("Change key");
+    expect(rows[2]).to.include("Key needed: not in use yet").and.include("Add key");
+    expect(els["nb-votes"].textContent).to.equal("2 of 3 needed to agree");
+    expect(els["nb-few"].hidden).to.equal(false);
+    expect(els["nb-settings"].innerHTML).to.include("Not set (the node's default)").and.match(/data-nb-setting="debug"><option value="true" selected>/);
+  });
+
+  it("shows a change that is ready with its command, the full key hash and what to do next", async () => {
+    const { ctx, els } = page(state({ changes: [change()] }));
+    await ctx.t.nbRefresh();
+    const html = els["nb-changes"].innerHTML;
+    expect(html).to.include(`Add hull (10.0.0.14:5260), key rsa ${HASH}`);
+    expect(html).to.include("cd /var/lib/activeledger/node &amp;&amp; activeledger config apply cc_1");
+    expect(html).to.include("Votes needed: 2 of 3 now, 3 of 4 after.").and.include("each of the 3 other nodes").and.include("wait a minute");
+  });
+
+  it("offers approval only while it can count, and no command for a change that is outdated or not ready", async () => {
+    const show = async (over: any) => {
+      const { ctx, els } = page(state({ changes: [change(over)] }));
+      await ctx.t.nbRefresh();
+      return els["nb-changes"].innerHTML;
+    };
+    expect(await show({ stage: "proposed", owners: [], approvalId: null })).to.include("data-nb-approve").and.not.include("config apply");
+    expect(await show({ stage: "waiting for owners", needed: 2 })).to.not.include("data-approve-id");
+    expect(await show({ stage: "waiting for owners", needed: 2, owners: [{ label: "Raj", keyHash: "x" }] })).to.include('data-approve-id="ap_1"').and.include("1 of 2 owners approved (Raj)");
+    expect(await show({ outdated: true })).to.include("propose it again").and.not.include("activeledger config apply");
+    expect(await show({ stage: "refused", refusal: { code: "BASE", reason: "changed", at: "2026-12-24T12:00:00Z" } })).to.include("The host refused it").and.not.include("data-nb-cancel");
+    expect(await show({ stage: "restart needed" })).to.include("Restart the node");
+  });
+
+  it("replaces the buttons on a network whose list is on the ledger", async () => {
+    const { ctx, els } = page(state({ asserted: true, neighbours: [], quorum: null }));
+    await ctx.t.nbRefresh();
+    expect([els["nb-ledger"].hidden, els["nb-table"].hidden, els["nb-add"].hidden, els["nb-settings-card"].hidden]).to.deep.equal([false, true, true, false]);
+  });
+
+  it("escapes every text that comes from the agent", async () => {
+    const bad = `<img src=x onerror="a">'`;
+    const { ctx, els } = page(state({
+      nodeDir: `/x/${bad}`, neighbours: [{ host: bad, port: bad, name: bad, key: { type: bad, hash: bad }, home: false, connection: bad }], settings: { [bad]: null },
+      changes: [change({ by: bad, owners: [{ label: bad, keyHash: "x" }], id: bad, refusal: { reason: bad, at: "2026-12-24T12:00:00Z" }, ops: [{ op: "neighbour.name", host: bad, port: bad, name: bad }] })],
+    }));
+    await ctx.t.nbRefresh();
+    for (const id of ["nb-rows", "nb-changes", "nb-settings"]) expect(els[id].innerHTML, id).to.not.include("<img").and.not.include('"a"');
+  });
+
+  it("quotes the node's folder in the command when it needs it", async () => {
+    const { ctx } = page(state({ nodeDir: "/srv/my node's" }));
+    await ctx.t.nbRefresh();
+    expect(ctx.t.applyCommand("cc_1")).to.equal(`cd '/srv/my node'\\''s' && activeledger config apply cc_1`);
+  });
+
+  it("reads a pasted entry in either form, and says what is wrong with another", () => {
+    const { ctx } = page(state());
+    const entry = { identity: KEY, attest: { type: "ed25519", public: "x" }, host: "10.0.0.14", port: 5260 };
+    const plain = (v: any) => JSON.parse(JSON.stringify(v));
+    expect(plain(ctx.t.readEntry(JSON.stringify(entry)))).to.deep.equal({ ...entry, port: "5260" });
+    expect(plain(ctx.t.readEntry(JSON.stringify({ op: "neighbour.key", ...entry })))).to.deep.equal({ ...entry, port: "5260" });
+    expect(() => ctx.t.readEntry("{")).to.throw(/not complete/);
+    expect(() => ctx.t.readEntry("[]")).to.throw(/not a node's entry/);
+    expect(() => ctx.t.readEntry(JSON.stringify({ ...entry, identity: { type: "rsa", public: "-----BEGIN PRIVATE KEY-----" } }))).to.throw(/private key/);
+  });
+
+  it("makes the operations of each form, and refuses an entry for another address", () => {
+    const { ctx } = page(state());
+    const ops = (form: any, v: any) => JSON.parse(JSON.stringify(ctx.t.formOps(form, { host: "", port: "", name: "", entry: "", ...v })));
+    const entry = JSON.stringify({ identity: KEY, host: "10.0.0.14", port: 5260 });
+    const node = { host: "10.0.0.12", port: "5260", name: "leeds" };
+    expect(ops({ kind: "add" }, { host: "10.0.0.15", name: "x" })).to.deep.equal([{ op: "neighbour.add", host: "10.0.0.15", port: "5260", name: "x" }]);
+    expect(ops({ kind: "add" }, { entry })).to.deep.equal([{ op: "neighbour.add", host: "10.0.0.14", port: "5260", identity: KEY }]);
+    expect(ops({ kind: "edit", node }, { host: "10.0.0.22", port: "5260", name: "leeds-2" })).to.deep.equal([
+      { op: "neighbour.name", host: "10.0.0.12", port: "5260", name: "leeds-2" },
+      { op: "neighbour.address", host: "10.0.0.12", port: "5260", to: { host: "10.0.0.22", port: "5260" } },
+    ]);
+    expect(ops({ kind: "key", node: { host: "10.0.0.14", port: "5260" } }, { entry })).to.deep.equal([{ op: "neighbour.key", host: "10.0.0.14", port: "5260", identity: KEY }]);
+    expect(() => ops({ kind: "key", node }, { entry })).to.throw(/for 10\.0\.0\.14:5260, not 10\.0\.0\.12:5260/);
+    expect(() => ops({ kind: "add" }, { host: "10.0.0.15", entry })).to.throw(/not 10\.0\.0\.15/);
+    expect(() => ops({ kind: "edit", node }, node)).to.throw(/Nothing is different/);
+  });
+
+  it("proposes against the base the page read, and shows the change in full in the approval", async () => {
+    const { ctx, posts, els } = page(state({ changes: [change({ stage: "proposed" })] }), { "/o/config/propose": { status: 200, body: { id: "cc_1" } } });
+    await ctx.t.nbRefresh();
+    void ctx.t.proposeOps([{ op: "set", key: "debug", value: false }]);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(posts[0]).to.deep.equal({ route: "/o/config/propose", body: { base: "b".repeat(64), ops: [{ op: "set", key: "debug", value: false }] } });
+    expect(els["approve"].hidden).to.equal(false);
+    expect(els["approve-what"].innerHTML).to.include(HASH).and.include("Add hull (10.0.0.14:5260)");
+    expect(els["approve-life"].textContent).to.equal("24 hours");
+  });
+
+  it("asks a second owner only with the change in view, wherever they press Approve", async () => {
+    const { ctx, els } = page(state({ changes: [change({ stage: "waiting for owners", needed: 2, owners: [{ label: "Raj", keyHash: "x" }] })] }));
+    void ctx.t.approveChange("cc_1", "ap_1");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(els["approve-what"].innerHTML).to.include("Add hull (10.0.0.14:5260)").and.include(HASH);
+    const unknown = page(state());
+    await unknown.ctx.t.approveChange("cc_9", "ap_9");
+    expect(unknown.els["approve"]).to.equal(undefined);
+  });
+
+  it("shows how many approvals count, not how many owners signed", async () => {
+    const { ctx, els } = page(state({ changes: [change({ stage: "waiting for owners", needed: 2, approved: 1, owners: [{ label: "Ann", keyHash: "a" }, { label: "Raj, invited by Ann", keyHash: "b" }] })] }));
+    await ctx.t.nbRefresh();
+    expect(els["nb-changes"].innerHTML).to.include("1 of 2 owners approved");
+  });
+
+  it("leaves nothing of the node's neighbours in the page at sign-out, nor puts back an answer still on its way", async () => {
+    expect(fs.readFileSync(path.join(UI, "views.js"), "utf8")).to.match(/function signedOut\(\) \{[^}]*\n  neighboursClear\(\);\n\}/);
+    const { ctx, els } = page(state({ changes: [change({ stage: "proposed" })] }));
+    await ctx.t.nbRefresh();
+    void ctx.t.approveChange("cc_1");
+    for (const id of ["nb-host", "nb-port", "nb-name", "nb-entry"]) els[id] = Object.assign(ctx.$(id), { value: "10.0.0.14" });
+    const late = ctx.t.nbRefresh();
+    ctx.t.neighboursClear();
+    await late;
+    await new Promise((r) => setTimeout(r, 20));
+    expect(els["approve"].hidden).to.equal(true);
+    for (const id of ["nb-rows", "nb-changes", "nb-settings", "approve-what"]) expect(els[id].innerHTML, id).to.not.match(/10\.0\.0\./);
+    for (const id of ["nb-host", "nb-port", "nb-name", "nb-entry"]) expect(els[id].value, id).to.equal("");
+  });
+
+  it("offers the approval of a config change only to an owner with both roles", async () => {
+    const list = { actions: [], approvals: [{ id: "ap_1", action: "config.change", target: "cc_1", params: {}, state: "pending", needed: 2, owners: [], expiresAt: "2026-12-25T12:00:00Z" }] };
+    const show = async (roles: string[]) => {
+      const { ctx, els } = page(list);
+      ctx.t.set({ info: { session: { keyHash: "me", roles } } });
+      ctx.sessionMode = true;
+      await ctx.t.refreshApprovals();
+      return els["approvals"].innerHTML;
+    };
+    expect(await show(["read", "approve"])).to.include("config.change").and.not.include("data-approve-id");
+    expect(await show(["read", "approve", "config"])).to.include("data-approve-id");
+  });
+});

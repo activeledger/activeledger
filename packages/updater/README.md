@@ -148,7 +148,7 @@ A passkey counts for approvals only once it is pinned in the updater's config. A
 activeupdate approver-add --passkeys /var/lib/activeledger/node/agent-share/passkeys.json --credential <credential id>
 ```
 
-It prints `{label, keyHash, credentialId, publicKeyHash}`. Compare the public key hash with the one the owner's dashboard shows, then add the line to `approvals.approvers` in the root-owned config and restart the updater. Nothing the agent writes adds an approver.
+It prints `{label, keyHash, credentialId, publicKeyHash}`. Compare the public key hash with the one the owner's dashboard shows, then add the line to `approvals.approvers` in the root-owned config and restart the updater. Nothing the agent writes adds an approver. Approvers of config changes are pinned separately, in `/etc/activeledger/config-policy.json`.
 
 ## After a halted run
 

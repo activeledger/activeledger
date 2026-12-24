@@ -24,7 +24,7 @@
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { ActionWindows, parseActionWindows, readPlainFile } from "@activeledger/activeagent";
+import { ActionWindows, Approver, FileAccess, PROCESS_FILE_ACCESS, agentPasskeysRefusal, parseActionWindows, readPlainFile, writableInChain } from "@activeledger/activeagent";
 
 /** An Ed25519 key that may sign a catalog or a profile */
 export interface Signer {
@@ -32,12 +32,7 @@ export interface Signer {
   publicPem: string;
 }
 
-export interface Approver {
-  label: string;
-  keyHash: string;
-  credentialId: string;
-  publicKeyHash: string;
-}
+export type { Approver };
 
 export interface NpmComponent {
   /** The npm package name, such as @activeledger/activeledger */
@@ -376,170 +371,12 @@ export const loadUpdaterConfig = (file: string): UpdaterConfig => {
 };
 
 /** What the start check needs from the host; a seam for tests */
-export interface UpdaterAccess {
-  uid: () => number | undefined;
-  canWrite: (file: string) => boolean;
-  exists: (file: string) => boolean;
-  /** Owner, mode and kind; leave out to check writability only */
-  stat?: (file: string) => { uid: number; mode: number; dir: boolean } | undefined;
-  realpath?: (file: string) => string;
-  /** A user's id from its name (or a number), undefined when unknown */
-  uidOf?: (user: string) => number | undefined;
-  /** Like stat, without following a symbolic link: undefined when missing, throws when it cannot be examined */
-  lstat?: (file: string) => { uid: number; mode: number; dir: boolean; link: boolean } | undefined;
-}
+export type UpdaterAccess = FileAccess;
+export const PROCESS_UPDATER_ACCESS = PROCESS_FILE_ACCESS;
+export { writableInChain };
 
-const writable = (file: string): boolean => {
-  try {
-    fs.accessSync(file, fs.constants.W_OK);
-    return true;
-  } catch {
-    return false;
-  }
-};
-
-export const PROCESS_UPDATER_ACCESS: UpdaterAccess = {
-  uid: () => process.getuid?.(),
-  canWrite: writable,
-  exists: (file) => fs.existsSync(file),
-  stat: (file) => {
-    try {
-      const st = fs.statSync(file);
-      return { uid: st.uid, mode: st.mode, dir: st.isDirectory() };
-    } catch {
-      return undefined;
-    }
-  },
-  realpath: (file) => fs.realpathSync(file),
-  uidOf: (user) => {
-    if (/^\d+$/.test(user)) return Number(user);
-    try {
-      for (const line of fs.readFileSync("/etc/passwd", "utf8").split("\n")) {
-        const f = line.split(":");
-        if (f[0] === user && /^\d+$/.test(f[2] ?? "")) return Number(f[2]);
-      }
-    } catch {
-      // no passwd file
-    }
-    return undefined;
-  },
-  lstat: (file) => {
-    let st: fs.Stats;
-    try {
-      st = fs.lstatSync(file);
-    } catch (e: any) {
-      // Missing is an answer; anything else (no permission, a loop) is thrown and refused by the caller
-      if (e?.code === "ENOENT") return undefined;
-      throw e;
-    }
-    return { uid: st.uid, mode: st.mode, dir: st.isDirectory(), link: st.isSymbolicLink() };
-  },
-};
-
-/** One chain from a path up to /: the first entry that is writable by the updater's user, not root-owned, or group/other writable (sticky folders allowed), or cannot be examined */
-const unsafeInChain = (start: string, access: UpdaterAccess, named: boolean): string | undefined => {
-  let p = start;
-  for (;;) {
-    let st: { uid: number; mode: number; dir: boolean; link?: boolean } | undefined;
-    let present: boolean;
-    try {
-      // On the path as named a symbolic link is judged as itself (lstat): it must be root-owned, in folders checked the same way
-      if (named && access.lstat) {
-        st = access.lstat(p);
-        present = st !== undefined;
-      } else {
-        present = access.exists(p);
-        st = present ? access.stat?.(p) : undefined;
-      }
-    } catch {
-      return p;
-    }
-    if (present) {
-      if (!(st?.link && st.uid === 0) && access.canWrite(p)) return p;
-      if (st && (st.uid !== 0 || (!st.link && st.mode & 0o022 && !(st.dir && st.mode & 0o1000)))) return p;
-    }
-    const up = path.dirname(p);
-    if (up === p) return undefined;
-    p = up;
-  }
-};
-
-/**
- * Where a trusted file is not safe, or undefined. Both chains are checked:
- * every entry above the path as named (symbolic links not followed, each
- * link root-owned) and every folder above the target the links resolve to.
- * Unsafe means writable by the updater's user, or (where the host can stat)
- * not owned by root or writable by group or others; a sticky folder may be.
- * Anything that cannot be examined or resolved (a dangling link, a loop, no
- * permission) is unsafe. A file that does not exist yet is judged by the
- * deepest folder above it that does.
- */
-export const writableInChain = (file: string, access: UpdaterAccess): string | undefined => {
-  const named = path.resolve(file);
-  const bad = unsafeInChain(named, access, true);
-  if (bad) return bad;
-  if (!access.realpath) return undefined;
-  // The deepest entry that exists, as named
-  let existing = named;
-  for (;;) {
-    let here: boolean;
-    try {
-      here = access.lstat ? access.lstat(existing) !== undefined : access.exists(existing);
-    } catch {
-      return existing;
-    }
-    if (here) break;
-    const up = path.dirname(existing);
-    if (up === existing) return named;
-    existing = up;
-  }
-  let real: string;
-  try {
-    real = access.realpath(existing);
-  } catch {
-    return existing;
-  }
-  return real === existing ? undefined : unsafeInChain(real, access, false);
-};
-
-/**
- * The passkey copy and its folder are the agent's: each owned by root or the
- * agent's user (`approvals.agentUser`), never by the updater's user, not
- * writable by the updater, group or others; a link on the way must be
- * root-owned, and every folder above is checked as for other trusted files.
- */
-export const passkeyCopyRefusal = (c: UpdaterConfig, access: UpdaterAccess): string | undefined => {
-  const agentUid = access.uidOf?.(c.approvals.agentUser);
-  if (agentUid === undefined) return `approvals.agentUser (${c.approvals.agentUser || "not set"}) is not a known user on this host`;
-  const me = access.uid();
-  const check = (p: string, what: string): string | undefined => {
-    let st: { uid: number; mode: number; dir: boolean; link?: boolean } | undefined;
-    try {
-      st = access.lstat ? access.lstat(p) : access.stat?.(p);
-    } catch {
-      return `${what} (${p}) cannot be examined`;
-    }
-    if (st?.link) {
-      if (st.uid !== 0) return `${what} (${p}) is a link not owned by root`;
-      let real: string;
-      try {
-        real = access.realpath ? access.realpath(p) : p;
-      } catch {
-        return `${what} (${p}) is a link that does not resolve`;
-      }
-      return check(real, what) ?? writableInChain(path.dirname(real), access);
-    }
-    if (access.canWrite(p)) return `${what} (${p}) is writable by the updater's user`;
-    if (st && (st.uid === me || (st.uid !== 0 && st.uid !== agentUid))) return `${what} (${p}) must be owned by the agent's user or root, not the updater's`;
-    if (st && st.mode & 0o022) return `${what} (${p}) is writable by group or others`;
-    return undefined;
-  };
-  const share = path.dirname(c.approvals.passkeys);
-  const bad = check(c.approvals.passkeys, "the passkey copy") ?? check(share, "the passkey copy's folder");
-  if (bad) return bad;
-  const above = writableInChain(path.dirname(share), access);
-  return above ? `a folder above the passkey copy (${above}) is not root-owned or is writable by the updater's user, group or others` : undefined;
-};
+/** The passkey copy, its folder and those above it, for the updater's user (see agentPasskeysRefusal) */
+export const passkeyCopyRefusal = (c: UpdaterConfig, access: UpdaterAccess): string | undefined => agentPasskeysRefusal(c.approvals.passkeys, c.approvals.agentUser, access, "the updater's");
 
 /** The value ACTIVEUPDATE_TEST_HOST_CHECKS must have for testHostChecksOff */
 export const TEST_HOST_CHECKS_OFF = "off-for-a-test-in-the-temp-folder";

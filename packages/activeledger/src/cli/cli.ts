@@ -39,7 +39,7 @@ import { TestnetHandler } from "./testnet";
 import { Startup } from "./startup";
 import { PIDHandler, EPIDChild } from "./pid";
 import { StatsHandler } from "./stats";
-import { startCheck } from "./config";
+import { STATE_FILE, startCheck, writeConfigState } from "./config";
 
 /**
  * Finds the node_modules directory that a smart contract will resolve
@@ -751,7 +751,7 @@ export class CLIHandler {
    * the next of those. Off by default. The agent package is loaded here only
    * when `dashboard.enabled` is true, so the node starts without it otherwise.
    */
-  private static writeOwnerConfig(): void {
+  private static writeOwnerConfig(starting = false): void {
     try {
       const config = ActiveOptions.fetch(false);
       if (config?.dashboard?.enabled !== true) {
@@ -760,6 +760,7 @@ export class CLIHandler {
           fs.rmSync(config?.dashboard?.publicConfig ?? "owner/config.public.json", { force: true });
           // And the agent's store view key, so an old one is never left usable
           fs.rmSync(config?.dashboard?.storeViewKey ?? "owner/storeview.key", { force: true });
+          fs.rmSync(STATE_FILE, { force: true });
         } catch (e: any) {
           ActiveLogger.warn(`Stale public config for the node agent not removed: ${e?.message ?? e}`);
         }
@@ -769,6 +770,8 @@ export class CLIHandler {
       const warning = syncPublicConfig(config);
       if (warning) ActiveLogger.warn(`Node agent: ${warning}`);
       ActiveLogger.info(nodeVolatileLine(config));
+      // What the dashboard may propose to change, from the file itself: the same reading `activeledger config` makes
+      writeConfigState(ActiveOptions.get<string>("config", "./config.json"), ActiveOptions.get<string>("identity", "./.identity"), ".", starting);
     } catch (e: any) {
       ActiveLogger.warn(`Public config for the node agent not written: ${e?.message ?? e}`);
     }
@@ -778,7 +781,7 @@ export class CLIHandler {
     try {
       // Set Base Path
       ActiveOptions.set("__base", __dirname + "/..");
-      CLIHandler.writeOwnerConfig();
+      CLIHandler.writeOwnerConfig(true);
       ActiveNetwork.Host.onConfigReload = () => CLIHandler.writeOwnerConfig();
       Startup.begin("network");
       // Maintain Network Neighbourhood & Let Workers know

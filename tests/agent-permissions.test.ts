@@ -28,7 +28,7 @@ describe("Node agent owner roles and invites", () => {
       expect(cleanRoles(["read"], true)).to.deep.equal(["read", "entry"]);
       expect(cleanRoles(undefined, true)).to.deep.equal(["read", "entry"]);
       // An old file cannot carry the new names: they are not taken from it
-      expect(cleanRoles(["read", "owners", "update"], true)).to.deep.equal(["read", "entry"]);
+      expect(cleanRoles(["read", "owners", "update", "config"], true)).to.deep.equal(["read", "entry"]);
       expect(cleanRoles(["approve", "owners", "nonsense"], false)).to.deep.equal(["approve", "owners"]);
       expect(cleanRoles(["read"], false)).to.deep.equal(["read"]);
     });
@@ -74,7 +74,7 @@ describe("Node agent owner roles and invites", () => {
     });
 
     it("names the role each action needs, and redacts addresses for the Owners list", () => {
-      expect(ACTION_PERMISSION).to.deep.equal({ "owner.invite": "owners", "owner.remove": "owners", "owner.roles": "owners", update: "update", rollback: "update", "test-noop": "approve" });
+      expect(ACTION_PERMISSION).to.deep.equal({ "owner.invite": "owners", "owner.remove": "owners", "owner.roles": "owners", update: "update", rollback: "update", "config.change": "config", "test-noop": "approve" });
       expect(actionPermission("something-else")).to.equal("approve");
       // Owner changes keep to the action windows by default, as invites do
       expect(parseActionWindows({ timezone: "UTC", windows: [{ days: ["Mon"], hours: "09:00-10:00" }] })!.actions).to.include.members(["owner.invite", "owner.remove", "owner.roles"]);
@@ -96,7 +96,7 @@ describe("Node agent owner roles and invites", () => {
     const root = new SoftAuthenticator("es256");
     let rootCookie = "";
     /** One owner for each role alone (with read, which every invited owner has), and one with no role at all */
-    const LEVELS = ["read", "entry", "update", "approve", "owners"] as const;
+    const LEVELS = ["read", "entry", "update", "config", "approve", "owners"] as const;
     const people: Record<string, { auth: SoftAuthenticator; cookie: string; keyHash: string }> = {};
 
     const freePort = (): Promise<number> =>
@@ -190,13 +190,17 @@ describe("Node agent owner roles and invites", () => {
         claimHash: createHash("sha256").update(SECRET).digest("hex"),
         enableTestNoop: true,
         approvalCancelSeconds: 0,
+        configChanges: "agent-share/changes",
       };
       agent = new AgentServer(config, path.join(__dirname, "../packages/agent/src"), SEPARATE_USER, { now: () => Date.now() + offset });
       await agent.listen();
       const begin = await call("/o/auth/claim/begin", { body: { secret: SECRET, label: "root" } });
       const finish = await call("/o/auth/claim/finish", { body: { secret: SECRET, credential: root.create(begin.body.publicKey) } });
-      expect(finish.body.roles).to.deep.equal(OWNER_ROLES);
+      // The claim gives every role but config, which is granted by an approved role change
+      expect(finish.body.roles).to.deep.equal(OWNER_ROLES.filter((r) => r !== "config"));
       rootCookie = cookieOf(finish);
+      // Given in the store here, as the host could
+      new PasskeyStore(storeFile()).update((d) => void (d.owners[0].roles = [...OWNER_ROLES]));
       for (const level of LEVELS) {
         const auth = newAuth();
         const { code } = await inviteCode(level, [level]);
@@ -212,6 +216,8 @@ describe("Node agent owner roles and invites", () => {
       const r = await join(code, auth);
       people.none = { auth, cookie: cookieOf(r), keyHash: r.body.keyHash };
       new PasskeyStore(storeFile()).update((d) => void (d.owners.find((o) => o.keyHash === r.body.keyHash)!.roles = []));
+      // The tests begin with the whole of the approvals an owner may begin in an hour
+      (agent.approvals as any).begins.owners.clear();
     });
 
     after(async () => {
@@ -225,8 +231,8 @@ describe("Node agent owner roles and invites", () => {
     });
 
     it("answers each read route by role: view for all, entry and owners for their own", async () => {
-      const reads = ["/o/whoami", "/o/status", "/o/version", "/o/role", "/o/connections", "/o/sync", "/o/store", "/o/resources", "/o/transactions", "/o/config", "/o/logs/summary", "/o/approve/pending", "/o/updates", "/o/windows", "/o/audit?limit=1", "/o/entry", "/o/owners", "/o/_dbs"];
-      const needs = (route: string): OwnerRole => (route === "/o/entry" ? "entry" : route === "/o/owners" ? "owners" : "read");
+      const reads = ["/o/whoami", "/o/status", "/o/version", "/o/role", "/o/connections", "/o/sync", "/o/store", "/o/resources", "/o/transactions", "/o/config", "/o/logs/summary", "/o/approve/pending", "/o/updates", "/o/windows", "/o/audit?limit=1", "/o/entry", "/o/owners", "/o/neighbours", "/o/_dbs"];
+      const needs = (route: string): OwnerRole => (route === "/o/entry" ? "entry" : route === "/o/owners" ? "owners" : route === "/o/neighbours" ? "config" : "read");
       for (const who of [...LEVELS, "none"]) {
         const roles = who === "none" ? [] : who === "read" ? ["read"] : ["read", who];
         for (const route of reads) {
@@ -268,6 +274,9 @@ describe("Node agent owner roles and invites", () => {
           ["/o/updates/start", { id: "ap_x" }, ["update"]],
           ["/o/updates/cancel", { runId: "r" }, ["update"]],
           ["/o/owners/invite/revoke", { id: "ap_none" }, ["owners"]],
+          ["/o/config/propose", { ops: [] }, ["config"]],
+          ["/o/config/cancel", { id: "cc_x" }, ["config"]],
+          ["/o/approve/begin", { action: "config.change", target: "cc_x" }, ["config"]],
         ];
         for (const who of [...LEVELS, "none"]) {
           const roles: string[] = who === "none" ? [] : who === "read" ? ["read"] : ["read", who];

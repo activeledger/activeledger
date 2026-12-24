@@ -1,0 +1,148 @@
+# Neighbours and settings
+
+How owners change a node's list of neighbours and a few of its settings from the dashboard, and how a person on the host then applies the change. This page is for the node's owners and its host operator.
+
+*From the release after 5.18.0.*
+
+The dashboard never writes the node's config. A change goes through four steps:
+
+1. **Propose.** An owner with the `config` role makes the change on the **Nodes** tab.
+2. **Approve.** Owners with both the `approve` and `config` roles approve that exact change with their passkeys.
+3. **Apply.** Someone on the host runs one command as the node's own user. The command checks the approvals itself, shows what differs, asks for `yes`, and keeps a backup.
+4. **Restart** the node.
+
+## Set it up
+
+You need the agent and the node on this release, `dashboard.enabled` in the node's `config.json`, and one start of the node since.
+
+The [installer](install.md) makes the shared folder and the policy file. Three things are left to you.
+
+### 1. Give owners the config role
+
+No owner has the `config` role to begin with, not even the one who claimed the node. An owner with the `owners` role adds it in the **Owners** card, as any [role change](owners.md). An owner needs `config` **and** `approve` for their approval of a config change to count, because only `config` shows what the change holds.
+
+### 2. Pin who may approve, on the host
+
+The command counts only passkeys pinned in `/etc/activeledger/config-policy.json`. That file belongs to root, and nothing the agent writes adds to it. Until a passkey is pinned there, every change from the dashboard is refused.
+
+For each owner with both roles, print the line for their passkey:
+
+```bash
+activeagent approver-pin \
+  --passkeys /var/lib/activeledger/agent-share/passkeys.json \
+  --credential <credential id>
+```
+
+```json
+{"label":"alice","keyHash":"<64 hex>","credentialId":"<id>","publicKeyHash":"<64 hex>"}
+```
+
+The line comes from a file the agent writes, so check it before you use it: confirm the credential id and `publicKeyHash` with that owner in person or by phone, not through this dashboard. The command warns when the owner has more than one passkey, when the passkey is not the one they signed up with, and when they do not have both roles.
+
+Then add the line to `approvals.approvers`, as root. Every approver in this file counts for a config change, whatever roles the dashboard shows, so remove an owner's line when they should no longer approve. This list is separate from the updater's in `update.json`.
+
+### 3. Without the installer
+
+Make the folder and the file yourself:
+
+```bash
+sudo install -d -o al-agent -g al-agent -m 0755 /var/lib/activeledger/agent-share
+```
+
+In `/etc/activeledger/agent.json`:
+
+```json
+"updaterPasskeys": "/var/lib/activeledger/agent-share/passkeys.json",
+"configChanges": "/var/lib/activeledger/agent-share/changes"
+```
+
+`configChanges` must be a folder called `changes` next to `updaterPasskeys`. Leave it out to keep this feature off. The agent's unit needs the folder in `ReadWritePaths`.
+
+`/etc/activeledger/config-policy.json`, owned by root and mode 0644:
+
+```json
+{
+  "v": 1,
+  "approvals": {
+    "passkeys": "/var/lib/activeledger/agent-share/passkeys.json",
+    "rpId": "node1.example",
+    "origins": ["https://node1.example:5265"],
+    "approvers": [],
+    "thresholds": { "config.change": 1 },
+    "cancelSeconds": 60
+  }
+}
+```
+
+`rpId`, `origins`, the thresholds and any `actionWindows` must say the same as in `agent.json`.
+
+## Propose a change
+
+The **Nodes** tab is there for owners with the `config` role who signed in with a passkey. It lists each node with its address, the hash of its key and whether it is home, and says how many votes a transaction needs. The first look in each session is written to the audit log as `config.view`.
+
+| Button | What it proposes |
+|---|---|
+| **Add neighbour** | A node, by IPv4 address and port, with a name if you like. Paste the entry its owner copied from their **Entry** tab to give its key as well. Without a key the node is listed but not used |
+| **Add key**, **Change key** | The node's key, from its entry |
+| **Edit** | Another address or name |
+| **Remove** | Takes the node off this node's list |
+| **Settings** | Debug logging, starting the restore process with the node, and fetching missed transactions at the start |
+
+This node's own entry cannot be changed. On a network whose list is [on the ledger](../operate/nodes.md) the neighbour buttons are not there; a node is added or removed with a transaction instead.
+
+An RSA or Ed25519 key can be given here. Another key type needs `activeledger config apply --local` on the host.
+
+## Approve it
+
+The dialog shows each operation with the full hash of every key. Compare the hash with that node's owner by another channel before you approve.
+
+- **A change to the neighbours** needs as many owners as your strictest action does, because the neighbours decide who votes. It can be cancelled for at least 60 seconds after the last approval, even with one owner.
+- **A setting** needs the number set for `config.change`.
+- An approval lives 24 hours and works once. Any owner with `config` or `approve` can cancel it until it is applied.
+- An owner with `approve` but not `config` sees that a change is waiting, how many operations of each kind it holds and its hash, but no address, and cannot approve it.
+
+A change ends, and has to be proposed again, when an owner who approved it is removed or loses either role, and when the audit log's chain is found broken.
+
+## Apply it on the host
+
+When the change is ready the tab shows the command to copy. Run it as the node's own user:
+
+```bash
+cd /var/lib/activeledger/node && activeledger config apply cc_...
+```
+
+- The first time the command sees a change to the neighbours it starts its own 60 seconds, by the host's clock, in which an owner can still cancel. Run it again after the time it names. `activeledger config pending` counts as a look.
+- It refuses a change when the config is not the one the change was made for. Propose it again.
+- `activeledger config show-diff cc_...` shows what differs and does not change the config. It counts as a look too.
+- Read what the command shows before you type `yes`. It comes from the signed change itself, not from the page.
+
+Then restart the node, and make the same change on **every other node** before the next one. The tab says **restart needed** until the node reports a start with the new config, then **in use**.
+
+To go back, propose the reverse change or run `activeledger config rollback` on the host. All the options are in [The activeledger command](../cli/activeledger.md#apply-a-change-from-the-dashboard).
+
+## What the change says
+
+| Stage | Meaning |
+|---|---|
+| proposed | Nobody approved it yet. It expires after 24 hours |
+| waiting for owners | It needs another owner |
+| cancel window | Approved. Owners can still cancel, and the host refuses it until the time shown |
+| ready to apply | Run the command on the host |
+| restart needed | Applied. Restart the node |
+| applied, in use | Done. After several changes, one restart takes them all into use |
+| superseded | Applied, but the config was changed again on the host (or rolled back) before the node started |
+| refused | The host refused it for good. The reason is shown |
+| cancelled, expired | Ended. Propose it again if you still want it |
+
+## When it does not work
+
+| What you see | Cause and fix |
+|---|---|
+| No **Nodes** tab | You do not have the `config` role, or you signed in with a browser key instead of a passkey |
+| "config changes are not set up on this node" | `configChanges` is not set in `agent.json` |
+| "the node has not written what may be changed" | The node is on an older release, `dashboard.enabled` is off, or it has not started since |
+| "needs 2 owners with the approve and config roles" | Give another owner both roles |
+| `no approver is pinned` on the host | [Pin who may approve](#2-pin-who-may-approve-on-the-host) |
+| `... owner approvals verify here; ... are required` | An owner who approved is not pinned in the policy file |
+| "Approved changes cannot be handed to the host" | The shared folder is not the agent's alone to write. The text says what is wrong |
+| `an owner cancelled this approval`, or `there is no approved change ...` | The change was cancelled, or ended for one of the reasons above. Propose it again |

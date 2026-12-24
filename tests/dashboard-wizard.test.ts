@@ -397,6 +397,24 @@ describe("Install wizard: the node's setup", () => {
     expect(build({ dashboardOn: false, otherNodes: "" }).config.setup.ops).to.have.length(3);
   });
 
+  it("names the shared folder and the policy file only for an installer that makes them without the updater", () => {
+    const share = { op: "set", key: "dashboard.agentShare", value: "/var/lib/activeledger/agent-share" };
+    const made = () => {
+      const r = W.plan(linux(answers), { now: NOW, claimHash: HASH });
+      return { ops: r.config.setup.ops, text: JSON.stringify(r.summary) };
+    };
+    expect(made().ops).to.not.deep.include(share);
+    expect(made().text).to.not.match(/agent-share|config-policy/);
+    W.RELEASE.changes = true;
+    try {
+      expect(made().ops).to.deep.include(share);
+      expect(made().text).to.include("/agent-share al-agent:al-agent 0755").and.include("config-policy.json root:root 0644");
+      expect(build({ os: "windows", nodeDir: "C:\\activeledger\\node" }).config.setup.ops).to.not.deep.include(share);
+    } finally {
+      delete W.RELEASE.changes;
+    }
+  });
+
   it("the page and the node take the same build levels, and blank sends none", () => {
     const level = JSON.parse(fs.readFileSync(path.join(__dirname, "../packages/activeledger/src/default.config.json"), "utf8")).build;
     const ops = (setup: any) => setup.ops.filter((o: any) => o.key === "build");

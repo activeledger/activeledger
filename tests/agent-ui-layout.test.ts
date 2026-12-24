@@ -59,6 +59,11 @@ describe("Dashboard layout and messages", () => {
     expect(css).to.match(/\.tabs button \{[^}]*min-height: 44px/);
   });
 
+  it("on a phone keeps a node's buttons on one line, and the approve button's text", () => {
+    const phone = css.slice(css.lastIndexOf("@media (max-width: 700px)"));
+    expect(phone).to.match(/#nb-rows td:last-child \{ display: block; \}/).and.match(/#approve-cancel, #approve-go \{ flex: 1 0 auto; \}/);
+  });
+
   it("gives the search field its own clear button instead of the browser's, which sat over the text", () => {
     expect(html).to.match(/<span class="search grow"><input id="ex-q"/);
     expect(html).to.match(/id="ex-clear" aria-label="Clear the search"/);

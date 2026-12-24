@@ -97,6 +97,8 @@ export interface AgentConfig {
   updater: string;
   /** A copy of the passkey owners' public keys the agent writes for the updater (no counters, no sessions) */
   updaterPasskeys: string;
+  /** The folder approved config changes are put in for `activeledger config apply`: `changes`, next to updaterPasskeys; "" turns config changes off */
+  configChanges: string;
   /** How long a request to the updater may take */
   updaterTimeoutMs: number;
   /** For an updater on a loopback port: a file holding its shared secret, sent with every request */
@@ -171,6 +173,7 @@ export const AGENT_DEFAULTS: AgentConfig = {
   passkeys: "agent/passkeys.json",
   updater: "",
   updaterPasskeys: "agent-share/passkeys.json",
+  configChanges: "",
   updaterTimeoutMs: 10_000,
   updaterSecretFile: "",
   tls: TLS_DEFAULTS,
@@ -264,6 +267,10 @@ export const loginConfigRefusal = (config: AgentConfig): string | undefined => {
   const updater = String(config.updater ?? "");
   if (updater && !path.isAbsolute(updater) && !/^http:\/\/(127\.0\.0\.1|\[::1\]):\d{1,5}$/.test(updater)) {
     return "updater must be an absolute socket path or http://127.0.0.1:<port>";
+  }
+  // The command looks for the changes next to the passkey copy its policy names
+  if (config.configChanges && path.resolve(nodePath(config, config.configChanges)) !== path.resolve(path.dirname(nodePath(config, config.updaterPasskeys)), "changes")) {
+    return "configChanges must be the folder `changes` next to the updaterPasskeys file";
   }
   return undefined;
 };

@@ -42,6 +42,7 @@ const USAGE = `activeagent: read-only node agent for the node owner
   activeagent key-hash <public key PEM file>
   activeagent owner-add --label <name> --pem <public key PEM file> [--type ed25519] [--node-dir <dir> | --owners <path>/owners.json]
   activeagent owner-confirm <label> [--key-hash <hash>] [--config ...]
+  activeagent approver-pin --passkeys <the agent's passkey copy> --credential <credential id> [--label <name>]
   activeagent claim-reset [--config ...]
   activeagent audit-verify [--config ...]
   activeagent tls-info [--config ...]
@@ -60,7 +61,7 @@ const flag = (args: string[], name: string): string | undefined => {
 
 const main = async (args: string[]): Promise<number> => {
   const command = args[0] && !args[0].startsWith("--") ? args[0] : "start";
-  const config = command === "owner-add" ? (undefined as unknown as AgentConfig) : loadAgentConfig(flag(args, "config") ?? "agent.json", {
+  const config = command === "owner-add" || command === "approver-pin" ? (undefined as unknown as AgentConfig) : loadAgentConfig(flag(args, "config") ?? "agent.json", {
     identity: args.includes("--skip-identity-check"),
     config: args.includes("--skip-config-check"),
     group: args.includes("--skip-group-check"),
@@ -114,6 +115,33 @@ const main = async (args: string[]): Promise<number> => {
       const owner = confirmOwner(new PasskeyStore(nodePath(config, config.passkeys)), label, flag(args, "key-hash"), new Date());
       // The audit log is the agent's alone: it enters owner.confirm when it next reads the store
       console.log(`confirmed ${owner.label}: ${owner.keyHash} now counts as its own person for approvals`);
+      return 0;
+    }
+    case "approver-pin": {
+      // As the updater's approver-add: one credential at a time, and the host's administrator adds the line to the root-owned policy file
+      const file = flag(args, "passkeys");
+      const id = flag(args, "credential");
+      if (!file || !id) {
+        console.error(USAGE);
+        return 2;
+      }
+      const store = new PasskeyStore(file);
+      store.reload();
+      const found = store.find(id);
+      if (!found) {
+        console.error(`no credential ${id} in ${file}`);
+        return 1;
+      }
+      const pin = { label: flag(args, "label") ?? found.owner.label, keyHash: found.owner.keyHash, credentialId: found.credential.id, publicKeyHash: ActiveCrypto.keyHash(found.credential.publicPem) };
+      console.log(JSON.stringify(pin));
+      // Every approver in the policy file counts for a config change, so only owners who are shown the change belong there
+      if (!["approve", "config"].every((r) => (found.owner.roles as string[]).includes(r))) console.error("Warning: this owner does not have both the approve and config roles, so the dashboard does not show them the changes. Pin only owners with both.");
+      if (found.owner.credentials.length > 1) console.error(`Warning: this owner has ${found.owner.credentials.length} passkeys. Pin only those the owner says are theirs.`);
+      if (pin.publicKeyHash !== pin.keyHash) console.error("Warning: this passkey is not the one the owner signed up with (publicKeyHash differs from keyHash). Ask the owner whether they added it.");
+      console.error(
+        `This was read from a file the agent writes. Before you pin it, confirm with the owner, not through this dashboard, the credential id ${pin.credentialId} and the public key hash ${pin.publicKeyHash}. ` +
+          "Then add the line to approvals.approvers in /etc/activeledger/config-policy.json, as root."
+      );
       return 0;
     }
     case "claim-reset": {

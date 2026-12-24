@@ -283,15 +283,17 @@ Check a file before starting the node:
 activeledger check-config
 ```
 
-You should see `./config.json is valid`. It exits 2 with the reason when the file is missing, is not JSON, or has no `host` or `db`. From the release after 5.17.0 it also checks the chain id, the `hybrid` section, `consensus.reached`, and each `neighbourhood` entry: address, port, a public key that can be read, nothing listed twice, and an entry for this node. It prints a `warning:` line for what the node accepts but you may not want, such as a node that lists only itself.
+You should see `./config.json is valid`. It exits 2 with the reason when the file is missing, is not JSON, or has no `host` or `db`. From the release after 5.18.0 it also checks the chain id, the `hybrid` section, `consensus.reached`, and each `neighbourhood` entry: address, port, a public key that can be read, nothing listed twice, and an entry for this node. It prints a `warning:` line for what the node accepts but you may not want, such as a node that lists only itself.
 
 ## Change the config from a file
 
-*From the release after 5.17.0.* `activeledger config` changes `config.json` for you, from a file of operations. Run it in the node's folder as the node's own user, on Linux. It refuses to run as root, so a container that runs the node as root cannot use it. Every option, field and refusal is in [The activeledger command](../cli/activeledger.md#change-the-config-from-a-file).
+*From the release after 5.18.0.* `activeledger config` changes `config.json` for you, from a file of operations. Run it in the node's folder as the node's own user, on Linux. It refuses to run as root, so a container that runs the node as root cannot use it. Every option, field and refusal is in [The activeledger command](../cli/activeledger.md#change-the-config-from-a-file).
 
 | Command | What it does |
 |---|---|
 | `activeledger config apply --local <file>` | Check the file and the config it would make, show what differs, ask for `yes`, back up, write |
+| `activeledger config pending` | List the changes owners approved in the dashboard, and whether each can be applied now |
+| `activeledger config apply [<id>]` | Apply [a change from the dashboard](../dashboard/neighbours.md) |
 | `activeledger config apply --setup <file>` | The same, for the first setup of a node that has never run. The [install wizard](../dashboard/install.md) makes this file |
 | `activeledger config show-diff --local <file>` | Show what differs and change nothing (`--setup` as well) |
 | `activeledger config validate` | Check `config.json` with this node's key, recorded chain and waiting nodes. Exit 2 when it is not valid |
@@ -314,8 +316,10 @@ You should see `./config.json is valid`. It exits 2 with the reason when the fil
 |---|---|
 | `neighbour.add` | `host`, `port`; optional `name`, `identity`, `attest`. Without `identity` the node is kept as waiting |
 | `neighbour.key` | `host`, `port`, `identity`; optional `attest`. Gives a waiting node its key, or replaces a listed node's |
+| `neighbour.address` | `host`, `port`, `to` (`host`, `port`). The node moved |
+| `neighbour.name` | `host`, `port`, `name` |
 | `neighbour.remove` | `host`, `port` |
-| `set` | `key`, `value`. Only `debug` |
+| `set` | `key`, `value`. Only `debug`, `autostart.restore` and `catchUp` |
 | `self`, and `set` for `chain.id`, `consensus.reached`, `build`, `dashboard.enabled`, `dashboard.agentShare` | Only in a `--setup` file |
 
 Anything else is refused: change it by hand. This node's own entry is refused too, and so is any change to the nodes once the network is [asserted](#after-the-network-is-asserted).

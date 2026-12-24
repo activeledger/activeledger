@@ -181,8 +181,11 @@ owners approve in the page.
 - **Updates with signed approvals.** The updater installs only releases from a catalog signed by keys you pin, and
   only after the owners approve that exact release with a passkey (two owners if you set it). It checks each approval
   itself and switches back on its own if the node does not come up.
+- **Config changes with signed approvals.** Owners propose a change to the node's neighbours or a few settings and
+  approve it with their passkeys. A person on the host then applies it with `activeledger config apply`, which checks the
+  approvals itself ([Neighbours and settings](https://activeledger.github.io/activeledger/dashboard/neighbours/)). After 5.18.0.
 - **Install wizard.** A page that runs only in your browser asks about your node and gives you one command that sets
-  up the agent and the updater on a Linux host with systemd. From the release after 5.17.0 it also sets up a new node
+  up the agent and the updater on a Linux host with systemd. From the release after 5.18.0 it also sets up a new node
   from its own address and the addresses of the other nodes; their public keys are added afterwards with
   [`activeledger config apply`](https://activeledger.github.io/activeledger/cli/activeledger/#change-the-config-from-a-file).
 
@@ -191,7 +194,7 @@ nothing in the page writes to the node or its databases.
 
 Quick start:
 
-1. Install and start a node as usual (or, from the release after 5.17.0, let the wizard set up a new one), then read [What the dashboard is](https://activeledger.github.io/activeledger/dashboard/).
+1. Install and start a node as usual (or, from the release after 5.18.0, let the wizard set up a new one), then read [What the dashboard is](https://activeledger.github.io/activeledger/dashboard/).
 2. Open the [install wizard](https://activeledger.github.io/activeledger/dashboard/wizard/index.html), answer its questions and write down the claim code.
 3. Run the command it gives you on the node's host (try `--dry-run` first), or follow [Turn it on](https://activeledger.github.io/activeledger/dashboard/enable/) by hand.
 4. Trust the agent's CA on your device: [Reaching it from another device](https://activeledger.github.io/activeledger/dashboard/remote/).
