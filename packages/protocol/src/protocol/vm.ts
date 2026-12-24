@@ -754,7 +754,7 @@ export class VirtualMachine
     return Promise.resolve()
       .then(async () => {
         // Initialise Contract into VM
-        const contractData = payload.contractData?.data ? VirtualMachine.ownContractData(payload.contractData) : {};
+        const contractData = payload.contractData?.data ? VirtualMachine.ownContractData(payload.contractData, payload.transaction) : {};
 
         // Contract-isolation policy. "inprocess" (default) preserves the
         // historical behaviour: source is admitted by securityScan() and the
@@ -1329,15 +1329,23 @@ export class VirtualMachine
   /**
    * The contract's data document as one transaction gets it. The worker keeps
    * one document for every transaction, which only a commit or a refresh
-   * replaces, so the kept one is never handed to contract code. Its content is
-   * copied at first use, as most transactions never read it. It was read from
-   * storage, so its JSON form is what a read gives; the keys keep their order.
+   * replaces. Each transaction gets an object of its own, so setContractData
+   * replaces the content for that transaction only.
+   *
+   * The content is shared with the kept document, at no cost, unless the
+   * transaction declares that it writes it ($tx.$data): that one gets a copy at
+   * first use, which it may edit in place. It was read from storage, so its
+   * JSON form is what a read gives.
    *
    * @private
    * @static
    */
-  private static ownContractData(kept: ActiveDefinitions.IContractData): ActiveDefinitions.IContractData {
+  private static ownContractData(
+    kept: ActiveDefinitions.IContractData,
+    tx: ActiveDefinitions.LedgerTransaction
+  ): ActiveDefinitions.IContractData {
     const own: any = { ...kept };
+    if (!ActiveDefinitions.declaresContractData(tx)) return own;
     for (const key of Object.keys(own)) {
       let value = own[key];
       if (!value || typeof value !== "object") continue;

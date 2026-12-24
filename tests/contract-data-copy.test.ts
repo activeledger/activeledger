@@ -7,9 +7,9 @@ import { ActiveOptions } from "@activeledger/activeoptions";
 import { VirtualMachine } from "../packages/protocol/src/protocol/vm";
 import { LevelMe } from "../packages/storage/src/levelme";
 
-// A worker keeps one data document per contract and hands it to every
-// transaction. Each transaction works on its own copy of it.
-describe("Each transaction gets its own copy of the contract's data (Activeprotocol)", () => {
+// A worker keeps one data document per contract. Each transaction gets an object
+// of its own with the content shared, or copied when it declares a write ($tx.$data).
+describe("The contract's data document each transaction gets (Activeprotocol)", () => {
   const wallet = path.join(__dirname, "network/contracts/race-wallet-contract.ts");
   const saved: any = {};
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "contract-data-copy-"));
@@ -28,7 +28,7 @@ describe("Each transaction gets its own copy of the contract's data (Activeproto
 
   const stream = (id: string) => ({ meta: { _id: `${id}:stream`, _rev: "1-m" }, state: { _id: id, _rev: "1-s", balance: 1000 } });
   const newVm = () => new VirtualMachine("localhost:5259", {} as any, {} as any);
-  const start = async (vm: VirtualMachine, umid: string, from: string, to: string, writeData: boolean, contractData: any) => {
+  const start = async (vm: VirtualMachine, umid: string, from: string, to: string, writeData: boolean, contractData: any, declare = writeData) => {
     await vm.initialise(
       {
         contractLocation: wallet,
@@ -39,7 +39,7 @@ describe("Each transaction gets its own copy of the contract's data (Activeproto
         readonly: {},
         key: 1,
         contractData,
-        transaction: { $namespace: "ns", $contract: "c", $i: { [from]: {} }, $o: { [to]: { op: "transfer", amount: 1, writeData } } },
+        transaction: { $namespace: "ns", $contract: "c", $i: { [from]: {} }, $o: { [to]: { op: "transfer", amount: 1, writeData } }, ...(declare ? { $data: true } : {}) },
         inputs: [stream(from)],
         outputs: [stream(to)],
       } as any,
@@ -72,23 +72,59 @@ describe("Each transaction gets its own copy of the contract's data (Activeproto
     expect(last).to.deep.equal(first);
   });
 
-  it("a change to the copy reaches neither the worker's document nor another transaction", async () => {
+  it("what a declared writer edits in place reaches neither the worker's document nor another transaction", async () => {
+    const vm = newVm();
+    const cache = { _id: "c:data", _rev: "5-a", data: { fee: { rate: 1 } } };
+    const before = JSON.stringify(cache);
+    await start(vm, "reader", "w0", "w1", false, cache);
+    await start(vm, "writer", "w2", "w3", true, cache);
+    const own = dataOf(vm, "writer");
+    own.data.fee.rate = 2;
+    contract(vm, "writer").setContractData(own.data);
+
+    expect(dataOf(vm, "writer").data.fee.rate).to.equal(2);
+    expect(JSON.stringify(cache)).to.equal(before);
+    expect(JSON.stringify(dataOf(vm, "reader"))).to.equal(before);
+    expect(exported(vm, "writer").find((s) => s._id === "c:data").data).to.deep.equal({ fee: { rate: 2 } });
+  });
+
+  it("what an undeclared transaction replaces stays with that transaction", async () => {
     const vm = newVm();
     const cache = { _id: "c:data", _rev: "5-a", data: { fee: { rate: 1 } } };
     const before = JSON.stringify(cache);
     await start(vm, "one", "w0", "w1", false, cache);
     await start(vm, "two", "w2", "w3", false, cache);
-
-    // In place, then replaced
-    dataOf(vm, "one").data.fee.rate = 2;
-    expect(dataOf(vm, "two").data.fee.rate).to.equal(1);
     contract(vm, "one").setContractData({ fee: { rate: 3 } });
+    dataOf(vm, "one")._rev = "0-changed";
 
+    // It reads back what it set
+    expect(dataOf(vm, "one").data).to.deep.equal({ fee: { rate: 3 } });
     expect(JSON.stringify(cache)).to.equal(before);
-    expect(dataOf(vm, "one").data.fee.rate).to.equal(3);
-    expect(dataOf(vm, "two")).to.deep.equal(cache);
-    await start(vm, "three", "w4", "w5", false, cache);
-    expect(dataOf(vm, "three")).to.deep.equal(cache);
+    expect(JSON.stringify(dataOf(vm, "two"))).to.equal(before);
+  });
+
+  it("LIMIT: what an undeclared transaction edits in place is seen by others in the worker, as before", async () => {
+    const vm = newVm();
+    const cache = { _id: "c:data", _rev: "5-a", data: { fee: { rate: 1 } } };
+    await start(vm, "one", "w0", "w1", false, cache);
+    await start(vm, "two", "w2", "w3", false, cache);
+    dataOf(vm, "one").data.fee.rate = 2;
+    // Stated in the contracts reference: declare $data, or replace with setContractData
+    expect(dataOf(vm, "two").data.fee.rate).to.equal(2);
+    expect(cache.data.fee.rate).to.equal(2);
+  });
+
+  it("a declared writer that never commits leaves the next reader the stored data", async () => {
+    const vm = newVm();
+    const cache = { _id: "c:data", _rev: "5-a", data: { transfers: 5 } };
+    await start(vm, "writer", "w0", "w1", true, cache);
+    dataOf(vm, "writer").data.transfers = 50;
+    await vm.commit({} as any, false, "writer");
+    vm.destroy("writer");
+    await start(vm, "reader", "w2", "w3", false, cache);
+    await vm.commit({} as any, false, "reader");
+    expect(exported(vm, "reader").map((s) => s.state).find((s) => s?._id === "w2").seenTransfers).to.equal(5);
+    expect(cache).to.deep.equal({ _id: "c:data", _rev: "5-a", data: { transfers: 5 } });
   });
 
   it("the worker's note that a contract has no data yet stays as it is", async () => {
@@ -100,9 +136,9 @@ describe("Each transaction gets its own copy of the contract's data (Activeproto
     expect(cache).to.deep.equal({ _id: "", data: {} });
   });
 
-  it("the copy is exactly what a read from storage gives", async () => {
+  for (const declare of [false, true]) it(`${declare ? "a declared writer" : "a reader"} gets exactly what a read from storage gives`, async () => {
     const vm = newVm();
-    const db = new LevelMe(dir + path.sep, "data", "level", true);
+    const db = new LevelMe(dir + path.sep, `data${declare}`, "level", true);
     await start(vm, "writer", "w0", "w1", false, { _id: "", data: {} });
     // Values a contract can hand over whose stored form is not the value itself
     contract(vm, "writer").setContractData({
@@ -120,7 +156,7 @@ describe("Each transaction gets its own copy of the contract's data (Activeproto
     await db.bulkDocs([doc], { new_edits: true } as any);
 
     const cache = await db.get("c:data");
-    await start(vm, "reader", "w2", "w3", false, cache);
+    await start(vm, "reader", "w2", "w3", false, cache, declare);
     const given = dataOf(vm, "reader");
     const fresh = await db.get("c:data");
     expect(given).to.not.equal(cache);
@@ -130,28 +166,30 @@ describe("Each transaction gets its own copy of the contract's data (Activeproto
     expect(given.data.when).to.equal("1970-01-01T00:00:00.000Z");
   });
 
-  it("a contract with a constructor of its own is not given the worker's document", async () => {
+  for (const declare of [true, false]) it(`a contract with a constructor of its own, ${declare ? "declared" : "undeclared"}, is not given the worker's document itself`, async () => {
     const vm = newVm();
-    const cache = { _id: "c:data", _rev: "5-a", data: { fee: { rate: 1 } } };
+    const cache = { _id: "c:data", _rev: "5-a", data: { fee: { rate: 1 } } as any };
+    const kept = cache.data;
     const before = JSON.stringify(cache);
-    await start(vm, "first", "w0", "w1", false, cache);
     await vm.initialise(
       {
         contractLocation: path.join(__dirname, "network/contracts/own-constructor-contract.ts"),
         umid: "own", date: new Date(0), remoteAddress: "127.0.0.1", signatures: {}, readonly: {}, key: 1, contractData: cache,
-        transaction: { $namespace: "ns", $contract: "c", $i: { w2: {} }, $o: { w3: {} } },
+        transaction: { $namespace: "ns", $contract: "c", $i: { w2: {} }, $o: { w3: {} }, ...(declare ? { $data: true } : {}) },
         inputs: [stream("w2")], outputs: [stream("w3")],
       } as any,
       "own"
     );
-    await start(vm, "later", "w4", "w5", false, cache);
-
-    // Its changes were made, to its own copy
     expect(dataOf(vm, "own")._rev).to.equal("0-changed");
-    expect(dataOf(vm, "own").data).to.deep.equal({ replaced: { fee: { rate: 200 }, added: true } });
-    expect(JSON.stringify(cache)).to.equal(before);
-    expect(JSON.stringify(dataOf(vm, "first"))).to.equal(before);
-    expect(JSON.stringify(dataOf(vm, "later"))).to.equal(before);
+    expect(dataOf(vm, "own").data.replaced.added).to.equal(true);
+
+    // The kept document has its id, its revision and its content object
+    expect(cache._id).to.equal("c:data");
+    expect(cache._rev).to.equal("5-a");
+    expect(cache.data).to.equal(kept);
+    if (declare) expect(JSON.stringify(cache)).to.equal(before);
+    // Undeclared, its edits in place are the limit above
+    else expect(cache.data).to.deep.equal({ fee: { rate: 100 }, added: true });
   });
 
   // Counts the copies made of a document's content (JSON.stringify calls toJSON once each time)
@@ -181,7 +219,7 @@ describe("Each transaction gets its own copy of the contract's data (Activeproto
     expect(count.copies).to.equal(0);
   });
 
-  it("makes one copy, at first use, of the document the transaction started with", async () => {
+  it("a declared writer makes one copy, at first use, of the document it started with", async () => {
     const vm = newVm();
     const db = new LevelMe(dir + path.sep, "lazy", "level", true);
     await db.bulkDocs([{ _id: "c:data", data: { transfers: 5 } }] as any, { new_edits: true } as any);
@@ -189,7 +227,7 @@ describe("Each transaction gets its own copy of the contract's data (Activeproto
     const cache = await db.get("c:data");
     const count = counted(cache.data);
     const worker: any = { latest: cache };
-    await start(vm, "one", "w0", "w1", false, worker.latest);
+    await start(vm, "one", "w0", "w1", false, worker.latest, true);
     expect(count.copies).to.equal(0);
     // The worker's entry is replaced before the first use
     worker.latest = { _id: "c:data", _rev: "9-z", data: { transfers: 9 } };
@@ -201,17 +239,27 @@ describe("Each transaction gets its own copy of the contract's data (Activeproto
     expect(exported(vm, "one").map((s) => s.state).find((s) => s?._id === "w0").seenTransfers).to.equal(5);
   });
 
-  it("copies a large document whole", async () => {
+  it("many readers of a large document make no copy, a declared writer makes one", async () => {
     const vm = newVm();
     const data: any = {};
     for (let i = 0; i < 12000; i++) data[i.toString(16).padStart(64, "0")] = { balance: i * 1.5, open: true };
     const cache = { _id: "c:data", _rev: "5-a", data };
     const text = JSON.stringify(cache);
     expect(text.length).to.be.greaterThan(1024 * 1024);
-    await start(vm, "one", "w0", "w1", false, cache);
-    const given = dataOf(vm, "one");
+    const count = counted(data);
+    for (let i = 0; i < 50; i++) {
+      await start(vm, `r${i}`, `a${i}`, `b${i}`, false, cache);
+      await vm.commit({} as any, false, `r${i}`);
+      expect(dataOf(vm, `r${i}`).data).to.equal(data);
+    }
+    expect(count.copies).to.equal(0);
+
+    await start(vm, "writer", "w0", "w1", true, cache);
+    const given = dataOf(vm, "writer");
     expect(JSON.stringify(given)).to.equal(text);
     given.data["0".repeat(64)].balance = -1;
-    expect(JSON.stringify(cache)).to.equal(text);
+    await vm.commit({} as any, false, "writer");
+    expect(count.copies).to.equal(1);
+    expect(data["0".repeat(64)].balance).to.equal(0);
   });
 });

@@ -591,7 +591,7 @@ describe("Network worker Processor (process.ts)", () => {
       // As Process.start does: check the position of the worker's document, then hand it to the contract
       const begin = async (umid: string, writeData: boolean, $o: any = {}) => {
         const entry = entryFor(umid, {
-          $tx: { $namespace: "ns", $contract: id, $i: { [`${umid}a`]: {} }, $o: { [`${umid}b`]: { op: "transfer", amount: 1, writeData } } },
+          $tx: { $namespace: "ns", $contract: id, $i: { [`${umid}a`]: {} }, $o: { [`${umid}b`]: { op: "transfer", amount: 1, writeData } }, ...(writeData ? { $data: true } : {}) },
           $revs: { $i: {}, $o },
         });
         const p = tx(entry);

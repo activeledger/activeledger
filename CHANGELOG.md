@@ -3,11 +3,11 @@
 ## [Unreleased]
 
 ### Fixed
-- Each transaction works on its own copy of its contract's data, copied when the transaction first uses it. What
-  `getContractData()` returns is the data document as stored at the revision the transaction's position is checked
-  against. No new build level: the document given is the one a read from storage gives. Upgrade note: a contract that
-  edits the returned document in place without calling `setContractData` sees that edit only within its own transaction
-  (it was never stored); call `setContractData` to keep a change.
+- Each transaction gets its own contract data document. What a transaction sets with `setContractData` is seen by that
+  transaction only, until it is committed. Transactions that only read share the content and copy nothing; one that
+  declares `$tx.$data: true` gets its own copy of the content when it first uses it, and may edit it in place. A document
+  edited in place without that declaration can still be seen by later transactions in the same worker until the worker
+  refreshes it, as before: declare `$data`, or give `setContractData` a new object. No new build level.
 
 ## [5.17.0] - 2026-12-23
 
