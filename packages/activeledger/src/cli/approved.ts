@@ -44,7 +44,7 @@ import {
   verifyApproval,
   writableInChain,
 } from "@activeledger/activeagent";
-import { BACKUP_DIR, CHANGE_ID, ConfigChange, ConfigError, UsedMark, describeOp, parseChange, readOptional, writeWhole } from "./config";
+import { BACKUP_DIR, CHANGE_ID, ConfigChange, ConfigError, UsedMark, describeOp, parseChange, plain, readOptional, withLock, writeWhole } from "./config";
 import { isObject } from "./configcheck";
 
 /**
@@ -119,24 +119,34 @@ export const loadPolicy = (file: string, node: string, access: FileAccess): Poli
   return { nodeId: node, configFile: file, approvals: { passkeys: a.passkeys, rpId: a.rpId, origins: a.origins, approvers: a.approvers, agentUser, thresholds: thresholds as Record<string, number>, cancelSeconds, actionWindows, breakGlass } };
 };
 
+/**
+ * What this host knows of approvals: which were used, when each was first
+ * seen here, and which were withdrawn after that. The times in an approval
+ * are signed by the owners but chosen by the agent, so the cancel window also
+ * runs from the first time this command saw it, by this host's clock, as the
+ * updater does. Only an approval that verifies is entered, so what the agent
+ * writes cannot fill the file.
+ */
 interface Used {
   v: 1;
   /** The latest time seen, so a clock set back does not bring an expired approval back */
   latest: number;
   /** By nonce: which change, when its approval ends, the backups it began with, and whether it was finished */
   used: { [nonce: string]: { id: string; expires: number; began: string[]; done: boolean } };
+  /** By nonce. `withdrawn`: its file was gone at a later look, so it is not taken again */
+  seen: { [nonce: string]: { id: string; expires: number; at: number; withdrawn?: true } };
 }
 
 const readUsed = (dir: string): Used => {
   const text = readOptional(path.join(dir, USED_FILE));
-  if (text === null) return { v: 1, latest: 0, used: {} };
+  if (text === null) return { v: 1, latest: 0, used: {}, seen: {} };
   let raw: any;
   try {
     raw = JSON.parse(text);
   } catch {
     // Reported below
   }
-  if (!isObject(raw) || !isObject(raw.used) || !Number.isFinite(raw.latest) || !Object.values(raw.used).every((u) => isObject(u) && Number.isFinite(u.expires) && Array.isArray(u.began))) {
+  if (!isObject(raw) || !isObject(raw.used) || !isObject(raw.seen) || !Number.isFinite(raw.latest) || !Object.values(raw.used).every((u) => isObject(u) && Number.isFinite(u.expires) && Array.isArray(u.began)) || !Object.values(raw.seen).every((s) => isObject(s) && Number.isFinite(s.expires) && Number.isFinite(s.at))) {
     refuse(`${USED_FILE} cannot be read, so it is not known which approvals were used: remove it only when no approval of the last day can be used again`, "CHECK");
   }
   return raw;
@@ -194,7 +204,7 @@ export const openChanges = (given: { dir: string; policyFile?: string; access?: 
       text = readPlainFile(file, MAX_CHANGE_FILE_BYTES);
       raw = JSON.parse(text);
     } catch (e: any) {
-      return refuse(`the approved change ${id} cannot be read (${e.message})`, "FILE");
+      return refuse(`the approved change ${id} cannot be read (${plain(e.message, 200)})`, "FILE");
     }
     if (!isObject(raw) || !isObject(raw.change) || !isObject(raw.approval) || Object.keys(raw).length !== 2) refuse(`the approved change ${id} is not {change, approval}`, "FILE");
     let change: ConfigChange;
@@ -208,7 +218,42 @@ export const openChanges = (given: { dir: string; policyFile?: string; access?: 
     return { text, change, approval: raw.approval as ApprovalRecord, sha256: createHash("sha256").update(ActiveCrypto.canonicalJson(raw.change)).digest("hex") };
   };
 
+  /** Edits the record under the lock, reading it again first */
+  const save = (edit: (u: Used) => void): void => {
+    const used = readUsed(dir);
+    const time = now();
+    for (const kept of [used.used, used.seen]) for (const [n, u] of Object.entries(kept)) if (time > u.expires + KEEP_USED_MS) delete kept[n];
+    used.latest = Math.max(used.latest, time);
+    edit(used);
+    writeWhole(path.join(dir, USED_FILE), JSON.stringify(used, null, 1) + "\n", 0o600);
+  };
+
+  /** The record, once every approval seen before whose file is gone is marked as withdrawn */
+  const look = (): Used => {
+    policy();
+    const used = readUsed(dir);
+    const here = new Set(ids());
+    const gone = Object.entries(used.seen).filter(([n, s]) => !s.withdrawn && !own(used.used, n) && !here.has(s.id));
+    if (!gone.length) return used;
+    withLock(dir, () => save((u) => gone.forEach(([n]) => own(u.seen, n) && (u.seen[n].withdrawn = true))));
+    return readUsed(dir);
+  };
+
+  /** Verifies, and enters an approval that is good but for its cancel window as seen: the window runs from then */
   const verify = (id: string, doc: ReturnType<typeof readFile>, used: Used): string[] => {
+    const nonce = doc.approval.nonce;
+    const seen = typeof nonce === "string" && own(used.seen, nonce);
+    try {
+      const owners = verifyAt(id, doc, used);
+      if (seen) return owners;
+    } catch (e: any) {
+      if (seen || !(e instanceof ConfigError) || e.code !== "CANCEL_WINDOW") throw e;
+    }
+    withLock(dir, () => save((u) => void (u.seen[nonce] ??= { id, expires: Date.parse(doc.approval.expiresAt), at: now() })));
+    return verifyAt(id, doc, readUsed(dir));
+  };
+
+  const verifyAt = (id: string, doc: ReturnType<typeof readFile>, used: Used): string[] => {
     const time = now();
     if (time < used.latest - CLOCK_BACK_MS) refuse(`the clock reads ${new Date(time).toISOString()}, before ${new Date(used.latest).toISOString()} already seen: set it right first`, "CHECK");
     const p = policy();
@@ -230,11 +275,13 @@ export const openChanges = (given: { dir: string; policyFile?: string; access?: 
         p,
         // One that was stopped before it finished may go on
         { has: (nonce) => own(used.used, nonce) && (used.used[nonce].done || used.used[nonce].id !== id) },
-        time
+        time,
+        { has: (nonce) => own(used.seen, nonce) && !!used.seen[nonce].withdrawn },
+        own(used.seen, doc.approval.nonce) ? used.seen[doc.approval.nonce].at : undefined
       );
-      return owners.map((o) => o.label);
+      return owners.map((o) => plain(o.label, 64));
     } catch (e: any) {
-      if (e instanceof ApprovalError) return refuse(e.message, e.code);
+      if (e instanceof ApprovalError) return refuse(plain(e.message, 300), e.code);
       throw e;
     }
   };
@@ -242,8 +289,7 @@ export const openChanges = (given: { dir: string; policyFile?: string; access?: 
   return {
     /** Every change in the folder, and whether it could be applied to a config with this base now */
     list(base: string): OpenChange[] {
-      policy();
-      const used = readUsed(dir);
+      const used = look();
       return ids()
         .filter((id) => !find(used, id)?.done)
         .map((id) => {
@@ -255,7 +301,7 @@ export const openChanges = (given: { dir: string; policyFile?: string; access?: 
             if (doc.change.base !== base && !find(used, id)) refuse("the config changed since this change was made: make it again");
             return { id, ready: true, owners, ops };
           } catch (e: any) {
-            return { id, ready: false, owners: [], reason: e.message, ops };
+            return { id, ready: false, owners: [], reason: plain(e.message, 1000), ops };
           }
         });
     },
@@ -263,8 +309,7 @@ export const openChanges = (given: { dir: string; policyFile?: string; access?: 
     only(usage: string): string {
       let open: string[];
       try {
-        policy();
-        const used = readUsed(dir);
+        const used = look();
         open = ids().filter((id) => !find(used, id)?.done);
       } catch (e: any) {
         return refuse(`${e.message}\n${usage}`);
@@ -275,21 +320,12 @@ export const openChanges = (given: { dir: string; policyFile?: string; access?: 
     },
     open(id: string): ApprovedChange {
       if (!CHANGE_ID.test(id)) refuse("that is not a change id (cc_...)");
-      const before = readUsed(dir);
+      const before = look();
       const earlier = find(before, id);
       if (earlier?.done) refuse(`change ${id} was already applied`);
       const doc = readFile(id);
       const owners = verify(id, doc, before);
       const nonce = doc.approval.nonce;
-      const save = (edit: (u: Used) => void): void => {
-        // Read again: this runs under the lock
-        const used = readUsed(dir);
-        const time = now();
-        for (const [n, u] of Object.entries(used.used)) if (time > u.expires + KEEP_USED_MS) delete used.used[n];
-        used.latest = Math.max(used.latest, time);
-        edit(used);
-        writeWhole(path.join(dir, USED_FILE), JSON.stringify(used, null, 1) + "\n", 0o600);
-      };
       return {
         id,
         sha256: doc.sha256,
@@ -297,9 +333,10 @@ export const openChanges = (given: { dir: string; policyFile?: string; access?: 
         owners,
         began: earlier?.began ?? [],
         again: () => {
-          const now = readFile(id);
-          if (now.text !== doc.text) refuse(`change ${id} was replaced while this was waiting for an answer: run it again`);
-          verify(id, now, readUsed(dir));
+          const used = look();
+          const latest = readFile(id);
+          if (latest.text !== doc.text) refuse(`change ${id} was replaced while this was waiting for an answer: run it again`);
+          verify(id, latest, used);
         },
         used: {
           begin: (backup) =>

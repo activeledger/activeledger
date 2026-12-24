@@ -70,6 +70,13 @@ export class ConfigError extends Error {
 const refuse = (message: string, code?: RefusalCode): never => {
   throw new ConfigError(message, code);
 };
+/** Text that came from a file, fit for one line of a terminal: no control, line-break or bidirectional characters, at most `max` long */
+export const plain = (value: unknown, max = 60): string =>
+  String(value)
+    .replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g, "")
+    .slice(0, max);
+/** The same for a whole message, which may have lines of its own */
+const plainLines = (text: string): string => text.split("\n").map((l) => plain(l, 2000)).join("\n");
 const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
 
 // ---------------------------------------------------------------- the change
@@ -146,7 +153,7 @@ const FIELDS: Record<ConfigOp["op"], { needs: string[]; may: string[]; setupOnly
 };
 
 const onlyFields = (value: Record<string, any>, needs: string[], may: string[], where: string): void => {
-  for (const k of Object.keys(value)) if (!needs.includes(k) && !may.includes(k)) refuse(`${where}: unknown field "${k.slice(0, 40)}"`);
+  for (const k of Object.keys(value)) if (!needs.includes(k) && !may.includes(k)) refuse(`${where}: unknown field "${plain(k, 40)}"`);
   for (const k of needs) if (!Object.prototype.hasOwnProperty.call(value, k)) refuse(`${where}: ${k} is missing`);
 };
 
@@ -177,7 +184,7 @@ export const parseChange = (text: string, source: ChangeSource): ConfigChange =>
       const setting = EDITABLE.get(key);
       if (!setting) {
         const never = NEVER_EDITABLE.some((k) => key === k || key.startsWith(`${k}.`));
-        return refuse(`${where}: ${key.slice(0, 60)} ${never ? "is never changed by this command: edit config.json on the host" : "is not a setting this command changes"}`);
+        return refuse(`${where}: ${plain(key)} ${never ? "is never changed by this command: edit config.json on the host" : "is not a setting this command changes"}`);
       }
       if (setting.setupOnly && source !== "setup") refuse(`${where}: ${key} can only be set while the node is first set up`);
       if (!setting.check(entry.value)) refuse(`${where}: ${key} must be ${setting.expects}`);
@@ -199,7 +206,7 @@ export const parseChange = (text: string, source: ChangeSource): ConfigChange =>
         onlyFields(entry[field], ["type", "public"], [], field);
         return readPublicKey(entry[field]);
       } catch (e: any) {
-        return refuse(`${where}: ${field}: ${e.message}`);
+        return refuse(`${where}: ${field}: ${plain(e.message, 200)}`);
       }
     };
     const identity = readKey("identity");
@@ -583,7 +590,7 @@ const alive = (pid: number): boolean => {
 };
 
 /** One change at a time. A lock left by a process that is gone is taken over */
-const withLock = <T>(dir: string, work: () => T): T => {
+export const withLock = <T>(dir: string, work: () => T): T => {
   const folder = path.join(dir, BACKUP_DIR);
   fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
   if (!fs.lstatSync(folder).isDirectory()) refuse(`${BACKUP_DIR} is not a folder`);
@@ -678,7 +685,7 @@ export const RESULTS_DIR = "owner/changes";
 const KEEP_RESULTS = 50;
 export const CHANGE_ID = /^cc_[A-Za-z0-9_-]{1,64}$/;
 /** Refusals after which the change can never be applied */
-const FINAL: readonly string[] = ["BASE", "MISMATCH", "EXPIRED", "REPLAY", "INVALID"];
+const FINAL: readonly string[] = ["BASE", "MISMATCH", "EXPIRED", "REPLAY", "REVOKED", "INVALID"];
 
 /** What happened to a change, written by this command and read by the agent */
 export interface ChangeResult {
@@ -897,7 +904,7 @@ export const configCommand = async (args: string[], options: ConfigCommandOption
   const { dir, out } = deps;
   const json = !!options.json;
   const say = (text: string): void => {
-    if (!json) out.log(text);
+    if (!json) out.log(plainLines(text));
   };
   // This node's entry as the operation the other nodes apply: public keys and its address
   const ownOp = (config: any): any => ({ op: "neighbour.key", ...nodesOf(config).find((n) => at(n) === config.host) });
@@ -986,8 +993,8 @@ export const configCommand = async (args: string[], options: ConfigCommandOption
       else if (!list.length) out.log("No approved change is waiting.");
       else {
         for (const c of list) {
-          out.log(`${c.id}  ${c.ready ? `ready to apply, approved by ${c.owners.join(", ")}` : `cannot be applied: ${c.reason}`}`);
-          for (const line of c.ops) out.log(`    ${line}`);
+          say(`${c.id}  ${c.ready ? `ready to apply, approved by ${c.owners.join(", ")}` : `cannot be applied: ${c.reason}`}`);
+          for (const line of c.ops) say(`    ${line}`);
         }
         if (list.some((c) => c.ready)) out.log("Apply one with: activeledger config apply <change id>");
       }
@@ -1217,6 +1224,8 @@ export const configCommand = async (args: string[], options: ConfigCommandOption
     }
     return Cli.ExitCode.OK;
   } catch (e: any) {
+    // Whatever file a part of it came from
+    e.message = plainLines(String(e.message));
     if (e instanceof ConfigError && e.code) {
       try {
         refusals?.(e);

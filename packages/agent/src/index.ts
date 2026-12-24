@@ -42,7 +42,7 @@ const USAGE = `activeagent: read-only node agent for the node owner
   activeagent key-hash <public key PEM file>
   activeagent owner-add --label <name> --pem <public key PEM file> [--type ed25519] [--node-dir <dir> | --owners <path>/owners.json]
   activeagent owner-confirm <label> [--key-hash <hash>] [--config ...]
-  activeagent approver-pin --passkeys <the agent's passkey copy> [--credential <credential id>]
+  activeagent approver-pin --passkeys <the agent's passkey copy> --credential <credential id> [--label <name>]
   activeagent claim-reset [--config ...]
   activeagent audit-verify [--config ...]
   activeagent tls-info [--config ...]
@@ -118,25 +118,28 @@ const main = async (args: string[]): Promise<number> => {
       return 0;
     }
     case "approver-pin": {
-      // Prints the pins; the host's administrator adds them to approvals.approvers in the root-owned policy file
+      // As the updater's approver-add: one credential at a time, and the host's administrator adds the line to the root-owned policy file
       const file = flag(args, "passkeys");
-      if (!file) {
+      const id = flag(args, "credential");
+      if (!file || !id) {
         console.error(USAGE);
         return 2;
       }
       const store = new PasskeyStore(file);
       store.reload();
-      const id = flag(args, "credential");
-      const pins = store
-        .owners()
-        .filter((o) => id !== undefined || o.roles.includes("approve"))
-        .flatMap((o) => o.credentials.filter((c) => id === undefined || c.id === id).map((c) => ({ label: o.label, keyHash: o.keyHash, credentialId: c.id, publicKeyHash: ActiveCrypto.keyHash(c.publicPem) })));
-      if (!pins.length) {
-        console.error(id === undefined ? `no owner with the approve role in ${file}` : `no credential ${id} in ${file}`);
+      const found = store.find(id);
+      if (!found) {
+        console.error(`no credential ${id} in ${file}`);
         return 1;
       }
-      for (const pin of pins) console.log(JSON.stringify(pin));
-      console.error("Compare each key hash with the one the owner's Owners card shows, then add its line to approvals.approvers in /etc/activeledger/config-policy.json, as root.");
+      const pin = { label: flag(args, "label") ?? found.owner.label, keyHash: found.owner.keyHash, credentialId: found.credential.id, publicKeyHash: ActiveCrypto.keyHash(found.credential.publicPem) };
+      console.log(JSON.stringify(pin));
+      if (found.owner.credentials.length > 1) console.error(`Warning: this owner has ${found.owner.credentials.length} passkeys. Pin only those the owner says are theirs.`);
+      if (pin.publicKeyHash !== pin.keyHash) console.error("Warning: this passkey is not the one the owner signed up with (publicKeyHash differs from keyHash). Ask the owner whether they added it.");
+      console.error(
+        `This was read from a file the agent writes. Before you pin it, confirm with the owner, not through this dashboard, the credential id ${pin.credentialId} and the public key hash ${pin.publicKeyHash}. ` +
+          "Then add the line to approvals.approvers in /etc/activeledger/config-policy.json, as root."
+      );
       return 0;
     }
     case "claim-reset": {

@@ -54,6 +54,17 @@ describe("config: changes approved in the dashboard", () => {
     return { change, approval };
   };
 
+  /** The command sees the approval, then its cancel window passes on this host's clock */
+  const wait = async (ms = 61_000) => {
+    await run(["pending"]);
+    now += ms;
+  };
+  /** Back to the start with nothing remembered */
+  const rewind = () => {
+    now = START;
+    fs.rmSync(at(`${BACKUP_DIR}/used-approvals.json`), { force: true });
+  };
+
   before(function () {
     if (process.geteuid?.() !== 0) return;
     console.warn("      NOTICE: the config command tests are skipped: they cannot run as root. Run them as another user.");
@@ -88,7 +99,7 @@ describe("config: changes approved in the dashboard", () => {
   it("applies a change two owners approved, writes its result and the state, and takes the approval once", async () => {
     const before = base();
     const { change } = propose("cc_add", [ADD_HULL]);
-    now += 61_000;
+    await wait();
     const pending = await run(["pending"]);
     expect(pending.text).to.match(/cc_add {2}ready to apply, approved by Ann, Raj/).and.match(/add hull \(10\.0\.0\.14:5260\), rsa key [0-9a-f]{64}/);
     const r = await run(["apply"]);
@@ -114,7 +125,7 @@ describe("config: changes approved in the dashboard", () => {
       { op: "set", key: "autostart.restore", value: false },
       { op: "set", key: "catchUp", value: false },
     ]);
-    now += 61_000;
+    await wait();
     const r = await run(["apply", "cc_ops"]);
     expect(r.code, r.text).to.equal(0);
     const c = read("config.json");
@@ -135,30 +146,30 @@ describe("config: changes approved in the dashboard", () => {
       { op: "neighbour.address", host: "10.0.0.99", port: 5260, to: { host: "10.0.0.98", port: 5260 } },
       { op: "neighbour.key", host: "10.0.0.11", port: 5260, identity: rsa(HULL) },
     ]) {
-      now = START;
+      rewind();
       propose("cc_own", [op]);
-      now += 61_000;
+      await wait();
       const r = await run(["apply", "cc_own"]);
       expect(r.code, JSON.stringify(op)).to.equal(1);
       expect(result("cc_own"), r.text).to.deep.include({ outcome: "refused", code: "INVALID", final: true });
     }
-    now = START;
+    rewind();
     propose("cc_all", ["10.0.0.12", "10.0.0.13"].map((h) => ({ op: "neighbour.remove", host: h, port: 5260 })));
-    now += 61_000;
+    await wait();
     expect((await run(["apply", "cc_all"])).text).to.match(/only this node/);
     expect(read("config.json").neighbourhood).to.have.length(3);
   });
 
   it("checks every approval itself: owners, credentials, signatures, times and what was signed", async () => {
     const original = fs.readFileSync(at("config.json"), "utf8");
-    const refused = async (code: string, reason: RegExp, wait = 61_000) => {
-      now += wait;
+    const refused = async (code: string, reason: RegExp, ms = 61_000) => {
+      await wait(ms);
       const r = await run(["apply", "cc_a"]);
       expect(r.code, r.text).to.equal(1);
       expect(r.text).to.match(reason);
       expect(result("cc_a").code).to.equal(code);
       expect(fs.readFileSync(at("config.json"), "utf8")).to.equal(original);
-      now = START;
+      rewind();
     };
     propose("cc_a", [ADD_HULL], [ann, eve]); // Eve is in the agent's copy, not pinned
     await refused("THRESHOLD", /1 owner approvals verify here; 2 are required/);
@@ -189,12 +200,12 @@ describe("config: changes approved in the dashboard", () => {
   it("a change to the nodes needs as many owners as the strictest action, as far as there are approvers, and can be cancelled for 60 seconds", async () => {
     policy({ thresholds: { update: 2 }, cancelSeconds: 10 });
     propose("cc_one", [ADD_HULL], [ann]);
-    now += 61_000;
+    await wait();
     expect((await run(["apply", "cc_one"])).text).to.match(/2 are required/);
-    now = START;
+    rewind();
     policy({ thresholds: { update: 2 }, cancelSeconds: 0 }, [ann]);
     propose("cc_one", [ADD_HULL], [ann], { cancelSeconds: 0 });
-    now += 59_000;
+    await wait(59_000);
     expect((await run(["apply", "cc_one"])).text).to.match(/owners can cancel until/);
     expect(result("cc_one")).to.deep.include({ code: "CANCEL_WINDOW", final: false });
     now += 2_000;
@@ -209,7 +220,7 @@ describe("config: changes approved in the dashboard", () => {
   it("follows the action windows of the policy file", async () => {
     policy({ actionWindows: { timezone: "UTC", windows: [{ days: ["Sat"], hours: "10:00-11:00" }] } });
     propose("cc_w", [DEBUG]);
-    now += 61_000;
+    await wait();
     const r = await run(["apply", "cc_w"]);
     expect(r.code).to.equal(1);
     expect(result("cc_w"), r.text).to.deep.include({ code: "OUTSIDE_WINDOW", final: false });
@@ -217,7 +228,7 @@ describe("config: changes approved in the dashboard", () => {
 
   it("refuses without a policy only root can write, or with one it does not understand", async () => {
     propose("cc_p", [DEBUG]);
-    now += 61_000;
+    await wait();
     const refused = async (reason: RegExp) => {
       const r = await run(["apply", "cc_p"]);
       expect(r.code).to.equal(1);
@@ -243,7 +254,7 @@ describe("config: changes approved in the dashboard", () => {
   });
 
   it("refuses links, files with a second name, files others can write and files over the limit", async () => {
-    now += 61_000;
+    await wait();
     const refused = async (reason: RegExp) => {
       const r = await run(["apply", "cc_f"]);
       expect(r.code).to.equal(1);
@@ -273,7 +284,7 @@ describe("config: changes approved in the dashboard", () => {
   it("refuses when the config changed after the approval, and when the same approval comes back", async () => {
     const first = propose("cc_1", [DEBUG]);
     propose("cc_2", [ADD_HULL]);
-    now += 61_000;
+    await wait();
     expect((await run(["apply"])).text).to.match(/name one: cc_1, cc_2/);
     expect((await run(["apply", "cc_1"])).code).to.equal(0);
     expect((await run(["pending"])).text).to.match(/cc_2 {2}cannot be applied: the config changed/);
@@ -294,22 +305,22 @@ describe("config: changes approved in the dashboard", () => {
     fs.writeFileSync(used, text);
     now = START - HOUR;
     propose("cc_3", [DEBUG]);
-    now += 61_000;
+    await wait();
     expect((await run(["apply", "cc_3"])).text).to.match(/set it right first/);
   });
 
   it("looks again after the question: a change cancelled meanwhile is not applied", async () => {
     propose("cc_q", [DEBUG]);
-    now += 61_000;
+    await wait();
     const r = await run(["apply", "cc_q"], { yes: false }, { interactive: true, confirm: async () => (fs.rmSync(file("cc_q")), true) });
     expect(r.code).to.equal(1);
     expect(r.text).to.match(/may have been cancelled/);
     expect(read("config.json").debug).to.not.equal(true);
   });
 
-  it("--dry-run and show-diff check everything and write nothing", async () => {
+  it("--dry-run and show-diff check everything and change nothing", async () => {
     propose("cc_d", [ADD_HULL]);
-    now += 61_000;
+    await wait();
     const files = () => fs.readdirSync(dir, { recursive: true }).sort();
     const before = files();
     for (const [args, options] of [[["apply", "cc_d"], { dryRun: true }], [["show-diff", "cc_d"], {}]] as const) {
@@ -318,9 +329,7 @@ describe("config: changes approved in the dashboard", () => {
       expect(r.text).to.match(/10\.0\.0\.14:5260/);
     }
     expect(files()).to.deep.equal(before);
-    now = START;
-    expect((await run(["apply", "cc_d"], { dryRun: true })).text).to.match(/owners can cancel until/);
-    expect(files()).to.deep.equal(before);
+    expect(read("config.json").neighbourhood).to.have.length(3);
   });
 
   it("stopped after any write, the same command finishes the change and the approval is used once", async () => {
@@ -333,9 +342,9 @@ describe("config: changes approved in the dashboard", () => {
     for (let stop = 1; ; stop++) {
       for (const f of [BACKUP_DIR, "owner"]) fs.rmSync(at(f), { recursive: true, force: true });
       fs.writeFileSync(at("config.json"), original);
-      now = START;
+      rewind();
       propose("cc_s", [ADD_HULL]);
-      now += 61_000;
+      await wait();
       // As if the process ended: nothing after this write is written, clean-up included
       let n = 0;
       module.rmSync = (f: string, o: any) => {
@@ -383,6 +392,75 @@ describe("config: changes approved in the dashboard", () => {
     expect(fs.existsSync(at(STATE_FILE))).to.equal(false);
   });
 
+  it("the cancel window also runs from when this host first saw the approval, whatever times the approval carries", async () => {
+    now = START + 2 * HOUR;
+    const old = new Date(START).toISOString();
+    propose("cc_w", [ADD_HULL], [ann, raj], { issuedAt: old, expiresAt: new Date(START + 24 * HOUR).toISOString() }, {}, { at: old });
+    const first = await run(["apply", "cc_w"]);
+    expect(first.code).to.equal(1);
+    expect(first.text).to.contain(`owners can cancel until ${new Date(now + 60_000).toISOString()}`);
+    now += 59_000;
+    expect((await run(["apply", "cc_w"])).text).to.match(/owners can cancel until/);
+    now += 1_000;
+    const r = await run(["apply", "cc_w"]);
+    expect(r.code, r.text).to.equal(0);
+  });
+
+  it("an approval withdrawn after this host saw it is not taken when its file comes back", async () => {
+    const doc = propose("cc_back", [ADD_HULL]);
+    await wait();
+    fs.rmSync(file("cc_back"));
+    expect((await run(["pending"])).text).to.match(/No approved change/);
+    fs.writeFileSync(file("cc_back"), JSON.stringify(doc));
+    const r = await run(["apply", "cc_back"]);
+    expect(r.code).to.equal(1);
+    expect(r.text).to.match(/cancelled this approval/);
+    expect(result("cc_back")).to.deep.include({ code: "REVOKED", final: true });
+    // Nor when it went while the question waited
+    const again = propose("cc_q", [ADD_HULL]);
+    await wait();
+    expect((await run(["apply", "cc_q"], { yes: false }, { interactive: true, confirm: async () => (fs.rmSync(file("cc_q")), true) })).code).to.equal(1);
+    fs.writeFileSync(file("cc_q"), JSON.stringify(again));
+    expect((await run(["apply", "cc_q"])).text).to.match(/cancelled this approval/);
+  });
+
+  it("remembers only approvals that verify", async () => {
+    propose("cc_bad", [ADD_HULL], [ann, eve]);
+    await run(["pending"]);
+    expect(fs.existsSync(at(`${BACKUP_DIR}/used-approvals.json`))).to.equal(false);
+  });
+
+  it("prints no control or bidirectional character from a file the agent wrote, and not much of it", async () => {
+    const odd = "\u001b[2J\u0007\u202e\u2066\u009b\r\nready";
+    const long = odd + "x".repeat(5000);
+    const seen: string[] = [];
+    const show = async (id: string) => {
+      for (const args of [["pending"], ["apply", id], ["apply", id, "json"]]) seen.push((await run(args.slice(0, 2), { json: args[2] === "json" })).text);
+      seen.push(JSON.stringify(result(id)));
+      fs.rmSync(file(id));
+      rewind();
+    };
+    propose("cc_a", [DEBUG], [ann], { state: long });
+    await show("cc_a");
+    propose("cc_a", [DEBUG], [ann], { action: long });
+    await show("cc_a");
+    propose("cc_a", [DEBUG], [ann], { issuedAt: "2026-12-23T12:00:00Z", expiresAt: `2026-12-24 (${odd})` });
+    await show("cc_a");
+    propose("cc_a", [{ ...DEBUG, [long]: 1 }], [ann]);
+    await show("cc_a");
+    propose("cc_a", [{ ...DEBUG, key: long }], [ann]);
+    await show("cc_a");
+    propose("cc_a", [{ op: "neighbour.add", host: "10.0.0.14", port: 5260, identity: { type: long, public: "x" } }], [ann]);
+    await show("cc_a");
+    fs.writeFileSync(file("cc_a"), `{"change": ${long}`);
+    await show("cc_a");
+    for (const text of seen) {
+      expect(text).to.not.match(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/);
+      expect(text).to.not.match(/^ready/m);
+      expect(text.length).to.be.lessThan(1500);
+    }
+  });
+
   it("records a change made at the host and a rollback for the dashboard", async () => {
     fs.writeFileSync(at("change.json"), JSON.stringify({ v: 1, kind: "activeledger.config-change", ops: [DEBUG] }), { mode: 0o600 });
     expect((await run(["apply"], { local: "change.json" })).code).to.equal(0);
@@ -391,11 +469,20 @@ describe("config: changes approved in the dashboard", () => {
     expect(all.map((r) => [r.source, r.outcome])).to.deep.equal([["local", "applied"], ["rollback", "rolled-back"]]);
   });
 
-  it("activeagent approver-pin prints the pins the policy file takes", () => {
+  it("activeagent approver-pin prints one pin for the policy file and what to confirm with its owner", () => {
     const agent = path.join(__dirname, "../packages/agent/lib/index.js");
-    const pins = (...args: string[]) => spawnSync(process.execPath, [agent, "approver-pin", "--passkeys", path.join(host, "share", "passkeys.json"), ...args], { encoding: "utf8" });
-    expect(pins("--credential", raj.id).stdout.trim().split("\n").map((l) => JSON.parse(l))).to.deep.equal([raj.approver()]);
-    expect(pins().stdout.trim().split("\n")).to.have.length(3);
-    expect(pins("--credential", "none").status).to.equal(1);
+    const store = path.join(host, "share", "passkeys.json");
+    const pin = (...args: string[]) => spawnSync(process.execPath, [agent, "approver-pin", "--passkeys", store, ...args], { encoding: "utf8" });
+    const r = pin("--credential", raj.id);
+    expect(JSON.parse(r.stdout)).to.deep.equal(raj.approver());
+    expect(r.stderr).to.contain(raj.id).and.contain(raj.keyHash).and.match(/confirm with the owner, not through this dashboard/).and.not.match(/Warning/);
+    // One line at a time, named by the administrator
+    expect(pin().status).to.equal(2);
+    expect(pin("--credential", "none").status).to.equal(1);
+    const doc = JSON.parse(fs.readFileSync(store, "utf8"));
+    doc.owners[1].credentials.push(eve.owner().credentials[0]);
+    doc.owners.pop();
+    fs.writeFileSync(store, JSON.stringify(doc));
+    expect(pin("--credential", eve.id).stderr).to.match(/has 2 passkeys/).and.match(/differs from keyHash/);
   });
 });
