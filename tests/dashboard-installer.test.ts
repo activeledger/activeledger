@@ -59,7 +59,7 @@ const SHIMS: Record<string, string> = {
   -u) echo "\${SHIM_UID:-0}" ;;
   "-u root"|"-u activeledger") echo "$REAL_UID" ;;
   "-gn activeledger") echo nodegrp ;;
-  "-u al-agent") [ -f "$SHIM_STATE/al-agent" ] && echo "$REAL_UID" || exit 1 ;;
+  "-u al-agent") [ -f "$SHIM_STATE/al-agent" ] && echo "\${SHIM_AGENT_UID:-$REAL_UID}" || exit 1 ;;
   "-Gn al-agent") [ -f "$SHIM_STATE/al-agent" ] && echo al-agent || exit 1 ;;
   *) exit 1 ;;
 esac`,
@@ -71,7 +71,7 @@ esac`,
 esac`,
   useradd: `touch "$SHIM_STATE/al-agent"`,
   groupadd: `:`,
-  userdel: `rm -f "$SHIM_STATE/al-agent"`,
+  userdel: `[ -z "\${SHIM_USERDEL_FAILS:-}" ] || exit 8; rm -f "$SHIM_STATE/al-agent"`,
   systemctl: `case "$1" in
   is-enabled|is-active) [ -f "$SHIM_STATE/on-$3" ] ;;
   enable) touch "$SHIM_STATE/on-$3" ;;
@@ -420,6 +420,7 @@ describe("dashboard installer (install.sh)", function () {
     const manifest = fs.readFileSync(at("var/lib/activeledger/.dashboard-install/manifest"), "utf8").trim().split("\n");
     expect(manifest).to.have.members([
       "user al-agent",
+      "agent-dir /var/lib/activeledger/node/agent",
       "dir /etc/activeledger",
       "dir /var/lib/activeledger/agent-share",
       "dir /opt/activeledger",
@@ -673,6 +674,289 @@ describe("dashboard installer: no path can be swapped under it", function () {
     expect(r.status, r.err).to.equal(0);
     expect(r.out).to.include("fix dir /var/lib/activeledger/node/owner activeledger:al-agent 2750");
     expect(fs.statSync(at("var/lib/activeledger/node/owner")).mode & 0o7777).to.equal(0o2750);
+  });
+});
+
+describe("dashboard installer: running it again, and removing it", function () {
+  this.timeout(60000);
+  const AGENT = "etc/activeledger/agent.json";
+  const FOLDER = "var/lib/activeledger/node/agent";
+  const MARK = `${FOLDER}/.kept-by-uninstall`;
+  const world = () => {
+    const w = makeWorld();
+    const s = stamp(w);
+    expect(s.status, s.err).to.equal(0);
+    const script = path.join(s.dir, "activeledger-dashboard-install.sh");
+    const at = (p: string) => path.join(w.root, p);
+    const cfg = baseConfig();
+    cfg.components = ["agent"];
+    cfg.updates = null;
+    const go = (extra: string[] = [], env: Record<string, string> = {}) => {
+      const c = encode(cfg);
+      return w.run(script, ["--config", c.b64, "--config-sha256", c.sha, ...extra], env);
+    };
+    // Every owner change node makes, with its real path
+    const chowns = path.join(w.tmp, "chowns.log");
+    const hook = path.join(w.tmp, "hook.cjs");
+    fs.writeFileSync(
+      hook,
+      `const fs = require("fs"), path = require("path");
+const log = (p, u, g) => fs.appendFileSync(${JSON.stringify(chowns)}, p + " " + u + ":" + g + "\\n");
+const f = fs.fchownSync, l = fs.lchownSync, fst = fs.fstatSync, lst = fs.lstatSync;
+// Owners the test gives to some paths, as only root could
+const uids = JSON.parse(process.env.SHIM_UIDS || "{}");
+const as = (p, s) => { if (p in uids) s.uid = uids[p]; return s; };
+fs.fstatSync = (fd, ...o) => { let p = ""; try { p = fs.readlinkSync("/proc/self/fd/" + fd); } catch {} return as(p, fst(fd, ...o)); };
+fs.lstatSync = (p, ...o) => { const s = lst(p, ...o), q = String(p); return q.startsWith("/proc/self/fd/") ? as(path.join(fs.readlinkSync(path.dirname(q)), path.basename(q)), s) : s; };
+fs.fchownSync = (fd, u, g) => { log(fs.readlinkSync("/proc/self/fd/" + fd), u, g); f(fd, u, g); };
+fs.lchownSync = (p, u, g) => { const q = String(p); log(path.join(fs.realpathSync(path.dirname(q)), path.basename(q)), u, g); l(p, u, g); };`,
+    );
+    const env = { NODE_OPTIONS: `--require ${hook}` };
+    const changed = () => {
+      const lines = fs.existsSync(chowns) ? fs.readFileSync(chowns, "utf8").trim().split("\n") : [];
+      fs.rmSync(chowns, { force: true });
+      return lines.map((x) => path.relative(fs.realpathSync(at(FOLDER)), x.split(" ")[0]) || ".");
+    };
+    const uninstall = (extra: string[] = [], more: Record<string, string> = {}) => w.run(script, ["--uninstall", ...extra], { ...env, ...more });
+    /** al-agent as user 4242, owning these paths of agent/, and others as given */
+    const owned = (mine: string[], others: Record<string, number> = {}) => {
+      const real = (p: string) => path.join(fs.realpathSync(at(FOLDER)), p);
+      const uids = Object.fromEntries([...mine.map((p) => [real(p), 4242]), ...Object.entries(others).map(([p, u]) => [real(p), u])]);
+      return { SHIM_AGENT_UID: "4242", SHIM_UIDS: JSON.stringify(uids) };
+    };
+    return { w, at, cfg, go, env, changed, uninstall, owned, read: (p: string) => JSON.parse(fs.readFileSync(at(p), "utf8")) };
+  };
+  /** An install whose agent/ holds a local CA, a link and a folder in a folder */
+  const installed = () => {
+    const x = world();
+    const r = x.go();
+    expect(r.status, r.err).to.equal(0);
+    fs.mkdirSync(x.at(`${FOLDER}/tls`), { mode: 0o700 });
+    fs.writeFileSync(x.at(`${FOLDER}/tls/ca.key`), "key", { mode: 0o600 });
+    fs.writeFileSync(x.at(`${FOLDER}/audit.jsonl`), "{}\n");
+    const outside = path.join(x.w.tmp, "outside");
+    fs.mkdirSync(outside);
+    fs.writeFileSync(path.join(outside, "file"), "x");
+    fs.symlinkSync(outside, x.at(`${FOLDER}/link`));
+    return x;
+  };
+  const ALL = [".", "audit.jsonl", "link", "tls", "tls/ca.key"];
+
+  it("keeps allowFrom, trustedProxies and stricter thresholds, and names the settings the new file does not carry", () => {
+    const { at, go, cfg, read } = world();
+    expect(go().status).to.equal(0);
+    const own = { ...read(AGENT), allowFrom: ["10.0.0.0/24"], trustedProxies: ["127.0.0.1"], approvalCancelSeconds: 300, requestBurst: 80 };
+    own.approvalThresholds = { rollback: 3, update: 1, "owner.roles": 2 };
+    own.tls = { ...own.tls, caKey: "discard", dir: "agent/tls" };
+    fs.writeFileSync(at(AGENT), JSON.stringify(own));
+    cfg.thresholds = "two";
+    const before = fs.readFileSync(at(AGENT), "utf8");
+    const dry = go(["--dry-run"]);
+    expect(dry.err).to.include("leaves them out: approvalCancelSeconds, requestBurst, tls.caKey, tls.dir.");
+    expect(fs.readFileSync(at(AGENT), "utf8")).to.equal(before);
+    const r = go();
+    expect(r.status, r.err).to.equal(0);
+    expect(r.err).to.include("leaves them out: approvalCancelSeconds, requestBurst, tls.caKey, tls.dir.");
+    expect(r.out).to.include("Kept from the existing /etc/activeledger/agent.json: approvalThresholds.rollback (3), approvalThresholds.owner.roles (2), allowFrom, trustedProxies");
+    const now = read(AGENT);
+    expect(now).to.deep.include({ allowFrom: ["10.0.0.0/24"], trustedProxies: ["127.0.0.1"] });
+    const thresholds = { update: 2, rollback: 3, "build.raise": 2, "config.change": 2, "owner.roles": 2 };
+    expect(now.approvalThresholds).to.deep.equal(thresholds);
+    // The policy of config changes says the same
+    expect(read("etc/activeledger/config-policy.json").approvals.thresholds).to.deep.equal(thresholds);
+    const again = go();
+    expect(again.out).to.include("Everything was already in place");
+    expect(again.err).to.not.include("leaves them out");
+    // Choosing one owner lowers none
+    cfg.thresholds = "one";
+    expect(go().status).to.equal(0);
+    expect(read(AGENT).approvalThresholds).to.deep.equal(thresholds);
+  });
+
+  it("stops before it changes anything when agent.json cannot be read", () => {
+    for (const text of ["{", "[]", '{"allowFrom":"10.0.0.1"}', '{"approvalThresholds":{"update":"2"}}']) {
+      const { w, at, go } = world();
+      fs.mkdirSync(at("etc/activeledger"));
+      fs.writeFileSync(at(AGENT), text);
+      const before = snapshot(at("etc"));
+      const r = go();
+      expect(r.status, text).to.equal(1);
+      expect(r.err).to.include("/etc/activeledger/agent.json cannot be read, so its settings would be lost").and.include("Nothing was changed");
+      expect(snapshot(at("etc"))).to.deep.equal(before);
+      expect(fs.existsSync(at(FOLDER))).to.equal(false);
+      expect(fs.existsSync(path.join(w.state, "al-agent"))).to.equal(false);
+    }
+  });
+
+  it("gives the kept agent folder to root before it removes the user, and a new install gives it back", () => {
+    const { w, at, go, env, changed, uninstall } = installed();
+    const before = snapshot(w.root);
+    const dry = uninstall(["--dry-run"]);
+    expect(dry.out).to.include("would give /var/lib/activeledger/node/agent and everything in it to root");
+    expect(snapshot(w.root)).to.deep.equal(before);
+    expect(changed()).to.deep.equal([]);
+
+    const u = uninstall();
+    expect(u.status, u.err).to.equal(0);
+    expect(u.out.indexOf("everything in it to root")).to.be.within(0, u.out.indexOf("remove user al-agent"));
+    expect(u.out).to.include("agent/tls/ca.key").and.include("remove the CA from each device");
+    // The top folder first; the link itself, never what it leads to
+    const taken = changed();
+    expect(taken[0]).to.equal(".");
+    expect(taken).to.have.members(ALL);
+    expect(fs.existsSync(at(MARK))).to.equal(true);
+    expect(fs.statSync(at(FOLDER)).mode & 0o7777).to.equal(0o700);
+    expect(fs.existsSync(path.join(w.state, "al-agent"))).to.equal(false);
+
+    const plan = go(["--dry-run"], env);
+    expect(plan.out).to.include("would give /var/lib/activeledger/node/agent and everything in it back to al-agent");
+    expect(changed()).to.deep.equal([]);
+    const r = go([], env);
+    expect(r.status, r.err).to.equal(0);
+    const given = changed().filter((p) => !p.startsWith(".."));
+    expect(given.at(-1)).to.equal(".");
+    expect(given).to.have.members(ALL);
+    expect(fs.existsSync(at(MARK))).to.equal(false);
+    expect(fs.readFileSync(at(`${FOLDER}/tls/ca.key`), "utf8")).to.equal("key");
+    expect(go().out).to.include("Everything was already in place");
+  });
+
+  it("keeps the user when the folder cannot be given to root, and finishes when run again", () => {
+    const { w, at, uninstall } = installed();
+    const extra = path.join(w.tmp, "extra");
+    fs.linkSync(at(`${FOLDER}/tls/ca.key`), extra);
+    const u = uninstall();
+    expect(u.status, u.err).to.equal(0);
+    expect(u.err).to.include("node/agent/tls/ca.key has other hard links; refused").and.include("al-agent is kept");
+    expect(u.out).to.not.include("remove user al-agent");
+    expect(fs.existsSync(path.join(w.state, "al-agent"))).to.equal(true);
+    fs.unlinkSync(extra);
+    const again = uninstall();
+    expect(again.status, again.err).to.equal(0);
+    expect(again.out).to.include("remove user al-agent");
+    expect(fs.existsSync(path.join(w.state, "al-agent"))).to.equal(false);
+    expect(uninstall().out).to.include("nothing is removed");
+  });
+
+  it("takes only a folder and entries that belong to al-agent, changing nothing when it refuses, and closes the folders in it to group and others", () => {
+    const mine = ["", "tls", "tls/ca.key", "audit.jsonl", "link"];
+    const ok = installed();
+    fs.chmodSync(ok.at(`${FOLDER}/tls`), 0o777);
+    const u = ok.uninstall([], ok.owned(mine));
+    expect(u.out, u.err).to.include("remove user al-agent");
+    expect(ok.changed()).to.have.members(ALL);
+    expect(fs.statSync(ok.at(`${FOLDER}/tls`)).mode & 0o7777).to.equal(0o755);
+
+    for (const [other, re] of [["", /node\/agent does not belong to al-agent/], ["tls", /agent\/tls does not belong/], ["tls/ca.key", /ca\.key does not belong/], ["link", /agent\/link does not belong/]] as [string, RegExp][]) {
+      const x = installed();
+      const r = x.uninstall([], x.owned(mine, { [other]: 5353 }));
+      expect(r.err).to.match(re).and.include("al-agent is kept");
+      expect(x.changed()).to.deep.equal([]);
+      expect(fs.existsSync(x.at(MARK))).to.equal(false);
+      expect(fs.existsSync(path.join(x.w.state, "al-agent"))).to.equal(true);
+    }
+    // One of root's is refused each time, not only the first
+    const x = installed();
+    for (const _ of [1, 2]) expect(x.uninstall([], x.owned(mine.filter((p) => p !== "tls/ca.key"))).err).to.include("ca.key does not belong to al-agent; refused");
+    expect(x.changed()).to.deep.equal([]);
+  });
+
+  it("takes names that are not UTF-8 or not printable, and prints none of their control characters", () => {
+    const x = installed();
+    const raw = Buffer.concat([Buffer.from(x.at(`${FOLDER}/`)), Buffer.from([0x61, 0xff, 0x1b, 0x07, 0x62])]);
+    fs.writeFileSync(raw, "x");
+    const extra = path.join(x.w.tmp, "extra");
+    fs.linkSync(raw, extra);
+    const r = x.uninstall();
+    expect(r.err).to.include("node/agent/a???b has other hard links; refused");
+    expect(r.err).to.not.include("\x1b");
+    fs.unlinkSync(extra);
+    expect(x.uninstall().out).to.include("remove user al-agent");
+    expect(x.changed()).to.have.length(ALL.length + 1);
+    expect(x.go([], x.env).status).to.equal(0);
+    expect(fs.readFileSync(raw, "utf8")).to.equal("x");
+  });
+
+  it("moves aside a folder that has the marker's name", () => {
+    const x = installed();
+    fs.mkdirSync(x.at(`${MARK}/sub`), { recursive: true });
+    const u = x.uninstall();
+    expect(u.out, u.err).to.include("remove user al-agent");
+    expect(fs.statSync(x.at(MARK)).isFile()).to.equal(true);
+    expect(fs.readdirSync(x.at(FOLDER)).filter((n) => n.startsWith(".kept-by-uninstall-"))).to.have.length(1);
+  });
+
+  it("checks inside a folder that has the marker's name before it changes anything", () => {
+    const x = installed();
+    fs.mkdirSync(x.at(MARK), { recursive: true });
+    fs.writeFileSync(x.at(`${MARK}/held`), "x");
+    fs.linkSync(x.at(`${MARK}/held`), path.join(x.w.tmp, "held"));
+    for (const _ of [1, 2]) expect(x.uninstall().err).to.include("held has other hard links; refused");
+    expect(x.changed()).to.deep.equal([]);
+    expect(fs.statSync(x.at(MARK)).isDirectory()).to.equal(true);
+  });
+
+  it("can be run again when the user could not be removed", () => {
+    const x = installed();
+    const u = x.uninstall([], { SHIM_USERDEL_FAILS: "1" });
+    expect(u.status, u.err).to.equal(0);
+    expect(u.err).to.include("userdel al-agent failed, so the user is kept");
+    const again = x.uninstall();
+    expect(again.out, again.err).to.include("remove user al-agent");
+    expect(fs.existsSync(path.join(x.w.state, "al-agent"))).to.equal(false);
+    expect(x.uninstall().out).to.include("nothing is removed");
+  });
+
+  it("takes a folder that is root's only with the uninstall's own marker in it", () => {
+    const x = installed();
+    const plain = x.uninstall([], x.owned([]));
+    expect(plain.err).to.include("was not left by an uninstall; refused").and.include("al-agent is kept");
+    expect(x.changed()).to.deep.equal([]);
+    fs.writeFileSync(x.at(MARK), "");
+    // Not root's marker
+    expect(x.uninstall([], x.owned([".kept-by-uninstall"])).err).to.include("was not left by an uninstall; refused");
+    // A run that stopped half way
+    const resumed = x.uninstall([], x.owned(["audit.jsonl", "link"]));
+    expect(resumed.out, resumed.err).to.include("remove user al-agent");
+    expect(x.changed()).to.have.members(ALL);
+  });
+
+  it("gives back only a marked folder whose entries belong to root or al-agent", () => {
+    const x = installed();
+    expect(x.uninstall().status).to.equal(0);
+    const other = x.go([], { ...x.env, SHIM_UIDS: x.owned([], { "tls/ca.key": 5353 }).SHIM_UIDS });
+    expect(other.status).to.equal(1);
+    expect(other.err).to.include("ca.key belongs to neither al-agent nor root; refused");
+    expect(fs.existsSync(x.at(MARK))).to.equal(true);
+    const mark = x.go([], { ...x.env, SHIM_UIDS: x.owned([], { ".kept-by-uninstall": 5353 }).SHIM_UIDS });
+    expect(mark.status).to.equal(1);
+    expect(mark.err).to.include("was not left by an uninstall; refused");
+    const r = x.go([], x.env);
+    expect(r.status, r.err).to.equal(0);
+    expect(fs.existsSync(x.at(MARK))).to.equal(false);
+  });
+
+  it("leaves the folder as it is when al-agent is gone already", () => {
+    const x = installed();
+    fs.rmSync(path.join(x.w.state, "al-agent"));
+    const u = x.uninstall();
+    expect(u.status, u.err).to.equal(0);
+    expect(u.err).to.include("al-agent is gone already");
+    expect(x.changed()).to.deep.equal([]);
+  });
+
+  it("finds the agent folder from agent.json when the manifest does not name it, and keeps the user when neither does", () => {
+    for (const readable of [true, false]) {
+      const { w, at, uninstall } = installed();
+      const mf = at("var/lib/activeledger/.dashboard-install/manifest");
+      fs.writeFileSync(mf, fs.readFileSync(mf, "utf8").replace(/^agent-dir .*\n/m, ""));
+      if (!readable) fs.writeFileSync(at(AGENT), "{");
+      const u = uninstall();
+      expect(u.status, u.err).to.equal(0);
+      expect(fs.existsSync(at(MARK))).to.equal(readable);
+      expect(fs.existsSync(path.join(w.state, "al-agent"))).to.equal(!readable);
+      if (!readable) expect(u.err).to.include("al-agent is kept");
+    }
   });
 });
 

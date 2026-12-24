@@ -146,7 +146,7 @@ $("owner-edit-save").addEventListener("click", async () => {
     target: o.label,
     params: { keyHash: o.keyHash, roles, before: roleNames(o.roles), after: roleNames(["read", ...roles]) },
     title: `Approve: change ${o.label}'s roles`,
-    risk: "Takes effect on the owner's next request. Taking a role away here does not unpin a passkey on the host: also remove it from update.json or config-policy.json there if it should no longer approve.",
+    risk: "Takes effect on the owner's next request. Without the Owners role, open invites they began or ran are revoked. Taking a role away here does not unpin a passkey on the host: also remove it from update.json or config-policy.json there if it should no longer approve.",
     undo: "Change the roles again.",
   });
   if (await applyIfReady(a)) ownersMsg("Roles changed.", "ok");
@@ -161,7 +161,7 @@ $("owner-edit-remove").addEventListener("click", async () => {
     target: o.label,
     params: { keyHash: o.keyHash },
     title: `Approve: remove ${o.label}`,
-    risk: "Their passkey stops working at once and their sessions end. If this passkey is pinned on the host (update.json or config-policy.json), also remove it there.",
+    risk: "Their passkey stops working at once, their sessions end, and open invites they began or ran are revoked. If this passkey is pinned on the host (update.json or config-policy.json), also remove it there.",
     undo: "Invite them again; they make a new passkey.",
   });
   if (await applyIfReady(a)) ownersMsg(`${o.label} removed.`, "ok");

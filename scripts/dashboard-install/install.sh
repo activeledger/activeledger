@@ -202,6 +202,95 @@ fix_obj() {
   node -e "$FIXJS" "$1" "$fo_u" "$fo_g" "$4" "$5" "$6"
 }
 
+# Gives a whole folder to another owner. take: to root, from the top down, so
+# each folder is closed to its old owner before its entries are read; leaves
+# KEPT_MARK in it. give: back again, from the bottom up, with the top folder
+# last, so the new owner reaches nothing before it is done. Entries are reached
+# through the open handle of their folder, never by a path from the top, and
+# links are not followed. take needs every entry to belong to al-agent, and
+# only when it takes up a run that stopped (the top folder is root's, with
+# KEPT_MARK) also root's; give needs al-agent or root. A file with other hard
+# links is refused. Folders in it lose write access for group and others.
+# Either can be run again after it stopped half way.
+# path uid gid take|give
+KEPT_MARK=.kept-by-uninstall
+TREEJS='
+const fs = require("fs"), C = fs.constants;
+const [p, u, g, way, mark, ag] = process.argv.slice(1), uid = Number(u), gid = Number(g), take = way === "take";
+const root = Number(process.env.AL_ROOT_UID), agent = Number(ag);
+const top = p.slice((process.env.AL_ROOT_PREFIX || "").length);
+const die = (s) => { process.stderr.write("activeledger installer: " + s.replace(/[^ -~]/g, "?") + "; refused\n"); process.exit(3); };
+process.on("uncaughtException", (e) => die(top + " could not be given to another owner (" + (e.code || e.message) + ")"));
+const open = (at, name) => {
+  try { return fs.openSync(at, C.O_RDONLY | C.O_NOFOLLOW | C.O_DIRECTORY | C.O_NONBLOCK); }
+  catch (e) { die(name + " cannot be opened safely as a folder (" + e.code + ")"); }
+};
+const fd = open(p, top), dir = "/proc/self/fd/" + fd, markAt = dir + "/" + mark, a = fs.fstatSync(fd);
+const marked = () => {
+  try { const s = fs.lstatSync(markAt); return s.isFile() && s.uid === root && s.nlink === 1; } catch { return false; }
+};
+// Anything else of that name is moved aside, and handled as every other entry
+const putMark = () => {
+  try { fs.renameSync(markAt, markAt + "-" + Date.now()); } catch (e) { if (e.code !== "ENOENT") throw e; }
+  fs.writeFileSync(markAt, "Given to root by the dashboard uninstall. The installer gives this folder back to al-agent.\n", { flag: "wx", mode: 0o600 });
+};
+const resumed = a.uid === root && marked();
+const known = (s, name) => {
+  if (s.uid === agent || (s.uid === root && (resumed || !take))) return;
+  die(name + (take && !resumed ? " does not belong to al-agent" : " belongs to neither al-agent nor root"));
+};
+// Names are bytes, not always UTF-8. change false: only checks
+const walk = (at, name, change) => {
+  for (const n of fs.readdirSync(at, { encoding: "buffer" })) {
+    const e = Buffer.concat([Buffer.from(at + "/"), n]), called = name + "/" + n;
+    if (name === top && String(n) === mark && marked()) continue;
+    const s = fs.lstatSync(e);
+    if (s.isDirectory()) {
+      const d = open(e, called), o = fs.fstatSync(d);
+      known(o, called);
+      if (change && take) fs.fchownSync(d, uid, gid);
+      if (change) fs.fchmodSync(d, o.mode & 0o7755);
+      walk("/proc/self/fd/" + d, called, change);
+      if (change && !take) fs.fchownSync(d, uid, gid);
+      fs.closeSync(d);
+    } else {
+      known(s, called);
+      if (s.nlink !== 1) die(called + " has other hard links");
+      if (change) fs.lchownSync(e, uid, gid);
+    }
+  }
+};
+if (take) {
+  if (a.uid === root && a.uid !== agent && !resumed) die(top + " is owned by root and was not left by an uninstall");
+  known(a, top);
+  // All of it is checked first, so a refusal changes nothing; and again as each entry is changed
+  walk(dir, top, false);
+  // Written first, so a run that stops after the next line can be taken up again
+  if (!marked()) putMark();
+  fs.fchownSync(fd, uid, gid);
+  fs.fchmodSync(fd, 0o700);
+  if (!marked()) putMark();
+  walk(dir, top, true);
+} else {
+  if (a.uid !== root) die(top + " is not owned by root");
+  if (!marked()) die(top + " was not left by an uninstall");
+  walk(dir, top, false);
+  walk(dir, top, true);
+  fs.rmSync(markAt);
+  fs.fchmodSync(fd, 0o700);
+  fs.fchownSync(fd, uid, gid);
+}
+let c;
+try { c = fs.lstatSync(p); } catch { die(top + " was moved while it was changed"); }
+if (c.dev !== a.dev || c.ino !== a.ino) die(top + " was replaced while it was changed");
+'
+own_tree() {
+  ot_u=$(uid_of "$2"); ot_g=$(gid_of "$3")
+  ot_a=$(uid_of al-agent)
+  [ -n "$ot_u" ] && [ -n "$ot_g" ] && [ -n "$ot_a" ] || die "$1: unknown user $2 or group $3"
+  node -e "$TREEJS" "$1" "$ot_u" "$ot_g" "$4" "$KEPT_MARK" "$ot_a"
+}
+
 # path owner group mode record(1/0) tree(root|node)
 ensure_dir() {
   ed_t="$P$1"
@@ -292,7 +381,7 @@ if [ "$MODE" = uninstall ]; then
   fi
   cp "$MF" "$WORK/m"
   logline "+ $(ts) uninstall start"
-  units= ; files= ; dirs= ; pkgs= ; user=
+  units= ; files= ; dirs= ; pkgs= ; user= ; agents= ; undone=0
   while IFS= read -r ml; do
     case $ml in
       "file /etc/systemd/system/activeagent.service"|"file /etc/systemd/system/activeagent.socket"|"file /etc/systemd/system/activeupdate.service")
@@ -303,9 +392,19 @@ if [ "$MODE" = uninstall ]; then
         dirs="${ml#dir } $dirs" ;;
       "npm @activeledger/activeagent"|"npm @activeledger/activeupdate") pkgs="$pkgs ${ml#npm }" ;;
       "user al-agent") user=al-agent ;;
+      "agent-dir /"*[!A-Za-z0-9._/-]*) warn "manifest line not understood, left alone: $ml" ;;
+      "agent-dir /"*"/agent") agents="$agents ${ml#agent-dir }" ;;
       *) warn "manifest line not understood, left alone: $ml" ;;
     esac
   done < "$WORK/m"
+  # A manifest from before the agent's folder was recorded: agent.json names it, and is read before it is removed
+  if [ -n "$user" ] && [ -z "$agents" ] && in_manifest "file /etc/activeledger/agent.json"; then
+    ud=$(node -e '
+const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).nodeDir;
+if (typeof d !== "string" || !/^\/[A-Za-z0-9._\/-]+$/.test(d) || d.split("/").includes("..")) process.exit(1);
+process.stdout.write(d + "/agent");' "$P/etc/activeledger/agent.json" 2>/dev/null) || ud=
+    if [ -n "$ud" ]; then agents=" $ud"; else user=; warn "cannot tell from /etc/activeledger/agent.json where the agent's folder is, so al-agent is kept: give that folder to root, then remove the user yourself"; fi
+  fi
   for u in $units; do
     step "stop and disable unit $u"
     [ "$DRY" = 1 ] || systemctl disable --now "$u" || warn "could not stop $u"
@@ -332,8 +431,30 @@ if [ "$MODE" = uninstall ]; then
       [ "$DRY" = 1 ] || npm --userconfig /dev/null --registry https://registry.npmjs.org/ uninstall -g --ignore-scripts "$p" || warn "npm uninstall $p from $np_other failed"
     fi
   done
+  if [ -n "$user" ] && [ -z "$(uid_of al-agent)" ]; then
+    warn "the user al-agent is gone already, so the kept agent/ folder is left as it is: give it to root yourself"
+    user=
+  fi
+  # The kept agent/ folder belongs to root before its user is removed
+  if [ -n "$user" ]; then
+    for a in $agents; do
+      [ -e "$P$a" ] || [ -L "$P$a" ] || continue
+      step "give $a and everything in it to root"
+      [ "$DRY" = 1 ] || (check_parents "${a%/*}"; [ ! -L "$P${a%/*}" ] || die "${a%/*} is a symbolic link; refused"; own_tree "$P$a" root root take) || { undone=1; warn "$a was not given to root, so al-agent is kept: correct what is named above, then run --uninstall again"; }
+    done
+    if [ "$undone" = 0 ]; then
+      step "remove user al-agent"
+      [ "$DRY" = 1 ] || userdel al-agent || { undone=1; warn "userdel al-agent failed, so the user is kept: run --uninstall again when nothing runs as al-agent"; }
+    fi
+  fi
   if [ "$DRY" = 0 ]; then
     rm -f "$MF"
+    if [ "$undone" = 1 ]; then
+      # What the next --uninstall has left to do
+      for a in $agents; do printf 'agent-dir %s\n' "$a" >> "$MF"; done
+      echo "user al-agent" >> "$MF"
+      ! grep -qxF "dir /var/lib/activeledger" "$WORK/m" || echo "dir /var/lib/activeledger" >> "$MF"
+    fi
     rmdir "$MDIR" 2>/dev/null || true
   fi
   for d in $dirs; do
@@ -346,13 +467,13 @@ if [ "$MODE" = uninstall ]; then
       fi
     fi
   done
-  if [ -n "$user" ]; then
-    step "remove user al-agent"
-    [ "$DRY" = 1 ] || userdel al-agent || warn "userdel al-agent failed"
-  fi
   say "Kept: the node's folder and everything in it (owner/, agent/ with the audit log and passkeys),"
   say "the contents of the updater's state folder, .bak- copies of replaced files, the install log,"
   say "and anything this installer did not make."
+  if [ -n "$user" ] && [ "$undone" = 0 ]; then say "agent/ belongs to root now; installing again gives it back to al-agent."; fi
+  say "If the agent made a local CA, its private key is kept too, in agent/tls/ca.key in the node's folder. It can sign"
+  say "certificates for this node's names that your devices trust. If you will not install again, delete that file and"
+  say "remove the CA from each device; otherwise leave it, and a new install goes on using it."
   logline "+ $(ts) uninstall done"
   exit 0
 fi
@@ -723,6 +844,47 @@ if [ "$SETUP" = 1 ]; then
   fi
 fi
 
+# An earlier agent.json's allowFrom, trustedProxies and stricter thresholds are
+# kept. Its other settings that this config does not carry are named, as the
+# new file leaves them out. Before anything is changed
+AGENT_JSON=/etc/activeledger/agent.json
+if [ "$WANT_AGENT" = 1 ] && { [ -e "$P$AGENT_JSON" ] || [ -L "$P$AGENT_JSON" ]; }; then
+  [ ! -L "$P$AGENT_JSON" ] || die "$AGENT_JSON is a symbolic link; refused"
+  if [ "$DRY" = 1 ] && [ ! -r "$P$AGENT_JSON" ]; then
+    warn "cannot read $AGENT_JSON as this user, so this dry run does not show what a real run keeps from it"
+  else
+    node -e '
+const fs = require("fs"), [old, dir] = process.argv.slice(1);
+const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+const read = (f) => JSON.parse(fs.readFileSync(f, "utf8"));
+const write = (name, v) => fs.writeFileSync(dir + "/" + name, JSON.stringify(v, null, 2) + "\n");
+const was = read(old), now = read(dir + "/agent.json"), policy = read(dir + "/config-policy.json");
+if (!isObj(was)) process.exit(1);
+const kept = [], old1 = was.approvalThresholds ?? {};
+if (!isObj(old1) || !Object.values(old1).every((n) => Number.isInteger(n) && n >= 1)) process.exit(1);
+for (const [k, n] of Object.entries(old1)) {
+  if (n > (now.approvalThresholds[k] ?? 1)) kept.push("approvalThresholds." + k + " (" + n + ")");
+  now.approvalThresholds[k] = Math.max(n, now.approvalThresholds[k] ?? 1);
+}
+for (const k of ["allowFrom", "trustedProxies"]) {
+  if (was[k] === undefined) continue;
+  if (!Array.isArray(was[k])) process.exit(1);
+  now[k] = was[k];
+  if (was[k].length) kept.push(k);
+}
+const left = Object.keys(was).filter((k) => !(k in now));
+if (isObj(was.tls)) left.push(...Object.keys(was.tls).filter((k) => !(k in now.tls)).map((k) => "tls." + k));
+policy.approvals.thresholds = now.approvalThresholds;
+write("agent.json", now);
+write("config-policy.json", policy);
+const names = (l) => l.join(", ").replace(/[^ -~]/g, "?");
+fs.writeFileSync(dir + "/agent-kept", names(kept));
+fs.writeFileSync(dir + "/agent-left", names(left));' "$P$AGENT_JSON" "$S" 2>/dev/null || die "$AGENT_JSON cannot be read, so its settings would be lost: correct it or move it away, then run this again. Nothing was changed"
+    [ ! -s "$S/agent-kept" ] || say "Kept from the existing $AGENT_JSON: $(cat "$S/agent-kept")"
+    [ ! -s "$S/agent-left" ] || warn "the existing $AGENT_JSON has settings this config does not carry, and the new file leaves them out: $(cat "$S/agent-left"). The old file is kept beside it as agent.json.bak-<time>: add back the settings you still need, then restart activeagent"
+  fi
+fi
+
 # An earlier policy's approvers and action windows are kept: only the
 # administrator changes them. Of its thresholds and cancel time and this
 # config's, the stricter is kept, so no re-run lowers one. Before anything is changed
@@ -773,7 +935,16 @@ fi
 make_manifest_dir
 if [ "$WANT_AGENT" = 1 ]; then
   ensure_dir "$NODE_DIR/owner" "$NODE_USER" al-agent 2750 0 node
-  ensure_dir "$NODE_DIR/agent" al-agent al-agent 0700 0 node
+  ag="$P$NODE_DIR/agent"; give_back=0
+  manifest_add "agent-dir $NODE_DIR/agent"
+  if [ ! -L "$ag" ] && [ -d "$ag" ] && [ "$(stat -c %u -- "$ag")" = "$ROOT_UID" ] && [ -f "$ag/$KEPT_MARK" ]; then
+    check_node_dir
+    give_back=1
+    step "give $NODE_DIR/agent and everything in it back to al-agent (an uninstall gave it to root)"
+    [ "$DRY" = 1 ] || own_tree "$ag" al-agent al-agent give || die "$NODE_DIR/agent was not given back to al-agent"
+  fi
+  # A dry run has not given it back
+  [ "$DRY$give_back" = 11 ] || ensure_dir "$NODE_DIR/agent" al-agent al-agent 0700 0 node
   nm=$(stat -c %a "$P$NODE_DIR")
   if [ $(( 0$nm & 1 )) -eq 1 ]; then
     same "dir $NODE_DIR lets others pass through (o+x)"

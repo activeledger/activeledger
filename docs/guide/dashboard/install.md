@@ -229,6 +229,17 @@ When every node has every key, start them. A wrong address is corrected in the s
 
 Run a new command from the wizard to change the setup. What is already right is reported `unchanged`. A file is replaced only when its bytes differ, and the old one is kept as `<file>.bak-<time>`. A changed config or unit restarts a running agent.
 
+*From the release after 5.18.0:* `agent.json` is written from the wizard's answers, with these kept from the existing file:
+
+- `allowFrom` and `trustedProxies`, as they are;
+- each entry of `approvalThresholds` that is stricter than what you chose now. A re-run can raise a threshold but never lower it: to lower one, edit the file as root.
+
+The installer prints what it kept. Any other setting you added by hand (`actionWindows` when the new command has none, `approvalCancelSeconds`, `tls.caKey`, connection limits and so on) is not in the new file. Before it replaces the file it warns and names each of them: a top-level setting by its name, one under `tls` as `tls.<name>`. Add back the ones you still need from the `.bak-<time>` copy and restart the agent (`sudo systemctl restart activeagent`). Run with `--dry-run` first, as root, to see the list and the new file.
+
+`update.json` is replaced whole on a re-run, so what you set there (`nodeId`, `approvers`, `enabled` and the rest) has to be put back from its `.bak-<time>` copy.
+
+When the existing `agent.json` cannot be read as JSON, or is a link, the installer stops before it changes anything.
+
 To remove what it made, download the same release's installer, check its sha256, and run:
 
 ```bash
@@ -237,6 +248,10 @@ sudo sh install.sh --uninstall
 ```
 
 It stops and removes the units, removes the files and packages it recorded as made by it, removes the folders it made only when they are empty, and removes `al-agent` if it made that user. It keeps the node's folder and everything in it (`owner/`, and `agent/` with the audit log and passkeys), the updater's state, the `.bak-` copies, the install log, and anything it did not make.
+
+*From the release after 5.18.0:* before it removes `al-agent` it gives the kept `agent/` folder and everything in it to root. Links in it are not followed. Everything in it must belong to `al-agent`: a file placed there by an administrator (root's or another user's), and a file with other hard links, is refused before anything in the folder is changed. Move such a file out, or give it to `al-agent` if it belongs there. Folders in it lose write access for group and others. If the folder cannot be given to root, or the user cannot be removed, `al-agent` is kept and the installer says why: correct that and run `--uninstall` again. Installing again gives the folder back to the new `al-agent`, so the passkeys, audit log and local CA go on being used. If you set the agent up again by hand instead, do it yourself: `sudo chown -R al-agent:al-agent <node folder>/agent`, then remove `agent/.kept-by-uninstall`.
+
+With a local CA, its private key stays in `agent/tls/ca.key` in the node's folder. It can sign certificates for this node's names that your devices trust. If you will not install again, delete that file and remove the CA from each device; otherwise leave it.
 
 ## Windows
 
