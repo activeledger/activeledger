@@ -723,8 +723,9 @@ if [ "$SETUP" = 1 ]; then
   fi
 fi
 
-# What the administrator set in an earlier policy is kept: only they change who
-# may approve on this host, and under what rules. Before anything is changed
+# An earlier policy's approvers and action windows are kept: only the
+# administrator changes them. Of its thresholds and cancel time and this
+# config's, the stricter is kept, so no re-run lowers one. Before anything is changed
 POLICY=/etc/activeledger/config-policy.json
 if [ "$WANT_AGENT" = 1 ] && [ -f "$P$POLICY" ] && [ ! -L "$P$POLICY" ]; then
   node -e '
@@ -732,14 +733,23 @@ const fs = require("fs"), { isDeepStrictEqual } = require("util"), [old, stage] 
 const was = JSON.parse(fs.readFileSync(old, "utf8")).approvals;
 if (!Array.isArray(was.approvers)) process.exit(1);
 const next = JSON.parse(fs.readFileSync(stage, "utf8"));
-const differ = ["thresholds", "cancelSeconds", "actionWindows"].filter((k) => !isDeepStrictEqual(was[k], next.approvals[k]));
-for (const k of ["approvers", "agentUser", "breakGlass", ...differ]) {
-  if (was[k] === undefined) delete next.approvals[k];
-  else next.approvals[k] = was[k];
+const now = next.approvals, differ = [];
+// As the command reads them: one owner, and 60 seconds, when the file does not say
+const old1 = was.thresholds ?? {}, wait = was.cancelSeconds ?? 60;
+if (![wait, ...Object.values(old1)].every((n) => Number.isInteger(n) && n >= 0)) process.exit(1);
+const actions = [...new Set([...Object.keys(now.thresholds), ...Object.keys(old1)])];
+if (actions.some((a) => (old1[a] ?? 1) !== (now.thresholds[a] ?? 1))) differ.push("thresholds");
+if (wait !== now.cancelSeconds) differ.push("cancelSeconds");
+if (!isDeepStrictEqual(was.actionWindows, now.actionWindows)) differ.push("actionWindows");
+now.thresholds = Object.fromEntries(actions.map((a) => [a, Math.max(old1[a] ?? 1, now.thresholds[a] ?? 1)]));
+now.cancelSeconds = Math.max(wait, now.cancelSeconds);
+for (const k of ["approvers", "agentUser", "breakGlass", "actionWindows"]) {
+  if (was[k] === undefined) delete now[k];
+  else now[k] = was[k];
 }
 fs.writeFileSync(stage, JSON.stringify(next, null, 2) + "\n");
 process.stdout.write(differ.join(", "));' "$P$POLICY" "$S/config-policy.json" > "$WORK/policy-differs" 2>/dev/null || die "$POLICY cannot be read, so its approvers would be lost: correct it or move it away, then run this again. Nothing was changed"
-  [ ! -s "$WORK/policy-differs" ] || warn "$POLICY keeps its own $(cat "$WORK/policy-differs"), which differ from this config and so from agent.json. A config change must meet both: make the two files say the same"
+  [ ! -s "$WORK/policy-differs" ] || warn "$POLICY differed from this config, and so from agent.json, in: $(cat "$WORK/policy-differs"). It keeps the stricter of each threshold and cancel time, and its own action windows. A config change must meet both files: make the two say the same"
 fi
 
 # The agent's user

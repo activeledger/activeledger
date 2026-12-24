@@ -470,9 +470,14 @@ describe("dashboard installer (install.sh)", function () {
     const own = { ...pinned.approvals, thresholds: { "config.change": 3 }, cancelSeconds: 300, actionWindows: { timezone: "UTC", windows: [{ days: ["Mon"], hours: "09:00-10:00" }] }, breakGlass: "" };
     fs.writeFileSync(policyFile, JSON.stringify({ v: 1, approvals: own }, null, 2) + "\n");
     const kept = w.run(script, ["--dry-run", "--config", c3.b64, "--config-sha256", c3.sha]);
-    expect(kept.err).to.include("config-policy.json keeps its own thresholds, cancelSeconds, actionWindows, which differ from this config");
-    expect(JSON.parse(kept.out.slice(kept.out.indexOf("{", kept.out.indexOf("--- /etc/activeledger/config-policy.json")), kept.out.indexOf("\n}\n", kept.out.indexOf("--- /etc/activeledger/config-policy.json")) + 2)).approvals).to.deep.equal(own);
+    expect(kept.err).to.include("config-policy.json differed from this config, and so from agent.json, in: thresholds, cancelSeconds, actionWindows.");
+    expect(JSON.parse(kept.out.slice(kept.out.indexOf("{", kept.out.indexOf("--- /etc/activeledger/config-policy.json")), kept.out.indexOf("\n}\n", kept.out.indexOf("--- /etc/activeledger/config-policy.json")) + 2)).approvals).to.deep.equal({ ...own, thresholds: { update: 2, rollback: 2, "build.raise": 2, "config.change": 3 } });
     // One that cannot be read stops the run before agent.json is written
+    // A re-run raises what the file has lower, and says so
+    fs.writeFileSync(policyFile, JSON.stringify({ v: 1, approvals: { ...pinned.approvals, thresholds: { rollback: 1, "owner.roles": 2 }, cancelSeconds: 10 } }));
+    const raised = w.run(script, ["--dry-run", "--config", c3.b64, "--config-sha256", c3.sha]);
+    expect(raised.err).to.include("in: thresholds, cancelSeconds.");
+    expect(raised.out).to.match(/"thresholds": \{\s+"update": 2,\s+"rollback": 2,\s+"build\.raise": 2,\s+"config\.change": 2,\s+"owner\.roles": 2\s+\},\s+"cancelSeconds": 60/);
     const agentWas = fs.readFileSync(at("etc/activeledger/agent.json"), "utf8");
     fs.writeFileSync(policyFile, "{");
     expect(w.run(script, ["--config", c3.b64, "--config-sha256", c3.sha]).status).to.not.equal(0);
@@ -484,8 +489,8 @@ describe("dashboard installer (install.sh)", function () {
     expect(r3.out).to.include("restart unit activeagent.service");
     const policy = JSON.parse(fs.readFileSync(policyFile, "utf8")).approvals;
     expect(policy.approvers).to.deep.equal(pinned.approvals.approvers);
-    expect(policy.thresholds).to.deep.equal({});
-    expect(r3.err).to.include("config-policy.json keeps its own thresholds,");
+    expect(policy.thresholds).to.deep.equal({ update: 2, rollback: 2, "build.raise": 2, "config.change": 2 });
+    expect(r3.err).to.include("in: thresholds.");
     fs.writeFileSync(policyFile, "{");
     const broken = w.run(script, ["--config", c3.b64, "--config-sha256", c3.sha]);
     expect(broken.status).to.not.equal(0);

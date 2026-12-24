@@ -110,6 +110,8 @@ interface StoredChange {
   refusal?: { code: string; reason: string; at: string };
   result?: { at: string; needs: string; after: string };
   inUse?: boolean;
+  /** The node started after it with another config than it, or a later change here, left */
+  superseded?: boolean;
 }
 
 interface Stored {
@@ -455,17 +457,29 @@ export class ConfigChanges {
     return ++this.hostResults.count <= HOST_RESULTS_PER_HOUR;
   }
 
-  /** An applied change is in use once the node says it started after it, with the config it left */
+  /**
+   * An applied change is in use once the node says it started after it, with
+   * the config it left or the one a later applied change left. When the node
+   * started after it with yet another config (one changed or rolled back on
+   * the host), it was superseded: no restart is waiting for it.
+   */
   private checkInUse(): void {
-    const waiting = this.stored.changes.filter((c) => c.state === "applied" && !c.inUse && c.result);
+    const applied = this.stored.changes.filter((c) => c.state === "applied" && c.result);
+    const waiting = applied.filter((c) => !c.inUse && !c.superseded);
     if (!waiting.length) return;
     const state = this.state();
     if (typeof state === "string") return;
+    const time = (c: StoredChange) => Date.parse(c.result!.at);
+    const started = Date.parse(state.started?.at ?? "");
     for (const c of waiting) {
-      const { after, needs, at } = c.result!;
-      if (needs === "none" ? state.base !== after : state.started?.base !== after || !(Date.parse(state.started.at) > Date.parse(at))) continue;
-      this.audit.append({ owner: { label: "agent", keyHash: null }, action: "config.in-use", result: "ok", detail: c.change.id });
-      c.inUse = true;
+      const none = c.result!.needs === "none";
+      if (!none && !(started > time(c))) continue;
+      const base = none ? state.base : state.started!.base;
+      const there = applied.some((x) => time(x) >= time(c) && (none || started > time(x)) && x.result!.after === base);
+      if (none && !there) continue;
+      this.audit.append({ owner: { label: "agent", keyHash: null }, action: "config.in-use", result: there ? "ok" : "superseded", detail: c.change.id });
+      if (there) c.inUse = true;
+      else c.superseded = true;
     }
   }
 
@@ -524,7 +538,7 @@ export class ConfigChanges {
   }
 
   private stage(c: StoredChange): string {
-    if (c.state === "applied") return c.inUse ? "in use" : c.result?.needs === "none" ? "applied" : "restart needed";
+    if (c.state === "applied") return c.inUse ? "in use" : c.superseded ? "superseded" : c.result?.needs === "none" ? "applied" : "restart needed";
     if (c.state !== "open") return c.state;
     if (!c.approval) return "proposed";
     if (c.approval.state !== "approved") return "waiting for owners";

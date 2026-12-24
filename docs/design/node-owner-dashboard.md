@@ -1094,5 +1094,5 @@ Owners asked for invite codes from the page and for basic permissions (read only
 - Decision: text from the agent (labels, names, reasons) is printed with control and bidirectional characters removed and its length limited.
 - Decision: a file that may no longer be applied is removed before anything is written, since a full disk must not keep a cancelled change available. A change that was published and whose file is gone when the agent starts is ended, not published again.
 - Decision: a result of the host stands over what the agent decided meanwhile: a change that was cancelled or expired but had been applied is shown as applied.
-- Decision: "in use" comes from `started` in `owner/config.state.json`, which only the node's own start writes, with the config it started with.
+- Decision: "in use" comes from `started` in `owner/config.state.json`, which only the node's own start writes, with the config it started with. A start with the config a later applied change left takes the earlier ones into use too; after a start with any other config they read "superseded".
 - Not yet: fetching a key from an address, keys other than RSA and Ed25519 from the dashboard, reload instead of restart. The public config is not written again by `config apply` while the node is stopped.

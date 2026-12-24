@@ -238,3 +238,8 @@ fieldset.roles { border: 0; margin: 0; padding: 0; min-width: 0; }
 textarea.input { resize: vertical; height: auto; padding: 10px 12px; }
 #nb-changes .grow { min-width: min(260px, 100%); }
 #nb-list-card .bar, #nb-list-card .note-line { padding-left: 0; padding-right: 0; }
+@media (max-width: 700px) {
+  #nb-rows td:last-child { display: block; }
+  #nb-rows td:last-child::before { content: none; }
+  #approve-cancel, #approve-go { flex: 1 0 auto; }
+}

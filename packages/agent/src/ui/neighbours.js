@@ -63,6 +63,7 @@ const nbChange = (c) => {
   if (c.stage === "cancel window") lines.push(`An owner can cancel until ${new Date(c.applyAfter).toLocaleTimeString()}.`);
   if (open) lines.push(`Expires ${new Date(c.expiresAt).toLocaleString()}.`);
   if (c.stage === "restart needed") lines.push("Applied. Restart the node to use it.");
+  if (c.stage === "superseded") lines.push("Applied, but the config was changed again on the host before the node started.");
   if (c.outdated) lines.push("The node's config changed since this was proposed, so it cannot be applied: cancel it and propose it again.");
   if (c.refusal) lines.push(`${c.stage === "cancelled" ? "Ended" : "The host refused it"} at ${new Date(c.refusal.at).toLocaleString()}: ${c.refusal.reason}`);
   const others = c.after ? c.after.all - 1 : 0;

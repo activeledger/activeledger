@@ -210,8 +210,6 @@ describe("Node agent config changes", () => {
       fs.writeFileSync(at(".PID"), "{}");
       fs.utimesSync(at(".PID"), now() / 1000 + 5, now() / 1000 + 5);
       expect((await change(id)).stage).to.equal("restart needed");
-      starts(now() + 5_000, "0".repeat(64));
-      expect((await change(id)).stage).to.equal("restart needed");
       starts(now() + 5_000);
       expect((await change(id)).stage).to.equal("in use");
       await view();
@@ -222,6 +220,37 @@ describe("Node agent config changes", () => {
       expect(fs.readFileSync(at("agent/audit.jsonl"), "utf8")).to.not.match(/10\.0\.0\./);
       const pending = await call("/o/approve/pending", "ann");
       expect(JSON.stringify(pending.body)).to.not.match(/10\.0\.0\./);
+    });
+
+    it("takes every change applied before a start of the node out of \"restart needed\"", async () => {
+      const apply = async (op: any) => {
+        const { id } = (await propose([op])).body;
+        await approve("ann", { action: "config.change", target: id });
+        const r = await command(["apply", id], ["ann"]);
+        expect(r.code, r.text).to.equal(0);
+        expect((await change(id)).stage).to.equal("restart needed");
+        offset += 1000;
+        return id;
+      };
+      const starts = () => {
+        writeConfigState(at("config.json"), at(".identity"), dir, true);
+        const s = JSON.parse(fs.readFileSync(at("owner/config.state.json"), "utf8"));
+        s.started.at = new Date(now()).toISOString();
+        fs.writeFileSync(at("owner/config.state.json"), JSON.stringify(s));
+        offset += 1000;
+      };
+      const first = await apply(DEBUG);
+      const second = await apply({ op: "set", key: "catchUp", value: false });
+      starts();
+      expect([(await change(first)).stage, (await change(second)).stage]).to.deep.equal(["in use", "in use"]);
+      // Rolled back on the host before the restart: nothing waits for one, and it is not in use
+      const third = await apply({ ...DEBUG, value: false });
+      expect((await command(["rollback"], ["ann"])).code).to.equal(0);
+      expect((await change(third)).stage).to.equal("restart needed");
+      starts();
+      expect((await change(third)).stage).to.equal("superseded");
+      const entries = audit().filter((e) => e.action === "config.in-use").map((e) => [e.detail, e.result]);
+      expect(entries).to.deep.equal([[first, "ok"], [second, "ok"], [third, "superseded"]]);
     });
 
     it("keeps a change and its approval over a restart of the agent", async () => {

@@ -129,7 +129,8 @@ To go back, propose the reverse change or run `activeledger config rollback` on 
 | cancel window | Approved. Owners can still cancel, and the host refuses it until the time shown |
 | ready to apply | Run the command on the host |
 | restart needed | Applied. Restart the node |
-| applied, in use | Done |
+| applied, in use | Done. After several changes, one restart takes them all into use |
+| superseded | Applied, but the config was changed again on the host (or rolled back) before the node started |
 | refused | The host refused it for good. The reason is shown |
 | cancelled, expired | Ended. Propose it again if you still want it |
 
