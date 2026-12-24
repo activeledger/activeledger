@@ -9,7 +9,10 @@ import { NeighbourStatus } from "../packages/network/src/network/neighbourhood";
 // Everything the class holds is reset around each test.
 describe("Maintain (neighbourhood pairing and health timer)", () => {
   const M = Maintain as any;
-  const realSetTimeout = global.setTimeout;
+  // Only the pairing engine's timers are captured: a timer started by anything
+  // else in the process (a socket, another file's leftover) is not one of these
+  const deps = M.engine.deps;
+  const realSetTimeout = deps.setTimeout;
   const savedRef = Home.reference;
   let timers: { fn: () => void; ms: number }[];
   let setCalls: [string | null, string | null][];
@@ -56,7 +59,7 @@ describe("Maintain (neighbourhood pairing and health timer)", () => {
     setCalls = [];
     status = NeighbourStatus.Stable;
     throwOnSet = false;
-    (global as any).setTimeout = (fn: () => void, ms: number) => {
+    deps.setTimeout = (fn: () => void, ms: number) => {
       timers.push({ fn, ms });
       return 0 as any;
     };
@@ -70,7 +73,7 @@ describe("Maintain (neighbourhood pairing and health timer)", () => {
   });
 
   afterEach(() => {
-    (global as any).setTimeout = realSetTimeout;
+    deps.setTimeout = realSetTimeout;
     Home.reference = savedRef;
   });
 

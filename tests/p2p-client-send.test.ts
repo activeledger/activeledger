@@ -2,6 +2,7 @@ import { expect } from "chai";
 import "mocha";
 import * as net from "net";
 import { P2PClient } from "../packages/network/src/network/p2pClient";
+import { endP2PClient } from "./helpers/end-p2p-client";
 
 /**
  * P2PClient.send() builds each frame in one allocation and coalesces the
@@ -71,7 +72,7 @@ describe("P2PClient send", () => {
   });
 
   afterEach((done) => {
-    client?.stop();
+    endP2PClient(client);
     client = undefined;
     accepted.forEach((s) => s.destroy());
     server.close(() => done());

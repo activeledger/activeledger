@@ -7,6 +7,7 @@ import { Endpoints } from "../packages/network/src/network/endpoints";
 import { Neighbour } from "../packages/network/src/network/neighbour";
 import { Home } from "../packages/network/src/network/home";
 import { Maintain } from "../packages/network/src/network/maintain";
+import { endP2PClient } from "./helpers/end-p2p-client";
 
 describe("Neighbour state and reason", () => {
   let savedP2p: any;
@@ -301,7 +302,7 @@ describe("A neighbour's P2P socket connecting", () => {
       await until(() => looked.length > 0);
       expect(looked).to.deep.equal([n.reference]);
     } finally {
-      n.p2pClient.stop();
+      endP2PClient(n.p2pClient);
     }
   });
 
@@ -314,7 +315,7 @@ describe("A neighbour's P2P socket connecting", () => {
       await new Promise((r) => setTimeout(r, 50));
       expect(looked).to.deep.equal([]);
     } finally {
-      n.p2pClient.stop();
+      endP2PClient(n.p2pClient);
     }
   });
 });
