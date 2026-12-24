@@ -129,6 +129,8 @@ From build `51350` `this.transactions` is the contract's own copy of the submitt
 
 The check is on `setContractData`, not on the object `getContractData` returns. Editing that object in place is not stopped: see the next section.
 
+Send transactions that rely on a contract's first data write after that write has been answered. One sent while the write is still in flight can be refused with `Output Stream Position Incorrect`; it can be sent again.
+
 ### Editing contract data
 
 **Declare `$tx.$data: true`, or make a deep copy, before you edit what `getContractData` returns.** Without the declaration the content is shared, and an edit in place can be seen by later transactions of the contract in the same worker until it refreshes the document. These are all edits in place:

@@ -177,7 +177,7 @@ describe("Contract data revision (Activeprotocol)", () => {
   it("is 51350, below the levels kept for later, and new nodes start at it", () => {
     expect(LEVEL).to.equal(51350);
     const config = JSON.parse(fs.readFileSync(path.join(__dirname, "../packages/activeledger/src/default.config.json"), "utf8"));
-    expect(config.build).to.be.at.least(LEVEL);
+    expect(config.build).to.equal(51350);
   });
 
   /** A process on node 0's store whose inputs and outputs were fetched, without the data document */
@@ -277,6 +277,25 @@ describe("Contract data revision (Activeprotocol)", () => {
       const outcome = same([first, await nodes[1].run(reader, first.sent)]);
       expect(outcome.feePaid).to.equal("0.0200");
       expect(nodes[1].cache.data.fee).to.equal("0.0200");
+    });
+
+    it("the {} a position error caches below the build is read again once the build is raised", async () => {
+      same(await onEvery(transfer(3, "0.0125")));
+      await nodes[0].run(transfer(1));
+      ActiveOptions.set("build", LEVEL - 1);
+      const f = buildProcess({ entry: { $revs: { $i: {}, $o: { [DATA]: "0-context:3-c9f0f895fb98ab9159f51fd0297e236d" } } } });
+      f.proc.contractId = CONTRACT;
+      f.proc.isDefault = false;
+      await f.proc.getContractDate(nodes[0].cache).catch(() => undefined);
+      const left = f.events[0].payload.data;
+      expect(left).to.deep.equal({});
+
+      ActiveOptions.set("build", LEVEL);
+      for (const node of nodes) node.cache = left;
+      const outcome = same(await onEvery(transfer(0)));
+      expect(outcome.feePaid).to.equal("0.0125");
+      expect(outcome.revs.$o[DATA]).to.equal(`0-context:${(await nodes[0].db.get(DATA))._rev}`);
+      for (const node of nodes) expect(node.cache.data.fee).to.equal("0.0125");
     });
 
     it("not covered: when the entry node failed without naming the document, each node records what it holds", async () => {

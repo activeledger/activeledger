@@ -6,11 +6,12 @@ hybrid). Read [Hybrid nodes](index.md) first if you do not know what one is.
 
 ## Supernode side
 
-### 1. Raise the build to 40300
+### 1. Run at build 40300 or later
 
 Hybrids check the supernodes' signed votes and commit attestations, which
 supernodes sign from build `40300`. Upgrade every supernode to a release that
-supports it, then set `"build": 40300` on all of them in `config.json`. Raise
+supports it. If their `build` in `config.json` is below `40300`, set it to
+`40300` or later, the same on all of them; leave a higher value alone. Raise
 it only after every supernode is upgraded: nodes on different builds
 disagree. See [config.json](../operate/configuration.md) for how `build`
 works and [Builds and upgrades](../operate/nodes.md).

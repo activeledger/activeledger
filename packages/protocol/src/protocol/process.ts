@@ -1425,8 +1425,9 @@ export class Process extends EventEmitter {
    * must be what this node holds (a cached copy that is not is read again), or
    * it is a position error and the cached copy is dropped.
    *
-   * When the entry node failed before it named the document there is nothing
-   * to compare with: each node records what it holds, and those can differ.
+   * When the entry node named no document and reported an error (it failed
+   * before it got here, or its contract voted no) nothing is compared: each
+   * node records what it holds, and those can differ.
    * Settling that needs votes bound to their revisions.
    *
    * @private
@@ -1445,7 +1446,8 @@ export class Process extends EventEmitter {
     const none = "0-context:undefined";
     const named = revs[id] === none ? undefined : revs[id];
     // The entry node recorded every revision before it sent the transaction,
-    // so a document it did not name is one it did not have
+    // so a document it did not name is one it did not have. Unless it reported
+    // an error: that may have come before it looked
     const settled =
       revs[id] !== undefined ||
       (this.revsReceived &&
@@ -1454,8 +1456,10 @@ export class Process extends EventEmitter {
     const agrees = (data: ActiveDefinitions.IContractData): boolean =>
       !settled || named === (data._rev ? `0-context:${data._rev}` : undefined);
 
-    // A cached copy that is not the one named may only be old
-    if (contractData && !agrees(contractData)) {
+    // A cached copy that is not the one named may only be old. One with no _id
+    // is not a copy: below the build a position error caches {}, which is still
+    // there after a reload raises the build
+    if (contractData && (contractData._id === undefined || !agrees(contractData))) {
       contractData = undefined;
     }
 
