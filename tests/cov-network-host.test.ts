@@ -412,6 +412,26 @@ describe("Host with P2P and hybrid listeners (cov)", () => {
       expect(fatals.map((f) => f[1])).to.deep.equal(["Issue with new Standby Process"]);
       expect(fatals[0][0].message).to.equal("ipc channel closed");
     });
+
+    it("sets up every replacement when two processors end close together", () => {
+      const timers: { fn: () => void; ms: number }[] = [];
+      const created: any[] = [host.standbyProcess];
+      (global as any).setTimeout = (fn: any, ms: number) => (timers.push({ fn, ms }), 0 as any);
+      try {
+        // Running ones: an earlier test leaves a stopped one in the list
+        const running = () => host.processors.filter((p: any) => !p.stop);
+        running()[0].emit("error", new Error("worker died"));
+        created.push(host.standbyProcess);
+        running()[running().length - 1].emit("error", new Error("worker died"));
+        created.push(host.standbyProcess);
+      } finally {
+        global.setTimeout = realSetTimeout;
+      }
+      const set: any[] = [];
+      for (const p of created.slice(1)) p.send = (m: any) => (m.type === "setup" && set.push(p), true);
+      for (const t of timers.filter((x) => x.ms === 1000)) t.fn();
+      expect(set).to.deep.equal(created.slice(1));
+    });
   });
 });
 

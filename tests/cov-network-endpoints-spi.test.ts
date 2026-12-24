@@ -121,7 +121,7 @@ describe("Non-origin SPI repair paths (cov)", () => {
   const setup = (o: Opts = {}) => {
     const id = o.id || `${++n}`.padStart(64, "m");
     const winner = { _id: id, _rev: "5-winner" };
-    const entry: any = o.entry || { $umid: `umid-${id}`, $tx: {}, $broadcast: true, $unanimous: o.unanimous !== false };
+    const entry: any = o.entry || { $umid: `umid-${id}`, $tx: { $contract: "c" }, $broadcast: true, $unanimous: o.unanimous !== false };
     const puts: any[] = [];
     const bulk: any[] = [];
     const errorDocs: any[] = [];
@@ -191,7 +191,7 @@ describe("Non-origin SPI repair paths (cov)", () => {
       await Endpoints.InternalInitalise(first.host, first.entry, "10.0.0.2");
       expect(first.bulk).to.have.length(1);
 
-      const second = setup({ id, known: true, entry: { $umid: "another-umid-" + id, $tx: {}, $broadcast: true, $unanimous: true } });
+      const second = setup({ id, known: true, entry: { $umid: "another-umid-" + id, $tx: { $contract: "c" }, $broadcast: true, $unanimous: true } });
       const reply = await Endpoints.InternalInitalise(second.host, second.entry, "10.0.0.2");
       expect(second.bulk).to.have.length(0);
       expect(second.puts).to.have.length(0);
@@ -245,7 +245,7 @@ describe("Non-origin SPI repair paths (cov)", () => {
     it("releases when the response carries no node votes at all", async () => {
       const { s } = await run({
         replies: [() => Promise.resolve({ status: 200, data: { $umid: "x" } })],
-        entry: { $umid: "no-nodes", $tx: {}, $broadcast: true },
+        entry: { $umid: "no-nodes", $tx: { $contract: "c" }, $broadcast: true },
       });
       expect(s.released.map((r: any) => r[0])).to.deep.equal(["no-nodes"]);
     });
@@ -287,10 +287,10 @@ describe("Non-origin SPI repair paths (cov)", () => {
         });
       }
       it("when the umid was already rewritten", async () => {
-        const first = setup({ id: "r".repeat(64), known: true, entry: { $umid: "rw-umid", $tx: {}, $broadcast: true, $unanimous: false } });
+        const first = setup({ id: "r".repeat(64), known: true, entry: { $umid: "rw-umid", $tx: { $contract: "c" }, $broadcast: true, $unanimous: false } });
         await Endpoints.InternalInitalise(first.host, first.entry, "10.0.0.2");
         await settle(5);
-        const { reply } = await answered({ id: "r".repeat(64), known: true, entry: { $umid: "rw-umid", $tx: {}, $broadcast: true, $unanimous: true } });
+        const { reply } = await answered({ id: "r".repeat(64), known: true, entry: { $umid: "rw-umid", $tx: { $contract: "c" }, $broadcast: true, $unanimous: true } });
         expect(reply).to.not.equal("NEVER ANSWERED");
       });
     });

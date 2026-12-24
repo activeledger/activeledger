@@ -60,6 +60,9 @@ const MAX_DECRYPT_ADDRESSES = 4096;
 /** How many times the per-address rate the shared bucket allows */
 const DECRYPT_OVERFLOW_FACTOR = 4;
 
+/** Most transactions of one $multi request, unless security.maxBatchTransactions says otherwise */
+const MAX_BATCH_TRANSACTIONS = 100;
+
 interface DecryptBucket {
   tokens: number;
   at: number;
@@ -503,10 +506,19 @@ export class Endpoints {
     ip: string,
     db: ActiveDSConnect
   ): Promise<any> {
-    return new Promise(async (resolve, reject) => {
+    return new Promise((resolve, reject) => {
       // Inline var function as a temp implemtnation of batching
-      const process = (body: any) => {
-        return new Promise(async (resolve, reject) => {
+      const process = (body: any): Promise<any> => {
+        return new Promise((resolve, reject) => {
+          // Every transaction gets an answer, also when a step here throws
+          const fail = (error: any) => {
+            ActiveLogger.error(error, "Transaction not processed, sent 500 response");
+            reject({
+              statusCode: 500,
+              content: { error: "Transaction could not be processed" },
+            });
+          };
+          (async () => {
           // Check Transaction (Basic Validation Tests)
           if (body && ActiveDefinitions.LedgerTypeChecks.isEntry(body)) {
             let tx = body as ActiveDefinitions.LedgerEntry;
@@ -570,6 +582,11 @@ export class Endpoints {
               ) {
                 return resolve(this.successfulFailure(`Invalid ${field}`));
               }
+            }
+
+            const problem = ActiveDefinitions.transactionProblem(tx.$tx);
+            if (problem) {
+              return resolve(this.successfulFailure(problem));
             }
 
             // Check transaction hasn't expired
@@ -877,9 +894,23 @@ export class Endpoints {
                           ActiveLogger.warn(
                             `SPI Checked - Origin Node, Wrong. Starting lookup umid: ${tx.$umid}`
                           );
+                          // Release, and answer with the votes as they are
+                          const answerVotes = () => {
+                            if (!response.dontRelease) {
+                              host.release(tx.$umid);
+                            }
+                            resolve({
+                              statusCode: 200,
+                              content: Endpoints.buildClientResponse(
+                                tx,
+                                summary,
+                                responses
+                              ),
+                            });
+                          };
                           // Now if same i/o going to different nodes it can mix this up
                           // however we need a delay to at least know the record has been written!
-                          setTimeout(async () => {
+                          const lookup = async () => {
                             let rewroteSomething = false;
                             // umids named in the :stream metas adopted this
                             // round - the transactions this node missed.
@@ -895,6 +926,9 @@ export class Endpoints {
                                 ...this.labelOrKey(tx.$tx.$o),
                               ]),
                             ];
+
+                            // Nothing to look up: the votes are the answer
+                            if (!streams.length) return answerVotes();
 
                             // Should probably still wait on locks with priority to hold
                             if (streams.length) {
@@ -1154,6 +1188,14 @@ export class Endpoints {
                                 }
                               }
                             }
+                          };
+                          setTimeout(() => {
+                            lookup()
+                              .catch((error) => {
+                                ActiveLogger.error(error, `SPI lookup did not finish : ${tx.$umid}`);
+                                answerVotes();
+                              })
+                              .catch(fail);
                           }, 100);
                           return;
                         } else {
@@ -1232,7 +1274,7 @@ export class Endpoints {
                 .catch((error) => {
                   // Safe to release right now (dnr shouldn't be here to check)
                   // Only if the pending entry is ours, not an original we replayed
-                  host.release(initTx.$umid, initTx);
+                  Endpoints.tidyUp(host, initTx);
                   if (error?.status == 100 && error.error) {
                     if (
                       counter <= MAX_COUNTERS &&
@@ -1273,7 +1315,8 @@ export class Endpoints {
                           : error,
                     });
                   }
-                });
+                })
+                .catch(fail);
             };
             resendable(tx);
           } else {
@@ -1283,46 +1326,84 @@ export class Endpoints {
               content: "Invalid Transaction",
             });
           }
+          })().catch(fail);
         });
       };
 
-      // Not supporting mutiple transactions yet
       if (body && body.$multi) {
-        // We can either send them all at once or in seq depends on transaction lets default to all at once
-        const results = [] as any[];
-        if (body.$seq) {
-          // Submit in the order sent (later transactions may depend on earlier ones)
-          for (let i = 0; i < body.$multi.length; i++) {
-            results.push(await process(body.$multi[i]));
-            // deal with catch problem
-          }
-          const response = [];
-          for (let i = 0; i < results.length; i++) {
-            response.push(results[i].content);
-          }
-          resolve({
-            statusCode: 200,
-            content: response,
-          });
-        } else {
-          for (let i = body.$multi.length; i--;) {
-            results.push(process(body.$multi[i]));
-          }
-          const results2 = (await Promise.all(results)) as any[];
-          const response = [];
-          for (let i = results2.length; i--;) {
-            response.push(results2[i].content);
-          }
-          resolve({
-            statusCode: 200,
-            content: response,
-          });
-        }
+        Endpoints.submitBatch(body, process).then(resolve).catch(reject);
       } else {
         // Single normal tx process here for now
         process(body).then(resolve).catch(reject);
       }
     });
+  }
+
+  /**
+   * Why a `$multi` request is not taken as a batch, or undefined when it is:
+   * an array of at most security.maxBatchTransactions entries (default
+   * MAX_BATCH_TRANSACTIONS), none of them a batch itself.
+   *
+   * @private
+   * @static
+   */
+  private static batchProblem(entries: unknown): string | undefined {
+    if (!Array.isArray(entries)) return "$multi must be an array of transactions";
+    const limit = positive(
+      ActiveOptions.get<any>("security", {})?.maxBatchTransactions,
+      MAX_BATCH_TRANSACTIONS
+    );
+    if (entries.length > limit) {
+      return `$multi can hold at most ${limit} transactions, this one has ${entries.length}`;
+    }
+    if (entries.some((entry) => Array.isArray(entry?.$multi))) {
+      return "$multi cannot hold another $multi";
+    }
+    return undefined;
+  }
+
+  /**
+   * Submit a batch: all at once, or with `$seq` one after the other in the
+   * order sent. The answer lists one result per entry, in the order sent. An
+   * entry that is refused has the reason in its $summary.errors, and the
+   * others are not affected.
+   *
+   * @private
+   * @static
+   * @param {*} body
+   * @param {(entry: any) => Promise<any>} submit
+   * @returns {Promise<any>}
+   */
+  private static async submitBatch(
+    body: any,
+    submit: (entry: any) => Promise<any>
+  ): Promise<any> {
+    const entries = body.$multi;
+    const problem = Endpoints.batchProblem(entries);
+    if (problem) {
+      ActiveLogger.warn(`Sent 400 Response (1201) ${problem}`);
+      throw { statusCode: 400, content: problem };
+    }
+
+    const answer = (entry: any): Promise<any> =>
+      submit(entry).then(
+        (result) => result.content,
+        (error) => {
+          const reason = error?.content?.error ?? error?.content;
+          return Endpoints.successfulFailure(
+            typeof reason === "string" ? reason : JSON.stringify(reason) ?? "Transaction could not be processed"
+          ).content;
+        }
+      );
+
+    const answers: any[] = new Array(entries.length);
+    if (body.$seq) {
+      // Later transactions may depend on earlier ones
+      for (let i = 0; i < entries.length; i++) answers[i] = await answer(entries[i]);
+    } else {
+      for (let i = entries.length; i--;) answers[i] = answer(entries[i]);
+    }
+    return { statusCode: 200, content: await Promise.all(answers) };
   }
 
   // Method is copied around a lot need to normalise this.
@@ -2097,6 +2178,18 @@ export class Endpoints {
       //   });
       // }
 
+      // A reply can leave $tx out; what is there has to be a transaction
+      const problem =
+        typeof body?.$umid !== "string" || !body.$umid
+          ? "Invalid $umid"
+          : body.$tx === undefined || body.$tx === null
+            ? undefined
+            : ActiveDefinitions.transactionProblem(body.$tx);
+      if (problem) {
+        ActiveLogger.warn(`Sent 400 Response (1601) ${problem}`);
+        return reject({ statusCode: 400, content: problem });
+      }
+
       // Cast Body
       let tx = body as ActiveDefinitions.LedgerEntry;
 
@@ -2417,7 +2510,9 @@ export class Endpoints {
                       if (resolved) {
                         setTimeout(async () => {
                           ActiveLogger.warn(`SPI WAITING - ${tx.$umid}`);
-                          tmp();
+                          tmp().catch((error) =>
+                            ActiveLogger.error(error, `SPI repair did not finish : ${tx.$umid}`)
+                          );
                           // This timer is key, If cannot find a good value will need to implement locking and retrying
                         }, 500);
                       } else {
@@ -2481,7 +2576,7 @@ export class Endpoints {
           ActiveLogger.error(error, "Sent 500 Response (1600)");
           // DNR shouldn't be here
           // Only if the pending entry is ours, not an original we replayed
-          host.release(tx.$umid, tx);
+          Endpoints.tidyUp(host, tx);
           return reject({
             statusCode: 500,
             content: error,
@@ -2502,6 +2597,20 @@ export class Endpoints {
       delete forwarded[stamp];
     }
     return forwarded;
+  }
+
+  /**
+   * Release what a failed submission holds. The answer to it never depends on this.
+   *
+   * @private
+   * @static
+   */
+  private static tidyUp(host: Host, tx: ActiveDefinitions.LedgerEntry): void {
+    try {
+      host.release(tx.$umid, tx);
+    } catch (error) {
+      ActiveLogger.error(error as any, "Could not release a failed transaction");
+    }
   }
 
   /**
@@ -2593,7 +2702,7 @@ export class Endpoints {
           ActiveLogger.fatal(error, "error that is bubbling");
           // DNR shouldn't be here
           // Only if the pending entry is ours, not an original we replayed
-          host.release(tx.$umid, tx);
+          Endpoints.tidyUp(host, tx);
           reject(error);
         });
     });
@@ -2607,16 +2716,18 @@ export class Endpoints {
    * @param {string} requester
    * @returns {Promise<any>}
    */
-  /** Peers already warned about, so a mismatch is logged once per id */
+  /** Configured neighbours already warned about, so a mismatch is logged once per id */
   private static chainRefused = new Map<string, number>();
 
   /**
    * The chain id a neighbour sent when it is not this node's own, said once
    * per neighbour and id so a misconfigured node is told why it is refused.
+   * Only nodes in the neighbourhood are logged and remembered.
    * Undefined when the neighbour is on this chain (or an older node that
    * sends none).
    */
   private static refuseChain(
+    host: Host,
     requester: string,
     peerChain?: string,
     peerAddress?: string
@@ -2625,6 +2736,7 @@ export class Endpoints {
     const mismatch = ActiveChain.mismatch(own, peerChain);
     if (
       mismatch !== undefined &&
+      host.neighbourhood.get(requester) &&
       Endpoints.chainRefused.get(requester) !== mismatch
     ) {
       Endpoints.chainRefused.set(requester, mismatch);
@@ -2677,7 +2789,7 @@ export class Endpoints {
     }
     const mismatch =
       requester !== "NA"
-        ? Endpoints.refuseChain(requester, peerChain, peerAddress)
+        ? Endpoints.refuseChain(host, requester, peerChain, peerAddress)
         : undefined;
     if (known && mismatch === undefined) {
       // As a status knock does: a neighbour not home yet has just asked, so ask it back now
@@ -2728,7 +2840,7 @@ export class Endpoints {
         // A node on another chain is never paired. Nodes from before the
         // chain id send no header and are let through.
         const own = ActiveChain.idOf(ActiveOptions.get<any>("chain", null));
-        const mismatch = Endpoints.refuseChain(requester, peerChain, peerAddress);
+        const mismatch = Endpoints.refuseChain(host, requester, peerChain, peerAddress);
         if (mismatch !== undefined) {
           // The asker only sees the body (ActiveRequest.send resolves the
           // parsed body, never the status), so the refusal has to be in it
@@ -2901,6 +3013,8 @@ export class Endpoints {
       transactions: (host as any).txCounters?.summary?.() ?? null,
       // Unhandled rejections that failed no transaction (see process.ts onRejection)
       unattributedRejections: (host as any).unattributedRejections ?? 0,
+      // Unhandled rejections in the host process itself (see Host.watchUnhandled)
+      unhandledRejections: (host as any).unhandledRejections ?? 0,
     };
   }
 
@@ -4073,7 +4187,7 @@ export class Endpoints {
     type: string;
     data: number[];
   }): Promise<unknown> {
-    if (obj.type === "Buffer" && obj.data?.length) {
+    if (obj.type === "Buffer" && Array.isArray(obj.data) && obj.data.length) {
       // This shouldn't be like that
       // Question is why and where this happens. This solution comes across in research
       // as a global coverage as so far "$i undefined" has has a Buffer with $i instead!

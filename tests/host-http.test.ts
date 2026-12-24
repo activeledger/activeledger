@@ -994,6 +994,26 @@ describe("Host HTTP listener (Activeledger)", () => {
       }
     });
 
+    it("answers 500 when a GET route fails before it has a response", async () => {
+      const real = host.storeView;
+      host.storeView = { handle: () => Promise.reject(new Error("no view")) };
+      try {
+        const reply = await request("GET", "/a/storeview/info");
+        expect(reply.status).to.equal(500);
+      } finally {
+        host.storeView = real;
+      }
+    });
+
+    it("writes nothing when the client has gone by the time the answer is compressed", async () => {
+      let wrote = 0;
+      const res: any = { writable: true, cork: () => wrote++ };
+      const writing = host.writeResponse(res, 200, "x".repeat(64 * 1024), "gzip");
+      res.writable = false;
+      await writing;
+      expect(wrote).to.equal(0);
+    });
+
     it("does not stringify the response of a P2P frame, which has no connection to write to", async () => {
       const content = { $umid: "p2p-1", $nodes: { n: { vote: true } } };
       const realStringify = JSON.stringify;
@@ -1474,6 +1494,63 @@ describe("Host HTTP listener (Activeledger)", () => {
       expect(proc.stop).to.equal(true);
       expect(children.length).to.equal(before + 1);
       restore();
+    });
+
+    it("replaces a processor that ended, and answers what it was given", async () => {
+      const { proc, before, restore } = crashable();
+      const entry: any = { $umid: "ended-1" };
+      let answered: any;
+      host.processPending["ended-1"] = { entry, pid: proc.pid, finished: false, resolve: (r: any) => (answered = r) };
+      try {
+        proc.emit("exit", 1, null);
+        timers[timers.length - 1].fn();
+        expect(proc.stop).to.equal(true);
+        expect(children.length).to.equal(before + 1);
+        expect(answered.data.$nodes[host.reference].error).to.match(/Contract Thread Error/);
+      } finally {
+        delete host.processPending["ended-1"];
+        restore();
+      }
+    });
+
+    it("replaces nothing for a processor that ended while the node is stopping", async () => {
+      const { proc, before } = crashable();
+      host.shuttingDown = true;
+      try {
+        proc.emit("exit", null, "SIGTERM");
+        timers[timers.length - 1].fn();
+        expect(children.length).to.equal(before);
+      } finally {
+        host.shuttingDown = false;
+      }
+    });
+
+    it("carries on after a processor message it cannot handle", () => {
+      const { proc } = crashable();
+      expect(() => proc.emit("message", { type: "failed" })).to.not.throw();
+    });
+
+    it("logs and counts what is left unhandled in the host process", () => {
+      const added: { [name: string]: (reason: any) => void } = {};
+      const on = process.on;
+      (process as any).on = (name: string, fn: any) => (added[name] = fn);
+      const before = host.unhandledRejections;
+      try {
+        host.watchUnhandled();
+      } finally {
+        (process as any).on = on;
+      }
+      expect(Object.keys(added)).to.deep.equal(["unhandledRejection", "uncaughtExceptionMonitor"]);
+      added.unhandledRejection(undefined);
+      expect(host.unhandledRejections).to.equal(before + 1);
+    });
+
+    it("takes a wrapped body only when its data is a list of bytes", async () => {
+      const text = '{"type":"Buffer","data":{"length":1000000}}';
+      expect(await host.makeSureNotBuffer(Buffer.from(text))).to.equal(text);
+      const wrapped = { type: "Buffer", data: { length: 1000000 } };
+      expect(await host.makeSureNotBuffer(wrapped)).to.equal(wrapped);
+      expect(await (Endpoints as any).makeSureNotBuffer(wrapped)).to.equal(wrapped);
     });
 
     it("counts a rejection a worker put down to no transaction, for the node's status", () => {

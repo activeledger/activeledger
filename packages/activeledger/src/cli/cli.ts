@@ -778,6 +778,7 @@ export class CLIHandler {
       Startup.begin("network");
       // Maintain Network Neighbourhood & Let Workers know
       const host = new ActiveNetwork.Host();
+      host.watchUnhandled();
       ActiveNetwork.Maintain.init(host);
 
       // The API is listening, then wait for the neighbourhood to pair

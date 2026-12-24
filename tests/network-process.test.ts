@@ -724,6 +724,13 @@ describe("Network worker Processor (process.ts)", () => {
       expect(broadcasts).to.deep.equal([{ a: 1 }, { b: 2 }, { d: 4 }]);
     });
 
+    it("fails a transaction it cannot start, and no other", () => {
+      sent.length = 0;
+      expect(() => handler({ type: "tx", entry: { $umid: "no-start", $tx: {} } })).to.not.throw();
+      const reply = lastSent("commited") || lastSent("failed");
+      expect(reply?.data.umid).to.equal("no-start");
+    });
+
     describe("commited", () => {
       it("sends the outcome to the host and schedules a delayed clear", () => {
         const e = entryFor("c1", {

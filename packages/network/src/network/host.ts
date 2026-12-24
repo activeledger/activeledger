@@ -120,6 +120,8 @@ const STORED_MAX = envNumber("AL_STORED_MAX", 200000, true);
 /** Most far-off $expire minutes noted at once (numbers, not umids); past it memory says "maybe" to everything until they pass (0: always "maybe") */
 const STORED_UNKNOWN_MAX = envNumber("AL_STORED_UNKNOWN_MAX", 10000, true);
 const GRACEFUL_PROC_SHUTDOWN = 7 * 60 * 1000;
+/** How long after a processor ended it is replaced */
+const PROCESSOR_EXIT_WAIT = 1000;
 const KILL_PROC_SHUTDOWN = 2.5 * 1000;
 // How long a transaction may wait for its streams before it is told the locks
 // are busy.
@@ -768,6 +770,32 @@ export class Host extends Home {
   /** Committed and failed per minute over the last hour (for the local status view) */
   public readonly txCounters = new TxCounters();
 
+  /** An $expire in ms, or NaN when there is none or it is not a string or number */
+  private static expireMs(expire: unknown): number {
+    return expire && (typeof expire === "string" || typeof expire === "number")
+      ? new Date(expire).getTime()
+      : NaN;
+  }
+
+  /** Unhandled rejections in the host process itself, since the node started */
+  public unhandledRejections = 0;
+
+  /**
+   * Log and count what is left unhandled in the host process, which then
+   * carries on. An uncaught exception is logged and still ends the process.
+   */
+  public watchUnhandled(): void {
+    // The process itself: the module imported above is a copy, which cannot be listened to
+    const host = globalThis.process;
+    host.on("unhandledRejection", (reason) => {
+      this.unhandledRejections++;
+      ActiveLogger.error(reason as any, `UnhandledRejection in the host - ${this.unhandledRejections} since start`);
+    });
+    host.on("uncaughtExceptionMonitor", (error) => {
+      ActiveLogger.fatal(error, "Uncaught exception, the node is stopping");
+    });
+  }
+
   /** Unhandled rejections a worker put down to no transaction in flight, since the node started */
   public unattributedRejections = 0;
 
@@ -1136,7 +1164,10 @@ export class Host extends Home {
           });
         }
       } catch (error) {
-        ActiveLogger.error(error, "Host pending failed : " + entry?.$umid);
+        ActiveLogger.error(
+          error as any,
+          `Host pending failed : ${typeof entry?.$umid === "string" ? entry.$umid : "no umid"}`
+        );
         reject(error);
       }
     });
@@ -1272,7 +1303,7 @@ export class Host extends Home {
     let chunks: Buffer[] = [];
     let bufferLength = 0;
 
-    socket.on("data", async (data: Buffer) => {
+    const onData = async (data: Buffer) => {
       chunks.push(data);
       bufferLength += data.length;
 
@@ -1346,6 +1377,11 @@ export class Host extends Home {
           break;
         }
       }
+    };
+    socket.on("data", (data: Buffer) => {
+      onData(data).catch((error) =>
+        ActiveLogger.error(error, `P2P data not handled from ${socket.remoteAddress}`)
+      );
     });
     socket.on("error", (err: Error) => {
       ActiveLogger.error(err, "P2P socket error");
@@ -1613,8 +1649,8 @@ export class Host extends Home {
                 ActiveLogger.error(error, "Server POST Parser 500");
                 this.writeResponse(
                   res,
-                  error.statusCode || 500,
-                  JSON.stringify(error.content || { error: 1 }),
+                  error?.statusCode || 500,
+                  JSON.stringify(error?.content || { error: 1 }),
                   headers["Accept-Encoding"] as string
                 );
               })
@@ -1637,17 +1673,22 @@ export class Host extends Home {
           // TODO actually make this flow better as when undefined its an internal then
           // process which *could* still be running. Although even if it is resetting below
           // should still be safe.
-          await this.processEndpoints(
-            {
-              headers,
-              method,
-              url,
-              connection: {
-                remoteAddress: ipFrom,
+          try {
+            await this.processEndpoints(
+              {
+                headers,
+                method,
+                url,
+                connection: {
+                  remoteAddress: ipFrom,
+                },
               },
-            },
-            res
-          );
+              res
+            );
+          } catch (error) {
+            ActiveLogger.error(error, "GET request failed, sent 500 response");
+            await this.writeResponse(res, 500, JSON.stringify("Something has gone wrong"), "");
+          }
         }
 
         // // reuse if not closed
@@ -1771,7 +1812,7 @@ export class Host extends Home {
     type: string;
     data: number[];
   }): Promise<unknown> {
-    if (obj.type === "Buffer" && obj.data?.length) {
+    if (obj.type === "Buffer" && Array.isArray(obj.data) && obj.data.length) {
       // This shouldn't be like that
       // Question is why and where this happens. This solution comes across in research
       // as a global coverage as so far "$i undefined" has has a Buffer with $i instead!
@@ -1792,6 +1833,9 @@ export class Host extends Home {
 
       if (tmp.startsWith('{"type":"Buffer"')) {
         const asBufferObj = JSON.parse(tmp);
+
+        // Anything but a list of bytes is a body of its own
+        if (!Array.isArray(asBufferObj.data)) return tmp;
 
         if (asBufferObj.data[0] == 0x1f && asBufferObj.data[1] == 0x8b) {
           return (
@@ -1926,6 +1970,27 @@ export class Host extends Home {
     // Prevent multiple runs, Could overwrite method instead
     let unloadHandled = false;
 
+    // Answer the transactions this processor was given and has not finished.
+    // Other nodes most likely have the same conclusion
+    const answerPending = () => {
+      for (const key of Object.keys(this.processPending)) {
+        const pending = this.processPending[key];
+        if (pending?.pid !== pFork.pid || pending.finished || pending.voteOnly) continue;
+        const nodes = pending.entry.$nodes || {};
+        pending.entry.$nodes = {
+          ...nodes,
+          [this.reference]: {
+            ...(nodes[this.reference] || { vote: false, commit: false }),
+            error: "(Contract Thread Error) Unknown - Try Again",
+          },
+        };
+        pending.resolve({
+          status: 200,
+          data: pending.entry,
+        });
+      }
+    };
+
     // Reusable restart process from error with current scope
     const unloadProcessorSafely = (...error: any[]) => {
       if (unloadHandled || !this.listenSocket) {
@@ -1938,11 +2003,12 @@ export class Host extends Home {
         this.processors.push(this.standbyProcess);
 
         // We should now create a new standby processor
-        this.standbyProcess = this.createProcessor();
-        //this.standbyProcess.send(this.getLatestSetup());
+        const standby = this.createProcessor();
+        this.standbyProcess = standby;
 
+        // Each new process gets its set-up, even if it has stopped being the standby by then
         setTimeout(() => {
-          this.standbyProcess.send(this.getLatestSetup(), (e) => {
+          standby.send(this.getLatestSetup(), (e) => {
             if (e) {
               ActiveLogger.fatal(e as any, "Issue with new Standby Process");
               // Send it again?
@@ -1958,33 +2024,7 @@ export class Host extends Home {
         setTimeout(() => {
           // Look for any transactions which are in this processor
           ActiveLogger.fatal(pFork, "Starting Graceful Shutdown");
-          const pendings = Object.keys(this.processPending);
-          pendings.forEach((key) => {
-            // Get Transaction
-            let pending = this.processPending[key];
-            // Was this transaction in the broken processor
-            if (pending?.pid === pFork.pid) {
-              // This will just resolve all pending transactions in that process pool
-              // Wont be graceful but most likely other nodes will have the same conclusion
-              // However enough time has passed that it *should* be safe
-              // TODO make sure we don't have a single transaction forever extending timeout.
-              // Or find a way to move it into another process broadcast timeout is within the 5 minutes
-              // Assign general error
-              pending.entry.$nodes[this.reference].error =
-                "(Contract Thread Error) Unknown - Try Again";
-
-              // Resolve to return oprhened transactions
-              pending.resolve({
-                status: 200,
-                data: pending.entry,
-              });
-
-              // setTimeout(() => {
-              //   // Remove Locks
-              //   this.release(pending);
-              // }, 500);
-            }
-          });
+          answerPending();
 
           // Instruct child to terminate. (Clears memory)
           // Even though we should be clear timeout to act as a buffer and
@@ -2015,7 +2055,7 @@ export class Host extends Home {
     };
 
     // Listen for message to respond to waiting http
-    pFork.on("message", (m: any) => {
+    const onMessage = (m: any) => {
       // Cache Pending Reference
       const pending = this.processPending[m.data.umid];
 
@@ -2174,10 +2214,33 @@ export class Host extends Home {
           ActiveLogger.fatal(m, "Unknown IPC Call");
           break;
       }
+    };
+    pFork.on("message", (m: any) => {
+      try {
+        onMessage(m);
+      } catch (error) {
+        ActiveLogger.error(error, `Processor message not handled : ${m?.type}`);
+      }
     });
 
     // Recreate a new subprocessor
     pFork.on("error", unloadProcessorSafely);
+
+    // One that ended is replaced too, unless this node is stopping (a moment
+    // later, as a stop signal reaches both at about the same time)
+    pFork.on("exit", (code, signal) => {
+      setTimeout(() => {
+        if (this.shuttingDown) return;
+        if (pFork === this.standbyProcess) {
+          ActiveLogger.fatal({ code, signal }, "Standby Processor Ended");
+          this.standbyProcess = this.createProcessor();
+          this.standbyProcess.send(this.getLatestSetup());
+          return;
+        }
+        unloadProcessorSafely({ code, signal }, "Processor Ended");
+        answerPending();
+      }, PROCESSOR_EXIT_WAIT);
+    });
 
     return pFork;
   }
@@ -2942,8 +3005,8 @@ export class Host extends Home {
    * @param {unknown} expire The transaction's $expire
    */
   public noteStored(umid: string, expire: unknown): void {
-    if (STORED_WINDOW_MS <= 0 || !expire) return;
-    const until = new Date(expire as string).getTime();
+    if (STORED_WINDOW_MS <= 0) return;
+    const until = Host.expireMs(expire);
     const now = Date.now();
     if (!Number.isFinite(until) || until <= now) return;
     const minute = Host.minuteOf(until);
@@ -3097,7 +3160,7 @@ export class Host extends Home {
    * @param {unknown} expire The transaction's $expire
    */
   public rememberResent(replaced: string, replacement: string, expire: unknown): void {
-    const until = expire ? new Date(expire as string).getTime() : NaN;
+    const until = Host.expireMs(expire);
     if (!Number.isFinite(until) || until <= Date.now()) return;
     // Noted once: the entry node notes it when it resends and again when it commits
     if ((this.resentRecorded.get(replaced) ?? 0) > Date.now()) return;
@@ -3251,10 +3314,8 @@ export class Host extends Home {
       // release - Locker.release() is idempotent per key - but still wasted
       // work on every single transaction completion).
       Locker.release(
-        entry.$$labelOrKey || [
-          ...this.labelOrKey(entry.$tx.$i),
-          ...this.labelOrKey(entry.$tx.$o),
-        ],
+        // No list: hold() never got as far as taking a lock
+        entry.$$labelOrKey || [],
         entry.$umid
       );
 
@@ -3342,6 +3403,26 @@ export class Host extends Home {
   private lastQueueScan = 0;
 
   /**
+   * hold() for a queued transaction. One that fails is answered and leaves the
+   * queue, so the others are still looked at.
+   *
+   * @private
+   * @param {BusyLockQueue} item
+   * @returns {boolean} true when it leaves the queue
+   */
+  private holdQueued(item: BusyLockQueue): boolean {
+    try {
+      return this.hold(item.entry, item.retry++, item.queuedAt);
+    } catch (error) {
+      const umid = item.entry.$umid;
+      ActiveLogger.error(error as any, `Queued transaction could not be started : ${umid}`);
+      Locker.release(item.entry.$$labelOrKey || [], umid);
+      this.processPending[umid]?.reject({ status: 100, error: "Transaction could not be started" });
+      return true;
+    }
+  }
+
+  /**
    * Gives streams that have just been released to the first transaction
    * queued for them, without waiting for the next scan.
    *
@@ -3370,7 +3451,7 @@ export class Host extends Home {
           const blocked = streams.some((s) => ahead.has(s));
           streams.forEach((s) => ahead.add(s));
           if (blocked || !streams.some((s) => wanted.has(s))) continue;
-          if (this.hold(queue[i].entry, queue[i].retry++, queue[i].queuedAt)) {
+          if (this.holdQueued(queue[i])) {
             this.queuedRemove(streams);
             queue.splice(i--, 1);
             // These streams are handled for this release
@@ -3445,55 +3526,58 @@ export class Host extends Home {
       this.lastQueueScan = Date.now();
       this.processingBLQ = true;
 
-      // Checked identities. This prevents trying to lock the same stream multiple times in one queue run.
-      const checked: Set<string> = new Set();
+      try {
+        // Checked identities. This prevents trying to lock the same stream multiple times in one queue run.
+        const checked: Set<string> = new Set();
 
-      // Process internal queue first
-      if (this.busyLocksQueue.internal.length) {
-        const stillPending: BusyLockQueue[] = [];
-        busyQueueInternal: for (let i = 0; i < this.busyLocksQueue.internal.length; i++) {
-          const labelOrKey = this.busyLocksQueue.internal[i].entry.$$labelOrKey;
-          if (labelOrKey?.length) {
-            if (labelOrKey.some((io) => checked.has(io))) {
-              // Not tried this pass (an earlier entry owns the stream), but
-              // still waiting: keep it, in order, for the next pass.
-              stillPending.push(this.busyLocksQueue.internal[i]);
-              continue busyQueueInternal;
+        // Process internal queue first
+        if (this.busyLocksQueue.internal.length) {
+          const stillPending: BusyLockQueue[] = [];
+          busyQueueInternal: for (let i = 0; i < this.busyLocksQueue.internal.length; i++) {
+            const labelOrKey = this.busyLocksQueue.internal[i].entry.$$labelOrKey;
+            if (labelOrKey?.length) {
+              if (labelOrKey.some((io) => checked.has(io))) {
+                // Not tried this pass (an earlier entry owns the stream), but
+                // still waiting: keep it, in order, for the next pass.
+                stillPending.push(this.busyLocksQueue.internal[i]);
+                continue busyQueueInternal;
+              }
+              labelOrKey.forEach((io) => checked.add(io));
             }
-            labelOrKey.forEach((io) => checked.add(io));
-          }
 
-          if (!this.hold(this.busyLocksQueue.internal[i].entry, this.busyLocksQueue.internal[i].retry++, this.busyLocksQueue.internal[i].queuedAt)) {
-            // If hold fails, add it to the list of items to keep for the next run.
-            stillPending.push(this.busyLocksQueue.internal[i]);
-          } else {
-            this.queuedRemove(this.busyLocksQueue.internal[i].entry.$$labelOrKey);
+            if (!this.holdQueued(this.busyLocksQueue.internal[i])) {
+              // If hold fails, add it to the list of items to keep for the next run.
+              stillPending.push(this.busyLocksQueue.internal[i]);
+            } else {
+              this.queuedRemove(this.busyLocksQueue.internal[i].entry.$$labelOrKey);
+            }
           }
+          this.busyLocksQueue.internal = stillPending;
         }
-        this.busyLocksQueue.internal = stillPending;
-      }
 
-      if (next && internal) {
-        this.hold(next);
-      }
-
-      // Process external queue
-      if (this.busyLocksQueue.external.length) {
-        const stillPending: BusyLockQueue[] = [];
-        for (let i = 0; i < this.busyLocksQueue.external.length; i++) {
-          if (!this.hold(this.busyLocksQueue.external[i].entry, this.busyLocksQueue.external[i].retry++, this.busyLocksQueue.external[i].queuedAt)) {
-            stillPending.push(this.busyLocksQueue.external[i]);
-          } else {
-            this.queuedRemove(this.busyLocksQueue.external[i].entry.$$labelOrKey);
-          }
+        if (next && internal) {
+          this.hold(next);
         }
-        this.busyLocksQueue.external = stillPending;
-      }
 
-      if (next && !internal) {
-        this.hold(next);
+        // Process external queue
+        if (this.busyLocksQueue.external.length) {
+          const stillPending: BusyLockQueue[] = [];
+          for (let i = 0; i < this.busyLocksQueue.external.length; i++) {
+            if (!this.holdQueued(this.busyLocksQueue.external[i])) {
+              stillPending.push(this.busyLocksQueue.external[i]);
+            } else {
+              this.queuedRemove(this.busyLocksQueue.external[i].entry.$$labelOrKey);
+            }
+          }
+          this.busyLocksQueue.external = stillPending;
+        }
+
+        if (next && !internal) {
+          this.hold(next);
+        }
+      } finally {
+        this.processingBLQ = false;
       }
-      this.processingBLQ = false;
     } else {
       if (next) {
         this.hold(next);
@@ -3509,7 +3593,11 @@ export class Host extends Home {
    */
   private timerQueue() {
     setTimeout(() => {
-      this.processQueue();
+      try {
+        this.processQueue();
+      } catch (error) {
+        ActiveLogger.error(error as any, "Lock queue check failed");
+      }
       this.timerQueue();
     }, TIMER_QUEUE_INTERVAL);
   }
@@ -3914,8 +4002,8 @@ export class Host extends Home {
         );
         this.writeResponse(
           res,
-          error.statusCode || 500,
-          JSON.stringify(error.content || "Something has gone wrong"),
+          error?.statusCode || 500,
+          JSON.stringify(error?.content || "Something has gone wrong"),
           gzipAccepted
         );
       });
@@ -3955,6 +4043,8 @@ export class Host extends Home {
     if (content) {
       if (encoding == "gzip") {
         content = await ActiveGZip.gzip(content);
+        // The client may have gone away while this was compressed
+        if (!res.writable) return;
       }
     }
 

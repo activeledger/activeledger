@@ -98,6 +98,7 @@ All of these are off unless you turn them on.
 | `security.maxEncryptedBodyBytes` | The largest plaintext of a request sent with `X-Activeledger-Encrypt`, and of an encrypted consensus packet that is not from a checked neighbour. The plaintext is the base64 text of the body, so the default allows a body of about 96 KiB. At most 4 MiB. | `131072` |
 | `security.encryptedBlockRate` | RSA blocks (100 characters of plaintext each) that one address that is not a neighbour may have decrypted per second, after the burst. IPv6 addresses are counted by /64. | `500` |
 | `security.encryptedBlockBurst` | How many such blocks one address may have decrypted at once. Never less than one request of `security.maxEncryptedBodyBytes` needs with the node's key, so a large `maxEncryptedBodyBytes` raises it (4 MiB: about 42,000 blocks). Addresses of configured neighbours are not limited. | `1400` |
+| `security.maxBatchTransactions` | The most transactions one batch request (`$multi`) may hold. A larger batch is answered 400. | `100` |
 | `security.helloBurst` | `GET /a/hello` answers a caller that is not a neighbour may have at once. IPv6 addresses are counted by /64. Neighbours are not limited. | `60` |
 | `security.helloRate` | `GET /a/hello` answers such a caller may have per second after the burst; above it the answer is 429. | `10` |
 | `security.helloGlobalRate` | `GET /a/hello` answers all callers that are not neighbours may have together, per second (and at once). Used only by requests their own address's allowance admits, so one address cannot use it up. | `200` |

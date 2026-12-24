@@ -1,6 +1,7 @@
 import { expect } from "chai";
 import "mocha";
 import { ActiveOptions } from "@activeledger/activeoptions";
+import { ActiveLogger } from "@activeledger/activelogger";
 import { ActiveCrypto } from "@activeledger/activecrypto";
 import { Endpoints } from "../packages/network/src/network/endpoints";
 import { Home } from "../packages/network/src/network/home";
@@ -1089,13 +1090,154 @@ describe("Endpoints transaction submission (Activeledger)", () => {
         // Submitted in the order sent, so dependent transactions can rely on it
         expect(submitted).to.deep.equal(["one", "two"]);
       });
+
+      const submit = (host: any, body: any) =>
+        Endpoints.ExternalInitalise(host, body, "1.2.3.4", db());
+      const refused = async (body: any) => {
+        const { host, pendingCalls } = makeHost({ replies: [] });
+        let caught: any;
+        await submit(host, body).catch((e: any) => (caught = e));
+        expect(pendingCalls).to.have.length(0);
+        return caught;
+      };
+      const answering = () => {
+        const { host } = makeHost({ replies: [] });
+        host.pending = (entry: any) => ok("umid-" + entry.$sigs.signer)();
+        return host;
+      };
+
+      for (const $seq of [false, true]) {
+        it(`gives an entry that is not a transaction its own answer${$seq ? " with $seq" : ""}`, async () => {
+          const reply = await submit(answering(), {
+            $seq,
+            $multi: [tx({ $sigs: { signer: "one" } }), {}, null, tx({ $sigs: { signer: "two" } })],
+          });
+          expect(reply.statusCode).to.equal(200);
+          expect(reply.content.map((c: any) => c.$umid)).to.deep.equal(["umid-one", "", "", "umid-two"]);
+          expect(reply.content[1].$summary.errors).to.deep.equal(["Invalid Transaction"]);
+          expect(reply.content[2].$summary.errors).to.deep.equal(["Invalid Transaction"]);
+        });
+      }
+
+      it("gives an entry the node could not process the reason", async () => {
+        const host = answering();
+        const pending = host.pending;
+        host.pending = (entry: any) =>
+          entry.$sigs.signer === "one" ? Promise.reject(new Error("no worker")) : pending(entry);
+        const reply = await submit(host, {
+          $multi: [tx({ $sigs: { signer: "one" } }), tx({ $sigs: { signer: "two" } })],
+        });
+        expect(reply.content[0].$summary.errors).to.deep.equal(["no worker"]);
+        expect(reply.content[1].$umid).to.equal("umid-two");
+      });
+
+      it("answers 400 when $multi is not an array", async () => {
+        for (const $multi of [{ length: 2 }, "text", 3, true]) {
+          expect(await refused({ $multi })).to.deep.equal({
+            statusCode: 400,
+            content: "$multi must be an array of transactions",
+          });
+        }
+      });
+
+      it("takes 100 transactions, and answers 400 above that", async () => {
+        const batch = (n: number) => ({ $multi: Array.from({ length: n }, (_, i) => tx({ $sigs: { signer: `${i}` } })) });
+        expect((await submit(answering(), batch(100))).content).to.have.length(100);
+        expect(await refused(batch(101))).to.deep.equal({
+          statusCode: 400,
+          content: "$multi can hold at most 100 transactions, this one has 101",
+        });
+      });
+
+      it("follows security.maxBatchTransactions", async () => {
+        const before = ActiveOptions.get<any>("security", {});
+        ActiveOptions.set("security", { ...before, maxBatchTransactions: 1 });
+        try {
+          expect((await refused({ $multi: [tx(), tx()] })).statusCode).to.equal(400);
+        } finally {
+          ActiveOptions.set("security", before);
+        }
+      });
+
+      it("answers 400 when an entry is a batch itself", async () => {
+        expect(await refused({ $multi: [tx(), { $multi: [tx()] }] })).to.deep.equal({
+          statusCode: 400,
+          content: "$multi cannot hold another $multi",
+        });
+      });
+
+      it("answers an empty batch with an empty list", async () => {
+        expect(await submit(answering(), { $multi: [] })).to.deep.equal({ statusCode: 200, content: [] });
+      });
+    });
+
+    describe("a transaction always gets an answer", () => {
+      const submit = (host: any, body: any) =>
+        Endpoints.ExternalInitalise(host, body, "1.2.3.4", db());
+
+      it("when a step on the way fails", async () => {
+        const { host } = makeHost({ replies: [] }, { resentAs: async () => undefined, mayBeStored: () => { throw new Error("detail"); } });
+        const body = tx();
+        body.$tx.$expire = "2999-01-01T00:00:00.000Z";
+        let caught: any;
+        await submit(host, body).catch((e: any) => (caught = e));
+        expect(caught).to.deep.equal({ statusCode: 500, content: { error: "Transaction could not be processed" } });
+      });
+
+      it("when cleaning up after it fails too", async () => {
+        const { host } = makeHost(
+          { replies: [() => Promise.reject(new Error("no worker"))] },
+          { release: () => { throw new Error("release"); } }
+        );
+        let caught: any;
+        await submit(host, tx()).catch((e: any) => (caught = e));
+        expect(caught).to.deep.equal({ statusCode: 500, content: { error: "no worker" } });
+      });
+
+      const object = { toString: 1, valueOf: 1 };
+      for (const [reason, over] of [
+        ["Invalid $expire", { $expire: object }],
+        ["Invalid $contract", { $contract: undefined }],
+        ["Invalid $contract", { $contract: 5 }],
+        ["Invalid $stream in $i", { $i: { signer: { $stream: object } } }],
+        ["Invalid $stream in $o", { $o: { a: { $stream: object } } }],
+      ] as [string, any][]) {
+        it(`as a refusal: ${reason} (${JSON.stringify(over)})`, async () => {
+          const { host, pendingCalls } = makeHost({ replies: [] });
+          const reply = await submit(host, tx({ $tx: { ...tx().$tx, ...over } }));
+          expect(reply.content.$summary.errors).to.deep.equal([reason]);
+          expect(pendingCalls).to.have.length(0);
+        });
+      }
+
+      const positionError = { vote: false, commit: false, error: "Stream Position Incorrect" };
+      for (const [what, input] of [
+        ["names no stream", "signer"],
+        ["names a stream that cannot be looked up", "a".repeat(64)],
+      ]) {
+        it(`with the votes, when it ${what} and the nodes report a position error`, async () => {
+          const body = { $tx: { $contract: "c", $i: { [input]: {} } }, $sigs: { [input]: "sig" } };
+          const { host, released } = makeHost({
+            replies: [
+              async () => ({
+                status: 200,
+                data: { ...body, $umid: "u1", $nodes: { me: { ...positionError }, other: { ...positionError } } },
+              }),
+            ],
+          }, { neighbourhood: { count: () => { throw new Error("no neighbourhood"); } } });
+          const reply = await submit(host, body);
+          expect(reply.statusCode).to.equal(200);
+          expect(reply.content.$summary.errors).to.deep.equal([positionError.error, positionError.error]);
+          expect(released).to.deep.equal([["u1"]]);
+        });
+      }
     });
   });
 
   describe("InternalInitalise", () => {
     const entry = (over: any = {}): any => ({
       $umid: "int-1",
-      $tx: {},
+      $tx: { $contract: "c" },
       $broadcast: true,
       ...over,
     });
@@ -1182,6 +1324,55 @@ describe("Endpoints transaction submission (Activeledger)", () => {
       expect(caught.statusCode).to.equal(500);
       expect(caught.content).to.be.an("error");
       expect(released).to.deep.equal([["int-1", e]]);
+    });
+
+    it("answers 400 for a message that is not a transaction, and takes one without $tx", async () => {
+      const object = { toString: 1, valueOf: 1 };
+      for (const [body, content] of [
+        [null, "Invalid $umid"],
+        [entry({ $umid: object }), "Invalid $umid"],
+        [entry({ $tx: "text" }), "Invalid $tx"],
+        [entry({ $tx: {} }), "Invalid $contract"],
+        [entry({ $tx: { $contract: 5 } }), "Invalid $contract"],
+        [entry({ $tx: { $contract: "c", $expire: object } }), "Invalid $expire"],
+        [entry({ $tx: { $contract: "c", $i: { a: { $stream: object } } } }), "Invalid $stream in $i"],
+      ] as [any, string][]) {
+        const { host, pendingCalls } = makeHost({ replies: [] });
+        let caught: any;
+        await Endpoints.InternalInitalise(host, body, "10.0.0.2").catch((e: any) => (caught = e));
+        expect(caught).to.deep.equal({ statusCode: 400, content });
+        expect(pendingCalls).to.have.length(0);
+      }
+      const { host, pendingCalls } = makeHost({ replies: [() => Promise.resolve({ status: 200, data: {} })] });
+      expect((await Endpoints.InternalInitalise(host, { $umid: "slim" }, "10.0.0.2")).statusCode).to.equal(200);
+      expect(pendingCalls).to.have.length(1);
+    });
+
+    it("logs a repair that does not finish after the answer has gone", async () => {
+      ActiveOptions.set("consensus", { reached: 66 });
+      const { host } = makeHost(
+        {
+          replies: [
+            voted(
+              { me: { vote: false, commit: false, error: "Stream Position Incorrect" } },
+              { $umid: "int-repair", $tx: { $contract: "c".repeat(64), $i: { ["s".repeat(64)]: {} }, $o: {} } }
+            ),
+          ],
+        },
+        { neighbourhood: { count: () => { throw new Error("no neighbourhood"); } } }
+      );
+      const logged: any[] = [];
+      const error = ActiveLogger.error;
+      (ActiveLogger as any).error = (...a: any[]) => logged.push(a[1]);
+      try {
+        const reply = await Endpoints.InternalInitalise(host, entry({ $umid: "int-repair" }), "10.0.0.2");
+        expect(reply.statusCode).to.equal(200);
+        await new Promise((r) => setTimeout(r, 600));
+      } finally {
+        (ActiveLogger as any).error = error;
+        ActiveOptions.set("consensus", undefined);
+      }
+      expect(logged).to.include("SPI repair did not finish : int-repair");
     });
 
     it("asks the network about its streams, and gives up cleanly without enough answers, when a unanimous transaction hit a position error", async () => {
@@ -1308,9 +1499,10 @@ describe("Endpoints transaction submission (Activeledger)", () => {
       // A caller from this machine gets the detail: counts, and since
       const reply = await Endpoints.status(host, "NA", undefined, "127.0.0.1");
       expect(reply.statusCode).to.equal(200);
-      const { node, quorum, pending, transactions, unattributedRejections, ...content } = reply.content;
+      const { node, quorum, pending, transactions, unattributedRejections, unhandledRejections, ...content } = reply.content;
       expect(transactions.sinceStart).to.deep.equal({ committed: 1, failed: 0 });
       expect(unattributedRejections).to.equal(2);
+      expect(unhandledRejections).to.equal(0);
       expect(node).to.have.all.keys("chain", "build", "version", "uptimeSeconds");
       expect(quorum).to.have.all.keys("configured", "home", "needed", "reached");
       expect(pending).to.equal(0);

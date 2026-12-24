@@ -68,4 +68,9 @@ describe("Contract data lock key (Activedefinitions)", () => {
     expect(contractDataLockKey(tx(undefined))).to.equal(undefined);
     expect(contractDataLockKey(undefined)).to.equal(undefined);
   });
+
+  it("takes $stream as a stream name only when it is a value, else the entry's own key", () => {
+    const io = { a: { $stream: { toString: 1, valueOf: 1 } }, b: { $stream: 5 }, c: { $stream: "d" }, e: {} };
+    expect(ActiveDefinitions.ioLockKeys(io)).to.have.members(["a", "5", "d", "e"]);
+  });
 });

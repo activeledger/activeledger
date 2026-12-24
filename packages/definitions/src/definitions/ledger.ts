@@ -379,6 +379,27 @@ export function contractDataId(contract: unknown): string | undefined {
 }
 
 /**
+ * What is wrong with the shape of a transaction's $tx, or undefined: $contract
+ * is a string, $expire (when set) a date as a string or number, and $stream of
+ * an entry in $i or $o (when set) a stream id as a string.
+ */
+export function transactionProblem(tx: any): string | undefined {
+  if (!tx || typeof tx !== "object" || Array.isArray(tx)) return "Invalid $tx";
+  if (typeof tx.$contract !== "string" || !tx.$contract) return "Invalid $contract";
+  if (tx.$expire && typeof tx.$expire !== "string" && typeof tx.$expire !== "number") {
+    return "Invalid $expire";
+  }
+  for (const side of ["$i", "$o"]) {
+    const io = tx[side];
+    if (!io || typeof io !== "object") continue;
+    for (const key of Object.keys(io)) {
+      if (io[key]?.$stream && typeof io[key].$stream !== "string") return `Invalid $stream in ${side}`;
+    }
+  }
+  return undefined;
+}
+
+/**
  * The stream keys of one side of a transaction ($i or $o) that a node locks:
  * each entry's `$stream`, or its key, by its last 64 characters (a prefixed
  * id names the same stream). A `$sigOnly` entry is only signed for, so it is
@@ -391,7 +412,9 @@ export function ioLockKeys(txIO: any): string[] {
   for (let i = keys.length; i--; ) {
     const entry = txIO[keys[i]];
     if (entry?.$sigOnly) continue;
-    const named = String(entry?.$stream || keys[i]);
+    // Only a value names a stream, never an object
+    const stream = typeof entry?.$stream === "object" ? undefined : entry?.$stream;
+    const named = String(stream || keys[i]);
     out.push(named.length > 64 ? named.slice(-64) : named);
   }
   return out;
