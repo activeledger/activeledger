@@ -143,7 +143,7 @@ Every hello answer is signed, so a caller that is not one of this node's neighbo
 
 ## Adding a node
 
-Before the network is asserted, each node trusts its own `config.json`. Add the new node to every node's file with [`activeledger config apply`](configuration.md#change-the-config-from-a-file) (from the release after 5.18.0), from [the dashboard](../dashboard/neighbours.md) or by hand, and restart each one.
+Before the network is asserted, each node trusts its own `config.json`. Add the new node to every node's file with [`activeledger config apply`](configuration.md#change-the-config-from-a-file) (from the release after 5.18.0), from [the dashboard](../dashboard/neighbours.md) or by hand, and restart each one. Start the new node after that. This does not copy what the network committed before it joined: for that data see [Restoring a node](restore.md).
 
 Once the network is [asserted](../first-network.md), the list of nodes lives on the ledger and is changed with a transaction to the `default/setup` contract. More than half of the existing nodes must sign it with their own node keys (the `.identity` file), and the signatures are named by each node's `host:port`.
 

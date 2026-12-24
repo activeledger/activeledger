@@ -21,9 +21,24 @@ The [installer](install.md) makes the shared folder and the policy file. Three t
 
 No owner has the `config` role to begin with, not even the one who claimed the node. An owner with the `owners` role adds it in the **Owners** card, as any [role change](owners.md). An owner needs `config` **and** `approve` for their approval of a config change to count, because only `config` shows what the change holds.
 
+An owner who joined by an invite counts as the owner who invited them until the host confirms them. Where a change needs two owners, check outside the dashboard that the second one is who you meant, then run on the host, as the agent's user:
+
+```bash
+sudo -u al-agent activeagent owner-confirm <label> --config /etc/activeledger/agent.json
+```
+
+See [Invites](signin.md#invites-more-owners).
+
 ### 2. Pin who may approve, on the host
 
 The command counts only passkeys pinned in `/etc/activeledger/config-policy.json`. That file belongs to root, and nothing the agent writes adds to it. Until a passkey is pinned there, every change from the dashboard is refused.
+
+The dashboard does not show credential ids. They are in the copy of the passkeys the agent writes, `/var/lib/activeledger/agent-share/passkeys.json` (`updaterPasskeys` in `agent.json`). List each owner's label, key hash and credential ids:
+
+```bash
+node -e 'for (const o of JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).owners) console.log(o.label, o.keyHash, ...o.credentials.map((c) => c.id))' \
+  /var/lib/activeledger/agent-share/passkeys.json
+```
 
 For each owner with both roles, print the line for their passkey:
 
@@ -37,7 +52,7 @@ activeagent approver-pin \
 {"label":"alice","keyHash":"<64 hex>","credentialId":"<id>","publicKeyHash":"<64 hex>"}
 ```
 
-The line comes from a file the agent writes, so check it before you use it: confirm the credential id and `publicKeyHash` with that owner in person or by phone, not through this dashboard. The command warns when the owner has more than one passkey, when the passkey is not the one they signed up with, and when they do not have both roles.
+The line comes from a file the agent writes, so check it before you use it: compare `publicKeyHash` with that owner in person or by phone. For the passkey they signed up with it is the same as their key hash, which they can read in full by pointing at the short one in the **Owners** card (with the `owners` role) or beside their own entries in the audit log. The command warns when the owner has more than one passkey, when the passkey is not the one they signed up with, and when they do not have both roles.
 
 Then add the line to `approvals.approvers`, as root. Every approver in this file counts for a config change, whatever roles the dashboard shows, so remove an owner's line when they should no longer approve. This list is separate from the updater's in `update.json`.
 
@@ -116,7 +131,14 @@ cd /var/lib/activeledger/node && activeledger config apply cc_...
 - `activeledger config show-diff cc_...` shows what differs and does not change the config. It counts as a look too.
 - Read what the command shows before you type `yes`. It comes from the signed change itself, not from the page.
 
-Then restart the node, and make the same change on **every other node** before the next one. The tab says **restart needed** until the node reports a start with the new config, then **in use**.
+Then restart the node, and make the same change on **every other node** before the next change. The tab says **restart needed** until the node reports a start with the new config, then **in use**.
+
+When the change adds a new node:
+
+1. Apply it on every node already in the network, restarting each one.
+2. Then start the new node. Its own config must list the others with their keys: see [Adding the other nodes' keys](install.md#adding-the-other-nodes-keys).
+
+The change only makes the nodes know each other. It does not copy what the network committed before the new node joined. For that data see [Restoring a node](../operate/restore.md).
 
 To go back, propose the reverse change or run `activeledger config rollback` on the host. All the options are in [The activeledger command](../cli/activeledger.md#apply-a-change-from-the-dashboard).
 
@@ -141,7 +163,7 @@ To go back, propose the reverse change or run `activeledger config rollback` on 
 | No **Nodes** tab | You do not have the `config` role, or you signed in with a browser key instead of a passkey |
 | "config changes are not set up on this node" | `configChanges` is not set in `agent.json` |
 | "the node has not written what may be changed" | The node is on an older release, `dashboard.enabled` is off, or it has not started since |
-| "needs 2 owners with the approve and config roles" | Give another owner both roles |
+| "needs 2 owners with the approve and config roles" | Give another owner both roles. If they were invited and already have both, confirm them on the host with [`activeagent owner-confirm`](#1-give-owners-the-config-role) |
 | `no approver is pinned` on the host | [Pin who may approve](#2-pin-who-may-approve-on-the-host) |
 | `... owner approvals verify here; ... are required` | An owner who approved is not pinned in the policy file |
 | "Approved changes cannot be handed to the host" | The shared folder is not the agent's alone to write. The text says what is wrong |
