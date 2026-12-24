@@ -2003,11 +2003,12 @@ export class Host extends Home {
         this.processors.push(this.standbyProcess);
 
         // We should now create a new standby processor
-        this.standbyProcess = this.createProcessor();
-        //this.standbyProcess.send(this.getLatestSetup());
+        const standby = this.createProcessor();
+        this.standbyProcess = standby;
 
+        // Each new process gets its set-up, even if it has stopped being the standby by then
         setTimeout(() => {
-          this.standbyProcess.send(this.getLatestSetup(), (e) => {
+          standby.send(this.getLatestSetup(), (e) => {
             if (e) {
               ActiveLogger.fatal(e as any, "Issue with new Standby Process");
               // Send it again?
