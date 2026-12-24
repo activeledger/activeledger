@@ -1,7 +1,7 @@
 {
   "name": "@activeledger/activeupdate",
   "description": "Activeledger node updater: installs signed engine and agent releases approved by the node's owners",
-  "version": "5.17.1",
+  "version": "5.18.0",
   "engines": {
     "node": ">=24.0.0"
   },
@@ -51,7 +51,7 @@
   "jsnext:main": "./es/updater.js",
   "module": "./es/updater.js",
   "dependencies": {
-    "@activeledger/activeagent": "5.17.1",
-    "@activeledger/activecrypto": "5.17.1"
+    "@activeledger/activeagent": "5.18.0",
+    "@activeledger/activecrypto": "5.18.0"
   }
 }
