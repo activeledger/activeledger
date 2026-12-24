@@ -45,8 +45,8 @@
   link to an install that has been removed no longer stops the node with `EEXIST`. A changed link is logged, and one
   that may not be rewritten is a warning, not a failed start.
 - **Packages your contracts import are found in the old place and the new one.** A package on a namespace's `external`
-  list can be in the node folder or next to the engine, as before 5.16.0. Every `require` and `import` that worked
-  before still does. The node folder is now the documented place, because an engine upgrade does not touch it. Which
+  list can be in the node folder or next to the engine, as before 5.16.0, and a contract's own `require` and `import` of
+  them work as before. A package that loads `@activeledger/*` itself must list it as its own dependency. The node folder is now the documented place, because an engine upgrade does not touch it. Which
   packages a contract may import has not changed. See
   [Use an npm package in a contract](docs/guide/contracts/write.md#use-an-npm-package-in-a-contract).
 

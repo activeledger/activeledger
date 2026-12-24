@@ -255,6 +255,8 @@ The contract can then use `import * as dayjs from "dayjs"`, `import dayjs = requ
 
 Keep packages in the node folder: upgrading the engine does not touch them. A package installed next to the engine (in the same project, or with `npm install -g`) also works, as it did before 5.16.0. If the updater installs your engine, use the node folder only, because it puts each release in a new folder.
 
+A package you install that itself loads `@activeledger/activecontracts` or another `@activeledger` package must list it in its own dependencies.
+
 If one package is in more than one place, the contract gets the first that Node finds from `contracts/`: through the `contracts/node_modules` link, then in the node folder, and last next to the engine. The link can lead to the engine's own dependencies, so a package the engine also uses may come from there.
 
 ## Next
