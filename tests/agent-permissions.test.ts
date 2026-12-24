@@ -279,9 +279,11 @@ describe("Node agent owner roles and invites", () => {
               expect(r.status, `${who} ${route} ${JSON.stringify(body)}`).to.equal(403);
               expect(r.body.permission).to.deep.equal(allowed);
               expect(r.body.error).to.match(/^this owner does not have the /);
-              const entry = audit().slice(before).find((e) => e.action === "permission.denied");
-              // The first of each owner, route and reason in a minute is written; repeats are counted
-              if (entry) expect(entry).to.deep.include({ result: 403, request: { method: "POST", path: route } });
+              // The first of each owner, route and reason in a minute is written; repeats are counted.
+              // A request that starts a new minute also writes the last minute's counts, for
+              // whichever routes were repeated: those end "more in the minute" and are not this one's
+              const entries = audit().slice(before).filter((e) => e.action === "permission.denied" && !/ more in the minute$/.test(e.detail ?? ""));
+              for (const entry of entries) expect(entry).to.deep.include({ result: 403, request: { method: "POST", path: route } });
             } else {
               expect(r.status, `${who} ${route} ${JSON.stringify(body)}: ${JSON.stringify(r.body)}`).to.not.equal(403);
             }

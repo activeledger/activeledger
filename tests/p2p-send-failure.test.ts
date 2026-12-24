@@ -8,6 +8,7 @@ import { Host } from "../packages/network/src/network/host";
 import { Maintain } from "../packages/network/src/network/maintain";
 import { Neighbour } from "../packages/network/src/network/neighbour";
 import { P2PClient } from "../packages/network/src/network/p2pClient";
+import { endP2PClient } from "./helpers/end-p2p-client";
 
 /**
  * A P2P frame that is not handed to a writable socket used to vanish:
@@ -66,7 +67,7 @@ describe("P2P send failure is reported", () => {
   });
 
   afterEach((done) => {
-    clients.forEach((c) => c.stop());
+    clients.forEach(endP2PClient);
     accepted.forEach((s) => s.destroy());
     server.close(() => done());
   });

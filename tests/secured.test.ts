@@ -1,5 +1,6 @@
 import { expect } from "chai";
 import "mocha";
+import { AsyncLocalStorage } from "async_hooks";
 import { ActiveCrypto } from "../packages/crypto/src";
 
 /**
@@ -290,20 +291,26 @@ describe("Secured: work per request", () => {
     return { passwords, data: walk(packet.data) };
   }
 
-  /** Replaces crypto.randomBytes with a repeatable sequence while fn runs */
+  /**
+   * Replaces crypto.randomBytes with a repeatable sequence while fn runs, for
+   * the calls fn makes (including after its awaits). Anything else the process
+   * does in the meantime gets real bytes and does not move the sequence on.
+   */
   async function seeded<T>(fn: () => T | Promise<T>): Promise<T> {
     const real = nodeCrypto.randomBytes;
-    let n = 0;
-    nodeCrypto.randomBytes = (size: number) => {
+    const sequence = new AsyncLocalStorage<{ n: number }>();
+    nodeCrypto.randomBytes = (size: number, ...rest: any[]) => {
+      const own = sequence.getStore();
+      if (!own) return real(size, ...rest);
       const out = Buffer.alloc(size);
-      for (let b = 0; b < size; b++) out[b] = (n * 31 + b * 7) & 0xff;
-      n++;
+      for (let b = 0; b < size; b++) out[b] = (own.n * 31 + b * 7) & 0xff;
+      own.n++;
       return out;
     };
     const realNow = Date.now;
     Date.now = () => 1700000000000;
     try {
-      return await fn();
+      return await sequence.run({ n: 0 }, fn);
     } finally {
       nodeCrypto.randomBytes = real;
       Date.now = realNow;
