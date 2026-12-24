@@ -32,13 +32,23 @@ These apply to a node that runs 5.17.0. None of them changes `build`.
 1. Upgrade every node to 5.18.0, one at a time, keeping `build` as it is. After each node, send a transfer and see it committed before moving to the next.
 2. When every node runs 5.18.0, raise `build` to `51350` on every node, close together, by a restart or [a reload](nodes.md#upgrading-the-network). A network below `51300` does what [Moving to build 51300](#moving-to-build-51300) asks first: `51350` includes everything below it.
 
-No client, contract or hybrid needs a change for `51350` itself. From `51350`:
+Before step 2, check the contracts and the clients that call them:
+
+- **Declare contract data writes.** Every transaction whose contract calls `setContractData` needs `$data: true` in its `$tx`. From `51300` such a write is already refused at commit; `51350` also covers calls that were let through because nothing was stored, in a `read` method and in `postProcess`.
+- **Do not edit `$tx` in a contract.** A contract that changes `this.transactions` changes only its own copy from `51350`. A contract that sets `$data` there no longer declares the write: the client has to.
+- **Own methods named `setHostMode`, `setReservedStreams`, `setEvent` or `refuseContractData`.** The node calls these while it sets a contract up. From `51350` they run under the same access rules as the rest of the contract, so one that opens a connection the contract is not allowed is refused it.
+
+Hybrids need no change for `51350` itself. From `51350`:
+
+- `setContractData` throws when the transaction does not declare the write, with a message that says to set `$data: true`. In `commit` the transaction is refused with `1241`, as below the level. In `vote` the node votes no, and in `verify` the transaction fails with `1310`; below the level both ended in `1241` at commit. In a `read` transaction the answer is `Read Error`; below the level the read answered. In `postProcess` the rest of the method does not run and the transaction stays committed. See [Contracts](../contracts/reference.md).
+- A contract gets its own copy of `$tx`. The node checks, stores in the `:umid` document and passes on the submitted one. Below the level, a change a contract made to `$tx` was stored and could be passed on.
+- Whether `$tx` declares a contract data write is read from the submitted transaction, before the contract runs. Below the level it is read at commit, from the object the contract holds.
 
 - Nodes record the revision of the contract's data document (`<contract id>:data`) in a transaction's `$revs` by one rule, whether they had the document cached or read it from the database. A document that exists is recorded at its revision; one that does not exist yet adds no revision.
 - A node whose cached copy is not the revision recorded reads the database. If the document there is another revision, is missing, is one the entry node did not have, or cannot be read, the node votes no with `Output Stream Position Incorrect` (`1200`) and keeps no cached copy. A client sends such a transaction again, as for any other stream.
 - One case is not settled by this level: when the entry node fails before it names the data document, the other nodes have nothing to compare with, and each records the revision it holds. If those differ at that moment, so do their `$revs`.
 
-While some nodes are at `51350` and others are still at `51300`, transactions commit as before: a node at `51350` accepts the entry a node below it writes for a document that does not exist (`0-context:undefined`). The `:umid` documents of transactions whose contract has no data document yet can then name different `$revs` on different nodes, and more often than when every node is at `51300`. Raise all of them, and keep the time between the first and the last short.
+While some nodes are at `51350` and others are still at `51300`, the two treat a contract that edits its `$tx` differently (see above), so change such a contract before raising the level. Other transactions commit as before: a node at `51350` accepts the entry a node below it writes for a document that does not exist (`0-context:undefined`). The `:umid` documents of transactions whose contract has no data document yet can then name different `$revs` on different nodes, and more often than when every node is at `51300`. Raise all of them, and keep the time between the first and the last short.
 
 **With hybrids on.** A node signs its vote over its own `$revs`, and a hybrid drops a whole transaction from its feed when one of the votes recorded with it does not match the `$revs` it was sent. It does not ask for it again. A hybrid can therefore miss transactions of contracts with no data document until every node is at one level; at `51300` this can already happen to a few of them. Raising the level does not repair records already made. Raise a network with hybrids in a quiet period, or pause traffic to those contracts while the nodes are raised.
 
