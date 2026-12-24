@@ -233,6 +233,8 @@ The agent writes the new credential into that copy when the passkey is registere
 3. Add the line to `approvals.approvers` in `/etc/activeledger/update.json`, as root.
 4. Restart the updater.
 
+This list is for updates and rollbacks. Who may approve a change to the neighbours or settings is pinned separately: see [Neighbours and settings](neighbours.md#2-pin-who-may-approve-on-the-host).
+
 An enabled config with no approvers is refused. Each credential id and public key hash may appear once.
 
 The updater counts **distinct pinned approvers**, not people: it does not know that an invited owner the host has not confirmed (`activeagent owner-confirm`) counts as its inviter in the agent. Pin such an owner only after the host has confirmed it is another person; otherwise one person with two pinned passkeys meets a two-approver update alone.

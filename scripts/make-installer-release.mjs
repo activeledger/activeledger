@@ -144,6 +144,8 @@ const release = {
   stamped: true,
   // This installer takes config.setup, so the page asks for the node's address and the other nodes
   setup: true,
+  // It makes the shared folder and the policy file for config changes with or without the updater
+  changes: true,
   sh: { sha256: sha256(sh), sig: !!key },
   ps1: { sha256: sha256(ps1), sig: !!key },
   signerPem: key ? createPublicKey(key).export({ type: "spki", format: "pem" }).toString() : "",

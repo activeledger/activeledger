@@ -40,6 +40,8 @@ The agent checks the machine at start and refuses on any failure. The full list,
 
 ## The page will not open or read
 
+For the Nodes tab and `activeledger config apply <id>`, see [Neighbours and settings](neighbours.md#when-it-does-not-work).
+
 | What you see | Cause and fix |
 |---|---|
 | `421 unknown host` | The page was opened with a `Host` the agent does not know. Over a tunnel to a local port other than 5265, add it: `"allowHosts": ["localhost:9443"]` |
@@ -62,7 +64,7 @@ The agent checks the machine at start and refuses on any failure. The full list,
 
 ### The audit log's chain is broken
 
-A banner at the top says "The audit log's chain is broken". Volatile data is not shown and, from 5.15.0, no change can be approved (HTTP 423). On the host, run:
+A banner at the top says "The audit log's chain is broken". Volatile data is not shown and, from 5.15.0, no change can be approved (HTTP 423). A config change that was approved but not applied ends, and has to be proposed again. On the host, run:
 
 ```bash
 sudo -u al-agent activeagent audit-verify --config /etc/activeledger/agent.json

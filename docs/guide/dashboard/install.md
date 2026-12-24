@@ -124,7 +124,8 @@ Folders and files, with the node user `activeledger` and node folder `/var/lib/a
 | `/etc/activeledger/agent.json` | root:al-agent | 0640 | agent |
 | `/etc/systemd/system/activeagent.service` | root:root | 0644 | agent |
 | `/etc/systemd/system/activeagent.socket` | root:root | 0644 | agent, port below 1024 |
-| `/var/lib/activeledger/agent-share` | al-agent:al-agent | 0755 | updater |
+| `/var/lib/activeledger/agent-share` | al-agent:al-agent | 0755 | agent (up to 5.18.0, only with the updater) |
+| `/etc/activeledger/config-policy.json` | root:root | 0644 | agent, after 5.18.0 |
 | `/opt/activeledger` | activeledger:its group | 0755 | updater |
 | `/var/lib/activeledger/update` | activeledger:its group | 0700 | updater |
 | `/etc/activeledger/update.json` | root:node group | 0640 | updater |
@@ -172,9 +173,11 @@ The updater needs the node's id and an approver pinned after the claim, so its u
 
 The installer prints these steps:
 
-1. For a node that was already set up, or with **Turn the dashboard on** off: in the node's `config.json`, as the node user, set `"dashboard": {"enabled": true}` (with the updater: `{"enabled": true, "agentShare": "/var/lib/activeledger/agent-share"}`) and restart the node.
+1. For a node that was already set up, or with **Turn the dashboard on** off: in the node's `config.json`, as the node user, set `"dashboard": {"enabled": true}` (with the updater, and after 5.18.0 always: `{"enabled": true, "agentShare": "/var/lib/activeledger/agent-share"}`) and restart the node.
 2. With a local CA: export the CA and install it on each device you sign in from, and compare its fingerprint with the one `tls-info` printed. See [Install the CA on a device](remote.md#install-the-ca-on-a-device).
 3. Open `https://<first host name>:<port>/` (with HTTPS off: an SSH tunnel to `http://localhost:<port>/`) and claim the node with the claim code you wrote down, as your label. See [Claim the node](signin.md#claim-the-node-the-first-owner).
+
+To change neighbours and settings from the dashboard, also pin who may approve and give owners the `config` role: see [Neighbours and settings](neighbours.md#set-it-up). A re-run of the installer keeps the approvers you pinned.
 
 For a node it set up, two more: add the other nodes' keys, then start the node.
 

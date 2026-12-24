@@ -436,7 +436,7 @@
    * answers. The command checks it again; keys of the other nodes are not
    * known yet, so each is added without one. Adds to errors when it cannot.
    */
-  function buildSetup(a, withUpdater, errors) {
+  function buildSetup(a, agentShare, errors) {
     if (!isNodeAddress(a.nodeAddress)) errors.nodeAddress = "the IPv4 address the other nodes reach this node on, such as 10.0.0.11";
     var port = nodePort(a.nodePort);
     if (port === null) errors.nodePort = "a whole number from 2 to 65534";
@@ -467,7 +467,7 @@
     ];
     if (a.dashboardOn) {
       ops.push({ op: "set", key: "dashboard.enabled", value: true });
-      if (withUpdater) ops.push({ op: "set", key: "dashboard.agentShare", value: VARLIB + "/agent-share" });
+      if (agentShare) ops.push({ op: "set", key: "dashboard.agentShare", value: VARLIB + "/agent-share" });
     }
     other.nodes.forEach(function (n) {
       var op = { op: "neighbour.add", host: n.host, port: n.port };
@@ -618,7 +618,7 @@
     // Only an installer release that knows the key is sent it
     var setup = null;
     if (RELEASE.setup) {
-      if (a.nodeSetup === "new") setup = buildSetup(a, !!withUpdater && !win, errors);
+      if (a.nodeSetup === "new") setup = buildSetup(a, (!!withUpdater || !!RELEASE.changes) && !win, errors);
       else if (a.nodeSetup !== "existing") errors.nodeSetup = "choose whether to set the node up";
     }
 
@@ -757,8 +757,9 @@
         config.nodeDir + "/agent al-agent:al-agent 0700",
         "chmod o+x " + config.nodeDir + " (search only)",
       ];
+      if (updater || (agent && RELEASE.changes)) dirs.push(VARLIB + "/agent-share al-agent:al-agent 0755");
       if (updater) {
-        dirs.push(VARLIB + "/agent-share al-agent:al-agent 0755", "/opt/activeledger " + config.nodeUser + " 0755", VARLIB + "/update " + config.nodeUser + " 0700");
+        dirs.push("/opt/activeledger " + config.nodeUser + " 0755", VARLIB + "/update " + config.nodeUser + " 0700");
       }
       add("Folders", dirs);
       if (setup) {
@@ -779,6 +780,7 @@
           ", HTTPS " + config.tls.mode + (config.tls.hostnames.length ? " for " + config.tls.hostnames.concat(config.tls.addresses).join(", ") : "") +
           ", claim hash only (never the code), approvals " + (config.thresholds === "two" ? "two for update, rollback, build.raise and config.change" : "one") +
           (config.windows ? ", action windows " + config.windows.windows.map(function (w) { return w.days.join(" ") + " " + w.hours; }).join("; ") + " " + config.windows.timezone : ", no action windows") + ".");
+        if (RELEASE.changes) files.push("/etc/activeledger/config-policy.json root:root 0644: who may approve a config change, checked again on this host; no approver is pinned yet.");
       }
       if (updater) {
         files.push("/etc/activeledger/update.json root:node group 0640: switched off (enabled false), catalog " + config.updates.catalogUrl +
@@ -810,6 +812,7 @@
       }
       if (setup && setup.waiting) next.push("Add the public key of each other node with activeledger config apply --local. The node does not start until every one is in.");
       if (setup) next.push("Start the node.");
+      if (agent && RELEASE.changes) next.push("To change neighbours and settings from the dashboard, pin who may approve in config-policy.json and give those owners the config role.");
       if (!setup || !setup.dashboard) next.push("Set \"dashboard\": {\"enabled\": true, \"agentShare\": \"" + VARLIB + "/agent-share\"} in the node's config.json yourself.");
       add("Next steps (printed at the end)", next);
       add("It will not", [

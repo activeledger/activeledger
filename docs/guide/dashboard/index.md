@@ -34,15 +34,15 @@ It is for **node owners**: the people or organisations that run one node of a ne
 | **Explorer** | A read-only view of the node's own databases |
 | **Entry** | A copy of this node's own neighbourhood entry, for adding it to another node |
 | **Updates** | The running and offered releases, and the steps of an update. 5.15.0 |
+| **Nodes** | The neighbours with their addresses, a few settings, and the changes proposed to them. For owners with the `config` role. After 5.18.0 |
 
 See [Using the dashboard](using.md).
 
 ## Changing the node's config
 
-The dashboard does not change the node's config or its list of neighbours. Do that on the host, as the node's user, with [`activeledger config apply`](../cli/activeledger.md#change-the-config-from-a-file).
+Owners can propose a change to the node's neighbours and a few settings on the **Nodes** tab, and approve it with their passkeys (from the release after 5.18.0). Approving writes nothing: someone on the host then applies the change with `activeledger config apply`, which checks the approvals itself. See [Neighbours and settings](neighbours.md).
 
-!!! note "Not yet available"
-    A later release is planned to let owners with a `config` role propose a change to the config or the neighbours in the dashboard, and the owners approve it with their passkeys. Approving will not write anything: someone on the host will then apply the approved change with `activeledger config apply`, which checks the approvals itself. No release has this. Today that command takes a file only, and refuses a change id.
+Everything else in the config is changed on the host, by hand or with [`activeledger config apply`](../cli/activeledger.md#change-the-config-from-a-file) and a file.
 
 ## Two small programs
 

@@ -154,14 +154,16 @@ Prints `./config.json is valid`, or `./config.json is not valid: missing host, d
 *From the release after 5.17.0.* `activeledger config` changes the node's `config.json` from a file of named operations, checks it, and goes back.
 
 ```
-activeledger config apply --local <file> | --setup <file>  [--yes] [--json]
-activeledger config show-diff --local <file> | --setup <file>  [--json]
+activeledger config pending  [--json]
+activeledger config apply [<id>] | --local <file> | --setup <file>  [--dry-run] [--yes] [--json]
+activeledger config show-diff [<id>] | --local <file> | --setup <file>  [--json]
 activeledger config validate  [--json]
 activeledger config rollback [<backup id>]  [--yes] [--json]
 ```
 
 | Subcommand | What it does | Exit codes |
 |---|---|---|
+| `pending` | Lists the changes owners approved in the dashboard, and for each whether it can be applied now or why not. See [below](#apply-a-change-from-the-dashboard) | 0. 1 refused |
 | `apply` | Checks the file and the config it would make, shows what differs, asks for `yes`, backs up, writes | 0 written, or nothing to change. 1 refused, or not answered `yes` |
 | `show-diff` | The same checks and the same output. Changes nothing | 0 the change would be accepted. 1 refused |
 | `validate` | Checks `config.json` against this node's key, its recorded chain and the nodes still waiting for a key | 0 valid. 2 not valid. 1 the check could not run (no `config.json` or `.identity`, not JSON, wrong user) |
@@ -171,6 +173,7 @@ activeledger config rollback [<backup id>]  [--yes] [--json]
 |---|---|
 | `--local <file>` | A change to a node that is set up |
 | `--setup <file>` | The first setup of a node, right after `activeledger --setup-only`, which makes `.identity` and `config.json` and exits. The [install wizard](../dashboard/install.md) makes this file, and its installer runs both commands |
+| `--dry-run` | With `apply`: the same as `show-diff` |
 | `--yes` | Does not ask. It skips no check. Needed when the command does not run at a terminal, and with `--json` |
 | `--json` | One JSON object: `applied`, `backup`, `needs` (`restart` or `none`), `diff`, `warnings`; for `validate`: `valid`, `errors`, `warnings`, `base`; when refused: `error` |
 | `--config <file>`, `--identity <file>` | Other files than `./config.json` and `./.identity` |
@@ -211,6 +214,8 @@ sudo -u activeledger -H sh -c 'cd /path/to/node && activeledger config validate'
 |---|---|---|
 | `neighbour.add` | `host`, `port`; optional `name`, `identity`, `attest` | Adds a node. Without `identity` it is kept as waiting for its key |
 | `neighbour.key` | `host`, `port`, `identity`; optional `attest` | Gives a waiting node its key, or replaces a listed node's |
+| `neighbour.address` | `host`, `port`, `to` with `host` and `port` | Changes a node's address |
+| `neighbour.name` | `host`, `port`, `name` | Names a node |
 | `neighbour.remove` | `host`, `port` | Removes a node. Refused when only this node would be left |
 | `set` | `key`, `value` | Changes one setting from the list below |
 | `self` | `host`, `port` | This node's own address. Only in a `--setup` file, which needs exactly one |
@@ -228,6 +233,8 @@ An unknown field, operation or setting is refused, never ignored.
 | Setting | Value | When |
 |---|---|---|
 | `debug` | `true` or `false` | Any time |
+| `autostart.restore` | `true` or `false` | Any time |
+| `catchUp` | `true` or `false` | Any time |
 | `chain.id` | A whole number from 1 | `--setup` only |
 | `consensus.reached` | 51 to 100 | `--setup` only |
 | `dashboard.enabled` | `true` or `false` | `--setup` only |
@@ -245,6 +252,26 @@ It also refuses:
 
 - **Restart the node** when it says so. `activeledger reload` does not take up a changed neighbourhood.
 - **Make the same change on every node.** Add or remove one node at a time, and finish on every node before the next. Each node counts votes over its own list, and the command prints how many must agree before and after.
+
+### Apply a change from the dashboard
+
+*From the release after 5.18.0.* Owners can [propose and approve a change in the dashboard](../dashboard/neighbours.md). It waits until you apply it here, by its id, or without one when only one is waiting:
+
+```
+activeledger config pending
+activeledger config show-diff cc_...
+activeledger config apply cc_...
+```
+
+The command takes nothing on the agent's word. It reads `/etc/activeledger/config-policy.json`, which must belong to root and be writable by root only, and refuses the change unless:
+
+- enough of the approvers pinned in that file signed this exact change with their passkeys. A change to the nodes needs as many as the strictest action in `thresholds`, up to the number of owners pinned;
+- it is for this node, and for the config as it is now;
+- it is less than 24 hours old, not used and not cancelled;
+- for a change to the nodes, 60 seconds or `cancelSeconds`, whichever is longer, have passed since the last approval and since this command first saw it. So the first run says when to run it again. `pending`, `show-diff` and `--dry-run` count as a first look;
+- it is inside the `actionWindows` of the file, if it has any.
+
+`config-backups/used-approvals.json` records which approvals were seen, used and withdrawn. Do not remove it while an approval of the last day is about. The result is written to `owner/changes/<id>.json` for the dashboard to read, without addresses of other nodes. A run that was cut off is finished by running it again.
 
 ### Names and nodes waiting for a key
 

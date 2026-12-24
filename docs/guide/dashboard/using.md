@@ -1,6 +1,6 @@
 # Using the dashboard
 
-What each tab shows, and what the dashboard leaves out on purpose. Everything here is read only.
+What each tab shows, and what the dashboard leaves out on purpose. Everything on this page is read only.
 
 !!! note "5.14.0 and 5.15.0"
     Status, Live, Explorer and Entry are in 5.14.0. The Updates tab, and the Approvals card on Status, came in 5.15.0. See [Updates](updates.md).
@@ -72,10 +72,9 @@ Paste it into the other node's `neighbourhood` to add this one. See [Nodes, cons
 
 ## Changing the config or the neighbours
 
-No tab does this. On the host, as the node's user, use [`activeledger config apply`](../cli/activeledger.md#change-the-config-from-a-file): it adds or removes a neighbour, gives one its key, shows what differs before it writes, and can go back.
+On the **Nodes** tab, owners with the `config` role propose a change to the neighbours or to a few settings, and owners approve it. It is then applied on the host, by the command the tab shows. See [Neighbours and settings](neighbours.md). *From the release after 5.18.0.*
 
-!!! note "Not yet available"
-    A later release is planned to let owners with a `config` role propose these changes here and the owners approve them. The approved change will still be applied on the host, by the same command.
+Without the tab, use [`activeledger config apply`](../cli/activeledger.md#change-the-config-from-a-file) with a file, on the host, as the node's user.
 
 ## What is hidden by default
 

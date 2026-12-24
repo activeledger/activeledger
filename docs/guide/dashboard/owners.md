@@ -12,9 +12,10 @@ Each owner has one or more roles. The agent checks them on every request, whatev
 | Role | Shown as | What it allows |
 |---|---|---|
 | `read` | View | Every read: Status, Live, Explorer, the logs summary, the audit log, the approvals list, the Updates tab's state and log, the action windows. Every owner has it |
-| `entry` | Entry | **Copy our entry**: this node's neighbourhood entry (`GET /o/entry`). The dashboard has no route that writes an entry; if one is added it will need this role. A convenience, not a secret: see below |
+| `entry` | Entry | **Copy our entry**: this node's neighbourhood entry (`GET /o/entry`). A convenience, not a secret: see below |
 | `update` | Update | Propose, start and cancel updates and rollbacks (`/o/updates/*`), begin and run `update` and `rollback` approvals, and cancel them |
-| `approve` | Approve | Grant approvals. **Only owners with `approve` count towards a threshold.** Also begins and runs the test approval |
+| `config` | Config | See the **Nodes** tab with the other nodes' addresses (`GET /o/neighbours`), propose and cancel config changes, and begin their approval. After 5.18.0 |
+| `approve` | Approve | Grant approvals. **Only owners with `approve` count towards a threshold**, and for a config change only those who have `config` as well. Also begins and runs the test approval |
 | `owners` | Owners | See the **Owners** card (`GET /o/owners`), revoke invites, and begin and run `owner.invite`, `owner.remove` and `owner.roles` approvals |
 
 Roles are separate: an owner may have `update` without `approve`, for example. Beginning an action is not approving it. When an owner without `approve` begins an action (an invite, an update), their passkey still signs it and the grant is kept in the record and the audit log, but it counts for no one: an owner with `approve` must grant it before it can run. So `update` and `owners` let someone start changes, and `approve` is what lets them happen.
@@ -23,9 +24,10 @@ Roles are separate: an owner may have `update` without `approve`, for example. B
 |---|---|
 | every `GET /o/*` read | `read` |
 | `GET /o/entry` | `entry` |
+| `GET /o/neighbours`, `POST /o/config/propose`, `cancel` | `config` |
 | `GET /o/owners` | `owners` |
-| `POST /o/approve/begin` with a new action | the action's role: `owners` for `owner.*`, `update` for `update` and `rollback`, `approve` for `test-noop` |
-| `POST /o/approve/begin` with `{id}` (joining) | `approve` |
+| `POST /o/approve/begin` with a new action | the action's role: `owners` for `owner.*`, `update` for `update` and `rollback`, `config` for `config.change`, `approve` for `test-noop` |
+| `POST /o/approve/begin` with `{id}` (joining) | `approve`; for `config.change`, `approve` and `config` |
 | `POST /o/approve/finish` | as its begin |
 | `POST /o/approve/cancel` | `approve`, or the action's role |
 | `POST /o/approve/apply` | the action's role |
@@ -33,10 +35,9 @@ Roles are separate: an owner may have `update` without `approve`, for example. B
 | `POST /o/owners/invite/revoke` | `owners` |
 | `POST /o/auth/logout` | none |
 
-The page hides what an owner cannot use: the Entry tab without `entry`, the Owners card without `owners`, the Updates buttons without `update`, and in Approvals the buttons the owner's roles do not allow. Hiding is for clarity only; the agent's check is what counts.
+The page hides what an owner cannot use: the Entry tab without `entry`, the Nodes tab without `config`, the Owners card without `owners`, the Updates buttons without `update`, and in Approvals the buttons the owner's roles do not allow. Hiding is for clarity only; the agent's check is what counts.
 
-!!! note "Not yet available"
-    There is no role for changing the node's config or neighbours, and no dashboard route that does it. A later release is planned to add a `config` role for owners who may propose such a change; owners with `approve` will approve it, and it will then be applied on the host by [`activeledger config apply`](../cli/activeledger.md#change-the-config-from-a-file). Until then use that command with a file.
+The `config` role is for [changing neighbours and settings](neighbours.md). No owner has it until an approved `owner.roles` gives it to them, not even the one who claimed the node, and it is the only role that shows the other nodes' addresses.
 
 ### What a view-only owner sees
 

@@ -98,7 +98,7 @@ Roles: a passkey owner made by the claim gets every role. An invited owner gets 
 An approval:
 
 - is made for one action on one node, with its exact target, version and hash. Different details, a different approval;
-- must be applied within **5 minutes** of the first grant, and works **once**;
+- must be applied within **5 minutes** of the first grant (24 hours for a [config change](neighbours.md), which is applied on the host), and works **once**;
 - is written to the audit log with the passkey assertion that granted it, so it can be checked again later;
 - is refused outright while the audit log's chain is broken (HTTP 423).
 
