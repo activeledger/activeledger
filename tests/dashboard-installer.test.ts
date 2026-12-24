@@ -71,7 +71,7 @@ esac`,
 esac`,
   useradd: `touch "$SHIM_STATE/al-agent"`,
   groupadd: `:`,
-  userdel: `rm -f "$SHIM_STATE/al-agent"`,
+  userdel: `[ -z "\${SHIM_USERDEL_FAILS:-}" ] || exit 8; rm -f "$SHIM_STATE/al-agent"`,
   systemctl: `case "$1" in
   is-enabled|is-active) [ -f "$SHIM_STATE/on-$3" ] ;;
   enable) touch "$SHIM_STATE/on-$3" ;;
@@ -707,9 +707,9 @@ const f = fs.fchownSync, l = fs.lchownSync, fst = fs.fstatSync, lst = fs.lstatSy
 const uids = JSON.parse(process.env.SHIM_UIDS || "{}");
 const as = (p, s) => { if (p in uids) s.uid = uids[p]; return s; };
 fs.fstatSync = (fd, ...o) => { let p = ""; try { p = fs.readlinkSync("/proc/self/fd/" + fd); } catch {} return as(p, fst(fd, ...o)); };
-fs.lstatSync = (p, ...o) => { const s = lst(p, ...o); return String(p).startsWith("/proc/self/fd/") ? as(path.join(fs.readlinkSync(path.dirname(p)), path.basename(p)), s) : s; };
+fs.lstatSync = (p, ...o) => { const s = lst(p, ...o), q = String(p); return q.startsWith("/proc/self/fd/") ? as(path.join(fs.readlinkSync(path.dirname(q)), path.basename(q)), s) : s; };
 fs.fchownSync = (fd, u, g) => { log(fs.readlinkSync("/proc/self/fd/" + fd), u, g); f(fd, u, g); };
-fs.lchownSync = (p, u, g) => { log(path.join(fs.realpathSync(path.dirname(p)), path.basename(p)), u, g); l(p, u, g); };`,
+fs.lchownSync = (p, u, g) => { const q = String(p); log(path.join(fs.realpathSync(path.dirname(q)), path.basename(q)), u, g); l(p, u, g); };`,
     );
     const env = { NODE_OPTIONS: `--require ${hook}` };
     const changed = () => {
@@ -838,9 +838,8 @@ fs.lchownSync = (p, u, g) => { log(path.join(fs.realpathSync(path.dirname(p)), p
     expect(uninstall().out).to.include("nothing is removed");
   });
 
-  it("takes only a folder and entries that belong to al-agent or root, and closes the folders in it to group and others", () => {
-    const mine = ["", "tls", "audit.jsonl", "link"];
-    // ca.key is root's: accepted
+  it("takes only a folder and entries that belong to al-agent, changing nothing when it refuses, and closes the folders in it to group and others", () => {
+    const mine = ["", "tls", "tls/ca.key", "audit.jsonl", "link"];
     const ok = installed();
     fs.chmodSync(ok.at(`${FOLDER}/tls`), 0o777);
     const u = ok.uninstall([], ok.owned(mine));
@@ -848,13 +847,54 @@ fs.lchownSync = (p, u, g) => { log(path.join(fs.realpathSync(path.dirname(p)), p
     expect(ok.changed()).to.have.members(ALL);
     expect(fs.statSync(ok.at(`${FOLDER}/tls`)).mode & 0o7777).to.equal(0o755);
 
-    for (const [other, re] of [["", /node\/agent belongs to neither/], ["tls", /agent\/tls belongs to neither/], ["tls/ca.key", /ca\.key belongs to neither/], ["link", /agent\/link belongs to neither/]] as [string, RegExp][]) {
+    for (const [other, re] of [["", /node\/agent does not belong to al-agent/], ["tls", /agent\/tls does not belong/], ["tls/ca.key", /ca\.key does not belong/], ["link", /agent\/link does not belong/]] as [string, RegExp][]) {
       const x = installed();
       const r = x.uninstall([], x.owned(mine, { [other]: 5353 }));
       expect(r.err).to.match(re).and.include("al-agent is kept");
-      expect(x.changed()).to.not.include(other || ".");
+      expect(x.changed()).to.deep.equal([]);
+      expect(fs.existsSync(x.at(MARK))).to.equal(false);
       expect(fs.existsSync(path.join(x.w.state, "al-agent"))).to.equal(true);
     }
+    // One of root's is refused each time, not only the first
+    const x = installed();
+    for (const _ of [1, 2]) expect(x.uninstall([], x.owned(mine.filter((p) => p !== "tls/ca.key"))).err).to.include("ca.key does not belong to al-agent; refused");
+    expect(x.changed()).to.deep.equal([]);
+  });
+
+  it("takes names that are not UTF-8 or not printable, and prints none of their control characters", () => {
+    const x = installed();
+    const raw = Buffer.concat([Buffer.from(x.at(`${FOLDER}/`)), Buffer.from([0x61, 0xff, 0x1b, 0x07, 0x62])]);
+    fs.writeFileSync(raw, "x");
+    const extra = path.join(x.w.tmp, "extra");
+    fs.linkSync(raw, extra);
+    const r = x.uninstall();
+    expect(r.err).to.include("node/agent/a???b has other hard links; refused");
+    expect(r.err).to.not.include("\x1b");
+    fs.unlinkSync(extra);
+    expect(x.uninstall().out).to.include("remove user al-agent");
+    expect(x.changed()).to.have.length(ALL.length + 1);
+    expect(x.go([], x.env).status).to.equal(0);
+    expect(fs.readFileSync(raw, "utf8")).to.equal("x");
+  });
+
+  it("moves aside a folder that has the marker's name", () => {
+    const x = installed();
+    fs.mkdirSync(x.at(`${MARK}/sub`), { recursive: true });
+    const u = x.uninstall();
+    expect(u.out, u.err).to.include("remove user al-agent");
+    expect(fs.statSync(x.at(MARK)).isFile()).to.equal(true);
+    expect(fs.readdirSync(x.at(FOLDER)).filter((n) => n.startsWith(".kept-by-uninstall-"))).to.have.length(1);
+  });
+
+  it("can be run again when the user could not be removed", () => {
+    const x = installed();
+    const u = x.uninstall([], { SHIM_USERDEL_FAILS: "1" });
+    expect(u.status, u.err).to.equal(0);
+    expect(u.err).to.include("userdel al-agent failed, so the user is kept");
+    const again = x.uninstall();
+    expect(again.out, again.err).to.include("remove user al-agent");
+    expect(fs.existsSync(path.join(x.w.state, "al-agent"))).to.equal(false);
+    expect(x.uninstall().out).to.include("nothing is removed");
   });
 
   it("takes a folder that is root's only with the uninstall's own marker in it", () => {
