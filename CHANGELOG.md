@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [5.17.1] - 2026-12-24
+
+No wire change and no new build level, no new `config.json` keys. A node whose config holds a neighbour port as text
+(`"5260"`, as `activeledger --setup` without `--port` writes it) now sends consensus traffic to that neighbour over the
+peer stream, as the default `p2pStream` setting intends, where before it used HTTP.
+
 ### Fixed
 - The connection to a neighbour over `p2pStream` goes to the neighbour's port plus one when the config holds the
   port as text (`"5260"`): it was formed as the text `52601`, so the stream went to a port nothing listens on and
