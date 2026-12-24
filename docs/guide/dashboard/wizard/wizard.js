@@ -456,7 +456,7 @@
     } else errors.purpose = "choose test or production";
     var reached = intIn(a.consensus, 51, 100);
     if (reached === null) errors.consensus = "a whole number from 51 to 100";
-    // Blank leaves the node's own default
+    // Blank sends no operation: build stays as it is
     var level = a.build === "" ? null : /^[1-9]/.test(String(a.build)) ? intIn(a.build, MIN_BUILD, MAX_BUILD) : null;
     if (a.build !== "" && level === null) errors.build = "blank, or the network's level: a whole number from " + MIN_BUILD + " to " + MAX_BUILD;
     if (typeof a.dashboardOn !== "boolean") errors.dashboardOn = "yes or no";
@@ -722,7 +722,7 @@
       "chain.id " + get("chain.id") + (get("chain.id") === 1 ? " (test)" : "") + ": the same on every node, and fixed at the first start.",
       "Consensus " + get("consensus.reached") + "%: " + votesNeeded(n, get("consensus.reached")) + " of " + n + (n === 1 ? " node" : " nodes") + " must agree.",
       get("build") === undefined
-        ? "Build: left at the node's default. Every node of a network needs the same."
+        ? "Build: not changed (a new node has its release's default). Every node of a network needs the same."
         : "Build " + get("build") + ": the same on every node.",
       others.length
         ? "Other nodes, waiting for their public keys: " + others.map(function (o) { return (o.name ? o.name + " " : "") + o.host + ":" + o.port; }).join(", ") + "."

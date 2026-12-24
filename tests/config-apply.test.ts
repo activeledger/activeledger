@@ -494,6 +494,19 @@ describe("config: apply, show-diff and rollback", () => {
     expect(r.text).to.match(/also changes build, consensus: every other node needs the same/);
   });
 
+  it("rollback puts back the build of the setup before, and says so", async () => {
+    const at51300 = structuredClone(SETUP), at51200 = structuredClone(SETUP);
+    at51300.ops.push({ op: "set", key: "build", value: 51300 });
+    at51200.ops.push({ op: "set", key: "build", value: 51200 });
+    await setup(at51300);
+    await setup(at51200);
+    expect(read("config.json").build).to.equal(51200);
+    const r = await run(["rollback"]);
+    expect(r.code, r.text).to.equal(0);
+    expect(r.text).to.contain("build: 51200 -> 51300").and.contain("this also changes build: every other node needs the same");
+    expect(read("config.json").build).to.equal(51300);
+  });
+
   it("the default rollback skips a damaged backup and says so", async () => {
     const first = fs.readFileSync(at("config.json"), "utf8");
     await local({ op: "set", key: "debug", value: true });

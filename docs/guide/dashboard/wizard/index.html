@@ -188,7 +188,7 @@ pre.cmd { background: var(--bg); border: 1px solid var(--line); border-radius: 8
           <label class="field" for="f-build">Build level of the network this node joins (optional)</label>
           <input class="input mono" id="f-build" data-f="build" inputmode="numeric" autocomplete="off">
           <p class="err" id="e-build"></p>
-          <p class="hint">Only for a network that is already running: the <span class="mono">build</span> in its nodes' <span class="mono">config.json</span>. Blank keeps the node's default.</p>
+          <p class="hint">Only for a network that is already running: the <span class="mono">build</span> in its nodes' <span class="mono">config.json</span>. Blank leaves <span class="mono">build</span> as it is in the node's <span class="mono">config.json</span>: the default on a new node.</p>
           <label class="check"><input type="checkbox" id="f-dashboardOn" data-f="dashboardOn"> Turn the dashboard on in the node</label>
           <p class="hint">Everything else keeps the node's defaults. The addresses are inside the command you copy, so share it only with people who may see them. To join a network that is already running, use its chain id, consensus and build level.</p>
         </div>

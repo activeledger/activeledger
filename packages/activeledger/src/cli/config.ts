@@ -86,7 +86,7 @@ interface Setting {
   expects: string;
 }
 
-/** The lowest `build` a generated config.json has had; nothing is gated at or below it */
+/** The first `build` a generated config.json had. Below it is the format from before `build` existed, which a new node is not set up for */
 const FIRST_BUILD = 40000;
 /** The `build` this release gives a new node, and the highest it knows */
 const defaultBuild = (): number => JSON.parse(fs.readFileSync(path.join(__dirname, "../default.config.json"), "utf8")).build;

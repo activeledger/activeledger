@@ -463,7 +463,7 @@ describe("Install wizard: the node's setup", () => {
       for (const m of ["10.0.0.11", "10.0.0.12", "leeds"]) expect(r.command.replace(r.b64, "")).to.not.contain(m);
       const text = JSON.stringify(r.summary);
       if (os === "windows") expect(text).to.contain("setup.json");
-      else for (const s of ["never as root", "leeds 10.0.0.12:5260", "3 of 4 nodes must agree", "does not start until every one is in", "chain.id 7", "Build: left at the node's default"]) expect(text, s).to.contain(s);
+      else for (const s of ["never as root", "leeds 10.0.0.12:5260", "3 of 4 nodes must agree", "does not start until every one is in", "chain.id 7", "Build: not changed (a new node has its release's default)"]) expect(text, s).to.contain(s);
       if (os === "linux") expect(JSON.stringify(W.plan(linux({ ...answers, build: "51300" }), { now: NOW, claimHash: HASH }).summary)).to.contain("Build 51300: the same on every node");
     }
   });

@@ -15,7 +15,7 @@ The wizard is a static page: HTML, one script with the logic (`wizard.js`) and o
 
 *From the release after 5.17.0.* The page can also set the node itself up. All it needs is this node's IPv4 address and the addresses of the other nodes. (The page for 5.17.0 and earlier does not ask, because those installers do not do it.)
 
-- **Set this node up.** For a node that has never started. The engine must be installed (`npm install -g @activeledger/activeledger`), and the node's user and an empty folder owned by it must exist. The installer runs the node's own commands, as the node's user, to make its key and write its config. The nodes' public keys are added after that: see [Adding the other nodes' keys](#adding-the-other-nodes-keys). The node starts at its installed release's default `build`. To join a network that runs at another level, give that level in the wizard.
+- **Set this node up.** For a node that has never started. The engine must be installed (`npm install -g @activeledger/activeledger`), and the node's user and an empty folder owned by it must exist. The installer runs the node's own commands, as the node's user, to make its key and write its config. The nodes' public keys are added after that: see [Adding the other nodes' keys](#adding-the-other-nodes-keys). Unless you give a level in the wizard, a new node starts at its installed release's default `build`. To join a network that runs at another level, give that level.
 - **Already set up.** For a node that has run. The installer refuses a folder without `config.json` and `.identity`, and leaves the config alone.
 
 ## The questions

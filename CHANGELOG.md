@@ -13,8 +13,9 @@
   `activeledger --setup-only` and `activeledger config apply --setup` as the node's user. The other nodes' public keys are
   added afterwards. The published wizard asks from the next installer release on.
 - **Build level in a first setup.** The wizard has an optional question for the `build` of the network a new node joins,
-  and a `--setup` file can `set` it: a whole number from 40000 to the default of the installed release. Left blank, the
-  node keeps its default. After the first setup `activeledger config apply` does not change `build`.
+  and a `--setup` file can `set` it: a whole number from 40000 to the default of the installed release. Left blank,
+  `build` stays as it is, which on a new node is the default. After the first setup `activeledger config apply` does not
+  change `build`. `config rollback` restores the whole file, `build` included, and says so.
 - **Start check.** A node set up that way does not start until every other node's public key is in, because alone it would
   be a network of its own. A node that lists only itself logs a warning at each start.
 
