@@ -243,7 +243,7 @@ const known = (s, name) => {
 const walk = (at, name, change) => {
   for (const n of fs.readdirSync(at, { encoding: "buffer" })) {
     const e = Buffer.concat([Buffer.from(at + "/"), n]), called = name + "/" + n;
-    if (name === top && String(n) === mark) continue;
+    if (name === top && String(n) === mark && marked()) continue;
     const s = fs.lstatSync(e);
     if (s.isDirectory()) {
       const d = open(e, called), o = fs.fstatSync(d);

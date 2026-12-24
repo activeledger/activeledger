@@ -886,6 +886,16 @@ fs.lchownSync = (p, u, g) => { const q = String(p); log(path.join(fs.realpathSyn
     expect(fs.readdirSync(x.at(FOLDER)).filter((n) => n.startsWith(".kept-by-uninstall-"))).to.have.length(1);
   });
 
+  it("checks inside a folder that has the marker's name before it changes anything", () => {
+    const x = installed();
+    fs.mkdirSync(x.at(MARK), { recursive: true });
+    fs.writeFileSync(x.at(`${MARK}/held`), "x");
+    fs.linkSync(x.at(`${MARK}/held`), path.join(x.w.tmp, "held"));
+    for (const _ of [1, 2]) expect(x.uninstall().err).to.include("held has other hard links; refused");
+    expect(x.changed()).to.deep.equal([]);
+    expect(fs.statSync(x.at(MARK)).isDirectory()).to.equal(true);
+  });
+
   it("can be run again when the user could not be removed", () => {
     const x = installed();
     const u = x.uninstall([], { SHIM_USERDEL_FAILS: "1" });
