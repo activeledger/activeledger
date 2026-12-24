@@ -249,8 +249,14 @@ describe("Node agent config changes", () => {
       expect((await change(third)).stage).to.equal("restart needed");
       starts();
       expect((await change(third)).stage).to.equal("superseded");
+      // Rolled back, then another change applied, and one start: only the one made on what was there is in use
+      const fourth = await apply({ ...DEBUG, value: false });
+      expect((await command(["rollback"], ["ann"])).code).to.equal(0);
+      const fifth = await apply({ op: "set", key: "catchUp", value: true });
+      starts();
+      expect([(await change(fourth)).stage, (await change(fifth)).stage]).to.deep.equal(["superseded", "in use"]);
       const entries = audit().filter((e) => e.action === "config.in-use").map((e) => [e.detail, e.result]);
-      expect(entries).to.deep.equal([[first, "ok"], [second, "ok"], [third, "superseded"]]);
+      expect(entries).to.deep.equal([[first, "ok"], [second, "ok"], [third, "superseded"], [fourth, "superseded"], [fifth, "ok"]]);
     });
 
     it("keeps a change and its approval over a restart of the agent", async () => {

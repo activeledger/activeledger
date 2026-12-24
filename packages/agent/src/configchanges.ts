@@ -459,9 +459,9 @@ export class ConfigChanges {
 
   /**
    * An applied change is in use once the node says it started after it, with
-   * the config it left or the one a later applied change left. When the node
-   * started after it with yet another config (one changed or rolled back on
-   * the host), it was superseded: no restart is waiting for it.
+   * the config it left or the one left by later applied changes made on top of
+   * it. When the node started after it with any other config (one changed or
+   * rolled back on the host), it was superseded: no restart is waiting for it.
    */
   private checkInUse(): void {
     const applied = this.stored.changes.filter((c) => c.state === "applied" && c.result);
@@ -475,7 +475,14 @@ export class ConfigChanges {
       const none = c.result!.needs === "none";
       if (!none && !(started > time(c))) continue;
       const base = none ? state.base : state.started!.base;
-      const there = applied.some((x) => time(x) >= time(c) && (none || started > time(x)) && x.result!.after === base);
+      const later = applied.filter((x) => x !== c && time(x) >= time(c) && (none || started > time(x))).sort((a, b) => time(a) - time(b));
+      let left = c.result!.after;
+      let there = left === base;
+      for (const x of later) {
+        if (x.change.base !== left) continue;
+        left = x.result!.after;
+        there ||= left === base;
+      }
       if (none && !there) continue;
       this.audit.append({ owner: { label: "agent", keyHash: null }, action: "config.in-use", result: there ? "ok" : "superseded", detail: c.change.id });
       if (there) c.inUse = true;
