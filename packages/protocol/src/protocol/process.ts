@@ -45,6 +45,7 @@ import { VirtualMachine } from "./vm";
 import { ActiveOptions, ActiveDSConnect } from "@activeledger/activeoptions";
 import { ActiveLogger, ActiveTiming } from "@activeledger/activelogger";
 import { ActiveDefinitions } from "@activeledger/activedefinitions";
+import { Stream } from "@activeledger/activecontracts";
 import {
   IVMDataPayload,
   IVirtualMachine,
@@ -338,6 +339,15 @@ export class Process extends EventEmitter {
   private localOnly: boolean = false;
 
   /**
+   * Did the signed transaction declare a contract data write ($tx.$data)?
+   * Read once, before its contract is loaded, so it is what was signed. Used
+   * from CONTRACT_REVISION_BUILD (StreamUpdater.submittedTransactionRules).
+   *
+   * @private
+   */
+  private dataDeclared: boolean;
+
+  /**
    * Per-execution VM options. Undefined for a supernode.
    *
    * @private
@@ -375,6 +385,8 @@ export class Process extends EventEmitter {
     options: IProcessOptions = {}
   ) {
     super();
+
+    this.dataDeclared = ActiveDefinitions.declaresContractData(this.entry.$tx);
 
     if (options.mode === "hybrid") {
       // Reads go to the real stores; every write is kept here instead
@@ -589,6 +601,10 @@ export class Process extends EventEmitter {
     const reference = options.reference || "hybrid";
     const local: ActiveDefinitions.LedgerEntry = {
       ...entry,
+      // The contract is handed these, and the caller still needs the entry as
+      // it is: a feed item's :umid document is hashed and stored afterwards
+      $tx: entry.$tx ? JSON.parse(JSON.stringify(entry.$tx)) : entry.$tx,
+      $sigs: entry.$sigs ? JSON.parse(JSON.stringify(entry.$sigs)) : entry.$sigs,
       $revs: entry.$revs ? JSON.parse(JSON.stringify(entry.$revs)) : entry.$revs,
       $nodes: { [reference]: {} as ActiveDefinitions.INodeResponse },
       $broadcast: false,
@@ -663,7 +679,8 @@ export class Process extends EventEmitter {
   /**
    * Build level from which nodes record the contract data revision by one
    * rule, whether a node held the document in its cache or read it from the
-   * database (see agreedContractData). Between 51300 and 51400 on
+   * database (see agreedContractData), and a contract is kept to the
+   * transaction as submitted (StreamUpdater.submittedTransactionRules). Between 51300 and 51400 on
    * purpose: 51400 and 51500 are kept for later levels, and each gate is a
    * `>=` check.
    */
@@ -2159,14 +2176,23 @@ export class Process extends EventEmitter {
             this.dbev,
             this,
             this.shared,
-            this.contractId
+            this.contractId,
+            this.dataDeclared
           );
 
           // TODO - manage async if it is really needed
           await streamUpdater.updateStreams(earlyCommit);
         } catch (error) {
+          // The contract wrote contract data the transaction did not declare.
+          // Refused as the commit refuses it: same code, not passed on (every
+          // node refuses it), and the client is told what to change
+          const undeclared =
+            StreamUpdater.submittedTransactionRules() &&
+            !this.dataDeclared &&
+            virtualMachine.wroteContractData(this.entry.$umid);
+
           // Don't let local error stop other nodes
-          if (earlyCommit) earlyCommit();
+          if (earlyCommit && !undeclared) earlyCommit();
           ActiveLogger.debug(error, "VM Commit Failure");
 
           // The caller only gets a generic message outside debug mode, so the
@@ -2176,6 +2202,16 @@ export class Process extends EventEmitter {
               error?.message || error
             }`
           );
+
+          if (undeclared) {
+            // As when the commit check refuses it: the commit is not run again
+            this.nodeResponse.commit = true;
+            this.shared.raiseLedgerError(
+              1241,
+              new Error(Stream.UNDECLARED_CONTRACT_DATA)
+            );
+            return;
+          }
 
           // If debug mode forward full error
           ActiveOptions.get<boolean>("debug", false)
@@ -2239,7 +2275,8 @@ export class Process extends EventEmitter {
                   this.dbev,
                   this,
                   this.shared,
-                  this.contractId
+                  this.contractId,
+                  this.dataDeclared
                 );
                 await streamUpdater.updateStreams();
               } else {

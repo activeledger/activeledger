@@ -244,7 +244,7 @@ touches diverge.
 | 51200 | Frames between supernodes are written as plain msgpack maps | 5.12.0 |
 | 51201 | A stream may be named only once in `$sigs`; a contract is given only signatures the node verified | 5.12.1 |
 | 51300 | Signatures only as padded standard base64; a contract's data document is written only under its own id and declared with `$tx.$data`; hybrids sign each request; stricter checks on a contract's connection to a host name | 5.13.0 |
-| 51350 | Nodes record a contract's data revision by one rule, whether they had the document cached or read it | 5.18.0 |
+| 51350 | Nodes record a contract's data revision by one rule, whether they had the document cached or read it; `setContractData` throws without `$tx.$data`; a contract gets its own copy of `$tx` | 5.18.0 |
 
 Every level and what it changes is in [Builds](https://activeledger.github.io/activeledger/operate/nodes/#builds).
 

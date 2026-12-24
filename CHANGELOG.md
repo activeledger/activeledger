@@ -9,6 +9,19 @@ raise `build` on all of them: see [Moving to build 51350](docs/guide/operate/upg
 ### Changed
 - **The default `build` is now `51350`** (was `51300`) in the `config.json` generated for a new node. An existing
   `config.json` is not changed. A new node joining an existing network needs `build` set to that network's level.
+- **From build `51350` `setContractData` throws when the transaction does not declare the write** with `$tx.$data: true`,
+  and the message says to set it. From `51300` the commit already refuses such a transaction with `1241`. In `commit` the
+  code is still `1241`; in `vote` the node votes no and in `verify` the transaction fails with `1310`. In a `read`
+  transaction and in `postProcess`, where contract data is never stored, the call now throws too: the read answers with
+  the error, and a committed transaction stays committed. See [Contracts](docs/guide/contracts/reference.md).
+- **From build `51350` a contract gets its own copy of the transaction** (`this.transactions`). The `$tx` the node checks,
+  stores in the `:umid` document and passes on is the one submitted, and whether it declares a contract data write is
+  read from it before the contract runs. A contract that changed its `$tx` had the change stored before; a value it
+  blanked there is now stored in full. `$tx` only: the signatures a contract is given are not copied.
+- A hybrid runs a contract on its own copy of the received transaction, at every build, so a contract that edits its
+  `$tx` no longer stops the hybrid storing the `:umid` document.
+- From build `51350` the calls that set a contract up (`setHostMode`, `setReservedStreams`, `setEvent`) run in the
+  contract's sandbox, as every later call does. This matters only to a contract with its own method of one of those names.
 - A node logs a warning when a neighbour runs at another `build`, once until either changes. They still pair.
 - Raise a network with hybrids in a quiet period: a hybrid can miss transactions while nodes are at different levels.
 

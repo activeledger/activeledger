@@ -569,6 +569,17 @@ export class VirtualMachine
   }
 
   /**
+   * Did the contract call setContractData, refused or not? Does not export the
+   * data, so it answers after a contract failed as well.
+   *
+   * @param {string} umid
+   * @return {*}  {boolean}
+   */
+  public wroteContractData(umid: string): boolean {
+    return !!this.getContract(umid, "wroteContractData")?.updatedContractData;
+  }
+
+  /**
    * Clear transaction from memory by umid
    *
    * @param {string} umid
@@ -720,6 +731,18 @@ export class VirtualMachine
       this.contractReferences = {};
     }
 
+    // A contract gets its own copy of $tx (it is signed and stored as JSON), so
+    // the one the engine checks, stores and passes on is the one submitted.
+    // Below the build, the same object, as older nodes give: what a contract
+    // changed there is part of what they store.
+    const submittedRules = StreamUpdater.submittedTransactionRules();
+    const contractTx = submittedRules
+      ? JSON.parse(JSON.stringify(payload.transaction))
+      : payload.transaction;
+
+    // Read now, before the contract is loaded
+    const dataDeclared = ActiveDefinitions.declaresContractData(payload.transaction);
+
     this.contractReferences[payload.umid] = {
       contractName,
       contractLocation: payload.contractLocation,
@@ -772,7 +795,7 @@ export class VirtualMachine
           payload.date,
           payload.remoteAddress,
           payload.umid,
-          payload.transaction,
+          contractTx,
           payload.inputs,
           payload.outputs,
           payload.readonly,
@@ -821,6 +844,18 @@ export class VirtualMachine
           });
         }
 
+        // From here the host only reaches the contract through a facade that runs every call
+        // inside the contract's sandbox (see scopedContract). Below the build that is once the
+        // calls that set it up are made: a contract can have its own methods of those names
+        const scope = () => {
+          this.smartContracts[payload.umid] = this.scopedContract(
+            payload.umid,
+            this.smartContracts[payload.umid]
+          );
+          this.contractListeners.set(this.smartContracts[payload.umid], listeners);
+        };
+        if (submittedRules) scope();
+
         // Calls into the contract (it may replace these methods): with JSON log lines on, what they log is the
         // contract's. Entered without a callback, so a contract's stack has the frames it always had
         const outside = JsonLog.enter();
@@ -844,6 +879,16 @@ export class VirtualMachine
             );
           }
 
+          // A contract data write the commit would refuse fails at the call
+          if (
+            submittedRules &&
+            !dataDeclared &&
+            typeof this.smartContracts[payload.umid].refuseContractData ===
+              "function"
+          ) {
+            this.smartContracts[payload.umid].refuseContractData();
+          }
+
           if ("setEvent" in this.smartContracts[payload.umid]) {
             (this.smartContracts[payload.umid] as PostProcessEvent).setEvent(
               this.events[payload.umid]
@@ -862,13 +907,7 @@ export class VirtualMachine
           JsonLog.leave(outside);
         }
 
-        // From here the host only reaches the contract through a facade that runs every call
-        // inside the contract's sandbox (see scopedContract)
-        this.smartContracts[payload.umid] = this.scopedContract(
-          payload.umid,
-          this.smartContracts[payload.umid]
-        );
-        this.contractListeners.set(this.smartContracts[payload.umid], listeners);
+        if (!submittedRules) scope();
 
         // Set the maximum timeout for this contract execution
         this.maxTimeout = new Date();

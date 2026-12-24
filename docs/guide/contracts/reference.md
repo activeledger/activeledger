@@ -53,7 +53,7 @@ Methods on the contract itself for finding and creating streams.
 | `getMofSignatures(m)` | `boolean` | True when the signatures given to the contract have at least `m` entries. The count includes an empty `$sig` entry the node always adds, so one signature counts as 2, and any other `$sigs` keys the transaction carries. |
 | `hasAuthorityStake(minimum, activity)` | `boolean` | True when the signers of `activity` hold at least `minimum` stake between them. An input's signatures are always verified; from build `51201` an output's are only given to the contract when `security.signedOutputs` verified them. Below build `51201` the signature map is built as earlier releases build it, so nodes on different releases give a contract the same signatures; from build `51201` a stream's verified signature is the one given, and a transaction that names one stream twice in `$sigs` is refused. |
 | `getContractData<T>()` | `T` | The document kept for the contract itself, across transactions: `_id`, `_rev` and, under `data`, what `setContractData` stored. A transaction that declares `$tx.$data: true` gets its own copy of the content and may edit it in place before it calls `setContractData`. All others share the content with other transactions of the contract in the same worker, so treat it as read-only. See [Editing contract data](#editing-contract-data) |
-| `setContractData<T>(data)` | `void` | Replaces that data. A new object is seen by the transaction itself only, until it is committed |
+| `setContractData<T>(data)` | `void` | Replaces that data. A new object is seen by the transaction itself only, until it is committed. The transaction declares the write with `$tx.$data: true`: from build `51300` it is refused otherwise, and from `51350` the call throws (see below) |
 
 Stream names beginning `activeledger.default.` are reserved; creating one outside the `default` namespace throws.
 
@@ -107,7 +107,27 @@ A transaction outside the `default` namespace may not change who owns a stream i
 
 The data a contract keeps with `setContractData` is written under its own contract id (`<contract id>:data`). From build `51300` a commit that would write a data document under any other id is refused with code `1240` (a label longer than 64 characters, which `setContractData` names by its first 64, is still the contract's own and is written under the whole label). Below that build nothing is enforced.
 
-A transaction whose contract calls `setContractData` declares it in the transaction, with `$tx.$data: true`. Each node then locks the data document while the transaction runs (under `$contract` as spelled: a label and an id take different locks, so name the contract the same way in every transaction that writes its data), so two writers through one contract run in turn and one of them is answered `Output Stream Position Incorrect` (it can be sent again) instead of one update being lost. Declared writers of one contract therefore run one at a time on each node, which suits occasional writes such as a fee change, not a counter every transfer updates. A transaction that only reads it (`getContractData`) declares nothing and takes no lock, but it is still refused with `Output Stream Position Incorrect` when a write lands while it runs. From build `51300` a write by a transaction that did not declare it is refused with code `1241`; below it, it is accepted as before.
+A transaction whose contract calls `setContractData` declares it in the transaction, with `$tx.$data: true`. Each node then locks the data document while the transaction runs (under `$contract` as spelled: a label and an id take different locks, so name the contract the same way in every transaction that writes its data), so two writers through one contract run in turn and one of them is answered `Output Stream Position Incorrect` (it can be sent again) instead of one update being lost. Declared writers of one contract therefore run one at a time on each node, which suits occasional writes such as a fee change, not a counter every transfer updates. A transaction that only reads it (`getContractData`) declares nothing and takes no lock, but it is still refused with `Output Stream Position Incorrect` when a write lands while it runs.
+
+A write by a transaction that did not declare it:
+
+- Below build `51300` it is accepted.
+- From build `51300` the commit is refused with code `1241`.
+- From build `51350` the `setContractData` call itself throws: `setContractData: the transaction did not declare that it writes contract data, set $data: true in $tx`. Add `$data: true` to the transaction. The answer depends on where the call is:
+
+| Called in | Outcome from build `51350` |
+|---|---|
+| `verify` | The transaction fails with that message (code `1310`) |
+| `vote` | The node votes no: `Vote Failure`, with that message |
+| `commit` | The transaction is refused with code `1241` and that message; nothing is written |
+| `postProcess` | The transaction is already committed and stays so; the rest of `postProcess` does not run. Contract data set here is never stored, declared or not |
+| `read` (a transaction without `$i`) | The answer is `Read Error`, with that message. Below the build the call returns and nothing is stored |
+
+A contract that catches the error in `verify`, `vote` or `commit` does not change the outcome: the commit is refused with `1241`. So is a write in the constructor, where the call does not throw. `getContractData` never throws for this.
+
+From build `51350` `this.transactions` is the contract's own copy of the submitted `$tx`. Changing it (setting `$data`, for example) declares nothing, and is not stored or passed on. Below that build a change a contract makes to it is stored with the transaction. So a value a contract blanks there is stored in full from `51350`: leave it out of the transaction, or send it encrypted. Do not edit `this.transactions`: copy the values you need. Only `$tx` is copied, not the signatures the contract is given.
+
+The check is on `setContractData`, not on the object `getContractData` returns. Editing that object in place is not stopped: see the next section.
 
 Send transactions that rely on a contract's first data write after that write has been answered. One sent while the write is still in flight can be refused with `Output Stream Position Incorrect`; it can be sent again.
 
@@ -115,7 +135,7 @@ Send transactions that rely on a contract's first data write after that write ha
 
 **Declare `$tx.$data: true`, or make a deep copy, before you edit what `getContractData` returns.** Without the declaration the content is shared, and an edit in place can be seen by later transactions of the contract in the same worker until it refreshes the document. These are all edits in place:
 
-- `const d = getContractData().data; d.n++; setContractData(d)`: `d` is the shared content. From build `51300` the commit is also refused with code `1241`, as the write was not declared.
+- `const d = getContractData().data; d.n++; setContractData(d)`: `d` is the shared content. From build `51300` the commit is also refused with code `1241`, and from `51350` the `setContractData` call throws, as the write was not declared, but the edit before it was made.
 - `const d = { ...getContractData().data }; d.fee.rate = 2`: the copy is shallow, so `fee` is still shared.
 - `state.fee = getContractData().data.fee`, and then changing `state.fee.rate`.
 
