@@ -120,6 +120,31 @@ describe("The contract's data document each transaction gets (Activeprotocol)", 
     expect(dataOf(vm, "next").data.fee.rate).to.equal(1);
   });
 
+  it("a field a contract stored beside data is given, and kept apart, as data is", async () => {
+    const vm = newVm();
+    // The whole document is stored, so a field added to it comes back on the next read
+    await start(vm, "first", "w0", "w1", true, { _id: "", data: {} });
+    dataOf(vm, "first").extra = { list: [1] };
+    contract(vm, "first").setContractData({ transfers: 1 });
+    const stored = exported(vm, "first").find((s) => s._id === "c:data");
+    expect(stored).to.deep.equal({ _id: "c:data", data: { transfers: 1 }, extra: { list: [1] } });
+
+    const cache = { ...stored, _rev: "1-a" };
+    const before = JSON.stringify(cache);
+    fs.mkdirSync(path.join(dir, "c"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "c/other@1.0.0.js"), `module.exports = require(${JSON.stringify(wallet)});`);
+    await start(vm, "reader", "w2", "w3", false, cache);
+    await start(vm, "writer", "w4", "w5", true, cache);
+    await start(vm, "other", "w6", "w7", false, cache, false, path.join(dir, "c/other@1.0.0.js"));
+    expect(Object.keys(dataOf(vm, "reader"))).to.deep.equal(Object.keys(cache));
+    dataOf(vm, "writer").extra.list.push(2);
+    expect(JSON.stringify(dataOf(vm, "reader"))).to.equal(before);
+    dataOf(vm, "reader").extra.list.push(3);
+    expect(dataOf(vm, "writer").extra.list).to.deep.equal([1, 2]);
+    expect(JSON.stringify(dataOf(vm, "other"))).to.equal(before);
+    expect(JSON.stringify(cache)).to.equal(before);
+  });
+
   it("an edit in place never reaches another contract that goes by the same name in its namespace", async () => {
     const vm = newVm();
     const cache = { _id: "notebook:data", _rev: "5-a", data: { fee: { rate: 1 } } };

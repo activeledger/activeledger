@@ -1327,13 +1327,12 @@ export class VirtualMachine
   }
 
   /**
-   * The content readers share, by the kept document's content and then by
-   * contract. It goes when the worker drops the document.
+   * The content readers share, by the kept document and then by contract. It goes when the worker drops the document.
    *
    * @private
    * @static
    */
-  private static readonly sharedContractData = new WeakMap<object, Map<string, unknown>>();
+  private static readonly sharedContractData = new WeakMap<object, Map<string, ActiveDefinitions.IContractData>>();
 
   /**
    * The contract's data document as one transaction gets it. The worker keeps
@@ -1357,37 +1356,40 @@ export class VirtualMachine
     tx: ActiveDefinitions.LedgerTransaction,
     location: string
   ): ActiveDefinitions.IContractData {
-    const content: unknown = kept.data;
-    const own = { ...kept };
-    if (!content || typeof content !== "object") return own;
-
     const declared = ActiveDefinitions.declaresContractData(tx);
-    const copy = () => JSON.parse(JSON.stringify(content));
+    const copy = () => JSON.parse(JSON.stringify(kept));
     const shared = () => {
-      let byContract = VirtualMachine.sharedContractData.get(content);
-      if (!byContract) VirtualMachine.sharedContractData.set(content, (byContract = new Map()));
+      let byContract = VirtualMachine.sharedContractData.get(kept);
+      if (!byContract) VirtualMachine.sharedContractData.set(kept, (byContract = new Map()));
       // Every version of a contract is the same contract
       const contract = location.replace(/(@[^/\\]*)?\.js$/, "");
       if (!byContract.has(contract)) byContract.set(contract, copy());
       return byContract.get(contract);
     };
-    let value: unknown;
-    let isOwn = false;
-    Object.defineProperty(own, "data", {
-      configurable: true,
-      enumerable: true,
-      get: () => {
-        if (!isOwn) {
-          value = declared ? copy() : shared();
+    let content: any;
+    const own: any = { ...kept };
+    // Not only data: a contract can store fields of its own beside it
+    for (const key of Object.keys(own)) {
+      if (!own[key] || typeof own[key] !== "object") continue;
+      let value: unknown;
+      let isOwn = false;
+      Object.defineProperty(own, key, {
+        configurable: true,
+        enumerable: true,
+        get: () => {
+          if (!isOwn) {
+            content ??= declared ? copy() : shared();
+            value = content[key];
+            isOwn = true;
+          }
+          return value;
+        },
+        set: (replacement) => {
+          value = replacement;
           isOwn = true;
-        }
-        return value;
-      },
-      set: (replacement) => {
-        value = replacement;
-        isOwn = true;
-      },
-    });
+        },
+      });
+    }
     return own;
   }
 
