@@ -3,6 +3,9 @@
 ## [Unreleased]
 
 ### Fixed
+- The connection to a neighbour over `p2pStream` goes to the neighbour's port plus one when the config holds the
+  port as text (`"5260"`): it was formed as the text `52601`, so the stream went to a port nothing listens on and
+  consensus traffic used HTTP instead. The port is now read as a number.
 - Each transaction gets its own contract data document. A new object given to `setContractData` is seen by that
   transaction only, until it is committed. Transactions of one contract that only read share a copy of the content in
   each worker; one that declares `$tx.$data: true` gets its own copy when it first uses it, and may edit it in place.

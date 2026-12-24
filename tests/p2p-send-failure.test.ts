@@ -353,4 +353,25 @@ describe("P2P send failure is reported", () => {
       expect(host.processPending.u1.broadcasting).to.equal(false);
     });
   });
+
+  describe("the port of a neighbour's stream", () => {
+    // config.json holds a port as text ("5260") or as a number
+    const realConnect = P2PClient.prototype.connect;
+    let savedStream: any;
+    beforeEach(() => {
+      savedStream = ActiveOptions.get("p2pStream", undefined);
+      ActiveOptions.set("p2pStream", true);
+      P2PClient.prototype.connect = () => undefined;
+    });
+    afterEach(() => {
+      P2PClient.prototype.connect = realConnect;
+      ActiveOptions.set("p2pStream", savedStream);
+    });
+    for (const nodePort of ["8210", 8210]) {
+      it(`is one above the node's, from the ${typeof nodePort} ${nodePort}`, () => {
+        const peer = new Neighbour("127.0.0.1", nodePort as number);
+        expect((peer as any).p2pClient.port).to.equal(8211);
+      });
+    }
+  });
 });
