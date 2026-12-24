@@ -546,7 +546,7 @@ export class ActiveHttpd {
         // this.writeAsHttpData(error, res);
         this.writeResponse(
           res,
-          error.status || error.statusCode || 500,
+          error?.status || error?.statusCode || 500,
           {},
           error
         );

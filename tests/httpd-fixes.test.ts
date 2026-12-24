@@ -38,6 +38,7 @@ describe("ActiveHttpd fixes", () => {
     httpd.use("/mixed2", "ALL", async () => ({ route: "mixed2-all" }));
     httpd.use("/echo", "POST", async (incoming: any) => ({ got: incoming.body }));
     httpd.use("/echo", "PUT", async (incoming: any) => ({ put: incoming.body }));
+    httpd.use("/no-reason", "GET", () => Promise.reject(undefined));
     httpd.listen(0);
     await new Promise((r) => setTimeout(r, 200));
     port = us_socket_local_port((httpd as any).listenSocket);
@@ -99,6 +100,10 @@ describe("ActiveHttpd fixes", () => {
       }
       expect((await request(port, "POST", "/echo", JSON.stringify({ a: "x".repeat(2000) }))).status).to.equal(200);
     });
+  });
+
+  it("answers 500 for a handler that rejects without a reason", async () => {
+    expect((await request(port, "GET", "/no-reason")).status).to.equal(500);
   });
 
   describe("ALL routes", () => {

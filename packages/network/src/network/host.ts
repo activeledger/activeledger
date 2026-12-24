@@ -1637,17 +1637,22 @@ export class Host extends Home {
           // TODO actually make this flow better as when undefined its an internal then
           // process which *could* still be running. Although even if it is resetting below
           // should still be safe.
-          await this.processEndpoints(
-            {
-              headers,
-              method,
-              url,
-              connection: {
-                remoteAddress: ipFrom,
+          try {
+            await this.processEndpoints(
+              {
+                headers,
+                method,
+                url,
+                connection: {
+                  remoteAddress: ipFrom,
+                },
               },
-            },
-            res
-          );
+              res
+            );
+          } catch (error) {
+            ActiveLogger.error(error, "GET request failed, sent 500 response");
+            await this.writeResponse(res, 500, JSON.stringify("Something has gone wrong"), "");
+          }
         }
 
         // // reuse if not closed
@@ -3955,6 +3960,8 @@ export class Host extends Home {
     if (content) {
       if (encoding == "gzip") {
         content = await ActiveGZip.gzip(content);
+        // The client may have gone away while this was compressed
+        if (!res.writable) return;
       }
     }
 

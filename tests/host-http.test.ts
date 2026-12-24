@@ -994,6 +994,26 @@ describe("Host HTTP listener (Activeledger)", () => {
       }
     });
 
+    it("answers 500 when a GET route fails before it has a response", async () => {
+      const real = host.storeView;
+      host.storeView = { handle: () => Promise.reject(new Error("no view")) };
+      try {
+        const reply = await request("GET", "/a/storeview/info");
+        expect(reply.status).to.equal(500);
+      } finally {
+        host.storeView = real;
+      }
+    });
+
+    it("writes nothing when the client has gone by the time the answer is compressed", async () => {
+      let wrote = 0;
+      const res: any = { writable: true, cork: () => wrote++ };
+      const writing = host.writeResponse(res, 200, "x".repeat(64 * 1024), "gzip");
+      res.writable = false;
+      await writing;
+      expect(wrote).to.equal(0);
+    });
+
     it("does not stringify the response of a P2P frame, which has no connection to write to", async () => {
       const content = { $umid: "p2p-1", $nodes: { n: { vote: true } } };
       const realStringify = JSON.stringify;
