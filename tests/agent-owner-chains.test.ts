@@ -6,6 +6,7 @@ import * as net from "net";
 import * as os from "os";
 import * as path from "path";
 import { createHash, randomBytes } from "crypto";
+import { AuditLog } from "../packages/agent/src/audit";
 import { AGENT_DEFAULTS, AgentConfig, HostAccess } from "../packages/agent/src/config";
 import { OwnerRole } from "../packages/agent/src/auth";
 import { PasskeyStore } from "../packages/agent/src/login";
@@ -168,6 +169,87 @@ describe("Node agent owner chains", () => {
     expect(glass.status).to.equal(409);
     expect(glass.body.error).to.include("this node has 1");
     config.actionWindows = undefined;
+  });
+
+  describe("open invites need their makers to hold owners", () => {
+    type Person = { cookie: string; auth: SoftAuthenticator; keyHash: string };
+    const A = (): Person => ({ cookie: aCookie, auth: a, keyHash: aHash });
+    /** An open invite begun by `by`, granted by A, and run by `runner`; its code */
+    const open = async (by: Person, runner: Person, label: string) => {
+      let r = await approve(by.cookie, by.auth, { action: "owner.invite", target: label, params: { roles: ["read"] } });
+      if (r.body.approval.state === "pending") r = await approve(aCookie, a, { id: r.body.approval.id });
+      const applied = await apply(r.body.approval.id, runner.cookie);
+      expect(applied.status, JSON.stringify(applied.body)).to.equal(200);
+      return { id: r.body.approval.id as string, code: applied.body.inviteCode as string };
+    };
+    const begin = (code: string) => call("/o/auth/invite/begin", { body: { code } });
+    const change = async (action: string, target: Person, params: object = {}) => {
+      const r = await approve(aCookie, a, { action, target: "x", params: { keyHash: target.keyHash, ...params } });
+      expect((await apply(r.body.approval.id, aCookie)).status).to.equal(200);
+    };
+    const revoked = () => AuditLog.verify(path.join(dir, "agent", "audit.jsonl")).entries.filter((e) => e.action === "invite.revoke").map((e) => String(e.detail).split(" ")[1]);
+    const listed = async () => (await call("/o/owners", { cookie: aCookie })).body.invites.map((i: any) => i.id);
+
+    it("revokes the invites an owner began or ran when that owner is removed, and keeps the others", async function () {
+      this.timeout(20000);
+      const X = await invite(A(), "X", ["owners"]);
+      const began = await open(X, A(), "began");
+      const ran = await open(A(), X, "ran");
+      const other = await open(A(), A(), "other");
+      // Begun before the removal and finished after it
+      const auth = newAuth();
+      const half = await begin(began.code);
+      expect(half.status).to.equal(200);
+      await change("owner.remove", X);
+      expect(revoked()).to.have.members([began.id, ran.id]);
+      expect(await listed()).to.deep.equal([other.id]);
+      expect((await begin(began.code)).status).to.equal(403);
+      expect((await begin(ran.code)).status).to.equal(403);
+      expect((await call("/o/auth/invite/finish", { body: { code: began.code, credential: auth.create(half.body.publicKey) } })).status).to.equal(403);
+      await join(other.code, newAuth());
+    });
+
+    it("revokes them when the owner loses the owners role, and not when another role changes", async function () {
+      this.timeout(20000);
+      const X = await invite(A(), "X", ["owners"]);
+      const made = await open(X, X, "made");
+      await change("owner.roles", X, { roles: ["owners", "entry"] });
+      expect(revoked()).to.deep.equal([]);
+      expect((await begin(made.code)).status).to.equal(200);
+      await change("owner.roles", X, { roles: ["entry"] });
+      expect(revoked()).to.deep.equal([made.id]);
+      expect((await begin(made.code)).status).to.equal(403);
+    });
+
+    it("follows a change made on the host, and ends no invite while the store cannot be read", async function () {
+      this.timeout(20000);
+      const X = await invite(A(), "X", ["owners"]);
+      const made = await open(X, X, "made");
+      const other = await open(A(), A(), "other");
+      const good = fs.readFileSync(storeFile());
+      fs.writeFileSync(storeFile(), "{");
+      expect((await begin(other.code)).status).to.equal(403);
+      agent.login.sweep();
+      expect(revoked()).to.deep.equal([]);
+      fs.writeFileSync(storeFile(), good);
+      new PasskeyStore(storeFile()).update((d) => void (d.owners = d.owners.filter((o) => o.keyHash !== X.keyHash)));
+      expect((await begin(made.code)).status).to.equal(403);
+      agent.login.sweep();
+      expect(revoked()).to.deep.equal([made.id]);
+      expect((await begin(other.code)).status).to.equal(200);
+    });
+
+    it("does not run an approved invite once the owner who began it no longer holds owners", async function () {
+      this.timeout(20000);
+      const X = await invite(A(), "X", ["owners"]);
+      const r = await approve(X.cookie, X.auth, { action: "owner.invite", target: "late", params: { roles: ["read"] } });
+      expect((await approve(aCookie, a, { id: r.body.approval.id })).body.approval.state).to.equal("approved");
+      await change("owner.remove", X);
+      const applied = await apply(r.body.approval.id, aCookie);
+      expect(applied.status).to.equal(409);
+      expect(applied.body.error).to.include("the owner who began this invite no longer has the owners role");
+      expect(await listed()).to.deep.equal([]);
+    });
   });
 
   it("passes the updater only the grants of owners who hold approve", async function () {

@@ -416,8 +416,10 @@ interface Invite {
   label: string;
   roles: OwnerRole[];
   approvalId: string;
-  /** keyHash of the owner who began the invite's approval */
+  /** keyHash of the person the owner who began the invite's approval counts as (see personOf) */
   invitedBy: string;
+  /** keyHash of the owner who began the approval, and of the one who ran it and was shown the code: the invite needs both to hold `owners` */
+  makers: string[];
   createdAt: number;
   expiresAt: number;
 }
@@ -748,7 +750,7 @@ export class OwnerLogin {
     return { session, owner: this.store.find(session.credentialId)!.owner };
   }
 
-  /** Ends sessions past their time or whose owner was removed, and drops old challenges and invites; run on the agent's 2 s timer */
+  /** Ends sessions past their time or whose owner was removed, drops old challenges and invites, and revokes invites whose makers no longer hold `owners`; run on the agent's 2 s timer */
   public sweep(): void {
     this.refresh();
     const now = this.now();
@@ -758,6 +760,8 @@ export class OwnerLogin {
     }
     for (const [c, i] of this.challenges) if (i.expiresAt <= now) this.challenges.delete(c);
     for (const [h, i] of this.invites) if (i.expiresAt <= now) this.invites.delete(h);
+    // An owner removed, or a role taken away, on the host
+    this.revokeUnheld();
   }
 
   public sessionCount(): number {
@@ -842,7 +846,23 @@ export class OwnerLogin {
     const given = Buffer.from(sha256hex(code));
     let found: { hash: string; invite: Invite } | undefined;
     for (const [hash, invite] of this.invites) if (timingSafeEqual(given, Buffer.from(hash))) found = { hash, invite };
-    return found && found.invite.expiresAt > this.now() ? found : undefined;
+    return found && found.invite.expiresAt > this.now() && this.held(found.invite) ? found : undefined;
+  }
+
+  /** True while every maker of the invite is an owner with the `owners` role */
+  private held(invite: Invite): boolean {
+    const owners = this.owners();
+    return invite.makers.every((k) => owners.some((o) => o.keyHash === k && o.roles.includes("owners")));
+  }
+
+  /** Revokes the open invites whose makers are no longer owners with the `owners` role */
+  private revokeUnheld(): void {
+    for (const [h, i] of this.invites) {
+      // While the store cannot be read no invite is accepted (see held), and none is ended
+      if (this.held(i) || this.storeError) continue;
+      this.audit.append({ owner: { label: "agent", keyHash: null }, action: "invite.revoke", result: "ok", detail: `invite ${i.id} for ${i.label}: an owner who made it no longer has the owners role` });
+      this.invites.delete(h);
+    }
   }
 
   /** The first owner: the install step's claim secret, then a new passkey */
@@ -1054,15 +1074,16 @@ export class OwnerLogin {
   /**
    * A one-time invite code for a new owner, made by an applied `owner.invite`
    * approval, valid `hours` (at most INVITE_MS). Only its sha256 is kept, in
-   * memory; the code is returned this once.
+   * memory; the code is returned this once. It works while every one of
+   * `makers` is an owner with the `owners` role.
    */
-  public createInvite(label: string, roles: OwnerRole[], approvalId: string, invitedBy: string, hours = INVITE_HOURS.max): { code: string; expiresAt: string } | undefined {
+  public createInvite(label: string, roles: OwnerRole[], approvalId: string, invitedBy: string, makers: string[], hours = INVITE_HOURS.max): { code: string; expiresAt: string } | undefined {
     const now = this.now();
     for (const [h, i] of this.invites) if (i.expiresAt <= now) this.invites.delete(h);
     if (this.invites.size >= MAX_INVITES) return undefined;
     const code = b64url(randomBytes(18));
     const expiresAt = now + Math.min(INVITE_MS, Math.max(INVITE_HOURS.min, hours) * 3600_000);
-    this.invites.set(sha256hex(code), { id: approvalId, label: cleanLabel(label) || "owner", roles, approvalId, invitedBy, createdAt: now, expiresAt });
+    this.invites.set(sha256hex(code), { id: approvalId, label: cleanLabel(label) || "owner", roles, approvalId, invitedBy, makers, createdAt: now, expiresAt });
     return { code, expiresAt: new Date(expiresAt).toISOString() };
   }
 
@@ -1070,7 +1091,7 @@ export class OwnerLogin {
   public pendingInvites(): { id: string; label: string; roles: OwnerRole[]; invitedBy: string; createdAt: string; expiresAt: string }[] {
     const now = this.now();
     return [...this.invites.values()]
-      .filter((i) => i.expiresAt > now)
+      .filter((i) => i.expiresAt > now && this.held(i))
       .map((i) => ({ id: i.id, label: i.label, roles: i.roles, invitedBy: i.invitedBy, createdAt: new Date(i.createdAt).toISOString(), expiresAt: new Date(i.expiresAt).toISOString() }));
   }
 
@@ -1085,7 +1106,7 @@ export class OwnerLogin {
     return undefined;
   }
 
-  /** Removes a passkey owner (an applied `owner.remove`): its sessions end at once, and the agent logs `owner.remove` */
+  /** Removes a passkey owner (an applied `owner.remove`): its sessions end at once, the invites it made are revoked, and the agent logs `owner.remove` */
   public removeOwner(keyHash: string): void {
     this.store.update((d) => {
       // Who the removed owner counted as goes on counting for those it invited: an
@@ -1099,15 +1120,17 @@ export class OwnerLogin {
     for (const s of [...this.sessions.values()]) if (s.ownerKeyHash === keyHash) this.end(s, "owner or passkey removed");
     this.lastSignIn.delete(keyHash);
     this.hooks.ownersChanged();
+    this.revokeUnheld();
   }
 
-  /** Sets a passkey owner's roles (an applied `owner.roles`); its sessions keep going with the new roles from the next request */
+  /** Sets a passkey owner's roles (an applied `owner.roles`); its sessions keep going with the new roles from the next request. Without `owners`, the invites it made are revoked */
   public setRoles(keyHash: string, roles: OwnerRole[]): void {
     this.store.update((d) => {
       const o = d.owners.find((x) => x.keyHash === keyHash);
       if (o) o.roles = OWNER_ROLES.filter((r) => roles.includes(r));
     });
     this.hooks.ownersChanged();
+    this.revokeUnheld();
   }
 
   /** The owner's last sign-in since the agent started, its address redacted */

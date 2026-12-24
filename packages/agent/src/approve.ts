@@ -192,6 +192,8 @@ export interface ApprovalDeps {
 
 export class Approvals {
   private records = new Map<string, ApprovalRecord>();
+  /** keyHash of the owner who began each record: its own grant is dropped from the record when that owner is removed */
+  private beganBy = new WeakMap<ApprovalRecord, string>();
   private begins = { hour: 0, owners: new Map<string, number>() };
 
   constructor(
@@ -326,13 +328,15 @@ export class Approvals {
   /**
    * Why an approved owner change no longer fits the owners as they are now:
    * the target's roles are not those the approval showed (`params.from`), or
-   * the change would now need more approvals than it was given.
+   * the change would now need more approvals than it was given, or the owner
+   * who began an invite no longer holds `owners`.
    */
   private staleOwnerChange(record: ApprovalRecord): string | undefined {
     if (record.action === "owner.roles") {
       const target = this.login.owners().find((o) => o.keyHash === record.params.keyHash);
       if ((target?.roles ?? []).join() !== (record.params.from as OwnerRole[]).join()) return "the owner's roles changed since this was approved";
     }
+    if (record.action === "owner.invite" && !this.login.owners().some((o) => o.keyHash === this.beganBy.get(record) && o.roles.includes("owners"))) return "the owner who began this invite no longer has the owners role";
     if (this.threshold(record.action, record.params) > record.needed) return "the owners changed since this was approved, and it now needs more approvals";
     return undefined;
   }
@@ -521,6 +525,7 @@ export class Approvals {
       if (this.records.has(issued.bound.id)) return error(409, "approval already exists");
       if (this.records.size >= MAX_RECORDS) return error(503, "too many approvals held; cancel or wait for one to end");
       record = issued.bound.record;
+      this.beganBy.set(record, owner.keyHash);
       if (record.action === CONFIG_CHANGE) {
         const change = this.deps.configChange?.(record.target);
         if (typeof change !== "object") return error(409, change ?? "no open config change has this id");
@@ -619,7 +624,7 @@ export class Approvals {
       }
     }
     if (record.action === "owner.invite") {
-      const invite = this.login.createInvite(record.target, record.params.roles as OwnerRole[], record.id, personOf(this.login.owners(), record.owners[0].keyHash), Number(record.params.hours ?? INVITE_HOURS.default));
+      const invite = this.login.createInvite(record.target, record.params.roles as OwnerRole[], record.id, personOf(this.login.owners(), record.owners[0].keyHash), [this.beganBy.get(record)!, owner.keyHash], Number(record.params.hours ?? INVITE_HOURS.default));
       if (!invite) return error(503, "too many invites open; wait for one to be used or to expire");
       result = { inviteCode: invite.code, inviteExpiresAt: invite.expiresAt };
     }

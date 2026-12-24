@@ -81,6 +81,8 @@ A browser key pinned with `owner-add` gets `read` and `entry`, as before. It can
 
 An invite works once, until it expires. Invites not yet used are listed in the Owners card with their roles, who made them and when they expire; **Revoke** ends one at once (`invite.revoke` in the audit log). Restarting the agent ends every open invite.
 
+*From the release after 5.18.0:* an open invite works only while the owner who began its approval and the owner who ran it (and was shown the code) are both owners with the `owners` role. When either is removed or loses that role, in the dashboard or on the host, the invite is revoked, and the audit log has an `invite.revoke` entry from the agent. An approved invite that has not run yet is refused (409) when the owner who began it no longer has the role. Invites made by other owners stay open.
+
 An invited owner counts as the owner who began the invite until the host runs `activeagent owner-confirm` (see [Sign-in and approvals](signin.md#invites-more-owners)). The card shows this as "Not yet: counts as ...".
 
 Over the API, `owner.invite` takes `params.roles` (any of the roles above; `read` is always added; `["read"]` when not given) and `params.hours` (1 to 24, 24 when not given).
@@ -89,8 +91,8 @@ Over the API, `owner.invite` takes `params.roles` (any of the roles above; `read
 
 In the Owners card, **Change** on an owner opens its roles. **Approve new roles** begins an `owner.roles` approval; **Remove owner** an `owner.remove`. Both name the owner by key hash, and both need the `owners` role to begin and run, and the threshold of owners with `approve`.
 
-- New roles apply from the owner's next request; their sessions stay open.
-- A removed owner's passkey stops working, and their sessions and Live views end at once. If the updater pins that passkey (`approvals.approvers`), remove it there on the host as well.
+- New roles apply from the owner's next request; their sessions stay open. Taking `owners` away also revokes the open invites they began or ran.
+- A removed owner's passkey stops working, their sessions and Live views end at once, and the open invites they began or ran are revoked. If the updater pins that passkey (`approvals.approvers`), remove it there on the host as well.
 - A change that would leave no owner with `approve`, or none with `owners`, is refused (409), at begin and again when it runs. So is one that would leave fewer different people with `approve` than the highest threshold set for `owner.invite`, `owner.remove` or `owner.roles` (unless there were fewer already), so the dashboard can still invite and change owners afterwards. To take out an approver in that case, add another first, or remove them on the host. Recover from the host if every such owner is lost: see [Lost owners](signin.md#lost-owners-and-claim-reset).
 - The owner a removal or role change is about cannot cancel it with that standing alone: the cancel window is for the other owners (those with `approve` or `owners`). Otherwise an owner could veto their own removal.
 - Browser keys in `owner/owners.json` are listed but changed on the host only.
