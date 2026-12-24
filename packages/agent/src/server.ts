@@ -517,6 +517,8 @@ export class AgentServer {
     this.verifyTimer.unref();
     // The owners file is read here as well as on requests, so a key pinned or removed between requests is entered at once
     this.ownersTimer = setInterval(() => {
+      // First, and on its own: what may no longer be applied is taken back even when the rest fails
+      this.changes.withdraw();
       try {
         this.ownersRead = 0;
         this.currentOwners();
@@ -1422,7 +1424,12 @@ export class AgentServer {
         return this.reply(res, r);
       }
       case "/o/approve/cancel": {
-        const r = this.approvals.cancel(s.owner, body);
+        let r: Reply;
+        try {
+          r = this.approvals.cancel(s.owner, body);
+        } finally {
+          this.changes.withdraw();
+        }
         const record = r.status === 200 ? this.approvals.get(body?.id) : undefined;
         if (record?.action === CONFIG_CHANGE) this.changes.approvalChanged(record);
         // The updater refuses a cancelled update or rollback approval from now on

@@ -61,6 +61,7 @@ export const POLICY_FILE = "/etc/activeledger/config-policy.json";
 /** In the folder of the agent's passkey copy */
 export const CHANGES_FOLDER = "changes";
 const USED_FILE = path.join(BACKUP_DIR, "used-approvals.json");
+const WHEN_TO_REMOVE = `Remove ${USED_FILE} only when no change was approved in the last 24 hours: it is what stops an approval from being used twice, or after it was cancelled`;
 /** A used approval is remembered this long after it has expired */
 const KEEP_USED_MS = 30 * 24 * 3600_000;
 const CLOCK_BACK_MS = 60_000;
@@ -147,7 +148,7 @@ const readUsed = (dir: string): Used => {
     // Reported below
   }
   if (!isObject(raw) || !isObject(raw.used) || !isObject(raw.seen) || !Number.isFinite(raw.latest) || !Object.values(raw.used).every((u) => isObject(u) && Number.isFinite(u.expires) && Array.isArray(u.began)) || !Object.values(raw.seen).every((s) => isObject(s) && Number.isFinite(s.expires) && Number.isFinite(s.at))) {
-    refuse(`${USED_FILE} cannot be read, so it is not known which approvals were used: remove it only when no approval of the last day can be used again`, "CHECK");
+    refuse(`${USED_FILE} cannot be read, so it is not known which approvals were used. ${WHEN_TO_REMOVE}`, "CHECK");
   }
   return raw;
 };
@@ -213,6 +214,8 @@ export const openChanges = (given: { dir: string; policyFile?: string; access?: 
     } catch (e: any) {
       return refuse(e.message, "INVALID");
     }
+    // Kept as a key in the record: a name every object has would be found there
+    if (String(raw.approval.nonce) in {}) refuse(`the approved change ${id} has an approval whose nonce is a reserved name`, "FILE");
     if (change.id !== id) refuse(`the file of change ${id} holds another change`, "MISMATCH");
     if (change.node !== given.node) refuse("this change is for another node", "MISMATCH");
     return { text, change, approval: raw.approval as ApprovalRecord, sha256: createHash("sha256").update(ActiveCrypto.canonicalJson(raw.change)).digest("hex") };
@@ -228,12 +231,12 @@ export const openChanges = (given: { dir: string; policyFile?: string; access?: 
     writeWhole(path.join(dir, USED_FILE), JSON.stringify(used, null, 1) + "\n", 0o600);
   };
 
-  /** The record, once every approval seen before whose file is gone is marked as withdrawn */
+  /** The record, once every approval seen before whose file is gone is marked as withdrawn, unless its change was applied in full */
   const look = (): Used => {
     policy();
     const used = readUsed(dir);
     const here = new Set(ids());
-    const gone = Object.entries(used.seen).filter(([n, s]) => !s.withdrawn && !own(used.used, n) && !here.has(s.id));
+    const gone = Object.entries(used.seen).filter(([n, s]) => !s.withdrawn && !(own(used.used, n) && used.used[n].done) && !here.has(s.id));
     if (!gone.length) return used;
     withLock(dir, () => save((u) => gone.forEach(([n]) => own(u.seen, n) && (u.seen[n].withdrawn = true))));
     return readUsed(dir);
@@ -255,7 +258,7 @@ export const openChanges = (given: { dir: string; policyFile?: string; access?: 
 
   const verifyAt = (id: string, doc: ReturnType<typeof readFile>, used: Used): string[] => {
     const time = now();
-    if (time < used.latest - CLOCK_BACK_MS) refuse(`the clock reads ${new Date(time).toISOString()}, before ${new Date(used.latest).toISOString()} already seen: set it right first`, "CHECK");
+    if (time < used.latest - CLOCK_BACK_MS) refuse(`the clock reads ${new Date(time).toISOString()}, before ${new Date(used.latest).toISOString()} already seen in ${USED_FILE}: set the clock right. If it is right now and was ahead before, that time is wrong. ${WHEN_TO_REMOVE}`, "CHECK");
     const p = policy();
     const nodes = changesNeighbours(doc.change.ops);
     const approvers = new Set(p.approvals.approvers.map((a) => a.keyHash)).size;
@@ -279,7 +282,8 @@ export const openChanges = (given: { dir: string; policyFile?: string; access?: 
         { has: (nonce) => own(used.seen, nonce) && !!used.seen[nonce].withdrawn },
         own(used.seen, doc.approval.nonce) ? used.seen[doc.approval.nonce].at : undefined
       );
-      return owners.map((o) => plain(o.label, 64));
+      // The name the administrator gave, not the one in the agent's file
+      return owners.map((o) => plain(p.approvals.approvers.find((a) => a.keyHash === o.keyHash)?.label || o.keyHash, 64));
     } catch (e: any) {
       if (e instanceof ApprovalError) return refuse(plain(e.message, 300), e.code);
       throw e;

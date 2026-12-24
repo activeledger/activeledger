@@ -165,7 +165,7 @@ activeledger config rollback [<backup id>]  [--yes] [--json]
 |---|---|---|
 | `pending` | Lists the changes owners approved in the dashboard, and for each whether it can be applied now or why not. See [below](#apply-a-change-from-the-dashboard) | 0. 1 refused |
 | `apply` | Checks the file and the config it would make, shows what differs, asks for `yes`, backs up, writes | 0 written, or nothing to change. 1 refused, or not answered `yes` |
-| `show-diff` | The same checks and the same output. Changes nothing | 0 the change would be accepted. 1 refused |
+| `show-diff` | The same checks and the same output. Does not change the config. For a change from the dashboard it records when the approval was first seen | 0 the change would be accepted. 1 refused |
 | `validate` | Checks `config.json` against this node's key, its recorded chain and the nodes still waiting for a key | 0 valid. 2 not valid. 1 the check could not run (no `config.json` or `.identity`, not JSON, wrong user) |
 | `rollback` | Goes back to the config from before the last change, or to the backup you name | 0 written. 1 refused, or not answered `yes` |
 
@@ -272,7 +272,7 @@ The command takes nothing on the agent's word. It reads `/etc/activeledger/confi
 - for a change to the nodes, 60 seconds or `cancelSeconds`, whichever is longer, have passed since the last approval and since this command first saw it. So the first run says when to run it again. `pending`, `show-diff` and `--dry-run` count as a first look;
 - it is inside the `actionWindows` of the file, if it has any.
 
-`config-backups/used-approvals.json` records which approvals were seen, used and withdrawn. Do not remove it while an approval of the last day is about. The result is written to `owner/changes/<id>.json` for the dashboard to read, without addresses of other nodes. A run that was cut off is finished by running it again.
+`config-backups/used-approvals.json` records which approvals were seen, used and withdrawn. Remove it only when no change was approved in the last 24 hours, for example when it holds a wrong time from a clock that was ahead: it is what stops an approval from being used twice, or after it was cancelled. The result is written to `owner/changes/<id>.json` for the dashboard to read, without addresses of other nodes. A run that was cut off is finished by running it again.
 
 ### Names and nodes waiting for a key
 

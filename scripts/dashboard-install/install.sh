@@ -723,6 +723,25 @@ if [ "$SETUP" = 1 ]; then
   fi
 fi
 
+# What the administrator set in an earlier policy is kept: only they change who
+# may approve on this host, and under what rules. Before anything is changed
+POLICY=/etc/activeledger/config-policy.json
+if [ "$WANT_AGENT" = 1 ] && [ -f "$P$POLICY" ] && [ ! -L "$P$POLICY" ]; then
+  node -e '
+const fs = require("fs"), { isDeepStrictEqual } = require("util"), [old, stage] = process.argv.slice(1);
+const was = JSON.parse(fs.readFileSync(old, "utf8")).approvals;
+if (!Array.isArray(was.approvers)) process.exit(1);
+const next = JSON.parse(fs.readFileSync(stage, "utf8"));
+const differ = ["thresholds", "cancelSeconds", "actionWindows"].filter((k) => !isDeepStrictEqual(was[k], next.approvals[k]));
+for (const k of ["approvers", "agentUser", "breakGlass", ...differ]) {
+  if (was[k] === undefined) delete next.approvals[k];
+  else next.approvals[k] = was[k];
+}
+fs.writeFileSync(stage, JSON.stringify(next, null, 2) + "\n");
+process.stdout.write(differ.join(", "));' "$P$POLICY" "$S/config-policy.json" > "$WORK/policy-differs" 2>/dev/null || die "$POLICY cannot be read, so its approvers would be lost: correct it or move it away, then run this again. Nothing was changed"
+  [ ! -s "$WORK/policy-differs" ] || warn "$POLICY keeps its own $(cat "$WORK/policy-differs"), which differ from this config and so from agent.json. A config change must meet both: make the two files say the same"
+fi
+
 # The agent's user
 if getent passwd al-agent >/dev/null 2>&1; then
   same "user al-agent"
@@ -840,16 +859,6 @@ UNITS_CHANGED=0
 if [ "$WANT_AGENT" = 1 ]; then
   FILE_CHANGED=0; put_file "$S/agent.json" /etc/activeledger/agent.json root al-agent 0640; [ "$FILE_CHANGED" = 0 ] || AGENT_CHANGED=1
   [ "$DRY" = 0 ] || { say "--- /etc/activeledger/agent.json"; cat "$S/agent.json"; }
-  # The approvers pinned in an earlier policy are kept: only the host's administrator adds or removes one
-  if [ -f "$P/etc/activeledger/config-policy.json" ] && [ ! -L "$P/etc/activeledger/config-policy.json" ]; then
-    node -e '
-const fs = require("fs"), [old, stage] = process.argv.slice(1);
-const kept = JSON.parse(fs.readFileSync(old, "utf8")).approvals.approvers;
-if (!Array.isArray(kept)) process.exit(1);
-const next = JSON.parse(fs.readFileSync(stage, "utf8"));
-next.approvals.approvers = kept;
-fs.writeFileSync(stage, JSON.stringify(next, null, 2) + "\n");' "$P/etc/activeledger/config-policy.json" "$S/config-policy.json" 2>/dev/null || die "/etc/activeledger/config-policy.json cannot be read, so its approvers would be lost: correct it or move it away, then run this again"
-  fi
   put_file "$S/config-policy.json" /etc/activeledger/config-policy.json root root 0644
   [ "$DRY" = 0 ] || { say "--- /etc/activeledger/config-policy.json"; cat "$S/config-policy.json"; }
   FILE_CHANGED=0; put_file "$S/activeagent.service" /etc/systemd/system/activeagent.service root root 0644

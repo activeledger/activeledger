@@ -217,6 +217,49 @@ describe("config: changes approved in the dashboard", () => {
     expect(r.code, r.text).to.equal(0);
   });
 
+  it("names the approvers as the policy file does, not as the agent's copy does", async () => {
+    policy({ approvers: [{ ...ann.approver(), label: "Ann Host" }, { ...raj.approver(), label: undefined }] });
+    propose("cc_n", [DEBUG]);
+    await wait();
+    const r = await run(["apply", "cc_n"]);
+    expect(r.code, r.text).to.equal(0);
+    expect(r.text).to.include(`approved by Ann Host, ${raj.approver().keyHash}.`).and.not.match(/Ann,/);
+  });
+
+  it("refuses an approval whose nonce is a name every object has", async () => {
+    for (const nonce of ["constructor", "__proto__", "hasOwnProperty"]) {
+      rewind();
+      propose("cc_c", [DEBUG], [ann, raj], { nonce });
+      await wait();
+      const r = await run(["apply", "cc_c"]);
+      expect(r.code, nonce).to.equal(1);
+      expect(result("cc_c").code, r.text).to.equal("FILE");
+      expect(read("config.json").debug).to.equal(false);
+    }
+  });
+
+  it("remembers a withdrawal of a change that was begun and not finished", async () => {
+    const { change, approval } = propose("cc_h", [DEBUG]);
+    await wait();
+    const used = read(`${BACKUP_DIR}/used-approvals.json`);
+    used.used[approval.nonce] = { id: "cc_h", expires: Date.parse(approval.expiresAt), began: [], done: false };
+    fs.writeFileSync(at(`${BACKUP_DIR}/used-approvals.json`), JSON.stringify(used));
+    fs.rmSync(file("cc_h"));
+    await run(["pending"]);
+    fs.writeFileSync(file("cc_h"), JSON.stringify({ change, approval }));
+    expect((await run(["apply", "cc_h"])).code).to.equal(1);
+    expect(result("cc_h").code).to.equal("REVOKED");
+  });
+
+  it("says which file holds a time that is ahead, and when it may be removed", async () => {
+    propose("cc_t", [DEBUG]);
+    await wait();
+    now -= HOUR;
+    const r = await run(["apply", "cc_t"]);
+    expect(r.code).to.equal(1);
+    expect(r.text).to.match(/already seen in config-backups\/used-approvals\.json/).and.match(/Remove config-backups\/used-approvals\.json only when no change was approved in the last 24 hours/);
+  });
+
   it("follows the action windows of the policy file", async () => {
     policy({ actionWindows: { timezone: "UTC", windows: [{ days: ["Sat"], hours: "10:00-11:00" }] } });
     propose("cc_w", [DEBUG]);
@@ -306,7 +349,7 @@ describe("config: changes approved in the dashboard", () => {
     now = START - HOUR;
     propose("cc_3", [DEBUG]);
     await wait();
-    expect((await run(["apply", "cc_3"])).text).to.match(/set it right first/);
+    expect((await run(["apply", "cc_3"])).text).to.match(/set the clock right/);
   });
 
   it("looks again after the question: a change cancelled meanwhile is not applied", async () => {

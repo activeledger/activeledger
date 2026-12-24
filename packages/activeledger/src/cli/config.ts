@@ -778,8 +778,10 @@ export const writeResult = (dir: string, result: Omit<ChangeResult, "v" | "at">,
  * the dashboard can propose to change, the nodes with the hash of each key,
  * and `base`. Written at the node's start and after each change, while the
  * dashboard is on, and removed when it is off. No key, token or path.
+ * `starting`: the node is starting with this config, which `started` keeps
+ * until its next start, so a change is said to be in use only then.
  */
-export const writeConfigState = (configFile: string, identityFile: string, dir = "."): void => {
+export const writeConfigState = (configFile: string, identityFile: string, dir = ".", starting = false): void => {
   const file = path.join(dir, STATE_FILE);
   const config = JSON.parse(fs.readFileSync(configFile, "utf8"));
   if (config?.dashboard?.enabled !== true) {
@@ -799,6 +801,13 @@ export const writeConfigState = (configFile: string, identityFile: string, dir =
     }
   };
   const settings = Object.fromEntries([...EDITABLE.keys()].filter((k) => !k.startsWith("dashboard.")).map((k) => [k, getSetting(config, k) ?? null]));
+  const base = editableBase(state);
+  let started: unknown = null;
+  try {
+    started = starting ? { at: new Date().toISOString(), base } : JSON.parse(fs.readFileSync(file, "utf8")).started ?? null;
+  } catch {
+    // Not written before: not known until the next start
+  }
   sharedDir(path.dirname(file));
   writeWhole(
     file,
@@ -807,7 +816,8 @@ export const writeConfigState = (configFile: string, identityFile: string, dir =
         v: 1,
         writtenAt: new Date().toISOString(),
         node: fingerprint(own),
-        base: editableBase(state),
+        base,
+        started,
         asserted: !!config.network,
         settings,
         neighbours: [
@@ -930,6 +940,8 @@ export const configCommand = async (args: string[], options: ConfigCommandOption
   // Set once a change approved in the dashboard is being handled: a refusal is then written for the dashboard
   let approved: ApprovedChange | undefined;
   let refusals: ((e: ConfigError) => void) | undefined;
+  // Once the config can be read: writes what the dashboard proposes changes against
+  let restate: (() => void) | undefined;
   try {
     // What apply would change, with every check, and nothing written
     if (options.dryRun && args[0] !== "apply") refuse(`--dry-run is for apply\n${USAGE}`);
@@ -956,6 +968,8 @@ export const configCommand = async (args: string[], options: ConfigCommandOption
     } catch {
       return refuse(`${identityFile} cannot be read: run "activeledger --setup-only" first`);
     }
+
+    restate = () => writeConfigState(configFile, identityFile, dir);
 
     const load = (configText: string, neighboursText: string | null): Loaded => {
       let config: any;
@@ -1245,6 +1259,12 @@ export const configCommand = async (args: string[], options: ConfigCommandOption
         refusals?.(e);
       } catch {
         // The refusal itself is still said here
+      }
+      try {
+        // The config was edited since the state was written: without this the next proposal would name the old one again
+        if (e.code === "BASE") restate?.();
+      } catch {
+        // The next start of the node writes it
       }
     }
     if (!(e instanceof ConfigError)) e.message = `config: ${e.message}`;

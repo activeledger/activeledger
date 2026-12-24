@@ -6,7 +6,7 @@
 // approveDialog, hasRole, sessionMode and authInfo (login.js).
 "use strict";
 
-const nb = { timer: null, data: null, form: null };
+const nb = { timer: null, data: null, form: null, session: 0 };
 const SETTING_TEXT = {
   debug: "Debug logging",
   "autostart.restore": "Start the restore process with the node",
@@ -58,7 +58,7 @@ const nbChange = (c) => {
   const mine = c.owners.some((o) => o.keyHash === authInfo?.session?.keyHash);
   const lines = [];
   if (c.after && c.neighbours) lines.push(`Votes needed: ${nbVotes(nb.data.quorum)} now, ${nbVotes(c.after)} after.`);
-  if (c.stage === "waiting for owners") lines.push(`${c.owners.length} of ${c.needed} owners approved${c.owners.length ? ` (${c.owners.map((o) => o.label).join(", ")})` : ""}.`);
+  if (c.stage === "waiting for owners") lines.push(`${c.approved} of ${c.needed} owners approved${c.owners.length ? ` (${c.owners.map((o) => o.label).join(", ")})` : ""}.`);
   else if (c.owners.length) lines.push(`Approved by ${c.owners.map((o) => o.label).join(", ")}.`);
   if (c.stage === "cancel window") lines.push(`An owner can cancel until ${new Date(c.applyAfter).toLocaleTimeString()}.`);
   if (open) lines.push(`Expires ${new Date(c.expiresAt).toLocaleString()}.`);
@@ -81,7 +81,10 @@ const nbChange = (c) => {
 };
 
 const nbRefresh = async () => {
+  const session = nb.session;
   const r = await signedGet("/o/neighbours");
+  // Signed out while it was on its way
+  if (session !== nb.session) return;
   const d = r.status === 200 ? r.body : null;
   nb.data = d;
   const usable = !!d?.enabled && Array.isArray(d.neighbours);
@@ -118,12 +121,25 @@ function neighboursClose() {
   clearTimeout(nb.timer);
   nb.timer = null;
 }
+/** At sign-out: nothing of this node's neighbours, or of what was typed, is left in the page */
+function neighboursClear() {
+  neighboursClose();
+  nb.session++;
+  nb.data = null;
+  closeForm();
+  closeApprove(null);
+  for (const id of ["nb-host", "nb-port", "nb-name", "nb-entry"]) $(id).value = "";
+  for (const id of ["nb-rows", "nb-changes", "nb-settings", "approve-what", "approve-notes"]) $(id).innerHTML = "";
+  for (const id of ["nb-form-h", "nb-votes", "nb-why"]) $(id).textContent = "";
+  nbMsg("");
+}
 
 /** Asks for the passkey approval of a change that is proposed, or another owner's (`approvalId`), with its operations shown */
 const approveChange = async (id, approvalId) => {
   if (!nb.data?.changes.some((x) => x.id === id)) await nbRefresh();
   const c = nb.data?.changes.find((x) => x.id === id);
   if (!c) return;
+  const session = nb.session;
   const a = await approveDialog({
     id: approvalId,
     action: "config.change",
@@ -134,12 +150,15 @@ const approveChange = async (id, approvalId) => {
     risk: c.neighbours && c.after ? `Votes needed: ${nbVotes(nb.data.quorum)} now, ${nbVotes(c.after)} after. Compare each key hash with that node's owner by another channel.` : "Takes effect when the node restarts.",
     undo: "Propose the reverse change, or run activeledger config rollback on the host.",
   });
+  if (session !== nb.session) return;
   if (a) nbMsg(a.state === "approved" ? "Approved. See the change below for the command to run on the host." : "Approved by you. Another owner with the approve role must approve it too.", "ok");
   await nbRefresh();
 };
 const proposeOps = async (ops) => {
   nbMsg("Checking the change…");
+  const session = nb.session;
   const r = await postJson("/o/config/propose", { base: nb.data?.base, ops });
+  if (session !== nb.session) return false;
   if (r.status !== 200) {
     nbMsg(r.body.error || `Refused (${r.status})`, "err");
     return false;

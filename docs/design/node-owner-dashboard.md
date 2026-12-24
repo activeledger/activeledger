@@ -1092,4 +1092,7 @@ Owners asked for invite codes from the page and for basic permissions (read only
 - Decision: the claim gives every role but `config`, and an existing owner does not get it. `owner.roles` grants it.
 - Decision: the agent has its own copy of the operation checks, since the CLI depends on the agent and not the other way round. The tests run both over the same operations.
 - Decision: text from the agent (labels, names, reasons) is printed with control and bidirectional characters removed and its length limited.
+- Decision: a file that may no longer be applied is removed before anything is written, since a full disk must not keep a cancelled change available. A change that was published and whose file is gone when the agent starts is ended, not published again.
+- Decision: a result of the host stands over what the agent decided meanwhile: a change that was cancelled or expired but had been applied is shown as applied.
+- Decision: "in use" comes from `started` in `owner/config.state.json`, which only the node's own start writes, with the config it started with.
 - Not yet: fetching a key from an address, keys other than RSA and Ed25519 from the dashboard, reload instead of restart. The public config is not written again by `config apply` while the node is stopped.

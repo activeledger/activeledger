@@ -751,7 +751,7 @@ export class CLIHandler {
    * the next of those. Off by default. The agent package is loaded here only
    * when `dashboard.enabled` is true, so the node starts without it otherwise.
    */
-  private static writeOwnerConfig(): void {
+  private static writeOwnerConfig(starting = false): void {
     try {
       const config = ActiveOptions.fetch(false);
       if (config?.dashboard?.enabled !== true) {
@@ -771,7 +771,7 @@ export class CLIHandler {
       if (warning) ActiveLogger.warn(`Node agent: ${warning}`);
       ActiveLogger.info(nodeVolatileLine(config));
       // What the dashboard may propose to change, from the file itself: the same reading `activeledger config` makes
-      writeConfigState(ActiveOptions.get<string>("config", "./config.json"), ActiveOptions.get<string>("identity", "./.identity"));
+      writeConfigState(ActiveOptions.get<string>("config", "./config.json"), ActiveOptions.get<string>("identity", "./.identity"), ".", starting);
     } catch (e: any) {
       ActiveLogger.warn(`Public config for the node agent not written: ${e?.message ?? e}`);
     }
@@ -781,7 +781,7 @@ export class CLIHandler {
     try {
       // Set Base Path
       ActiveOptions.set("__base", __dirname + "/..");
-      CLIHandler.writeOwnerConfig();
+      CLIHandler.writeOwnerConfig(true);
       ActiveNetwork.Host.onConfigReload = () => CLIHandler.writeOwnerConfig();
       Startup.begin("network");
       // Maintain Network Neighbourhood & Let Workers know

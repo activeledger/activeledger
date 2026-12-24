@@ -596,7 +596,7 @@ export class Approvals {
     return {
       actions: this.actions().map((a) => ({ action: a, needed: this.threshold(a) })),
       cancelSeconds: this.config.approvalCancelSeconds,
-      approvals: [...this.records.values()].map((r) => this.snapshot(r)).reverse(),
+      approvals: [...this.records.values()].map((r) => ({ ...this.snapshot(r), people: this.people(r) })).reverse(),
     };
   }
 
@@ -706,17 +706,32 @@ export class Approvals {
    * an owner it needs ends, with the reason: the host may have seen it, and
    * takes an approval that was withdrawn once as withdrawn for good. So does
    * one that is approved while the audit log's chain is broken, as nothing
-   * is applied then.
+   * is applied then. It ends even when that cannot be written to the log.
    */
   public recheck(record: ApprovalRecord): { record: ApprovalRecord; why?: string } {
     this.expire();
     const held = this.records.get(record.id) ?? record;
     if (held.state !== "approved") return { record: held };
     const broken = this.deps.chainBroken() ? "the audit log's chain is broken" : undefined;
-    const why = broken ?? this.lostOwner(held, { label: "agent", keyHash: null });
-    if (why) this.end(held, "cancelled");
+    let why = broken;
+    try {
+      why ??= this.lostOwner(held, { label: "agent", keyHash: null });
+    } finally {
+      if (broken || held.state !== "approved") this.end(held, "cancelled");
+    }
     if (broken) this.audit.append({ owner: { label: "agent", keyHash: null }, action: "approval.cancel", result: "cancelled", detail: broken, approval: this.snapshot(held) });
     return { record: held, why };
+  }
+
+  /** Whether a config change's approval may be acted on now. Changes and writes nothing, so it answers when the log cannot be written */
+  public stands(record: ApprovalRecord): boolean {
+    const held = this.records.get(record.id) ?? record;
+    return held.state === "approved" && Date.parse(held.expiresAt) > this.now() && this.people(held) >= held.needed && !this.deps.chainBroken();
+  }
+
+  /** The owners whose grant counts now, and how many people they are (see people) */
+  public counted(record: ApprovalRecord): { owners: ApprovalRecord["owners"]; people: number } {
+    return { owners: this.passOn(record).owners, people: this.people(record) };
   }
 
   /** Marks a config change's approval used: the host reported that it was applied */

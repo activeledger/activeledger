@@ -267,7 +267,7 @@ const refreshApprovals = async () => {
           ready && a.action !== "config.change" && hasRole(actionRole(a.action)) ? `<button type="button" class="btn small" data-apply-id="${esc(a.id)}" data-apply-action="${esc(a.action)}">Run now</button>` : "",
           hasRole("approve") || hasRole(actionRole(a.action)) ? `<button type="button" class="btn ghost small" data-cancel-id="${esc(a.id)}">Cancel</button>` : "",
         ].join("");
-        const state = a.state === "pending" ? `${a.owners.length} of ${a.needed} owners` : ready ? (a.action === "config.change" ? "Approved: waiting to be applied on the host" : "Approved") : `Cancel window until ${new Date(a.applyAfter).toLocaleTimeString()}`;
+        const state = a.state === "pending" ? `${a.people} of ${a.needed} owners` : ready ? (a.action === "config.change" ? "Approved: waiting to be applied on the host" : "Approved") : `Cancel window until ${new Date(a.applyAfter).toLocaleTimeString()}`;
         return `<li class="appr"><div><strong>${esc(a.action)}</strong> <span class="muted">${esc(a.target)}${a.version ? ` · ${esc(a.version)}` : ""}</span><div class="small muted">${esc(state)} · expires ${esc(new Date(a.expiresAt)[a.action === "config.change" ? "toLocaleString" : "toLocaleTimeString"]())}</div></div><div class="row">${buttons}</div></li>`;
       }).join("")
     : `<li class="muted appr">No approvals waiting.</li>`;

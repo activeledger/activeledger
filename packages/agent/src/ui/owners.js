@@ -146,7 +146,7 @@ $("owner-edit-save").addEventListener("click", async () => {
     target: o.label,
     params: { keyHash: o.keyHash, roles, before: roleNames(o.roles), after: roleNames(["read", ...roles]) },
     title: `Approve: change ${o.label}'s roles`,
-    risk: "Takes effect on the owner's next request.",
+    risk: "Takes effect on the owner's next request. Taking a role away here does not unpin a passkey on the host: also remove it from update.json or config-policy.json there if it should no longer approve.",
     undo: "Change the roles again.",
   });
   if (await applyIfReady(a)) ownersMsg("Roles changed.", "ok");

@@ -464,15 +464,28 @@ describe("dashboard installer (install.sh)", function () {
     fs.writeFileSync(policyFile, JSON.stringify(pinned, null, 2) + "\n");
     expect(w.run(script, args).out).to.include("Everything was already in place");
 
+    // So do the rules set there, and a difference from agent.json is said
     cfg.thresholds = "two";
     const c3 = encode(cfg);
+    const own = { ...pinned.approvals, thresholds: { "config.change": 3 }, cancelSeconds: 300, actionWindows: { timezone: "UTC", windows: [{ days: ["Mon"], hours: "09:00-10:00" }] }, breakGlass: "" };
+    fs.writeFileSync(policyFile, JSON.stringify({ v: 1, approvals: own }, null, 2) + "\n");
+    const kept = w.run(script, ["--dry-run", "--config", c3.b64, "--config-sha256", c3.sha]);
+    expect(kept.err).to.include("config-policy.json keeps its own thresholds, cancelSeconds, actionWindows, which differ from this config");
+    expect(JSON.parse(kept.out.slice(kept.out.indexOf("{", kept.out.indexOf("--- /etc/activeledger/config-policy.json")), kept.out.indexOf("\n}\n", kept.out.indexOf("--- /etc/activeledger/config-policy.json")) + 2)).approvals).to.deep.equal(own);
+    // One that cannot be read stops the run before agent.json is written
+    const agentWas = fs.readFileSync(at("etc/activeledger/agent.json"), "utf8");
+    fs.writeFileSync(policyFile, "{");
+    expect(w.run(script, ["--config", c3.b64, "--config-sha256", c3.sha]).status).to.not.equal(0);
+    expect(fs.readFileSync(at("etc/activeledger/agent.json"), "utf8")).to.equal(agentWas);
+    fs.writeFileSync(policyFile, JSON.stringify(pinned, null, 2) + "\n");
     const r3 = w.run(script, ["--config", c3.b64, "--config-sha256", c3.sha]);
     expect(r3.status, r3.err).to.equal(0);
     expect(r3.out).to.match(/replace file \/etc\/activeledger\/agent.json .*bak-/);
     expect(r3.out).to.include("restart unit activeagent.service");
     const policy = JSON.parse(fs.readFileSync(policyFile, "utf8")).approvals;
     expect(policy.approvers).to.deep.equal(pinned.approvals.approvers);
-    expect(policy.thresholds["config.change"]).to.equal(2);
+    expect(policy.thresholds).to.deep.equal({});
+    expect(r3.err).to.include("config-policy.json keeps its own thresholds,");
     fs.writeFileSync(policyFile, "{");
     const broken = w.run(script, ["--config", c3.b64, "--config-sha256", c3.sha]);
     expect(broken.status).to.not.equal(0);

@@ -17,7 +17,7 @@ function signedOut() {
   for (const v of VIEWS) $(SECTION[v]).hidden = true;
   liveStop();
   updatesClose();
-  neighboursClose();
+  neighboursClear();
 }
 function showView(next, focus = true) {
   view = next;

@@ -113,9 +113,10 @@ cd /var/lib/activeledger/node && activeledger config apply cc_...
 
 - The first time the command sees a change to the neighbours it starts its own 60 seconds, by the host's clock, in which an owner can still cancel. Run it again after the time it names. `activeledger config pending` counts as a look.
 - It refuses a change when the config is not the one the change was made for. Propose it again.
-- `activeledger config show-diff cc_...` shows what differs and changes nothing.
+- `activeledger config show-diff cc_...` shows what differs and does not change the config. It counts as a look too.
+- Read what the command shows before you type `yes`. It comes from the signed change itself, not from the page.
 
-Then restart the node, and make the same change on **every other node** before the next one. The tab says **restart needed** until the node has started with the new config, then **in use**.
+Then restart the node, and make the same change on **every other node** before the next one. The tab says **restart needed** until the node reports a start with the new config, then **in use**.
 
 To go back, propose the reverse change or run `activeledger config rollback` on the host. All the options are in [The activeledger command](../cli/activeledger.md#apply-a-change-from-the-dashboard).
 

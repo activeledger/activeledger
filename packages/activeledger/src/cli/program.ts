@@ -103,7 +103,7 @@ export const supernodeProgram = (version: string): Cli.CliProgram => ({
     { name: "disable-autostart", description: "Do not start the helper processes", group: "Setup" },
     { name: "include-umids", type: "boolean", description: "prune: also remove old umid index rows (umid: and fail:) from the events database", group: "Prune" },
     { name: "include-events", type: "boolean", description: "prune: also remove old contract events from the events database", group: "Prune" },
-    { name: "dry-run", type: "boolean", description: "prune, config apply: say what would be done and change nothing", group: "Prune" },
+    { name: "dry-run", type: "boolean", description: "prune, config apply: say what would be done and change nothing (config apply still records when it first saw an approval)", group: "Prune" },
     { name: "delete-db", arg: "<name>", description: "prune: delete this whole database (other than the node's own); repeat for more", group: "Prune" },
     { name: "no-compact", type: "boolean", description: "prune: do not compact after removing, so the disk space is not given back yet", group: "Prune" },
     { name: "project", arg: "<name|path>", description: "project: which project file (staging means staging.activeledger)", group: "Project" },

@@ -121,7 +121,13 @@ The installer uses it once, to set up a new node. It never writes `config.json` 
 - keeps its own record of which approvals it saw, used and found withdrawn, so a change to the neighbours can be cancelled for at least 60 seconds after the command first sees it, whatever times the agent gives;
 - allows only the operations and settings named above.
 
-What is left to people: compare each new node's key hash with its owner by another channel, and confirm a passkey with its owner before you pin it. An owner with `config` sees the other nodes' addresses; each session's first look is in the audit log, and the audit log itself holds counts and hashes, never an address.
+What is left to people:
+
+- **Read what the command shows before you type `yes`.** The dashboard's page comes from the agent. If someone else controls the agent, the page can describe a change wrongly while an owner signs it. The command prints what the signed change does to the config on this host, so compare that with what the owners meant to approve.
+- **Do not rely on a cancellation in the dashboard alone.** A controlled agent can keep an owner's cancellation from the host for as long as the approval lives, up to 24 hours. To be sure that a change is not applied, tell the person who runs the command.
+- Compare each new node's key hash with its owner by another channel, and confirm a passkey with its owner before you pin it. Removing an owner or a role in the dashboard does not unpin the passkey: remove its line from `config-policy.json` as well.
+
+An owner with `config` sees the other nodes' addresses; each session's first look is in the audit log, and the audit log itself holds counts and hashes, never an address.
 
 ## Keeping volatile data off the dashboard
 

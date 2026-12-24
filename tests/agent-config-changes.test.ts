@@ -13,7 +13,7 @@ import { OWNER_ROLES, OwnerRole } from "../packages/agent/src/auth";
 import { PROPOSED_SETTINGS, readOps, votesFor } from "../packages/agent/src/configchanges";
 import { PasskeyStore } from "../packages/agent/src/login";
 import { AgentServer } from "../packages/agent/src/server";
-import { EDITABLE, NEIGHBOURS_FILE, configCommand, parseChange, writeConfigState } from "../packages/activeledger/src/cli/config";
+import { EDITABLE, NEIGHBOURS_FILE, applyOps, configCommand, parseChange, writeConfigState } from "../packages/activeledger/src/cli/config";
 import { fingerprint, readPublicKey, votesNeeded } from "../packages/activeledger/src/cli/configcheck";
 import { SoftAuthenticator } from "./helpers/soft-authenticator";
 
@@ -198,13 +198,21 @@ describe("Node agent config changes", () => {
       const c = await change(id);
       expect(c).to.deep.include({ stage: "restart needed", refusal: null });
       expect(fs.existsSync(file(id))).to.equal(false);
-      const pid = (when: number) => {
-        fs.writeFileSync(at(".PID"), "{}");
-        fs.utimesSync(at(".PID"), when / 1000, when / 1000);
+      const starts = (when: number, base?: string) => {
+        writeConfigState(at("config.json"), at(".identity"), dir, true);
+        const s = JSON.parse(fs.readFileSync(at("owner/config.state.json"), "utf8"));
+        s.started = { at: new Date(when).toISOString(), base: base ?? s.started.base };
+        fs.writeFileSync(at("owner/config.state.json"), JSON.stringify(s));
       };
-      pid(now() - 10 * 60_000);
+      starts(now() - 10 * 60_000);
       expect((await change(id)).stage).to.equal("restart needed");
-      pid(now() + 5_000);
+      // A child process of the running node writes .PID again: that is not a start of the node
+      fs.writeFileSync(at(".PID"), "{}");
+      fs.utimesSync(at(".PID"), now() / 1000 + 5, now() / 1000 + 5);
+      expect((await change(id)).stage).to.equal("restart needed");
+      starts(now() + 5_000, "0".repeat(64));
+      expect((await change(id)).stage).to.equal("restart needed");
+      starts(now() + 5_000);
       expect((await change(id)).stage).to.equal("in use");
       await view();
       const entries = audit();
@@ -286,6 +294,123 @@ describe("Node agent config changes", () => {
       expect((await command(["apply", id], ["ann"])).code).to.not.equal(0);
     });
 
+    /** As on a full disk: neither the audit log nor the store of changes can be written */
+    const full = async (work: () => Promise<any>) => {
+      const log = (agent as any).audit;
+      const append = log.append;
+      const changes = agent.changes as any;
+      const save = changes.save;
+      log.append = changes.save = () => {
+        throw new Error("ENOSPC");
+      };
+      try {
+        await work();
+      } finally {
+        log.append = append;
+        changes.save = save;
+      }
+    };
+
+    it("takes a change back from the host first, also when nothing can be written", async () => {
+      for (const how of ["/o/config/cancel", "/o/approve/cancel", "expire", "removed"]) {
+        if (how === "removed") {
+          await invite("raj", ["config", "approve"]);
+          config.approvalThresholds = { "config.change": 2 };
+        }
+        const { id } = (await propose([DEBUG])).body;
+        const a = await approve("ann", { action: "config.change", target: id });
+        if (how === "removed") await approve("raj", { id: a.body.approval.id });
+        expect(fs.existsSync(file(id)), how).to.equal(true);
+        await full(async () => {
+          if (how === "expire") offset += 24 * HOUR + 1000;
+          if (how === "removed") new PasskeyStore(at("agent/passkeys.json")).update((d) => void (d.owners = d.owners.filter((o) => o.keyHash !== people.raj.keyHash)));
+          if (how.startsWith("/")) await call(how, "ann", { id: how === "/o/config/cancel" ? id : a.body.approval.id });
+          else expect(() => agent.changes.tick()).to.throw();
+          expect(fs.existsSync(file(id)), how).to.equal(false);
+        });
+        agent.changes.tick();
+        expect(fs.existsSync(file(id)), how).to.equal(false);
+        if (how === "expire") {
+          const login = await call("/o/auth/login/begin", undefined, {});
+          people.ann.cookie = cookieOf(await call("/o/auth/login/finish", undefined, { credential: people.ann.auth.get(login.body.publicKey) }));
+        }
+        expect((await change(id)).stage, how).to.equal(how === "expire" ? "expired" : "cancelled");
+      }
+    });
+
+    it("does not hand a change over again after a restart when it was taken back and that was not saved", async () => {
+      const { id } = (await propose([DEBUG])).body;
+      await approve("ann", { action: "config.change", target: id });
+      const saved = fs.readFileSync(at("agent/config-changes.json"), "utf8");
+      await call("/o/config/cancel", "ann", { id });
+      await agent.close();
+      fs.writeFileSync(at("agent/config-changes.json"), saved, { mode: 0o600 });
+      await start();
+      agent.changes.tick();
+      expect(fs.existsSync(file(id))).to.equal(false);
+      expect((agent.changes as any).stored.changes[0].state).to.equal("cancelled");
+    });
+
+    it("shows a change the host applied as applied, also when it expired or was cancelled before the result was read", async () => {
+      for (const how of ["expire", "/o/config/cancel", "/o/approve/cancel", "after"]) {
+        const value = ["expire", "/o/approve/cancel"].includes(how);
+        const { id } = (await propose([{ ...DEBUG, value }])).body;
+        const a = await approve("ann", { action: "config.change", target: id });
+        const r = await command(["apply", id], ["ann"]);
+        expect(r.code, r.text).to.equal(0);
+        const result = at(`owner/changes/${id}.json`);
+        const text = fs.readFileSync(result, "utf8");
+        if (how === "after") {
+          // The result is there only after the cancellation
+          fs.rmSync(result);
+          expect((await call("/o/config/cancel", "ann", { id })).status).to.equal(200);
+          expect((await change(id)).stage).to.equal("cancelled");
+          fs.writeFileSync(result, text);
+        } else if (how === "expire") {
+          offset += 24 * HOUR + 1000;
+          agent.changes.tick();
+          const login = await call("/o/auth/login/begin", undefined, {});
+          people.ann.cookie = cookieOf(await call("/o/auth/login/finish", undefined, { credential: people.ann.auth.get(login.body.publicKey) }));
+        } else {
+          const c = await call(how, "ann", { id: how === "/o/config/cancel" ? id : a.body.approval.id });
+          if (how === "/o/config/cancel") expect(c.body.error).to.match(/already reported this change as applied/);
+        }
+        expect((await change(id)).stage, how).to.equal("restart needed");
+      }
+      // Another change's result under this id is not taken for it
+      const { id } = (await propose([DEBUG])).body;
+      await approve("ann", { action: "config.change", target: id });
+      fs.writeFileSync(at(`owner/changes/${id}.json`), JSON.stringify({ v: 1, id, source: "approval", outcome: "applied", sha256: "0".repeat(64), at: new Date(now()).toISOString(), needs: "none" }));
+      expect((await change(id)).stage).to.equal("ready to apply");
+    });
+
+    it("takes a new proposal after the config was edited by hand and the host refused one made before", async () => {
+      const first = (await propose([DEBUG])).body.id;
+      await approve("ann", { action: "config.change", target: first });
+      const node = JSON.parse(fs.readFileSync(at("config.json"), "utf8"));
+      node.neighbourhood.pop();
+      fs.writeFileSync(at("config.json"), JSON.stringify(node, null, 2));
+      expect((await command(["apply", first], ["ann"])).text).to.match(/config changed since/);
+      expect((await change(first)).stage).to.equal("refused");
+      const second = (await propose([DEBUG])).body.id;
+      await approve("ann", { action: "config.change", target: second });
+      const r = await command(["apply", second], ["ann"]);
+      expect(r.code, r.text).to.equal(0);
+    });
+
+    it("counts in \"N of M owners\" only the owners whose approval counts", async () => {
+      await invite("raj", ["config"]);
+      await invite("eve", ["config", "approve"]);
+      config.approvalThresholds = { "config.change": 2 };
+      const { id } = (await propose([DEBUG])).body;
+      const a = await approve("raj", { action: "config.change", target: id });
+      expect(a.status, JSON.stringify(a.body)).to.equal(200);
+      expect(await change(id)).to.deep.include({ stage: "waiting for owners", needed: 2, approved: 0, owners: [] });
+      expect((await call("/o/approve/pending", "ann")).body.approvals.find((x: any) => x.target === id)).to.deep.include({ people: 0 });
+      await approve("ann", { id: a.body.approval.id });
+      expect(await change(id)).to.deep.include({ approved: 1, owners: [{ label: "Ann", keyHash: people.ann.keyHash }] });
+    });
+
     it("needs the most owners any action does for the nodes, and one for a setting; one open approval for a change", async () => {
       await invite("raj", ["config", "approve"]);
       config.approvalThresholds = { update: 2 };
@@ -324,14 +449,19 @@ describe("Node agent config changes", () => {
         [[{ op: "neighbour.remove", host: "10.0.0.99", port: 5260 }], /not listed/],
         [[{ op: "neighbour.remove", host: "10.0.0.11", port: 5260 }], /this node/],
         [[{ op: "neighbour.key", host: "10.0.0.11", port: 5260, identity: rsa(HULL) }], /this node/],
+        [[{ op: "neighbour.name", host: "10.0.0.11", port: 5260, name: "me" }], /this node/],
         [[{ op: "neighbour.address", ...at12, to: { host: "10.0.0.13", port: 5260 } }], /already listed/],
         [[{ op: "neighbour.remove", ...at12 }, { op: "neighbour.remove", host: "10.0.0.13", port: 5260 }], /only this node/],
         [[{ op: "set", key: "host", value: true }], /cannot be changed from the dashboard/],
       ];
+      const node0 = { config: JSON.parse(fs.readFileSync(at("config.json"), "utf8")), neighbours: { v: 1 as const, names: {}, pending: [] } };
       for (const [ops, why] of bad) {
         const r = await propose(ops);
         expect(r.status).to.equal(400);
         expect(r.body.error).to.match(why);
+        // The command refuses each of them as well
+        const text = JSON.stringify({ v: 1, kind: "activeledger.config-change", id: "cc_x", node: "a".repeat(64), base: "b".repeat(64), ops });
+        expect(() => applyOps(node0, parseChange(text, "approval"), "approval", readPublicKey(rsa(OWN))), text).to.throw();
       }
       expect((await call("/o/config/propose", "ann", { base: "0".repeat(64), ops: [DEBUG] })).status).to.equal(409);
       for (let i = 0; i < 8; i++) expect((await propose([DEBUG])).status).to.equal(200);

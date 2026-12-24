@@ -32,7 +32,7 @@ const page = (data: any, answers: Record<string, any> = {}) => {
   const app = fs.readFileSync(path.join(UI, "app.js"), "utf8");
   vm.runInContext(["const esc", "const short", "const td"].map((n) => app.split("\n").find((l) => l.startsWith(n))).join("\n") + "\nglobalThis.esc = esc; globalThis.short = short; globalThis.td = td;", ctx);
   vm.runInContext(fs.readFileSync(path.join(UI, "login.js"), "utf8") + "\n" + fs.readFileSync(path.join(UI, "neighbours.js"), "utf8").replace('"use strict";', "") +
-    `\nglobalThis.t = { nbRefresh, readEntry, formOps, applyCommand, approveChange, refreshApprovals, proposeOps, set: (o) => { if (o.info) authInfo = o.info; } };`, ctx);
+    `\nglobalThis.t = { nbRefresh, readEntry, formOps, applyCommand, neighboursClear, approveChange, refreshApprovals, proposeOps, set: (o) => { if (o.info) authInfo = o.info; } };`, ctx);
   ctx.t.set({ info: { session: { keyHash: "me", roles: ["read", "config", "approve"] } } });
   // The dialog and the posts, after the script that defines them
   const dialogs: any[] = [];
@@ -50,7 +50,7 @@ const page = (data: any, answers: Record<string, any> = {}) => {
 const change = (over: any = {}) => ({
   id: "cc_1", sha256: HASH, by: "Ann", at: "2026-12-24T12:00:00Z", stage: "ready to apply", outdated: false, neighbours: true,
   ops: [{ op: "neighbour.add", host: "10.0.0.14", port: "5260", name: "hull", identity: { type: "rsa", hash: HASH } }],
-  after: { nodes: 4, all: 4, needed: 3 }, approvalId: "ap_1", owners: [{ label: "Ann", keyHash: "me" }], needed: 1, applyAfter: "2026-12-24T12:01:00Z", expiresAt: "2026-12-25T12:00:00Z", refusal: null, ...over,
+  after: { nodes: 4, all: 4, needed: 3 }, approvalId: "ap_1", owners: [{ label: "Ann", keyHash: "me" }], approved: 1, needed: 1, applyAfter: "2026-12-24T12:01:00Z", expiresAt: "2026-12-25T12:00:00Z", refusal: null, ...over,
 });
 const state = (over: any = {}) => ({
   enabled: true, asserted: false, base: "b".repeat(64), settings: { debug: true, "autostart.restore": null, catchUp: false }, quorum: { nodes: 3, all: 3, needed: 2 }, nodeDir: "/var/lib/activeledger/node", problem: null, changes: [],
@@ -167,6 +167,27 @@ describe("Neighbours page script", () => {
     const unknown = page(state());
     await unknown.ctx.t.approveChange("cc_9", "ap_9");
     expect(unknown.els["approve"]).to.equal(undefined);
+  });
+
+  it("shows how many approvals count, not how many owners signed", async () => {
+    const { ctx, els } = page(state({ changes: [change({ stage: "waiting for owners", needed: 2, approved: 1, owners: [{ label: "Ann", keyHash: "a" }, { label: "Raj, invited by Ann", keyHash: "b" }] })] }));
+    await ctx.t.nbRefresh();
+    expect(els["nb-changes"].innerHTML).to.include("1 of 2 owners approved");
+  });
+
+  it("leaves nothing of the node's neighbours in the page at sign-out, nor puts back an answer still on its way", async () => {
+    expect(fs.readFileSync(path.join(UI, "views.js"), "utf8")).to.match(/function signedOut\(\) \{[^}]*\n  neighboursClear\(\);\n\}/);
+    const { ctx, els } = page(state({ changes: [change({ stage: "proposed" })] }));
+    await ctx.t.nbRefresh();
+    void ctx.t.approveChange("cc_1");
+    for (const id of ["nb-host", "nb-port", "nb-name", "nb-entry"]) els[id] = Object.assign(ctx.$(id), { value: "10.0.0.14" });
+    const late = ctx.t.nbRefresh();
+    ctx.t.neighboursClear();
+    await late;
+    await new Promise((r) => setTimeout(r, 20));
+    expect(els["approve"].hidden).to.equal(true);
+    for (const id of ["nb-rows", "nb-changes", "nb-settings", "approve-what"]) expect(els[id].innerHTML, id).to.not.match(/10\.0\.0\./);
+    for (const id of ["nb-host", "nb-port", "nb-name", "nb-entry"]) expect(els[id].value, id).to.equal("");
   });
 
   it("offers the approval of a config change only to an owner with both roles", async () => {

@@ -90,6 +90,8 @@ interface ChangeDocument {
 interface ConfigState {
   node: string;
   base: string;
+  /** The node's last start, and the config it started with */
+  started?: { at: string; base: string } | null;
   asserted: boolean;
   writtenAt: string;
   settings: Record<string, unknown>;
@@ -213,7 +215,7 @@ const nodesAfter = (state: ConfigState, ops: Op[]): { nodes: number; all: number
       return;
     }
     if (!found) return bad(`${at(op)} is not listed`);
-    if (found.self && op.op !== "neighbour.name") return bad(`${at(op)} is this node: its own entry is not changed here`);
+    if (found.self) return bad(`${at(op)} is this node: its own entry is not changed here`);
     if (op.op === "neighbour.remove") list.splice(list.indexOf(found), 1);
     if (op.op === "neighbour.key") found.key = { type: op.identity.type, hash: "" };
     if (op.op === "neighbour.address") {
@@ -266,7 +268,15 @@ export class ConfigChanges {
     } catch (e: any) {
       if (e?.code !== "ENOENT") this.audit.append({ owner: { label: "agent", keyHash: null }, action: "config.propose", result: "not read", detail: "the changes held before this start cannot be read; propose them again" });
     }
-    for (const c of this.stored.changes) if (c.state === "open" && c.approval) this.approvals.restore(c.approval);
+    for (const c of this.stored.changes) {
+      if (c.state !== "open" || !c.approval) continue;
+      if (c.queued && c.approval.state === "approved" && !fs.existsSync(path.join(nodePath(this.config, this.config.configChanges), `${c.change.id}.json`))) {
+        // Taken back before this start, which could not be saved: the host may have seen it gone, so it is not put there again
+        c.approval.state = "cancelled";
+        c.refusal = { code: "ENDED", reason: "it was withdrawn before the agent last stopped: propose the change again", at: new Date(this.now()).toISOString() };
+      }
+      this.approvals.restore(c.approval);
+    }
   }
 
   private save(): void {
@@ -338,23 +348,36 @@ export class ConfigChanges {
   public cancel(owner: PasskeyOwner, body: any): Reply {
     const c = this.stored.changes.find((x) => x.change.id === body?.id);
     if (!c || c.state !== "open") return error(404, "no open config change has this id");
-    if (c.approval && ["pending", "approved"].includes(c.approval.state)) {
-      const r = this.approvals.cancel(owner, { id: c.approval.id });
-      if (r.status !== 200) return r;
+    try {
+      this.readResults();
+    } catch {
+      // The log cannot be written: a change is still taken back
     }
-    this.audit.append({ owner: { label: owner.label, keyHash: owner.keyHash, via: "session" }, action: "config.propose", result: "cancelled", detail: c.change.id });
+    if ((c.state as StoredChange["state"]) !== "open") return error(409, `the host already reported this change as ${c.state}`);
+    if (c.approval && ["pending", "approved"].includes(c.approval.state)) {
+      try {
+        const r = this.approvals.cancel(owner, { id: c.approval.id });
+        if (r.status !== 200) return r;
+      } finally {
+        this.withdraw();
+      }
+    }
     c.state = "cancelled";
+    this.audit.append({ owner: { label: owner.label, keyHash: owner.keyHash, via: "session" }, action: "config.propose", result: "cancelled", detail: c.change.id });
     this.tick();
     return { status: 200, body: { id: c.change.id, state: c.state } };
   }
 
   /**
-   * Run every two seconds and after each approval: takes up expired and
-   * cancelled approvals and the host's results, then makes the shared folder
-   * hold exactly the approved changes that are still open.
+   * Run every two seconds and after each approval: takes up the host's
+   * results, then expired and cancelled approvals, then makes the shared
+   * folder hold exactly the approved changes that are still open. What may
+   * no longer be applied is removed first, as the rest can fail (a full disk).
    */
   public tick(): void {
     if (!this.enabled()) return;
+    this.withdraw();
+    this.readResults();
     for (const c of this.stored.changes) {
       if (c.state !== "open") continue;
       if (!c.approval) {
@@ -366,7 +389,6 @@ export class ConfigChanges {
       if (why) c.refusal = { code: "ENDED", reason: `${why}: propose the change again`, at: new Date(this.now()).toISOString() };
       if (record.state === "cancelled" || record.state === "expired") c.state = record.state;
     }
-    this.readResults();
     this.checkInUse();
     this.save();
     this.writeFiles();
@@ -414,7 +436,8 @@ export class ConfigChanges {
         this.stored.mirrored.push(key);
       }
       present.push(key);
-      if (c && c.state === "open" && r.outcome === "applied" && r.sha256 === c.sha256) {
+      // What the host did stands, also when the change was cancelled or expired here before its result was read
+      if (c && c.state !== "applied" && r.outcome === "applied" && r.sha256 === c.sha256) {
         c.state = "applied";
         c.refusal = undefined;
         c.result = { at: String(r.at), needs: r.needs === "none" ? "none" : "restart", after: String(r.base?.after ?? "") };
@@ -432,22 +455,34 @@ export class ConfigChanges {
     return ++this.hostResults.count <= HOST_RESULTS_PER_HOUR;
   }
 
-  /** An applied change is in use once the node started after it, with the config it left */
+  /** An applied change is in use once the node says it started after it, with the config it left */
   private checkInUse(): void {
     const waiting = this.stored.changes.filter((c) => c.state === "applied" && !c.inUse && c.result);
     if (!waiting.length) return;
     const state = this.state();
     if (typeof state === "string") return;
-    let started = 0;
-    try {
-      started = fs.statSync(nodePath(this.config, ".PID")).mtimeMs;
-    } catch {
-      // Not running
-    }
     for (const c of waiting) {
-      if (state.base !== c.result!.after || (c.result!.needs !== "none" && started <= Date.parse(c.result!.at))) continue;
+      const { after, needs, at } = c.result!;
+      if (needs === "none" ? state.base !== after : state.started?.base !== after || !(Date.parse(state.started.at) > Date.parse(at))) continue;
       this.audit.append({ owner: { label: "agent", keyHash: null }, action: "config.in-use", result: "ok", detail: c.change.id });
       c.inUse = true;
+    }
+  }
+
+  /**
+   * Removes from the shared folder every change that may not be applied now.
+   * It writes nothing else and does not throw, so a cancelled change is taken
+   * back also when the audit log or the store cannot be written.
+   */
+  public withdraw(): void {
+    if (!this.enabled()) return;
+    try {
+      const folder = nodePath(this.config, this.config.configChanges);
+      if (!fs.existsSync(folder) || shareRefusal(path.dirname(folder)) || shareRefusal(folder)) return;
+      const stay = new Set(this.stored.changes.filter((c) => c.state === "open" && c.approval && this.approvals.stands(c.approval)).map((c) => `${c.change.id}.json`));
+      for (const name of fs.readdirSync(folder)) if (!stay.has(name)) fs.rmSync(path.join(folder, name), { force: true });
+    } catch {
+      // Tried again at the next tick
     }
   }
 
@@ -467,8 +502,7 @@ export class ConfigChanges {
       // Whatever the service's umask: the node's user reads it
       fs.chmodSync(folder, 0o755);
     }
-    // First what must not be applied any more
-    for (const name of fs.readdirSync(folder)) if (!wanted.has(name)) fs.rmSync(path.join(folder, name), { force: true });
+    this.withdraw();
     for (const [name, c] of wanted) {
       const file = path.join(folder, name);
       const text = JSON.stringify({ change: c.change, approval: this.approvals.passOn(c.approval!) });
@@ -530,6 +564,8 @@ export class ConfigChanges {
           // Made for another list: `outdated` says so
         }
         const neighbours = changesNeighbours(c.change.ops);
+        // While it is open only the grants that count; afterwards, everyone who approved it
+        const counted = c.approval && this.approvals.counted(c.approval);
         return {
           id: c.change.id,
           sha256: c.sha256,
@@ -541,7 +577,8 @@ export class ConfigChanges {
           ops: c.change.ops.map((o) => ("identity" in o ? { ...o, identity: key(o.identity), attest: key(o.attest) } : o)),
           after,
           approvalId: c.approval?.id ?? null,
-          owners: c.approval?.owners.map((o) => ({ label: o.label, keyHash: o.keyHash })) ?? [],
+          owners: ((c.state === "open" ? counted?.owners : c.approval?.owners) ?? []).map((o) => ({ label: o.label, keyHash: o.keyHash })),
+          approved: counted?.people ?? 0,
           needed: c.approval?.needed ?? this.approvals.threshold(CONFIG_CHANGE, { neighbours }),
           applyAfter: c.approval?.applyAfter ?? null,
           expiresAt: c.approval?.expiresAt ?? new Date(Date.parse(c.at) + CONFIG_CHANGE_TTL_MS).toISOString(),
