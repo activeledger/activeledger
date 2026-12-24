@@ -17,6 +17,8 @@
   var HOUR = 3600 * 1000;
   var EXPIRY = { "1h": HOUR, "24h": 24 * HOUR, "7d": 7 * 24 * HOUR };
   var MAX_EXPIRY = 30 * 24 * HOUR;
+  // The build levels the node's command takes: the highest is the default of the node's release
+  var MIN_BUILD = 40000, MAX_BUILD = 51350;
   var WINDOW_PRESETS = {
     none: null,
     weekdays: [{ days: ["Mon", "Tue", "Wed", "Thu", "Fri"], hours: "09:00-17:00" }],
@@ -454,6 +456,9 @@
     } else errors.purpose = "choose test or production";
     var reached = intIn(a.consensus, 51, 100);
     if (reached === null) errors.consensus = "a whole number from 51 to 100";
+    // Blank sends no operation: build stays as it is
+    var level = a.build === "" ? null : /^[1-9]/.test(String(a.build)) ? intIn(a.build, MIN_BUILD, MAX_BUILD) : null;
+    if (a.build !== "" && level === null) errors.build = "blank, or the network's level: a whole number from " + MIN_BUILD + " to " + MAX_BUILD;
     if (typeof a.dashboardOn !== "boolean") errors.dashboardOn = "yes or no";
     var agentPort = intIn(a.port, 1, 65535);
     if (port !== null && agentPort !== null && Math.abs(agentPort - port) <= 1 && !errors.nodePort) {
@@ -465,6 +470,7 @@
       { op: "set", key: "chain.id", value: chain },
       { op: "set", key: "consensus.reached", value: reached },
     ];
+    if (level !== null) ops.push({ op: "set", key: "build", value: level });
     if (a.dashboardOn) {
       ops.push({ op: "set", key: "dashboard.enabled", value: true });
       if (agentShare) ops.push({ op: "set", key: "dashboard.agentShare", value: VARLIB + "/agent-share" });
@@ -493,6 +499,7 @@
       purpose: "production",
       chainId: "",
       consensus: "60",
+      build: "",
       dashboardOn: true,
       components: "agent",
       hostnames: "",
@@ -714,6 +721,9 @@
       "Address " + self.host + ":" + self.port + ". Open " + self.port + " and " + (self.port + 1) + " between the nodes; " + (self.port - 1) + " is the node's store and stays on this host.",
       "chain.id " + get("chain.id") + (get("chain.id") === 1 ? " (test)" : "") + ": the same on every node, and fixed at the first start.",
       "Consensus " + get("consensus.reached") + "%: " + votesNeeded(n, get("consensus.reached")) + " of " + n + (n === 1 ? " node" : " nodes") + " must agree.",
+      get("build") === undefined
+        ? "Build: not changed (a new node has its release's default). Every node of a network needs the same."
+        : "Build " + get("build") + ": the same on every node.",
       others.length
         ? "Other nodes, waiting for their public keys: " + others.map(function (o) { return (o.name ? o.name + " " : "") + o.host + ":" + o.port; }).join(", ") + "."
         : "No other nodes: this node is a complete network of one and commits transactions alone.",

@@ -21,6 +21,10 @@
 - `activeledger config pending`, `apply <id>`, `show-diff <id>` and `apply --dry-run`; the operations `neighbour.address`
   and `neighbour.name`; the settings `autostart.restore` and `catchUp`.
 - `activeagent approver-pin` prints the line that pins a passkey for config changes, and what to confirm first.
+- **Build level in a first setup.** The wizard has an optional question for the `build` of the network a new node joins,
+  and a `--setup` file can `set` it: a whole number from 40000 to the default of the installed release. Left blank,
+  `build` stays as it is, which on a new node is the default. After the first setup `activeledger config apply` does not
+  change `build`. `config rollback` restores the whole file, `build` included, and says so.
 - **Start check.** A node set up that way does not start until every other node's public key is in, because alone it would
   be a network of its own. A node that lists only itself logs a warning at each start.
 

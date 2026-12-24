@@ -126,13 +126,13 @@ The API of the first node is at `http://127.0.0.1:5260`, the second at
 
 ## A network from addresses alone
 
-The [install wizard](dashboard/install.md) (from the release after 5.17.0) sets each
+The [install wizard](dashboard/install.md) (from the release after 5.18.0) sets each
 node up from its own address and the addresses of the others, with the dashboard. The
 nodes' owners then exchange public keys, and each adds them with
 [`activeledger config apply`](cli/activeledger.md#change-the-config-from-a-file). A
-node does not start until it has them all. Use it for nodes on separate Linux machines. Each node gets the default `build` of its
-installed release: for a node joining a network at another level, set `build` in its
-`config.json` to that level before its first start.
+node does not start until it has them all. Use it for nodes on separate Linux machines. Unless you give a
+level in the wizard, a new node starts at its installed release's default `build`. For
+a node joining a network at another level, give that level.
 
 ## A network by hand
 

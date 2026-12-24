@@ -44,6 +44,7 @@ const SETUP = () => ({
     { op: "self", host: "10.0.0.11", port: 5260 },
     { op: "set", key: "chain.id", value: 7 },
     { op: "set", key: "consensus.reached", value: 60 },
+    { op: "set", key: "build", value: 51300 },
     { op: "set", key: "dashboard.enabled", value: true },
     { op: "neighbour.add", host: "10.0.0.12", port: 5260, name: "leeds" },
   ],
@@ -244,7 +245,7 @@ describe("dashboard installer (install.sh)", function () {
     W.RELEASE.setup = true;
     const pem = crypto.generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString();
     const cases: Record<string, any>[] = [
-      { tlsMode: "off", components: "both", catalogUrl: "https://releases.example/catalog.json", updateSigners: pem, windowPreset: "weekdays", thresholds: "two", nodeAddress: "10.0.0.11", otherNodes: "10.0.0.12 leeds", chainId: "7" },
+      { tlsMode: "off", components: "both", catalogUrl: "https://releases.example/catalog.json", updateSigners: pem, windowPreset: "weekdays", thresholds: "two", nodeAddress: "10.0.0.11", otherNodes: "10.0.0.12 leeds", chainId: "7", build: "51300" },
       { nodeSetup: "existing", tlsMode: "local-ca", components: "agent", listenHost: "192.168.1.10", port: "443", hostnames: "node.lan", addresses: "192.168.1.10" },
     ];
     for (const extra of cases) {
@@ -540,7 +541,7 @@ describe("dashboard installer: setting the node up", function () {
     const calls = fs.readFileSync(w.log, "utf8").split("\n").filter((l) => l.startsWith("runuser -u activeledger"));
     expect(calls.map((l) => l.split("lib/index.js ")[1].replace(/\S*al-setup\S*/, "FILE"))).to.deep.equal(["help config", "--setup-only", "config apply --setup FILE --yes"]);
     const c = JSON.parse(fs.readFileSync(w.at(`${node}/config.json`), "utf8"));
-    expect(c).to.deep.include({ host: "10.0.0.11:5260", chain: { id: 7 }, dashboard: { enabled: true } });
+    expect(c).to.deep.include({ host: "10.0.0.11:5260", chain: { id: 7 }, build: 51300, dashboard: { enabled: true } });
     expect(c.neighbourhood).to.have.length(1);
     for (const f of ["config.json", ".identity"]) expect(fs.statSync(w.at(`${node}/${f}`)).mode & 0o007, f).to.equal(0);
     // The agent reads it

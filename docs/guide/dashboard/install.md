@@ -13,9 +13,9 @@ The wizard is a static page: HTML, one script with the logic (`wizard.js`) and o
 
 ## A new node, or one that is already set up
 
-*From the release after 5.17.0.* The page can also set the node itself up. All it needs is this node's IPv4 address and the addresses of the other nodes. (The page for 5.17.0 and earlier does not ask, because those installers do not do it.)
+*From the release after 5.18.0.* The page can also set the node itself up. All it needs is this node's IPv4 address and the addresses of the other nodes. (The page for 5.18.0 and earlier does not ask, because those installers do not do it.)
 
-- **Set this node up.** For a node that has never started. The engine must be installed (`npm install -g @activeledger/activeledger`), and the node's user and an empty folder owned by it must exist. The installer runs the node's own commands, as the node's user, to make its key and write its config. The nodes' public keys are added after that: see [Adding the other nodes' keys](#adding-the-other-nodes-keys). The node starts at its installed release's default `build`, which `config apply` does not change: to join a network that runs at another level, set `build` in the node's `config.json` to that network's level before its first start.
+- **Set this node up.** For a node that has never started. The engine must be installed (`npm install -g @activeledger/activeledger`), and the node's user and an empty folder owned by it must exist. The installer runs the node's own commands, as the node's user, to make its key and write its config. The nodes' public keys are added after that: see [Adding the other nodes' keys](#adding-the-other-nodes-keys). Unless you give a level in the wizard, a new node starts at its installed release's default `build`. To join a network that runs at another level, give that level.
 - **Already set up.** For a node that has run. The installer refuses a folder without `config.json` and `.identity`, and leaves the config alone.
 
 ## The questions
@@ -26,11 +26,12 @@ The wizard is a static page: HTML, one script with the logic (`wizard.js`) and o
 | Node folder | The folder holding the node's `config.json` and `.identity`. Default `/var/lib/activeledger/node` |
 | Node user | The user the node runs as. Not `root` and not `al-agent`. Default `activeledger` |
 | Node name | Shown in the dashboard. Letters, digits, spaces, `.`, `_` and `-`, up to 64 characters |
-| The node's network | **Set this node up** or **Already set up**. The next five rows are for a new node |
+| The node's network | **Set this node up** or **Already set up**. The next six rows are for a new node |
 | This node's IPv4 address, Port | The address the other nodes reach this one on, and its port (default 5260). The nodes also use the port above (5261) between them, so open both. The port below (5259) is the node's store and stays on the host. Names and IPv6 cannot be used for a node yet |
 | Other nodes | One on each line: the address, `:port` if it is not 5260, and a name if you like. For example `10.0.0.12 leeds`. Names are for people only and never reach the node's config |
 | Production or Test, Chain id | A test network uses chain id 1. A production network uses any other number, the same on every node. It cannot be changed after the node's first start |
 | Consensus | The percentage of nodes that must agree, 51 to 100 (default 60), the same on every node. The page shows what that means for your list, such as "3 of 4 nodes must agree" |
+| Build level | Optional, for a node that joins a network that is already running: the `build` in that network's nodes' `config.json`, from 40000 to the default of the node's release. Blank leaves `build` as it is in the node's `config.json`, which for a new node is the default. See [Builds](../operate/nodes.md#builds) |
 | Turn the dashboard on in the node | On by default. Sets `dashboard.enabled` (and `dashboard.agentShare` with the updater) |
 | Agent, Updater or Both | What to install. The agent serves the dashboard; the updater installs approved releases |
 | How the page is reached | **Local CA** (the agent's own CA, trusted once on each device), **Certificate files** (your own certificate and key) or **Off** (plain HTTP on loopback, reached over an SSH tunnel). See [HTTPS from the agent](remote.md#https-from-the-agent) |

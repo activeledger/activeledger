@@ -93,6 +93,18 @@ describe("config: the change file", () => {
     }
   });
 
+  it("build is for a setup only, from the first level there was to this release's default", () => {
+    const self = { op: "self", host: "10.0.0.1", port: 5260 };
+    const op = (value: unknown) => ({ op: "set", key: "build", value });
+    for (const v of [40000, 40300, 51300, DEFAULTS.build]) {
+      expect(parse(change(self, op(v)), "setup").ops[1]).to.deep.equal(op(v));
+      expect(() => parse(change(op(v))), String(v)).to.throw(/build can only be set while the node is first set up/);
+    }
+    for (const v of [DEFAULTS.build + 1, 39999, 0, -1, 51300.5, "51300", null, true]) {
+      expect(() => parse(change(self, op(v)), "setup"), String(v)).to.throw(`build must be a whole number from 40000 to ${DEFAULTS.build}`);
+    }
+  });
+
   it("self is for a setup only, and a setup has exactly one", () => {
     const self = { op: "self", host: "10.0.0.1", port: 5260 };
     expect(() => parse(change(self))).to.throw(/first setup/);
@@ -242,6 +254,21 @@ describe("config: apply, show-diff and rollback", () => {
     // Nothing but the editable settings changed
     expect(c.security).to.deep.equal(DEFAULTS.security);
     expect(c.build).to.equal(DEFAULTS.build);
+  });
+
+  it("a setup can set the network's build; a local change cannot, and a setup without it leaves it", async () => {
+    const joining = structuredClone(SETUP);
+    joining.ops.push({ op: "set", key: "build", value: 51300 });
+    let r = await setup(joining);
+    expect(r.code, r.text).to.equal(0);
+    expect(r.text).to.contain(`build: ${DEFAULTS.build} -> 51300`);
+    expect(read("config.json").build).to.equal(51300);
+    r = await local({ op: "set", key: "build", value: DEFAULTS.build });
+    expect(r.code).to.equal(1);
+    expect(r.text).to.match(/first set up/);
+    r = await setup();
+    expect(r.code, r.text).to.equal(0);
+    expect(read("config.json").build).to.equal(51300);
   });
 
   it("the node does not start until every key is in, then starts; a later add never stops it", async () => {
@@ -465,6 +492,19 @@ describe("config: apply, show-diff and rollback", () => {
     const r = await run(["rollback"]);
     expect(r.code, r.text).to.equal(0);
     expect(r.text).to.match(/also changes build, consensus: every other node needs the same/);
+  });
+
+  it("rollback puts back the build of the setup before, and says so", async () => {
+    const at51300 = structuredClone(SETUP), at51200 = structuredClone(SETUP);
+    at51300.ops.push({ op: "set", key: "build", value: 51300 });
+    at51200.ops.push({ op: "set", key: "build", value: 51200 });
+    await setup(at51300);
+    await setup(at51200);
+    expect(read("config.json").build).to.equal(51200);
+    const r = await run(["rollback"]);
+    expect(r.code, r.text).to.equal(0);
+    expect(r.text).to.contain("build: 51200 -> 51300").and.contain("this also changes build: every other node needs the same");
+    expect(read("config.json").build).to.equal(51300);
   });
 
   it("the default rollback skips a damaged backup and says so", async () => {

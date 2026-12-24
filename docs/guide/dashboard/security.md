@@ -104,7 +104,7 @@ The agent makes no changes. Of the actions that do, the updater is the only one 
 
 Other changes the design describes (pause, restart, a build raise from the dashboard) are not built: do those on the host.
 
-The node's config is changed on the host by the node's own user, by hand or with [`activeledger config`](../operate/configuration.md#change-the-config-from-a-file) (from the release after 5.17.0). That command:
+The node's config is changed on the host by the node's own user, by hand or with [`activeledger config`](../operate/configuration.md#change-the-config-from-a-file) (from the release after 5.18.0). That command:
 
 - runs as the node's user and refuses to run as root;
 - takes a file of named operations and refuses anything else: keys, `security`, `db`, `build`, `remote`, the dashboard's own settings and the rest are never changed by it on a running node;
