@@ -37,6 +37,14 @@
   warnings. A file it accepted before can now be reported as not valid, with exit code 2: the same key on more than one
   entry, no entry for this node, or no `consensus.reached`. CI scripts that run it may need the config corrected.
 
+### Fixed
+- **Contract deploys after an upgrade to 5.16.0 or later.** A node directory made by an older release kept its
+  `default_contracts/node_modules` and `contracts/node_modules` links to where npm used to put the dependencies, so
+  contracts failed with `Cannot find module 'typescript-api'` or `'@activeledger/activecontracts'`. The node, and the
+  hybrid, now check the links at each start and replace one that no longer leads to the packages contracts need. The
+  default contracts resolve each of their packages where the engine does, also when npm has split them between folders.
+  A link to an install that has been removed no longer stops the node with `EEXIST`.
+
 ## [5.18.0] - 2026-12-24
 
 Adds build level `51350`; new nodes start at it. Below `51350` a node behaves as 5.17.1, so nodes on 5.17.1 and on this
