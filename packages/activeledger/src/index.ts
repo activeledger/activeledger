@@ -32,6 +32,7 @@ import { supernodeProgram } from "./cli/program";
 import { checkConfigFile, status, waitForExit } from "./cli/health";
 import { hybridCommand } from "./cli/hybrid";
 import { reloadCommand } from "./cli/reload";
+import { configCommand } from "./cli/config";
 import { pruneCommand } from "./cli/prune";
 import { auditCommand } from "./audit/audit";
 import { defaultDeps as defaultProjectDeps, projectCommand } from "./project/commands";
@@ -70,6 +71,16 @@ if (cli.command === "hybrid") {
 }
 if (cli.command === "reload") {
   reloadCommand(!!cli.flags.json).then((code) => process.exit(code));
+}
+if (cli.command === "config") {
+  configCommand(cli.positionals.slice(1), {
+    setup: cli.flags.setup,
+    local: cli.flags.local,
+    yes: !!cli.flags.yes,
+    json: !!cli.flags.json,
+    config: ActiveOptions.get<string>("config", "./config.json"),
+    identity: ActiveOptions.get<string>("identity", "./.identity"),
+  }).then((code) => process.exit(code));
 }
 if (cli.command === "prune") {
   pruneCommand(cli.positionals[1], {
@@ -117,7 +128,7 @@ if (cli.command === "status") {
 }
 
 // Do we have an identity (Will always need, Can be shared)
-if (cli.command !== "status" && cli.command !== "hybrid" && cli.command !== "prune" && cli.command !== "audit" && cli.command !== "project" && !fs.existsSync("./.identity")) {
+if (cli.command !== "status" && cli.command !== "hybrid" && cli.command !== "prune" && cli.command !== "audit" && cli.command !== "project" && cli.command !== "config" && !fs.existsSync("./.identity")) {
   ActiveLogger.info("No Identity found. Generating Identity");
   let identity: ActiveCrypto.KeyPair = new ActiveCrypto.KeyPair();
   // 0600: this file contains the node's RSA PRIVATE key - KeyPair.pem is a
@@ -135,7 +146,7 @@ if (cli.command !== "status" && cli.command !== "hybrid" && cli.command !== "pru
 
 // An identity from before attestation keys gets one added. It does nothing
 // until the node's neighbourhood entry lists the public key as `attest`.
-if (cli.command !== "status" && cli.command !== "hybrid" && cli.command !== "prune" && cli.command !== "audit" && cli.command !== "project") {
+if (cli.command !== "status" && cli.command !== "hybrid" && cli.command !== "prune" && cli.command !== "audit" && cli.command !== "project" && cli.command !== "config") {
   const added = ensureAttestKey("./.identity");
   if (added?.created) {
     ActiveLogger.info(
@@ -158,6 +169,7 @@ if (ActiveOptions.get<boolean>("testnet", false)) {
   cli.command === "prune" ||
   cli.command === "audit" ||
   cli.command === "project" ||
+  cli.command === "config" ||
   cli.command === "hybrid"
 ) {
   // Handled above

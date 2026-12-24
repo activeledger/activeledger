@@ -29,6 +29,7 @@
   var answers = W.defaults(zone);
 
   if (!W.RELEASE.stamped) $("unstamped").hidden = false;
+  $("nodesetup").hidden = !W.RELEASE.setup;
   $("relver").textContent = W.RELEASE.stamped ? "Installer release " + W.RELEASE.version + "." : "";
 
   // Fill the inputs from the answers
@@ -48,6 +49,16 @@
     $("claimhidden").hidden = true;
   };
 
+  // How many nodes must agree, as the lists and the percentage are typed
+  var syncVotes = function () {
+    var other = W.nodeLines(answers.otherNodes);
+    var percent = /^[0-9]{1,3}$/.test(answers.consensus) ? Number(answers.consensus) : 0;
+    var n = other.nodes ? other.nodes.length + 1 : 0;
+    $("hint-votes").textContent = n && percent > 50 && percent <= 100
+      ? (n === 1 ? "With no other nodes this node commits transactions alone." : W.votesNeeded(n, percent) + " of " + n + " nodes must agree.")
+      : "";
+  };
+
   var syncSegs = function () {
     document.querySelectorAll("[data-seg]").forEach(function (g) {
       var k = g.getAttribute("data-seg");
@@ -63,6 +74,13 @@
     $("names").hidden = answers.tlsMode === "off";
     $("files").hidden = answers.tlsMode !== "files";
     $("tzbox").hidden = answers.windowPreset === "none";
+    var fresh = !!W.RELEASE.setup && answers.nodeSetup === "new";
+    $("newnode").hidden = !fresh;
+    $("chainbox").hidden = answers.purpose !== "production";
+    $("hint-folder").textContent = fresh
+      ? "The folder must exist and belong to the node user. The engine must be installed (npm install -g @activeledger/activeledger); the node need not have run."
+      : "The folder holding the node's config.json and .identity. The node must be installed and run once first.";
+    syncVotes();
     $("hint-tls").textContent = {
       "local-ca": "The agent makes its own CA and certificate. You trust the CA once on each device.",
       files: "Your own certificate and key, for example from your company CA. The agent reads them.",
@@ -102,6 +120,7 @@
     var k = el.getAttribute("data-f");
     el.addEventListener(el.type === "checkbox" ? "change" : "input", function () {
       answers[k] = el.type === "checkbox" ? el.checked : el.value;
+      syncVotes();
       markStale();
     });
   });

@@ -39,6 +39,7 @@ import { TestnetHandler } from "./testnet";
 import { Startup } from "./startup";
 import { PIDHandler, EPIDChild } from "./pid";
 import { StatsHandler } from "./stats";
+import { startCheck } from "./config";
 
 /**
  * Finds the node_modules directory that a smart contract will resolve
@@ -424,6 +425,14 @@ export class CLIHandler {
     }
 
     if (booting) {
+      // Not while other nodes' keys are missing from a first setup: it would run as a network of its own
+      const nodes = startCheck(ActiveOptions.fetch(false));
+      if (nodes.refuse) {
+        Startup.fail(nodes.refuse, "config");
+        process.exit(1);
+      }
+      if (nodes.warn) ActiveLogger.warn(nodes.warn);
+
       // The chain id must be configured, and must not change under a node
       try {
         const chainId = ActiveChain.fromConfig({

@@ -903,7 +903,7 @@ The page has a tab bar (Status, Live, Explorer, Entry), along the bottom below 9
 - Decision: the config expires (1 hour, 24 hours by default, 7 days; never more than 30 days) and may pin the host name (full name or first label, any case).
 - Decision: the wizard and the installer's embedded node helper validate every field the same way and refuse, never fix up; a config JSON that is not canonical is refused.
 - Decision: `tls.mode` `self-signed` is accepted by the installer besides `off`, `local-ca` and `files`; the wizard offers local CA, files and off.
-- Decision: the installer needs the node installed and run once (`config.json` and `.identity` in the node folder) and never edits the node's config or data; turning the dashboard on in the node is a printed next step.
+- Decision: the installer may run a command that writes the node's `config.json` as the node's own user (it replaces "the installer needs the node installed and run once and never edits the node's config"). For a new node it runs `activeledger --setup-only`, then `activeledger config apply --setup <file>`, both through `runuser` as the node user and never as root; it never writes that file itself, never touches the node's data, and does not start the node. For a node that is already set up it needs `config.json` and `.identity` in the node folder, leaves the config alone, and prints turning the dashboard on as a next step.
 - Decision: it refuses when `al-agent` is in the node user's group, when the node's group is `root` or `al-agent`, or when `/var/lib/activeledger` is not root-owned or is writable by group or others.
 - Decision: packages are fetched with `npm pack`, checked against the pinned sha512 integrity, and installed with `npm install -g --ignore-scripts <tarball>`; the release shrinkwrap pins the dependency tree.
 - Decision: `agent-share` is made, and put in the agent unit's `ReadWritePaths`, only with the updater.
@@ -1068,3 +1068,15 @@ Owners asked for invite codes from the page and for basic permissions (read only
 - Decision: `entry` is a convenience role, not a confidentiality boundary: the entry adds only the host address and
   public keys to what `/o/config` and the approval records show.
 - Not yet: adding a second passkey to an owner from the dashboard; `owners.json` keys are still changed on the host.
+
+## Config and neighbourhood, slice 1 as built
+
+- Decision: the dashboard will propose config changes, owners approve them, and a separate command on the host, run by the node's own user, applies them. In this slice the command (`activeledger config`) and the wizard exist; the agent is unchanged and neither reads nor writes `config.json`.
+- Decision: owners with a later `config` role may see neighbour addresses, with one audit entry for each viewing session. Not built yet.
+- Decision: one change file for every source: `{v, kind, ops}` with optional `id`, `node` and `base`. Unknown fields, operations and settings are refused. `self`, `chain.id`, `consensus.reached` and `dashboard.*` are for a first setup only; after it only the nodes and `debug` can be changed.
+- Decision: names, and nodes whose key is not known, are kept in `owner/neighbours.json` and never in `neighbourhood`: an entry without a key stops the node, and entries are compared as text when a network is asserted.
+- Decision: the start check refuses only while a first setup still waits for keys, or while a change to the nodes was cut off halfway. A node added later without a key never stops a running network from restarting; it is named in a warning.
+- Decision: `config-backups/<time>.json` holds `config.json` and `owner/neighbours.json` together, so a rollback restores a matching pair. The order of writes (mark, config, nodes) leaves a node that starts as before or says why not, wherever it is cut off.
+- Decision: the validator is in the engine's CLI package, not `packages/options`, because reading a key needs `activecrypto`, which `packages/options` does not depend on.
+- Decision: the wizard asks for the node's own setup only when its release block has `"setup": true`, which `make-installer-release.mjs` stamps, so the published page keeps working with the 5.17.0 installer.
+- Not yet: dashboard proposals and their approval in the command (`config apply <change id>` is refused with that text), the neighbours panel, fetching a key from an address, `neighbour.address` and `neighbour.name`, `owner/config.state.json`, reload instead of restart.

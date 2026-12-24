@@ -23,6 +23,7 @@
 
 import * as fs from "fs";
 import { Cli } from "@activeledger/activeoptions";
+import { validateConfig } from "./configcheck";
 
 const alive = (pid: number): boolean => {
   try {
@@ -73,17 +74,19 @@ export const status = async (json: boolean): Promise<number> => {
  */
 export const checkConfigFile = (file: string, json: boolean): number => {
   let reason = "";
+  let warnings: string[] = [];
   try {
     const config = JSON.parse(fs.readFileSync(file, "utf8"));
-    const missing = ["host", "db"].filter((k) => config[k] === undefined);
-    if (missing.length) reason = `missing ${missing.join(", ")}`;
+    const result = validateConfig(config);
+    reason = result.errors.join("; ");
+    warnings = result.warnings;
   } catch (e: any) {
     reason = e.code === "ENOENT" ? `${file} not found` : `${file}: ${e.message}`;
   }
   Cli.printResult(
-    { valid: !reason, file, reason: reason || undefined },
+    { valid: !reason, file, reason: reason || undefined, ...(warnings.length ? { warnings } : {}) },
     json,
-    (d) => (d.valid ? `${file} is valid` : `${file} is not valid: ${d.reason}`)
+    (d) => [d.valid ? `${file} is valid` : `${file} is not valid: ${d.reason}`, ...warnings.map((w) => `warning: ${w}`)].join("\n")
   );
   return reason ? Cli.ExitCode.STATE : Cli.ExitCode.OK;
 };

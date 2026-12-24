@@ -70,6 +70,13 @@ Paste it into the other node's `neighbourhood` to add this one. See [Nodes, cons
 !!! note
     The node finds its own entry as the one in its neighbourhood whose `host:port` is its own `host` setting. If the page says the entry is not available, the node has no such entry, or its key is not labelled `rsa` or `ed25519`. Check `config.json`, then restart or reload the node, so it writes the public config again.
 
+## Changing the config or the neighbours
+
+No tab does this. On the host, as the node's user, use [`activeledger config apply`](../cli/activeledger.md#change-the-config-from-a-file): it adds or removes a neighbour, gives one its key, shows what differs before it writes, and can go back.
+
+!!! note "Not yet available"
+    A later release is planned to let owners with a `config` role propose these changes here and the owners approve them. The approved change will still be applied on the host, by the same command.
+
 ## What is hidden by default
 
 Volatile data is what a stream keeps outside the ledger's consensus. It can be private to the node. By default the dashboard blocks it everywhere: in the Explorer, in the Live feed, in the audit log, and in any request whose path or query names it. The full list, and who enforces it in each mode, is in [Keeping volatile data off the dashboard](security.md#keeping-volatile-data-off-the-dashboard).

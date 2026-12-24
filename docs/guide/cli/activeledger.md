@@ -13,6 +13,7 @@ Run it from the directory that holds the node's `config.json` and `.identity`. E
 | `restart` | Stop the node, then run it attached to this terminal, as `start` does. |
 | `status` | Print the node's state. Exit 0 when running, 2 when not. |
 | `check-config` | Validate the config file. Exit 2 with the reason if it is wrong. |
+| `config <subcommand>` | Change `config.json` from a file, check it, or go back: `apply`, `show-diff`, `validate`, `rollback`. Run by the node's own user, never root. See [below](#change-the-config-from-a-file). |
 | `version` | Print the version. |
 | `help [command]` | Show usage for the program or one command. |
 | `project <command>` | Set up and deploy from a project file: identities, namespaces, contracts and example transactions. Run it on its own for the list. See [Project commands](project.md). |
@@ -34,7 +35,7 @@ Common flags work with any command.
 | `--debug` | Debug logging | |
 | `--json` | Machine-readable output | |
 | `--quiet` | No banner, tagline or progress display | |
-| `--yes` | Skip the confirmation on a destructive command | |
+| `--yes` | Skip the confirmation on a destructive command, or before `config` writes | |
 | `--help` | Show usage | |
 | `--version`, `-v` | Print the version | |
 
@@ -58,6 +59,8 @@ Other flags.
 |---|---|---|
 | `--backup [file]` | Back up the ledger to `_backups/<file>` (embedded database only) | |
 | `--restore <file>` | Restore the ledger from `_backups/<file>` (embedded database only) | |
+| `--setup <file>` | `config apply` and `config show-diff`: the change file for a node's first setup | |
+| `--local <file>` | `config apply` and `config show-diff`: a change file made on this host | |
 | `--hybrid-listen <port>` | Port for the hybrid P2P listener | |
 | `--hybrid-max-feeds <n>` | Most hybrid feeds served at once | 32 |
 | `--out <file>` | `hybrid allow`, `deny`, `admission`, `min-version`: write the signed change to a file instead of sending it | |
@@ -145,6 +148,131 @@ activeledger check-config
 ```
 
 Prints `./config.json is valid`, or `./config.json is not valid: missing host, db` with exit code 2.
+
+## Change the config from a file
+
+*From the release after 5.17.0.* `activeledger config` changes the node's `config.json` from a file of named operations, checks it, and goes back.
+
+```
+activeledger config apply --local <file> | --setup <file>  [--yes] [--json]
+activeledger config show-diff --local <file> | --setup <file>  [--json]
+activeledger config validate  [--json]
+activeledger config rollback [<backup id>]  [--yes] [--json]
+```
+
+| Subcommand | What it does | Exit codes |
+|---|---|---|
+| `apply` | Checks the file and the config it would make, shows what differs, asks for `yes`, backs up, writes | 0 written, or nothing to change. 1 refused, or not answered `yes` |
+| `show-diff` | The same checks and the same output. Changes nothing | 0 the change would be accepted. 1 refused |
+| `validate` | Checks `config.json` against this node's key, its recorded chain and the nodes still waiting for a key | 0 valid. 2 not valid. 1 the check could not run (no `config.json` or `.identity`, not JSON, wrong user) |
+| `rollback` | Goes back to the config from before the last change, or to the backup you name | 0 written. 1 refused, or not answered `yes` |
+
+| Option | What it does |
+|---|---|
+| `--local <file>` | A change to a node that is set up |
+| `--setup <file>` | The first setup of a node, right after `activeledger --setup-only`, which makes `.identity` and `config.json` and exits. The [install wizard](../dashboard/install.md) makes this file, and its installer runs both commands |
+| `--yes` | Does not ask. It skips no check. Needed when the command does not run at a terminal, and with `--json` |
+| `--json` | One JSON object: `applied`, `backup`, `needs` (`restart` or `none`), `diff`, `warnings`; for `validate`: `valid`, `errors`, `warnings`, `base`; when refused: `error` |
+| `--config <file>`, `--identity <file>` | Other files than `./config.json` and `./.identity` |
+
+### Who runs it
+
+Run it in the node's folder as the node's own user: the user that owns `config.json`. It never runs as root, and no option changes that. A file written by root could be one the node can no longer read or replace.
+
+```bash
+sudo -u activeledger -H sh -c 'cd /path/to/node && activeledger config validate'
+```
+
+- It is supported on Linux only. On Windows there is no such user check, and it is not tested.
+- A container that runs the node as root (user id 0) cannot use it. Run the container as another user, or edit `config.json` by hand and check it with `activeledger check-config`.
+
+### The change file
+
+```json
+{
+  "v": 1,
+  "kind": "activeledger.config-change",
+  "ops": [
+    { "op": "neighbour.add", "host": "10.0.0.14", "port": 5260, "name": "hull" },
+    {
+      "op": "neighbour.key",
+      "host": "10.0.0.12",
+      "port": 5260,
+      "identity": { "type": "rsa", "public": "-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----" }
+    },
+    { "op": "set", "key": "debug", "value": false }
+  ]
+}
+```
+
+`ops` holds 1 to 64 operations, done in order, all or none.
+
+| Operation | Fields | What it does |
+|---|---|---|
+| `neighbour.add` | `host`, `port`; optional `name`, `identity`, `attest` | Adds a node. Without `identity` it is kept as waiting for its key |
+| `neighbour.key` | `host`, `port`, `identity`; optional `attest` | Gives a waiting node its key, or replaces a listed node's |
+| `neighbour.remove` | `host`, `port` | Removes a node. Refused when only this node would be left |
+| `set` | `key`, `value` | Changes one setting from the list below |
+| `self` | `host`, `port` | This node's own address. Only in a `--setup` file, which needs exactly one |
+
+- `host` is an IPv4 address. Names and IPv6 are not accepted. `port` is 2 to 65534, because the node also uses the ports next to it.
+- `identity` is an RSA public key and `attest` an Ed25519 public key, each `{"type", "public"}` in PEM. A private key is refused.
+- `name` is for people only: up to 64 letters, digits, spaces, `.`, `_` and `-`.
+- Optional at the top: `id` (`cc_...`, a label), `node` (this node's key hash, so the file is refused on any other node) and `base` (the value `config validate --json` prints, so the file is refused if the config has changed since).
+- The file must be a plain file of at most 64 KiB, not a link, owned by you or by root, and not writable by its group or by everyone. If it is refused for that, run `chmod go-w <file>`.
+
+An unknown field, operation or setting is refused, never ignored.
+
+### What it can change
+
+| Setting | Value | When |
+|---|---|---|
+| `debug` | `true` or `false` | Any time |
+| `chain.id` | A whole number from 1 | `--setup` only |
+| `consensus.reached` | 51 to 100 | `--setup` only |
+| `dashboard.enabled` | `true` or `false` | `--setup` only |
+| `dashboard.agentShare` | An absolute folder | `--setup` only |
+
+Outside those, a change file never sets `identity`, `chain`, `network`, `build`, `host`, `db`, `security`, `remote`, `dashboard`, `hybrid`, `CORS`, `log`, `consensus`, `neighbourhood` (use the `neighbour` operations) or `neighbourhoodRemap`, nor anything else that is not in the table. Edit `config.json` by hand for those. A setup also moves `db.selfhost.port` to one below the node's port.
+
+It also refuses:
+
+- a change to this node's own entry;
+- any change to the nodes once the network is [asserted](#assert-the-network-to-the-ledger), because they are then on the ledger;
+- a `--setup` on a node that has ledger data, lists other nodes, or is asserted. The same setup file again changes nothing and exits 0.
+
+### After a change
+
+- **Restart the node** when it says so. `activeledger reload` does not take up a changed neighbourhood.
+- **Make the same change on every node.** Add or remove one node at a time, and finish on every node before the next. Each node counts votes over its own list, and the command prints how many must agree before and after.
+
+### Names and nodes waiting for a key
+
+`owner/neighbours.json`, in the node's folder, holds the names and the nodes whose public key is not known yet. Only the node's user can read it (0600). They are not in `config.json` because a node does not start with an entry that has no key, and because every node's `neighbourhood` must read the same when the network is asserted. Do not edit it by hand.
+
+### The start check
+
+The node reads that file when it starts, and exits with code 1 and the reason when:
+
+- it was set up with `--setup` and another node's public key is still missing. Alone it would be a complete network of one and commit transactions the others never see;
+- a change to the nodes was cut off before it finished. Apply the same file again, or roll back;
+- `owner/neighbours.json` cannot be read.
+
+A node added later without its key does not stop the node: it is named in a warning at each start and is not used until its key is in. A node that lists only itself is warned about as well. An asserted node is not checked.
+
+### Backups and going back
+
+Each `apply` and `rollback` first saves `config.json` and `owner/neighbours.json` together as `config-backups/<backup id>.json`. The last ten are kept, and only the node's user can read them. The command prints the id. An id is a time in UTC, such as `20261223T130943123Z`; list them with `ls config-backups`.
+
+```
+activeledger config rollback
+activeledger config rollback 20261223T130943123Z
+```
+
+- Without an id it goes one change further back each time. A damaged backup is skipped, and named.
+- A backup holds the whole `config.json`, so going back also undoes what you changed by hand since. The output names the settings that differ. `chain`, `consensus`, `build` and `security` must be the same on every node, so make the same change on the others.
+- It refuses a backup that lists only this node when the node now has others or waits for their keys, because the node would then start as a network of its own. To correct a first setup, apply a corrected `--setup` file before the first start.
+- It refuses a backup from the other side of an [assert](#assert-the-network-to-the-ledger).
 
 ## Build a local test network
 
