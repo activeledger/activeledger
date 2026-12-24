@@ -601,6 +601,10 @@ export class Process extends EventEmitter {
     const reference = options.reference || "hybrid";
     const local: ActiveDefinitions.LedgerEntry = {
       ...entry,
+      // The contract is handed these, and the caller still needs the entry as
+      // it is: a feed item's :umid document is hashed and stored afterwards
+      $tx: entry.$tx ? JSON.parse(JSON.stringify(entry.$tx)) : entry.$tx,
+      $sigs: entry.$sigs ? JSON.parse(JSON.stringify(entry.$sigs)) : entry.$sigs,
       $revs: entry.$revs ? JSON.parse(JSON.stringify(entry.$revs)) : entry.$revs,
       $nodes: { [reference]: {} as ActiveDefinitions.INodeResponse },
       $broadcast: false,
@@ -2185,7 +2189,7 @@ export class Process extends EventEmitter {
           const undeclared =
             StreamUpdater.submittedTransactionRules() &&
             !this.dataDeclared &&
-            !!virtualMachine.getNewContractData(this.entry.$umid);
+            virtualMachine.wroteContractData(this.entry.$umid);
 
           // Don't let local error stop other nodes
           if (earlyCommit && !undeclared) earlyCommit();

@@ -125,7 +125,7 @@ A write by a transaction that did not declare it:
 
 A contract that catches the error in `verify`, `vote` or `commit` does not change the outcome: the commit is refused with `1241`. So is a write in the constructor, where the call does not throw. `getContractData` never throws for this.
 
-From build `51350` `this.transactions` is the contract's own copy of the submitted `$tx`. Changing it (setting `$data`, for example) declares nothing, and is not stored or passed on. Below that build a change a contract makes to it is stored with the transaction. Do not edit it: copy the values you need.
+From build `51350` `this.transactions` is the contract's own copy of the submitted `$tx`. Changing it (setting `$data`, for example) declares nothing, and is not stored or passed on. Below that build a change a contract makes to it is stored with the transaction. So a value a contract blanks there is stored in full from `51350`: leave it out of the transaction, or send it encrypted. Do not edit `this.transactions`: copy the values you need. Only `$tx` is copied, not the signatures the contract is given.
 
 The check is on `setContractData`, not on the object `getContractData` returns. Editing that object in place is not stopped: see the next section.
 

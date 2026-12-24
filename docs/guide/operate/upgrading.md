@@ -41,12 +41,15 @@ Before step 2, check the contracts and the clients that call them:
 - **Do not edit `$tx` in a contract.** A contract that changes `this.transactions` changes only its own copy from `51350`. A contract that sets `$data` there no longer declares the write: the client has to.
 - **Own methods named `setHostMode`, `setReservedStreams`, `setEvent` or `refuseContractData`.** The node calls these while it sets a contract up. From `51350` they run under the same access rules as the rest of the contract, so one that opens a connection the contract is not allowed is refused it.
 
-Hybrids need no change for `51350` itself. From `51350`:
+- **Fields a contract blanks in `$tx` are stored in full.** A contract that removes or blanks a value in `this.transactions` so that it is not stored (a card number, a name) no longer has that effect: from `51350` the `:umid` document on every node holds the `$tx` that was sent. Have the client leave such values out, or send them encrypted, before you raise the level.
+
+**Hybrids.** If any contract edits its `$tx`, move every hybrid to 5.18.0 before step 2. An older hybrid gives the contract the received document itself, so after such a contract it saves the outputs but can fail to store the `:umid` document and to emit the transaction's events. Setting the network's minimum version to 5.18.0 (`activeledger hybrid min-version 5.18.0`, see [Operating hybrids](../hybrid/operate.md)) keeps older hybrids from applying items. Without such a contract hybrids need no change for `51350`.
+
+From `51350`:
 
 - `setContractData` throws when the transaction does not declare the write, with a message that says to set `$data: true`. In `commit` the transaction is refused with `1241`, as below the level. In `vote` the node votes no, and in `verify` the transaction fails with `1310`; below the level both ended in `1241` at commit. In a `read` transaction the answer is `Read Error`; below the level the read answered. In `postProcess` the rest of the method does not run and the transaction stays committed. See [Contracts](../contracts/reference.md).
-- A contract gets its own copy of `$tx`. The node checks, stores in the `:umid` document and passes on the submitted one. Below the level, a change a contract made to `$tx` was stored and could be passed on.
+- A contract gets its own copy of `$tx` (of `$tx` only: not of the signatures it is given). The node checks, stores in the `:umid` document and passes on the submitted one. Below the level, a change a contract made to `$tx` was stored and could be passed on.
 - Whether `$tx` declares a contract data write is read from the submitted transaction, before the contract runs. Below the level it is read at commit, from the object the contract holds.
-
 - Nodes record the revision of the contract's data document (`<contract id>:data`) in a transaction's `$revs` by one rule, whether they had the document cached or read it from the database. A document that exists is recorded at its revision; one that does not exist yet adds no revision.
 - A node whose cached copy is not the revision recorded reads the database. If the document there is another revision, is missing, is one the entry node did not have, or cannot be read, the node votes no with `Output Stream Position Incorrect` (`1200`) and keeps no cached copy. A client sends such a transaction again, as for any other stream.
 - One case is not settled by this level: when the entry node names no data document and reports an error, because it failed before it got that far or because its contract voted no, the other nodes do not compare. Each records the revision it holds, and if those differ at that moment, so do their `$revs`.

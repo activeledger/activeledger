@@ -569,6 +569,17 @@ export class VirtualMachine
   }
 
   /**
+   * Did the contract call setContractData, refused or not? Does not export the
+   * data, so it answers after a contract failed as well.
+   *
+   * @param {string} umid
+   * @return {*}  {boolean}
+   */
+  public wroteContractData(umid: string): boolean {
+    return !!this.getContract(umid, "wroteContractData")?.updatedContractData;
+  }
+
+  /**
    * Clear transaction from memory by umid
    *
    * @param {string} umid

@@ -66,6 +66,7 @@ describe("A contract and the submitted transaction, build 51350 (Activeprotocol)
     setsinconstructor: desk(`constructor(...args) { super(...args); this.transactions.$data = true; } async commit() { this.order(); this.setFee(); }`),
     setsinvote: desk(`async vote() { this.transactions.$data = true; return true; } async commit() { this.order(); this.setFee(); }`),
     setsaftercatch: desk(`async commit() { this.order(); try { this.setFee(); } catch (e) { this.transactions.$data = true; } }`),
+    unnames: desk(`async commit() { this.order(); try { this.setFee(); } catch (e) { delete this.transactions.$contract; } }`),
     // Methods of the names the host calls, run where the contract's code runs
     ownmethods: desk(`probe(name) { const scope = globalThis[Symbol.for("activeledger.contractScope")].getStore(); this.log(name + ":" + !!scope); }
       refuseContractData() { this.probe("refuseContractData"); }
@@ -233,6 +234,13 @@ describe("A contract and the submitted transaction, build 51350 (Activeprotocol)
       expect(calls).to.deep.equal(["setHostMode:true", "setReservedStreams:true", "refuseContractData:true", "setEvent:true"]);
     });
 
+    it("a contract that catches it and removes $contract from its $tx is answered 1241 at once", async () => {
+      const r = await run("unnames");
+      expect(r.status).to.equal(1241);
+      expect(r.errors.map((e) => e.code)).to.deep.equal([1241]);
+      expect(r.writes).to.deep.equal([]);
+    });
+
     it("a contract that rejects with a reason of its own still answers 1241", async () => {
       const r = await run("rejects");
       expect(r.status).to.equal(1241);
@@ -338,7 +346,7 @@ describe("A contract and the submitted transaction, build 51350 (Activeprotocol)
       expect(r.writes, contract).to.deep.equal([]);
     };
 
-    for (const contract of ["commits", "votes", "verifies", "catches", "catchesvote", "rejects", "setsaftercatch"]) {
+    for (const contract of ["commits", "votes", "verifies", "catches", "catchesvote", "rejects", "setsaftercatch", "unnames"]) {
       it(contract, async () => {
         const r = await run(contract, { build });
         expect(calls).to.deep.equal(["call", "after"]);

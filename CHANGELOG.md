@@ -16,7 +16,10 @@ raise `build` on all of them: see [Moving to build 51350](docs/guide/operate/upg
   the error, and a committed transaction stays committed. See [Contracts](docs/guide/contracts/reference.md).
 - **From build `51350` a contract gets its own copy of the transaction** (`this.transactions`). The `$tx` the node checks,
   stores in the `:umid` document and passes on is the one submitted, and whether it declares a contract data write is
-  read from it before the contract runs. A contract that changed its `$tx` had the change stored before.
+  read from it before the contract runs. A contract that changed its `$tx` had the change stored before; a value it
+  blanked there is now stored in full. `$tx` only: the signatures a contract is given are not copied.
+- A hybrid runs a contract on its own copy of the received transaction, at every build, so a contract that edits its
+  `$tx` no longer stops the hybrid storing the `:umid` document.
 - From build `51350` the calls that set a contract up (`setHostMode`, `setReservedStreams`, `setEvent`) run in the
   contract's sandbox, as every later call does. This matters only to a contract with its own method of one of those names.
 - A node logs a warning when a neighbour runs at another `build`, once until either changes. They still pair.

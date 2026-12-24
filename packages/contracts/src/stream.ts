@@ -432,7 +432,8 @@ export class Stream {
   public exportContractData(): ActiveDefinitions.IContractData {
     // A refused write kept nothing: only the name, for the commit to refuse
     if (this.contractDataRefused) {
-      return { _id: contractDataName(this.transactions.$contract), data: {} } as ActiveDefinitions.IContractData;
+      // (the contract may have changed its own $tx)
+      return { _id: contractDataName(String(this.transactions?.$contract ?? "")), data: {} } as ActiveDefinitions.IContractData;
     }
     return this.contractData;
   }

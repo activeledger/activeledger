@@ -55,6 +55,27 @@ describe("Hybrid processor with Process.dryRunHybrid", function () {
       }
       exports.default = C;`
     );
+    // Keeps the order it was sent in state, then blanks the card before it is stored
+    fs.writeFileSync(
+      path.join(contractsDir, NS, "e2eedits.js"),
+      `const { Event } = require("@activeledger/activecontracts");
+      class C extends Event {
+        async verify() { return true; }
+        async vote() { return true; }
+        async commit() {
+          const s = this.getActivityStreams("${S}");
+          const state = s.getState();
+          const order = this.transactions.$o["${S}"].order;
+          s.setState({ ...state, count: state.count + 1, order });
+          order.card = "";
+          this.transactions.$o["${S}"].seen = true;
+          if (this.sigs.note) this.sigs.note.by = "contract";
+          this.setContractData({ runs: 1 });
+          this.event.emit("counted", { count: state.count + 1 });
+        }
+      }
+      exports.default = C;`
+    );
     security = ActiveOptions.get("security", null);
   });
   after(() => {
@@ -84,29 +105,33 @@ describe("Hybrid processor with Process.dryRunHybrid", function () {
     return { ...doc, _rev: `${pos}-${md5(JSON.stringify({ ...doc, _rev: null }))}` };
   };
 
-  it("executes, saves the outputs at the attested revisions and stores the :umid doc", async () => {
-    const umid = "e2e-umid-1";
+  for (const { contract, what } of [
+    { contract: "e2eplain", what: "" },
+    { contract: "e2eedits", what: " as received, when the contract edits its $tx and $sigs" },
+  ]) it(`executes, saves the outputs at the attested revisions and stores the :umid doc${what}`, async () => {
+    const umid = `umid-${contract}`;
     const $revs = { $i: {}, $o: { [S]: "1-meta:1-state" } };
     const entry: any = {
       $umid: umid,
       $datetime: "2026-10-23T10:00:00.000Z",
       $origin: "supernode-a",
       $remoteAddr: "127.0.0.1",
-      $tx: { $namespace: NS, $contract: "e2eplain", $i: {}, $o: { [S]: {} } },
-      $sigs: {},
+      $tx: { $namespace: NS, $contract: contract, $i: {}, $o: { [S]: { order: { item: "tea", card: "4242" } } } },
+      $sigs: { note: { by: "desk" } },
       $selfsign: false,
       $revs,
     };
 
     // What the supernode committed: the same execution, stored
     ActiveOptions.set("security", setupDoc.security);
-    const reference = await ActiveProtocol.Process.dryRunHybrid(entry, store.data as any);
+    const reference = await ActiveProtocol.Process.dryRunHybrid(structuredClone(entry), store.data as any);
     expect(reference.committed, reference.error).to.equal(true);
     const signed: any = {};
     for (const id of Object.keys(reference.documents)) signed[id] = storedForm(reference.documents[id]);
     const revsOut: any = {};
     for (const id of Object.keys(signed)) revsOut[id] = { rev: signed[id]._rev, sha256: docHash(signed[id]) };
-    const umidDoc = storedForm(reference.umidDoc);
+    // A supernode at 51350 stores the transaction as it was sent
+    const umidDoc = storedForm({ ...reference.umidDoc, umid: { ...reference.umidDoc.umid, $tx: entry.$tx, $sigs: entry.$sigs } });
     // Run later than the reference, so its events carry other _id stamps
     await new Promise((r) => setTimeout(r, 5));
 
@@ -149,6 +174,7 @@ describe("Hybrid processor with Process.dryRunHybrid", function () {
       expect(await store.data.get(id)).to.deep.equal(signed[id]);
     }
     expect(await store.data.get(`${umid}:umid`)).to.deep.equal(umidDoc);
+    expect(umidDoc.umid.$tx.$o[S]).to.deep.equal({ order: { item: "tea", card: "4242" } });
     expect(events.map((e) => e.type)).to.deep.equal(["counted", "tx.committed"]);
     expect(events[0].payload).to.deep.equal({ count: 2 });
   });

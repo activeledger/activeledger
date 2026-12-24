@@ -128,6 +128,9 @@ export interface IVirtualMachine {
 
   getNewContractData(umid: string): boolean;
 
+  /** Did the contract call setContractData, refused or not? */
+  wroteContractData(umid: string): boolean;
+
   getInternodeCommsFromVM(umid: string): any;
 
   clearingInternodeCommsFromVM(umid: string): boolean;
