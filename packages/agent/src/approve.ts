@@ -137,6 +137,13 @@ export const ACTION_PERMISSION: Record<string, OwnerRole> = {
 export const actionPermission = (action: string): OwnerRole => ACTION_PERMISSION[action] ?? "approve";
 
 /**
+ * Whether a grant by an owner with these roles counts for the action. A
+ * config change also needs `config`: only owners with it are shown what the
+ * change holds, and nobody approves what they cannot see.
+ */
+const mayGrant = (roles: OwnerRole[], action: string): boolean => roles.includes("approve") && (action !== CONFIG_CHANGE || roles.includes("config"));
+
+/**
  * An approval's challenge: the approval prefix and the sha256 of the
  * canonical JSON of {binding, salt, at}.
  */
@@ -229,14 +236,14 @@ export class Approvals {
   }
 
   /**
-   * The different people among the owners who granted `record` and hold
-   * `approve` now: an invited owner the host has not confirmed counts as its
-   * inviter. A grant by an owner without `approve` (who began an action its
-   * role allows) is kept in the record but counts for no one.
+   * The different people among the owners who granted `record` and may
+   * grant it now (see mayGrant): an invited owner the host has not confirmed
+   * counts as its inviter. A grant by an owner without `approve` (who began
+   * an action its role allows) is kept in the record but counts for no one.
    */
   private people(record: ApprovalRecord): number {
     const owners = this.login.owners();
-    const approvers = new Set(owners.filter((o) => o.roles.includes("approve")).map((o) => o.keyHash));
+    const approvers = new Set(owners.filter((o) => mayGrant(o.roles, record.action)).map((o) => o.keyHash));
     return peopleAmong(owners, record.owners.map((o) => o.keyHash).filter((k) => approvers.has(k)));
   }
 
@@ -282,10 +289,10 @@ export class Approvals {
     return { refusal, breakGlass: false };
   }
 
-  /** The different people with the approve role (see people) */
-  private approvers(): number {
+  /** The different people with the approve role (see people), or of them those who may grant `action` */
+  private approvers(action = ""): number {
     const owners = this.login.owners();
-    return peopleAmong(owners, owners.filter((o) => o.roles.includes("approve")).map((o) => o.keyHash));
+    return peopleAmong(owners, owners.filter((o) => mayGrant(o.roles, action)).map((o) => o.keyHash));
   }
 
   /**
@@ -333,13 +340,14 @@ export class Approvals {
   /**
    * The roles any one of which lets an owner use an approval route with this
    * body: beginning or applying an action needs the action's own permission
-   * (ACTION_PERMISSION); joining one, `approve`; cancelling, either.
+   * (ACTION_PERMISSION); joining one, `approve` (a config change, `config`,
+   * and begin asks for `approve` as well); cancelling, either.
    */
   public permission(route: string, body: any): OwnerRole[] {
     const record = typeof body?.id === "string" ? this.records.get(body.id) : undefined;
     switch (route) {
       case "/o/approve/begin":
-        return typeof body?.id === "string" ? ["approve"] : [actionPermission(String(body?.action ?? ""))];
+        return typeof body?.id === "string" ? [record?.action === CONFIG_CHANGE ? "config" : "approve"] : [actionPermission(String(body?.action ?? ""))];
       case "/o/approve/finish": {
         const issued = this.login.peek(clientDataChallenge(body?.credential?.response?.clientDataJSON), "approve");
         return issued?.bound.record ? [actionPermission(issued.bound.record.action)] : ["approve"];
@@ -426,6 +434,7 @@ export class Approvals {
     if (joining) {
       const existing = this.records.get(body.id);
       if (!existing || existing.state !== "pending") return error(404, "no approval waiting for owners has this id");
+      if (!mayGrant(owner.roles, existing.action)) return error(403, permissionText(["approve"]), { permission: ["approve"] });
       if (existing.owners.some((o) => o.keyHash === owner.keyHash)) return error(409, "this owner has already approved it; another owner must");
       record = existing;
     } else {
@@ -469,8 +478,9 @@ export class Approvals {
       record.breakGlass = true;
       record.needed = Math.max(record.needed, 2);
     }
-    if (record.needed > this.approvers()) {
-      return error(409, `${record.action} needs ${record.needed} owners with the approve role; this node has ${this.approvers()} (an invited owner counts as the owner who invited it until the host runs activeagent owner-confirm)`);
+    const approvers = this.approvers(record.action);
+    if (record.needed > approvers) {
+      return error(409, `${record.action} needs ${record.needed} owners with the ${record.action === CONFIG_CHANGE ? "approve and config roles" : "approve role"}; this node has ${approvers} (an invited owner counts as the owner who invited it until the host runs activeagent owner-confirm)`);
     }
     const salt = b64url(randomBytes(16));
     const at = new Date(this.now()).toISOString();
@@ -659,9 +669,9 @@ export class Approvals {
     return { record, approval: this.passOn(record) };
   }
 
-  /** What is passed on (to the updater or the config command): the grants of owners who hold approve now, and no others */
+  /** What is passed on (to the updater or the config command): the grants of owners who may grant it now, and no others */
   public passOn(record: ApprovalRecord): ApprovalRecord {
-    const approvers = new Set(this.login.owners().filter((o) => o.roles.includes("approve")).map((o) => o.keyHash));
+    const approvers = new Set(this.login.owners().filter((o) => mayGrant(o.roles, record.action)).map((o) => o.keyHash));
     return { ...this.snapshot(record), owners: record.owners.filter((o) => approvers.has(o.keyHash)), grants: record.grants.filter((g) => approvers.has(g.keyHash)) } as ApprovalRecord;
   }
 
@@ -676,7 +686,7 @@ export class Approvals {
     if (this.people(record) >= record.needed) return undefined;
     record.state = "pending";
     record.applyAfter = null;
-    const why = removed ? "an owner who granted it was removed" : "an owner who granted it no longer has the approve role";
+    const why = removed ? "an owner who granted it was removed" : `an owner who granted it no longer has the ${record.action === CONFIG_CHANGE ? "approve or config" : "approve"} role`;
     this.audit.append({ owner: by, action: "approval.refused", result: 409, detail: `${record.action}: ${why}`, approval: this.snapshot(record) });
     return why;
   }
@@ -694,13 +704,18 @@ export class Approvals {
   /**
    * A config change's approval as it is now. One that was approved and lost
    * an owner it needs ends, with the reason: the host may have seen it, and
-   * takes an approval that was withdrawn once as withdrawn for good.
+   * takes an approval that was withdrawn once as withdrawn for good. So does
+   * one that is approved while the audit log's chain is broken, as nothing
+   * is applied then.
    */
   public recheck(record: ApprovalRecord): { record: ApprovalRecord; why?: string } {
     this.expire();
     const held = this.records.get(record.id) ?? record;
-    const why = held.state === "approved" ? this.lostOwner(held, { label: "agent", keyHash: null }) : undefined;
+    if (held.state !== "approved") return { record: held };
+    const broken = this.deps.chainBroken() ? "the audit log's chain is broken" : undefined;
+    const why = broken ?? this.lostOwner(held, { label: "agent", keyHash: null });
     if (why) this.end(held, "cancelled");
+    if (broken) this.audit.append({ owner: { label: "agent", keyHash: null }, action: "approval.cancel", result: "cancelled", detail: broken, approval: this.snapshot(held) });
     return { record: held, why };
   }
 

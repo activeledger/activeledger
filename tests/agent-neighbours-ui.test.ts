@@ -32,7 +32,7 @@ const page = (data: any, answers: Record<string, any> = {}) => {
   const app = fs.readFileSync(path.join(UI, "app.js"), "utf8");
   vm.runInContext(["const esc", "const short", "const td"].map((n) => app.split("\n").find((l) => l.startsWith(n))).join("\n") + "\nglobalThis.esc = esc; globalThis.short = short; globalThis.td = td;", ctx);
   vm.runInContext(fs.readFileSync(path.join(UI, "login.js"), "utf8") + "\n" + fs.readFileSync(path.join(UI, "neighbours.js"), "utf8").replace('"use strict";', "") +
-    `\nglobalThis.t = { nbRefresh, readEntry, formOps, configChangeText, applyCommand, renderApprove, proposeOps, set: (o) => { if (o.info) authInfo = o.info; } };`, ctx);
+    `\nglobalThis.t = { nbRefresh, readEntry, formOps, applyCommand, approveChange, refreshApprovals, proposeOps, set: (o) => { if (o.info) authInfo = o.info; } };`, ctx);
   ctx.t.set({ info: { session: { keyHash: "me", roles: ["read", "config", "approve"] } } });
   // The dialog and the posts, after the script that defines them
   const dialogs: any[] = [];
@@ -159,11 +159,26 @@ describe("Neighbours page script", () => {
     expect(els["approve-life"].textContent).to.equal("24 hours");
   });
 
-  it("tells an approver without the config role how many of each, and to compare the hash", () => {
-    const { ctx, els } = page(state());
-    ctx.t.renderApprove({ id: "ap_1", action: "config.change", target: "cc_9", params: { sha256: HASH, neighbours: true, counts: { "neighbour.add": 1 } } });
-    expect(els["approve-what"].innerHTML).to.include("nodes added: 1").and.include("compare the sha256");
-    ctx.t.renderApprove({ action: "update", target: "x", params: {} });
-    expect(els["approve-life"].textContent).to.equal("5 minutes");
+  it("asks a second owner only with the change in view, wherever they press Approve", async () => {
+    const { ctx, els } = page(state({ changes: [change({ stage: "waiting for owners", needed: 2, owners: [{ label: "Raj", keyHash: "x" }] })] }));
+    void ctx.t.approveChange("cc_1", "ap_1");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(els["approve-what"].innerHTML).to.include("Add hull (10.0.0.14:5260)").and.include(HASH);
+    const unknown = page(state());
+    await unknown.ctx.t.approveChange("cc_9", "ap_9");
+    expect(unknown.els["approve"]).to.equal(undefined);
+  });
+
+  it("offers the approval of a config change only to an owner with both roles", async () => {
+    const list = { actions: [], approvals: [{ id: "ap_1", action: "config.change", target: "cc_1", params: {}, state: "pending", needed: 2, owners: [], expiresAt: "2026-12-25T12:00:00Z" }] };
+    const show = async (roles: string[]) => {
+      const { ctx, els } = page(list);
+      ctx.t.set({ info: { session: { keyHash: "me", roles } } });
+      ctx.sessionMode = true;
+      await ctx.t.refreshApprovals();
+      return els["approvals"].innerHTML;
+    };
+    expect(await show(["read", "approve"])).to.include("config.change").and.not.include("data-approve-id");
+    expect(await show(["read", "approve", "config"])).to.include("data-approve-id");
   });
 });

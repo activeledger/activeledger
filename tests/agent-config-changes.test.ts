@@ -246,8 +246,48 @@ describe("Node agent config changes", () => {
       }
     });
 
+    const setRoles = (who: string, roles: OwnerRole[]) => new PasskeyStore(at("agent/passkeys.json")).update((d) => void (d.owners.find((o) => o.keyHash === people[who].keyHash)!.roles = roles));
+
+    it("counts only owners who are shown the change: approve and config together", async () => {
+      await invite("raj", ["read", "approve"]);
+      config.approvalThresholds = { update: 2 };
+      const { id } = (await propose([ADD_HULL])).body;
+      // Two approvers, so two owners are needed; one of them is not shown the change
+      expect((await approve("ann", { action: "config.change", target: id })).body.error).to.match(/needs 2 owners with the approve and config roles; this node has 1/);
+      setRoles("raj", ["read", "config", "approve"]);
+      const first = await approve("ann", { action: "config.change", target: id });
+      expect(first.body.approval.state).to.equal("pending");
+      setRoles("raj", ["read", "approve"]);
+      expect((await approve("raj", { id: first.body.approval.id })).status).to.equal(403);
+      setRoles("raj", ["read", "config"]);
+      expect((await approve("raj", { id: first.body.approval.id })).status).to.equal(403);
+      setRoles("raj", ["read", "config", "approve"]);
+      expect((await approve("raj", { id: first.body.approval.id })).body.approval.state).to.equal("approved");
+      expect(fs.existsSync(file(id))).to.equal(true);
+      setRoles("raj", ["read", "approve"]);
+      expect(await change(id)).to.deep.include({ stage: "cancelled" });
+      expect((await change(id)).refusal.reason).to.match(/approve or config role: propose the change again/);
+      expect(fs.existsSync(file(id))).to.equal(false);
+    });
+
+    it("hands nothing to the host while the audit log's chain is broken, and ends what was approved", async () => {
+      const { id } = (await propose([DEBUG])).body;
+      await approve("ann", { action: "config.change", target: id });
+      const waiting = (await propose([DEBUG])).body.id;
+      expect(fs.existsSync(file(id))).to.equal(true);
+      const log = fs.readFileSync(at("agent/audit.jsonl"), "utf8");
+      fs.writeFileSync(at("agent/audit.jsonl"), log.replace('"config.propose"', '"config.prop0se"'));
+      agent.changes.tick();
+      expect(fs.existsSync(file(id))).to.equal(false);
+      expect(await change(id)).to.deep.include({ stage: "cancelled" });
+      expect((await change(id)).refusal.reason).to.match(/chain is broken: propose the change again/);
+      expect((await approve("ann", { action: "config.change", target: waiting })).status).to.equal(423);
+      expect((await change(waiting)).stage).to.equal("proposed");
+      expect((await command(["apply", id], ["ann"])).code).to.not.equal(0);
+    });
+
     it("needs the most owners any action does for the nodes, and one for a setting; one open approval for a change", async () => {
-      await invite("raj", ["approve"]);
+      await invite("raj", ["config", "approve"]);
       config.approvalThresholds = { update: 2 };
       const nodes = (await propose([ADD_HULL])).body.id;
       const first = await approve("ann", { action: "config.change", target: nodes });
@@ -265,7 +305,7 @@ describe("Node agent config changes", () => {
     });
 
     it("ends a change whose approver was removed: the host would not take that approval again", async () => {
-      await invite("raj", ["approve"]);
+      await invite("raj", ["config", "approve"]);
       config.approvalThresholds = { "config.change": 2 };
       const { id } = (await propose([DEBUG])).body;
       const a = await approve("ann", { action: "config.change", target: id });

@@ -134,6 +134,8 @@ const main = async (args: string[]): Promise<number> => {
       }
       const pin = { label: flag(args, "label") ?? found.owner.label, keyHash: found.owner.keyHash, credentialId: found.credential.id, publicKeyHash: ActiveCrypto.keyHash(found.credential.publicPem) };
       console.log(JSON.stringify(pin));
+      // Every approver in the policy file counts for a config change, so only owners who are shown the change belong there
+      if (!["approve", "config"].every((r) => (found.owner.roles as string[]).includes(r))) console.error("Warning: this owner does not have both the approve and config roles, so the dashboard does not show them the changes. Pin only owners with both.");
       if (found.owner.credentials.length > 1) console.error(`Warning: this owner has ${found.owner.credentials.length} passkeys. Pin only those the owner says are theirs.`);
       if (pin.publicKeyHash !== pin.keyHash) console.error("Warning: this passkey is not the one the owner signed up with (publicKeyHash differs from keyHash). Ask the owner whether they added it.");
       console.error(

@@ -363,7 +363,7 @@ export class ConfigChanges {
       }
       const { record, why } = this.approvals.recheck(c.approval);
       c.approval = record;
-      if (why) c.refusal = { code: "OWNERS", reason: `${why}: propose the change again`, at: new Date(this.now()).toISOString() };
+      if (why) c.refusal = { code: "ENDED", reason: `${why}: propose the change again`, at: new Date(this.now()).toISOString() };
       if (record.state === "cancelled" || record.state === "expired") c.state = record.state;
     }
     this.readResults();

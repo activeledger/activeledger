@@ -180,7 +180,7 @@ const renderApprove = (spec, bound) => {
     ["Roles now", owner ? roleList(p.from) : null],
     [spec.action === "owner.roles" ? "Roles after" : "Roles", owner ? roleList(p.roles) : null],
     ["Valid for", owner && p.hours ? `${Number(p.hours)} hours` : null],
-    ["Change", config ? spec.change || configChangeText(spec.target, p) : null],
+    ["Change", spec.change],
     ["Component", p.component],
     ["Version", p.version],
     ["Integrity (sha512)", p.integrity ? `<span class="mono hash" title="${esc(p.integrity)}">${esc(short(p.integrity, 24))}</span> <button type="button" class="btn ghost small" data-copy="${esc(p.integrity)}">Copy</button>` : null],
@@ -263,7 +263,7 @@ const refreshApprovals = async () => {
         const mine = authInfo?.session && a.owners.some((o) => o.keyHash === authInfo.session.keyHash);
         const ready = a.state === "approved" && Date.parse(a.applyAfter) <= Date.now();
         const buttons = !sessionMode ? "" : [
-          a.state === "pending" && !mine && hasRole("approve") ? `<button type="button" class="btn small" data-approve-id="${esc(a.id)}">Approve</button>` : "",
+          a.state === "pending" && !mine && hasRole("approve") && (a.action !== "config.change" || hasRole("config")) ? `<button type="button" class="btn small" data-approve-id="${esc(a.id)}">Approve</button>` : "",
           ready && a.action !== "config.change" && hasRole(actionRole(a.action)) ? `<button type="button" class="btn small" data-apply-id="${esc(a.id)}" data-apply-action="${esc(a.action)}">Run now</button>` : "",
           hasRole("approve") || hasRole(actionRole(a.action)) ? `<button type="button" class="btn ghost small" data-cancel-id="${esc(a.id)}">Cancel</button>` : "",
         ].join("");
@@ -280,7 +280,9 @@ document.addEventListener("click", async (e) => {
   if (approve) {
     const list = (await signedGet("/o/approve/pending")).body?.approvals || [];
     const a = list.find((x) => x.id === approve.dataset.approveId);
-    if (a) await approveDialog({ id: a.id, action: a.action, target: a.target, params: { ...a.params, version: a.version || undefined, sha256: a.sha256 || undefined }, title: `Second approval: ${a.action}` });
+    // A config change is approved only with its operations in view
+    if (a?.action === "config.change") await approveChange(a.target, a.id);
+    else if (a) await approveDialog({ id: a.id, action: a.action, target: a.target, params: { ...a.params, version: a.version || undefined, sha256: a.sha256 || undefined }, title: `Second approval: ${a.action}` });
   } else {
     // An update or rollback is passed to the updater, which runs it
     const viaUpdater = apply && (apply.dataset.applyAction === "update" || apply.dataset.applyAction === "rollback");

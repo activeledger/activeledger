@@ -473,6 +473,11 @@ describe("config: changes approved in the dashboard", () => {
     const agent = path.join(__dirname, "../packages/agent/lib/index.js");
     const store = path.join(host, "share", "passkeys.json");
     const pin = (...args: string[]) => spawnSync(process.execPath, [agent, "approver-pin", "--passkeys", store, ...args], { encoding: "utf8" });
+    // Only an owner who is shown the changes belongs in the policy file
+    expect(pin("--credential", raj.id).stderr).to.match(/does not have both the approve and config roles/);
+    const roles = { ...JSON.parse(fs.readFileSync(store, "utf8")), rolesVersion: 2 };
+    for (const o of roles.owners) o.roles = ["read", "config", "approve"];
+    fs.writeFileSync(store, JSON.stringify(roles));
     const r = pin("--credential", raj.id);
     expect(JSON.parse(r.stdout)).to.deep.equal(raj.approver());
     expect(r.stderr).to.contain(raj.id).and.contain(raj.keyHash).and.match(/confirm with the owner, not through this dashboard/).and.not.match(/Warning/);

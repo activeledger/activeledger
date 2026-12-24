@@ -12,14 +12,6 @@ const SETTING_TEXT = {
   "autostart.restore": "Start the restore process with the node",
   catchUp: "Fetch missed transactions at the start",
 };
-const OP_COUNT_TEXT = {
-  "neighbour.add": "nodes added",
-  "neighbour.key": "keys set",
-  "neighbour.address": "addresses changed",
-  "neighbour.name": "names changed",
-  "neighbour.remove": "nodes removed",
-  set: "settings changed",
-};
 const STAGE_TONE = { "ready to apply": "ok", "in use": "ok", applied: "ok", "restart needed": "warn", "waiting for owners": "warn", "cancel window": "warn", refused: "bad" };
 
 const nbAt = (n) => `${n.host}:${n.port}`;
@@ -41,13 +33,6 @@ const opText = (o) => {
     default:
       return `Remove ${nbAt(o)}`;
   }
-};
-/** What an approval of a config change shows: in full to an owner who can read it here, or only how many of each */
-const configChangeText = (id, params) => {
-  const c = nb.data?.changes?.find((x) => x.id === id);
-  if (c) return c.ops.map(opText).join("; ");
-  const counts = Object.entries(params?.counts || {}).map(([op, n]) => `${OP_COUNT_TEXT[op] || op}: ${Number(n)}`);
-  return `${counts.join(", ") || "not known"}. Only an owner with the config role sees which: compare the sha256 with them before you approve.`;
 };
 /** The command for the host, its folder quoted when it needs it */
 const applyCommand = (id) => {
@@ -79,7 +64,7 @@ const nbChange = (c) => {
   if (open) lines.push(`Expires ${new Date(c.expiresAt).toLocaleString()}.`);
   if (c.stage === "restart needed") lines.push("Applied. Restart the node to use it.");
   if (c.outdated) lines.push("The node's config changed since this was proposed, so it cannot be applied: cancel it and propose it again.");
-  if (c.refusal) lines.push(`The host refused it at ${new Date(c.refusal.at).toLocaleString()}: ${c.refusal.reason}`);
+  if (c.refusal) lines.push(`${c.stage === "cancelled" ? "Ended" : "The host refused it"} at ${new Date(c.refusal.at).toLocaleString()}: ${c.refusal.reason}`);
   const others = c.after ? c.after.all - 1 : 0;
   const host = c.stage === "ready to apply" && !c.outdated
     ? `<p class="small">On the host, as the node's own user:</p><pre class="mono box">${esc(applyCommand(c.id))}</pre><div class="row"><button type="button" class="btn ghost small" data-copy="${esc(applyCommand(c.id))}">Copy the command</button></div>
@@ -134,11 +119,13 @@ function neighboursClose() {
   nb.timer = null;
 }
 
-/** Asks for the passkey approval of a change that is proposed */
-const approveChange = async (id) => {
+/** Asks for the passkey approval of a change that is proposed, or another owner's (`approvalId`), with its operations shown */
+const approveChange = async (id, approvalId) => {
+  if (!nb.data?.changes.some((x) => x.id === id)) await nbRefresh();
   const c = nb.data?.changes.find((x) => x.id === id);
   if (!c) return;
   const a = await approveDialog({
+    id: approvalId,
     action: "config.change",
     target: id,
     params: { sha256: c.sha256 },
