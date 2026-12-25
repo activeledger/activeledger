@@ -348,8 +348,10 @@ export class VirtualMachine
     allow: ((destination: any) => boolean) | undefined;
     verifyTls: boolean;
   } {
-    const security = ActiveOptions.get<any>("security", {});
-    const policy = security?.contractEgress || {};
+    // Only what the config itself says
+    const own = (value: any): any => ({ __proto__: null, ...value });
+    const security = own(ActiveOptions.get<any>("security", {}));
+    const policy = own(security.contractEgress);
     // From build 50600, like the namespace binding it goes with, so a network
     // that has not raised its build behaves as before.
     // security.contractEgress.storage: "allow" switches the guard off; "deny" closes the port
@@ -357,7 +359,7 @@ export class VirtualMachine
     if (!ReadLock.enabled() || policy.storage === "allow") return false;
     this.protectStorage();
     // What this contract's namespace (or namespace/contract) may reach in spite of the guard
-    const lists = policy.allow || {};
+    const lists = own(policy.allow);
     const contract = String(tx?.$contract ?? "").split("@")[0];
     const entries: string[] = [
       ...(Array.isArray(lists[tx?.$namespace]) ? lists[tx.$namespace] : []),
@@ -365,7 +367,7 @@ export class VirtualMachine
     ].filter((e) => typeof e === "string");
     // This machine's other ports are closed to a contract unless its namespace has
     // allowLocalhost in security.namespace.<namespace>.policy
-    const nsPolicy = security?.namespace?.[String(tx?.$namespace ?? "").toLowerCase()]?.policy;
+    const nsPolicy = own(own(own(security.namespace)[String(tx?.$namespace ?? "").toLowerCase()]).policy);
     return {
       denyLocalhost: nsPolicy?.allowLocalhost !== true,
       // Custom databases are shut like the rest of the port unless the node opts in with storage: "open" or this namespace has allowDatabases in its policy

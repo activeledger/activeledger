@@ -226,7 +226,7 @@ async function perform(
     // Inside a contract call: its limits, and the way to cancel this request when the call ends
     const scope = ContractScope.current();
     let abortRequest: (() => void) | undefined;
-    const headers: Record<string, string> = {};
+    const headers: Record<string, string> = scope ? Object.create(null) : {};
 
     // Compressable?
     if (enableGZip) {
