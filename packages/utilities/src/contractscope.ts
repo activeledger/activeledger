@@ -135,17 +135,18 @@ export class ContractScope {
     const scope = ContractScope.current();
     if (!scope) return undefined;
     let destination: IContractDestination;
-    if (typeof target === "number") destination = { port: target };
+    if (typeof target === "number") destination = { __proto__: null, port: target } as IContractDestination;
     else {
       try {
         const url = target instanceof URL ? target : new URL(String(target));
         destination = {
+          __proto__: null,
           host: url.hostname,
           port: Number(url.port || (url.protocol === "https:" ? 443 : 80)),
           path: url.pathname + url.search,
           body,
           method,
-        };
+        } as IContractDestination;
       } catch {
         return undefined;
       }
@@ -317,20 +318,21 @@ export class ContractScope {
     destination: IContractDestination
   ): <T>(run: () => T) => T {
     const als = (globalThis as any)[SCOPE];
-    const approval = { host: destination.host, port: destination.port, expires: Date.now() + 5000, used: false };
+    const approval = { __proto__: null, host: destination.host, port: destination.port, expires: Date.now() + 5000, used: false };
     return <T>(run: () => T): T => {
       // The approval lasts while the request is being made (the call, or the
       // promise it returns) and is spent the moment that ends, so a callback or
       // a later step of the contract cannot use what is left of it
       let result: any;
       try {
-        result = als.run(Object.freeze({ ...scope, approved: approval }), run);
+        result = als.run(Object.freeze({ __proto__: null, ...scope, approved: approval }), run);
       } catch (error) {
         approval.used = true;
         throw error;
       }
-      if (result && typeof result.then === "function") {
-        return result.then(
+      if (require("util").types.isPromise(result)) {
+        return Promise.prototype.then.call(
+          result,
           (value: unknown) => { approval.used = true; return value; },
           (error: unknown) => { approval.used = true; throw error; }
         ) as T;
@@ -394,7 +396,7 @@ export class ContractScope {
    * resolves to this machine is not seen here.
    */
   public static isLoopbackHost(host: string | undefined): boolean {
-    if (host === undefined || host === null || host === "") return true;
+    if (!host) return true;
     // The resolver reads fullwidth and ideographic forms (127。0。0。1) as the plain ones
     let h = String(host).normalize("NFKC").replace(/[\u3002\uff0e\uff61]/g, ".").trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
     if (/^[0-9a-fx.]+$/.test(h)) {

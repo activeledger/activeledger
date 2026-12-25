@@ -106,19 +106,22 @@ const context: AsyncLocalStorage<ISandboxContext> = ((globalThis as any)[SCOPE] 
   new AsyncLocalStorage<ISandboxContext>());
 let installed = false;
 
+/** What a call says of its destination: what was put in it and nothing else */
+const destinationOf = (known: IDestination): IDestination => ({ __proto__: null, ...known }) as IDestination;
+
 /** Host, port and path of a URL-like thing, with the scheme's default port */
 const urlDestination = (value: unknown, fallback: number): IDestination => {
   try {
     const url = value instanceof URL ? value : new URL(String((value as any)?.url ?? value));
-    return { host: url.hostname, port: url.port || (url.protocol === "https:" ? 443 : fallback), path: url.pathname + url.search };
+    return destinationOf({ host: url.hostname, port: url.port || (url.protocol === "https:" ? 443 : fallback), path: url.pathname + url.search });
   } catch {
-    return {};
+    return destinationOf({});
   }
 };
 
 /** http.request(url | options, options?, cb?) and http.get */
 const requestDestination = (defaultPort: number) => (args: unknown[]): IDestination => {
-  const dest: IDestination = {};
+  const dest = destinationOf({});
   for (const arg of args) {
     if (typeof arg === "string" || arg instanceof URL) Object.assign(dest, urlDestination(arg, defaultPort));
     else if (arg && typeof arg === "object") {
@@ -142,12 +145,12 @@ const connectDestination = (args: unknown[]): IDestination => {
   const first = args[0];
   if (first && typeof first === "object") {
     const options: any = first;
-    return { host: options.host, port: options.port, socket: options.path };
+    return destinationOf({ host: options.host, port: options.port, socket: options.path });
   }
   if (typeof first === "number" || (typeof first === "string" && /^\d+$/.test(first)))
-    return { port: first as any, host: typeof args[1] === "string" ? (args[1] as string) : undefined };
-  if (typeof first === "string") return { socket: first };
-  return {};
+    return destinationOf({ port: first as any, host: typeof args[1] === "string" ? (args[1] as string) : undefined });
+  if (typeof first === "string") return destinationOf({ socket: first });
+  return destinationOf({});
 };
 
 /** fetch(url | Request) */
@@ -178,20 +181,72 @@ const PLAIN_KEYS = new Set([
   "body", "redirect", "cache", "credentials", "mode", "referrer", "referrerPolicy", "integrity", "keepalive", "auth", "setHost",
 ]);
 const isPlain = (v: unknown) => v === null || ["string", "number", "boolean", "undefined"].includes(typeof v);
-const snapshotArgs = (args: unknown[]): unknown[] =>
-  args.map((arg) => {
+// Options of a request that Node reads and a contract does not set. In a copy each is its own, set or not
+const UNSET_OPTIONS = [
+  "agent", "_defaultAgent", "createConnection", "lookup", "hints", "socketPath", "socket", "fd", "handle", "localAddress", "localPort",
+  "autoSelectFamily", "autoSelectFamilyAttemptTimeout", "secureContext", "secureProtocol", "secureOptions", "minVersion", "maxVersion", "ca",
+  "cert", "key", "pfx", "passphrase", "crl", "sigalgs", "ecdhCurve", "dhparam", "honorCipherOrder", "session", "sessionIdContext",
+  "sessionTimeout", "ticketKeys", "requestCert", "requestOCSP", "enableTrace", "ALPNProtocols", "ALPNCallback", "SNICallback", "pskCallback",
+  "clientCertEngine", "privateKeyEngine", "privateKeyIdentifier", "allowPartialTrustChain", "insecureHTTPParser", "maxHeaderSize",
+  "highWaterMark", "joinDuplicateHeaders", "uniqueHeaders", "setDefaultHeaders", "onread", "signal", "defaultPort",
+];
+const REQUEST_OPTIONS = [...PLAIN_KEYS, ...UNSET_OPTIONS];
+
+/** The copied arguments with every option of the request its own, so that Node reads the copy and nothing inherited */
+const ownOptions = (args: unknown[], what: string): unknown[] => {
+  if (what === "fetch") {
+    // fetch makes its own object of these, so each has a value: what fetch takes where there is none
+    const init: any = args[1] === undefined || args[1] === null ? Object.create(null) : args[1];
+    if (typeof init !== "object") return args;
+    init.method ??= "GET";
+    init.body ??= null;
+    init.headers ??= Object.create(null);
+    init.redirect ??= "follow";
+    init.signal = null;
+    init.dispatcher = (globalThis as any)[Symbol.for("undici.globalDispatcher.1")];
+    return [args[0], init];
+  }
+  const [first] = args;
+  let options: any = first;
+  let result = args;
+  // What the URL sets is left to it
+  const byUrl = new Set<string>();
+  if (typeof first === "string" || first instanceof URL) {
+    const given = !!args[1] && typeof args[1] === "object";
+    options = given ? args[1] : Object.create(null);
+    result = [first, options, ...args.slice(given || args[1] === undefined || args[1] === null ? 2 : 1)];
+    let url: URL;
+    try {
+      url = new URL(String(first));
+    } catch {
+      return args; // refused by the call itself
+    }
+    for (const key of ["protocol", "hostname", "path"]) byUrl.add(key);
+    if (url.port) byUrl.add("port");
+    if (url.username || url.password) byUrl.add("auth");
+  }
+  if (!options || typeof options !== "object") return result;
+  for (const key of REQUEST_OPTIONS)
+    if (!byUrl.has(key) && !Object.prototype.hasOwnProperty.call(options, key)) options[key] = undefined;
+  return result;
+};
+
+const snapshotArgs = (args: unknown[], what: string): unknown[] =>
+  ownOptions(args.map((arg, position) => {
+    // fetch takes anything as text: read once
+    if (typeof arg === "function" && what === "fetch" && position === 0) return String(arg);
     if (arg === null || arg === undefined || typeof arg === "string" || typeof arg === "number" || typeof arg === "boolean" || typeof arg === "function") return arg;
     if (arg instanceof URL) return new URL(arg.href);
     if (!arg || typeof arg !== "object" || require("util").types.isProxy(arg)) throw new StorageAccessError("An argument that is not plain data");
     if (Array.isArray(arg) || ArrayBuffer.isView(arg)) throw new StorageAccessError("An argument that is not plain data");
     const proto = Object.getPrototypeOf(arg);
     if (proto !== Object.prototype && proto !== null) throw new StorageAccessError("An argument that is not plain data");
-    const copy: any = {};
+    const copy: any = Object.create(null);
     for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(arg)) as Array<[string, any]>) {
       if (descriptor.get || descriptor.set || !PLAIN_KEYS.has(key)) throw new StorageAccessError(`The option ${key}`);
       const value = descriptor.value;
       if (key === "headers" && value && typeof value === "object" && !Array.isArray(value) && !require("util").types.isProxy(value) && Object.getPrototypeOf(value) === Object.prototype) {
-        const headers: any = {};
+        const headers: any = Object.create(null);
         for (const [name, d] of Object.entries(Object.getOwnPropertyDescriptors(value)) as Array<[string, any]>) {
           if (d.get || d.set) throw new StorageAccessError("A header that is not plain data");
           headers[name] = Array.isArray(d.value) ? d.value.map(String) : String(d.value);
@@ -204,7 +259,7 @@ const snapshotArgs = (args: unknown[]): unknown[] =>
       }
     }
     return copy;
-  });
+  }), what);
 
 /**
  * For net and tls, whose own code passes normalised argument arrays between its
@@ -222,7 +277,14 @@ const lightCheck = (args: unknown[]): void => {
   const visit = (value: unknown, depth: number): void => {
     if (!value || typeof value !== "object" || value instanceof URL) return;
     if (require("util").types.isProxy(value) || depth > 2) throw new StorageAccessError("An argument that is not plain data");
-    if (Array.isArray(value)) { value.forEach((v) => visit(v, depth + 1)); return; }
+    if (Array.isArray(value)) {
+      for (let i = 0; i < value.length; i++) {
+        const d = Object.getOwnPropertyDescriptor(value, i);
+        if (d?.get || d?.set) throw new StorageAccessError("An argument that is not plain data");
+        visit(d?.value, depth + 1);
+      }
+      return;
+    }
     const proto = Object.getPrototypeOf(value);
     if (proto !== Object.prototype && proto !== null) throw new StorageAccessError("An argument that is not plain data");
     // Every own property, hidden ones and symbols too: net and tls read options by name
@@ -298,7 +360,7 @@ const checkedLookup = (ctx: ISandboxContext, host: string, port: number) =>
         return callback(new StorageAccessError("An address that is not plain data"));
       }
       const local = list.find((a) => ContractScope.isLoopbackHost(a.address));
-      if (local && !(ctx.allow?.({ host, port }) || list.every((a) => !ContractScope.isLoopbackHost(a.address) || ctx.allow?.({ host: a.address, port })))) {
+      if (local && !(ctx.allow?.(destinationOf({ host, port }) as IContractDestination) || list.every((a) => !ContractScope.isLoopbackHost(a.address) || ctx.allow?.(destinationOf({ host: a.address, port }) as IContractDestination)))) {
         ctx.onBlocked("localhost");
         return callback(new StorageAccessError("A connection to this machine"));
       }
@@ -313,13 +375,65 @@ const withLookup = (args: unknown[], lookup: unknown): unknown[] => {
   const first = args[0];
   // net.connect's normalised [options, callback]: the same array (net marks it), a copy of the options
   if (Array.isArray(first)) {
-    if (first[0] && typeof first[0] === "object") first[0] = { ...(first[0] as object), lookup };
+    if (first[0] && typeof first[0] === "object") first[0] = { __proto__: null, ...(first[0] as object), lookup };
     return args;
   }
-  if (first && typeof first === "object") return [{ ...(first as object), lookup }, ...args.slice(1)];
+  if (first && typeof first === "object") return [{ __proto__: null, ...(first as object), lookup }, ...args.slice(1)];
   // (port, host, callback)
   const callback = args.find((a) => typeof a === "function");
-  return [{ port: first, host: args[1], lookup }, ...(callback ? [callback] : [])];
+  return [{ __proto__: null, port: first, host: args[1], lookup }, ...(callback ? [callback] : [])];
+};
+
+// What decides where a connection goes
+const DESTINATION_OPTIONS = ["host", "hostname", "port", "path", "socketPath", "lookup"];
+const NET = require("net");
+const normalizeArgs: (args: unknown[]) => any = NET._normalizeArgs;
+const NORMALIZED: symbol = Object.getOwnPropertySymbols(normalizeArgs([]))[0];
+if (!NORMALIZED) throw new Error("This version of Node reads socket arguments in a way the contract guard does not know");
+const isProxy = (value: unknown): boolean => require("util").types.isProxy(value);
+
+/**
+ * A copy of connection options, which have to be plain data, made without
+ * running any code of theirs. What decides the destination is the copy's own,
+ * set or not, so the copy that is checked and used says one thing.
+ */
+const plainOptions = (options: any): any => {
+  const proto = isProxy(options) ? undefined : Object.getPrototypeOf(options);
+  if (proto !== Object.prototype && proto !== null) throw new StorageAccessError("An argument that is not plain data");
+  const own: any = Object.getOwnPropertyDescriptors(options);
+  for (const key of Reflect.ownKeys(own)) if (own[key].get || own[key].set || !own[key].enumerable) throw new StorageAccessError(`An option '${String(key)}' that is not plain data`);
+  // Writable, also when the options are frozen
+  for (const key of DESTINATION_OPTIONS)
+    own[key] = { value: Object.prototype.hasOwnProperty.call(own, key) ? own[key].value : undefined, enumerable: true, writable: true, configurable: true };
+  return Object.create(null, own);
+};
+
+/**
+ * The arguments of net.connect or Socket.prototype.connect read once, as net
+ * reads them (a port may be text, in any form a number is): the options, as a
+ * copy, and the callback.
+ */
+const netArguments = (args: unknown[]): [any, unknown] => {
+  let given: any = args[0];
+  if (isProxy(given)) throw new StorageAccessError("An argument that is not plain data");
+  if (!Array.isArray(given) || !(given as any)[NORMALIZED]) given = normalizeArgs(args);
+  const first = Object.getOwnPropertyDescriptor(given, 0);
+  const callback = Object.getOwnPropertyDescriptor(given, 1);
+  if (!first || first.get || callback?.get) throw new StorageAccessError("An argument that is not plain data");
+  // Options are an object
+  if (Array.isArray(first.value)) throw new StorageAccessError("An argument that is not plain data");
+  const options = plainOptions(first.value);
+  // As net does it: no host is localhost
+  if (!options.host) options.host = undefined;
+  else if (typeof options.host !== "string") throw new StorageAccessError("A host that is not text");
+  return [options, callback?.value];
+};
+
+/** Those arguments for the real call: a socket takes the list net makes of them, net.connect makes its own */
+const plainNet = (self: unknown, args: unknown[]): unknown[] => {
+  const [options, callback] = netArguments(args);
+  const plain = callback ? [options, callback] : [options];
+  return self instanceof NET.Socket ? [normalizeArgs(plain)] : plain;
 };
 
 const guard = (
@@ -339,8 +453,12 @@ const guard = (
       if (ctx.mode === "storage") {
         if (destination) {
           try {
-            if (what === "http" || what === "https" || what === "fetch") safe = snapshotArgs(args);
-            else lightCheck(args);
+            if (what === "http" || what === "https" || what === "fetch") safe = snapshotArgs(args, what);
+            else {
+              // Checked and connected with one copy of the arguments
+              if (what === "net") safe = plainNet(this, args);
+              lightCheck(safe);
+            }
           } catch (error) {
             ctx.onBlocked(`storage:${what}`);
             throw error;
@@ -463,7 +581,7 @@ export const runSandboxed = <T>(ctx: ISandboxContext, fn: () => T): T => {
   };
   let result: any;
   let thenable = false;
-  const frozen = Object.freeze({ ...ctx });
+  const frozen = Object.freeze({ __proto__: null, ...ctx } as ISandboxContext);
   try {
     result = context.run(frozen, () => {
       // Whatever the contract hands back is made plain here, inside its sandbox: a thenable's
