@@ -145,7 +145,7 @@ $("owner-edit-save").addEventListener("click", async () => {
   const a = await approveDialog({
     action: "owner.roles",
     target: o.label,
-    params: { keyHash: o.keyHash, roles, from: o.roles },
+    params: { keyHash: o.keyHash, roles: [...new Set(["read", ...roles])], from: o.roles },
     title: `Approve: change ${o.label}'s roles`,
     risk: "Takes effect on the owner's next request. Without the Owners role, open invites they began or ran are revoked. Taking a role away here does not unpin a passkey on the host: also remove it from update.json or config-policy.json there if it should no longer approve.",
     undo: "Change the roles again.",

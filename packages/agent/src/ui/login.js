@@ -26,15 +26,16 @@ const ACTION_TEXT = { "owner.invite": "Invite owner", "owner.remove": "Remove ow
 const actionText = (action) => ACTION_TEXT[action] || action;
 const actionRole = (action) => ACTION_ROLE[action] || "approve";
 
-const postJson = async (path, body) => {
-  const res = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body || {}), credentials: "same-origin", cache: "no-store" });
+const postJson = async (path, body, signal) => {
+  const res = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body || {}), credentials: "same-origin", cache: "no-store", signal });
   return { status: res.status, body: await res.json().catch(() => ({})) };
 };
 
 /** The agent's sign-in state: passkeys on, claim open, signed in (and as whom) */
 const authState = async () => {
   const res = await fetch("/o/auth/state", { cache: "no-store", credentials: "same-origin", headers: activityHeaders() });
-  authInfo = res.ok ? await res.json() : null;
+  if (!res.ok) return null;
+  authInfo = await res.json();
   return authInfo;
 };
 
@@ -57,7 +58,7 @@ const credentialJson = (c) => {
   };
 };
 const passkeyText = (e) =>
-  e && e.name === "NotAllowedError" ? "The passkey request was cancelled or timed out. Try again." : e && e.name === "InvalidStateError" ? "This passkey is already registered on this node." : String((e && e.message) || e);
+  e && e.name === "NotAllowedError" ? "The passkey request was cancelled or timed out. Try again." : e && e.name === "InvalidStateError" ? "This passkey is already registered on this node." : e && e.name === "TimeoutError" ? "The node did not answer in time. Try again, or cancel." : String((e && e.message) || e);
 
 /** Shows the waiting strip while the device's own passkey prompt is open */
 const waiting = (on, text) => {
@@ -154,6 +155,7 @@ $("use-key").addEventListener("click", () => {
 $("signout").addEventListener("click", async () => {
   await postJson("/o/auth/logout", {}).catch(() => {});
   sessionMode = false;
+  signedOut();
   refresh().catch(() => {});
 });
 
@@ -192,6 +194,8 @@ let approveSpec = null;
 let approveAsk = null;
 /** The passkey was given and the node is recording it: too late to cancel here */
 let approveSending = false;
+/** Cancel is off while the approval is recorded, so that wait has an end */
+const FINISH_MS = 20000;
 const diffCell = (label, v) => `<div class="side"><div class="label">${esc(label)}</div><div class="mono">${esc(v ?? "–")}</div></div>`;
 const rolesNotIn = (a, b) => (Array.isArray(a) && Array.isArray(b) ? roleNames(a.filter((r) => !b.includes(r))) : null);
 // An owner change shows what the node holds for it (the record's params once
@@ -208,6 +212,7 @@ const renderApprove = (spec, bound) => {
     ["Owner key", owner && p.keyHash ? `<span class="mono hash" title="${esc(p.keyHash)}">${esc(short(p.keyHash))}</span>` : null],
     ["Adds", spec.action === "owner.roles" ? rolesNotIn(p.roles, p.from) : null],
     ["Takes away", spec.action === "owner.roles" ? rolesNotIn(p.from, p.roles) : null],
+    ["Roles after", spec.action === "owner.roles" && Array.isArray(p.roles) ? roleNames(p.roles) : null],
     ["Roles", spec.action === "owner.invite" && Array.isArray(p.roles) ? roleNames(p.roles) : null],
     ["Valid for", owner && p.hours ? `${Number(p.hours)} hours` : null],
     ["Change", spec.change],
@@ -266,6 +271,9 @@ $("approve-go").addEventListener("click", async () => {
   $("approve-msg").className = "muted";
   $("approve-msg").textContent = "Asking the node for a challenge for this action…";
   try {
+    // An earlier try that got no answer is taken back first
+    if (spec.unanswered) await postJson("/o/approve/cancel", { id: spec.unanswered }, AbortSignal.timeout(FINISH_MS));
+    spec.unanswered = null;
     const b = await postJson("/o/approve/begin", spec.id ? { id: spec.id } : { action: spec.action, target: spec.target, params: spec.params, breakGlass: spec.breakGlass });
     // Cancelled meanwhile: nothing was recorded
     if (approveSpec !== spec) return;
@@ -277,7 +285,7 @@ $("approve-go").addEventListener("click", async () => {
     if (approveSpec !== spec) return;
     approveSending = $("approve-cancel").disabled = $("approve-leave").disabled = true;
     spec.unanswered = spec.id ? null : b.body.approval.id;
-    const f = await postJson("/o/approve/finish", { credential: credentialJson(cred) });
+    const f = await postJson("/o/approve/finish", { credential: credentialJson(cred) }, AbortSignal.timeout(FINISH_MS));
     spec.unanswered = null;
     if (f.status === 200 && approveSpec !== spec) {
       // The browser closed the dialog all the same: an approval begun here is taken back

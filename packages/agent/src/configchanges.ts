@@ -306,6 +306,11 @@ export class ConfigChanges {
     return "the node has not written what may be changed: it needs this release or later, dashboard.enabled, and one start";
   }
 
+  /** Why no more changes may be opened. Drafts do not count: nobody else can see or cancel them */
+  private full(): string | undefined {
+    return this.stored.changes.filter((c) => c.state === "open" && !c.draft).length >= MAX_OPEN ? `${MAX_OPEN} changes are already open; apply or cancel one first` : undefined;
+  }
+
   /** Forgets drafts: no approval was given for one, so nothing else holds it */
   private dropDrafts(which: (c: StoredChange) => boolean): void {
     for (const c of this.stored.changes.filter((x) => x.draft && which(x))) {
@@ -318,6 +323,9 @@ export class ConfigChanges {
   public forApproval(id: string, keyHash: string): { sha256: string; node: string; params: Record<string, unknown> } | string {
     const c = this.stored.changes.find((x) => x.change.id === id);
     if (!c || c.state !== "open" || (c.draft && c.by.keyHash !== keyHash)) return "no open config change has this id";
+    // Approving a draft opens it
+    const full = c.draft && this.full();
+    if (full) return full;
     return { sha256: c.sha256, node: c.change.node, params: { neighbours: changesNeighbours(c.change.ops), counts: countOps(c.change.ops) } };
   }
 
@@ -340,6 +348,8 @@ export class ConfigChanges {
     if (typeof body?.id === "string") {
       const c = this.stored.changes.find((x) => x.change.id === body.id && x.draft && x.by.keyHash === owner.keyHash);
       if (!c) return error(404, "no draft of yours has this id");
+      const full = this.full();
+      if (full) return error(409, full);
       this.audit.append({ owner: { label: owner.label, keyHash: owner.keyHash, via: "session" }, action: "config.propose", result: "ok", detail: `${c.change.id}, left to the other owners` });
       delete c.draft;
       this.save();
@@ -361,7 +371,8 @@ export class ConfigChanges {
       return error(400, e.message);
     }
     this.dropDrafts((c) => c.by.keyHash === owner.keyHash);
-    if (this.stored.changes.filter((c) => c.state === "open").length >= MAX_OPEN) return error(409, `${MAX_OPEN} changes are already open; apply or cancel one first`);
+    const full = this.full();
+    if (full) return error(409, full);
     const change: ChangeDocument = { v: 1, kind: "activeledger.config-change", id: `cc_${randomBytes(9).toString("base64url")}`, node: state.node, base: state.base, ops };
     const text = ActiveCrypto.canonicalJson(change);
     if (Buffer.byteLength(text) > MAX_CHANGE_BYTES) return error(413, `a change holds at most ${MAX_CHANGE_BYTES} bytes`);

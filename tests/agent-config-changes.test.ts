@@ -307,9 +307,19 @@ describe("Node agent config changes", () => {
 
       it("is open to every owner once its proposer leaves it to them", async () => {
         const made = (await draft()).body;
-        expect((await call("/o/config/propose", "ann", { id: made.id })).body).to.deep.equal(made);
+        expect((await call("/o/config/propose", "ann", { id: made.id })).body).to.include({ id: made.id, sha256: made.sha256 });
         expect((await call("/o/config/propose", "ann", { id: made.id })).status).to.equal(404);
         expect((await approve("raj", target(made.id))).body.approval.state).to.equal("approved");
+      });
+
+      it("does not count toward the open changes, and cannot be opened past their limit", async () => {
+        expect((await draft("raj")).status).to.equal(200);
+        for (let i = 0; i < 7; i++) expect((await propose([DEBUG])).status).to.equal(200);
+        const { id } = (await draft()).body;
+        expect((await propose([DEBUG], "raj")).status).to.equal(200);
+        expect((await approve("ann", target(id))).body.error).to.match(/8 changes are already open/);
+        expect((await call("/o/config/propose", "ann", { id })).status).to.equal(409);
+        expect((await call("/o/config/cancel", "ann", { id })).status).to.equal(200);
       });
 
       it("ends when its page was closed: by the owner's next one, after ten minutes, and at a restart", async () => {

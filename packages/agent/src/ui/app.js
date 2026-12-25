@@ -76,10 +76,12 @@ const copyText = async (text, button) => {
     said = shown ? "Text selected: copy it" : "Not copied";
   }
   button.dataset.label ??= button.textContent;
-  button.textContent = $("copy-msg").textContent = said;
+  // Behind an open dialog nothing is announced, so each dialog has a line of its own
+  const live = (button.closest("dialog") || document).querySelector(".copy-msg");
+  button.textContent = live.textContent = said;
   setTimeout(() => {
     button.textContent = button.dataset.label;
-    $("copy-msg").textContent = "";
+    live.textContent = "";
   }, 2500);
   return said === "Copied";
 };
@@ -401,6 +403,11 @@ const showFingerprint = (fp) => {
 const refresh = async () => {
   $("agent-ack").hidden = true;
   const state = await authState().catch(() => null);
+  // Signed in, and the agent did not answer: not a sign-out, so the page stays, with its status marked as old
+  const unread = () => {
+    if (!$("tabs").hidden) throw new Error("The agent cannot be read now.");
+  };
+  if (!state) unread();
   showFingerprint(typeof state?.certificateFingerprint === "string" ? state.certificateFingerprint : "");
   sessionMode = !!state?.signedIn;
   // A page opened again with a session still open: the agent id scopes this browser's saved state (the audit head)
@@ -413,6 +420,7 @@ const refresh = async () => {
     const noAuth = () => (state?.passkeys && !useKey ? showLogin(state) : showSetup());
     if (!owner && !(await loadKey())) return agentWarning ? showAgentWarning() : noAuth();
     const who = await signedGet("/o/whoami");
+    if (who.status !== 200 && who.status !== 401 && who.status !== 403) unread();
     if (who.status !== 200) return noAuth();
   }
   $("setup").hidden = true;

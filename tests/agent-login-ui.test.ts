@@ -18,7 +18,7 @@ const page = (hash = "") => {
     window: { PublicKeyCredential: true },
     setTimeout: () => 0,
     clearTimeout: () => undefined,
-    AbortController, atob, btoa, Uint8Array,
+    AbortController, AbortSignal, atob, btoa, Uint8Array,
     addEventListener: () => undefined,
     location: { hash, pathname: "/", search: "" },
     history: { replaceState: (_s: unknown, _t: string, url: string) => replaced.push(url) },
@@ -40,7 +40,7 @@ describe("Node agent sign-in page script", () => {
     const what = els["approve-what"].innerHTML;
     expect(what).to.include("&lt;b&gt;Ann&lt;/b&gt;").and.not.include("<b>Ann</b>");
     expect(what).to.include("abababab…ababab").and.include(`title="${keyHash}"`);
-    expect(what).to.include("<dt>Adds</dt><dd>Approve</dd>").and.include("<dt>Takes away</dt><dd>none</dd>").and.include("<dt>Action</dt><dd>Change roles</dd>");
+    expect(what).to.include("<dt>Adds</dt><dd>Approve</dd>").and.include("<dt>Takes away</dt><dd>none</dd>").and.include("<dt>Roles after</dt><dd>View, Approve</dd>").and.include("<dt>Action</dt><dd>Change roles</dd>");
     expect(els["approve-diff"].hidden).to.equal(true);
 
     ctx.renderApprove({ id: "y", action: "owner.invite", target: "phone", params: { roles: ["read", "update"], hours: 8 } });
@@ -120,9 +120,11 @@ describe("Node agent sign-in page script", () => {
       const result = ctx.approveDialog({ action: "owner.invite", target: "x", params: {} });
       await els["approve-go"].handlers.click();
       expect(els["approve-msg"].textContent).to.equal("network error");
+      // Trying again takes the first back before a new one is begun
+      await els["approve-go"].handlers.click();
       els["approve-cancel"].handlers.click();
       expect(await result).to.equal(null);
-      expect(posts).to.deep.equal(["/o/approve/begin", "/o/approve/cancel"]);
+      expect(posts).to.deep.equal(["/o/approve/begin", "/o/approve/cancel", "/o/approve/begin", "/o/approve/cancel"]);
     });
 
     it("cannot be pressed while the approval is recorded, and an approval already given is not lost", async () => {

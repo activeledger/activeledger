@@ -139,7 +139,7 @@ describe("Dashboard layout and messages", () => {
       const calls: string[] = [];
       const ctx: any = run("audithead.js", { localStorage: { getItem: () => null }, addEventListener: () => undefined, setInterval: () => 0, TextEncoder, view: "live" }).ctx;
       vm.runInContext(fs.readFileSync(path.join(UI, "app.js"), "utf8").replace("const $ =", "const unused =").replace("const esc =", "const unusedEsc =").replace("const short =", "const unusedShort =").replace("const td =", "const unusedTd =") + `
-        ;sessionMode = true; Object.assign(globalThis, { poll, showStale, renderHeader });`, ctx);
+        ;sessionMode = true; Object.assign(globalThis, { poll, refresh, showStale, renderHeader });`, ctx);
       ctx.fetch = async (p: string) => {
         calls.push(p);
         const r = answer();
@@ -174,6 +174,25 @@ describe("Dashboard layout and messages", () => {
       expect(ctx.$("sentence").textContent).to.include("cannot be read now").and.include("The node is up.");
     });
 
+    it("keeps the page of a signed-in owner when the agent cannot be read on Status, and signs out when it says so", async () => {
+      const { ctx } = app(() => ({ status: 200, body: up }));
+      let shown = "";
+      Object.assign(ctx, { view: "status", authState: async () => { throw new Error("network"); }, showLogin: () => (shown = "login"), showSession: () => undefined, signedOut: () => undefined });
+      await ctx.poll().catch(ctx.showStale);
+      expect(shown).to.equal("");
+      expect(ctx.$("pill").className).to.equal("tag warn");
+      expect(ctx.$("sentence").textContent).to.include("cannot be read now");
+      ctx.authState = async () => null;
+      let failed = "";
+      await ctx.refresh().catch((e: any) => (failed = e.message));
+      expect([failed, shown]).to.deep.equal(["The agent cannot be read now.", ""]);
+      Object.assign(ctx, { authState: async () => ({ passkeys: true, signedIn: false }) });
+      vm.runInContext('agentId = "a"', ctx);
+      ctx.indexedDB = { open: () => { const r: any = {}; setTimeout(() => { r.result = { transaction: () => ({ objectStore: () => ({ get: () => { const q: any = {}; setTimeout(() => q.onsuccess(), 0); return q; } }) }) }; r.onsuccess(); }, 0); return r; } };
+      await ctx.refresh();
+      expect(shown).to.equal("login");
+    });
+
     it("opens the view the address names, keeps it there, and leaves a release link alone", () => {
       const urls: string[] = [];
       const history = { pushState: (_a: any, _b: any, u: string) => urls.push(`push ${u}`), replaceState: (_a: any, _b: any, u: string) => urls.push(`replace ${u}`) };
@@ -194,13 +213,15 @@ describe("Dashboard layout and messages", () => {
 
   it("copies with an answer, and selects the text when the browser refuses", async () => {
     const said: any[] = [];
+    const spoken: any = {};
     const shown = { textContent: "short", title: "the full text" };
     const code = fs.readFileSync(path.join(UI, "app.js"), "utf8");
-    const { ctx } = run("audithead.js", { navigator: { clipboard: { writeText: async () => undefined } }, getSelection: () => ({ selectAllChildren: (x: any) => said.push(x) }) });
+    const { ctx } = run("audithead.js", { navigator: { clipboard: { writeText: async () => undefined } }, document: { addEventListener: () => undefined, querySelector: () => ({}) }, getSelection: () => ({ selectAllChildren: (x: any) => said.push(x) }) });
     vm.runInContext(code.slice(code.indexOf("const copyText"), code.indexOf('document.addEventListener("click", (e) => {\n  const b = e.target.closest("[data-copy]")')) + ";globalThis.copyText = copyText;", ctx);
-    const button: any = { textContent: "Copy", dataset: {}, closest: () => ({ querySelectorAll: () => [shown] }) };
+    const button: any = { textContent: "Copy", dataset: {}, closest: () => ({ querySelectorAll: () => [shown], querySelector: () => spoken }) };
     expect(await ctx.copyText("the full text", button)).to.equal(true);
-    expect(button.textContent).to.equal("Copied");
+    expect([button.textContent, spoken.textContent]).to.deep.equal(["Copied", "Copied"]);
+    for (const id of ["approve", "drawer"]) expect(html).to.match(new RegExp(`<dialog[^>]*id="${id}"[^>]*>\\s*<p class="sr copy-msg" role="status">`));
     ctx.navigator = {};
     expect(await ctx.copyText("the full text", button)).to.equal(false);
     expect([button.textContent, shown.textContent, said[0], button.dataset.label]).to.deep.equal(["Text selected: copy it", "the full text", shown, "Copy"]);

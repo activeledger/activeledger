@@ -179,9 +179,14 @@ const approveChange = async (id, approvalId, draft) => {
   if (draft && (!a || a === "left")) {
     const r = await postJson(a ? "/o/config/propose" : "/o/config/cancel", { id });
     if (session !== nb.session) return false;
-    if (r.status !== 200) nbMsg(r.body.error || `Refused (${r.status})`, "err");
+    // Not there any more (dropped after its time, or at a restart) is what Cancel asks for
+    const done = r.status === 200 || (!a && r.status === 404);
+    if (!done) nbMsg(r.body.error || `Refused (${r.status})`, "err");
     else nbMsg(a ? "Left for another owner: it is under Changes for 24 hours." : "Cancelled: nothing was proposed.", a ? "ok" : "");
-  } else if (a) {
+    await nbRefresh();
+    return !!a && done;
+  }
+  if (a) {
     const wait = Date.parse(a.applyAfter) > Date.now();
     nbMsg(a.state !== "approved" ? "Approved by you. Another owner with the approve role must approve it too." : wait ? `Approved. The command to run on the host is shown below after ${new Date(a.applyAfter).toLocaleTimeString()}, when the cancel window ends.` : "Approved. See the change below for the command to run on the host.", "ok");
   }

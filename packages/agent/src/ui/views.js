@@ -32,6 +32,9 @@ function signedOut() {
   for (const v of VIEWS) $(SECTION[v]).hidden = true;
   liveStop();
   updatesClose();
+  $("drawer").close();
+  $("drawer-h").textContent = "";
+  $("drawer-body").innerHTML = "";
   neighboursClear();
 }
 function showView(next, focus = true) {

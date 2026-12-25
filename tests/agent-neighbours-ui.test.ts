@@ -183,6 +183,18 @@ describe("Neighbours page script", () => {
     expect(open.posts).to.deep.equal([]);
   });
 
+  it("keeps the form when leaving a change is refused, and takes a draft already gone as cancelled", async () => {
+    for (const [button, status, text] of [["approve-leave", 409, "8 changes are already open"], ["approve-cancel", 404, "Cancelled: nothing was proposed."]] as const) {
+      const { ctx, els } = page(state({ changes: [change({ stage: "proposed", draft: true, owners: [] })] }));
+      ctx.answers = async (route: string, body: any) => (body.ops ? { status: 200, body: { id: "cc_1" } } : { status, body: { error: "8 changes are already open" } });
+      const stays = ctx.t.proposeOps([{ op: "set", key: "debug", value: false }]);
+      await new Promise((r) => setTimeout(r, 20));
+      els[button].handlers.click();
+      expect(await stays).to.equal(false);
+      expect(els["nb-msg"].textContent).to.equal(text);
+    }
+  });
+
   it("asks for the key comparison only when a key changes", async () => {
     const risk = async (over: any) => {
       const { ctx, els } = page(state({ changes: [change(over)] }));
@@ -235,7 +247,7 @@ describe("Neighbours page script", () => {
   });
 
   it("leaves nothing of the node's neighbours in the page at sign-out, nor puts back an answer still on its way", async () => {
-    expect(fs.readFileSync(path.join(UI, "views.js"), "utf8")).to.match(/function signedOut\(\) \{[^}]*\n  neighboursClear\(\);\n\}/);
+    expect(fs.readFileSync(path.join(UI, "views.js"), "utf8")).to.match(/function signedOut\(\) \{[^}]*\n  \$\("drawer"\)\.close\(\);[^}]*\$\("drawer-body"\)\.innerHTML = "";\n  neighboursClear\(\);\n\}/);
     const { ctx, els } = page(state({ changes: [change({ stage: "proposed" })] }));
     await ctx.t.nbRefresh();
     void ctx.t.approveChange("cc_1");

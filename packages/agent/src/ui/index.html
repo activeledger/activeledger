@@ -18,7 +18,7 @@
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
-<p id="copy-msg" class="sr" role="status"></p>
+<p class="sr copy-msg" role="status"></p>
 <!-- One row: brand and status, the views (along the bottom on a phone), Refresh and a menu -->
 <header>
   <div class="brand"><img class="logo" src="logo.png" alt="" width="26" height="26"><span class="brand-name">Activeledger <span>Node</span></span></div>
@@ -284,6 +284,7 @@
   </section>
 </main>
 <dialog class="modal" id="approve" aria-labelledby="approve-h">
+  <p class="sr copy-msg" role="status"></p>
   <h2 id="approve-h">Approve</h2>
   <dl class="kv" id="approve-what"></dl>
   <div class="diff" id="approve-diff" hidden></div>
@@ -293,6 +294,7 @@
   <div class="row end"><button type="button" class="btn ghost" id="approve-cancel">Cancel</button><button type="button" class="btn ghost" id="approve-leave" hidden>Leave for another owner</button><button type="button" class="btn" id="approve-go">Approve with passkey</button></div>
 </dialog>
 <dialog class="drawer" id="drawer" aria-labelledby="drawer-h">
+  <p class="sr copy-msg" role="status"></p>
   <div class="bar"><h2 id="drawer-h">Details</h2><div class="grow"></div><button type="button" class="btn ghost" id="drawer-close">Close</button></div>
   <div id="drawer-body"></div>
 </dialog>

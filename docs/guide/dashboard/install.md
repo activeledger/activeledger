@@ -174,7 +174,7 @@ The updater needs the node's id and an approver pinned after the claim, so its u
 
 The installer prints these steps:
 
-1. For a node that was already set up, or with **Turn the dashboard on** off: in the node's `config.json`, as the node user, set `"dashboard": {"enabled": true}` (with the updater, and after 5.18.0 always: `{"enabled": true, "agentShare": "/var/lib/activeledger/agent-share"}`) and restart the node.
+1. For a node that was already set up, or with **Turn the dashboard on** off: in the node's `config.json`, as the node user, set `"dashboard": {"enabled": true}` (with the updater, and from 5.19.0 always: `{"enabled": true, "agentShare": "/var/lib/activeledger/agent-share"}`) and restart the node.
 2. With a local CA: export the CA and install it on each device you sign in from, and compare its fingerprint with the one `tls-info` printed. See [Install the CA on a device](remote.md#install-the-ca-on-a-device).
 3. Open `https://<first host name>:<port>/` (with HTTPS off: an SSH tunnel to `http://localhost:<port>/`) and claim the node with the claim code you wrote down, as your label. See [Claim the node](signin.md#claim-the-node-the-first-owner).
 
