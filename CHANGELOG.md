@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [5.19.1] - 2026-12-25
+
+### Changed
+- While a contract runs, socket arguments are read once, as Node reads them, and that copy is what connects. Connection
+  options have to be plain data, and the contract guard reads only its own options and settings. Contracts connecting in
+  the usual ways behave as before. No build level change: upgrade all nodes together.
+
 ## [5.19.0] - 2026-12-25
 
 ### Added
