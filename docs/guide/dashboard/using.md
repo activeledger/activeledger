@@ -7,7 +7,7 @@ What each tab shows, and what the dashboard leaves out on purpose. Everything on
 
 ## Status
 
-The first tab. It refreshes itself every 30 seconds while the page is visible, and when you press **Refresh**. *From the release after 5.20.1:* on the other tabs the state in the header, the sentence under it and the warning about a broken audit log are read again just as often. When the status cannot be read, the header says how old the last one is. A sentence at the top says in words whether the node is up. The tiles and cards under it show:
+The first tab. It refreshes itself every 30 seconds while the page is visible, and when you press **Refresh**. *From 5.20.2:* on the other tabs the state in the header, the sentence under it and the warning about a broken audit log are read again just as often. When the status cannot be read, the header says how old the last one is. A sentence at the top says in words whether the node is up. The tiles and cards under it show:
 
 | Part | What it shows |
 |---|---|
@@ -94,7 +94,7 @@ Each volatile read is written to the audit log as `volatile.read`. A contract's 
 
 ## Moving around
 
-*From the release after 5.20.1.* The open tab is kept in the address (for example `#explorer`), so a reload and the browser's Back button return to it. **Copy** buttons answer "Copied"; when the browser does not allow copying, the text is selected instead, for you to copy.
+*From 5.20.2.* The open tab is kept in the address (for example `#explorer`), so a reload and the browser's Back button return to it. **Copy** buttons answer "Copied"; when the browser does not allow copying, the text is selected instead, for you to copy.
 
 ## On a tablet or phone
 

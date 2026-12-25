@@ -406,6 +406,152 @@ describe("Neighbour hello", () => {
     });
   });
 
+  describe("asking a paired neighbour again when the status is read", () => {
+    const home = async () => {
+      const n = peer();
+      await n.knock("status");
+      n.setState("home");
+      seen.length = 0;
+      return n;
+    };
+    const due = (n: Neighbour) => ((n as any).peerAskedAt = Date.now() - 11 * 1000);
+    const read = async (n: Neighbour, address = "127.0.0.1", admin = true) => {
+      const hood: any = { [n.reference]: n };
+      const host: any = {
+        reference: "home-ref",
+        getStatus: () => 4,
+        neighbourhood: { get: () => hood, keys: () => Object.keys(hood) },
+      };
+      return (await Endpoints.status(host, "NA", undefined, address, admin)).content.neighbourhood.neighbours[n.reference];
+    };
+    const savedSides: any = {};
+    before(() => {
+      savedSides.left = Home.left;
+      savedSides.right = Home.right;
+      Home.left = { reference: "L" } as any;
+      Home.right = { reference: "R" } as any;
+    });
+    after(() => {
+      Home.left = savedSides.left;
+      Home.right = savedSides.right;
+    });
+
+    it("shows the build and version it runs now, and leaves its state alone", async () => {
+      const n = await home();
+      const since = n.since;
+      answer = (req, res) => json(res, signedHello(req, { version: "5.21.0", build: 51360, features: [] }));
+      due(n);
+      const shown = await read(n);
+      expect(shown.peer).to.deep.equal({ version: "5.21.0", build: 51360, features: [] });
+      expect(shown).to.include({ isHome: true, state: "home", since });
+      expect(seen.map((s) => s.url)).to.deep.equal(["/a/hello"]);
+    });
+
+    it("asks once in ten seconds, and once for reads at the same time", async () => {
+      const n = await home();
+      await read(n);
+      expect(seen, "just paired").to.have.length(0);
+      due(n);
+      await Promise.all([read(n), read(n)]);
+      await read(n);
+      expect(seen).to.have.length(1);
+    });
+
+    it("does not ask for a caller that is not shown it, nor a neighbour that is not home, leaving or without a key", async () => {
+      const n = await home();
+      due(n);
+      await read(n, "203.0.113.9");
+      await read(n, "127.0.0.1", false);
+      n.graceStop = true;
+      await n.refreshPeer();
+      n.graceStop = false;
+      n.setState("unreachable", "stopped answering");
+      await read(n);
+      const keyless = new Neighbour("127.0.0.1", port, true);
+      await keyless.refreshPeer();
+      expect(seen).to.have.length(0);
+    });
+
+    it("keeps the state and the last answer when it gets no good answer", async () => {
+      const bad: { [name: string]: typeof answer } = {
+        "no hello (an older node)": (_req, res) => ((res.statusCode = 404), res.end("Not Found")),
+        busy: (_req, res) => ((res.statusCode = 503), res.end("")),
+        "null hello": (_req, res) => json(res, { hello: null }),
+        "no signature": (req, res) => json(res, { hello: signedHello(req).hello }),
+        "another key": (req, res) => json(res, signedHello(req, { build: 1 }, stranger)),
+        "another nonce": (req, res) => json(res, signedHello(req, { build: 1, nonce: "x" })),
+        "another node": (req, res) => json(res, signedHello(req, { build: 1, reference: "other" })),
+        "does not know this node": (req, res) => json(res, signedHello(req, { knows: false, build: undefined })),
+        "connection closed": (req) => req.socket.destroy(),
+      };
+      for (const [what, reply] of Object.entries(bad)) {
+        answer = (req, res) => json(res, signedHello(req));
+        const n = await home();
+        const { since, helloSupport } = n;
+        answer = reply;
+        due(n);
+        const shown = await read(n);
+        expect(seen.length, what).to.be.greaterThan(0);
+        expect(shown.peer, what).to.deep.equal({ version: "5.9.0", build: 50700, features: ["p2pStream"] });
+        expect(shown, what).to.include({ isHome: true, state: "home", since });
+        expect(shown, what).to.not.have.property("reason");
+        expect(n.helloSupport, what).to.equal(helloSupport);
+      }
+    });
+
+    it("shows no peer for a neighbour from before the hello, and its peer once it is upgraded", async () => {
+      answer = (req, res) =>
+        req.url === "/a/hello" ? ((res.statusCode = 404), res.end("Not Found")) : json(res, { statusCode: 200 });
+      const n = await home();
+      expect(await read(n)).to.not.have.property("peer");
+      expect(n.isHome).to.equal(true);
+      answer = (req, res) => json(res, signedHello(req, { build: 51360 }));
+      due(n);
+      expect((await read(n)).peer.build).to.equal(51360);
+    });
+
+    it("does not hold the status back for a neighbour that hangs, and shows its answer later", async () => {
+      const n = await home();
+      let release: () => void = () => undefined;
+      answer = (req, res) => (release = () => json(res, signedHello(req, { build: 51360 })));
+      due(n);
+      const started = Date.now();
+      const shown = await read(n);
+      expect(Date.now() - started).to.be.within(900, 2500);
+      expect(shown).to.include({ isHome: true, state: "home" });
+      expect(shown.peer.build).to.equal(50700);
+      const asked = n.refreshPeer();
+      release();
+      await asked;
+      expect((await read(n)).peer.build).to.equal(51360);
+      expect(seen).to.have.length(1);
+    });
+
+    it("warns once when the build it reports has changed", async () => {
+      const { ActiveLogger } = await import("@activeledger/activelogger");
+      const realWarn = (ActiveLogger as any).warn;
+      const savedBuild = ActiveOptions.get("build", undefined);
+      const warned: string[] = [];
+      (ActiveLogger as any).warn = (m: string) => void warned.push(String(m));
+      (Neighbour as any).buildWarned.delete("remote-ref");
+      try {
+        ActiveOptions.set("build", 50700);
+        const n = await home();
+        answer = (req, res) => json(res, signedHello(req, { build: 51360 }));
+        for (let i = 0; i < 3; i++) {
+          due(n);
+          await read(n);
+        }
+      } finally {
+        (ActiveLogger as any).warn = realWarn;
+        ActiveOptions.set("build", savedBuild);
+        (Neighbour as any).buildWarned.delete("remote-ref");
+      }
+      expect(seen).to.have.length(3);
+      expect(warned.filter((w) => w.includes("runs at build 51360"))).to.have.length(1);
+    });
+  });
+
   describe("answering", () => {
     let checked: string[];
     let realCheck: any;
