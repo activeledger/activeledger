@@ -23,6 +23,7 @@
 
 import * as fs from "fs";
 import * as http from "http";
+import * as os from "os";
 import * as https from "https";
 import * as path from "path";
 import { X509Certificate, createHash, randomBytes } from "crypto";
@@ -57,6 +58,9 @@ const AGENT_VERSION: string = (() => {
   }
 })();
 export const STATUS_STALE_MS = 15000;
+
+/** What the page calls this node: the name in the agent's config, or the host's name */
+export const nodeName = (config: Pick<AgentConfig, "name">, host = os.hostname()): string => config.name.trim() || cleanLabel(host).trim() || "node";
 
 /**
  * When a datum was read from its source and how old it is now. `asOf` on a
@@ -1213,6 +1217,8 @@ export class AgentServer {
       const r = this.login.state(header(req, "cookie"), activity(req));
       // Public: a browser is shown the same certificate in the handshake
       (r.body as any).certificateFingerprint = this.tlsMaterial?.fingerprint ?? null;
+      // Public too: the sign-in page says which node it is
+      (r.body as any).nodeName = nodeName(this.config);
       return this.reply(res, r);
     }
     if (POST_ROUTES.has(pathname)) return this.post(req, res, method, pathname, host, address);

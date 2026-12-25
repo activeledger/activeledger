@@ -107,6 +107,7 @@ activeagent tls-rotate-ca
 ```json
 {
   "enabled": false,
+  "name": "",
   "host": "127.0.0.1",
   "port": 5265,
   "allowPrivateBind": false,
@@ -154,6 +155,7 @@ activeagent tls-rotate-ca
 The passkey, proxy and window keys are described under "Passkeys, sessions and approvals". The agent refuses to start when any of them cannot be read.
 
 - The agent listens on loopback. A private address (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7) needs `allowPrivateBind: true` and `tls` on. It never listens on every interface.
+- `name` is what the page calls this node: at most 64 letters, digits, spaces, dots, dashes or underscores; "" for the host's name. `GET /o/auth/state` and the sign-in page give it to anyone who can connect.
 - `port` must be a number from 1 to 65535.
 - `allowHosts` must be an array of strings (a single string is refused).
 - `node` must be a loopback URL.

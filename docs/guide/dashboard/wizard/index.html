@@ -62,8 +62,15 @@ textarea.input { padding: 10px 12px; min-height: 96px; font-family: var(--mono);
 .err:empty { display: none; }
 .check { display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; margin-top: 8px; }
 .check input { width: 22px; height: 22px; margin: 0; accent-color: var(--accent); }
+.btn:disabled { opacity: .45; cursor: default; }
 .hint { font-size: 13px; color: var(--muted); margin: 4px 0 0; }
 .pair { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 0 12px; }
+details.more { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 4px; }
+details.more summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; color: var(--accent); }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+/* A command made from earlier answers: to look at, not to copy */
+.old .cmd, .old .kv, .old #cmdhint { opacity: .45; }
+.old .cmd { user-select: none; -webkit-user-select: none; }
 /* The command: long, so it wraps anywhere and scrolls inside its box */
 pre.cmd { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 8px 0; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-all;
   max-height: 16em; overflow: auto; font-family: var(--mono); font-size: 12.5px; line-height: 1.45; }
@@ -132,9 +139,10 @@ pre.cmd { background: var(--bg); border: 1px solid var(--line); border-radius: 8
         <label class="field" for="f-nodeUser">Node user</label>
         <input class="input mono" id="f-nodeUser" data-f="nodeUser" autocomplete="off" autocapitalize="off" spellcheck="false">
         <p class="err" id="e-nodeUser"></p>
-        <label class="field" for="f-name">Node name (shown in the dashboard)</label>
-        <input class="input" id="f-name" data-f="name" autocomplete="off">
+        <label class="field" for="f-name">Node name</label>
+        <input class="input" id="f-name" data-f="name" autocomplete="off" maxlength="128" placeholder="York">
         <p class="err" id="e-name"></p>
+        <p class="hint" id="hint-name"></p>
         <span class="field" id="l-components">What to install</span>
         <div class="seg" role="group" aria-labelledby="l-components" data-seg="components">
           <button type="button" data-v="agent">Agent</button>
@@ -185,54 +193,65 @@ pre.cmd { background: var(--bg); border: 1px solid var(--line); border-radius: 8
           <input class="input mono" id="f-consensus" data-f="consensus" inputmode="numeric" autocomplete="off">
           <p class="err" id="e-consensus"></p>
           <p class="hint" id="hint-votes"></p>
-          <label class="field" for="f-build">Build level of the network this node joins (optional)</label>
-          <input class="input mono" id="f-build" data-f="build" inputmode="numeric" autocomplete="off">
-          <p class="err" id="e-build"></p>
-          <p class="hint">Only for a network that is already running: the <span class="mono">build</span> in its nodes' <span class="mono">config.json</span>. Blank leaves <span class="mono">build</span> as it is in the node's <span class="mono">config.json</span>: the default on a new node.</p>
           <label class="check"><input type="checkbox" id="f-dashboardOn" data-f="dashboardOn"> Turn the dashboard on in the node</label>
+          <details class="more"><summary>More options</summary>
+            <label class="field" for="f-build">Build level of the network this node joins (optional)</label>
+            <input class="input mono" id="f-build" data-f="build" inputmode="numeric" autocomplete="off">
+            <p class="err" id="e-build"></p>
+            <p class="hint">Only for a network that is already running: the <span class="mono">build</span> in its nodes' <span class="mono">config.json</span>. Blank leaves <span class="mono">build</span> as it is in the node's <span class="mono">config.json</span>: the default on a new node.</p>
+          </details>
           <p class="hint">Everything else keeps the node's defaults. The addresses are inside the command you copy, so share it only with people who may see them. To join a network that is already running, use its chain id, consensus and build level.</p>
         </div>
       </section>
 
       <section class="card">
-        <h2>How the page is reached</h2>
-        <span class="field" id="l-tls">HTTPS</span>
-        <div class="seg" role="group" aria-labelledby="l-tls" data-seg="tlsMode">
-          <button type="button" data-v="local-ca">Local CA</button>
-          <button type="button" data-v="files">Certificate files</button>
-          <button type="button" data-v="off">Off (SSH tunnel)</button>
+        <h2>Where will you open the dashboard?</h2>
+        <div class="seg" role="group" aria-label="Where you will open the dashboard" data-seg="reach">
+          <button type="button" data-v="network">Other devices on my network</button>
+          <button type="button" data-v="local">This machine or an SSH tunnel</button>
         </div>
-        <p class="err" id="e-tlsMode"></p>
-        <p class="hint" id="hint-tls"></p>
+        <p class="err" id="e-reach"></p>
+        <p class="hint" id="hint-reach"></p>
         <div id="names">
+          <span class="field" id="l-tls">HTTPS certificate</span>
+          <div class="seg" role="group" aria-labelledby="l-tls" data-seg="tlsMode">
+            <button type="button" data-v="local-ca">Local CA</button>
+            <button type="button" data-v="files">Certificate files</button>
+          </div>
+          <p class="err" id="e-tlsMode"></p>
+          <p class="hint" id="hint-tls"></p>
           <label class="field" for="f-hostnames">Host names (comma or space between)</label>
           <input class="input mono" id="f-hostnames" data-f="hostnames" placeholder="node.lan" autocomplete="off" autocapitalize="off" spellcheck="false">
           <p class="err" id="e-hostnames"></p>
-          <label class="field" for="f-addresses">IP addresses (optional)</label>
+          <p class="hint">You sign in at the first one. It must lead to this host on your network.</p>
+          <label class="field" for="f-addresses">IP addresses for the certificate (optional)</label>
           <input class="input mono" id="f-addresses" data-f="addresses" placeholder="192.168.1.10" autocomplete="off" autocapitalize="off" spellcheck="false">
           <p class="err" id="e-addresses"></p>
-        </div>
-        <div id="files" hidden>
-          <label class="field" for="f-certFile">Certificate file</label>
-          <input class="input mono" id="f-certFile" data-f="certFile" autocomplete="off" autocapitalize="off" spellcheck="false">
-          <p class="err" id="e-certFile"></p>
-          <label class="field" for="f-keyFile">Key file</label>
-          <input class="input mono" id="f-keyFile" data-f="keyFile" autocomplete="off" autocapitalize="off" spellcheck="false">
-          <p class="err" id="e-keyFile"></p>
-        </div>
-        <div class="pair">
-          <div>
-            <label class="field" for="f-listenHost">Listen address</label>
-            <input class="input mono" id="f-listenHost" data-f="listenHost" autocomplete="off" autocapitalize="off" spellcheck="false">
-            <p class="err" id="e-listenHost"></p>
-          </div>
-          <div>
-            <label class="field" for="f-port">Port</label>
-            <input class="input mono" id="f-port" data-f="port" inputmode="numeric" autocomplete="off">
-            <p class="err" id="e-port"></p>
+          <div id="files" hidden>
+            <label class="field" for="f-certFile">Certificate file</label>
+            <input class="input mono" id="f-certFile" data-f="certFile" autocomplete="off" autocapitalize="off" spellcheck="false">
+            <p class="err" id="e-certFile"></p>
+            <label class="field" for="f-keyFile">Key file</label>
+            <input class="input mono" id="f-keyFile" data-f="keyFile" autocomplete="off" autocapitalize="off" spellcheck="false">
+            <p class="err" id="e-keyFile"></p>
           </div>
         </div>
-        <p class="hint">127.0.0.1 or ::1, or a private address of this host. Ports below 1024 use a systemd socket.</p>
+        <p class="strip warn small" id="note-loopback" role="status" style="margin-top: 12px" hidden></p>
+        <details class="more" id="more-reach"><summary>More options</summary>
+          <div class="pair">
+            <div>
+              <label class="field" for="f-listenHost">Listen address</label>
+              <input class="input mono" id="f-listenHost" data-f="listenHost" autocomplete="off" autocapitalize="off" spellcheck="false">
+              <p class="err" id="e-listenHost"></p>
+            </div>
+            <div>
+              <label class="field" for="f-port">Port</label>
+              <input class="input mono" id="f-port" data-f="port" inputmode="numeric" autocomplete="off">
+              <p class="err" id="e-port"></p>
+            </div>
+          </div>
+          <p class="hint" id="hint-listen"></p>
+        </details>
       </section>
 
       <section class="card">
@@ -255,9 +274,6 @@ pre.cmd { background: var(--bg); border: 1px solid var(--line); border-radius: 8
           <input class="input mono" id="f-timezone" data-f="timezone" autocomplete="off" autocapitalize="off" spellcheck="false">
           <p class="err" id="e-timezone"></p>
         </div>
-        <label class="field" for="f-ownerLabel">Your label as the first owner</label>
-        <input class="input" id="f-ownerLabel" data-f="ownerLabel" autocomplete="off">
-        <p class="err" id="e-ownerLabel"></p>
       </section>
 
       <section class="card" id="updates" hidden>
@@ -297,9 +313,12 @@ pre.cmd { background: var(--bg); border: 1px solid var(--line); border-radius: 8
           <button type="button" data-v="7d">7 days</button>
         </div>
         <p class="err" id="e-expiry"></p>
-        <label class="field" for="f-expectHost">Run only on the host called (optional)</label>
-        <input class="input mono" id="f-expectHost" data-f="expectHost" placeholder="node1" autocomplete="off" autocapitalize="off" spellcheck="false">
-        <p class="err" id="e-expectHost"></p>
+        <details class="more"><summary>More options</summary>
+          <label class="field" for="f-expectHost">Run only on the host called (optional)</label>
+          <input class="input mono" id="f-expectHost" data-f="expectHost" placeholder="node1" autocomplete="off" autocapitalize="off" spellcheck="false">
+          <p class="err" id="e-expectHost"></p>
+          <p class="hint">The installer refuses to run on a host with another name.</p>
+        </details>
         <label class="check"><input type="checkbox" id="f-dryRun" data-f="dryRun"> Dry run: show every step, change nothing</label>
         <p class="err" id="e-claim"></p>
         <div class="row"><button type="submit" class="btn wide" id="make">Make the command</button></div>
@@ -308,11 +327,12 @@ pre.cmd { background: var(--bg); border: 1px solid var(--line); border-radius: 8
       </div>
     </form>
 
-    <div class="result" id="result" aria-live="polite">
+    <div class="result" id="result">
+      <p class="sr" id="said" role="status"></p>
       <section class="card" id="claimcard" hidden>
         <h2>Your claim code</h2>
         <div id="claimshow">
-          <p>Write it down now. It is shown once and is not in the command: only its hash is. You type it when you first open the dashboard.</p>
+          <p>Write it down now. It is shown once and is not in the command: only its hash is. You type it when you first open the dashboard, with a name for the device you use.</p>
           <div class="secret" id="secret"></div>
           <div class="row"><button type="button" class="btn" id="wrote">I have written it down</button></div>
         </div>
@@ -321,6 +341,7 @@ pre.cmd { background: var(--bg); border: 1px solid var(--line); border-radius: 8
       </section>
       <section class="card" id="cmdcard" hidden>
         <h2>Run this on the host</h2>
+        <p class="strip warn small" id="stale" hidden>The answers changed, so this command is out of date. Make the command again.</p>
         <p class="small muted" id="cmdhint"></p>
         <pre class="cmd" id="cmd" tabindex="0"></pre>
         <div class="row"><button type="button" class="btn" id="copy">Copy</button><span id="copied" class="small" role="status"></span></div>
@@ -330,12 +351,15 @@ pre.cmd { background: var(--bg); border: 1px solid var(--line); border-radius: 8
         </dl>
         <p class="small muted">The installer prints the config sha256 first: check it matches. The hash catches a damaged or cut-off paste; it does not stop someone who changes the whole command.</p>
       </section>
+      <section class="card sum" id="livecard">
+        <h2>Your answers so far</h2>
+        <dl class="kv" id="live"></dl>
+        <h3 id="todo-h"></h3>
+        <ul id="todo"></ul>
+      </section>
       <section class="card sum" id="sumcard" hidden>
         <h2>What the installer will do</h2>
         <div id="summary"></div>
-      </section>
-      <section class="card" id="stale" hidden>
-        <p class="warn">The answers changed: make the command again.</p>
       </section>
     </div>
   </div>

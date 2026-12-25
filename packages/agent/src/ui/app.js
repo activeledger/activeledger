@@ -400,6 +400,14 @@ const showFingerprint = (fp) => {
   }
 };
 
+/** The node's name the agent reports, in the header, the sign-in page and the browser's tab; bounded, and text only */
+const showNodeName = (name) => {
+  const text = [...(typeof name === "string" ? name : "")].slice(0, 64).join("");
+  if (!text) return;
+  document.title = `${text} · Activeledger`;
+  for (const el of document.querySelectorAll(".node-name")) el.textContent = el.title = text;
+};
+
 const refresh = async () => {
   $("agent-ack").hidden = true;
   const state = await authState().catch(() => null);
@@ -409,6 +417,7 @@ const refresh = async () => {
   };
   if (!state) unread();
   showFingerprint(typeof state?.certificateFingerprint === "string" ? state.certificateFingerprint : "");
+  showNodeName(state?.nodeName);
   sessionMode = !!state?.signedIn;
   // A page opened again with a session still open: the agent id scopes this browser's saved state (the audit head)
   if (sessionMode && !agentId) {

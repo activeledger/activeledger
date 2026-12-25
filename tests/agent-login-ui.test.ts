@@ -58,6 +58,19 @@ describe("Node agent sign-in page script", () => {
     expect(els["approve-diff"].hidden).to.equal(true);
   });
 
+  it("names the node first in the Approve dialog, escaped and bounded, before and after the approval is begun", () => {
+    const { els, ctx } = page();
+    ctx.set({ info: { nodeName: "<img src=x>" + "y".repeat(100) } });
+    ctx.renderApprove({ action: "owner.remove", target: "Bob", params: { keyHash } });
+    const what = () => els["approve-what"].innerHTML;
+    expect(what()).to.match(/^<dt>Node<\/dt><dd><strong>&lt;img src=x&gt;y+<\/strong><\/dd>/).and.not.include("<img").and.not.include("y".repeat(60));
+    ctx.renderApprove({ action: "owner.remove", target: "Bob", params: { keyHash } }, { target: "Bob", node: "cd".repeat(32), params: {}, owners: [], needed: 1 });
+    expect(what()).to.include("</strong> <span").and.include("cdcdcdcd…cdcdcd");
+    ctx.set({ info: {} });
+    ctx.renderApprove({ action: "owner.remove", target: "Bob", params: { keyHash } });
+    expect(what()).to.not.include("<dt>Node</dt>");
+  });
+
   it("takes an invite link from the address, and a malformed one as it is", () => {
     const ok = page("#invite=abc%2Bdef");
     expect(ok.els["invite-code"].value).to.equal("abc+def");

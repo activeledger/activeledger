@@ -39,6 +39,15 @@
     else el.value = answers[k];
   });
 
+  // Each field names its error line, so a screen reader reads the two together
+  document.querySelectorAll("[data-f], [data-seg]").forEach(function (el) {
+    var id = "e-" + (el.getAttribute("data-f") || el.getAttribute("data-seg"));
+    if ($(id)) el.setAttribute("aria-describedby", id);
+  });
+  $("hint-name").textContent = W.RELEASE.names
+    ? "Shown at the top of the dashboard and in the browser's tab. Anyone who can open the page sees it, before signing in too."
+    : "The installer prints it. Installer release " + W.RELEASE.version + " does not show it in the dashboard.";
+
   var secret = null; // shown once, then dropped
   var hash = null;
   var newClaim = function () {
@@ -70,8 +79,9 @@
     $("note-macos").hidden = os !== "macos";
     $("note-windows").hidden = os !== "windows";
     $("rest").hidden = os === "macos";
+    $("result").hidden = os === "macos";
     $("updates").hidden = answers.components === "agent";
-    $("names").hidden = answers.tlsMode === "off";
+    $("names").hidden = answers.reach === "local";
     $("files").hidden = answers.tlsMode !== "files";
     $("tzbox").hidden = answers.windowPreset === "none";
     var fresh = !!W.RELEASE.setup && answers.nodeSetup === "new";
@@ -80,18 +90,64 @@
     $("hint-folder").textContent = fresh
       ? "The folder must exist and belong to the node user. The engine must be installed (npm install -g @activeledger/activeledger); the node need not have run."
       : "The folder holding the node's config.json and .identity. The node must be installed and run once first.";
-    syncVotes();
-    $("hint-tls").textContent = {
-      "local-ca": "The agent makes its own CA and certificate. You trust the CA once on each device.",
-      files: "Your own certificate and key, for example from your company CA. The agent reads them.",
-      off: "No HTTPS: the agent listens on 127.0.0.1 only and you reach it over an SSH tunnel.",
-    }[answers.tlsMode] || "";
+    $("hint-reach").textContent = answers.reach === "local"
+      ? "The dashboard answers on this host only, without HTTPS. From another machine, open an SSH tunnel first."
+      : "The dashboard answers on this host's private address, over HTTPS.";
+    $("hint-tls").textContent = answers.tlsMode === "files"
+      ? "Your own certificate and key, for example from your company CA. The agent reads them."
+      : "The agent makes its own CA and certificate. You trust the CA once on each device.";
   };
 
-  var markStale = function () {
-    if (!$("cmdcard").hidden) $("stale").hidden = false;
-    $("cmdcard").hidden = true;
-    $("sumcard").hidden = true;
+  // What follows from the answers as they are typed
+  var syncAnswers = function () {
+    syncVotes();
+    var follows = W.listenAddress(Object.assign({}, answers, { listenHost: "" }));
+    $("f-listenHost").placeholder = follows || "192.168.1.10";
+    $("hint-listen").textContent = (follows ? "Empty: " + follows + ". " : "") + (answers.reach === "local" ? "" : "A private address of this host, or ") + "127.0.0.1 or ::1. Ports below 1024 use a systemd socket.";
+    if (W.listenNeeded(answers)) $("more-reach").open = true;
+    var warning = W.loopbackWarning(answers);
+    $("note-loopback").hidden = !warning;
+    if ($("note-loopback").textContent !== warning) $("note-loopback").textContent = warning;
+
+    var list = $("live");
+    list.textContent = "";
+    W.overview(answers).forEach(function (r) {
+      ["dt", "dd"].forEach(function (tag, i) {
+        var el = document.createElement(tag);
+        el.textContent = r[i];
+        list.appendChild(el);
+      });
+    });
+    var todo = check(), names = Object.keys(todo);
+    $("todo-h").textContent = names.length ? "Still to do" : "Every answer is in. Make the command.";
+    $("todo").textContent = "";
+    names.forEach(function (k) {
+      var li = document.createElement("li");
+      li.textContent = todo[k];
+      $("todo").appendChild(li);
+    });
+    showErrors(todo);
+    if (asked) $("formerr").textContent = names.length === 1 ? "One answer needs fixing." : names.length ? names.length + " answers need fixing." : "";
+  };
+
+  /** The errors of the answers as they are; the claim code is made with the command */
+  var check = function () {
+    return W.buildConfig(answers, { now: Date.now(), claimHash: hash || W.claimHash("") }).errors || {};
+  };
+
+  /** The command on the page is of earlier answers: it stays to look at, greyed, and cannot be copied */
+  var setStale = function (stale) {
+    $("cmdcard").classList.toggle("old", stale);
+    $("cmd").inert = stale;
+    $("copy").disabled = stale;
+    $("stale").hidden = !stale;
+    $("sumcard").hidden = stale;
+    $("livecard").hidden = !stale;
+    if (stale) $("copied").textContent = $("said").textContent = "";
+  };
+  var changed = function () {
+    if (!$("cmdcard").hidden) setStale(true);
+    syncAnswers();
   };
 
   document.querySelectorAll("[data-seg]").forEach(function (g) {
@@ -107,34 +163,47 @@
         if (v !== "windows" && answers.nodeDir === winDir) answers.nodeDir = unixDir;
         $("f-nodeDir").value = answers.nodeDir;
       }
-      if (k === "tlsMode" && v === "off") {
-        answers.listenHost = "127.0.0.1";
-        $("f-listenHost").value = answers.listenHost;
-      }
+      // The other place needs another address
+      if (k === "reach" && v !== answers.reach) $("f-listenHost").value = answers.listenHost = "";
       answers[k] = v;
       syncSegs();
-      markStale();
+      changed();
     });
   });
   document.querySelectorAll("[data-f]").forEach(function (el) {
     var k = el.getAttribute("data-f");
     el.addEventListener(el.type === "checkbox" ? "change" : "input", function () {
       answers[k] = el.type === "checkbox" ? el.checked : el.value;
-      syncVotes();
-      markStale();
+      changed();
+    });
+    el.addEventListener("focusout", function () {
+      left[k] = true;
+      if (!pressing) showErrors(check());
     });
   });
+  // An error line shown between the press and the release of a button would move the button away from the pointer
+  document.addEventListener("pointerdown", function () { pressing = true; }, true);
+  ["pointerup", "pointercancel"].forEach(function (t) {
+    document.addEventListener(t, function () {
+      pressing = false;
+      setTimeout(function () { showErrors(check()); }, 0);
+    }, true);
+  });
 
+  // Fields the user has left, whose errors are shown; every field once the command was asked for
+  var left = {}, asked = false, pressing = false;
   var showErrors = function (errors) {
     document.querySelectorAll(".err[id^='e-']").forEach(function (p) { p.textContent = ""; });
     document.querySelectorAll("[aria-invalid]").forEach(function (i) { i.removeAttribute("aria-invalid"); });
     var first = null;
     Object.keys(errors).forEach(function (k) {
+      if (!asked && !left[k]) return;
       var p = $("e-" + k);
       if (p) p.textContent = errors[k];
       var input = $("f-" + k);
       if (input) {
         input.setAttribute("aria-invalid", "true");
+        if (input.closest("details")) input.closest("details").open = true;
         if (!first || (first.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_PRECEDING)) first = input;
       }
     });
@@ -143,16 +212,15 @@
 
   var render = function () {
     var out = W.plan(answers, { now: Date.now(), claimHash: hash });
-    $("stale").hidden = true;
+    asked = true;
     if (out.errors) {
+      changed();
       var first = showErrors(out.errors);
-      var n = Object.keys(out.errors).length;
-      $("formerr").textContent = n === 1 ? "One answer needs fixing." : n + " answers need fixing.";
-      $("cmdcard").hidden = true;
-      $("sumcard").hidden = true;
       if (first) first.focus();
       return;
     }
+    asked = false;
+    left = {};
     showErrors({});
     $("formerr").textContent = "";
     $("cmd").textContent = out.command;
@@ -177,8 +245,9 @@
       sum.appendChild(ul);
     });
     $("cmdcard").hidden = false;
-    $("sumcard").hidden = false;
+    setStale(false);
     $("claimcard").hidden = false;
+    $("said").textContent = "The command is ready.";
     if (window.matchMedia("(max-width: 1099px)").matches) $("claimcard").scrollIntoView({ block: "start" });
   };
 
@@ -229,4 +298,5 @@
   });
 
   syncSegs();
+  syncAnswers();
 })();

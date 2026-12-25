@@ -5,8 +5,8 @@ import * as path from "path";
 import * as vm from "vm";
 import * as http from "http";
 import * as os from "os";
-import { AGENT_DEFAULTS, HostAccess } from "../packages/agent/src/config";
-import { AgentServer } from "../packages/agent/src/server";
+import { AGENT_DEFAULTS, HostAccess, loadAgentConfig } from "../packages/agent/src/config";
+import { AgentServer, nodeName } from "../packages/agent/src/server";
 
 const UI = path.join(__dirname, "../packages/agent/src/ui");
 
@@ -115,6 +115,45 @@ describe("Dashboard layout and messages", () => {
       } finally {
         await agent.close();
       }
+    });
+  });
+
+  describe("the node's name", () => {
+    it("is the one in the agent's config, or the host's name", () => {
+      const host = "york-1.lan";
+      expect(nodeName({ name: "York" }, host)).to.equal("York");
+      for (const name of ["", "  "]) expect(nodeName({ name }, host)).to.equal(host);
+      expect(nodeName({ name: "" }, "a\u202eb\n" + "x".repeat(100))).to.equal("ab" + "x".repeat(62));
+      expect(nodeName({ name: "" }, "")).to.equal("node");
+      expect(nodeName(AGENT_DEFAULTS)).to.be.a("string").and.not.equal("");
+    });
+
+    it("is refused in the config when it is not plain text of at most 64 characters", () => {
+      const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "agent-name-")), "agent.json");
+      const load = (raw: any) => (fs.writeFileSync(file, JSON.stringify(raw)), loadAgentConfig(file).name);
+      expect(load({})).to.equal("");
+      for (const ok of ["York 1.a_b-c", "\u4e2d\u6587", "x".repeat(64), ""]) expect(load({ name: ok })).to.equal(ok);
+      for (const bad of ["<b>York</b>", "a\nb", "a\u202eb", "x".repeat(65), 7, null, ["York"]]) expect(() => load({ name: bad }), JSON.stringify(bad)).to.throw(/name in .* must be at most 64/);
+    });
+
+    it("is shown as text in the header, the sign-in page and the browser's tab, bounded", () => {
+      const els = [{ textContent: "Node", title: "" }, { textContent: "", title: "" }];
+      const document: any = { title: "Activeledger Node", querySelectorAll: () => els };
+      const code = fs.readFileSync(path.join(UI, "app.js"), "utf8");
+      const ctx: any = vm.createContext({ document });
+      vm.runInContext(code.slice(code.indexOf("const showNodeName"), code.indexOf("const refresh = async")) + ";globalThis.show = showNodeName;", ctx);
+      ctx.show("<b>York</b>");
+      expect(els.map((e) => e.textContent)).to.deep.equal(["<b>York</b>", "<b>York</b>"]);
+      expect(document.title).to.equal("<b>York</b> · Activeledger");
+      ctx.show("\u{1F600}".repeat(100));
+      expect([...els[0].textContent]).to.have.length(64);
+      // An answer without a name leaves the last one
+      for (const none of [undefined, "", 5, {}]) ctx.show(none);
+      expect([...els[0].textContent]).to.have.length(64);
+      expect(html.match(/class="node-name"/g)).to.have.length(2);
+      expect(html.slice(html.indexOf('<section id="login"'), html.indexOf('<section id="setup"'))).to.include('class="node-name"');
+      expect(css).to.match(/\.brand-name \.node-name \{[^}]*text-overflow: ellipsis/);
+      expect(css).to.not.match(/\.brand-name \{ display: none/);
     });
   });
 

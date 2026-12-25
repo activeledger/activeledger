@@ -245,7 +245,8 @@ describe("dashboard installer (install.sh)", function () {
     W.RELEASE.setup = true;
     const pem = crypto.generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString();
     const cases: Record<string, any>[] = [
-      { tlsMode: "off", components: "both", catalogUrl: "https://releases.example/catalog.json", updateSigners: pem, windowPreset: "weekdays", thresholds: "two", nodeAddress: "10.0.0.11", otherNodes: "10.0.0.12 leeds", chainId: "7", build: "51300" },
+      { reach: "local", components: "both", catalogUrl: "https://releases.example/catalog.json", updateSigners: pem, windowPreset: "weekdays", thresholds: "two", nodeAddress: "10.0.0.11", otherNodes: "10.0.0.12 leeds", chainId: "7", build: "51300" },
+      { components: "agent", hostnames: "york.lan", nodeAddress: "10.0.0.11", chainId: "7" },
       { nodeSetup: "existing", tlsMode: "local-ca", components: "agent", listenHost: "192.168.1.10", port: "443", hostnames: "node.lan", addresses: "192.168.1.10" },
     ];
     for (const extra of cases) {
@@ -259,6 +260,8 @@ describe("dashboard installer (install.sh)", function () {
       const r = w.run(SH, ["--dry-run", "--config", p.b64, "--config-sha256", p.sha256]);
       expect(r.status, r.err).to.equal(0);
       expect(r.out).to.include(`config sha256 ${p.sha256}`);
+      expect(r.out).to.include('"name": "Node A"');
+      if (extra.hostnames === "york.lan") expect(r.out).to.include('"host": "10.0.0.11"').and.include('"allowPrivateBind": true');
     }
   });
 
@@ -380,8 +383,10 @@ describe("dashboard installer (install.sh)", function () {
     expect(r1.status, r1.err + r1.out).to.equal(0);
     expect(r1.out).to.include("install npm @activeledger/activeagent@5.15.0");
     const at = (p: string) => path.join(w.root, p);
+    // The first owner names themselves at the claim, so the label in the config is not repeated
+    expect(r1.out).to.include("Node Node A.").and.not.include("alice");
     const agent = JSON.parse(fs.readFileSync(at("etc/activeledger/agent.json"), "utf8"));
-    expect(agent).to.deep.include({ enabled: true, nodeDir: "/var/lib/activeledger/node", host: "127.0.0.1", port: 5265, allowPrivateBind: false, claimHash: cfg.claimHash, rpId: "localhost" });
+    expect(agent).to.deep.include({ enabled: true, name: "Node A", nodeDir: "/var/lib/activeledger/node", host: "127.0.0.1", port: 5265, allowPrivateBind: false, claimHash: cfg.claimHash, rpId: "localhost" });
     expect(agent.origins).to.deep.equal(["http://localhost:5265"]);
     expect(agent.approvalThresholds).to.deep.equal({});
     expect(agent.updater).to.equal("/run/activeledger/update.sock");
@@ -991,6 +996,10 @@ describe("dashboard installer (install.ps1, static checks only: pwsh is not inst
     expect(ps).to.include("activeledger config apply --setup setup.json");
     expect(ps).to.include("$Known = @('agent.json', 'update.json', 'setup.json')");
   });
+  it("writes the node's name for the dashboard, after checking it", () => {
+    expect(ps).to.include("$a = [ordered]@{ enabled = $true; name = $c.name; nodeDir = $c.nodeDir;");
+    expect(ps.indexOf("$c.name -cnotmatch $labelRe")).to.be.within(1, ps.indexOf("name = $c.name;"));
+  });
   it("never evaluates strings and registers no service", () => {
     expect(ps).not.to.match(/Invoke-Expression|\biex\b|New-Service|sc\.exe|Start-Process/i);
     expect(ps).to.include("not supported or tested");
@@ -1017,7 +1026,7 @@ describe("make-installer-release", function () {
     for (const [, f, h] of rows) expect(sha256(fs.readFileSync(path.join(s.dir, f))), f).to.equal(h);
     const wiz = fs.readFileSync(path.join(s.dir, "activeledger-dashboard-wizard.js"), "utf8");
     const rel = JSON.parse(/\/\*RELEASE-BEGIN\*\/(.*?)\/\*RELEASE-END\*\//.exec(wiz)![1]);
-    expect(rel).to.deep.equal({ version: V, stamped: true, setup: true, changes: true, sh: { sha256: sha256(sh), sig: false }, ps1: { sha256: rows.find((m) => m[1].endsWith(".ps1"))![2], sig: false }, signerPem: "" });
+    expect(rel).to.deep.equal({ version: V, stamped: true, setup: true, changes: true, names: true, sh: { sha256: sha256(sh), sig: false }, ps1: { sha256: rows.find((m) => m[1].endsWith(".ps1"))![2], sig: false }, signerPem: "" });
     const html = fs.readFileSync(path.join(s.dir, "activeledger-dashboard-wizard.html"), "utf8");
     expect(html).not.to.match(/<script[^>]*src=/);
     const inline = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);

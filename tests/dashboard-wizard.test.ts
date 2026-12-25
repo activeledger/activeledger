@@ -3,6 +3,7 @@ import "mocha";
 import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
+import * as vm from "vm";
 import { execFileSync } from "child_process";
 import { parseChange } from "../packages/activeledger/src/cli/config";
 import { votesNeeded } from "../packages/activeledger/src/cli/configcheck";
@@ -15,6 +16,7 @@ const W = require(WIZARD);
 delete require.cache[WIZARD];
 delete W.RELEASE.setup;
 delete W.RELEASE.changes;
+delete W.RELEASE.names;
 
 const NOW = Date.parse("2026-12-22T10:00:00.000Z");
 const HASH = "a".repeat(64);
@@ -313,11 +315,11 @@ describe("Install wizard: the config", () => {
     const k = pem();
     const cases: [Record<string, unknown>, string][] = [
       [{ nodeDir: "/var/lib/../etc" }, "nodeDir"], [{ nodeDir: "/var/lib/node/" }, "nodeDir"], [{ nodeUser: "root" }, "nodeUser"],
-      [{ name: "" }, "name"], [{ name: "a$b" }, "name"], [{ ownerLabel: "o'neil" }, "ownerLabel"], [{ components: "all" }, "components"],
+      [{ name: "" }, "name"], [{ name: "a$b" }, "name"], [{ name: "   " }, "name"], [{ name: "x".repeat(65) }, "name"], [{ reach: "anywhere" }, "reach"], [{ components: "all" }, "components"],
       [{ hostnames: "Node.lan" }, "hostnames"], [{ hostnames: "node.lan node.lan" }, "hostnames"], [{ hostnames: "" }, "hostnames"],
-      [{ addresses: "192.168.01.10" }, "addresses"], [{ tlsMode: "on" }, "tlsMode"],
+      [{ addresses: "192.168.01.10" }, "addresses"], [{ tlsMode: "on" }, "tlsMode"], [{ tlsMode: "off" }, "tlsMode"],
       [{ tlsMode: "files", certFile: "", keyFile: "/etc/k.pem" }, "certFile"], [{ tlsMode: "files", certFile: "/etc/c.pem", keyFile: "k.pem" }, "keyFile"],
-      [{ tlsMode: "off", listenHost: "192.168.1.10", hostnames: "", addresses: "" }, "listenHost"], [{ tlsMode: "off" }, "hostnames"],
+      [{ reach: "local" }, "listenHost"], [{ listenHost: "", nodeSetup: "existing" }, "listenHost"],
       [{ listenHost: "8.8.8.8" }, "listenHost"], [{ port: "0" }, "port"], [{ port: "65536" }, "port"], [{ port: "52 65" }, "port"], [{ port: "5265.0" }, "port"],
       [{ thresholds: "three" }, "thresholds"], [{ windowPreset: "always" }, "windowPreset"], [{ windowPreset: "weekdays", timezone: "Mars/Base" }, "timezone"],
       [{ components: "both", catalogUrl: "http://x/c", updateSigners: k }, "catalogUrl"], [{ components: "both", catalogUrl: "https://x/c", updateSigners: "" }, "updateSigners"],
@@ -338,20 +340,89 @@ describe("Install wizard: the config", () => {
   });
 
   it("refuses hostile strings in every text field", () => {
-    const fields = ["nodeDir", "nodeUser", "name", "ownerLabel", "hostnames", "addresses", "listenHost", "port", "expectHost", "timezone"];
+    const fields = ["nodeDir", "nodeUser", "name", "hostnames", "addresses", "listenHost", "port", "expectHost", "timezone"];
     for (const f of fields) {
       for (const s of HOSTILE) {
-        if (s === "" && ["expectHost", "addresses"].includes(f)) continue;
+        // An empty listen address follows from the node's own, which has its error (see below)
+        if (s === "" && ["expectHost", "addresses", "listenHost"].includes(f)) continue;
         // Lists split on spaces and commas: "a b" is two good host names
         if (f === "hostnames" && s.trim() && s.split(/[\s,]+/).filter(Boolean).every((h) => W.isHostname(h))) continue;
         if (f === "addresses" && s.split(/[\s,]+/).filter(Boolean).every((h) => W.isIP(h))) continue;
-        if (["name", "ownerLabel"].includes(f) && /^[\p{L}\p{N} ._-]{1,64}$/u.test(s)) continue;
+        if (f === "name" && /^[\p{L}\p{N} ._-]{1,64}$/u.test(s)) continue;
         const r = build({ [f]: s, windowPreset: "weekdays" });
         expect(r.errors, f + " " + JSON.stringify(s)).to.be.an("object");
       }
     }
     for (const f of ["catalogUrl", "updateSigners"]) {
       for (const s of HOSTILE) expect(build({ components: "both", catalogUrl: "https://x/c", updateSigners: pem(), [f]: s }).errors, f + JSON.stringify(s)).to.be.an("object");
+    }
+  });
+
+  it("opened from other devices, listens on the node's own address, over HTTPS, and never needs it twice", () => {
+    W.RELEASE.setup = true;
+    try {
+      const fresh = (over: Record<string, unknown> = {}) => build({ listenHost: "", nodeAddress: "10.0.0.11", chainId: "7", ...over });
+      expect(W.defaults("UTC")).to.include({ reach: "network", tlsMode: "local-ca", listenHost: "" });
+      expect(fresh().config.listen).to.deep.equal({ host: "10.0.0.11", port: 5265 });
+      expect(fresh().config.tls.mode).to.equal("local-ca");
+      expect(fresh({ listenHost: "192.168.1.10" }).config.listen.host).to.equal("192.168.1.10");
+      // A public address, a test network on one machine and a node that is set up already: it is asked for
+      for (const over of [{ nodeAddress: "203.0.113.5" }, { nodeAddress: "127.0.0.1" }, { nodeSetup: "existing" }]) {
+        expect(W.listenNeeded(linux({ listenHost: "", nodeAddress: "10.0.0.11", ...over })), JSON.stringify(over)).to.equal(true);
+        expect(fresh(over).errors, JSON.stringify(over)).to.have.all.keys("listenHost");
+      }
+      // Without the node's address only that is missing
+      expect(fresh({ nodeAddress: "" }).errors).to.have.all.keys("nodeAddress");
+      const text = JSON.stringify(W.plan(linux({ listenHost: "", nodeAddress: "10.0.0.11", chainId: "7" }), { now: NOW, claimHash: HASH }).summary);
+      expect(text).to.include("Claim at https://node.lan:5265/").and.include("node.lan must lead to 10.0.0.11 on your devices");
+    } finally {
+      delete W.RELEASE.setup;
+    }
+  });
+
+  it("opened on this machine or through a tunnel, listens on loopback without HTTPS and leaves the other answers out", () => {
+    const { config, errors } = build({ reach: "local", listenHost: "", tlsMode: "files", certFile: "bad", hostnames: "NOT A NAME" });
+    expect(errors).to.equal(undefined);
+    expect(config.listen).to.deep.equal({ host: "127.0.0.1", port: 5265 });
+    expect(config.tls).to.deep.equal({ mode: "off", hostnames: [], addresses: [], certFile: "", keyFile: "" });
+    expect(build({ reach: "local", listenHost: "::1" }).config.listen.host).to.equal("::1");
+    const text = JSON.stringify(W.plan(linux({ reach: "local", listenHost: "" }), { now: NOW, claimHash: HASH }).summary);
+    expect(text).to.include("Claim at http://localhost:5265/").and.include("ssh -L 5265:127.0.0.1:5265 <host>");
+  });
+
+  it("allows loopback with HTTPS for a proxy, with a warning", () => {
+    const proxy = linux({ listenHost: "127.0.0.1" });
+    expect(build({ listenHost: "127.0.0.1" }).config).to.deep.include({ listen: { host: "127.0.0.1", port: 5265 } });
+    expect(W.loopbackWarning(proxy)).to.match(/^Only programs on this host can reach 127\.0\.0\.1\..*no other device can open the dashboard\.$/);
+    expect(JSON.stringify(W.plan(proxy, { now: NOW, claimHash: HASH }).summary)).to.include("must lead to the proxy on this host");
+    for (const a of [linux(), linux({ reach: "local", listenHost: "" }), linux({ listenHost: "" })]) expect(W.loopbackWarning(a)).to.equal("");
+  });
+
+  it("names the owner in no answer, and sends the installers the label they ask for", () => {
+    expect(W.defaults("UTC")).to.not.have.property("ownerLabel");
+    expect(build({ ownerLabel: "someone" }).config.ownerLabel).to.equal("owner");
+  });
+
+  it("writes every error as a sentence", () => {
+    W.RELEASE.setup = true;
+    try {
+      const bad = Object.fromEntries(Object.keys(W.defaults("UTC")).map((k) => [k, "\u0000"]));
+      const all: Record<string, string>[] = [
+        {}, bad, { ...bad, os: "linux", components: "both" }, { ...bad, os: "windows", components: "both", nodeSetup: "new", purpose: "production", tlsMode: "files", reach: "network", windowPreset: "weekdays" },
+        { name: "a$b" }, { nodeSetup: "new", nodeAddress: "10.0.0.1", port: "5260" }, { nodeSetup: "new", otherNodes: "x" }, { nodeSetup: "new", otherNodes: "10.0.0.2:x" }, { nodeSetup: "new", otherNodes: "10.0.0.2 a;b" },
+        { nodeSetup: "new", otherNodes: "10.0.0.2\n10.0.0.2" }, { nodeSetup: "new", nodeAddress: "10.0.0.2", otherNodes: "10.0.0.2" }, { nodeSetup: "new", nodeAddress: "127.0.0.1", otherNodes: "10.0.0.2" },
+        { hostnames: "a a", addresses: "10.0.0.1 10.0.0.1" }, { reach: "local", listenHost: "10.0.0.1" }, { listenHost: "8.8.8.8" }, { components: "both", updateSigners: "x" }, { os: "bsd" }, { os: "macos" },
+      ];
+      const seen = new Set<string>();
+      for (const a of all) for (const [k, text] of Object.entries(W.buildConfig({ ...W.defaults("UTC"), ...a }, { now: NOW, claimHash: "" }).errors as Record<string, string>)) {
+        expect(text, k).to.match(/^(macOS|[A-Z]).*\.$/s);
+        expect(text.split(" ").length, `${k}: ${text}`).to.be.greaterThan(3);
+        seen.add(k);
+      }
+      expect(seen.size).to.be.greaterThan(25);
+      expect(W.buildConfig(W.defaults("UTC"), { now: NOW, claimHash: HASH }).errors).to.include({ name: "Enter a name for this node." });
+    } finally {
+      delete W.RELEASE.setup;
     }
   });
 
@@ -501,7 +572,7 @@ describe("Install wizard: the node's setup", () => {
 });
 
 describe("Install wizard: the command", () => {
-  const make = (over: Record<string, unknown> = {}) => W.plan(linux({ name: "Marker Qzx", ownerLabel: "Owner Vwk", ...over }), { now: NOW, claimHash: HASH });
+  const make = (over: Record<string, unknown> = {}) => W.plan(linux({ name: "Marker Qzx", ...over }), { now: NOW, claimHash: HASH });
 
   it("the config sha256 is of the base64's bytes, and any change changes it", () => {
     const r = make();
@@ -512,7 +583,7 @@ describe("Install wizard: the command", () => {
     const others = [{ port: "5266" }, { name: "Marker Qzy" }, { expiry: "1h" }, { thresholds: "two" }, { addresses: "" }, { expectHost: "n" }];
     const hashes = new Set([r.sha256, ...others.map((o) => make(o).sha256)]);
     expect(hashes.size).to.equal(others.length + 1);
-    expect(W.plan(linux({ name: "Marker Qzx", ownerLabel: "Owner Vwk" }), { now: NOW, claimHash: "b".repeat(64) }).sha256).to.not.equal(r.sha256);
+    expect(W.plan(linux({ name: "Marker Qzx" }), { now: NOW, claimHash: "b".repeat(64) }).sha256).to.not.equal(r.sha256);
   });
 
   it("Linux: one line, the release URL, the pinned hash, the config and its hash, sh-checked", () => {
@@ -549,7 +620,7 @@ describe("Install wizard: the command", () => {
       const r = make({ os, nodeDir: os === "windows" ? "C:\\nodedirqq" : "/nodedirqq", components: "both", catalogUrl: "https://catalogqq.example/c", updateSigners: k,
         hostnames: "hostqq.lan", addresses: "10.9.8.7", listenHost: "10.9.8.7", expectHost: "expectqq", nodeUser: "userqq" });
       const outside = r.command.replace(r.b64, "");
-      for (const marker of ["Marker Qzx", "Owner Vwk", "nodedirqq", "catalogqq", "hostqq", "10.9.8.7", "expectqq", "userqq", der(k).slice(20, 40)]) {
+      for (const marker of ["Marker Qzx", "nodedirqq", "catalogqq", "hostqq", "10.9.8.7", "expectqq", "userqq", der(k).slice(20, 40)]) {
         expect(outside, os + " " + marker).to.not.contain(marker);
       }
     }
@@ -584,5 +655,169 @@ describe("Install wizard: the command", () => {
     const win = JSON.stringify(make({ os: "windows", nodeDir: "C:\\activeledger\\node" }).summary);
     expect(win).to.contain("configuration only");
     expect(win).to.contain("not supported or tested");
+  });
+});
+
+/** The page itself: ui.js on stand-ins for the elements of index.html, with the wizard as a release stamps it */
+const page = (release: Record<string, unknown> = {}) => {
+  const dir = path.dirname(WIZARD);
+  const all: any[] = [];
+  const make = (tag: string, attrs: Record<string, string> = {}, parents: any[] = []): any => {
+    const classes = new Set((attrs.class ?? "").split(" ").filter(Boolean));
+    const el: any = {
+      tag, attrs, parents, hidden: "hidden" in attrs, value: "", checked: false, type: attrs.type ?? "", open: false, disabled: false, inert: false, own: "", kids: [] as any[], handlers: {} as Record<string, any>, style: {},
+      classList: { toggle: (c: string, on: boolean) => classes[on ? "add" : "delete"](c), contains: (c: string) => classes.has(c) },
+      getAttribute: (k: string) => attrs[k] ?? null, setAttribute: (k: string, v: string) => (attrs[k] = v), removeAttribute: (k: string) => delete attrs[k],
+      addEventListener: (t: string, f: any) => (el.handlers[t] = f),
+      querySelectorAll: (q: string) => all.filter((x) => x.parents.includes(el) && x.tag === q),
+      closest: (q: string) => [el, ...[...parents].reverse()].find((x) => x.tag === q.split("[")[0] && (!q.includes("[") || q.slice(q.indexOf("[") + 1, -1) in x.attrs)) ?? null,
+      compareDocumentPosition: (o: any) => (all.indexOf(o) < all.indexOf(el) ? 2 : 4),
+      appendChild: (k: any) => el.kids.push(k), focus: () => (doc.activeElement = el), scrollIntoView: () => undefined,
+      get textContent() { return el.own + el.kids.map((k: any) => k.textContent).join("\n"); },
+      set textContent(v: string) { el.own = v; el.kids = []; },
+    };
+    return el;
+  };
+  const html = fs.readFileSync(path.join(dir, "index.html"), "utf8");
+  const stack: any[] = [];
+  for (const [, close, tag, rest] of html.slice(html.indexOf("<body>")).matchAll(/<(\/?)([a-z0-9]+)([^>]*)>/g)) {
+    if (close) { stack.pop(); continue; }
+    const el = make(tag, Object.fromEntries([...rest.matchAll(/([a-z-]+)(?:="([^"]*)")?/g)].map((m) => [m[1], m[2] ?? ""])), [...stack]);
+    all.push(el);
+    if (!["input", "img", "br"].includes(tag)) stack.push(el);
+  }
+  expect(stack, "every tag of the page is closed").to.have.length(0);
+  const doc: any = {
+    documentElement: make("html"), handlers: {}, activeElement: null, body: make("body"),
+    getElementById: (id: string) => all.find((e) => e.attrs.id === id) ?? null,
+    createElement: (t: string) => make(t),
+    addEventListener: (t: string, f: any) => (doc.handlers[t] = f),
+    querySelectorAll: (q: string) => all.filter((e) => (q.startsWith(".err") ? e.classList.contains("err") && e.attrs.id?.startsWith("e-") : q.split(", ").some((x) => x.slice(1, -1) in e.attrs))),
+  };
+  const timers: any[] = [];
+  const copied: string[] = [];
+  const ctx: any = { document: doc, localStorage: { getItem: () => null, setItem: () => undefined }, Intl, Uint8Array, URL, Node: { DOCUMENT_POSITION_PRECEDING: 2 }, setTimeout: (f: any) => timers.push(f),
+    crypto: { getRandomValues: (b: Uint8Array) => crypto.randomFillSync(b) }, navigator: { clipboard: { writeText: async (t: string) => void copied.push(t) } }, isSecureContext: true, matchMedia: () => ({ matches: false }) };
+  ctx.window = ctx.self = ctx;
+  vm.createContext(ctx);
+  vm.runInContext(fs.readFileSync(WIZARD, "utf8"), ctx);
+  Object.assign(ctx.ALWizard.RELEASE, release);
+  vm.runInContext(fs.readFileSync(path.join(dir, "ui.js"), "utf8"), ctx);
+  const $ = (id: string) => doc.getElementById(id);
+  return {
+    $, doc, ctx, copied, all,
+    type: (f: string, v: string) => { $(`f-${f}`).value = v; $(`f-${f}`).handlers.input(); },
+    leave: (f: string) => $(`f-${f}`).handlers.focusout(),
+    choose: (seg: string, v: string) => { const g = all.find((e) => e.attrs["data-seg"] === seg); g.handlers.click({ target: all.find((e) => e.attrs["data-v"] === v && e.parents.includes(g)) }); },
+    make: () => $("form").handlers.submit({ preventDefault: () => undefined }),
+    press: () => doc.handlers.pointerdown(), release: () => { doc.handlers.pointerup(); timers.splice(0).forEach((f) => f()); },
+  };
+};
+
+describe("Install wizard: the page", () => {
+  const filled = (p: ReturnType<typeof page>) => { p.type("name", "York"); p.type("nodeAddress", "10.0.0.11"); p.type("chainId", "7"); p.type("hostnames", "york.lan"); };
+
+  it("checks a field when it is left, not before, and ties the error to it", () => {
+    const p = page();
+    expect(p.$("e-name").textContent).to.equal("");
+    expect(p.$("f-name").attrs["aria-describedby"]).to.equal("e-name");
+    p.leave("name");
+    expect(p.$("e-name").textContent).to.equal("Enter a name for this node.");
+    expect(p.$("f-name").attrs["aria-invalid"]).to.equal("true");
+    expect(p.$("e-chainId").textContent).to.equal("");
+    p.type("name", "York");
+    expect(p.$("e-name").textContent).to.equal("");
+    expect(p.$("f-name").attrs).to.not.have.property("aria-invalid");
+    for (const e of p.all.filter((x) => "data-f" in x.attrs && p.$("e-" + x.attrs["data-f"]))) expect(e.attrs["aria-describedby"]).to.equal("e-" + e.attrs["data-f"]);
+  });
+
+  it("holds an error back while a button is pressed, so the button does not move away", () => {
+    const p = page();
+    p.press();
+    p.leave("name");
+    expect(p.$("e-name").textContent).to.equal("");
+    p.release();
+    expect(p.$("e-name").textContent).to.equal("Enter a name for this node.");
+  });
+
+  it("shows the answers so far, and what is left to do", () => {
+    const p = page();
+    expect(p.$("livecard").hidden).to.equal(false);
+    expect(p.$("live").textContent).to.include("No name yet").and.include("No host name yet");
+    expect(p.$("todo").textContent).to.include("Enter a name for this node.").and.not.include("claim code");
+    filled(p);
+    p.type("otherNodes", "10.0.0.12\n10.0.0.13\n10.0.0.14");
+    expect(p.$("live").textContent).to.include("York, in /var/lib/activeledger/node").and.include("4 nodes, 3 must agree").and.include("https://york.lan:5265/, listening on 10.0.0.11");
+    expect(p.$("todo").textContent).to.equal("");
+    expect(p.$("todo-h").textContent).to.include("Every answer is in");
+  });
+
+  it("keeps the old command after an edit, greyed and with Copy off", async () => {
+    const p = page();
+    filled(p);
+    p.make();
+    const command = p.$("cmd").textContent;
+    expect(command).to.include("--config-sha256");
+    expect([p.$("cmdcard").hidden, p.$("copy").disabled, p.$("stale").hidden, p.$("sumcard").hidden, p.$("livecard").hidden]).to.deep.equal([false, false, true, false, true]);
+    p.$("copy").handlers.click();
+    expect(p.copied).to.deep.equal([command]);
+    p.type("name", "Leeds");
+    expect([p.$("cmdcard").hidden, p.$("copy").disabled, p.$("stale").hidden, p.$("sumcard").hidden, p.$("livecard").hidden]).to.deep.equal([false, true, false, true, false]);
+    expect(p.$("cmd").textContent).to.equal(command);
+    expect([p.$("cmd").inert, p.$("cmdcard").classList.contains("old")]).to.deep.equal([true, true]);
+    p.type("name", "");
+    p.make();
+    expect([p.$("copy").disabled, p.$("formerr").textContent, p.doc.activeElement]).to.deep.equal([true, "One answer needs fixing.", p.$("f-name")]);
+    p.type("name", "Leeds");
+    expect(p.$("formerr").textContent).to.equal("");
+    p.make();
+    expect([p.$("copy").disabled, p.$("cmd").inert, p.$("cmdcard").classList.contains("old")]).to.deep.equal([false, false, false]);
+    expect(p.$("cmd").textContent).to.not.equal(command);
+  });
+
+  it("holds the rare fields under More options, and opens it when one is needed or wrong", () => {
+    const p = page();
+    for (const f of ["listenHost", "port", "build", "expectHost"]) expect(p.$(`f-${f}`).closest("details"), f).to.not.equal(null);
+    expect(p.$("more-reach").open).to.equal(false);
+    filled(p);
+    expect([p.$("more-reach").open, p.$("f-listenHost").placeholder]).to.deep.equal([false, "10.0.0.11"]);
+    p.choose("nodeSetup", "existing");
+    expect(p.$("more-reach").open).to.equal(true);
+    p.choose("nodeSetup", "new");
+    p.type("build", "1");
+    expect(p.$("f-build").closest("details").open).to.equal(false);
+    p.make();
+    expect(p.$("f-build").closest("details").open).to.equal(true);
+    expect(p.doc.activeElement).to.equal(p.$("f-build"));
+  });
+
+  it("asks where the dashboard is opened, hides the names for this machine, and warns of loopback with HTTPS", () => {
+    const p = page();
+    filled(p);
+    p.type("listenHost", "127.0.0.1");
+    expect(p.$("note-loopback").hidden).to.equal(false);
+    p.choose("reach", "local");
+    expect([p.$("names").hidden, p.$("f-listenHost").value, p.$("note-loopback").hidden]).to.deep.equal([true, "", true]);
+    expect(p.$("live").textContent).to.include("http://localhost:5265/");
+    expect(p.$("hint-listen").textContent).to.include("127.0.0.1 or ::1").and.not.include("private address");
+    p.make();
+    expect(p.$("cmdcard").hidden).to.equal(false);
+    p.choose("reach", "network");
+    expect(p.$("names").hidden).to.equal(false);
+  });
+
+  it("says that the dashboard shows the name only for a release whose installer passes it on, and sends the same config", () => {
+    const now = page({ names: false }), next = page({ names: true });
+    expect(now.$("hint-name").textContent).to.include("does not show it in the dashboard");
+    expect(next.$("hint-name").textContent).to.include("before signing in too");
+    const plan = (names: boolean) => { W.RELEASE.names = names; return W.plan(linux(), { now: NOW, claimHash: HASH }); };
+    try {
+      const a = plan(false), b = plan(true);
+      expect(b.b64).to.equal(a.b64);
+      expect(JSON.stringify(a.summary)).to.not.include("name node one");
+      expect(JSON.stringify(b.summary)).to.include("name node one");
+    } finally {
+      delete W.RELEASE.names;
+    }
   });
 });

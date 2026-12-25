@@ -140,7 +140,7 @@ $files = @{}
 if ($wantAgent) {
   $tls = [ordered]@{ mode = $mode; hostnames = @($c.tls.hostnames); addresses = @($c.tls.addresses) }
   if ($mode -eq 'files') { $tls.certFile = $c.tls.certFile; $tls.keyFile = $c.tls.keyFile }
-  $a = [ordered]@{ enabled = $true; nodeDir = $c.nodeDir; host = $listenHost; port = $port; allowPrivateBind = (-not $loop); claimHash = $c.claimHash; tls = $tls }
+  $a = [ordered]@{ enabled = $true; name = $c.name; nodeDir = $c.nodeDir; host = $listenHost; port = $port; allowPrivateBind = (-not $loop); claimHash = $c.claimHash; tls = $tls }
   if ($mode -eq 'off') { $a.rpId = 'localhost'; $a.origins = @("http://localhost:$port") }
   if ($null -ne $c.windows) { $a.actionWindows = $c.windows }
   if ($n -eq 2) { $a.approvalThresholds = [ordered]@{ update = 2; rollback = 2; 'build.raise' = 2; 'config.change' = 2 } } else { $a.approvalThresholds = @{} }
@@ -249,4 +249,4 @@ if ($null -ne $c.setup) {
   Write-Output '  activeledger config apply --setup setup.json'
   Write-Output 'activeledger config is supported on Linux only; it is not tested on Windows.'
 }
-Write-Output "Node $($c.name), owner $($c.ownerLabel). config sha256 $got, expires $($c.expires)"
+Write-Output "Node $($c.name). config sha256 $got, expires $($c.expires)"

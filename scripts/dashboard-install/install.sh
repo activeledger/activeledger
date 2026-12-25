@@ -724,7 +724,7 @@ const updateJs = `${npmRoot}/@activeledger/activeupdate/lib/index.js`;
 if (wantAgent) {
   const tls = { mode: c.tls.mode, hostnames: c.tls.hostnames, addresses: c.tls.addresses };
   if (c.tls.mode === "files") Object.assign(tls, { certFile: c.tls.certFile, keyFile: c.tls.keyFile });
-  const a = { enabled: true, nodeDir: c.nodeDir, host, port, allowPrivateBind: !loopback(host), claimHash: c.claimHash, tls };
+  const a = { enabled: true, name: c.name, nodeDir: c.nodeDir, host, port, allowPrivateBind: !loopback(host), claimHash: c.claimHash, tls };
   if (!tlsOn) Object.assign(a, { rpId, origins });
   if (c.windows) a.actionWindows = { timezone: c.windows.timezone, windows: c.windows.windows };
   a.approvalThresholds = n === 2 ? { update: 2, rollback: 2, "build.raise": 2, "config.change": 2 } : {};
@@ -783,16 +783,16 @@ if (wantAgent) {
   if (tlsOn) {
     if (c.tls.mode === "local-ca") add("Trust the agent's CA on each device you sign in from: export it with\n   sudo -u al-agent activeagent tls-ca-export --config /etc/activeledger/agent.json --format mobileconfig|der|pem --out <file>\n   move it by a channel you control, and before you trust it compare its SHA-256 fingerprint with the\n   'CA SHA-256 fingerprint' line of tls-info (printed below). See the guide: Reaching it from another device.");
     if (c.tls.mode === "self-signed") add("The browser will warn. Before you go on, compare the certificate's SHA-256 fingerprint in the browser's own\n   details with the one tls-info prints below. Use this only on a network you control.");
-    add(`Open https://${h0}${port === 443 ? "" : ":" + port}/ and claim the node with the claim code you wrote down from the wizard,\n   as "${c.ownerLabel}". ${h0} must resolve to this host on your network.`);
+    add(`Open https://${h0}${port === 443 ? "" : ":" + port}/ and claim the node with the claim code you wrote down from the wizard.\n   ${h0} must resolve to this host on your network.`);
   } else {
-    add(`From your own machine: ssh -L ${port}:${v6words(host) ? `[${host}]` : host}:${port} <this host>\n   then open http://localhost:${port}/ and claim the node with the claim code you wrote down from the wizard,\n   as "${c.ownerLabel}".`);
+    add(`From your own machine: ssh -L ${port}:${v6words(host) ? `[${host}]` : host}:${port} <this host>\n   then open http://localhost:${port}/ and claim the node with the claim code you wrote down from the wizard.`);
   }
 }
 if (wantUpdater) add("The updater is installed but not enabled: it needs the node's id and an approver pinned after the claim.\n   Set nodeId in /etc/activeledger/update.json, pin your passkey (guide: Updates, 'Pin who may approve'),\n   set \"enabled\": true, then: sudo systemctl enable --now activeupdate");
 if (wantAgent) add("To change neighbours and settings from the dashboard, pin who may approve in /etc/activeledger/config-policy.json\n   and give those owners the approve and config roles (guide: Neighbours and settings). Until then such a change is refused on this host.");
 if (others) add(`Give each other node's owner this node's entry (printed above, starting {"op":"neighbour.key"; run this\n   installer again to see it again) and add theirs: as ${c.nodeUser}, in ${c.nodeDir}, run\n   activeledger config apply --local <file>\n   The guide shows the file (Install with one command, 'Adding the other nodes' keys').\n   The node does not start until the keys of all ${others} other nodes are in.`);
 if (c.setup) add(`Start the node, as ${c.nodeUser}, in ${c.nodeDir}. This installer does not start it.`);
-steps.push("", `Node ${c.name}, owner ${c.ownerLabel}. The install log is /var/log/activeledger-dashboard-install.log.`, "");
+steps.push("", `Node ${c.name}. The install log is /var/log/activeledger-dashboard-install.log.`, "");
 out("next-steps.txt", steps.join("\n"));
 
 const v = {
@@ -801,7 +801,7 @@ const v = {
   NPM_ROOT: npmRoot, NODE_BIN: nodeBin, EXPIRES: c.expires,
 };
 out("vars", Object.entries(v).map(([key, val]) => `${key}=${val}\n`).join(""));
-process.stdout.write(`config ok: node ${c.name}, owner ${c.ownerLabel}, components ${c.components.join("+")}, ${host}:${port}, tls ${c.tls.mode}, expires ${c.expires}\n`);
+process.stdout.write(`config ok: node ${c.name}, components ${c.components.join("+")}, ${host}:${port}, tls ${c.tls.mode}, expires ${c.expires}\n`);
 NODE
 
 NODE_DIR='' NODE_USER='' NODE_GROUP='' WANT_AGENT='' WANT_UPDATER='' SETUP='' LOW_PORT='' TLS_ON='' PROFILE='' PROFILE_SHA='' NPM_ROOT='' NODE_BIN='' EXPIRES=''

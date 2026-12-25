@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### Added
+- **The dashboard shows which node it is**: in the header, the browser's tab, the sign-in page and every approval. The
+  installers write the wizard's node name to `agent.json` as `name`; without one the page shows the host's name. The
+  sign-in page shows it to anyone who can open the page.
+
+### Changed
+- The install wizard asks where you will open the dashboard. For other devices it uses the node's private address with
+  HTTPS, where the default was an address only the host could reach. `127.0.0.1` with HTTPS, for a proxy, gives a warning.
+- The install wizard checks each field when you leave it, says what is wrong in a sentence, and shows your answers so
+  far. After an edit the old command stays, greyed and with **Copy** off. Rare fields are under **More options**.
+- The install wizard no longer asks for the first owner's label, which was not used: the claim page asks for the name.
+
 ## [5.20.2] - 2026-12-25
 
 ### Changed

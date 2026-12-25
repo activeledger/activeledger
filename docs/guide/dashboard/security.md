@@ -182,6 +182,7 @@ These are things the dashboard does not do, or does only in part.
 - **The updater on a port.** If you run the updater on a loopback port, not the Unix socket, it authenticates the agent with a shared secret, but the agent does not authenticate the updater. Use the Unix socket.
 - **The audit log's tail.** See above.
 - **Partly built.** The design describes a signed operator profile that can limit the explorer's databases and fields. No release reads it yet: the databases and the fields left out are fixed as described in [Using the dashboard](using.md#explorer). A check that warns when a component in `firstInstall` already has an install on record is not built, so remove the id yourself.
+- **The node's name is shown before signing in** (from the release after 5.20.2). The sign-in page and `GET /o/auth/state` give the `name` in `agent.json`, or the host's name when there is none, to anyone who can connect. Set a `name` that you do not mind showing.
 - **The config fingerprint is not secret.** It is eight characters of a hash. If fingerprints are ever sent off the node, they must be keyed by the network's profile.
 - **Requests signed in the older style.** `acceptSignatureV1` (default `false`) accepts signatures that are not bound to one agent. Leave it off. The agent warns at start when it is on.
 

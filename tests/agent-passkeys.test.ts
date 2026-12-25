@@ -623,6 +623,7 @@ describe("Node agent passkeys and approvals", () => {
       config = {
         ...AGENT_DEFAULTS,
         enabled: true,
+        name: "York",
         port,
         nodeDir: dir,
         node: "http://127.0.0.1:1",
@@ -642,7 +643,8 @@ describe("Node agent passkeys and approvals", () => {
     });
 
     it("claims the node once with the install secret and the first passkey, then closes the claim", async () => {
-      expect((await call("/o/auth/state")).body).to.include({ passkeys: true, claimOpen: true, signedIn: false });
+      expect((await call("/o/auth/state")).body).to.include({ passkeys: true, claimOpen: true, signedIn: false, nodeName: "York" });
+      expect((await call("/o/hello")).body).to.have.all.keys("agentId", "time", "version");
       const wrong = await call("/o/auth/claim/begin", { body: { secret: "x".repeat(32) } });
       expect(wrong.status).to.equal(403);
       expect(audit().at(-1)).to.include({ action: "claim.failed" });
