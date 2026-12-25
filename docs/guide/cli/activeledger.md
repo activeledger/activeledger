@@ -12,7 +12,7 @@ Run it from the directory that holds the node's `config.json` and `.identity`. E
 | `stop` | Stop the node and wait for it to exit. `--timeout <s>` sets how long to wait (default 30). |
 | `restart` | Stop the node, then run it attached to this terminal, as `start` does. |
 | `status` | Print the node's state. Exit 0 when running, 2 when not. |
-| `check-config` | Validate the config file. Exit 2 with the reason if it is wrong. |
+| `check-config` | Validate the config file. Exit 2 with the reason if it is wrong. On a running node below build `51360` it also lists contract data kept under a label. |
 | `config <subcommand>` | Change `config.json` from a file, check it, or go back: `apply`, `show-diff`, `validate`, `rollback`. Run by the node's own user, never root. See [below](#change-the-config-from-a-file). |
 | `version` | Print the version. |
 | `help [command]` | Show usage for the program or one command. |
