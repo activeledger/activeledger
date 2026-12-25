@@ -403,6 +403,60 @@ describe("Install wizard: the config", () => {
     expect(build({ ownerLabel: "someone" }).config.ownerLabel).to.equal("owner");
   });
 
+  it("refuses an address as a host name, in both places a name is asked for", () => {
+    for (const a of ["10.0.0.11", "fd00::5", "FD00::5", "256.1.1.1", "10.0.0.011", "10.1"]) {
+      expect(build({ hostnames: `node.lan ${a}` }).errors, a).to.deep.equal({ hostnames: `${a} is an address, not a host name. Enter a name here, such as node.lan, and put addresses in the field below.` });
+    }
+    for (const a of ["10.0.0.11", "fd00::5"]) expect(build({ expectHost: a }).errors, a).to.deep.equal({ expectHost: "Enter the host's name, not its address, or leave this empty." });
+    expect(W.isHostname("10.0.0.11")).to.equal(false);
+    for (const h of ["node1", "10.lan", "3com.example"]) expect(build({ hostnames: h, expectHost: h }).errors, h).to.equal(undefined);
+  });
+
+  it("refuses an IPv6 address in upper case, and gives it in lower case", () => {
+    const say = "Write the IPv6 address in lower case: fd00::ab.";
+    expect(build({ listenHost: "FD00::AB" }).errors).to.deep.equal({ listenHost: say });
+    expect(build({ addresses: "192.168.1.10 fd00::AB" }).errors).to.deep.equal({ addresses: say });
+    expect(build({ listenHost: "fd00::ab", addresses: "fd00::ab" }).config.listen.host).to.equal("fd00::ab");
+  });
+
+  it("refuses more than 16 signers", () => {
+    const pems = Array.from({ length: 17 }, () => crypto.generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString());
+    const both = { components: "both", catalogUrl: "https://releases.example/c.json", updateSigners: pems.slice(0, 16).join("") };
+    expect(build(both).config.updates.signers).to.have.length(16);
+    expect(build({ ...both, updateSigners: pems.join("") }).errors).to.deep.equal({ updateSigners: "Paste at most 16 public keys." });
+    const profile = { ...both, profileUrl: "https://releases.example/p.json", profileSha256: HASH };
+    expect(build({ ...profile, profileSigners: pems.join("") }).errors).to.deep.equal({ profileSigners: "Paste at most 16 public keys." });
+  });
+
+  it("points a host with only a public address to the SSH tunnel", () => {
+    W.RELEASE.setup = true;
+    try {
+      const a = { nodeSetup: "new", nodeAddress: "203.0.113.5", chainId: "7" };
+      for (const over of [{ ...a, listenHost: "" }, { ...a, listenHost: "203.0.113.5" }, { nodeSetup: "existing", listenHost: "" }])
+        expect(build(over).errors.listenHost, JSON.stringify(over)).to.match(/If it has only a public one, choose This machine or an SSH tunnel above\.$/);
+      expect(build({ ...a, reach: "local", listenHost: "" }).config.listen.host).to.equal("127.0.0.1");
+      expect(build({ ...a, reach: "local", listenHost: "203.0.113.5" }).errors.listenHost).to.not.include("choose");
+      expect(fs.readFileSync(path.join(path.dirname(WIZARD), "index.html"), "utf8")).to.include(">This machine or an SSH tunnel</button>");
+    } finally {
+      delete W.RELEASE.setup;
+    }
+  });
+
+  it("says in the next steps which port to open, and how to keep 5.20.2 trying after a boot", () => {
+    const next = (over: Record<string, unknown> = {}) => W.plan(linux(over), { now: NOW, claimHash: HASH }).summary.find((s: any) => s.title.startsWith("Next steps")).items.join("\n");
+    expect(next({ port: "8443" })).to.include("Open port 8443 on this host for your own devices only");
+    expect(next()).to.include("https://activeledger.github.io/activeledger/dashboard/install/#the-address-is-not-there-yet-at-boot");
+    // systemd holds a low port, and loopback is always there
+    expect(next({ port: "443" })).to.include("Open port 443").and.not.include("not-there-yet");
+    for (const over of [{ listenHost: "127.0.0.1" }, { reach: "local", listenHost: "" }]) expect(next(over)).to.not.include("Open port").and.not.include("not-there-yet");
+    W.RELEASE.names = true;
+    try {
+      expect(next()).to.include("Open port 5265").and.not.include("not-there-yet");
+    } finally {
+      delete W.RELEASE.names;
+    }
+  });
+
   it("writes every error as a sentence", () => {
     W.RELEASE.setup = true;
     try {
@@ -658,6 +712,64 @@ describe("Install wizard: the command", () => {
   });
 });
 
+describe("Install wizard: what it makes for release 5.20.2", () => {
+  // The published page is stamped for 5.20.2, whose installer cannot change: its own rules, copied
+  const accept = require("./fixtures/dashboard-installer-5.20.2-rules.js");
+  const flags = { setup: true, changes: true };
+  before(() => Object.assign(W.RELEASE, flags));
+  after(() => Object.keys(flags).forEach((k) => delete W.RELEASE[k]));
+  const pem = () => crypto.generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString();
+  const pems = Array.from({ length: 17 }, pem);
+  const base = () => ({ ...W.defaults("Europe/London"), name: "York", hostnames: "node.lan", nodeAddress: "10.0.0.11", chainId: "7" });
+  const make = (over: Record<string, unknown>) => W.plan({ ...base(), ...over }, { now: NOW, claimHash: HASH });
+  const updater = { components: "both", catalogUrl: "https://releases.example/c.json", updateSigners: pems[0] };
+
+  it("passes that installer's rules", () => {
+    for (const over of [
+      {}, { reach: "local" }, { reach: "local", listenHost: "::1" }, { listenHost: "127.0.0.1" }, { listenHost: "fd00::5", addresses: "fd00::5 10.0.0.11", port: "443" },
+      { nodeSetup: "existing", listenHost: "192.168.1.10" }, { tlsMode: "files", certFile: "/etc/ssl/a.pem", keyFile: "/etc/ssl/a.key" }, { tlsMode: "files" , certFile: "/etc/ssl/a.pem", keyFile: "/etc/ssl/a.key", reach: "local" },
+      { otherNodes: Array.from({ length: 50 }, (_, i) => `10.0.1.${i + 1}:5300 ${"\u4e2d".repeat(64)}`).join("\n"), build: "51300" }, { purpose: "test", dashboardOn: false },
+      { windowPreset: "weekdays", thresholds: "two", expectHost: "york-1", expiry: "7d" }, updater, { ...updater, components: "updater" },
+      { ...updater, updateSigners: pems.slice(0, 16).join(""), updateThreshold: "16", profileUrl: "https://releases.example/p.json", profileSha256: HASH, profileSigners: pems[1] },
+    ]) {
+      const p = make(over);
+      expect(p.errors, JSON.stringify(over)).to.equal(undefined);
+      expect(() => accept(Buffer.from(p.b64, "base64").toString("utf8")), JSON.stringify(over)).to.not.throw();
+      expect(p.b64.length).to.be.at.most(65536);
+    }
+  });
+
+  it("is refused on the page whenever that installer would refuse it", () => {
+    const odd = ["", " ", "x", "X", "a b", "10.0.0.11", "010.0.0.1", "256.1.1.1", "10.0.0", "0.0.0.0", "203.0.113.5", "127.0.0.2", "::1", "0:0:0:0:0:0:0:1", "::", "FD00::5", "fd00::5", "fd00::5%eth0", "::ffff:10.0.0.1", "fd00:1:2:3:4:5:6::", "fd00::10.0.0.1", "fd00::1::2",
+      "node.lan", "Node.lan", "node.lan.", "-a", "a_b", "a".repeat(64), `${"a".repeat(60)}.`.repeat(5) + "a", "/", "/a", "/a/", "/a//b", "/a/../b", "root", "al-agent", "\u4e2d\u6587", "x".repeat(65), "x".repeat(33), "a\u0000", "a\nb",
+      "0", "1", "01", "+1", "1e3", "1.5", "2", "17", "65535", "65536", "UTC", "Mars/Base", "http://x.example/", "https://x.example/", "https://u:p@x.example/", "https://", "https://x.example/" + "a".repeat(600), "f".repeat(64), "F".repeat(64), pems[0], pems[0] + pems[0], pems.slice(0, 16).join(""), pems.join("")];
+    const full = { ...updater, windowPreset: "weekdays", tlsMode: "files", certFile: "/a/b", keyFile: "/a/c", otherNodes: "10.0.0.12", profileUrl: "https://releases.example/p.json", profileSha256: HASH, profileSigners: pems[1] };
+    let taken = 0, checked = 0;
+    for (const start of [{}, full, { ...full, reach: "local" }, { nodeSetup: "existing", listenHost: "192.168.1.10" }]) {
+      for (const field of Object.keys(base()).filter((k) => k !== "os")) for (const value of [...odd, true, false]) {
+        checked++;
+        if (typeof value === "boolean" && typeof (base() as any)[field] !== "boolean") continue;
+        const p = make({ ...start, [field]: value });
+        if (p.errors) continue;
+        taken++;
+        const said = `${field} = ${JSON.stringify(value).slice(0, 80)} on ${Object.keys(start).length ? JSON.stringify(start).slice(0, 60) : "the defaults"}`;
+        expect(() => accept(Buffer.from(p.b64, "base64").toString("utf8")), said).to.not.throw();
+      }
+    }
+    expect(checked).to.be.greaterThan(5000);
+    expect(taken).to.be.greaterThan(500);
+  });
+
+  it("the copied rules do refuse", () => {
+    const text = (change: (c: any) => void) => { const c = make({}).config; change(c); return W.canonicalJson(c); };
+    for (const [change, re] of [
+      [(c: any) => (c.name2 = 1), /unknown key config.name2/], [(c: any) => delete c.ownerLabel, /missing config.ownerLabel/], [(c: any) => (c.tls.hostnames = ["10.0.0.11"]), /not a lower-case host name/],
+      [(c: any) => (c.tls.addresses = ["FD00::5"]), /not an IP address/], [(c: any) => (c.expectHost = "10.0.0.11"), /expectHost/],
+    ] as [(c: any) => void, RegExp][]) expect(() => accept(text(change))).to.throw(re);
+    expect(() => accept(JSON.stringify(make({}).config, null, 1))).to.throw(/canonical/);
+  });
+});
+
 /** The page itself: ui.js on stand-ins for the elements of index.html, with the wizard as a release stamps it */
 const page = (release: Record<string, unknown> = {}) => {
   const dir = path.dirname(WIZARD);
@@ -781,8 +893,20 @@ describe("Install wizard: the page", () => {
     expect(p.$("more-reach").open).to.equal(false);
     filled(p);
     expect([p.$("more-reach").open, p.$("f-listenHost").placeholder]).to.deep.equal([false, "10.0.0.11"]);
+    // Seen without opening it, with the port to open
+    expect(p.$("hint-address").closest("details")).to.equal(null);
+    expect(p.$("hint-address").textContent).to.include("will listen on 10.0.0.11, the node's address. It must be an address of this host");
+    p.type("port", "8443");
+    expect(p.$("hint-reach").textContent).to.include("Open port 8443 on this host");
+    p.type("listenHost", "10.0.0.99");
+    expect(p.$("hint-address").textContent).to.equal("The dashboard will listen on 10.0.0.99. It must be an address of this host.");
+    p.type("listenHost", "");
+    p.choose("reach", "local");
+    expect([p.$("hint-address").textContent, p.$("hint-reach").textContent.includes("Open port")]).to.deep.equal(["", false]);
+    p.choose("reach", "network");
     p.choose("nodeSetup", "existing");
     expect(p.$("more-reach").open).to.equal(true);
+    expect(p.$("hint-address").textContent).to.equal("");
     p.choose("nodeSetup", "new");
     p.type("build", "1");
     expect(p.$("f-build").closest("details").open).to.equal(false);

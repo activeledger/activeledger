@@ -90,9 +90,6 @@
     $("hint-folder").textContent = fresh
       ? "The folder must exist and belong to the node user. The engine must be installed (npm install -g @activeledger/activeledger); the node need not have run."
       : "The folder holding the node's config.json and .identity. The node must be installed and run once first.";
-    $("hint-reach").textContent = answers.reach === "local"
-      ? "The dashboard answers on this host only, without HTTPS. From another machine, open an SSH tunnel first."
-      : "The dashboard answers on this host's private address, over HTTPS.";
     $("hint-tls").textContent = answers.tlsMode === "files"
       ? "Your own certificate and key, for example from your company CA. The agent reads them."
       : "The agent makes its own CA and certificate. You trust the CA once on each device.";
@@ -104,6 +101,10 @@
     var follows = W.listenAddress(Object.assign({}, answers, { listenHost: "" }));
     $("f-listenHost").placeholder = follows || "192.168.1.10";
     $("hint-listen").textContent = (follows ? "Empty: " + follows + ". " : "") + (answers.reach === "local" ? "" : "A private address of this host, or ") + "127.0.0.1 or ::1. Ports below 1024 use a systemd socket.";
+    $("hint-reach").textContent = answers.reach === "local"
+      ? "The dashboard answers on this host only, without HTTPS. From another machine, open an SSH tunnel first."
+      : "The dashboard answers on this host's private address, over HTTPS. " + W.openPort(answers.port);
+    $("hint-address").textContent = W.listenNote(answers);
     if (W.listenNeeded(answers)) $("more-reach").open = true;
     var warning = W.loopbackWarning(answers);
     $("note-loopback").hidden = !warning;

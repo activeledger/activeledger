@@ -216,10 +216,16 @@
 
   // ---------- checks ----------
 
+  /** As many keys as an installer takes in one list */
+  var MAX_SIGNERS = 16;
+  var LOCAL_CHOICE = "This machine or an SSH tunnel";
+  var LATE_ADDRESS_GUIDE = "https://activeledger.github.io/activeledger/dashboard/install/#the-address-is-not-there-yet-at-boot";
+
   var LABEL_RE = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 
+  /** A name, not an address: an address in four parts is refused, as the installers do */
   function isHostname(s) {
-    if (typeof s !== "string" || s.length < 1 || s.length > 253) return false;
+    if (typeof s !== "string" || s.length < 1 || s.length > 253 || parseIPv4(s)) return false;
     return s.split(".").every(function (l) { return LABEL_RE.test(l); });
   }
 
@@ -270,8 +276,9 @@
     return out;
   }
 
+  /** As the installers take it: an IPv6 address in lower case only */
   function isIP(s) {
-    return !!(parseIPv4(s) || parseIPv6(s));
+    return !!(parseIPv4(s) || parseIPv6(s)) && s === s.toLowerCase();
   }
 
   function isLoopback(s) {
@@ -286,8 +293,7 @@
       return v4[0] === 10 || (v4[0] === 172 && v4[1] >= 16 && v4[1] <= 31) || (v4[0] === 192 && v4[1] === 168) ||
         (v4[0] === 100 && v4[1] >= 64 && v4[1] <= 127);
     }
-    var v6 = parseIPv6(s);
-    return !!v6 && (v6[0] & 0xfe) === 0xfc;
+    return isIP(s) && (parseIPv6(s)[0] & 0xfe) === 0xfc;
   }
 
   /** Absolute Unix path: plain characters, no empty, . or .. segment, no trailing slash, not / */
@@ -543,11 +549,38 @@
     return !listenAddress(a) && !(RELEASE.setup && a.nodeSetup === "new" && !isNodeAddress(a.nodeAddress));
   }
 
+  /** What the owner must do for other devices to connect */
+  function openPort(port) {
+    return "Open port " + port + " on this host for your own devices only, where the firewall can limit it.";
+  }
+
+  /** Where the dashboard will listen, for the page to show beside the choice; "" on this host only or when it is not known */
+  function listenNote(a) {
+    var listen = listenAddress(a);
+    if (a.reach !== "network" || !isListenHost(listen) || isLoopback(listen)) return "";
+    return "The dashboard will listen on " + listen + (a.listenHost ? "" : ", the node's address") + ". It must be an address of this host" + (a.listenHost ? "." : ": if the host has another one, enter that under More options.");
+  }
+
   /** Opened from other devices, yet listening where only this host can connect */
   function loopbackWarning(a) {
     return a.reach === "network" && isLoopback(listenAddress(a))
       ? "Only programs on this host can reach " + listenAddress(a) + ". Use it only with a proxy on this host that passes the HTTPS connection on to the agent. Otherwise no other device can open the dashboard."
       : "";
+  }
+
+  /** A sentence for an address in upper case, which the installers refuse; "" for anything else */
+  function upperCase(s) {
+    return parseIPv6(s) && !isIP(s) ? "Write the IPv6 address in lower case: " + s.toLowerCase() + "." : "";
+  }
+
+  /** Something a browser reads as an address and not as a name: IPv6, or a last part that is a number */
+  function looksLikeAddress(s) {
+    return !!parseIPv6(s) || /(^|\.)([0-9]+|0x[0-9a-f]*)$/i.test(s);
+  }
+
+  /** The agent itself opens an address that may not be there yet when the host starts. Below 1024 systemd opens it */
+  function lateAddress(config) {
+    return !isLoopback(config.listen.host) && config.listen.port >= 1024;
   }
 
   function signerBlock(text, threshold, prefix, field, errors) {
@@ -558,6 +591,10 @@
     }
     if (!parsed.keys.length) {
       errors[field + "Signers"] = "Paste at least one signer's public key, in PEM form.";
+      return null;
+    }
+    if (parsed.keys.length > MAX_SIGNERS) {
+      errors[field + "Signers"] = "Paste at most " + MAX_SIGNERS + " public keys.";
       return null;
     }
     var seen = {};
@@ -608,10 +645,11 @@
     if (!local && a.reach !== "network") errors.reach = "Choose where you will open the dashboard.";
     var mode = local ? "off" : a.tlsMode;
     var hostnames = local ? [] : list(a.hostnames), addresses = local ? [] : list(a.addresses);
-    var badHost = hostnames.filter(function (h) { return !isHostname(h); })[0];
-    if (badHost !== undefined) errors.hostnames = "This is not a host name: " + badHost.slice(0, 40) + ". Use lower-case letters, digits, - and dots.";
+    var badHost = hostnames.filter(function (h) { return !isHostname(h) || looksLikeAddress(h); })[0];
+    if (badHost !== undefined && looksLikeAddress(badHost)) errors.hostnames = badHost.slice(0, 45) + " is an address, not a host name. Enter a name here, such as node.lan, and put addresses in the field below.";
+    else if (badHost !== undefined) errors.hostnames = "This is not a host name: " + badHost.slice(0, 40) + ". Use lower-case letters, digits, - and dots.";
     var badAddr = addresses.filter(function (x) { return !isIP(x); })[0];
-    if (badAddr !== undefined) errors.addresses = "This is not an IPv4 or IPv6 address: " + badAddr.slice(0, 40) + ".";
+    if (badAddr !== undefined) errors.addresses = upperCase(badAddr) || "This is not an IPv4 or IPv6 address: " + badAddr.slice(0, 40) + ".";
     if (hostnames.length > 20) errors.hostnames = "List at most 20 host names.";
     if (addresses.length > 20) errors.addresses = "List at most 20 addresses.";
     if (new Set(hostnames).size !== hostnames.length) errors.hostnames = "A host name is listed twice.";
@@ -625,9 +663,12 @@
     }
 
     var listen = listenAddress(a);
-    if (listenNeeded(a)) errors.listenHost = "Enter this host's private address, such as 192.168.1.10, so that your other devices can reach the dashboard.";
+    if (listenNeeded(a)) errors.listenHost = "Enter this host's private address, such as 192.168.1.10, so that your other devices can reach the dashboard. If it has only a public one, choose " + LOCAL_CHOICE + " above.";
     // Still to follow from the node's address, which has its own error
-    else if (listen && !isListenHost(listen)) errors.listenHost = "Enter a private address of this host (10.x, 172.16-31.x, 192.168.x, 100.64-127.x or fc00::/7), or 127.0.0.1 or ::1.";
+    else if (listen && !isListenHost(listen)) {
+      errors.listenHost = upperCase(listen) || "Enter a private address of this host (10.x, 172.16-31.x, 192.168.x, 100.64-127.x or fc00::/7), or 127.0.0.1 or ::1." +
+        (local ? "" : " If it has only a public one, choose " + LOCAL_CHOICE + " above.");
+    }
     else if (local && !isLoopback(listen)) errors.listenHost = "For this machine or an SSH tunnel, leave this empty or enter 127.0.0.1 or ::1.";
     var port = intIn(a.port, 1, 65535);
     if (port === null) errors.port = "Enter the dashboard's port: a whole number from 1 to 65535.";
@@ -659,7 +700,8 @@
       else if (a.nodeSetup !== "existing") errors.nodeSetup = "Choose whether to set the node up.";
     }
 
-    if (a.expectHost && !isHostname(a.expectHost)) errors.expectHost = "Leave this empty, or enter the host's name in lower case.";
+    if (parseIPv4(a.expectHost) || parseIPv6(a.expectHost)) errors.expectHost = "Enter the host's name, not its address, or leave this empty.";
+    else if (a.expectHost && !isHostname(a.expectHost)) errors.expectHost = "Leave this empty, or enter the host's name in lower case.";
     if (typeof a.dryRun !== "boolean") errors.dryRun = "Choose whether this is a dry run.";
     var expires;
     if (!Object.prototype.hasOwnProperty.call(EXPIRY, a.expiry)) errors.expiry = "Choose 1 hour, 24 hours or 7 days.";
@@ -851,13 +893,15 @@
           : "Claim at https://" + config.tls.hostnames[0] + ":" + config.listen.port + "/ with the claim code. " + config.tls.hostnames[0] + (isLoopback(config.listen.host)
             ? " must lead to the proxy on this host: the agent itself answers only on " + config.listen.host + "."
             : " must lead to " + config.listen.host + " on your devices."));
+        if (!isLoopback(config.listen.host)) next.push(openPort(config.listen.port));
+        if (!RELEASE.names && lateAddress(config)) next.push("The service of installer " + v + " can stay stopped after a restart of the host, when it starts before " + config.listen.host + " is there. Add the few lines from the guide once: " + LATE_ADDRESS_GUIDE);
         if (config.tls.mode === "local-ca") next.push("Trust the agent's CA on each device after comparing its fingerprint with tls-info on the host.");
       }
       if (setup && setup.waiting) next.push("Add the public key of each other node with activeledger config apply --local. The node does not start until every one is in.");
       if (setup) next.push("Start the node.");
       if (agent && RELEASE.changes) next.push("To change neighbours and settings from the dashboard, pin who may approve in config-policy.json and give those owners the config role.");
       if (!setup || !setup.dashboard) next.push("Set \"dashboard\": {\"enabled\": true, \"agentShare\": \"" + VARLIB + "/agent-share\"} in the node's config.json yourself.");
-      add("Next steps (printed at the end)", next);
+      add("Next steps", next);
       add("It will not", [
         setup ? "Write the node's config.json itself (the node's own command does, as its user), or touch its key or its data." : "Edit the node's config.json, its key or its data.",
         "Start, stop or restart the node.",
@@ -949,6 +993,8 @@
     listenAddress: listenAddress,
     listenNeeded: listenNeeded,
     loopbackWarning: loopbackWarning,
+    listenNote: listenNote,
+    openPort: openPort,
     summary: summary,
     overview: overview,
     plan: plan,

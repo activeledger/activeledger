@@ -95,8 +95,10 @@ if ($exp -gt $now.AddDays(30)) { Fail 'this config expires more than 30 days ahe
 
 # Host name: the full name or its first label, case-insensitive
 $hostRe = '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$'
+# An address in four parts passes $hostRe, but is not a name
+$ipv4Re = '^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$'
 if ($c.expectHost -ne '') {
-  if ($c.expectHost -cnotmatch $hostRe -or $c.expectHost.Length -gt 253) { Fail 'expectHost is not a lower-case host name' }
+  if ($c.expectHost -cmatch $ipv4Re -or $c.expectHost -cnotmatch $hostRe -or $c.expectHost.Length -gt 253) { Fail 'expectHost is not a lower-case host name' }
   $h = ([Net.Dns]::GetHostName()).ToLowerInvariant()
   if ($h -ne $c.expectHost -and $h.Split('.')[0] -ne $c.expectHost) { Fail "this config is for host $($c.expectHost), this host is $h" }
 }
@@ -115,9 +117,16 @@ $listenHost = [string]$c.listen.host
 $loop = ($listenHost -eq '127.0.0.1' -or $listenHost -eq '::1')
 $private = $listenHost -match '^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)' -or $listenHost -match '^f[cd][0-9a-f]{0,2}:'
 if (-not ($loop -or $private)) { Fail 'listen.host must be 127.0.0.1, ::1 or a private address' }
+# Asked before anything is written: the agent cannot start on an address the host does not have
+if ($wantAgent -and -not $loop) {
+  $want = $null
+  if (-not [Net.IPAddress]::TryParse($listenHost, [ref]$want)) { Fail 'listen.host is not an IP address' }
+  $here = @([Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() | ForEach-Object { $_.GetIPProperties().UnicastAddresses } | ForEach-Object { $_.Address })
+  if (@($here | Where-Object { $_.Equals($want) }).Count -eq 0) { Fail "listen.host $listenHost is not an address of this host now: make a new command in the wizard with one that is" }
+}
 $mode = [string]$c.tls.mode
 if (@('off', 'local-ca', 'self-signed', 'files') -cnotcontains $mode) { Fail 'tls.mode must be off, local-ca, self-signed or files' }
-foreach ($hn in @($c.tls.hostnames)) { if ($hn -cnotmatch $hostRe) { Fail 'tls.hostnames holds a name that is not a lower-case host name' } }
+foreach ($hn in @($c.tls.hostnames)) { if ($hn -cmatch $ipv4Re -or $hn -cnotmatch $hostRe) { Fail 'tls.hostnames holds a name that is not a lower-case host name' } }
 if ($mode -eq 'off' -and -not $loop) { Fail 'with tls off the agent must listen on 127.0.0.1 or ::1' }
 if ($mode -ne 'off' -and @($c.tls.hostnames).Count -lt 1) { Fail 'tls needs at least one host name' }
 if (@('one', 'two') -cnotcontains $c.thresholds) { Fail 'thresholds must be one or two' }

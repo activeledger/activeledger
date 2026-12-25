@@ -164,7 +164,9 @@ To keep it running, use a systemd unit. This is an example to adapt, not a teste
 # /etc/systemd/system/activeagent.service
 [Unit]
 Description=Activeledger node agent
+Wants=network-online.target
 After=network-online.target
+StartLimitIntervalSec=0
 
 [Service]
 User=al-agent
@@ -176,10 +178,13 @@ ProtectSystem=strict
 ReadWritePaths=/var/lib/activeledger/node/agent /var/lib/activeledger/agent-share
 PrivateTmp=yes
 Restart=on-failure
+RestartSec=5
 
 [Install]
 WantedBy=multi-user.target
 ```
+
+The agent exits when its listen address is not on the host yet, as can happen while the host starts. `Wants=` makes systemd wait for the network, and `RestartSec=5` with `StartLimitIntervalSec=0` makes it try again every 5 seconds without giving up.
 
 `<path to activeagent>` is the result of `command -v activeagent`. A systemd unit needs the full path, and `/usr/bin/activeagent` may not be where npm put it.
 

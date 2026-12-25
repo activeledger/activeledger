@@ -36,12 +36,12 @@ The page checks each answer when you leave its field. Beside the form (below it 
 | Build level (More options) | Optional, for a node that joins a network that is already running: the `build` in that network's nodes' `config.json`, from 40000 to the default of the node's release. Blank leaves `build` as it is in the node's `config.json`, which for a new node is the default. See [Builds](../operate/nodes.md#builds) |
 | Turn the dashboard on in the node | On by default. Sets `dashboard.enabled` (and `dashboard.agentShare` with the updater) |
 | Agent, Updater or Both | What to install. The agent serves the dashboard; the updater installs approved releases |
-| Where will you open the dashboard? | **Other devices on my network** (the default): HTTPS, on this host's private address. **This machine or an SSH tunnel**: plain HTTP on `127.0.0.1`, which only this host can reach |
+| Where will you open the dashboard? | **Other devices on my network** (the default): HTTPS, on this host's private address. The page shows which, and it must be an address of this host. Open the dashboard's port (5265, or the one you chose) on the host, for your own devices only where the firewall can limit it. **This machine or an SSH tunnel**: plain HTTP on `127.0.0.1`, which only this host can reach and which needs no open port. Choose this when the host has only a public address |
 | HTTPS certificate | For other devices: **Local CA** (the agent's own CA, trusted once on each device) or **Certificate files** (your own certificate and key). See [HTTPS from the agent](remote.md#https-from-the-agent) |
-| Host names, IP addresses | For other devices: the names and addresses the certificate is for. At least one host name, up to 20 of each. You sign in at the first name, so it must lead to this host on your network |
+| Host names, IP addresses | For other devices: the names and addresses the certificate is for. At least one host name, up to 20 of each. An address is not taken as a host name, and IPv6 addresses are written in lower case. You sign in at the first name, so it must lead to this host on your network |
 | Listen address, Port (More options) | Empty: the node's address given above, or `127.0.0.1` for this machine. The page asks for a private address of this host (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7) when the node is already set up or its address is not a private one. `127.0.0.1` or `::1` with HTTPS is for a proxy on this host that passes the HTTPS connection on to the agent; the page warns that no other device can connect without one. Ports below 1024 use a systemd socket |
 | Approvals | **One owner** or **Two owners** for updates, rollbacks, build raises and config changes; and when changes may be approved: any time, Mon-Fri 09-17 or Tue-Thu 09-16 in a time zone. See [Approvals](signin.md#approvals) |
-| Updates | With the updater only: the release catalog URL, the release signers' public keys (PEM) and how many signatures are needed; whether the engine's first install may come through the updater |
+| Updates | With the updater only: the release catalog URL, the release signers' public keys (PEM, at most 16) and how many signatures are needed; whether the engine's first install may come through the updater |
 | Operator profile | Optional, with the updater: a profile URL, its sha256 and its signers |
 | Run only on the host called (More options) | Optional. The installer refuses to run on a host with another name (the full name or its first label, any case) |
 | Expires | 1 hour, 24 hours (default) or 7 days. The installer refuses the command after that. It never accepts more than 30 days |
@@ -71,9 +71,9 @@ The installer then:
 
 1. Decodes the configuration and compares its sha256 with `--config-sha256`; a mismatch is refused.
 2. Prints `config sha256 <hex>` first.
-3. Checks Node.js 24 or later, every field, the release version, the expiry, the host name, the node folder and the node user.
+3. Checks Node.js 24 or later, every field, the release version, the expiry, the host name, the node folder and the node user. *From the release after 5.20.2* also that the listen address is on this host, before it changes anything.
 4. Prints each action as `+ <time> <action>`, and appends it to `/var/log/activeledger-dashboard-install.log` (root, 0600).
-5. Ends with the next steps (below).
+5. Ends with the next steps (below). *From the release after 5.20.2* it first checks for a few seconds that the agent keeps running. If it does not, the installer says so at the end, with the command that shows why, and exits with status 1.
 
 Until a release stamps them, the page shows "No installer release yet" and the command is a preview: its expected sha256 is all zeros and never matches, and an unstamped installer refuses a real run.
 
@@ -179,6 +179,29 @@ The installer prints these steps:
 1. For a node that was already set up, or with **Turn the dashboard on** off: in the node's `config.json`, as the node user, set `"dashboard": {"enabled": true}` (with the updater, and from 5.19.0 always: `{"enabled": true, "agentShare": "/var/lib/activeledger/agent-share"}`) and restart the node.
 2. With a local CA: export the CA and install it on each device you sign in from, and compare its fingerprint with the one `tls-info` printed. See [Install the CA on a device](remote.md#install-the-ca-on-a-device).
 3. Open `https://<first host name>:<port>/` (with HTTPS off: an SSH tunnel to `http://localhost:<port>/`) and claim the node with the claim code you wrote down and a name for the device you use. See [Claim the node](signin.md#claim-the-node-the-first-owner).
+
+For other devices to connect, open the dashboard's port (5265, or the one you chose) on the host, for your own devices only where the firewall can limit it. The installer does not change the firewall. The node's own ports are separate.
+
+### The address is not there yet at boot
+
+The agent exits when its listen address is not on the host yet. The unit that installer 5.20.2 and earlier write then stops trying after a few quick attempts, so the dashboard can stay down after the host restarts. *From the release after 5.20.2* the unit waits for the network and tries again every 5 seconds.
+
+With 5.20.2 or earlier, when the dashboard listens on another address than `127.0.0.1` or `::1`, add this once:
+
+```bash
+sudo mkdir -p /etc/systemd/system/activeagent.service.d
+sudo tee /etc/systemd/system/activeagent.service.d/network.conf >/dev/null <<'EOF'
+[Unit]
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+RestartSec=5
+EOF
+sudo systemctl daemon-reload
+```
+
+It takes effect at the next start. A port below 1024 does not need it: systemd holds that port, and its socket unit opens it before the address is there. The installer did not make this file, so `--uninstall` leaves it: remove the folder `activeagent.service.d` yourself.
 
 To change neighbours and settings from the dashboard, also pin who may approve and give owners the `config` role: see [Neighbours and settings](neighbours.md#set-it-up). A re-run of the installer keeps the `approvers` and `actionWindows` of `config-policy.json` (and `agentUser` and `breakGlass` if you set them). For each threshold, and for `cancelSeconds`, it keeps the stricter of what the file says and what you chose now, so a re-run can raise one but never lower it: to lower one, edit the file as root. When the thresholds, cancel time or action windows differ from what you chose, it warns and names them; make `agent.json` and `config-policy.json` say the same. When the file cannot be read it stops before it changes anything.
 

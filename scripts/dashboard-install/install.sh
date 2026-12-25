@@ -672,6 +672,12 @@ if (c.expectHost !== "") {
   const h = os.hostname().toLowerCase();
   if (h !== c.expectHost && h.split(".")[0] !== c.expectHost) fail(`this config is for host ${c.expectHost}, this host is ${h}`);
 }
+// Asked before anything is changed: the agent cannot start on an address the host does not have
+if (wantAgent && !loopback(c.listen.host)) {
+  const same = (s) => (v6words(s) || [s]).join(",");
+  const here = Object.values(os.networkInterfaces()).flat().map((i) => i.address.toLowerCase());
+  if (!here.some((a) => same(a) === same(c.listen.host))) fail(`listen.host ${c.listen.host} is not an address of this host now (it has ${here.filter((a) => privateIp(a)).join(", ") || "no private address"}): make a new command in the wizard with one of them as the listen address, under More options`);
+}
 const run = (cmd, args) => { try { return cp.execFileSync(cmd, args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(); } catch { return null; } };
 const at = (p) => prefix + p;
 const check = (p, what, needDir) => {
@@ -737,12 +743,14 @@ if (wantAgent) {
   out("config-policy.json", json({ v: 1, approvals: policy }));
   out("activeagent.service", [
     "[Unit]", "Description=Activeledger node agent",
-    ...(lowPort ? ["Requires=activeagent.socket", "After=network-online.target activeagent.socket"] : ["After=network-online.target"]),
+    ...(lowPort ? ["Requires=activeagent.socket"] : []), "Wants=network-online.target", `After=network-online.target${lowPort ? " activeagent.socket" : ""}`,
+    // Tried again until its address is there, however long that takes after a boot
+    "StartLimitIntervalSec=0",
     "", "[Service]", "User=al-agent", "Group=al-agent",
     `ExecStart=${nodeBin} ${agentJs} start --config /etc/activeledger/agent.json`,
     "NoNewPrivileges=yes", "CapabilityBoundingSet=", "ProtectSystem=strict",
     `ReadWritePaths=${c.nodeDir}/agent /var/lib/activeledger/agent-share`,
-    "PrivateTmp=yes", "Restart=on-failure", "", "[Install]", "WantedBy=multi-user.target", ""].join("\n"));
+    "PrivateTmp=yes", "Restart=on-failure", "RestartSec=5", "", "[Install]", "WantedBy=multi-user.target", ""].join("\n"));
   if (lowPort) out("activeagent.socket", ["[Unit]", "Description=Activeledger node agent, HTTPS socket", "", "[Socket]", `ListenStream=${hostPort}`, "FreeBind=yes", "", "[Install]", "WantedBy=sockets.target", ""].join("\n"));
 }
 if (wantUpdater) {
@@ -783,7 +791,7 @@ if (wantAgent) {
   if (tlsOn) {
     if (c.tls.mode === "local-ca") add("Trust the agent's CA on each device you sign in from: export it with\n   sudo -u al-agent activeagent tls-ca-export --config /etc/activeledger/agent.json --format mobileconfig|der|pem --out <file>\n   move it by a channel you control, and before you trust it compare its SHA-256 fingerprint with the\n   'CA SHA-256 fingerprint' line of tls-info (printed below). See the guide: Reaching it from another device.");
     if (c.tls.mode === "self-signed") add("The browser will warn. Before you go on, compare the certificate's SHA-256 fingerprint in the browser's own\n   details with the one tls-info prints below. Use this only on a network you control.");
-    add(`Open https://${h0}${port === 443 ? "" : ":" + port}/ and claim the node with the claim code you wrote down from the wizard.\n   ${h0} must resolve to this host on your network.`);
+    add(`Open https://${h0}${port === 443 ? "" : ":" + port}/ and claim the node with the claim code you wrote down from the wizard.\n   ${h0} must resolve to this host on your network.${loopback(host) ? "" : `\n   Open port ${port} on this host for your own devices only, where the firewall can limit it.`}`);
   } else {
     add(`From your own machine: ssh -L ${port}:${v6words(host) ? `[${host}]` : host}:${port} <this host>\n   then open http://localhost:${port}/ and claim the node with the claim code you wrote down from the wizard.`);
   }
@@ -1100,6 +1108,18 @@ if [ "$WANT_AGENT" = 1 ]; then
     fi
   done
 fi
+# An agent that stops at once is active for a moment and then waits to be
+# started again, so it must be seen running three times, a second apart
+AGENT_DOWN=0
+if [ "$WANT_AGENT" = 1 ] && [ "$DRY" = 0 ]; then
+  i=0; up=0
+  while [ "$up" -lt 3 ] && [ "$i" -lt 15 ]; do
+    i=$((i + 1))
+    sleep 1
+    if systemctl is-active --quiet activeagent.service 2>/dev/null; then up=$((up + 1)); else up=0; fi
+  done
+  [ "$up" -ge 3 ] || AGENT_DOWN=1
+fi
 [ "$WANT_UPDATER" = 0 ] || say "The updater's unit is installed and not enabled: see the next steps."
 
 if [ "$WANT_AGENT" = 1 ] && [ "$TLS_ON" = 1 ]; then
@@ -1119,5 +1139,9 @@ fi
 say ""
 cat "$S/next-steps.txt"
 say "config sha256 $got, expires $EXPIRES"
+if [ "$AGENT_DOWN" = 1 ]; then
+  logline "+ $(ts) install done, but activeagent.service does not stay running"
+  die "everything is installed, but activeagent.service does not stay running. See why with: sudo journalctl -u activeagent -n 30. Correct it, then: sudo systemctl restart activeagent"
+fi
 if [ "$DRY" = 1 ]; then say "Dry run done: nothing was changed."; elif [ "$CHANGED" = 0 ]; then say "Everything was already in place: nothing changed."; fi
 logline "+ $(ts) install done"

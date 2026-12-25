@@ -71,6 +71,17 @@ describe("Node agent sign-in page script", () => {
     expect(what()).to.not.include("<dt>Node</dt>");
   });
 
+  it("takes the node's name off the page on Sign out, also when the agent does not answer", async () => {
+    for (const fetch of [async () => ({ status: 200, json: async () => ({}) }), async () => { throw new Error("network"); }]) {
+      const { els, ctx } = page();
+      const did: string[] = [];
+      Object.assign(ctx, { fetch, sessionMode: true, signedOut: () => did.push("signed out"), showNodeName: (n: string) => did.push(`name "${n}"`), refresh: async () => void did.push("refresh") });
+      await els.signout.handlers.click();
+      expect(did).to.deep.equal(["signed out", 'name ""', "refresh"]);
+      expect(ctx.sessionMode).to.equal(false);
+    }
+  });
+
   it("takes an invite link from the address, and a malformed one as it is", () => {
     const ok = page("#invite=abc%2Bdef");
     expect(ok.els["invite-code"].value).to.equal("abc+def");
