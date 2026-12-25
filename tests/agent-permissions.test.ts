@@ -351,6 +351,8 @@ describe("Node agent owner roles and invites", () => {
     });
 
     it("refuses invite hours outside 1 to 24 and roles it does not know", async () => {
+      const made = (agent as any).login.createInvite("tablet", ["read"], "ap_x", "k", ["k"]);
+      expect((Date.parse(made.expiresAt) - Date.now()) / 3600_000).to.be.closeTo(8, 0.1);
       for (const params of [{ hours: 0 }, { hours: 25 }, { hours: 1.5 }, { roles: ["root"] }]) {
         const r = await call("/o/approve/begin", { body: { action: "owner.invite", target: "x", params }, cookie: rootCookie });
         expect(r.status, JSON.stringify(params)).to.equal(400);

@@ -6,7 +6,7 @@
 // approveDialog, hasRole, sessionMode and authInfo (login.js).
 "use strict";
 
-const nb = { timer: null, data: null, form: null, session: 0 };
+const nb = { timer: null, data: null, form: null, session: 0, said: null };
 const SETTING_TEXT = {
   debug: "Debug logging",
   "autostart.restore": "Start the restore process with the node",
@@ -44,6 +44,19 @@ const nbVotes = (q) => `${q.needed} of ${q.nodes}`;
 const nbMsg = (text, tone) => {
   $("nb-msg").textContent = text || "";
   $("nb-msg").className = tone || "muted";
+  nb.said = null;
+};
+/** What is wrong with the form, beside its buttons, or under the field it is about */
+const formMsg = (text, tone, field) => {
+  for (const id of ["nb-host", "nb-port", "nb-entry"]) {
+    $(`${id}-err`).hidden = field !== id;
+    $(`${id}-err`).textContent = field === id ? text : "";
+    if (field === id) $(id).setAttribute("aria-invalid", "true");
+    else $(id).removeAttribute("aria-invalid");
+  }
+  $("nb-form-msg").textContent = field ? "" : text || "";
+  $("nb-form-msg").className = tone || "muted";
+  if (field) $(field).focus();
 };
 
 const nbRow = (n, asserted) => {
@@ -88,11 +101,15 @@ const nbRefresh = async () => {
   if (session !== nb.session) return;
   const d = r.status === 200 ? r.body : null;
   nb.data = d;
+  // Said about a change that is no longer as it was then
+  if (nb.said && d?.changes?.find((c) => c.id === nb.said.id)?.stage !== nb.said.stage) nbMsg("");
   const usable = !!d?.enabled && Array.isArray(d.neighbours);
+  // This owner's own draft is in its dialog only
+  const changes = (d?.changes || []).filter((c) => !c.draft);
   $("nb-why").hidden = usable && !d.problem;
   $("nb-why").textContent = usable ? `Approved changes cannot be handed to the host: ${d.problem}` : d?.reason || r.body?.error || "The node's list cannot be read.";
   $("nb-list-card").hidden = $("nb-settings-card").hidden = !usable;
-  $("nb-changes").innerHTML = usable && d.changes.length ? d.changes.map(nbChange).join("") : `<li class="muted appr">No changes proposed.</li>`;
+  $("nb-changes").innerHTML = usable && changes.length ? changes.map(nbChange).join("") : `<li class="muted appr">No changes proposed.</li>`;
   if (usable) {
     $("nb-votes").hidden = !d.quorum;
     $("nb-votes").textContent = d.quorum ? `${nbVotes(d.quorum)} needed to agree` : "";
@@ -133,41 +150,64 @@ function neighboursClear() {
   for (const id of ["nb-rows", "nb-changes", "nb-settings", "approve-what", "approve-notes"]) $(id).innerHTML = "";
   for (const id of ["nb-form-h", "nb-votes", "nb-why"]) $(id).textContent = "";
   nbMsg("");
+  formMsg("");
 }
 
-/** Asks for the passkey approval of a change that is proposed, or another owner's (`approvalId`), with its operations shown */
-const approveChange = async (id, approvalId) => {
+/**
+ * Asks for the passkey approval of a change that is proposed, or another
+ * owner's (`approvalId`), with its operations shown. A change this page just
+ * drafted (`draft`) is taken back when the dialog is cancelled. Resolves
+ * with whether the change stays.
+ */
+const approveChange = async (id, approvalId, draft) => {
   if (!nb.data?.changes.some((x) => x.id === id)) await nbRefresh();
   const c = nb.data?.changes.find((x) => x.id === id);
-  if (!c) return;
+  if (!c) return false;
   const session = nb.session;
   const a = await approveDialog({
     id: approvalId,
+    leave: draft,
     action: "config.change",
     target: id,
     params: { sha256: c.sha256 },
     title: c.neighbours ? "Approve: change this node's neighbours" : "Approve: change this node's settings",
     change: c.ops.map(opText).join("; "),
-    risk: c.neighbours && c.after ? `Votes needed: ${nbVotes(nb.data.quorum)} now, ${nbVotes(c.after)} after. Compare each key hash with that node's owner by another channel.` : "Takes effect when the node restarts.",
+    risk: c.neighbours && c.after ? `Votes needed: ${nbVotes(nb.data.quorum)} now, ${nbVotes(c.after)} after.${c.ops.some((o) => o.identity || o.attest) ? " Compare each key hash with that node's owner by another channel." : ""}` : "Takes effect when the node restarts.",
     undo: "Propose the reverse change, or run activeledger config rollback on the host.",
   });
-  if (session !== nb.session) return;
-  if (a) nbMsg(a.state === "approved" ? "Approved. See the change below for the command to run on the host." : "Approved by you. Another owner with the approve role must approve it too.", "ok");
+  if (session !== nb.session) return false;
+  if (draft && (!a || a === "left")) {
+    const r = await postJson(a ? "/o/config/propose" : "/o/config/cancel", { id });
+    if (session !== nb.session) return false;
+    // Not there any more (dropped after its time, or at a restart) is what Cancel asks for
+    const done = r.status === 200 || (!a && r.status === 404);
+    if (!done) nbMsg(r.body.error || `Refused (${r.status})`, "err");
+    else nbMsg(a ? "Left for another owner: it is under Changes for 24 hours." : "Cancelled: nothing was proposed.", a ? "ok" : "");
+    await nbRefresh();
+    return !!a && done;
+  }
+  if (a) {
+    const wait = Date.parse(a.applyAfter) > Date.now();
+    nbMsg(a.state !== "approved" ? "Approved by you. Another owner with the approve role must approve it too." : wait ? `Approved. The command to run on the host is shown below after ${new Date(a.applyAfter).toLocaleTimeString()}, when the cancel window ends.` : "Approved. See the change below for the command to run on the host.", "ok");
+  }
   await nbRefresh();
+  if (a?.state) nb.said = { id, stage: nb.data?.changes.find((x) => x.id === id)?.stage };
+  return !!a;
 };
-const proposeOps = async (ops) => {
-  nbMsg("Checking the change…");
+/** Drafts a change and asks for its approval; `say` shows what is wrong with it. Resolves with whether it stays */
+const proposeOps = async (ops, say = nbMsg) => {
+  say("Checking the change…");
   const session = nb.session;
-  const r = await postJson("/o/config/propose", { base: nb.data?.base, ops });
+  const r = await postJson("/o/config/propose", { base: nb.data?.base, ops, draft: true });
   if (session !== nb.session) return false;
   if (r.status !== 200) {
-    nbMsg(r.body.error || `Refused (${r.status})`, "err");
+    const why = (r.body.error || `Refused (${r.status})`).replace(/^operation \d+: /, "");
+    say(why[0].toUpperCase() + why.slice(1), "err");
     return false;
   }
-  nbMsg("");
+  say("");
   await nbRefresh();
-  await approveChange(r.body.id);
-  return true;
+  return approveChange(r.body.id, undefined, true);
 };
 
 /**
@@ -186,25 +226,39 @@ const readEntry = (text) => {
   const key = (k) => ({ type: String(k.type), public: String(k.public) });
   return { host: String(e.host), port: String(e.port), identity: key(e.identity), ...(e.attest?.public ? { attest: key(e.attest) } : {}) };
 };
+/** An error about one field of the form */
+const fieldError = (field, text) => Object.assign(new Error(text), { field });
+/** What the agent takes as an address, checked here so the error is at its field */
+const checkAddress = ({ host, port }, fromEntry) => {
+  if (!/^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/.test(host) || host === "0.0.0.0") throw fieldError(fromEntry ? "nb-entry" : "nb-host", `${fromEntry ? "The entry's address is not usable: it must be" : "Enter"} an IPv4 address, such as 10.0.0.12. Names and IPv6 cannot be used for a node yet.`);
+  if (!/^[1-9]\d{0,4}$/.test(port) || Number(port) < 2 || Number(port) > 65534) throw fieldError(fromEntry ? "nb-entry" : "nb-port", "The port must be a whole number from 2 to 65534.");
+};
 /** The operations the form asks for */
 const formOps = (form, v) => {
-  const entry = v.entry ? readEntry(v.entry) : null;
+  let entry = null;
+  try {
+    entry = v.entry ? readEntry(v.entry) : null;
+  } catch (e) {
+    throw fieldError("nb-entry", e.message);
+  }
   const keys = entry ? { identity: entry.identity, ...(entry.attest ? { attest: entry.attest } : {}) } : {};
   if (form.kind === "add") {
     const at = { host: v.host || entry?.host, port: v.port || entry?.port || "5260" };
-    if (!at.host) throw new Error("Enter the node's address, or paste its entry.");
-    if (entry && nbAt(entry) !== nbAt(at)) throw new Error(`The entry is for ${nbAt(entry)}, not ${nbAt(at)}.`);
+    if (!at.host) throw fieldError("nb-host", "Enter the node's address, or paste its entry.");
+    checkAddress(at, !v.host);
+    if (entry && nbAt(entry) !== nbAt(at)) throw fieldError("nb-entry", `The entry is for ${nbAt(entry)}, not ${nbAt(at)}.`);
     return [{ op: "neighbour.add", ...at, ...(v.name ? { name: v.name } : {}), ...keys }];
   }
   const at = { host: form.node.host, port: form.node.port };
   if (form.kind === "key") {
-    if (!entry) throw new Error("Paste the node's entry.");
-    if (nbAt(entry) !== nbAt(at)) throw new Error(`The entry is for ${nbAt(entry)}, not ${nbAt(at)}. Change the address first if the node moved.`);
+    if (!entry) throw fieldError("nb-entry", "Paste the node's entry.");
+    if (nbAt(entry) !== nbAt(at)) throw fieldError("nb-entry", `The entry is for ${nbAt(entry)}, not ${nbAt(at)}. Change the address first if the node moved.`);
     return [{ op: "neighbour.key", ...at, ...keys }];
   }
   const ops = [];
   if (v.name && v.name !== (form.node.name || "")) ops.push({ op: "neighbour.name", ...at, name: v.name });
   const to = { host: v.host, port: v.port };
+  checkAddress(to);
   if (nbAt(to) !== nbAt(at)) ops.push({ op: "neighbour.address", ...at, to });
   if (!ops.length) throw new Error("Nothing is different.");
   return ops;
@@ -221,6 +275,8 @@ const openForm = (kind, node) => {
   $("nb-entry").value = "";
   $("nb-form").hidden = false;
   nbMsg("");
+  formMsg("");
+  $("nb-form").scrollIntoView?.({ block: "nearest" });
   $(kind === "key" ? "nb-entry" : "nb-host").focus();
 };
 const closeForm = () => {
@@ -233,9 +289,9 @@ $("nb-form-go").addEventListener("click", async () => {
   if (!nb.form) return;
   try {
     const value = (id) => $(id).value.trim();
-    if (await proposeOps(formOps(nb.form, { host: value("nb-host"), port: value("nb-port"), name: value("nb-name"), entry: value("nb-entry") }))) closeForm();
+    if (await proposeOps(formOps(nb.form, { host: value("nb-host"), port: value("nb-port"), name: value("nb-name"), entry: value("nb-entry") }), formMsg)) closeForm();
   } catch (e) {
-    nbMsg(String(e.message || e), "err");
+    formMsg(String(e.message || e), "err", e.field);
   }
 });
 $("nb-settings-go").addEventListener("click", async () => {

@@ -62,6 +62,34 @@ const ago = (ms) => {
 };
 const duration = (s) => (s === null || s === undefined ? "–" : s < 3600 ? `${Math.round(s / 60)} min` : s < 172800 ? `${Math.round(s / 3600)} h` : `${Math.round(s / 86400)} days`);
 
+/** Copies `text` and says so on the button; when the browser refuses, selects the text on the page instead */
+const copyText = async (text, button) => {
+  let said = "Copied";
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const shown = [...button.closest("dialog, .card").querySelectorAll(".mono")].find((x) => x.textContent === text || x.title === text);
+    if (shown) {
+      shown.textContent = text;
+      getSelection().selectAllChildren(shown);
+    }
+    said = shown ? "Text selected: copy it" : "Not copied";
+  }
+  button.dataset.label ??= button.textContent;
+  // Behind an open dialog nothing is announced, so each dialog has a line of its own
+  const live = (button.closest("dialog") || document).querySelector(".copy-msg");
+  button.textContent = live.textContent = said;
+  setTimeout(() => {
+    button.textContent = button.dataset.label;
+    live.textContent = "";
+  }, 2500);
+  return said === "Copied";
+};
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-copy]");
+  if (b) copyText(b.dataset.copy, b);
+});
+
 // ---- the key, in IndexedDB
 const db = () => new Promise((resolve, reject) => {
   const r = indexedDB.open("activeagent", 1);
@@ -193,8 +221,31 @@ const fieldText = (v) => {
   return String(v);
 };
 
+/** When the node's status was last read, and what it said */
+let statusAt = 0;
+let statusText = "";
+/** The status line and the header's tag, on every tab. Green only when the node is stable and has enough nodes home */
+const renderHeader = (s) => {
+  if (typeof s?.up !== "boolean") return showStale();
+  statusAt = Date.now();
+  statusText = s.sentence || "No status.";
+  $("sentence").textContent = statusText;
+  $("sentence").className = `strip ${!s.up ? "bad" : s.quorum?.reached === false ? "warn" : ""}`;
+  $("pill").textContent = s.up ? `Up · ${s.statusName}` : "Down";
+  $("pill").className = `tag ${s.up ? (s.status === 4 && s.quorum?.reached !== false ? "ok" : "warn") : "bad"}`;
+};
+/** The status could not be read: says how old the one shown is */
+const showStale = () => {
+  if ($("tabs").hidden) return;
+  $("pill").textContent = statusAt ? `Last read ${ago(statusAt)}` : "Not read";
+  $("pill").className = "tag warn";
+  $("sentence").textContent = `The status cannot be read now.${statusAt ? ` ${ago(statusAt)} it was: ${statusText}` : ""}`;
+  $("sentence").className = "strip warn";
+};
+
 const render = (d) => {
   const s = d.status || {};
+  const known = typeof s.up === "boolean";
   const q = s.quorum || {};
   const r = d.resources || {};
   const t = d.transactions || {};
@@ -204,13 +255,10 @@ const render = (d) => {
   const diskFree = r.disk ? r.disk.freeBytes / r.disk.totalBytes : null;
   const memAvail = r.memory ? (r.memory.availableBytes ?? r.memory.freeBytes) : null;
 
-  $("sentence").textContent = s.sentence || "No status.";
-  $("sentence").className = `strip ${!s.up ? "bad" : q.reached === false ? "warn" : ""}`;
-  $("pill").textContent = s.up ? `Up · ${s.statusName}` : "Down";
-  $("pill").className = `tag ${s.up ? (s.status === 4 ? "ok" : "warn") : "bad"}`;
+  renderHeader(s);
 
   $("tiles").innerHTML = [
-    tile("Node", s.up ? "Up" : "Down", `${s.up ? `Status: ${s.statusName}` : "Not answering"}${s.readAt ? `, read ${ago(Date.parse(s.readAt))}` : ""}`, s.up ? "ok" : "bad"),
+    tile("Node", !known ? "–" : s.up ? "Up" : "Down", `${!known ? "Status not read" : s.up ? `Status: ${s.statusName}` : "Not answering"}${s.readAt ? `, read ${ago(Date.parse(s.readAt))}` : ""}`, !known ? "warn" : s.up ? "ok" : "bad"),
     tile("Version", s.version || "–", `Build ${s.build ?? "–"}`),
     tile("Role", d.role?.known ? (d.role.supernode ? "Supernode" : "Node") : "–", d.role?.known ? (d.role.hybrid ? "Hybrids on" : "Hybrids off") : "No public config"),
     tile("Nodes home", q.configured ? `${q.home} of ${q.configured}` : "–", q.needed ? `${q.needed} needed for consensus` : "", q.reached === false ? "bad" : q.reached ? "ok" : ""),
@@ -355,6 +403,11 @@ const showFingerprint = (fp) => {
 const refresh = async () => {
   $("agent-ack").hidden = true;
   const state = await authState().catch(() => null);
+  // Signed in, and the agent did not answer: not a sign-out, so the page stays, with its status marked as old
+  const unread = () => {
+    if (!$("tabs").hidden) throw new Error("The agent cannot be read now.");
+  };
+  if (!state) unread();
   showFingerprint(typeof state?.certificateFingerprint === "string" ? state.certificateFingerprint : "");
   sessionMode = !!state?.signedIn;
   // A page opened again with a session still open: the agent id scopes this browser's saved state (the audit head)
@@ -367,11 +420,13 @@ const refresh = async () => {
     const noAuth = () => (state?.passkeys && !useKey ? showLogin(state) : showSetup());
     if (!owner && !(await loadKey())) return agentWarning ? showAgentWarning() : noAuth();
     const who = await signedGet("/o/whoami");
+    if (who.status !== 200 && who.status !== 401 && who.status !== 403) unread();
     if (who.status !== 200) return noAuth();
   }
   $("setup").hidden = true;
   $("login").hidden = true;
   showSession(state);
+  applyRoles();
   signedIn();
   refreshApprovals().catch(() => {});
   refreshOwners().catch(() => {});
@@ -425,10 +480,25 @@ $("make-key").addEventListener("click", async () => {
     $("key-err").textContent = `This browser cannot make an Ed25519 key (${e.message || e}). Use a current browser over https or on this machine.`;
   }
 });
-$("copy-pem").addEventListener("click", () => navigator.clipboard?.writeText(owner.pem));
-$("refresh").addEventListener("click", () => refresh().catch((e) => ($("sentence").textContent = String(e.message || e))));
+$("copy-pem").addEventListener("click", () => copyText(owner.pem, $("copy-pem")));
+const refreshFailed = (e) => ($("tabs").hidden ? ($("sentence").textContent = String(e.message || e)) : showStale());
+$("refresh").addEventListener("click", () => refresh().catch(refreshFailed));
 
 // After every page script has run (login.js and views.js follow this one)
-document.addEventListener("DOMContentLoaded", () => refresh().catch((e) => ($("sentence").textContent = String(e.message || e))));
-// Refresh every 30 s while the page is visible
-setInterval(() => { if (document.visibilityState === "visible" && !$("dash").hidden) refresh().catch(() => {}); }, 30000);
+document.addEventListener("DOMContentLoaded", () => refresh().catch(refreshFailed));
+
+/** Every 30 s while the page is visible, and when it is shown again: all of Status on its tab, and only the header's status and chain check on the others */
+const POLL_MS = 30000;
+const poll = async () => {
+  if (document.visibilityState !== "visible" || $("tabs").hidden) return;
+  // A read that never answers leaves the old status: say how old it is
+  if (Date.now() - statusAt > POLL_MS * 2) showStale();
+  if (view === "status" || (!sessionMode && !owner)) return refresh();
+  const r = await signedGet("/o/status");
+  if ($("tabs").hidden) return;
+  if (r.status === 401) return refresh();
+  renderHeader(r.status === 200 ? r.body : null);
+  if (r.status === 200) $("chain-warn").hidden = !r.body.chainBroken;
+};
+setInterval(() => poll().catch(showStale), POLL_MS);
+document.addEventListener("visibilitychange", () => poll().catch(showStale));

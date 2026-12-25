@@ -2,8 +2,8 @@
 
 Who can open a node's dashboard, what each owner may do, and how owners are invited, changed and removed. This page is for the node's owners and its host operator.
 
-!!! note "Unreleased"
-    Roles beyond `read` and `approve`, the **Owners** card, invite links, revoking invites, and `owner.remove` and `owner.roles` from the dashboard are not in a release yet. In 5.15.0 an owner has `read`, or `read` and `approve`.
+!!! note "From 5.16.0"
+    Roles beyond `read` and `approve`, the **Owners** card, invite links, revoking invites, and `owner.remove` and `owner.roles` from the dashboard came in 5.16.0. In 5.15.0 an owner has `read`, or `read` and `approve`.
 
 ## Roles
 
@@ -14,7 +14,7 @@ Each owner has one or more roles. The agent checks them on every request, whatev
 | `read` | View | Every read: Status, Live, Explorer, the logs summary, the audit log, the approvals list, the Updates tab's state and log, the action windows. Every owner has it |
 | `entry` | Entry | **Copy our entry**: this node's neighbourhood entry (`GET /o/entry`). A convenience, not a secret: see below |
 | `update` | Update | Propose, start and cancel updates and rollbacks (`/o/updates/*`), begin and run `update` and `rollback` approvals, and cancel them |
-| `config` | Config | See the **Nodes** tab with the other nodes' addresses (`GET /o/neighbours`), propose and cancel config changes, and begin their approval. After 5.18.0 |
+| `config` | Config | See the **Nodes** tab with the other nodes' addresses (`GET /o/neighbours`), propose and cancel config changes, and begin their approval. From 5.19.0 |
 | `approve` | Approve | Grant approvals. **Only owners with `approve` count towards a threshold**, and for a config change only those who have `config` as well. Also begins and runs the test approval |
 | `owners` | Owners | See the **Owners** card (`GET /o/owners`), revoke invites, and begin and run `owner.invite`, `owner.remove` and `owner.roles` approvals |
 
@@ -81,11 +81,11 @@ A browser key pinned with `owner-add` gets `read` and `entry`, as before. It can
 
 An invite works once, until it expires. Invites not yet used are listed in the Owners card with their roles, who made them and when they expire; **Revoke** ends one at once (`invite.revoke` in the audit log). Restarting the agent ends every open invite.
 
-*From the release after 5.18.0:* an open invite works only while the owner who began its approval and the owner who ran it (and was shown the code) are both owners with the `owners` role. When either is removed or loses that role, in the dashboard or on the host, the invite is revoked, and the audit log has an `invite.revoke` entry from the agent. An approved invite that has not run yet is refused (409) when the owner who began it no longer has the role. Invites made by other owners stay open.
+*From 5.19.0:* an open invite works only while the owner who began its approval and the owner who ran it (and was shown the code) are both owners with the `owners` role. When either is removed or loses that role, in the dashboard or on the host, the invite is revoked, and the audit log has an `invite.revoke` entry from the agent. An approved invite that has not run yet is refused (409) when the owner who began it no longer has the role. Invites made by other owners stay open.
 
 An invited owner counts as the owner who began the invite until the host runs `activeagent owner-confirm` (see [Sign-in and approvals](signin.md#invites-more-owners)). The card shows this as "Not yet: counts as ...".
 
-Over the API, `owner.invite` takes `params.roles` (any of the roles above; `read` is always added; `["read"]` when not given) and `params.hours` (1 to 24, 24 when not given).
+Over the API, `owner.invite` takes `params.roles` (any of the roles above; `read` is always added; `["read"]` when not given) and `params.hours` (1 to 24, 8 when not given).
 
 ## Changing roles and removing an owner
 

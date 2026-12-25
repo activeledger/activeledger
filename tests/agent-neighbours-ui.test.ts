@@ -13,7 +13,7 @@ const page = (data: any, answers: Record<string, any> = {}) => {
   const els: Record<string, any> = {};
   const clicks: any[] = [];
   const el = (id: string) =>
-    (els[id] = els[id] ?? { id, className: "", textContent: "", innerHTML: "", value: "", hidden: false, handlers: {}, addEventListener: (t: string, f: any) => (els[id].handlers[t] = f), closest: () => ({ open: false }), contains: () => false, focus: () => undefined });
+    (els[id] = els[id] ?? { id, className: "", textContent: "", innerHTML: "", value: "", hidden: false, handlers: {}, addEventListener: (t: string, f: any) => (els[id].handlers[t] = f), closest: () => ({ open: false }), contains: () => false, focus: () => undefined, open: false, showModal: () => (els[id].open = true), close: () => (els[id].open = false), setAttribute: (k: string, v: string) => (els[id][k] = v), removeAttribute: (k: string) => delete els[id][k] });
   const posts: { route: string; body: any }[] = [];
   const settings: any[] = [];
   const ctx: any = {
@@ -22,6 +22,7 @@ const page = (data: any, answers: Record<string, any> = {}) => {
     addEventListener: () => undefined,
     location: { hash: "", pathname: "/", search: "" },
     history: {},
+    ownersApprovals: () => undefined,
     setTimeout: () => 0,
     clearTimeout: () => undefined,
     view: "neighbours",
@@ -32,7 +33,7 @@ const page = (data: any, answers: Record<string, any> = {}) => {
   const app = fs.readFileSync(path.join(UI, "app.js"), "utf8");
   vm.runInContext(["const esc", "const short", "const td"].map((n) => app.split("\n").find((l) => l.startsWith(n))).join("\n") + "\nglobalThis.esc = esc; globalThis.short = short; globalThis.td = td;", ctx);
   vm.runInContext(fs.readFileSync(path.join(UI, "login.js"), "utf8") + "\n" + fs.readFileSync(path.join(UI, "neighbours.js"), "utf8").replace('"use strict";', "") +
-    `\nglobalThis.t = { nbRefresh, readEntry, formOps, applyCommand, neighboursClear, approveChange, refreshApprovals, proposeOps, set: (o) => { if (o.info) authInfo = o.info; } };`, ctx);
+    `\nglobalThis.t = { nbRefresh, readEntry, formOps, applyCommand, neighboursClear, approveChange, refreshApprovals, proposeOps, openForm, set: (o) => { if (o.info) authInfo = o.info; } };`, ctx);
   ctx.t.set({ info: { session: { keyHash: "me", roles: ["read", "config", "approve"] } } });
   // The dialog and the posts, after the script that defines them
   const dialogs: any[] = [];
@@ -153,10 +154,80 @@ describe("Neighbours page script", () => {
     await ctx.t.nbRefresh();
     void ctx.t.proposeOps([{ op: "set", key: "debug", value: false }]);
     await new Promise((r) => setTimeout(r, 20));
-    expect(posts[0]).to.deep.equal({ route: "/o/config/propose", body: { base: "b".repeat(64), ops: [{ op: "set", key: "debug", value: false }] } });
-    expect(els["approve"].hidden).to.equal(false);
+    expect(posts[0]).to.deep.equal({ route: "/o/config/propose", body: { base: "b".repeat(64), ops: [{ op: "set", key: "debug", value: false }], draft: true } });
+    expect(els["approve"].open).to.equal(true);
+    expect(els["approve-leave"].hidden).to.equal(false);
     expect(els["approve-what"].innerHTML).to.include(HASH).and.include("Add hull (10.0.0.14:5260)");
     expect(els["approve-life"].textContent).to.equal("24 hours");
+  });
+
+  it("takes the draft back on Cancel, keeps it for the others on request, and never lists it", async () => {
+    const proposed = { "/o/config/propose": { status: 200, body: { id: "cc_1" } } };
+    for (const [button, last] of [["approve-cancel", { route: "/o/config/cancel", body: { id: "cc_1" } }], ["approve-leave", { route: "/o/config/propose", body: { id: "cc_1" } }]] as const) {
+      const { ctx, posts, els } = page(state({ changes: [change({ stage: "proposed", draft: true, owners: [] })] }), proposed);
+      await ctx.t.nbRefresh();
+      expect(els["nb-changes"].innerHTML).to.include("No changes proposed.");
+      const stays = ctx.t.proposeOps([{ op: "set", key: "debug", value: false }]);
+      await new Promise((r) => setTimeout(r, 20));
+      els[button].handlers.click();
+      expect(await stays).to.equal(button === "approve-leave");
+      expect(posts[posts.length - 1]).to.deep.equal(last);
+    }
+    // One already open to every owner is not touched by Cancel
+    const open = page(state({ changes: [change({ stage: "proposed", owners: [] })] }));
+    const asked = open.ctx.t.approveChange("cc_1");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(open.els["approve-leave"].hidden).to.equal(true);
+    open.els["approve-cancel"].handlers.click();
+    await asked;
+    expect(open.posts).to.deep.equal([]);
+  });
+
+  it("keeps the form when leaving a change is refused, and takes a draft already gone as cancelled", async () => {
+    for (const [button, status, text] of [["approve-leave", 409, "8 changes are already open"], ["approve-cancel", 404, "Cancelled: nothing was proposed."]] as const) {
+      const { ctx, els } = page(state({ changes: [change({ stage: "proposed", draft: true, owners: [] })] }));
+      ctx.answers = async (route: string, body: any) => (body.ops ? { status: 200, body: { id: "cc_1" } } : { status, body: { error: "8 changes are already open" } });
+      const stays = ctx.t.proposeOps([{ op: "set", key: "debug", value: false }]);
+      await new Promise((r) => setTimeout(r, 20));
+      els[button].handlers.click();
+      expect(await stays).to.equal(false);
+      expect(els["nb-msg"].textContent).to.equal(text);
+    }
+  });
+
+  it("asks for the key comparison only when a key changes", async () => {
+    const risk = async (over: any) => {
+      const { ctx, els } = page(state({ changes: [change(over)] }));
+      void ctx.t.approveChange("cc_1");
+      await new Promise((r) => setTimeout(r, 20));
+      return els["approve-notes"].innerHTML;
+    };
+    expect(await risk({})).to.include("Compare each key hash");
+    expect(await risk({ ops: [{ op: "neighbour.remove", host: "10.0.0.14", port: "5260" }] })).to.include("Votes needed").and.not.include("Compare");
+  });
+
+  it("says what is wrong at its field, before anything is sent, and the agent's own answer in plain words", async () => {
+    const { ctx, els, posts } = page(state(), { "/o/config/propose": { status: 400, body: { error: "operation 1: 10.0.0.12:5260 is already listed" } } });
+    await ctx.t.nbRefresh();
+    ctx.t.openForm("add");
+    const go = async (host: string, port = "") => {
+      els["nb-host"].value = host;
+      els["nb-port"].value = port;
+      await els["nb-form-go"].handlers.click();
+    };
+    for (const host of ["node2.lan", "10.0.0.256", "0.0.0.0", "10.0.0"]) {
+      await go(host);
+      expect(els["nb-host-err"].textContent, host).to.include("IPv4 address");
+      expect(els["nb-host"]["aria-invalid"]).to.equal("true");
+    }
+    await go("10.0.0.12", "70000");
+    expect(els["nb-host-err"].hidden).to.equal(true);
+    expect(els["nb-host"]["aria-invalid"]).to.equal(undefined);
+    expect(els["nb-port-err"].textContent).to.include("2 to 65534");
+    expect(posts).to.deep.equal([]);
+    await go("10.0.0.12", "5260");
+    expect(els["nb-form-msg"].textContent).to.equal("10.0.0.12:5260 is already listed");
+    expect(els["nb-form"].hidden).to.equal(false);
   });
 
   it("asks a second owner only with the change in view, wherever they press Approve", async () => {
@@ -166,7 +237,7 @@ describe("Neighbours page script", () => {
     expect(els["approve-what"].innerHTML).to.include("Add hull (10.0.0.14:5260)").and.include(HASH);
     const unknown = page(state());
     await unknown.ctx.t.approveChange("cc_9", "ap_9");
-    expect(unknown.els["approve"]).to.equal(undefined);
+    expect(unknown.els["approve"].open).to.equal(false);
   });
 
   it("shows how many approvals count, not how many owners signed", async () => {
@@ -176,7 +247,7 @@ describe("Neighbours page script", () => {
   });
 
   it("leaves nothing of the node's neighbours in the page at sign-out, nor puts back an answer still on its way", async () => {
-    expect(fs.readFileSync(path.join(UI, "views.js"), "utf8")).to.match(/function signedOut\(\) \{[^}]*\n  neighboursClear\(\);\n\}/);
+    expect(fs.readFileSync(path.join(UI, "views.js"), "utf8")).to.match(/function signedOut\(\) \{[^}]*\n  \$\("drawer"\)\.close\(\);[^}]*\$\("drawer-body"\)\.innerHTML = "";\n  neighboursClear\(\);\n\}/);
     const { ctx, els } = page(state({ changes: [change({ stage: "proposed" })] }));
     await ctx.t.nbRefresh();
     void ctx.t.approveChange("cc_1");
@@ -185,7 +256,7 @@ describe("Neighbours page script", () => {
     ctx.t.neighboursClear();
     await late;
     await new Promise((r) => setTimeout(r, 20));
-    expect(els["approve"].hidden).to.equal(true);
+    expect(els["approve"].open).to.equal(false);
     for (const id of ["nb-rows", "nb-changes", "nb-settings", "approve-what"]) expect(els[id].innerHTML, id).to.not.match(/10\.0\.0\./);
     for (const id of ["nb-host", "nb-port", "nb-name", "nb-entry"]) expect(els[id].value, id).to.equal("");
   });
@@ -199,7 +270,7 @@ describe("Neighbours page script", () => {
       await ctx.t.refreshApprovals();
       return els["approvals"].innerHTML;
     };
-    expect(await show(["read", "approve"])).to.include("config.change").and.not.include("data-approve-id");
+    expect(await show(["read", "approve"])).to.include("Change neighbours or settings").and.not.include("data-approve-id");
     expect(await show(["read", "approve", "config"])).to.include("data-approve-id");
   });
 });

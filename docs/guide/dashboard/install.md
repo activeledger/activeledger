@@ -13,7 +13,7 @@ The wizard is a static page: HTML, one script with the logic (`wizard.js`) and o
 
 ## A new node, or one that is already set up
 
-*From the release after 5.18.0.* The page can also set the node itself up. All it needs is this node's IPv4 address and the addresses of the other nodes. (The page for 5.18.0 and earlier does not ask, because those installers do not do it.)
+*From 5.19.0.* The page can also set the node itself up. All it needs is this node's IPv4 address and the addresses of the other nodes. (The page for 5.18.0 and earlier does not ask, because those installers do not do it.)
 
 - **Set this node up.** For a node that has never started. The engine must be installed (`npm install -g @activeledger/activeledger`), and the node's user and an empty folder owned by it must exist. The installer runs the node's own commands, as the node's user, to make its key and write its config. The nodes' public keys are added after that: see [Adding the other nodes' keys](#adding-the-other-nodes-keys). Unless you give a level in the wizard, a new node starts at its installed release's default `build`. To join a network that runs at another level, give that level.
 - **Already set up.** For a node that has run. The installer refuses a folder without `config.json` and `.identity`, and leaves the config alone.
@@ -126,7 +126,7 @@ Folders and files, with the node user `activeledger` and node folder `/var/lib/a
 | `/etc/systemd/system/activeagent.service` | root:root | 0644 | agent |
 | `/etc/systemd/system/activeagent.socket` | root:root | 0644 | agent, port below 1024 |
 | `/var/lib/activeledger/agent-share` | al-agent:al-agent | 0755 | agent (up to 5.18.0, only with the updater) |
-| `/etc/activeledger/config-policy.json` | root:root | 0644 | agent, after 5.18.0 |
+| `/etc/activeledger/config-policy.json` | root:root | 0644 | agent, from 5.19.0 |
 | `/opt/activeledger` | activeledger:its group | 0755 | updater |
 | `/var/lib/activeledger/update` | activeledger:its group | 0700 | updater |
 | `/etc/activeledger/update.json` | root:node group | 0640 | updater |
@@ -174,7 +174,7 @@ The updater needs the node's id and an approver pinned after the claim, so its u
 
 The installer prints these steps:
 
-1. For a node that was already set up, or with **Turn the dashboard on** off: in the node's `config.json`, as the node user, set `"dashboard": {"enabled": true}` (with the updater, and after 5.18.0 always: `{"enabled": true, "agentShare": "/var/lib/activeledger/agent-share"}`) and restart the node.
+1. For a node that was already set up, or with **Turn the dashboard on** off: in the node's `config.json`, as the node user, set `"dashboard": {"enabled": true}` (with the updater, and from 5.19.0 always: `{"enabled": true, "agentShare": "/var/lib/activeledger/agent-share"}`) and restart the node.
 2. With a local CA: export the CA and install it on each device you sign in from, and compare its fingerprint with the one `tls-info` printed. See [Install the CA on a device](remote.md#install-the-ca-on-a-device).
 3. Open `https://<first host name>:<port>/` (with HTTPS off: an SSH tunnel to `http://localhost:<port>/`) and claim the node with the claim code you wrote down, as your label. See [Claim the node](signin.md#claim-the-node-the-first-owner).
 
@@ -229,7 +229,7 @@ When every node has every key, start them. A wrong address is corrected in the s
 
 Run a new command from the wizard to change the setup. What is already right is reported `unchanged`. A file is replaced only when its bytes differ, and the old one is kept as `<file>.bak-<time>`. A changed config or unit restarts a running agent.
 
-*From the release after 5.18.0:* `agent.json` is written from the wizard's answers, with these kept from the existing file:
+*From 5.19.0:* `agent.json` is written from the wizard's answers, with these kept from the existing file:
 
 - `allowFrom` and `trustedProxies`, as they are;
 - each entry of `approvalThresholds` that is stricter than what you chose now. A re-run can raise a threshold but never lower it: to lower one, edit the file as root.
@@ -249,7 +249,7 @@ sudo sh install.sh --uninstall
 
 It stops and removes the units, removes the files and packages it recorded as made by it, removes the folders it made only when they are empty, and removes `al-agent` if it made that user. It keeps the node's folder and everything in it (`owner/`, and `agent/` with the audit log and passkeys), the updater's state, the `.bak-` copies, the install log, and anything it did not make.
 
-*From the release after 5.18.0:* before it removes `al-agent` it gives the kept `agent/` folder and everything in it to root. Links in it are not followed. Everything in it must belong to `al-agent`: a file placed there by an administrator (root's or another user's), and a file with other hard links, is refused before anything in the folder is changed. Move such a file out, or give it to `al-agent` if it belongs there. Folders in it lose write access for group and others. If the folder cannot be given to root, or the user cannot be removed, `al-agent` is kept and the installer says why: correct that and run `--uninstall` again. Installing again gives the folder back to the new `al-agent`, so the passkeys, audit log and local CA go on being used. If you set the agent up again by hand instead, do it yourself: `sudo chown -R al-agent:al-agent <node folder>/agent`, then remove `agent/.kept-by-uninstall`.
+*From 5.19.0:* before it removes `al-agent` it gives the kept `agent/` folder and everything in it to root. Links in it are not followed. Everything in it must belong to `al-agent`: a file placed there by an administrator (root's or another user's), and a file with other hard links, is refused before anything in the folder is changed. Move such a file out, or give it to `al-agent` if it belongs there. Folders in it lose write access for group and others. If the folder cannot be given to root, or the user cannot be removed, `al-agent` is kept and the installer says why: correct that and run `--uninstall` again. Installing again gives the folder back to the new `al-agent`, so the passkeys, audit log and local CA go on being used. If you set the agent up again by hand instead, do it yourself: `sudo chown -R al-agent:al-agent <node folder>/agent`, then remove `agent/.kept-by-uninstall`.
 
 With a local CA, its private key stays in `agent/tls/ca.key` in the node's folder. It can sign certificates for this node's names that your devices trust. If you will not install again, delete that file and remove the CA from each device; otherwise leave it.
 

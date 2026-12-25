@@ -275,6 +275,68 @@ describe("Node agent config changes", () => {
       expect((await change(id)).stage).to.equal("restart needed");
     });
 
+    describe("a draft, as the page makes one", () => {
+      const draft = async (who = "ann") => call("/o/config/propose", who, { base: (await view(who)).base, ops: [DEBUG], draft: true });
+      const target = (id: string) => ({ action: "config.change", target: id });
+      beforeEach(() => invite("raj", ["read", "config", "approve"]));
+
+      it("is seen and approved by its proposer only, and leaves nothing when it is cancelled", async () => {
+        const { id } = (await draft()).body;
+        expect(await change(id)).to.deep.include({ stage: "proposed", draft: true });
+        expect((await view("raj")).changes).to.deep.equal([]);
+        expect((await approve("raj", target(id))).status).to.equal(400);
+        expect((await call("/o/config/cancel", "raj", { id })).status).to.equal(404);
+        expect((await call("/o/config/propose", "raj", { id })).status).to.equal(404);
+        // The proposer asked for a challenge, then cancelled before it was answered
+        const begin = await call("/o/approve/begin", "ann", target(id));
+        expect((await call("/o/config/cancel", "ann", { id })).status).to.equal(200);
+        const late = await call("/o/approve/finish", "ann", { credential: people.ann.auth.get(begin.body.publicKey) });
+        expect(late.status).to.equal(409);
+        expect((await view()).changes).to.deep.equal([]);
+        expect((await call("/o/approve/pending", "ann")).body.approvals.filter((a: any) => a.action === "config.change")).to.deep.equal([]);
+        expect(audit().filter((e) => e.action === "config.propose").map((e) => e.result)).to.deep.equal(["draft", "cancelled"]);
+      });
+
+      it("is open to every owner once its proposer approves it, bound to the same id and hash", async () => {
+        const made = (await draft()).body;
+        const a = await approve("ann", target(made.id));
+        expect(a.body.approval).to.include({ target: made.id, sha256: made.sha256, state: "approved" });
+        expect((await view("raj")).changes[0]).to.include({ id: made.id, draft: false, stage: "ready to apply" });
+        expect(fs.existsSync(file(made.id))).to.equal(true);
+      });
+
+      it("is open to every owner once its proposer leaves it to them", async () => {
+        const made = (await draft()).body;
+        expect((await call("/o/config/propose", "ann", { id: made.id })).body).to.include({ id: made.id, sha256: made.sha256 });
+        expect((await call("/o/config/propose", "ann", { id: made.id })).status).to.equal(404);
+        expect((await approve("raj", target(made.id))).body.approval.state).to.equal("approved");
+      });
+
+      it("does not count toward the open changes, and cannot be opened past their limit", async () => {
+        expect((await draft("raj")).status).to.equal(200);
+        for (let i = 0; i < 7; i++) expect((await propose([DEBUG])).status).to.equal(200);
+        const { id } = (await draft()).body;
+        expect((await propose([DEBUG], "raj")).status).to.equal(200);
+        expect((await approve("ann", target(id))).body.error).to.match(/8 changes are already open/);
+        expect((await call("/o/config/propose", "ann", { id })).status).to.equal(409);
+        expect((await call("/o/config/cancel", "ann", { id })).status).to.equal(200);
+      });
+
+      it("ends when its page was closed: by the owner's next one, after ten minutes, and at a restart", async () => {
+        const first = (await draft()).body.id;
+        const second = (await draft()).body.id;
+        expect((await view()).changes.map((c: any) => c.id)).to.deep.equal([second]);
+        expect(first).to.not.equal(second);
+        offset += 10 * 60_000 + 1000;
+        agent.changes.tick();
+        expect((agent.changes as any).stored.changes).to.deep.equal([]);
+        await draft();
+        await agent.close();
+        await start();
+        expect((agent.changes as any).stored.changes).to.deep.equal([]);
+      });
+    });
+
     it("withdraws the file when an owner cancels, either way, and when the approval expires", async () => {
       for (const how of ["/o/config/cancel", "/o/approve/cancel", "expire"]) {
         const { id } = (await propose([DEBUG])).body;

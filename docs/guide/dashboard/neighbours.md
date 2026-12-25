@@ -2,7 +2,7 @@
 
 How owners change a node's list of neighbours and a few of its settings from the dashboard, and how a person on the host then applies the change. This page is for the node's owners and its host operator.
 
-*From the release after 5.18.0.*
+*From 5.19.0.*
 
 The dashboard never writes the node's config. A change goes through four steps:
 
@@ -113,6 +113,8 @@ The dialog shows each operation with the full hash of every key. Compare the has
 
 - **A change to the neighbours** needs as many owners as your strictest action does, because the neighbours decide who votes. It can be cancelled for at least 60 seconds after the last approval, even with one owner.
 - **A setting** needs the number set for `config.change`.
+- *From the release after 5.20.1:* **Cancel** in the dialog takes the change back: nothing is proposed, and no other owner sees it. Until you approve it, only you can see it. A change whose page was closed instead is dropped after 10 minutes.
+- *From the release after 5.20.1:* **Leave for another owner** proposes the change without your approval. It then waits under **Changes** for 24 hours.
 - An approval lives 24 hours and works once. Any owner with `config` or `approve` can cancel it until it is applied.
 - An owner with `approve` but not `config` sees that a change is waiting, how many operations of each kind it holds and its hash, but no address, and cannot approve it.
 
@@ -146,7 +148,7 @@ To go back, propose the reverse change or run `activeledger config rollback` on 
 
 | Stage | Meaning |
 |---|---|
-| proposed | Nobody approved it yet. It expires after 24 hours |
+| proposed | Left for another owner: nobody approved it yet. It expires after 24 hours |
 | waiting for owners | It needs another owner |
 | cancel window | Approved. Owners can still cancel, and the host refuses it until the time shown |
 | ready to apply | Run the command on the host |

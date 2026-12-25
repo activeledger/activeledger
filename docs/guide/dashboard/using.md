@@ -7,7 +7,7 @@ What each tab shows, and what the dashboard leaves out on purpose. Everything on
 
 ## Status
 
-The first tab. It refreshes itself every 30 seconds while the page is visible, and when you press **Refresh**. A sentence at the top says in words whether the node is up. The tiles and cards under it show:
+The first tab. It refreshes itself every 30 seconds while the page is visible, and when you press **Refresh**. *From the release after 5.20.1:* on the other tabs the state in the header, the sentence under it and the warning about a broken audit log are read again just as often. When the status cannot be read, the header says how old the last one is. A sentence at the top says in words whether the node is up. The tiles and cards under it show:
 
 | Part | What it shows |
 |---|---|
@@ -72,7 +72,7 @@ Paste it into the other node's `neighbourhood` to add this one. See [Nodes, cons
 
 ## Changing the config or the neighbours
 
-On the **Nodes** tab, owners with the `config` role propose a change to the neighbours or to a few settings, and owners approve it. It is then applied on the host, by the command the tab shows. See [Neighbours and settings](neighbours.md). *From the release after 5.18.0.*
+On the **Nodes** tab, owners with the `config` role propose a change to the neighbours or to a few settings, and owners approve it. It is then applied on the host, by the command the tab shows. See [Neighbours and settings](neighbours.md). *From 5.19.0.*
 
 Without the tab, use [`activeledger config apply`](../cli/activeledger.md#change-the-config-from-a-file) with a file, on the host, as the node's user.
 
@@ -91,6 +91,10 @@ To show it, set `"dashboard": { "exposeVolatile": true }` in the node's `config.
 - the audit log's chain is intact.
 
 Each volatile read is written to the audit log as `volatile.read`. A contract's volatile data is the developer's to close; see [Writing a contract](../contracts/write.md). Turn this on only for a node whose owners are allowed to see everything it holds.
+
+## Moving around
+
+*From the release after 5.20.1.* The open tab is kept in the address (for example `#explorer`), so a reload and the browser's Back button return to it. **Copy** buttons answer "Copied"; when the browser does not allow copying, the text is selected instead, for you to copy.
 
 ## On a tablet or phone
 

@@ -104,7 +104,7 @@ The agent makes no changes. Of the actions that do, the updater is the only one 
 
 Other changes the design describes (pause, restart, a build raise from the dashboard) are not built: do those on the host.
 
-The node's config is changed on the host by the node's own user, by hand or with [`activeledger config`](../operate/configuration.md#change-the-config-from-a-file) (from the release after 5.18.0). That command:
+The node's config is changed on the host by the node's own user, by hand or with [`activeledger config`](../operate/configuration.md#change-the-config-from-a-file) (from 5.19.0). That command:
 
 - runs as the node's user and refuses to run as root;
 - takes a file of named operations and refuses anything else: keys, `security`, `db`, `build`, `remote`, the dashboard's own settings and the rest are never changed by it on a running node;
@@ -114,7 +114,7 @@ The installer uses it once, to set up a new node. It never writes `config.json` 
 
 ### Changes proposed in the dashboard
 
-*From the release after 5.18.0.* Owners can [propose and approve](neighbours.md) a change to the neighbours or to `debug`, `autostart.restore` and `catchUp`. The agent puts the change and its approvals in a shared folder, as data. When a person runs `activeledger config apply <id>`, that command:
+*From 5.19.0.* Owners can [propose and approve](neighbours.md) a change to the neighbours or to `debug`, `autostart.restore` and `catchUp`. The agent puts the change and its approvals in a shared folder, as data. When a person runs `activeledger config apply <id>`, that command:
 
 - takes who may approve, how many are needed and when from `/etc/activeledger/config-policy.json`, which only root can write, and refuses to go on if anyone else can;
 - checks each passkey signature again, over this change, this node and this config, and refuses an approval that is used, older than 24 hours, or for another config;

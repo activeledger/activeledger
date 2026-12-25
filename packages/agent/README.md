@@ -393,6 +393,7 @@ With `"updater"` set in the agent config, the Updates tab shows the running and 
 With `"configChanges": "<the folder of updaterPasskeys>/changes"` owners with the `config` role propose changes to the node's neighbours and to `debug`, `autostart.restore` and `catchUp`. Empty (the default) turns it off.
 
 - `POST /o/config/propose {base, ops}` answers `{id, sha256}`; `POST /o/config/cancel {id}` ends it. At most 8 changes are open at once.
+- The page proposes with `draft: true`. A draft is seen and approved by its proposer only. Their approval opens it to every owner, as does `POST /o/config/propose {id}`; a cancel, their next draft, ten minutes or a restart of the agent drops it.
 - The approval is `config.change` with the change id as its target. It counts only from owners with both `approve` and `config`, lives 24 hours, and for the neighbours needs the highest threshold configured and can be cancelled for at least 60 seconds.
 - An approved change is written to the `configChanges` folder with its approval. The agent never reads or writes `config.json`. `activeledger config apply <id>`, run as the node's user, checks the approvals against `/etc/activeledger/config-policy.json` and writes the config.
 - A change ends when it is cancelled, when an owner it needs is removed or loses a role, and when the audit log's chain is broken.

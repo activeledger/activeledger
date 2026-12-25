@@ -24,8 +24,9 @@ const run = (file: string, extra: Record<string, any> = {}) => {
     TextDecoder,
     AbortController,
     requestAnimationFrame: () => 0,
-    location: { href: "https://node.example/" },
-    document: { addEventListener: () => undefined, querySelectorAll: () => [], querySelector: () => null, visibilityState: "visible" },
+    location: { href: "https://node.example/", hash: "", pathname: "/", search: "" },
+    addEventListener: () => undefined,
+    document: { documentElement: { setAttribute: () => undefined }, addEventListener: () => undefined, querySelectorAll: () => [], querySelector: () => null, visibilityState: "visible" },
     $: el,
     esc: (v: any) => String(v ?? ""),
     short: (v: any) => String(v ?? ""),
@@ -117,13 +118,122 @@ describe("Dashboard layout and messages", () => {
     });
   });
 
+  it("links to guide pages that the guide has", () => {
+    const mk = fs.readFileSync(path.join(__dirname, "../mkdocs.yml"), "utf8");
+    const site = mk.match(/^site_url: (\S+)/m)![1];
+    const pages = [...mk.matchAll(/: ([\w./-]+)\.md$/gm)].map((m) => `${site}${m[1].replace(/(^|\/)index$/, "$1")}`.replace(/\/?$/, "/"));
+    const links = fs.readdirSync(UI).filter((f) => /\.(js|html)$/.test(f)).flatMap((f) => fs.readFileSync(path.join(UI, f), "utf8").match(/https:\/\/activeledger\.github\.io[^"'`\s]*/g) ?? []);
+    expect(links).to.not.be.empty;
+    for (const link of links) expect(pages, link).to.include(link);
+    expect(css).to.match(/^a \{ color: var\(--accent\); \}/m);
+  });
+
+  it("uses the browser's modal dialogs, so keyboard focus stays in them, and keeps hidden labels in their table", () => {
+    expect(html).to.match(/<dialog class="modal" id="approve"/).and.match(/<dialog class="drawer" id="drawer"/);
+    expect(html).to.not.include("aria-modal");
+    expect(css).to.match(/\.scroll \{[^}]*position: relative/);
+  });
+
+  describe("the header's status and the view in the address", () => {
+    const app = (answer: () => any) => {
+      const calls: string[] = [];
+      const ctx: any = run("audithead.js", { localStorage: { getItem: () => null }, addEventListener: () => undefined, setInterval: () => 0, TextEncoder, view: "live" }).ctx;
+      vm.runInContext(fs.readFileSync(path.join(UI, "app.js"), "utf8").replace("const $ =", "const unused =").replace("const esc =", "const unusedEsc =").replace("const short =", "const unusedShort =").replace("const td =", "const unusedTd =") + `
+        ;sessionMode = true; Object.assign(globalThis, { poll, refresh, showStale, renderHeader });`, ctx);
+      ctx.fetch = async (p: string) => {
+        calls.push(p);
+        const r = answer();
+        return { status: r.status, json: async () => r.body };
+      };
+      return { ctx, calls };
+    };
+    const up = { up: true, status: 4, statusName: "stable", sentence: "The node is up.", quorum: { reached: true } };
+
+    it("reads only the status on a tab other than Status, and shows a node that went down or a broken chain", async () => {
+      let body: any = { ...up, chainBroken: false };
+      const { ctx, calls } = app(() => ({ status: 200, body }));
+      await ctx.poll();
+      expect(calls).to.deep.equal(["/o/status"]);
+      expect([ctx.$("pill").textContent, ctx.$("pill").className]).to.deep.equal(["Up · stable", "tag ok"]);
+      expect(ctx.$("chain-warn").hidden).to.equal(true);
+      body = { up: false, sentence: "The node does not answer.", chainBroken: true };
+      await ctx.poll();
+      expect([ctx.$("pill").textContent, ctx.$("pill").className]).to.deep.equal(["Down", "tag bad"]);
+      expect(ctx.$("chain-warn").hidden).to.equal(false);
+    });
+
+    it("is amber without a quorum, and says how old the status is when it cannot be read", async () => {
+      let status = 200;
+      const { ctx } = app(() => ({ status, body: status === 200 ? { ...up, quorum: { reached: false } } : { error: "x" } }));
+      await ctx.poll();
+      expect(ctx.$("pill").className).to.equal("tag warn");
+      status = 500;
+      await ctx.poll();
+      expect(ctx.$("pill").textContent).to.match(/^Last read \d+ s ago$/);
+      expect(ctx.$("pill").className).to.equal("tag warn");
+      expect(ctx.$("sentence").textContent).to.include("cannot be read now").and.include("The node is up.");
+    });
+
+    it("keeps the page of a signed-in owner when the agent cannot be read on Status, and signs out when it says so", async () => {
+      const { ctx } = app(() => ({ status: 200, body: up }));
+      let shown = "";
+      Object.assign(ctx, { view: "status", authState: async () => { throw new Error("network"); }, showLogin: () => (shown = "login"), showSession: () => undefined, signedOut: () => undefined });
+      await ctx.poll().catch(ctx.showStale);
+      expect(shown).to.equal("");
+      expect(ctx.$("pill").className).to.equal("tag warn");
+      expect(ctx.$("sentence").textContent).to.include("cannot be read now");
+      ctx.authState = async () => null;
+      let failed = "";
+      await ctx.refresh().catch((e: any) => (failed = e.message));
+      expect([failed, shown]).to.deep.equal(["The agent cannot be read now.", ""]);
+      Object.assign(ctx, { authState: async () => ({ passkeys: true, signedIn: false }) });
+      vm.runInContext('agentId = "a"', ctx);
+      ctx.indexedDB = { open: () => { const r: any = {}; setTimeout(() => { r.result = { transaction: () => ({ objectStore: () => ({ get: () => { const q: any = {}; setTimeout(() => q.onsuccess(), 0); return q; } }) }) }; r.onsuccess(); }, 0); return r; } };
+      await ctx.refresh();
+      expect(shown).to.equal("login");
+    });
+
+    it("opens the view the address names, keeps it there, and leaves a release link alone", () => {
+      const urls: string[] = [];
+      const history = { pushState: (_a: any, _b: any, u: string) => urls.push(`push ${u}`), replaceState: (_a: any, _b: any, u: string) => urls.push(`replace ${u}`) };
+      const views = (hash: string, link: string | null = null) => {
+        const { ctx } = run("views.js", { history, linkHash: () => link, up: {}, location: { href: "", hash, pathname: "/", search: "" }, view: undefined, neighboursOpen: () => undefined, neighboursClose: () => undefined });
+        return (code: string) => vm.runInContext(code, ctx);
+      };
+      const at = views("#updates");
+      expect(at("view")).to.equal("updates");
+      at('showView("neighbours")');
+      at('showView("status", false)');
+      expect(urls).to.deep.equal(["push /#neighbours", "replace /"]);
+      expect(views("#invite=x")("view")).to.equal("status");
+      views("#sha256=ab", "ab")('showView("entry")');
+      expect(urls).to.have.length(2);
+    });
+  });
+
+  it("copies with an answer, and selects the text when the browser refuses", async () => {
+    const said: any[] = [];
+    const spoken: any = {};
+    const shown = { textContent: "short", title: "the full text" };
+    const code = fs.readFileSync(path.join(UI, "app.js"), "utf8");
+    const { ctx } = run("audithead.js", { navigator: { clipboard: { writeText: async () => undefined } }, document: { addEventListener: () => undefined, querySelector: () => ({}) }, getSelection: () => ({ selectAllChildren: (x: any) => said.push(x) }) });
+    vm.runInContext(code.slice(code.indexOf("const copyText"), code.indexOf('document.addEventListener("click", (e) => {\n  const b = e.target.closest("[data-copy]")')) + ";globalThis.copyText = copyText;", ctx);
+    const button: any = { textContent: "Copy", dataset: {}, closest: () => ({ querySelectorAll: () => [shown], querySelector: () => spoken }) };
+    expect(await ctx.copyText("the full text", button)).to.equal(true);
+    expect([button.textContent, spoken.textContent]).to.deep.equal(["Copied", "Copied"]);
+    for (const id of ["approve", "drawer"]) expect(html).to.match(new RegExp(`<dialog[^>]*id="${id}"[^>]*>\\s*<p class="sr copy-msg" role="status">`));
+    ctx.navigator = {};
+    expect(await ctx.copyText("the full text", button)).to.equal(false);
+    expect([button.textContent, shown.textContent, said[0], button.dataset.label]).to.deep.equal(["Text selected: copy it", "the full text", shown, "Copy"]);
+  });
+
   describe("Updates without an updater", () => {
     it("says so in one line with a link to the guide, and hides the empty log", async () => {
       const { ctx, els } = run("updates.js", { signedGet: async () => ({ status: 200, body: { enabled: false, reason: "no updater is configured (agent config `updater`)" } }) });
       await vm.runInContext("updatesRefresh()", ctx);
       expect(els["up-log-card"].hidden).to.equal(true);
       expect(els["up-list"].innerHTML).to.include("No updater is set up for this node");
-      expect(els["up-list"].innerHTML).to.include('href="https://activeledger.github.io/activeledger/guide/dashboard/updates/"');
+      expect(els["up-list"].innerHTML).to.include('href="https://activeledger.github.io/activeledger/dashboard/updates/"');
       expect(els["up-list"].innerHTML).to.not.include("`updater`");
     });
   });

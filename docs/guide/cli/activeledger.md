@@ -151,7 +151,7 @@ Prints `./config.json is valid`, or `./config.json is not valid: missing host, d
 
 ## Change the config from a file
 
-*From the release after 5.18.0.* `activeledger config` changes the node's `config.json` from a file of named operations, checks it, and goes back.
+*From 5.19.0.* `activeledger config` changes the node's `config.json` from a file of named operations, checks it, and goes back.
 
 ```
 activeledger config pending  [--json]
@@ -256,7 +256,7 @@ It also refuses:
 
 ### Apply a change from the dashboard
 
-*From the release after 5.18.0.* Owners can [propose and approve a change in the dashboard](../dashboard/neighbours.md). It waits until you apply it here, by its id, or without one when only one is waiting:
+*From 5.19.0.* Owners can [propose and approve a change in the dashboard](../dashboard/neighbours.md). It waits until you apply it here, by its id, or without one when only one is waiting:
 
 ```
 activeledger config pending

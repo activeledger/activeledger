@@ -285,11 +285,11 @@ Check a file before starting the node:
 activeledger check-config
 ```
 
-You should see `./config.json is valid`. It exits 2 with the reason when the file is missing, is not JSON, or has no `host` or `db`. From the release after 5.18.0 it also checks the chain id, the `hybrid` section, `consensus.reached`, and each `neighbourhood` entry: address, port, a public key that can be read, nothing listed twice, and an entry for this node. It prints a `warning:` line for what the node accepts but you may not want, such as a node that lists only itself.
+You should see `./config.json is valid`. It exits 2 with the reason when the file is missing, is not JSON, or has no `host` or `db`. From 5.19.0 it also checks the chain id, the `hybrid` section, `consensus.reached`, and each `neighbourhood` entry: address, port, a public key that can be read, nothing listed twice, and an entry for this node. It prints a `warning:` line for what the node accepts but you may not want, such as a node that lists only itself.
 
 ## Change the config from a file
 
-*From the release after 5.18.0.* `activeledger config` changes `config.json` for you, from a file of operations. Run it in the node's folder as the node's own user, on Linux. It refuses to run as root, so a container that runs the node as root cannot use it. Every option, field and refusal is in [The activeledger command](../cli/activeledger.md#change-the-config-from-a-file).
+*From 5.19.0.* `activeledger config` changes `config.json` for you, from a file of operations. Run it in the node's folder as the node's own user, on Linux. It refuses to run as root, so a container that runs the node as root cannot use it. Every option, field and refusal is in [The activeledger command](../cli/activeledger.md#change-the-config-from-a-file).
 
 | Command | What it does |
 |---|---|

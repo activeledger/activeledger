@@ -1,29 +1,12 @@
 # The node dashboard
 
-A small web page for the person who owns a node. It shows whether the node is healthy, what it is doing, and what it holds, from a browser or a tablet, without a shell on the node. From 5.15.0 it also lets the owners approve an update to the node, from the same page.
+A small web page for the person who owns a node. It shows whether the node is healthy, what it is doing, and what it holds, from a browser or a tablet, without a shell on the node. It also lets the owners approve an update to the node, from the same page.
 
 It is for **node owners**: the people or organisations that run one node of a network, which may not be the people who run the network or write its contracts. The agent that serves it is read only: it changes nothing on the node. Updates the owners approve there are carried out by a separate program, the updater, which checks each approval itself.
 
 ![The Status page on a desktop, dark theme, with test data](../assets/dashboard/status-desktop-dark.png)
 
 *The Status page, signed in with a passkey: the Activeledger mark, the node's state and the views share one header row. The node, neighbours and numbers are test data.*
-
-!!! note "5.14.0 and 5.15.0"
-    The dashboard came in two steps. 5.14.0 was a read-only preview reached through an SSH tunnel. 5.15.0 adds the rest:
-
-    | | 5.14.0 (preview) | 5.15.0 |
-    |---|---|---|
-    | Status, Live feed, read-only Explorer, Copy our entry | yes | yes |
-    | Reached through an SSH tunnel on `localhost` | yes | yes |
-    | Sign in with an owner key kept in the browser | yes | yes |
-    | Audit log and its chain check | yes | yes |
-    | Passkeys, sessions, invites | no | yes |
-    | Approvals, two-owner thresholds, action windows, break-glass | no | yes |
-    | HTTPS from the agent (local CA), reverse proxy, `trustedProxies`, `allowFrom` | no | yes |
-    | Updates tab and the `activeupdate` program | no | yes |
-    | Install wizard and one-command installer | no | yes |
-
-    Pages or parts marked *5.15.0* need that release: a 5.14.0 agent does not read the settings they describe.
 
 ## What it shows
 
@@ -33,14 +16,14 @@ It is for **node owners**: the people or organisations that run one node of a ne
 | **Live** | A feed of what the node writes as it happens, grouped by transaction |
 | **Explorer** | A read-only view of the node's own databases |
 | **Entry** | A copy of this node's own neighbourhood entry, for adding it to another node |
-| **Updates** | The running and offered releases, and the steps of an update. 5.15.0 |
-| **Nodes** | The neighbours with their addresses, a few settings, and the changes proposed to them. For owners with the `config` role. After 5.18.0 |
+| **Updates** | The running and offered releases, and the steps of an update |
+| **Nodes** | The neighbours with their addresses, a few settings, and the changes proposed to them. For owners with the `config` role. From 5.19.0 |
 
 See [Using the dashboard](using.md).
 
 ## Changing the node's config
 
-Owners can propose a change to the node's neighbours and a few settings on the **Nodes** tab, and approve it with their passkeys (from the release after 5.18.0). Approving writes nothing: someone on the host then applies the change with `activeledger config apply`, which checks the approvals itself. See [Neighbours and settings](neighbours.md).
+Owners can propose a change to the node's neighbours and a few settings on the **Nodes** tab, and approve it with their passkeys. Approving writes nothing: someone on the host then applies the change with `activeledger config apply`, which checks the approvals itself. See [Neighbours and settings](neighbours.md).
 
 Everything else in the config is changed on the host, by hand or with [`activeledger config apply`](../cli/activeledger.md#change-the-config-from-a-file) and a file.
 
@@ -51,7 +34,7 @@ The dashboard is two programs. Neither is part of the node, and neither runs as 
 | Program | What it does | Runs as | Package |
 |---|---|---|---|
 | `activeagent` | Serves the page and reads from the node. Read only. | its own user, `al-agent` | `@activeledger/activeagent` |
-| `activeupdate` | Installs a release the owners approved, and switches back if it does not come up. 5.15.0. | the node's user | `@activeledger/activeupdate` |
+| `activeupdate` | Installs a release the owners approved, and switches back if it does not come up. | the node's user | `@activeledger/activeupdate` |
 
 Commands: [activeagent](../cli/activeagent.md) and [activeupdate](../cli/activeupdate.md).
 
@@ -82,7 +65,7 @@ Both refuse to start as root. The agent also refuses to start with any capabilit
 ## Where to go next
 
 1. [Turn it on](enable.md): one setting on the node, the agent's user and folders, your first key.
-   Or [Install with one command](install.md) (5.15.0): a wizard page makes one command that sets up the agent and the updater.
+   Or [Install with one command](install.md): a wizard page makes one command that sets up the agent and the updater.
 2. [Using the dashboard](using.md): what each tab shows and what it leaves out.
 3. [Sign-in and approvals](signin.md): owner keys, passkeys, sessions and approvals.
 4. [Updates](updates.md): the signed catalog, the update steps, rollback.
