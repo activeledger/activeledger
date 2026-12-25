@@ -8,7 +8,13 @@ import { parseChange } from "../packages/activeledger/src/cli/config";
 import { votesNeeded } from "../packages/activeledger/src/cli/configcheck";
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
-const W = require(path.join(__dirname, "../docs/guide/dashboard/wizard/wizard.js"));
+const WIZARD = require.resolve(path.join(__dirname, "../docs/guide/dashboard/wizard/wizard.js"));
+// A copy of its own, with what a release stamp switches on set back to off: the tests turn each on where they need it
+delete require.cache[WIZARD];
+const W = require(WIZARD);
+delete require.cache[WIZARD];
+delete W.RELEASE.setup;
+delete W.RELEASE.changes;
 
 const NOW = Date.parse("2026-12-22T10:00:00.000Z");
 const HASH = "a".repeat(64);
