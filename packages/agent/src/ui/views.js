@@ -4,8 +4,23 @@
 "use strict";
 
 // ---- tabs
-let view = "status";
 const VIEWS = ["status", "live", "explorer", "entry", "updates", "neighbours"];
+/** The view the address names (#explorer), Status when it names none */
+const addressView = () => (VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "status");
+let view = addressView();
+/** Keeps the open view in the address, so a reload and Back return to it; a release link not yet read stays */
+const keepAddress = (chosen) => {
+  if (addressView() === view || (linkHash(location.href) && !up.linkTried)) return;
+  const url = `${location.pathname}${up.linkTried ? "" : location.search}${view === "status" ? "" : `#${view}`}`;
+  history[chosen ? "pushState" : "replaceState"](null, "", url);
+};
+addEventListener("popstate", () => {
+  // Any other fragment (an invite link) is not a view
+  if (location.hash && !VIEWS.includes(location.hash.slice(1))) return;
+  const next = addressView();
+  if ($("tabs").hidden) view = next;
+  else if (next !== view) showView(document.querySelector(`#tabs [data-view="${next}"]`).hidden ? "status" : next, false);
+});
 const SECTION = { status: "dash", live: "live", explorer: "explorer", entry: "entry", updates: "updates", neighbours: "neighbours" };
 
 function signedIn() {
@@ -34,6 +49,7 @@ function showView(next, focus = true) {
   if (view === "neighbours") neighboursOpen();
   else neighboursClose();
   if (focus) $(SECTION[view]).focus?.();
+  keepAddress(focus);
 }
 for (const v of VIEWS) $(SECTION[v]).tabIndex = -1;
 $("tabs").addEventListener("click", (e) => {
@@ -51,9 +67,7 @@ $("tabs").addEventListener("keydown", (e) => {
 });
 
 // ---- drawer: the details of one row
-let drawerReturn = null;
 const openDrawer = (title, rows, pre) => {
-  drawerReturn = document.activeElement;
   $("drawer-h").textContent = title;
   $("drawer-body").innerHTML = rows ? `<dl class="kv">${rows.filter(([, v]) => v !== undefined && v !== null && v !== "").map(([k, v]) => `<dt>${esc(k)}</dt><dd class="mono">${esc(v)}</dd>`).join("")}</dl>` : "";
   if (pre !== undefined) {
@@ -62,17 +76,11 @@ const openDrawer = (title, rows, pre) => {
     p.textContent = pre;
     $("drawer-body").append(p);
   }
-  $("drawer").hidden = $("scrim").hidden = false;
-  $("drawer-close").focus();
+  $("drawer").showModal();
 };
-const closeDrawer = () => {
-  if ($("drawer").hidden) return;
-  $("drawer").hidden = $("scrim").hidden = true;
-  drawerReturn?.focus?.();
-};
-$("drawer-close").addEventListener("click", closeDrawer);
-$("scrim").addEventListener("click", closeDrawer);
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDrawer(); });
+$("drawer-close").addEventListener("click", () => $("drawer").close());
+// A click beside the drawer is one on its backdrop
+$("drawer").addEventListener("click", (e) => { if (e.target === $("drawer") && e.clientX < $("drawer").getBoundingClientRect().left) $("drawer").close(); });
 
 const when = (ms) => (ms ? new Date(ms).toLocaleTimeString() : "–");
 
@@ -355,10 +363,5 @@ $("entry-copy").addEventListener("click", async () => {
   const text = JSON.stringify(r.body.entry, null, 2);
   $("entry-out").textContent = text;
   $("entry-out").hidden = false;
-  try {
-    await navigator.clipboard.writeText(text);
-    $("entry-msg").textContent = "Copied. Send it to the operator of the node that will add this one.";
-  } catch {
-    $("entry-msg").textContent = "Select the text below and copy it.";
-  }
+  $("entry-msg").textContent = (await copyText(text, $("entry-copy"))) ? "Copied. Send it to the operator of the node that will add this one." : "The browser did not copy it. The text below is selected: copy it from there.";
 });

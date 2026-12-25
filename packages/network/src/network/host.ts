@@ -799,9 +799,9 @@ export class Host extends Home {
   /** Unhandled rejections a worker put down to no transaction in flight, since the node started */
   public unattributedRejections = 0;
 
-  /** How many transactions this node is holding in flight (for the local status view) */
+  /** How many transactions this node is holding in flight (for the local status view); finished ones are held a while longer and not counted */
   public pendingCount(): number {
-    return Object.keys(this.processPending).length;
+    return Object.values(this.processPending).filter((entry) => !entry.finished).length;
   }
 
   /**

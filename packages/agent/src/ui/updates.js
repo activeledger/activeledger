@@ -7,7 +7,7 @@
 "use strict";
 
 const up = { timer: null, data: null };
-const UPDATES_GUIDE = "https://activeledger.github.io/activeledger/guide/dashboard/updates/";
+const UPDATES_GUIDE = "https://activeledger.github.io/activeledger/dashboard/updates/";
 const STEPS = ["approved", "window-check", "preflight", "stage", "apply", "health", "done"];
 const STEP_TEXT = {
   approved: "Approved",

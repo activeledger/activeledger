@@ -186,7 +186,7 @@ export interface ApprovalDeps {
   /** The host's break-glass file, when it is valid now */
   breakGlass: () => { until: string; reason: string } | undefined;
   /** What an approval of a config change is bound to, or why it cannot be approved */
-  configChange?: (id: string) => { sha256: string; node: string; params: Record<string, unknown> } | string;
+  configChange?: (id: string, keyHash: string) => { sha256: string; node: string; params: Record<string, unknown> } | string;
   now?: () => number;
 }
 
@@ -363,10 +363,10 @@ export class Approvals {
     }
   }
 
-  private readParams(action: string, raw: any, id?: unknown): { params: Record<string, unknown>; version: string | null; sha256: string | null; target?: string; node?: string } | string {
+  private readParams(action: string, raw: any, id: unknown, owner: PasskeyOwner): { params: Record<string, unknown>; version: string | null; sha256: string | null; target?: string; node?: string } | string {
     if (action === CONFIG_CHANGE) {
       // Bound to the change the agent holds, whatever the page sent
-      const change = this.deps.configChange?.(String(id)) ?? "no open config change has this id";
+      const change = this.deps.configChange?.(String(id), owner.keyHash) ?? "no open config change has this id";
       return typeof change === "string" ? change : { ...change, version: null, target: String(id) };
     }
     const params = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
@@ -444,7 +444,7 @@ export class Approvals {
     } else {
       const action = String(body?.action ?? "");
       if (!this.actions().includes(action)) return error(400, `action not known here (${this.actions().join(", ")})`);
-      const read = this.readParams(action, body?.params, body?.target);
+      const read = this.readParams(action, body?.params, body?.target, owner);
       if (typeof read === "string") return error(400, read);
       const changeRefused = this.ownerChangeRefusal(action, read.params);
       if (changeRefused) return error(409, changeRefused);
@@ -527,7 +527,7 @@ export class Approvals {
       record = issued.bound.record;
       this.beganBy.set(record, owner.keyHash);
       if (record.action === CONFIG_CHANGE) {
-        const change = this.deps.configChange?.(record.target);
+        const change = this.deps.configChange?.(record.target, owner.keyHash);
         if (typeof change !== "object") return error(409, change ?? "no open config change has this id");
         if (this.openFor(record.target)) return error(409, "this change already has an open approval; approve that one");
       }

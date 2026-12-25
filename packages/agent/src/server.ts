@@ -327,7 +327,7 @@ export class AgentServer {
         return self ? ActiveCrypto.keyHash(self.identity.public) : "unknown";
       },
       breakGlass: () => this.breakGlass(),
-      configChange: (id) => this.changes.forApproval(id),
+      configChange: (id, keyHash) => this.changes.forApproval(id, keyHash),
       now: options.now,
     });
     this.updates = new UpdatesClient(config, this.audit, this.approvals, this.login);
@@ -1620,7 +1620,7 @@ export class AgentServer {
       this.audit.append({ owner, action: "config.view", request: { method: "GET", path: url.slice(0, 256) }, result: 200 });
       if (session) this.neighboursSeen.add(session.idHash);
     }
-    this.send(res, 200, { asOf: new Date().toISOString(), ...(await this.changes.view(() => this.collect.node.get())) });
+    this.send(res, 200, { asOf: new Date().toISOString(), ...(await this.changes.view(() => this.collect.node.get(), owner.keyHash)) });
   }
 
   /**
@@ -1744,7 +1744,7 @@ const ROUTES: Record<string, Route> = {
     chainBroken: agent.chainBroken(),
   }),
 
-  "/o/status": async (agent) => ({ ...(await agent.status()), certificateFingerprint: agent.tlsMaterial?.fingerprint ?? null, auditSize: agent.auditSize, exposedWithoutAllowFrom: agent.exposed, undeclaredProxy: agent.undeclaredProxy }),
+  "/o/status": async (agent) => ({ ...(await agent.status()), chainBroken: agent.chainBroken(), certificateFingerprint: agent.tlsMaterial?.fingerprint ?? null, auditSize: agent.auditSize, exposedWithoutAllowFrom: agent.exposed, undeclaredProxy: agent.undeclaredProxy }),
 
   "/o/version": async (agent) => {
     const s = await agent.status();

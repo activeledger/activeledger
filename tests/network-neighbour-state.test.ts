@@ -7,6 +7,7 @@ import { Endpoints } from "../packages/network/src/network/endpoints";
 import { Neighbour } from "../packages/network/src/network/neighbour";
 import { Home } from "../packages/network/src/network/home";
 import { Maintain } from "../packages/network/src/network/maintain";
+import { Host } from "../packages/network/src/network/host";
 import { endP2PClient } from "./helpers/end-p2p-client";
 
 describe("Neighbour state and reason", () => {
@@ -111,6 +112,12 @@ describe("Neighbour state and reason", () => {
       expect(reply.content.neighbourhood.neighbours[a.reference], address).to.include({ state: "mismatch", reason: "chain 2" });
       expect(reply.content.neighbourhood, address).to.have.property("knocks");
     }
+  });
+
+  it("counts only transactions still being worked on as pending", () => {
+    const count = (processPending: any) => Host.prototype.pendingCount.call({ processPending } as any);
+    expect(count({ a: { finished: false }, b: { finished: true }, c: { finished: false } })).to.equal(2);
+    expect(count({})).to.equal(0);
   });
 
   describe("the detail given to a local caller", () => {

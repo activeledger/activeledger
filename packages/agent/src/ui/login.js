@@ -12,6 +12,18 @@ let authInfo = null;
 const hasRole = (role) => !!authInfo?.session?.roles?.includes(role);
 /** The role that may begin, run and cancel each action (the agent's ACTION_PERMISSION) */
 const ACTION_ROLE = { "owner.invite": "owners", "owner.remove": "owners", "owner.roles": "owners", update: "update", rollback: "update", "config.change": "config", "test-noop": "approve" };
+const ROLE_TEXT = {
+  read: ["View", "Status, Live, Explorer, logs summary, audit log and the approvals list"],
+  entry: ["Entry", "Copy this node's neighbourhood entry"],
+  update: ["Update", "Propose, start and cancel updates and rollbacks"],
+  config: ["Config", "Propose changes to the node's neighbours and settings, and see the other nodes' addresses"],
+  approve: ["Approve", "Approve changes; counted towards every threshold"],
+  owners: ["Owners", "Invite, remove and change owners, and see this list"],
+};
+const roleNames = (roles) => (roles || []).map((r) => (ROLE_TEXT[r] || [r])[0]).join(", ") || "none";
+/** The actions in words */
+const ACTION_TEXT = { "owner.invite": "Invite owner", "owner.remove": "Remove owner", "owner.roles": "Change roles", update: "Update", rollback: "Return to the previous release", "config.change": "Change neighbours or settings", "test-noop": "Test approval" };
+const actionText = (action) => ACTION_TEXT[action] || action;
 const actionRole = (action) => ACTION_ROLE[action] || "approve";
 
 const postJson = async (path, body) => {
@@ -108,8 +120,10 @@ $("invite-go").addEventListener("click", run(async () => {
   if (!code) throw new Error("Enter the invite code an owner gave you.");
   await register("/o/auth/invite/begin", "/o/auth/invite/finish", { code });
   $("invite-code").value = "";
+  inviteLink = false;
 }));
 // An invite link: the code is in the fragment, which is never sent to the agent; taken out of the address at once
+let inviteLink = false;
 const takeInviteLink = () => {
   if (!/^#invite=/.test(location.hash)) return;
   const raw = location.hash.slice("#invite=".length);
@@ -121,10 +135,17 @@ const takeInviteLink = () => {
   }
   $("invite-code").value = code;
   $("invite-code").closest("details").open = true;
+  inviteLink = true;
   history.replaceState(null, "", location.pathname + location.search);
+  // Pasted while the sign-in page is open
+  if (authInfo && !$("login").hidden) showLogin(authInfo);
 };
 takeInviteLink();
 addEventListener("hashchange", takeInviteLink);
+$("signin-instead-go").addEventListener("click", () => {
+  inviteLink = false;
+  showLogin(authInfo);
+});
 $("use-key").addEventListener("click", () => {
   useKey = true;
   $("login").hidden = true;
@@ -143,11 +164,16 @@ const showLogin = (state) => {
   signedOut();
   showSession(null);
   $("login").hidden = false;
+  const joining = inviteLink && !state?.claimOpen;
+  $("login-h").textContent = state?.claimOpen ? "Claim this node" : joining ? "Join this node" : "Sign in";
+  $("login").classList.toggle("join", joining);
   $("claim-box").hidden = !state?.claimOpen;
-  $("pk-signin-row").hidden = !!state?.claimOpen;
+  $("pk-signin-row").hidden = !!state?.claimOpen || joining;
+  $("invite-go").className = joining ? "btn wide" : "btn ghost";
+  $("signin-instead").hidden = !joining;
   $("pill").textContent = "Not signed in";
   $("pill").className = "tag";
-  $("sentence").textContent = state?.claimOpen ? "This node has no owner yet. Claim it with the code from the install step." : "Sign in with your passkey to see this node.";
+  $("sentence").textContent = state?.claimOpen ? "This node has no owner yet. Claim it with the code from the install step." : joining ? "You are invited to this node. Create a passkey on this device to join it." : "Sign in with your passkey to see this node.";
   $("sentence").className = "strip";
   if (!window.PublicKeyCredential) loginMsg("This browser does not offer passkeys here. Passkeys need https (or this machine's own address).", true);
 };
@@ -161,10 +187,13 @@ const showSession = (state) => {
 };
 
 // ---- the Approve dialog: what changes, then a passkey for that action alone
-let approveReturn = null;
 let approveSpec = null;
+/** Ends the device's passkey prompt when the dialog is closed */
+let approveAsk = null;
+/** The passkey was given and the node is recording it: too late to cancel here */
+let approveSending = false;
 const diffCell = (label, v) => `<div class="side"><div class="label">${esc(label)}</div><div class="mono">${esc(v ?? "–")}</div></div>`;
-const roleList = (v) => (Array.isArray(v) ? v.join(", ") || "none" : null);
+const rolesNotIn = (a, b) => (Array.isArray(a) && Array.isArray(b) ? roleNames(a.filter((r) => !b.includes(r))) : null);
 // An owner change shows what the node holds for it (the record's params once
 // begun, or the pending list's), not words the page that began it chose
 const renderApprove = (spec, bound) => {
@@ -172,13 +201,14 @@ const renderApprove = (spec, bound) => {
   const owner = /^owner\./.test(spec.action);
   const config = spec.action === "config.change";
   $("approve-life").textContent = config ? "24 hours" : "5 minutes";
-  $("approve-h").textContent = spec.title || `Approve: ${spec.action}`;
+  $("approve-h").textContent = spec.title || `Approve: ${actionText(spec.action)}`;
   const rows = [
-    ["Action", spec.action],
+    ["Action", actionText(spec.action)],
     ["Target", bound?.target ?? spec.target],
     ["Owner key", owner && p.keyHash ? `<span class="mono hash" title="${esc(p.keyHash)}">${esc(short(p.keyHash))}</span>` : null],
-    ["Roles now", owner ? roleList(p.from) : null],
-    [spec.action === "owner.roles" ? "Roles after" : "Roles", owner ? roleList(p.roles) : null],
+    ["Adds", spec.action === "owner.roles" ? rolesNotIn(p.roles, p.from) : null],
+    ["Takes away", spec.action === "owner.roles" ? rolesNotIn(p.from, p.roles) : null],
+    ["Roles", spec.action === "owner.invite" && Array.isArray(p.roles) ? roleNames(p.roles) : null],
     ["Valid for", owner && p.hours ? `${Number(p.hours)} hours` : null],
     ["Change", spec.change],
     ["Component", p.component],
@@ -198,32 +228,37 @@ const renderApprove = (spec, bound) => {
 /**
  * Opens the Approve dialog for an action: {action, target, params: {version,
  * sha256, before, after}, title, risk, undo, id (to add a second owner's
- * approval), breakGlass}. Resolves with the approval, or null when cancelled.
+ * approval), breakGlass, leave (offer to leave it to another owner)}.
+ * Resolves with the approval, "left", or null when cancelled.
  */
 const approveDialog = (spec) =>
   new Promise((resolve) => {
+    closeApprove(null);
     approveSpec = { ...spec, resolve };
-    approveReturn = document.activeElement;
     renderApprove(spec);
     $("approve-msg").textContent = "";
     $("approve-msg").className = "muted";
-    $("approve-go").disabled = false;
-    $("approve").hidden = $("scrim").hidden = false;
+    $("approve-go").disabled = $("approve-cancel").disabled = $("approve-leave").disabled = false;
+    $("approve-leave").hidden = !spec.leave;
+    $("approve").showModal();
     $("approve-go").focus();
   });
 const closeApprove = (result) => {
-  if ($("approve").hidden) return;
-  $("approve").hidden = $("scrim").hidden = true;
-  approveSpec?.resolve(result ?? null);
+  const spec = approveSpec;
+  if (!spec) return;
   approveSpec = null;
-  approveReturn?.focus?.();
+  approveSending = false;
+  approveAsk?.abort();
+  $("approve").close();
+  // Sent, and no answer came back: the node may have recorded it
+  if (spec.unanswered) postJson("/o/approve/cancel", { id: spec.unanswered }).then(refreshApprovals).catch(() => {});
+  spec.resolve(spec.granted ?? result ?? null);
 };
 $("approve-cancel").addEventListener("click", () => closeApprove(null));
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeApprove(null); });
-document.addEventListener("click", (e) => {
-  const b = e.target.closest("[data-copy]");
-  if (b) navigator.clipboard?.writeText(b.dataset.copy);
-});
+$("approve-leave").addEventListener("click", () => closeApprove("left"));
+// Escape, and whatever else makes the browser close the dialog
+$("approve").addEventListener("cancel", (e) => { if (approveSending) e.preventDefault(); });
+$("approve").addEventListener("close", () => { if (!$("approve").open) closeApprove(null); });
 $("approve-go").addEventListener("click", async () => {
   const spec = approveSpec;
   if (!spec) return;
@@ -232,25 +267,56 @@ $("approve-go").addEventListener("click", async () => {
   $("approve-msg").textContent = "Asking the node for a challenge for this action…";
   try {
     const b = await postJson("/o/approve/begin", spec.id ? { id: spec.id } : { action: spec.action, target: spec.target, params: spec.params, breakGlass: spec.breakGlass });
+    // Cancelled meanwhile: nothing was recorded
+    if (approveSpec !== spec) return;
     if (b.status !== 200) throw new Error(b.body.error + (b.body.next ? ` (${new Date(b.body.next).toLocaleString()})` : ""));
     renderApprove(spec, b.body.approval);
     $("approve-msg").textContent = "Your device is asking for your passkey. It confirms this action only.";
-    const cred = await navigator.credentials.get({ publicKey: requestOptions(b.body.publicKey) });
+    approveAsk = new AbortController();
+    const cred = await navigator.credentials.get({ publicKey: requestOptions(b.body.publicKey), signal: approveAsk.signal });
+    if (approveSpec !== spec) return;
+    approveSending = $("approve-cancel").disabled = $("approve-leave").disabled = true;
+    spec.unanswered = spec.id ? null : b.body.approval.id;
     const f = await postJson("/o/approve/finish", { credential: credentialJson(cred) });
+    spec.unanswered = null;
+    if (f.status === 200 && approveSpec !== spec) {
+      // The browser closed the dialog all the same: an approval begun here is taken back
+      if (!spec.id) await postJson("/o/approve/cancel", { id: f.body.approval.id });
+      return void refreshApprovals().catch(() => {});
+    }
     if (f.status !== 200) throw new Error(f.body.error || `refused (${f.status})`);
-    const a = f.body.approval;
+    const a = (spec.granted = f.body.approval);
     $("approve-msg").className = "ok";
     $("approve-msg").textContent = a.state === "approved" ? "Approved." : `Approved by you; ${a.needed - (f.body.people ?? a.owners.length)} more owner with the approve role must approve before it can run.`;
-    setTimeout(() => closeApprove(a), 900);
+    setTimeout(() => { if (approveSpec === spec) closeApprove(a); }, 900);
     refreshApprovals().catch(() => {});
   } catch (e) {
+    if (approveSpec !== spec) return;
+    approveSending = false;
     $("approve-msg").className = "err";
     $("approve-msg").textContent = passkeyText(e);
-    $("approve-go").disabled = false;
+    $("approve-go").disabled = $("approve-cancel").disabled = $("approve-leave").disabled = false;
   }
 });
 
 // ---- pending approvals: every owner sees them; any owner can cancel
+/** Approved and past its cancel window */
+const canRun = (a) => a.state === "approved" && Date.parse(a.applyAfter) <= Date.now();
+let approvalsTimer = null;
+/** What the list showed last; `approvalsSaid` is set by a message about the change that comes next */
+let approvalsShown = "";
+let approvalsSaid = false;
+/** Counts the cancel windows down, and reads the list again when one ends */
+const countDown = () => {
+  clearTimeout(approvalsTimer);
+  const waits = [...document.querySelectorAll("#approvals [data-ready-at]")].map((el) => {
+    const left = Math.ceil((Number(el.dataset.readyAt) - Date.now()) / 1000);
+    el.textContent = left > 0 ? ` (in ${left} s)` : "";
+    return left;
+  });
+  if (!waits.length || $("tabs").hidden) return;
+  approvalsTimer = setTimeout(() => (Math.min(...waits) <= 1 ? refreshApprovals().catch(() => {}) : countDown()), 1000);
+};
 const refreshApprovals = async () => {
   const r = await signedGet("/o/approve/pending");
   const list = r.status === 200 ? r.body : null;
@@ -261,16 +327,24 @@ const refreshApprovals = async () => {
   $("approvals").innerHTML = open.length
     ? open.map((a) => {
         const mine = authInfo?.session && a.owners.some((o) => o.keyHash === authInfo.session.keyHash);
-        const ready = a.state === "approved" && Date.parse(a.applyAfter) <= Date.now();
+        const ready = canRun(a);
         const buttons = !sessionMode ? "" : [
           a.state === "pending" && !mine && hasRole("approve") && (a.action !== "config.change" || hasRole("config")) ? `<button type="button" class="btn small" data-approve-id="${esc(a.id)}">Approve</button>` : "",
           ready && a.action !== "config.change" && hasRole(actionRole(a.action)) ? `<button type="button" class="btn small" data-apply-id="${esc(a.id)}" data-apply-action="${esc(a.action)}">Run now</button>` : "",
           hasRole("approve") || hasRole(actionRole(a.action)) ? `<button type="button" class="btn ghost small" data-cancel-id="${esc(a.id)}">Cancel</button>` : "",
         ].join("");
-        const state = a.state === "pending" ? `${a.people} of ${a.needed} owners` : ready ? (a.action === "config.change" ? "Approved: waiting to be applied on the host" : "Approved") : `Cancel window until ${new Date(a.applyAfter).toLocaleTimeString()}`;
-        return `<li class="appr"><div><strong>${esc(a.action)}</strong> <span class="muted">${esc(a.target)}${a.version ? ` · ${esc(a.version)}` : ""}</span><div class="small muted">${esc(state)} · expires ${esc(new Date(a.expiresAt)[a.action === "config.change" ? "toLocaleString" : "toLocaleTimeString"]())}</div></div><div class="row">${buttons}</div></li>`;
+        const from = new Date(a.applyAfter);
+        const state = a.state === "pending" ? `${a.people} of ${a.needed} owners` : ready ? (a.action === "config.change" ? "Approved: waiting to be applied on the host" : "Approved") : `Approved. ${a.action === "config.change" ? "It can be applied on the host" : "It can be run"} from ${from.toLocaleTimeString()}`;
+        const count = a.state === "approved" && !ready ? `<span aria-hidden="true" data-ready-at="${from.getTime()}"></span>` : "";
+        return `<li class="appr"><div><strong>${esc(actionText(a.action))}</strong> <span class="muted">${esc(a.target)}${a.version ? ` · ${esc(a.version)}` : ""}</span><div class="small muted">${esc(state)}${count} · expires ${esc(new Date(a.expiresAt)[a.action === "config.change" ? "toLocaleString" : "toLocaleTimeString"]())}</div></div><div class="row">${buttons}</div></li>`;
       }).join("")
     : `<li class="muted appr">No approvals waiting.</li>`;
+  const shown = open.map((a) => `${a.id} ${a.state} ${canRun(a)}`).join();
+  if (shown !== approvalsShown && !approvalsSaid) $("approvals-msg").textContent = "";
+  approvalsShown = shown;
+  approvalsSaid = false;
+  if (list) ownersApprovals(list.approvals || []);
+  countDown();
 };
 document.addEventListener("click", async (e) => {
   const approve = e.target.closest("[data-approve-id]");
@@ -282,7 +356,7 @@ document.addEventListener("click", async (e) => {
     const a = list.find((x) => x.id === approve.dataset.approveId);
     // A config change is approved only with its operations in view
     if (a?.action === "config.change") await approveChange(a.target, a.id);
-    else if (a) await approveDialog({ id: a.id, action: a.action, target: a.target, params: { ...a.params, version: a.version || undefined, sha256: a.sha256 || undefined }, title: `Second approval: ${a.action}` });
+    else if (a) await approveDialog({ id: a.id, action: a.action, target: a.target, params: { ...a.params, version: a.version || undefined, sha256: a.sha256 || undefined }, title: `Second approval: ${actionText(a.action)}` });
   } else {
     // An update or rollback is passed to the updater, which runs it
     const viaUpdater = apply && (apply.dataset.applyAction === "update" || apply.dataset.applyAction === "rollback");
@@ -293,6 +367,7 @@ document.addEventListener("click", async (e) => {
     // An invite's code is shown once, in the Owners card
     if (ok && r.body.inviteCode) showInvite(r.body.inviteCode, r.body.inviteExpiresAt);
     $("approvals-msg").textContent = ok ? (r.body.inviteCode ? "Invite made: its code is in the Owners card, shown once." : viaUpdater ? "Started: see the Updates tab." : apply ? "Done." : cancelled) : r.body.error;
+    approvalsSaid = true;
     if (ok && apply) refreshOwners().catch(() => {});
   }
   refreshApprovals().catch(() => {});

@@ -18,6 +18,7 @@
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
+<p id="copy-msg" class="sr" role="status"></p>
 <!-- One row: brand and status, the views (along the bottom on a phone), Refresh and a menu -->
 <header>
   <div class="brand"><img class="logo" src="logo.png" alt="" width="26" height="26"><span class="brand-name">Activeledger <span>Node</span></span></div>
@@ -69,12 +70,13 @@
       <div class="row"><button type="button" class="btn wide" id="claim-go">Create passkey and claim this node</button></div>
     </div>
     <p id="pk-msg" role="status" class="muted"></p>
-    <details class="more">
+    <details class="more" id="invite-more">
       <summary>I have an invite code</summary>
       <label class="field" for="invite-code">Invite code</label>
       <input id="invite-code" class="input full" type="text" autocomplete="off" autocapitalize="off" spellcheck="false">
       <div class="row"><button type="button" class="btn ghost" id="invite-go">Create passkey and join</button></div>
     </details>
+    <div class="row" id="signin-instead" hidden><button type="button" class="btn ghost" id="signin-instead-go">I already have a passkey for this node</button></div>
     <details class="more">
       <summary>Use a key kept in this browser instead</summary>
       <p class="muted small">Over an SSH tunnel to this machine, the page can sign each request with a key kept in this browser and pinned at the node.</p>
@@ -135,7 +137,7 @@
     <section class="card pad" id="owners-card" hidden aria-labelledby="owners-h">
       <h2 id="owners-h">Owners</h2>
       <p class="muted small">Who can open this node's page, and what each may do. Every change here needs a passkey approval, and as many owners with the approve role as the change needs.</p>
-      <div class="scroll"><table class="stack"><thead><tr><th scope="col">Owner</th><th scope="col">Roles</th><th scope="col">Last sign-in</th><th scope="col">Confirmed on the host</th><th scope="col"><span class="sr">Change</span></th></tr></thead><tbody id="owners-list"></tbody></table></div>
+      <div class="scroll"><table class="stack early"><thead><tr><th scope="col">Owner</th><th scope="col">Roles</th><th scope="col">Last sign-in</th><th scope="col">Confirmed on the host</th><th scope="col"><span class="sr">Change</span></th></tr></thead><tbody id="owners-list"></tbody></table></div>
       <p class="muted small" id="owners-keys" hidden></p>
       <div class="sub" id="owner-edit" hidden>
         <h3 id="owner-edit-h">Change owner</h3>
@@ -251,17 +253,21 @@
         <h3 id="nb-form-h">Add a neighbour</h3>
         <div id="nb-place">
           <label class="field" for="nb-host">Address (IPv4)</label>
-          <input id="nb-host" class="input full" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="for example: 10.0.0.12">
+          <input id="nb-host" class="input full" type="text" aria-describedby="nb-host-err" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="for example: 10.0.0.12">
+          <p id="nb-host-err" class="err small" role="alert" hidden></p>
           <label class="field" for="nb-port">Port</label>
-          <input id="nb-port" class="input full" type="text" inputmode="numeric" autocomplete="off" placeholder="5260" maxlength="5">
+          <input id="nb-port" class="input full" type="text" aria-describedby="nb-port-err" inputmode="numeric" autocomplete="off" placeholder="5260" maxlength="5">
+          <p id="nb-port-err" class="err small" role="alert" hidden></p>
           <label class="field" for="nb-name">Name (optional, shown on this node only)</label>
           <input id="nb-name" class="input full" type="text" autocomplete="off" maxlength="64">
         </div>
         <div id="nb-entry-row">
           <label class="field" for="nb-entry">Their entry, from "Copy our entry" on that node's Entry tab. Without it the node is listed but not used until its key is added</label>
-          <textarea id="nb-entry" class="input full mono" rows="5" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+          <textarea id="nb-entry" class="input full mono" aria-describedby="nb-entry-err" rows="5" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+          <p id="nb-entry-err" class="err small" role="alert" hidden></p>
         </div>
         <div class="row"><button type="button" class="btn" id="nb-form-go">Propose and approve</button><button type="button" class="btn ghost" id="nb-form-close">Close</button></div>
+        <p id="nb-form-msg" role="status" class="muted"></p>
       </div>
     </section>
     <p id="nb-msg" role="status" class="muted"></p>
@@ -277,19 +283,18 @@
     </section>
   </section>
 </main>
-<div class="scrim" id="scrim" hidden></div>
-<section class="modal" id="approve" role="dialog" aria-modal="true" aria-labelledby="approve-h" hidden>
+<dialog class="modal" id="approve" aria-labelledby="approve-h">
   <h2 id="approve-h">Approve</h2>
   <dl class="kv" id="approve-what"></dl>
   <div class="diff" id="approve-diff" hidden></div>
   <dl class="kv" id="approve-notes"></dl>
   <p class="muted small">Your passkey confirms this one action, on this node, with this target and hash. The approval works once and expires in <span id="approve-life">5 minutes</span>.</p>
   <p id="approve-msg" role="status" class="muted"></p>
-  <div class="row end"><button type="button" class="btn ghost" id="approve-cancel">Cancel</button><button type="button" class="btn" id="approve-go">Approve with passkey</button></div>
-</section>
-<aside class="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-h" hidden>
+  <div class="row end"><button type="button" class="btn ghost" id="approve-cancel">Cancel</button><button type="button" class="btn ghost" id="approve-leave" hidden>Leave for another owner</button><button type="button" class="btn" id="approve-go">Approve with passkey</button></div>
+</dialog>
+<dialog class="drawer" id="drawer" aria-labelledby="drawer-h">
   <div class="bar"><h2 id="drawer-h">Details</h2><div class="grow"></div><button type="button" class="btn ghost" id="drawer-close">Close</button></div>
   <div id="drawer-body"></div>
-</aside>
+</dialog>
 </body>
 </html>

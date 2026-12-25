@@ -872,7 +872,7 @@ export class OwnerLogin {
     if (limit) return error(429, limit);
     if (!this.claimMatches(body?.secret)) {
       this.failed("claim.failed", address, "claim secret not valid or claim closed");
-      return error(403, "the claim secret is not valid, or this node is already claimed");
+      return error(403, "the claim code is not valid, or this node is already claimed");
     }
     const label = cleanLabel(body?.label) || "owner";
     const userId = b64url(randomBytes(16));
@@ -892,7 +892,7 @@ export class OwnerLogin {
     }
     if (!this.claimMatches(body?.secret)) {
       this.failed("claim.failed", address, "claim secret not valid or claim closed");
-      return error(403, "the claim secret is not valid, or this node is already claimed");
+      return error(403, "the claim code is not valid, or this node is already claimed");
     }
     return this.enrol(
       body,
@@ -1077,7 +1077,7 @@ export class OwnerLogin {
    * memory; the code is returned this once. It works while every one of
    * `makers` is an owner with the `owners` role.
    */
-  public createInvite(label: string, roles: OwnerRole[], approvalId: string, invitedBy: string, makers: string[], hours = INVITE_HOURS.max): { code: string; expiresAt: string } | undefined {
+  public createInvite(label: string, roles: OwnerRole[], approvalId: string, invitedBy: string, makers: string[], hours = INVITE_HOURS.default): { code: string; expiresAt: string } | undefined {
     const now = this.now();
     for (const [h, i] of this.invites) if (i.expiresAt <= now) this.invites.delete(h);
     if (this.invites.size >= MAX_INVITES) return undefined;

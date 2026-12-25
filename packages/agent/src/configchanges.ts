@@ -55,6 +55,8 @@ const MAX_OPS = 64;
 const MAX_CHANGE_BYTES = 64 * 1024;
 const KEEP_ENDED = 20;
 const PROPOSALS_PER_OWNER_PER_HOUR = 30;
+/** A draft whose page was closed is dropped after this */
+export const DRAFT_TTL_MS = 10 * 60_000;
 /** Results of changes made on the host that are mirrored in an hour: these files are the node user's, not the agent's */
 const HOST_RESULTS_PER_HOUR = 30;
 const MAX_RESULTS = 200;
@@ -105,6 +107,8 @@ interface StoredChange {
   at: string;
   approval: ApprovalRecord | null;
   state: "open" | "applied" | "refused" | "cancelled" | "expired";
+  /** Shown to and approved by its proposer only, until they approve it or leave it to the others */
+  draft?: true;
   /** Written to the shared folder, and entered in the audit log */
   queued: boolean;
   refusal?: { code: string; reason: string; at: string };
@@ -270,6 +274,7 @@ export class ConfigChanges {
     } catch (e: any) {
       if (e?.code !== "ENOENT") this.audit.append({ owner: { label: "agent", keyHash: null }, action: "config.propose", result: "not read", detail: "the changes held before this start cannot be read; propose them again" });
     }
+    this.dropDrafts(() => true);
     for (const c of this.stored.changes) {
       if (c.state !== "open" || !c.approval) continue;
       if (c.queued && c.approval.state === "approved" && !fs.existsSync(path.join(nodePath(this.config, this.config.configChanges), `${c.change.id}.json`))) {
@@ -301,10 +306,18 @@ export class ConfigChanges {
     return "the node has not written what may be changed: it needs this release or later, dashboard.enabled, and one start";
   }
 
-  /** What an approval of this change is bound to; a string says why there is none. Counts only: every owner sees it */
-  public forApproval(id: string): { sha256: string; node: string; params: Record<string, unknown> } | string {
+  /** Forgets drafts: no approval was given for one, so nothing else holds it */
+  private dropDrafts(which: (c: StoredChange) => boolean): void {
+    for (const c of this.stored.changes.filter((x) => x.draft && which(x))) {
+      this.stored.changes.splice(this.stored.changes.indexOf(c), 1);
+      this.audit.append({ owner: { label: c.by.label, keyHash: c.by.keyHash }, action: "config.propose", result: "cancelled", detail: `${c.change.id}, a draft` });
+    }
+  }
+
+  /** What an approval by this owner is bound to; a string says why there is none. Counts only: every owner sees it */
+  public forApproval(id: string, keyHash: string): { sha256: string; node: string; params: Record<string, unknown> } | string {
     const c = this.stored.changes.find((x) => x.change.id === id);
-    if (!c || c.state !== "open") return "no open config change has this id";
+    if (!c || c.state !== "open" || (c.draft && c.by.keyHash !== keyHash)) return "no open config change has this id";
     return { sha256: c.sha256, node: c.change.node, params: { neighbours: changesNeighbours(c.change.ops), counts: countOps(c.change.ops) } };
   }
 
@@ -313,12 +326,25 @@ export class ConfigChanges {
     const c = this.stored.changes.find((x) => x.change.id === record.target && x.state === "open");
     if (!c) return;
     c.approval = record;
+    delete c.draft;
     this.tick();
   }
 
-  /** POST /o/config/propose {base, ops} */
+  /**
+   * POST /o/config/propose {base, ops, draft}, or {id} to leave a draft to
+   * the other owners. A draft is held here from the start, as an approval is
+   * bound to its id and sha256, but only its proposer sees it.
+   */
   public propose(owner: PasskeyOwner, body: any): Reply {
     if (!this.enabled()) return error(404, "config changes are not set up on this node (agent config `configChanges`)");
+    if (typeof body?.id === "string") {
+      const c = this.stored.changes.find((x) => x.change.id === body.id && x.draft && x.by.keyHash === owner.keyHash);
+      if (!c) return error(404, "no draft of yours has this id");
+      this.audit.append({ owner: { label: owner.label, keyHash: owner.keyHash, via: "session" }, action: "config.propose", result: "ok", detail: `${c.change.id}, left to the other owners` });
+      delete c.draft;
+      this.save();
+      return { status: 200, body: { id: c.change.id, sha256: c.sha256 } };
+    }
     const hour = Math.floor(this.now() / 3600_000);
     if (this.proposals.hour !== hour) this.proposals = { hour, owners: new Map() };
     const n = (this.proposals.owners.get(owner.keyHash) ?? 0) + 1;
@@ -334,14 +360,15 @@ export class ConfigChanges {
     } catch (e: any) {
       return error(400, e.message);
     }
+    this.dropDrafts((c) => c.by.keyHash === owner.keyHash);
     if (this.stored.changes.filter((c) => c.state === "open").length >= MAX_OPEN) return error(409, `${MAX_OPEN} changes are already open; apply or cancel one first`);
     const change: ChangeDocument = { v: 1, kind: "activeledger.config-change", id: `cc_${randomBytes(9).toString("base64url")}`, node: state.node, base: state.base, ops };
     const text = ActiveCrypto.canonicalJson(change);
     if (Buffer.byteLength(text) > MAX_CHANGE_BYTES) return error(413, `a change holds at most ${MAX_CHANGE_BYTES} bytes`);
     const sha256 = createHash("sha256").update(text).digest("hex");
     const counts = Object.entries(countOps(ops)).map(([k, n]) => `${k} ${n}`);
-    this.audit.append({ owner: { label: owner.label, keyHash: owner.keyHash, via: "session" }, action: "config.propose", result: "ok", detail: `${change.id} ${sha256}: ${counts.join(", ")}`.slice(0, 240) });
-    this.stored.changes.push({ change, sha256, by: { label: owner.label, keyHash: owner.keyHash }, at: new Date(this.now()).toISOString(), approval: null, state: "open", queued: false });
+    this.audit.append({ owner: { label: owner.label, keyHash: owner.keyHash, via: "session" }, action: "config.propose", result: body.draft === true ? "draft" : "ok", detail: `${change.id} ${sha256}: ${counts.join(", ")}`.slice(0, 240) });
+    this.stored.changes.push({ change, sha256, by: { label: owner.label, keyHash: owner.keyHash }, at: new Date(this.now()).toISOString(), approval: null, state: "open", queued: false, ...(body.draft === true ? { draft: true as const } : {}) });
     this.save();
     return { status: 200, body: { id: change.id, sha256 } };
   }
@@ -349,7 +376,12 @@ export class ConfigChanges {
   /** POST /o/config/cancel {id}: ends a proposal, and its approval if there is one */
   public cancel(owner: PasskeyOwner, body: any): Reply {
     const c = this.stored.changes.find((x) => x.change.id === body?.id);
-    if (!c || c.state !== "open") return error(404, "no open config change has this id");
+    if (!c || c.state !== "open" || (c.draft && c.by.keyHash !== owner.keyHash)) return error(404, "no open config change has this id");
+    if (c.draft) {
+      this.dropDrafts((x) => x === c);
+      this.save();
+      return { status: 200, body: { id: c.change.id, state: "cancelled" } };
+    }
     try {
       this.readResults();
     } catch {
@@ -380,6 +412,7 @@ export class ConfigChanges {
     if (!this.enabled()) return;
     this.withdraw();
     this.readResults();
+    this.dropDrafts((c) => this.now() - Date.parse(c.at) > DRAFT_TTL_MS);
     for (const c of this.stored.changes) {
       if (c.state !== "open") continue;
       if (!c.approval) {
@@ -552,8 +585,8 @@ export class ConfigChanges {
     return Date.parse(c.approval.applyAfter ?? "") > this.now() ? "cancel window" : "ready to apply";
   }
 
-  /** GET /o/neighbours, for owners with the config role: the node's list with addresses, the settings and the changes */
-  public async view(status: () => Promise<any>): Promise<any> {
+  /** GET /o/neighbours, for owners with the config role: the node's list with addresses, the settings and the changes, with this owner's own draft */
+  public async view(status: () => Promise<any>, keyHash: string): Promise<any> {
     if (!this.enabled()) return { enabled: false, reason: "config changes are not set up on this node (agent config `configChanges`)" };
     this.tick();
     const state = this.state();
@@ -577,7 +610,7 @@ export class ConfigChanges {
       }),
       nodeDir: path.resolve(this.config.nodeDir),
       problem: this.shareRefused ?? null,
-      changes: [...this.stored.changes].reverse().map((c) => {
+      changes: this.stored.changes.filter((c) => !c.draft || c.by.keyHash === keyHash).reverse().map((c) => {
         let after: ReturnType<typeof votes> | null = null;
         try {
           if (!state.asserted && c.state === "open") after = votes(nodesAfter(state, c.change.ops));
@@ -593,6 +626,7 @@ export class ConfigChanges {
           by: c.by.label,
           at: c.at,
           stage: this.stage(c),
+          draft: !!c.draft,
           outdated: c.state === "open" && c.change.base !== state.base,
           neighbours,
           ops: c.change.ops.map((o) => ("identity" in o ? { ...o, identity: key(o.identity), attest: key(o.attest) } : o)),

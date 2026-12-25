@@ -2,20 +2,11 @@
 // invites (made, shown once, revoked), and role changes and removals. Every
 // change goes through the Approve dialog (login.js); the agent checks each
 // role again on every request, so hiding a button here is for clarity only.
-// Uses $, esc, short, signedGet (app.js), postJson, approveDialog, hasRole
-// and authInfo (login.js).
+// Uses $, esc, short, signedGet (app.js), postJson, approveDialog, hasRole,
+// roleNames and authInfo (login.js).
 "use strict";
 
-const ROLE_TEXT = {
-  read: ["View", "Status, Live, Explorer, logs summary, audit log and the approvals list"],
-  entry: ["Entry", "Copy this node's neighbourhood entry"],
-  update: ["Update", "Propose, start and cancel updates and rollbacks"],
-  config: ["Config", "Propose changes to the node's neighbours and settings, and see the other nodes' addresses"],
-  approve: ["Approve", "Approve changes; counted towards every threshold"],
-  owners: ["Owners", "Invite, remove and change owners, and see this list"],
-};
-const roleNames = (roles) => (roles || []).map((r) => (ROLE_TEXT[r] || [r])[0]).join(", ") || "none";
-const owners = { data: null, editing: null };
+const owners = { data: null, editing: null, waiting: null };
 
 /** Shows or hides what the signed-in owner's roles allow: the Entry and Nodes tabs and this card */
 const applyRoles = () => {
@@ -38,6 +29,14 @@ const boxRoles = (box) => [...document.querySelectorAll(`#${box} input:checked`)
 const ownersMsg = (text, tone) => {
   $("owners-msg").textContent = text || "";
   $("owners-msg").className = `small ${tone || "muted"}`;
+  owners.waiting = null;
+};
+/** Clears what was said about an approval once it can be run, or is no longer as it was then */
+const ownersApprovals = (approvals) => {
+  const w = owners.waiting;
+  if (!w) return;
+  const a = approvals.find((x) => x.id === w.id);
+  if (!a || a.state !== w.state || canRun(a)) ownersMsg("");
 };
 
 const refreshOwners = async () => {
@@ -45,6 +44,7 @@ const refreshOwners = async () => {
   if ($("owners-card").hidden) return;
   const r = await signedGet("/o/owners");
   if (r.status !== 200) return ownersMsg(r.body.error || `Not readable (${r.status})`, "err");
+  if (!owners.data && r.body.inviteHours) $("inv-hours").value = String(r.body.inviteHours.default);
   owners.data = r.body;
   const me = authInfo?.session?.keyHash;
   $("owners-list").innerHTML = r.body.owners
@@ -86,7 +86,8 @@ $("inv-done").addEventListener("click", () => {
 const applyIfReady = async (a) => {
   if (!a) return null;
   if (a.state !== "approved" || Date.parse(a.applyAfter) > Date.now()) {
-    ownersMsg(`Approved by you. It waits in Approvals for ${a.needed} owner${a.needed === 1 ? "" : "s"} with the approve role${a.state === "approved" ? " and its cancel window" : ""}; run it from there.`);
+    ownersMsg(a.state === "approved" ? `Approved. You can run it under Approvals from ${new Date(a.applyAfter).toLocaleTimeString()}, when its cancel window ends.` : "Approved by you. Another owner with the approve role must approve it too, under Approvals.");
+    owners.waiting = { id: a.id, state: a.state };
     return null;
   }
   const r = await postJson("/o/approve/apply", { id: a.id });
@@ -144,7 +145,7 @@ $("owner-edit-save").addEventListener("click", async () => {
   const a = await approveDialog({
     action: "owner.roles",
     target: o.label,
-    params: { keyHash: o.keyHash, roles, before: roleNames(o.roles), after: roleNames(["read", ...roles]) },
+    params: { keyHash: o.keyHash, roles, from: o.roles },
     title: `Approve: change ${o.label}'s roles`,
     risk: "Takes effect on the owner's next request. Without the Owners role, open invites they began or ran are revoked. Taking a role away here does not unpin a passkey on the host: also remove it from update.json or config-policy.json there if it should no longer approve.",
     undo: "Change the roles again.",
