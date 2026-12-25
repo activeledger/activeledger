@@ -32,6 +32,9 @@ the log. To move a running network, upgrade every node, read the warnings, then 
   connection is made or verified, or how the answer is read, are still refused, except `createConnection`, which is left
   out: the node makes the connection itself.
 
+### Fixed
+- Two starts at the same time no longer write through each other's module link for the default contracts.
+
 ## [5.19.1] - 2026-12-25
 
 ### Changed
