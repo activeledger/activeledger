@@ -394,7 +394,7 @@ export class ContractScope {
    * resolves to this machine is not seen here.
    */
   public static isLoopbackHost(host: string | undefined): boolean {
-    if (host === undefined || host === null || host === "") return true;
+    if (!host) return true;
     // The resolver reads fullwidth and ideographic forms (127。0。0。1) as the plain ones
     let h = String(host).normalize("NFKC").replace(/[\u3002\uff0e\uff61]/g, ".").trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
     if (/^[0-9a-fx.]+$/.test(h)) {

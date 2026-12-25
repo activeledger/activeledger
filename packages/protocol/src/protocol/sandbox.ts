@@ -222,7 +222,14 @@ const lightCheck = (args: unknown[]): void => {
   const visit = (value: unknown, depth: number): void => {
     if (!value || typeof value !== "object" || value instanceof URL) return;
     if (require("util").types.isProxy(value) || depth > 2) throw new StorageAccessError("An argument that is not plain data");
-    if (Array.isArray(value)) { value.forEach((v) => visit(v, depth + 1)); return; }
+    if (Array.isArray(value)) {
+      for (let i = 0; i < value.length; i++) {
+        const d = Object.getOwnPropertyDescriptor(value, i);
+        if (d?.get || d?.set) throw new StorageAccessError("An argument that is not plain data");
+        visit(d?.value, depth + 1);
+      }
+      return;
+    }
     const proto = Object.getPrototypeOf(value);
     if (proto !== Object.prototype && proto !== null) throw new StorageAccessError("An argument that is not plain data");
     // Every own property, hidden ones and symbols too: net and tls read options by name
@@ -313,13 +320,65 @@ const withLookup = (args: unknown[], lookup: unknown): unknown[] => {
   const first = args[0];
   // net.connect's normalised [options, callback]: the same array (net marks it), a copy of the options
   if (Array.isArray(first)) {
-    if (first[0] && typeof first[0] === "object") first[0] = { ...(first[0] as object), lookup };
+    if (first[0] && typeof first[0] === "object") first[0] = { __proto__: null, ...(first[0] as object), lookup };
     return args;
   }
-  if (first && typeof first === "object") return [{ ...(first as object), lookup }, ...args.slice(1)];
+  if (first && typeof first === "object") return [{ __proto__: null, ...(first as object), lookup }, ...args.slice(1)];
   // (port, host, callback)
   const callback = args.find((a) => typeof a === "function");
-  return [{ port: first, host: args[1], lookup }, ...(callback ? [callback] : [])];
+  return [{ __proto__: null, port: first, host: args[1], lookup }, ...(callback ? [callback] : [])];
+};
+
+// What decides where a connection goes
+const DESTINATION_OPTIONS = ["host", "hostname", "port", "path", "socketPath", "lookup"];
+const NET = require("net");
+const normalizeArgs: (args: unknown[]) => any = NET._normalizeArgs;
+const NORMALIZED: symbol = Object.getOwnPropertySymbols(normalizeArgs([]))[0];
+if (!NORMALIZED) throw new Error("This version of Node reads socket arguments in a way the contract guard does not know");
+const isProxy = (value: unknown): boolean => require("util").types.isProxy(value);
+
+/**
+ * A copy of connection options, which have to be plain data, made without
+ * running any code of theirs. What decides the destination is the copy's own,
+ * set or not, so the copy that is checked and used says one thing.
+ */
+const plainOptions = (options: any): any => {
+  const proto = isProxy(options) ? undefined : Object.getPrototypeOf(options);
+  if (proto !== Object.prototype && proto !== null) throw new StorageAccessError("An argument that is not plain data");
+  const own: any = Object.getOwnPropertyDescriptors(options);
+  for (const key of Reflect.ownKeys(own)) if (own[key].get || own[key].set || !own[key].enumerable) throw new StorageAccessError(`An option '${String(key)}' that is not plain data`);
+  // Writable, also when the options are frozen
+  for (const key of DESTINATION_OPTIONS)
+    own[key] = { value: Object.prototype.hasOwnProperty.call(own, key) ? own[key].value : undefined, enumerable: true, writable: true, configurable: true };
+  return Object.create(null, own);
+};
+
+/**
+ * The arguments of net.connect or Socket.prototype.connect read once, as net
+ * reads them (a port may be text, in any form a number is): the options, as a
+ * copy, and the callback.
+ */
+const netArguments = (args: unknown[]): [any, unknown] => {
+  let given: any = args[0];
+  if (isProxy(given)) throw new StorageAccessError("An argument that is not plain data");
+  if (!Array.isArray(given) || !(given as any)[NORMALIZED]) given = normalizeArgs(args);
+  const first = Object.getOwnPropertyDescriptor(given, 0);
+  const callback = Object.getOwnPropertyDescriptor(given, 1);
+  if (!first || first.get || callback?.get) throw new StorageAccessError("An argument that is not plain data");
+  // Options are an object
+  if (Array.isArray(first.value)) throw new StorageAccessError("An argument that is not plain data");
+  const options = plainOptions(first.value);
+  // As net does it: no host is localhost
+  if (!options.host) options.host = undefined;
+  else if (typeof options.host !== "string") throw new StorageAccessError("A host that is not text");
+  return [options, callback?.value];
+};
+
+/** Those arguments for the real call: a socket takes the list net makes of them, net.connect makes its own */
+const plainNet = (self: unknown, args: unknown[]): unknown[] => {
+  const [options, callback] = netArguments(args);
+  const plain = callback ? [options, callback] : [options];
+  return self instanceof NET.Socket ? [normalizeArgs(plain)] : plain;
 };
 
 const guard = (
@@ -340,7 +399,11 @@ const guard = (
         if (destination) {
           try {
             if (what === "http" || what === "https" || what === "fetch") safe = snapshotArgs(args);
-            else lightCheck(args);
+            else {
+              // Checked and connected with one copy of the arguments
+              if (what === "net") safe = plainNet(this, args);
+              lightCheck(safe);
+            }
           } catch (error) {
             ctx.onBlocked(`storage:${what}`);
             throw error;
