@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-## [5.19.0] - 2026-12-24
+## [5.19.0] - 2026-12-25
 
 ### Added
 - **`activeledger config`**: `apply`, `show-diff`, `validate` and `rollback` change a node's `config.json` from a file of
