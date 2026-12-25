@@ -2,6 +2,29 @@
 
 ## [Unreleased]
 
+Adds build level `51360`; new nodes start at it. Below `51360` a node behaves as 5.19.1, apart from one new warning in
+the log. To move a running network, upgrade every node, read the warnings, then raise `build` on all of them: see
+[Moving to build 51360](docs/guide/operate/upgrading.md#moving-to-build-51360).
+
+### Added
+- **`security.namespace.<namespace>.allowHttp`**: the hosts (`host` or `host:port`) that contracts of a namespace may
+  connect to without TLS from build `51360`. It must be the same on every node. `check-config` warns of an entry that
+  allows nothing.
+- Below build `51360` a node logs a warning, once for each host and namespace, when a contract connects to another
+  machine without TLS.
+- `check-config` notes each label that has contract data, when the node is below `51360` and running.
+
+### Changed
+- `check-config` no longer creates an identity in a folder that has none.
+- **The default `build` is now `51360`** (was `51350`) in the `config.json` generated for a new node. An existing
+  `config.json` is not changed.
+- **From build `51360` a contract's connections to other machines use TLS.** One without it is refused with an error that
+  names the host, unless the namespace lists the host in `allowHttp`. It covers the `HTTP` toolkit, `fetch`, redirects and
+  the packages a contract imports. Any certificate is accepted, and this machine stays as `allowLocalhost` says.
+- **From build `51360` contract data needs the contract's id.** A contract called by its label, outside the `default`
+  namespace, cannot read or write contract data: the calls throw `Contract data needs the contract's id, not its label`,
+  and a transaction that sets `$tx.$data` is refused with it (`1242`). Calls that use no contract data work as before.
+
 ## [5.19.1] - 2026-12-25
 
 ### Changed

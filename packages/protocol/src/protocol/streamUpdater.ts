@@ -30,6 +30,7 @@ import { IVirtualMachine } from "./interfaces/vm.interface";
 import { ActiveOptions, ActiveDSConnect, ActiveChain } from "@activeledger/activeoptions";
 import { Process } from "./process";
 import { EventEmitter } from "events";
+import { basename } from "path";
 import { ActiveLogger, ActiveTiming } from "@activeledger/activelogger";
 
 /**
@@ -60,6 +61,27 @@ export class StreamUpdater {
    */
   public static submittedTransactionRules(): boolean {
     return ActiveOptions.get<number>("build", 0) >= Process.CONTRACT_REVISION_BUILD;
+  }
+
+  /** Why a contract called by its label is refused contract data */
+  public static readonly LABEL_CONTRACT_DATA =
+    "Contract data needs the contract's id, not its label";
+
+  /**
+   * Does this transaction call its contract by a label? From
+   * Process.CONTRACT_ACCESS_BUILD such a call has no contract data: contract
+   * data belongs to the contract's id. The id is the name of the contract file
+   * itself, which a label (a link to it) resolves to. Never in the default
+   * namespace, whose contracts have no data document.
+   *
+   * @param {*} tx
+   * @param {string} location The contract file, resolved
+   */
+  public static calledByLabel(tx: any, location: string): boolean {
+    if (ActiveOptions.get<number>("build", 0) < Process.CONTRACT_ACCESS_BUILD || tx?.$namespace === "default") return false;
+    const name = String(tx?.$contract ?? "").split("@")[0];
+    const file = basename(String(location ?? ""), ".js").split("@")[0];
+    return !/^[0-9a-f]{64}$/.test(name) || name !== file;
   }
 
   /**
@@ -148,7 +170,8 @@ export class StreamUpdater {
     private emitter: EventEmitter,
     private shared: Shared,
     private contractId: string,
-    private dataDeclared: boolean
+    private dataDeclared: boolean,
+    private dataByLabel: boolean = false
   ) {
     // Determanistic Collision Managamenent
     this.collisions = [];
@@ -405,6 +428,12 @@ export class StreamUpdater {
     if (this.contractDataChecked()) {
       for (const stream of this.streams) {
         if (!this.isContractData(stream)) continue;
+        if (this.dataByLabel) {
+          return this.shared.raiseLedgerError(
+            1242,
+            new Error(StreamUpdater.LABEL_CONTRACT_DATA)
+          );
+        }
         const id = (stream as unknown as ActiveDefinitions.IContractData)._id;
         let written: string | undefined;
         if (typeof id === "string") {

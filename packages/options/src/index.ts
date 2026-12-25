@@ -21,7 +21,7 @@
  * SOFTWARE.
  */
 
-import { ActiveGZip, ActiveRequest, ActiveClone } from "@activeledger/activeutilities";
+import { ActiveGZip, ActiveRequest, ActiveClone, ContractScope } from "@activeledger/activeutilities";
 import { ActiveOptions } from "./options";
 import { ActiveDSConnect } from "./dsconnect";
 import { ActiveCache, ActiveCacheManager } from "./cache";
@@ -31,6 +31,7 @@ import { StartupDisplay, isManaged } from "./startup";
 import { HybridConfig } from "./hybrid";
 import { ActiveChain } from "./chain";
 export {
+  ContractScope,
   ActiveDSConnect,
   ActiveOptions,
   ActiveRequest,

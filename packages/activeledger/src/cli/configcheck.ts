@@ -24,7 +24,7 @@
 import * as crypto from "crypto";
 import * as net from "net";
 import { ActiveCrypto } from "@activeledger/activecrypto";
-import { ActiveChain, HybridConfig } from "@activeledger/activeoptions";
+import { ActiveChain, ContractScope, HybridConfig } from "@activeledger/activeoptions";
 
 export interface PublicKeyEntry {
   type: string;
@@ -125,6 +125,18 @@ export const validateConfig = (config: unknown, own?: string): ConfigCheck => {
   if (HybridConfig.isSection(config.hybrid)) {
     const wrong = HybridConfig.validate(config.hybrid);
     if (wrong) errors.push(wrong);
+  }
+
+  const namespaces = isObject(config.security) && isObject(config.security.namespace) ? config.security.namespace : {};
+  for (const name of Object.keys(namespaces)) {
+    const list = namespaces[name]?.allowHttp;
+    if (list === undefined) continue;
+    const setting = `security.namespace.${name}.allowHttp`;
+    if (!Array.isArray(list)) warnings.push(`${setting} is not a list, so it allows nothing`);
+    else for (const entry of list) {
+      if (!ContractScope.plainEntry(entry)) warnings.push(`${setting}: ${JSON.stringify(entry)} is not <host> or <host>:<port>, so it allows nothing`);
+    }
+    if (name !== name.toLowerCase()) warnings.push(`${setting} is not read: write the namespace in lower case`);
   }
 
   // Once asserted, the nodes and the vote percentage are on the ledger

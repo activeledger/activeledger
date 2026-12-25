@@ -174,10 +174,10 @@ describe("Contract data revision (Activeprotocol)", () => {
     (Process as any).generalContractVM = savedVm;
   });
 
-  it("is 51350, below the levels kept for later, and new nodes start at it", () => {
+  it("is 51350, below the levels kept for later, and on for a new node", () => {
     expect(LEVEL).to.equal(51350);
     const config = JSON.parse(fs.readFileSync(path.join(__dirname, "../packages/activeledger/src/default.config.json"), "utf8"));
-    expect(config.build).to.equal(51350);
+    expect(config.build).to.be.at.least(51350);
   });
 
   /** A process on node 0's store whose inputs and outputs were fetched, without the data document */

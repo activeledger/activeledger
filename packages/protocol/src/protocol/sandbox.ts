@@ -22,7 +22,7 @@
  */
 
 import { AsyncLocalStorage } from "async_hooks";
-import { ContractScope, StorageAccessError, IContractDestination } from "@activeledger/activeutilities";
+import { ContractScope, StorageAccessError, IContractDestination, IContractTlsRule } from "@activeledger/activeutilities";
 import { ActiveOptions } from "@activeledger/activeoptions";
 
 /**
@@ -99,11 +99,15 @@ const SCOPE = Symbol.for("activeledger.contractScope");
  * which is in a package contract code can be handed.
  */
 export function runAsNode<T>(run: () => T): T {
-  return context.getStore() ? context.exit(run) : run();
+  return context.getStore() || tlsRule.getStore() ? runUnsandboxed(run) : run();
 }
 
 const context: AsyncLocalStorage<ISandboxContext> = ((globalThis as any)[SCOPE] ||=
   new AsyncLocalStorage<ISandboxContext>());
+// The rule that holds a running contract's connections to TLS (ContractScope.requireTls).
+// Apart from the scope above, as it applies whether or not the storage guard is on
+const tlsRule: AsyncLocalStorage<IContractTlsRule> = ((globalThis as any)[Symbol.for("activeledger.contractTlsRule")] ||=
+  new AsyncLocalStorage<IContractTlsRule>());
 let installed = false;
 
 /** What a call says of its destination: what was put in it and nothing else */
@@ -384,6 +388,22 @@ const withLookup = (args: unknown[], lookup: unknown): unknown[] => {
   return [{ __proto__: null, port: first, host: args[1], lookup }, ...(callback ? [callback] : [])];
 };
 
+// Taken now, before any contract runs: the class of a TLS socket, and what its handle is
+const TLS_SOCKET: Function = require("tls").TLSSocket;
+const TLS_HANDLE: unknown = (() => {
+  const socket = new (TLS_SOCKET as any)();
+  const kind = Object.getPrototypeOf(socket._handle);
+  socket.destroy();
+  return kind;
+})();
+
+/**
+ * Is what this socket is about to send TLS? The handle as well as the class: a
+ * TLS socket that is connected a second time gets an ordinary handle.
+ */
+const isTlsSocket = (socket: any): boolean =>
+  TLS_SOCKET.prototype.isPrototypeOf(socket) && !!socket._handle && Object.getPrototypeOf(socket._handle) === TLS_HANDLE;
+
 // What decides where a connection goes
 const DESTINATION_OPTIONS = ["host", "hostname", "port", "path", "socketPath", "lookup"];
 const NET = require("net");
@@ -407,6 +427,18 @@ const plainOptions = (options: any): any => {
     own[key] = { value: Object.prototype.hasOwnProperty.call(own, key) ? own[key].value : undefined, enumerable: true, writable: true, configurable: true };
   return Object.create(null, own);
 };
+
+/** A call as the TLS rule sees it, and the arguments to make it with */
+interface IPlainCall {
+  args: unknown[];
+  /** A unix socket, which is this machine */
+  skip?: boolean;
+  host?: string;
+  port?: number | string;
+  /** The name is looked up by the caller's own function, so what it is called says nothing */
+  ownLookup?: boolean;
+}
+const looksUp = (host: string, lookup: unknown): boolean => typeof lookup === "function" && !NET.isIP(host);
 
 /**
  * The arguments of net.connect or Socket.prototype.connect read once, as net
@@ -436,6 +468,138 @@ const plainNet = (self: unknown, args: unknown[]): unknown[] => {
   return self instanceof NET.Socket ? [normalizeArgs(plain)] : plain;
 };
 
+/** Socket.prototype.connect, with the arguments plainNet gives */
+const socketCall = (args: unknown[]): IPlainCall => {
+  const options = (args[0] as any)[0];
+  return {
+    args,
+    skip: !!options.path,
+    host: options.host || undefined,
+    port: options.port,
+    ownLookup: looksUp(options.host || "localhost", options.lookup),
+  };
+};
+
+// Datagram sockets known to look names up as the node does
+const ORDINARY_DATAGRAM = new WeakSet<object>();
+// Where a datagram socket's connect was allowed to go, as it was named, until it is
+// disconnected, closed or connected again
+const NAMED_DATAGRAM = new WeakMap<object, IPlainCall>();
+const remoteAddress: Function = require("dgram").Socket.prototype.remoteAddress;
+const connectedTo = (socket: unknown): { address: string; port: number } | undefined => {
+  try {
+    return remoteAddress.call(socket);
+  } catch {
+    return undefined;
+  }
+};
+
+/** dgram send(msg, [offset, length,] port, address) and connect(port, address), read as dgram reads them */
+const datagramCall = (self: any, method: string, args: unknown[]): IPlainCall => {
+  let [port, address] = args as any[];
+  if (method === "send") {
+    // A connected socket sends to where it is connected: judged again for whoever sends, by
+    // the name it was connected with under the rule, or else by its address
+    const to = connectedTo(self);
+    if (to) {
+      const named = NAMED_DATAGRAM.get(self);
+      return named && Number(named.port) === to.port ? { ...named, args } : { args, host: to.address, port: to.port };
+    }
+    const long = args[4] || (args[3] && typeof args[3] !== "function");
+    [port, address] = long ? [args[3], args[4]] : [args[1], args[2]];
+  }
+  const named = typeof address === "string" && !!address;
+  return {
+    args,
+    // No address is this machine. Every address, given or not, goes to the socket's lookup
+    host: named ? address : undefined,
+    port,
+    ownLookup: !ORDINARY_DATAGRAM.has(self),
+  };
+};
+
+/** dgram connect. One that throws (the socket is connected or connecting) changes nothing noted of the socket */
+const connectDatagram = (connect: Function, self: any, args: unknown[]): unknown => {
+  const to = tlsRule.getStore()?.refuse ? datagramCall(self, "connect", args) : undefined;
+  const result = connect.apply(self, args);
+  if (to) NAMED_DATAGRAM.set(self, to);
+  else NAMED_DATAGRAM.delete(self);
+  return result;
+};
+
+/**
+ * dgram.createSocket, noting a socket that was given no lookup of its own, at
+ * every build: the socket may still be in use when the level is raised. The
+ * options are only copied where the rule refuses.
+ */
+const createDatagram = (create: Function, self: unknown, args: unknown[]): unknown => {
+  const given = args[0];
+  const refuse = !!tlsRule.getStore()?.refuse;
+  let options: any;
+  try {
+    options = given && typeof given === "object" ? plainOptions(given) : given;
+  } catch (error) {
+    if (refuse) throw error;
+    return create.apply(self, args);
+  }
+  const socket = create.apply(self, refuse ? [options, ...args.slice(1)] : args);
+  if (!options?.lookup) ORDINARY_DATAGRAM.add(socket);
+  return socket;
+};
+
+/**
+ * Holds one call to the TLS rule and returns the arguments to make it with. A
+ * socket is judged as it connects, whoever made it; a fetch when it is made
+ * too. An http request is judged where its agent takes it (requestsRequireTls).
+ * Where the rule only reports, the call is made as it was given.
+ */
+const requireTls = (self: unknown, what: string, method: string, args: unknown[]): unknown[] => {
+  const rule = tlsRule.getStore();
+  if (!rule) return args;
+  if (what === "fetch") {
+    ContractScope.requireTlsUrl((args[0] as any)?.url ?? args[0]);
+    return args;
+  }
+  let call: IPlainCall;
+  try {
+    if (what === "net" && self instanceof NET.Socket && !isTlsSocket(self)) call = socketCall(rule.refuse ? args : plainNet(self, args));
+    else if (what === "dgram" && (method === "send" || method === "connect")) call = datagramCall(self, method, args);
+    else return args;
+  } catch (error) {
+    // Arguments the call itself refuses, or that are not plain data
+    if (rule.refuse) throw error;
+    return args;
+  }
+  if (!call.skip) ContractScope.requireTls(call.host, call.port, call.ownLookup);
+  return rule.refuse ? call.args : args;
+};
+
+/**
+ * Every http request that uses an agent, however it was made, goes through
+ * addRequest with its destination worked out, before the agent picks a
+ * connection that is already open or makes one. Only an agent for https is
+ * left to its sockets.
+ */
+const requestsRequireTls = (agent: any): void => {
+  const original = agent.addRequest;
+  agent.addRequest = function (this: any, request: unknown, options: any, ...rest: unknown[]) {
+    const rule = tlsRule.getStore();
+    if (rule && this.protocol !== "https:" && options && typeof options === "object") {
+      let to: any;
+      try {
+        // As the agent does it: its own options go over the request's
+        const own = this.options ?? {}, plain = plainOptions(own);
+        to = { __proto__: null, ...options };
+        for (const key of Object.keys(own)) to[key] = plain[key];
+      } catch (error) {
+        if (rule.refuse) throw error;
+      }
+      if (to && !to.socketPath) ContractScope.requireTls(to.host, to.port, looksUp(to.host || "localhost", to.lookup));
+    }
+    return original.call(this, request, options, ...rest);
+  };
+};
+
 const guard = (
   target: any,
   method: string,
@@ -449,6 +613,8 @@ const guard = (
   const guarded = function (this: unknown, ...args: unknown[]) {
     const ctx = context.getStore();
     let safe: unknown[] = args;
+    // The storage guard and the TLS rule check the arguments the call is made with
+    const readNet = what === "net" && (ctx?.mode === "storage" || !!tlsRule.getStore()?.refuse);
     if (ctx) {
       if (ctx.mode === "storage") {
         if (destination) {
@@ -456,7 +622,7 @@ const guard = (
             if (what === "http" || what === "https" || what === "fetch") safe = snapshotArgs(args, what);
             else {
               // Checked and connected with one copy of the arguments
-              if (what === "net") safe = plainNet(this, args);
+              if (readNet) safe = plainNet(this, args);
               lightCheck(safe);
             }
           } catch (error) {
@@ -485,6 +651,7 @@ const guard = (
             const bodyless = !dest.method || /^(GET|HEAD|DELETE|OPTIONS)$/i.test(dest.method);
             const unseen = !bodyless && dest.body === undefined;
             const approve = ContractScope.enforce(ctx, { host: dest.host, port: Number(dest.port), path: dest.path, body: dest.body, method: dest.method, unseenBody: unseen }, peek);
+            requireTls(this, what, method, safe);
             // An approved request carries that approval to the connection it opens
             if (approve) return approve(() => original.apply(this, safe));
             // A socket to a name: the addresses it resolves to are checked before it connects
@@ -493,11 +660,18 @@ const guard = (
             }
           }
         }
+        // No destination read, or no port in it: the TLS rule still applies
+        if (dest?.port === undefined) requireTls(this, what, method, safe);
       } else {
         ctx.onBlocked(what);
         throw new SupernodeOnlyError(what);
       }
+    } else {
+      // The storage guard is off for this contract; the TLS rule is not
+      safe = requireTls(this, what, method, readNet ? plainNet(this, args) : args);
     }
+    if (what === "dgram" && method === "createSocket") return createDatagram(original, this, safe);
+    if (what === "dgram" && method === "connect") return connectDatagram(original, this, safe);
     return original.apply(this, safe);
   };
   target[method] = guarded;
@@ -524,6 +698,7 @@ export const installSandbox = (): void => {
 
   guard(http, "request", "http", requestDestination(80));
   guard(http, "get", "http", requestDestination(80));
+  requestsRequireTls(http.Agent.prototype);
   guard(https, "request", "https", requestDestination(443));
   guard(https, "get", "https", requestDestination(443));
   guard(net, "connect", "net", connectDestination, true);
@@ -535,6 +710,14 @@ export const installSandbox = (): void => {
   guard(dgram.Socket.prototype, "bind", "dgram");
   guard(dgram.Socket.prototype, "send", "dgram");
   guard(dgram.Socket.prototype, "connect", "dgram");
+  for (const method of ["disconnect", "close"]) {
+    const original = dgram.Socket.prototype[method];
+    dgram.Socket.prototype[method] = function (this: object, ...args: unknown[]) {
+      const result = original.apply(this, args);
+      NAMED_DATAGRAM.delete(this);
+      return result;
+    };
+  }
   guard(globalThis, "fetch", "fetch", fetchDestination);
 };
 
@@ -563,8 +746,33 @@ const plainThrown = (error: unknown): unknown => {
  */
 export const bindToContext = <F extends (...args: any[]) => any>(fn: F): F => {
   const ctx = context.getStore();
-  if (!ctx) return fn;
-  return ((...args: any[]) => context.run(ctx, () => fn(...args))) as F;
+  const rule = tlsRule.getStore();
+  if (!ctx && !rule) return fn;
+  return ((...args: any[]) => {
+    const run = () => (ctx ? context.run(ctx, () => fn(...args)) : fn(...args));
+    return rule ? tlsRule.run(rule, run) : run();
+  }) as F;
+};
+
+/**
+ * Run fn, contract code, and give what it returns or throws as runSandboxed
+ * does, where no storage guard is on to do it. Called inside the context.
+ */
+export const plainOutcome = <T>(fn: () => T): T => {
+  try {
+    const raw = fn();
+    const settled = normalise(raw);
+    if (settled === raw) return raw;
+    return Promise.prototype.then.call(settled, undefined, (error: unknown) => { throw plainThrown(error); }) as T;
+  } catch (error) {
+    throw plainThrown(error);
+  }
+};
+
+/** Run fn, contract code, with its connections held to the TLS rule */
+export const runWithTlsRule = <T>(rule: IContractTlsRule, fn: () => T): T => {
+  installSandbox();
+  return tlsRule.run(rule, fn);
 };
 
 /**
@@ -616,4 +824,4 @@ export const runSandboxed = <T>(ctx: ISandboxContext, fn: () => T): T => {
  * Run fn outside any contract execution (host work a contract triggers,
  * such as a database read)
  */
-export const runUnsandboxed = <T>(fn: () => T): T => context.exit(fn);
+export const runUnsandboxed = <T>(fn: () => T): T => tlsRule.exit(() => context.exit(fn));

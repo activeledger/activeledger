@@ -113,7 +113,17 @@ export const DISPATCHER_OPTIONS = {
 // is the only setGlobalDispatcher call in the codebase. Anything that
 // somehow bypasses it falls back to undici's own 4s default, which is
 // safe by the same margin.
-setGlobalDispatcher(new Agent(DISPATCHER_OPTIONS));
+//
+// Every fetch, each redirect it follows, and WebSocket come through it one
+// request at a time, also when a connection is already open, so a contract's
+// requests are held to TLS here (nothing is looked at outside a contract).
+class ContractAwareAgent extends Agent {
+  public dispatch(options: Agent.DispatchOptions, handler: Dispatcher.DispatchHandler): boolean {
+    ContractScope.requireTlsUrl(options.origin);
+    return super.dispatch(options, handler);
+  }
+}
+setGlobalDispatcher(new ContractAwareAgent(DISPATCHER_OPTIONS));
 
 /**
  * For a contract whose node sets security.contractEgress.verifyTls: the same
@@ -201,9 +211,12 @@ export class ActiveRequest {
         }
       }
       const approve = ContractScope.check(reqUrl, data, type);
+      ContractScope.requireTlsUrl(reqUrl);
       if (approve) {
         return approve(() => perform(reqUrl, type, header, data, enableGZip, timeout));
       }
+    } else {
+      ContractScope.requireTlsUrl(reqUrl);
     }
     return perform(reqUrl, type, header, data, enableGZip, timeout);
   }

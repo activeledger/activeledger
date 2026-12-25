@@ -55,6 +55,8 @@ export const DEFAULT_DRIFT_FIELDS: DriftField[] = [
   { path: "security.*", as: "booleans" },
   { path: "security.contractIsolation", as: "value" },
   { path: "security.contractEgress.storage", as: "value" },
+  // A count only: a namespace's allowHttp holds addresses, which are never hashed
+  { path: "security.namespace", as: "count" },
   { path: "security.deploy.allowlist", as: "length+hash8" },
   { path: "consensus.reached", as: "value" },
   { path: "neighbourhood", as: "length" },
@@ -270,7 +272,8 @@ export const publicConfig = (config: any, fields: DriftField[] = DEFAULT_DRIFT_F
   return {
     schema: 1,
     writtenAt: now.toISOString(),
-    fingerprint: hash8(reduced),
+    // Without the count, which older nodes do not publish: the same settings give one fingerprint on both
+    fingerprint: hash8({ ...reduced, "security.namespace": undefined }),
     fields: reduced,
     role: {
       supernode: hybrid,
