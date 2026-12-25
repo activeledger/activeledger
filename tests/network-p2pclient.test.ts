@@ -182,10 +182,11 @@ describe("P2PClient", () => {
   });
 
   it("gives up on a peer never reached once the 10 minute window has passed", () => {
-    const start = realNow();
     const c = new P2PClient("peer", 5261);
     c.connect();
-    Date.now = () => start + 10 * 60 * 1000 + 1;
+    // Read after the client is made, so the window has passed whatever the clock did meanwhile
+    const later = realNow() + 10 * 60 * 1000 + 1;
+    Date.now = () => later;
     sockets[0].emit("close");
     expect(timers).to.have.length(0);
     c.connect();
