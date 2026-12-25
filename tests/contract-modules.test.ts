@@ -212,6 +212,26 @@ describe("contract node_modules links", () => {
     expect(from("default_contracts", "typescript-api")).to.contain(app());
   });
 
+  it("looks again when a link changes while it is being read", () => {
+    install(app(), DEFAULT_CONTRACT_PACKAGES);
+    fs.rmSync(modulesLink("default_contracts"), { recursive: true, force: true });
+    fs.symlinkSync("/removed", modulesLink("default_contracts"), "dir");
+    const raw = require("fs");
+    const real = raw.readlinkSync;
+    let failed = 0;
+    raw.readlinkSync = (...args: any[]) => {
+      if (!failed++) throw Object.assign(new Error("gone"), { code: "ENOENT" });
+      return real(...args);
+    };
+    try {
+      link();
+    } finally {
+      raw.readlinkSync = real;
+    }
+    expect(failed).to.be.greaterThan(1);
+    expect(from("default_contracts", "typescript-api")).to.contain(app());
+  });
+
   for (const layout of ["together", "split"]) {
     it(`many starts at once all succeed over stale links (${layout})`, async function () {
       this.timeout(60000);

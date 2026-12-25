@@ -130,6 +130,21 @@ export function findModulesDir(pkg: string, searched: string[]): string {
   );
 }
 
+/** What another start changing the same link at the same moment can raise */
+const MOVED = ["ENOENT", "EEXIST", "EINVAL", "ENOTDIR", "EISDIR", "ENOTEMPTY"];
+
+/** Run `step` again, from a fresh look, while another start is changing the same links */
+function settle(step: () => void): void {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return step();
+    } catch (error: any) {
+      if (attempt >= 10 || !MOVED.includes(error?.code)) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10 * attempt);
+    }
+  }
+}
+
 /**
  * Link contracts/node_modules to `modules`. A link whose target exists is
  * always left alone: the operator may have packages there, and what it lacks a
@@ -137,6 +152,10 @@ export function findModulesDir(pkg: string, searched: string[]): string {
  * package). Only a link to something that is gone is replaced.
  */
 export function linkContractModules(contracts: string, modules: string, log: ILinkLog): void {
+  settle(() => contractLink(contracts, modules, log));
+}
+
+function contractLink(contracts: string, modules: string, log: ILinkLog): void {
   const link = path.join(contracts, "node_modules");
   if (fs.existsSync(link)) return;
   change(link, modules, log, () => replaceLink(modules, link));
@@ -161,6 +180,10 @@ export function linkDefaultContractModules(
   packages: Record<string, string>,
   log: ILinkLog
 ): void {
+  settle(() => defaultLinks(defaults, modules, packages, log));
+}
+
+function defaultLinks(defaults: string, modules: string, packages: Record<string, string>, log: ILinkLog): void {
   const link = path.join(defaults, "node_modules");
   const entries = Object.entries(packages);
   if (leadsTo(link, entries)) return;
