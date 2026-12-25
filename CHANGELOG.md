@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [5.19.0] - 2026-12-25
+
 ### Added
 - **`activeledger config`**: `apply`, `show-diff`, `validate` and `rollback` change a node's `config.json` from a file of
   named operations (`neighbour.add`, `neighbour.key`, `neighbour.remove`, `set`). It runs as the node's own user and
