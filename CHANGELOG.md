@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [5.20.1] - 2026-12-25
+
 ### Fixed
 - `check-config` notes the labels that have contract data. In 5.20.0 it noted none.
 
