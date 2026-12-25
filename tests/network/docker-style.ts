@@ -98,7 +98,8 @@ async function main(): Promise<number> {
             contractIsolation: "inprocess",
             // Every node is on this one machine: each keeps contracts off the others' storage too, as its own
             contractEgress: { protect: STORAGE },
-            namespace: { varnir: { policy: { allowDatabases: DATABASES } } },
+            // The network address is not localhost, so plain http to it has to be listed
+            namespace: { varnir: { policy: { allowDatabases: DATABASES }, allowHttp: lan ? STORAGE.map((p) => `${lan}:${p}`) : [] } },
           },
         }),
       },

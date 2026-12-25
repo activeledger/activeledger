@@ -29,7 +29,7 @@ import { ActiveOptions, Cli } from "@activeledger/activeoptions";
 import { ActiveCrypto } from "@activeledger/activecrypto";
 import { CLIHandler } from "./cli/cli";
 import { supernodeProgram } from "./cli/program";
-import { checkConfigFile, status, waitForExit } from "./cli/health";
+import { checkConfigFile, labelDataNotes, status, waitForExit } from "./cli/health";
 import { hybridCommand } from "./cli/hybrid";
 import { reloadCommand } from "./cli/reload";
 import { configCommand } from "./cli/config";
@@ -53,11 +53,9 @@ if (cli.exit !== undefined) {
 
 // Commands that need neither an identity nor a running node
 if (cli.command === "check-config") {
-  process.exit(
-    checkConfigFile(
-      ActiveOptions.get<string>("config", "./config.json"),
-      !!cli.flags.json
-    )
+  const file = ActiveOptions.get<string>("config", "./config.json");
+  labelDataNotes(file).then((notes) =>
+    process.exit(checkConfigFile(file, !!cli.flags.json, notes))
   );
 }
 if (cli.command === "hybrid") {
@@ -129,7 +127,7 @@ if (cli.command === "status") {
 }
 
 // Do we have an identity (Will always need, Can be shared)
-if (cli.command !== "status" && cli.command !== "hybrid" && cli.command !== "prune" && cli.command !== "audit" && cli.command !== "project" && cli.command !== "config" && !fs.existsSync("./.identity")) {
+if (cli.command !== "status" && cli.command !== "hybrid" && cli.command !== "check-config" && cli.command !== "prune" && cli.command !== "audit" && cli.command !== "project" && cli.command !== "config" && !fs.existsSync("./.identity")) {
   ActiveLogger.info("No Identity found. Generating Identity");
   let identity: ActiveCrypto.KeyPair = new ActiveCrypto.KeyPair();
   // 0600: this file contains the node's RSA PRIVATE key - KeyPair.pem is a
@@ -147,7 +145,7 @@ if (cli.command !== "status" && cli.command !== "hybrid" && cli.command !== "pru
 
 // An identity from before attestation keys gets one added. It does nothing
 // until the node's neighbourhood entry lists the public key as `attest`.
-if (cli.command !== "status" && cli.command !== "hybrid" && cli.command !== "prune" && cli.command !== "audit" && cli.command !== "project" && cli.command !== "config") {
+if (cli.command !== "status" && cli.command !== "hybrid" && cli.command !== "check-config" && cli.command !== "prune" && cli.command !== "audit" && cli.command !== "project" && cli.command !== "config") {
   const added = ensureAttestKey("./.identity");
   if (added?.created) {
     ActiveLogger.info(

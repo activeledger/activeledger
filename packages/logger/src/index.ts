@@ -391,7 +391,7 @@ export class ActiveLogger {
  * checks this list against every `code: <number>` in the engine's sources.
  */
 export const ENGINE_CODES: ReadonlySet<string> = new Set([
-  "950", "1000", "1100", "1200", "1220", "1225", "1230", "1300", "1400", "1401", "1500", "1510", "1600", "1610", "1700", "1710", "1800",
+  "950", "1000", "1100", "1200", "1220", "1225", "1230", "1242", "1300", "1400", "1401", "1500", "1510", "1600", "1610", "1700", "1710", "1800",
 ]);
 
 /** System error names (EADDRINUSE and the rest), as Node reports them */

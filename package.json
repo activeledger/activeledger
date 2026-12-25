@@ -68,6 +68,7 @@
     "test:network:realistic-contracts": "tsx tests/network/realistic-contracts.ts",
     "test:network:divergence": "tsx tests/network/divergence.ts",
     "test:network:contract-data-below-gate": "tsx tests/network/contract-data-below-gate.ts",
+    "test:network:contract-access": "tsx tests/network/contract-access-live.ts",
     "test:network:docker-style": "tsx tests/network/docker-style.ts",
     "test:network:admin-and-limits": "tsx tests/network/admin-and-limits.ts",
     "test:network:rolling-upgrade": "tsx tests/network/rolling-upgrade.ts",
