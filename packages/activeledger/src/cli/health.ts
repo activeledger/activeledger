@@ -106,7 +106,7 @@ export const labelDataNotes = async (file: string): Promise<string[]> => {
     const response = await fetch(`${base}/${database}/_all_docs`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ keys: [...labels.keys()].map((label) => `${label}:data`) }),
+      body: JSON.stringify({ keys: [...labels.keys()].map((label) => `${label}:data`), include_docs: true }),
       signal: AbortSignal.timeout(5000),
     });
     const { rows } = (await response.json()) as any;

@@ -241,8 +241,9 @@ describe("Contract data and calls by label, build 51360 (Activeprotocol)", () =>
       const id = idOf("plain");
       for (const file of [`shop/${id}.js`, `shop/${id}@1.0.0.js`, "shop/wallet.js", "shop/other.js", `shop/_LOCK.${id}`, "default/skipped.js"]) fs.writeFileSync(path.join(tmp, "contracts", file), "");
     });
-    after(() => {
+    after(async () => {
       server.close();
+      await db.close();
       fs.rmSync(tmp, { recursive: true, force: true });
     });
     const check = (build: number, at = port) => {
