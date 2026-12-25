@@ -109,6 +109,7 @@ const auditOf = (dir: string) => AuditLog.verify(path.join(dir, "agent", "audit.
 
 describe("Node agent HTTPS", () => {
   describe("self-signed certificate maker", () => {
+    const madeAt = Date.now();
     const made = makeSelfSigned({ hostnames: ["node.test", "b.node.test"], addresses: ["127.0.0.1", "192.168.1.10", "fd12:3456::1"] });
     const cert = new X509Certificate(made.certPem);
 
@@ -125,8 +126,9 @@ describe("Node agent HTTPS", () => {
       expect(cert.checkIP("fd12:3456::1")).to.equal("fd12:3456::1");
       const from = Date.parse(cert.validFrom);
       const to = Date.parse(cert.validTo);
-      expect(from).to.be.at.most(Date.now());
-      expect(Date.now() - from).to.be.below(2 * 60_000);
+      // Against the time it was made: the other test files may run for minutes in between
+      expect(from).to.be.at.most(madeAt);
+      expect(madeAt - from).to.be.below(2 * 60_000);
       expect(to - from).to.equal(MAX_CERT_DAYS * DAY);
       expect(cert.publicKey.asymmetricKeyDetails).to.deep.equal({ namedCurve: "prime256v1" });
       // A positive serial with no leading zero byte

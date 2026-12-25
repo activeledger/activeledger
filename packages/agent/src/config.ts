@@ -37,7 +37,7 @@ import { STORAGE_DEFAULTS, StorageConfig, parseStorage } from "./storage";
 export interface AgentConfig {
   /** Off unless set: the agent refuses to start without it */
   enabled: boolean;
-  /** What the page calls this node (see nodeName); "" for the host name. Anyone who can open the page sees it, signed in or not */
+  /** What the page calls this node (see nodeName); "" for the host name, which only a signed-in owner sees. A name set here is seen by anyone who can open the page */
   name: string;
   /** Address to listen on. Loopback unless allowPrivateBind is set */
   host: string;

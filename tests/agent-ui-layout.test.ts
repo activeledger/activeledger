@@ -138,7 +138,8 @@ describe("Dashboard layout and messages", () => {
 
     it("is shown as text in the header, the sign-in page and the browser's tab, bounded", () => {
       const els = [{ textContent: "Node", title: "" }, { textContent: "", title: "" }];
-      const document: any = { title: "Activeledger Node", querySelectorAll: () => els };
+      const line = { hidden: true };
+      const document: any = { title: "Activeledger Node", querySelectorAll: () => els, querySelector: (q: string) => (q === ".login-node" ? line : null) };
       const code = fs.readFileSync(path.join(UI, "app.js"), "utf8");
       const ctx: any = vm.createContext({ document });
       vm.runInContext(code.slice(code.indexOf("const showNodeName"), code.indexOf("const refresh = async")) + ";globalThis.show = showNodeName;", ctx);
@@ -147,9 +148,14 @@ describe("Dashboard layout and messages", () => {
       expect(document.title).to.equal("<b>York</b> · Activeledger");
       ctx.show("\u{1F600}".repeat(100));
       expect([...els[0].textContent]).to.have.length(64);
-      // An answer without a name leaves the last one
-      for (const none of [undefined, "", 5, {}]) ctx.show(none);
-      expect([...els[0].textContent]).to.have.length(64);
+      expect(line.hidden).to.equal(false);
+      // Without a name nothing of the last one stays: it may be the host's, shown while signed in
+      for (const none of [undefined, "", 5, {}]) {
+        ctx.show("host-1");
+        ctx.show(none);
+        expect([els[0].textContent, els[0].title, document.title, line.hidden]).to.deep.equal(["Node", "", "Activeledger Node", true]);
+      }
+      expect(html).to.include('<p class="login-node" hidden>').and.include("<title>Activeledger Node</title>");
       expect(html.match(/class="node-name"/g)).to.have.length(2);
       expect(html.slice(html.indexOf('<section id="login"'), html.indexOf('<section id="setup"'))).to.include('class="node-name"');
       expect(css).to.match(/\.brand-name \.node-name \{[^}]*text-overflow: ellipsis/);
@@ -177,7 +183,7 @@ describe("Dashboard layout and messages", () => {
     const app = (answer: () => any) => {
       const calls: string[] = [];
       const ctx: any = run("audithead.js", { localStorage: { getItem: () => null }, addEventListener: () => undefined, setInterval: () => 0, TextEncoder, view: "live" }).ctx;
-      vm.runInContext(fs.readFileSync(path.join(UI, "app.js"), "utf8").replace("const $ =", "const unused =").replace("const esc =", "const unusedEsc =").replace("const short =", "const unusedShort =").replace("const td =", "const unusedTd =") + `
+      vm.runInContext(fs.readFileSync(path.join(UI, "app.js"), "utf8").replace("const $ =", "const unused =").replace("const esc =", "const unusedEsc =").replace("const short =", "const unusedShort =").replace("const td =", "const unusedTd =").replace("const signedGet =", "var signedGet =") + `
         ;sessionMode = true; Object.assign(globalThis, { poll, refresh, showStale, renderHeader });`, ctx);
       ctx.fetch = async (p: string) => {
         calls.push(p);
@@ -228,8 +234,18 @@ describe("Dashboard layout and messages", () => {
       Object.assign(ctx, { authState: async () => ({ passkeys: true, signedIn: false }) });
       vm.runInContext('agentId = "a"', ctx);
       ctx.indexedDB = { open: () => { const r: any = {}; setTimeout(() => { r.result = { transaction: () => ({ objectStore: () => ({ get: () => { const q: any = {}; setTimeout(() => q.onsuccess(), 0); return q; } }) }) }; r.onsuccess(); }, 0); return r; } };
+      const name = { textContent: "host-1", title: "host-1" }, line = { hidden: false };
+      ctx.document = { title: "host-1 · Activeledger", querySelectorAll: (q: string) => (q === ".node-name" ? [name] : []), querySelector: () => line };
       await ctx.refresh();
       expect(shown).to.equal("login");
+      // The name shown while signed in is taken away
+      expect([name.textContent, name.title, ctx.document.title, line.hidden]).to.deep.equal(["Node", "", "Activeledger Node", true]);
+      // This browser's key signs in: the agent's signed answer gives the name, for the approval dialog too
+      const state: any = { passkeys: true, signedIn: false, nodeName: "" };
+      Object.assign(ctx, { authState: async () => state, signedIn: () => { throw new Error("far enough"); }, applyRoles: () => undefined });
+      vm.runInContext('owner = { keyHash: "k" }; signedGet = async () => ({ status: 200, body: { nodeName: "host-1" } });', ctx);
+      await ctx.refresh().catch(() => undefined);
+      expect([name.textContent, ctx.document.title, state.nodeName]).to.deep.equal(["host-1", "host-1 · Activeledger", "host-1"]);
     });
 
     it("opens the view the address names, keeps it there, and leaves a release link alone", () => {

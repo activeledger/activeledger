@@ -5,7 +5,7 @@ What each tab shows, and what the dashboard leaves out on purpose. Everything on
 !!! note "5.14.0 and 5.15.0"
     Status, Live, Explorer and Entry are in 5.14.0. The Updates tab, and the Approvals card on Status, came in 5.15.0. See [Updates](updates.md).
 
-*From the release after 5.20.2:* the header, the browser's tab, the sign-in page and every approval show [the node's name](enable.md#the-nodes-name). A long name is cut short in the header.
+*From the release after 5.20.2:* the header, the browser's tab, the sign-in page and every approval show [the node's name](enable.md#the-nodes-name). When no name is set, the host's name is shown instead, only after signing in. A long name is cut short in the header.
 
 ## Status
 

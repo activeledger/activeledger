@@ -109,7 +109,7 @@ Settings for [passkeys](signin.md), the [reverse proxy](remote.md) and [updates]
 
 ### The node's name
 
-*From the release after 5.20.2.* The page says which node it is in its header, in the title of the browser's tab, on the sign-in page and at the top of every approval, so an owner of several nodes does not approve a change on the wrong one. The name is `name` in `agent.json`: up to 64 letters, digits, spaces, `.`, `_` and `-`; the agent does not start with anything else. The [install wizard](install.md) sets it. Without one, as on an install from before, the page shows the host's name. To set it:
+*From the release after 5.20.2.* The page says which node it is in its header, in the title of the browser's tab, on the sign-in page and at the top of every approval, so an owner of several nodes does not approve a change on the wrong one. The name is `name` in `agent.json`: up to 64 letters, digits, spaces, `.`, `_` and `-`; the agent does not start with anything else. The [install wizard](install.md) sets it. Without one, as on an install from before, the page shows the host's name once you have signed in, and no name before. To set it:
 
 ```json
 "name": "York"
@@ -117,8 +117,8 @@ Settings for [passkeys](signin.md), the [reverse proxy](remote.md) and [updates]
 
 Then restart the agent (`sudo systemctl restart activeagent`). It is for people only: it is not in the node's config and other nodes do not see it.
 
-!!! note "Anyone who can open the page sees it"
-    The sign-in page shows the name before anyone signs in, and so does the host's name when no name is set. If the host's name says something you do not want to show there, set a `name`.
+!!! note "Anyone who can open the page sees a name you set"
+    The sign-in page and the browser's tab show `name` before anyone signs in, so choose one you do not mind showing. The host's name is never shown before signing in.
 
 ### Reading the store through the node
 

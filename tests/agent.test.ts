@@ -15,7 +15,7 @@ import { readPlainFile } from "../packages/agent/src/safefile";
 import { execFile, execFileSync } from "child_process";
 import { hash8, publicConfig, reduceConfig, reduceField, removePublicConfig, syncPublicConfig, writePublicConfig } from "../packages/agent/src/publicconfig";
 import { MAX_CODES, summariseLog } from "../packages/agent/src/logs";
-import { AGENT_ID_FILE, AgentServer, agentIdAt } from "../packages/agent/src/server";
+import { AGENT_ID_FILE, AgentServer, agentIdAt, nodeName } from "../packages/agent/src/server";
 import { TxCounters } from "../packages/network/src/network/txcounters";
 import { withoutVolatile } from "../packages/agent/src/proxy";
 
@@ -1304,8 +1304,13 @@ describe("Node agent (activeagent)", () => {
       lastTs = ts;
       const host = `127.0.0.1:${port}`;
       const signature = ActiveCrypto.signBoundRequest(owner.pair, owner.keyHash, ts, { method: "GET", host, path: "/o/whoami", body: "", audience: agent.agentId }, 2);
-      expect((await request("/o/whoami", { ts, signature })).status).to.equal(200);
-      expect((await request("/o/whoami", { ts, signature })).status).to.equal(401);
+      const first = await request("/o/whoami", { ts, signature });
+      expect(first.status).to.equal(200);
+      // An owner signed in with a key is told the host's name; an unsigned or replayed request is not
+      expect(first.body.nodeName).to.equal(nodeName({ name: "" }));
+      const again = await request("/o/whoami", { ts, signature });
+      expect(again.status).to.equal(401);
+      expect(again.body).to.not.have.property("nodeName");
     });
 
     it("answers /o/hello unsigned with its id only, unlogged, and refuses a request signed for another agent", async () => {

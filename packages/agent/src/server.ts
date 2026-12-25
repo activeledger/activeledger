@@ -59,7 +59,7 @@ const AGENT_VERSION: string = (() => {
 })();
 export const STATUS_STALE_MS = 15000;
 
-/** What the page calls this node: the name in the agent's config, or the host's name */
+/** What the page calls this node: the name in the agent's config, or the host's name. The host's name is for signed-in owners only */
 export const nodeName = (config: Pick<AgentConfig, "name">, host = os.hostname()): string => config.name.trim() || cleanLabel(host).trim() || "node";
 
 /**
@@ -1098,6 +1098,11 @@ export class AgentServer {
     return this.fullVerify?.chain.ok === false || this.lastChain?.ok === false;
   }
 
+  /** The node's name for a signed-in owner: the host's name when none is set */
+  public shownName(): string {
+    return nodeName(this.config);
+  }
+
   /** Volatile data is shown only when the node's own config says so in a public config written since the node started, and the audit chain is intact */
   public volatileExposed(): boolean {
     return this.collect.publicConfig()?.dashboard?.exposeVolatile === true && !this.collect.publicConfigStale() && !this.chainBroken();
@@ -1217,8 +1222,8 @@ export class AgentServer {
       const r = this.login.state(header(req, "cookie"), activity(req));
       // Public: a browser is shown the same certificate in the handshake
       (r.body as any).certificateFingerprint = this.tlsMaterial?.fingerprint ?? null;
-      // Public too: the sign-in page says which node it is
-      (r.body as any).nodeName = nodeName(this.config);
+      // A name set in the config is public: the sign-in page says which node it is. The host's name needs a session
+      (r.body as any).nodeName = (r.body as any).signedIn ? this.shownName() : this.config.name.trim();
       return this.reply(res, r);
     }
     if (POST_ROUTES.has(pathname)) return this.post(req, res, method, pathname, host, address);
@@ -1746,6 +1751,7 @@ const ROUTES: Record<string, Route> = {
     roles: owner.roles,
     via: owner.type === "passkey" ? "session" : "key",
     serverTime: Date.now(),
+    nodeName: agent.shownName(),
     volatileExposed: agent.volatileExposed(),
     chainBroken: agent.chainBroken(),
   }),

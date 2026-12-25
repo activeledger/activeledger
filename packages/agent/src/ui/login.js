@@ -156,6 +156,8 @@ $("signout").addEventListener("click", async () => {
   await postJson("/o/auth/logout", {}).catch(() => {});
   sessionMode = false;
   signedOut();
+  // It may be the host's name, which is for signed-in owners; refresh shows a configured one again
+  showNodeName("");
   refresh().catch(() => {});
 });
 

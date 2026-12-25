@@ -4,8 +4,8 @@
 
 ### Added
 - **The dashboard shows which node it is**: in the header, the browser's tab, the sign-in page and every approval. The
-  installers write the wizard's node name to `agent.json` as `name`; without one the page shows the host's name. The
-  sign-in page shows it to anyone who can open the page.
+  installers write the wizard's node name to `agent.json` as `name`; anyone who can open the page sees it.
+  Without one the page shows the host's name, to signed-in owners only.
 
 ### Changed
 - The install wizard asks where you will open the dashboard. For other devices it uses the node's private address with
