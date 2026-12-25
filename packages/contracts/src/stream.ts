@@ -89,6 +89,14 @@ export class Stream {
   private contractDataRefused: boolean = false;
 
   /**
+   * Why this transaction has no contract data, to read or to write (build
+   * 51360, the contract was called by its label) - see refuseContractData.
+   *
+   * @private
+   */
+  private contractDataUnavailable: string | undefined;
+
+  /**
    * Are we throwing this transaction to another ledger
    *
    * @private
@@ -393,11 +401,13 @@ export class Stream {
   }
 
   /**
-   * Get data linked to this contract
+   * Get data linked to this contract. From build 51360 it throws when the
+   * transaction calls the contract by its label.
    *
    * @returns {*}
    */
   public getContractData<T>(): T {
+    if (this.contractDataUnavailable) throw new Error(this.contractDataUnavailable);
     return this.contractData as unknown as T;
   }
 
@@ -413,7 +423,7 @@ export class Stream {
       // Still marked as a write, so the commit refuses the transaction on
       // every node even if the contract catches this
       this.updatedContractData = true;
-      throw new Error(Stream.UNDECLARED_CONTRACT_DATA);
+      throw new Error(this.contractDataUnavailable ?? Stream.UNDECLARED_CONTRACT_DATA);
     }
 
     if (!this.contractData._id) {
@@ -442,8 +452,12 @@ export class Stream {
    * Called by the host VM before any contract phase runs, when the commit
    * would refuse a contract data write by this transaction. setContractData
    * then throws. Only turns on, never off.
+   *
+   * @param {string} [unavailable] There is no contract data for this
+   *  transaction at all: getContractData throws as well, both with this text
    */
-  public refuseContractData(): void {
+  public refuseContractData(unavailable?: string): void {
+    if (unavailable) this.contractDataUnavailable = unavailable;
     this.contractDataRefused = true;
   }
 

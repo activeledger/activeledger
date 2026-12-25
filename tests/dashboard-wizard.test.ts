@@ -423,13 +423,19 @@ describe("Install wizard: the node's setup", () => {
 
   it("the page and the node take the same build levels, and blank sends none", () => {
     const level = JSON.parse(fs.readFileSync(path.join(__dirname, "../packages/activeledger/src/default.config.json"), "utf8")).build;
+    // The published page may still offer the last release's level until the guide for this one is merged
+    const offered = Number(/MAX_BUILD = (\d+)/.exec(fs.readFileSync(path.join(__dirname, "../docs/guide/dashboard/wizard/wizard.js"), "utf8"))![1]);
+    expect(offered).to.be.at.most(level);
     const ops = (setup: any) => setup.ops.filter((o: any) => o.key === "build");
     expect(ops(build().config.setup)).to.deep.equal([]);
     for (const [value, ok] of [[40000, true], [40300, true], [51300, true], [level, true], [level + 1, false], [39999, false], [0, false], [5130, false], [513000, false], [51300.5, false], [-51300, false]] as [number, boolean][]) {
       const r = build({ build: String(value) });
       const op = { op: "set", key: "build", value };
       const doc = JSON.stringify({ v: 1, kind: "activeledger.config-change", ops: [{ op: "self", host: "10.0.0.11", port: 5260 }, op] });
-      if (ok) {
+      if (ok && value > offered) {
+        expect(r.errors).to.have.property("build");
+        expect(() => parseChange(doc, "setup"), String(value)).to.not.throw();
+      } else if (ok) {
         expect(ops(r.config.setup), String(value)).to.deep.equal([op]);
         expect(() => parseChange(doc, "setup"), String(value)).to.not.throw();
       } else {

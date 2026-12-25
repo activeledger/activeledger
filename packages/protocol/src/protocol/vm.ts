@@ -27,7 +27,7 @@ import { ActiveDefinitions } from "@activeledger/activedefinitions";
 import { Activity, PostProcessEvent } from "@activeledger/activecontracts";
 import { EventEngine } from "@activeledger/activequery";
 import { ActiveLogger, JsonLog } from "@activeledger/activelogger";
-import { ContractScope } from "@activeledger/activeutilities";
+import { ContractScope, IContractTlsRule } from "@activeledger/activeutilities";
 import { setTimeout } from "timers";
 import * as fs from "fs";
 import { EventEmitter } from "events";
@@ -39,11 +39,12 @@ import {
   IVMExecution,
   IVMExecutionReport,
 } from "./interfaces/vm.interface";
-import { runSandboxed, runUnsandboxed, bindToContext, normalise, runAsNode } from "./sandbox";
+import { runSandboxed, runWithTlsRule, plainOutcome, runUnsandboxed, bindToContext, normalise, runAsNode } from "./sandbox";
 import { runAsTransaction, transactionOfRejection } from "./rejections";
 import { ReadLock } from "./readlock";
 import { Attestation } from "./attest";
 import { StreamUpdater } from "./streamUpdater";
+import { Process } from "./process";
 import { createInterface } from "readline";
 import { serialize as v8Serialize, deserialize as v8Deserialize } from "v8";
 
@@ -310,29 +311,71 @@ export class VirtualMachine
         guard = this.egressGuard(tx);
         if (tx && typeof tx === "object") this.egressByTx.set(tx, guard);
       }
-      if (guard === false) return fn();
-      return runSandboxed(
+      const tls = this.contractTls(tx);
+      if (guard === false) return runWithTlsRule(tls, tls.refuse ? () => plainOutcome(fn) : fn);
+      const { denyLocalhost, customDatabases, databases, limits, allow, verifyTls } = guard;
+      return runWithTlsRule(tls, () => runSandboxed(
         {
           mode: "storage",
-          denyLocalhost: guard.denyLocalhost,
-          customDatabases: guard.customDatabases,
-          databases: guard.databases,
-          limits: guard.limits,
+          denyLocalhost,
+          customDatabases,
+          databases,
+          limits,
           spent: { bytes: 0 },
           inflight: new Set<() => void>(),
           ended: { value: false },
-          allow: guard.allow,
-          verifyTls: guard.verifyTls,
+          allow,
+          verifyTls,
           onBlocked: (what) =>
             ActiveLogger.warn(`Contract refused access to ${what} (${umid})`),
         },
         fn
-      );
+      ));
     }
     return runSandboxed(
       { onBlocked: (what) => this.markHostDependent(umid, `blocked:${what}`) },
       fn
     );
+  }
+
+  /**
+   * How a transaction's contract is held to TLS on its connections to other
+   * machines: refused without it from Process.CONTRACT_ACCESS_BUILD, except to
+   * the hosts in security.namespace.<namespace>.allowHttp. Below the build
+   * nothing is refused, and each host is logged once for its namespace by each
+   * worker. Worked out from the config, once for each transaction.
+   */
+  private tlsByTx = new WeakMap<object, IContractTlsRule>();
+  private static readonly plainReported = new Set<string>();
+  /** The settings the config itself has, and nothing inherited */
+  private static readonly ownSettings = (value: any): any => ({ __proto__: null, ...value });
+  private contractTls(tx: any): IContractTlsRule {
+    const key = tx && typeof tx === "object" ? tx : undefined;
+    let rule = key && this.tlsByTx.get(key);
+    if (rule) return rule;
+    const namespace = String(tx?.$namespace ?? "").toLowerCase();
+    const contract = `${namespace}/${String(tx?.$contract ?? "").split("@")[0]}`;
+    const own = VirtualMachine.ownSettings;
+    const list = own(own(own(ActiveOptions.get<any>("security", {})).namespace)[namespace]).allowHttp;
+    const refuse = ActiveOptions.get<number>("build", 0) >= Process.CONTRACT_ACCESS_BUILD;
+    rule = {
+      refuse,
+      allow: Array.isArray(list) ? list.slice() : [],
+      onPlain: (destination: string) => {
+        let message = `Contract ${contract} refused a connection to ${destination} without TLS`;
+        if (!refuse) {
+          const seen = VirtualMachine.plainReported;
+          const id = `${namespace} ${destination}`;
+          // Bounded: a contract chooses the hosts
+          if (seen.has(id) || seen.size >= 1000) return;
+          seen.add(id);
+          message = `Contract ${contract} connects to ${destination} without TLS. From build ${Process.CONTRACT_ACCESS_BUILD} this is refused unless it is in security.namespace.${namespace}.allowHttp`;
+        }
+        JsonLog.asNode(() => ActiveLogger.warn(message));
+      },
+    };
+    if (key) this.tlsByTx.set(key, rule);
+    return rule;
   }
 
   /**
@@ -348,8 +391,10 @@ export class VirtualMachine
     allow: ((destination: any) => boolean) | undefined;
     verifyTls: boolean;
   } {
-    const security = ActiveOptions.get<any>("security", {});
-    const policy = security?.contractEgress || {};
+    // Only what the config itself says
+    const own = VirtualMachine.ownSettings;
+    const security = own(ActiveOptions.get<any>("security", {}));
+    const policy = own(security.contractEgress);
     // From build 50600, like the namespace binding it goes with, so a network
     // that has not raised its build behaves as before.
     // security.contractEgress.storage: "allow" switches the guard off; "deny" closes the port
@@ -357,7 +402,7 @@ export class VirtualMachine
     if (!ReadLock.enabled() || policy.storage === "allow") return false;
     this.protectStorage();
     // What this contract's namespace (or namespace/contract) may reach in spite of the guard
-    const lists = policy.allow || {};
+    const lists = own(policy.allow);
     const contract = String(tx?.$contract ?? "").split("@")[0];
     const entries: string[] = [
       ...(Array.isArray(lists[tx?.$namespace]) ? lists[tx.$namespace] : []),
@@ -365,7 +410,7 @@ export class VirtualMachine
     ].filter((e) => typeof e === "string");
     // This machine's other ports are closed to a contract unless its namespace has
     // allowLocalhost in security.namespace.<namespace>.policy
-    const nsPolicy = security?.namespace?.[String(tx?.$namespace ?? "").toLowerCase()]?.policy;
+    const nsPolicy = own(own(own(security.namespace)[String(tx?.$namespace ?? "").toLowerCase()]).policy);
     return {
       denyLocalhost: nsPolicy?.allowLocalhost !== true,
       // Custom databases are shut like the rest of the port unless the node opts in with storage: "open" or this namespace has allowDatabases in its policy
@@ -745,6 +790,7 @@ export class VirtualMachine
 
     // Read now, before the contract is loaded
     const dataDeclared = ActiveDefinitions.declaresContractData(payload.transaction);
+    const byLabel = StreamUpdater.calledByLabel(payload.transaction, payload.contractLocation);
 
     this.contractReferences[payload.umid] = {
       contractName,
@@ -780,7 +826,7 @@ export class VirtualMachine
     return Promise.resolve()
       .then(async () => {
         // Initialise Contract into VM
-        const contractData = payload.contractData?.data ? VirtualMachine.ownContractData(payload.contractData, payload.transaction, payload.contractLocation) : {};
+        let contractData: any = payload.contractData?.data ? VirtualMachine.ownContractData(payload.contractData, payload.transaction, payload.contractLocation) : {};
 
         // Contract-isolation policy. "inprocess" (default) preserves the
         // historical behaviour: source is admitted by securityScan() and the
@@ -793,6 +839,8 @@ export class VirtualMachine
         // System ("default") namespace contracts are the node's own and are
         // always trusted - mirrors securityScan()'s privileged-namespace skip.
         const isPrivileged = payload.transaction.$namespace === "default";
+        // Called by label: no contract data, and using it (in the constructor too) says why
+        if (byLabel) contractData = isolation === "isolate" ? {} : VirtualMachine.noContractData();
 
         const constructorArgs = [
           payload.date,
@@ -885,11 +933,13 @@ export class VirtualMachine
           // A contract data write the commit would refuse fails at the call
           if (
             submittedRules &&
-            !dataDeclared &&
+            (byLabel || !dataDeclared) &&
             typeof this.smartContracts[payload.umid].refuseContractData ===
               "function"
           ) {
-            this.smartContracts[payload.umid].refuseContractData();
+            this.smartContracts[payload.umid].refuseContractData(
+              byLabel ? StreamUpdater.LABEL_CONTRACT_DATA : undefined
+            );
           }
 
           if ("setEvent" in this.smartContracts[payload.umid]) {
@@ -1377,6 +1427,20 @@ export class VirtualMachine
   private static readonly sharedContractData = new WeakMap<object, Map<string, ActiveDefinitions.IContractData>>();
 
   /**
+   * What a contract called by its label holds in place of its data document:
+   * any use of it throws.
+   *
+   * @private
+   * @static
+   */
+  private static noContractData(): object {
+    const refuse = (): never => {
+      throw new Error(StreamUpdater.LABEL_CONTRACT_DATA);
+    };
+    return new Proxy({}, { get: refuse, set: refuse, has: refuse, ownKeys: refuse, getOwnPropertyDescriptor: refuse, defineProperty: refuse, deleteProperty: refuse });
+  }
+
+  /**
    * The contract's data document as one transaction gets it. The worker keeps
    * one document for every transaction, which only a commit or a refresh
    * replaces, so contract code is never given it. Each transaction gets an
@@ -1448,9 +1512,10 @@ export class VirtualMachine
   private scopedContract(umid: string, instance: any): any {
     if (!instance || typeof instance !== "object") return instance;
     const plain = (value: any): any => {
-      // Inside any contract sandbox, the storage guard's or a hybrid's network block: what the
-      // host serialises later is plain data. Outside one (the default namespace) it is as returned
-      if (!ContractScope.current()) return value;
+      // Inside any contract sandbox, the storage guard's, a hybrid's network block or the TLS rule
+      // from its build: what the host serialises later is plain data. Outside one (the default
+      // namespace) it is as returned
+      if (!ContractScope.current() && !ContractScope.tlsRequired()) return value;
       if (value && typeof value === "object") {
         try {
           return JSON.parse(JSON.stringify(value));

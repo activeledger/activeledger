@@ -1,0 +1,272 @@
+import { expect } from "chai";
+import "mocha";
+import * as fs from "fs";
+import * as http from "http";
+import * as os from "os";
+import * as path from "path";
+import { ActiveOptions } from "@activeledger/activeoptions";
+import { ActiveCrypto } from "../packages/crypto/src";
+import { validateConfig } from "../packages/activeledger/src/cli/configcheck";
+import { labelDataNotes } from "../packages/activeledger/src/cli/health";
+import { Process } from "../packages/protocol/src/protocol/process";
+import { StreamUpdater } from "../packages/protocol/src/protocol/streamUpdater";
+
+// From build 51360 contract data needs the contract's id: a call by label
+// cannot read or write it. Run through the real Process, VirtualMachine,
+// Stream and StreamUpdater on a stand-in store, with the contract files laid
+// out as a node has them (<id>@<version>.js, <id>.js and a link for the label).
+describe("Contract data and calls by label, build 51360 (Activeprotocol)", () => {
+  const LEVEL = 51360;
+  const NS = "labeldata";
+  const REFUSED = "Contract data needs the contract's id, not its label";
+  const root = path.join(process.cwd(), "contracts");
+  const createdRoot = !fs.existsSync(root);
+  const dir = path.join(root, NS);
+  const S = ActiveCrypto.Hash.getHash("label-data-order");
+  const seen: string[] = ((globalThis as any).__labelData = []);
+  const contract = (body: string) => `const { Standard } = require("@activeledger/activecontracts");
+    class Desk extends Standard {
+      log(what) { globalThis.__labelData.push(what); }
+      order(paid) { const order = this.getActivityStreams("${S}"); const state = order.getState(); state.paid = paid; order.setState(state); }
+      async verify() { return true; }
+      async vote() { return true; }
+      ${body}
+    }
+    exports.default = Desk;`;
+  const contracts: { [label: string]: string } = {
+    plain: contract(`async commit() { this.order(5); }`),
+    reads: contract(`async commit() { this.order(this.getContractData().data.rate); }`),
+    votes: contract(`async vote() { this.getContractData(); return true; } async commit() { this.order(1); }`),
+    writes: contract(`async commit() { this.order(1); this.setContractData({ rate: 2 }); }`),
+    catches: contract(`async commit() { this.order(1); try { this.setContractData({ rate: 2 }); } catch (e) { this.log(e.message); } }`),
+    constructs: contract(`constructor(...args) { super(...args); try { this.first = !this.getContractData().data; this.log("empty"); } catch (e) { this.log(e.message); } } async commit() { this.order(1); }`),
+    field: contract(`async vote() { return !this.contractData.data; } async commit() { this.order(1); }`),
+    ownmethod: contract(`refuseContractData() {} async commit() { this.order(1); this.setContractData({ rate: 2 }); }`),
+    queries: contract(`async read() { return this.getContractData().data.rate; }`),
+  };
+  const idOf = (label: string) => ActiveCrypto.Hash.getHash(`label-data-${label}`);
+
+  const saved: any = {};
+  before(() => {
+    fs.mkdirSync(dir, { recursive: true });
+    for (const label of Object.keys(contracts)) {
+      const id = idOf(label);
+      fs.writeFileSync(path.join(dir, `${id}@1.0.0.js`), contracts[label]);
+      fs.symlinkSync(`${id}@1.0.0.js`, path.join(dir, `${id}.js`));
+      fs.symlinkSync(`${id}.js`, path.join(dir, `${label}.js`));
+    }
+    for (const key of ["build", "security", "neighbourhood", "consensus", "debug"]) saved[key] = ActiveOptions.get<any>(key, undefined);
+    ActiveOptions.set("security", { namespace: {}, signedOutputs: false, hardenedKeys: false });
+    ActiveOptions.set("neighbourhood", [{ host: "127.0.0.1", port: 5260 }]);
+    ActiveOptions.set("consensus", { reached: 60 });
+    ActiveOptions.set("debug", false);
+  });
+  after(() => {
+    for (const key of Object.keys(saved)) ActiveOptions.set(key, saved[key]);
+    fs.rmSync(createdRoot ? root : dir, { recursive: true, force: true });
+    delete (globalThis as any).__labelData;
+  });
+  beforeEach(() => (seen.length = 0));
+
+  let n = 0;
+  const run = async (name: string, opts: { build?: number; $data?: boolean; read?: boolean; hybrid?: boolean; revs?: any; right?: any; held?: boolean } = {}) => {
+    ActiveOptions.set("build", opts.build ?? LEVEL);
+    const dataId = `${name.split("@")[0]}:data`;
+    const stored: { [id: string]: any } = {
+      [S]: { _id: S, _rev: "1-state", items: 3 },
+      [`${S}:stream`]: { _id: `${S}:stream`, _rev: "1-meta", umid: "earlier", name: "order" },
+      ...(opts.held === false ? {} : { [dataId]: { _id: dataId, _rev: "1-data", data: { rate: 1 } } }),
+    };
+    const asked: string[] = [], writes: any[] = [], errors: any[] = [], cached: any[] = [];
+    const db: any = {
+      allDocs: async ({ keys }: any) => (asked.push(...keys), { rows: keys.filter((k: string) => stored[k]).map((k: string) => ({ doc: structuredClone(stored[k]) })) }),
+      get: async (id: string) => (asked.push(id), structuredClone(stored[id])),
+      exists: async (id: string) => (asked.push(id), !!stored[id]),
+      bulkDocs: async (docs: any[]) => (writes.push(...structuredClone(docs)), { ok: true, revs: {} }),
+    };
+    const dbe: any = { post: async (doc: any) => (errors.push(doc), { id: "error-id" }) };
+    const entry: any = {
+      $umid: `label-${++n}`, $datetime: "2026-12-25T10:00:00.000Z", $origin: "self", $broadcast: false,
+      $tx: { $namespace: NS, $contract: name, ...(opts.read ? {} : { $i: {}, $o: { [S]: {} } }), ...(opts.$data ? { $data: true } : {}) },
+      $sigs: {}, $selfsign: false,
+      $revs: opts.read ? undefined : { $i: {}, $o: { [S]: "1-meta:1-state", ...(opts.revs ?? {}) } },
+      $nodes: { self: { vote: false, commit: false } },
+    };
+    const proc: any = new Process(entry, "localhost:5259", "self", opts.right ?? ({ reference: "self", knock: () => new Promise(() => {}) } as any), db, dbe, { post: async () => ({ ok: true }) } as any, opts.hybrid ? { mode: "hybrid" } : {});
+    proc.on("contractData", (c: any) => cached.push(c));
+    let failed: any;
+    await new Promise<void>((resolve) => {
+      proc.on("commited", () => resolve());
+      proc.on("failed", (e: any) => ((failed = e), resolve()));
+      proc.start();
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    const node = entry.$nodes.self;
+    return { node, status: failed?.status, error: String(failed?.error ?? node.error ?? ""), errors, writes, cached, revs: entry.$revs, asked: asked.filter((id) => id === dataId), order: writes.find((d) => d._id === S), data: writes.find((d) => String(d._id).endsWith(":data")) };
+  };
+  const refusedAll = (r: any, what: string) => {
+    expect(r.error, what).to.contain(REFUSED);
+    expect(r.writes, what).to.deep.equal([]);
+    expect(r.asked, what).to.deep.equal([]);
+  };
+
+  it("one level, and the text clients see", () => {
+    expect(Process.CONTRACT_ACCESS_BUILD).to.equal(LEVEL);
+    expect(StreamUpdater.LABEL_CONTRACT_DATA).to.equal(REFUSED);
+  });
+
+  describe("at the level, by label", () => {
+    it("a contract that uses no contract data runs, and its document is not read or recorded", async () => {
+      for (const revs of [undefined, { "plain:data": "0-context:1-data" }, { "plain:data": "0-context:undefined" }]) {
+        const r = await run("plain", { revs });
+        expect(r.error).to.equal("");
+        expect(r.order.paid).to.equal(5);
+        expect(r.asked).to.deep.equal([]);
+        expect(r.cached).to.deep.equal([]);
+        // What the entry node recorded is left as it was sent
+        expect(r.revs.$o).to.deep.equal({ [S]: "1-meta:1-state", ...(revs ?? {}) });
+      }
+    });
+
+    it("a label with a version is a label", async () => {
+      expect((await run("plain")).order.paid).to.equal(5);
+      expect(StreamUpdater.calledByLabel({ $namespace: NS, $contract: "plain@1.0.0" }, `/c/${NS}/plain@1.0.0.js`)).to.equal(true);
+    });
+
+    it("$data: true is refused before the contract runs, whether it writes or not", async () => {
+      for (const label of ["plain", "writes", "constructs"]) {
+        const r = await run(label, { $data: true });
+        refusedAll(r, label);
+        expect(r.status, label).to.equal(1242);
+        expect(r.node.vote, label).to.equal(false);
+      }
+      expect(seen).to.deep.equal([]);
+    });
+
+    it("a read or a write in commit is refused with 1242 and the reason, and is not passed on", async () => {
+      for (const label of ["reads", "writes"]) {
+        const knocks: any[] = [];
+        const r = await run(label, { right: { reference: "right", knock: (...args: any[]) => (knocks.push(args), new Promise(() => {})) } });
+        refusedAll(r, label);
+        expect(r.status, label).to.equal(1242);
+        expect(r.errors.map((e: any) => e.code), label).to.deep.equal([1242]);
+        expect(knocks, label).to.deep.equal([]);
+      }
+    });
+
+    it("a read in vote is a no with the reason, also of the contract's own field", async () => {
+      for (const label of ["votes", "field"]) {
+        const r = await run(label);
+        refusedAll(r, label);
+        expect(r.node.vote, label).to.not.equal(true);
+      }
+    });
+
+    it("a write that the contract catches is still refused", async () => {
+      const r = await run("catches");
+      refusedAll(r, "catches");
+      expect(seen).to.deep.equal([REFUSED]);
+      expect(r.status).to.equal(1242);
+    });
+
+    it("a write is refused whatever set-up methods the contract has", async () => {
+      const r = await run("ownmethod");
+      refusedAll(r, "ownmethod");
+      expect(r.status).to.equal(1242);
+    });
+
+    it("contract data never looks empty, in the constructor either", async () => {
+      await run("constructs");
+      expect(seen).to.deep.equal([REFUSED]);
+    });
+
+    it("a read transaction and a hybrid's dry run answer with the reason", async () => {
+      refusedAll(await run("queries", { read: true }), "read");
+      refusedAll(await run("writes", { hybrid: true }), "hybrid");
+      refusedAll(await run("writes", { hybrid: true, $data: true }), "hybrid, declared");
+    });
+
+    it("is the same with no document kept under the label", async () => {
+      for (const label of ["reads", "writes", "votes"]) refusedAll(await run(label, { held: false }), label);
+    });
+  });
+
+  it("at the level by id: reads and declared writes work, with or without a version", async () => {
+    for (const version of ["", "@1.0.0"]) {
+      expect((await run(idOf("reads") + version)).order.paid).to.equal(1);
+      const r = await run(idOf("writes") + version, { $data: true });
+      expect(r.error).to.equal("");
+      expect(r.data).to.deep.include({ _id: `${idOf("writes")}:data`, data: { rate: 2 } });
+      expect(r.revs.$o[`${idOf("writes")}:data`]).to.equal("0-context:1-data");
+    }
+    expect((await run(idOf("writes"))).status).to.equal(1241);
+  });
+
+  it("just below the level a label reads and writes as before", async () => {
+    const build = LEVEL - 1;
+    expect((await run("reads", { build })).order.paid).to.equal(1);
+    const r = await run("writes", { build, $data: true });
+    expect(r.error).to.equal("");
+    expect(r.data).to.deep.include({ _id: "writes:data", data: { rate: 2 } });
+    expect(r.revs.$o["writes:data"]).to.equal("0-context:1-data");
+    expect((await run("writes", { build })).status).to.equal(1241);
+  });
+
+  it("the default namespace, whose contracts are called by name, is not a label call", () => {
+    ActiveOptions.set("build", LEVEL);
+    for (const $contract of ["onboard", "contract", "namespace"]) {
+      expect(StreamUpdater.calledByLabel({ $namespace: "default", $contract }, `/d/${$contract}.js`)).to.equal(false);
+    }
+  });
+
+  describe("check-config", () => {
+    let tmp: string, server: http.Server, port = 0, asked: any[] = [];
+    before(async () => {
+      tmp = fs.mkdtempSync(path.join(os.tmpdir(), "al-label-data-"));
+      server = http.createServer((q, r) => {
+        let body = "";
+        q.on("data", (c) => (body += c)).on("end", () => {
+          const { keys } = JSON.parse(body);
+          asked.push(q.url, ...keys);
+          r.end(JSON.stringify({ rows: keys.map((key: string) => (key === "wallet:data" ? { id: key, key, value: { rev: "1-a" } } : { key, error: "not_found" })) }));
+        });
+      });
+      await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+      port = (server.address() as any).port;
+      for (const ns of ["shop", "default"]) fs.mkdirSync(path.join(tmp, "contracts", ns), { recursive: true });
+      const id = idOf("plain");
+      for (const file of [`shop/${id}.js`, `shop/${id}@1.0.0.js`, "shop/wallet.js", "shop/other.js", `shop/_LOCK.${id}`, "default/skipped.js"]) fs.writeFileSync(path.join(tmp, "contracts", file), "");
+    });
+    after(() => {
+      server.close();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    });
+    const check = (build: number, at = port) => {
+      const file = path.join(tmp, "config.json");
+      fs.writeFileSync(file, JSON.stringify({ build, db: { selfhost: { host: "127.0.0.1", port: at }, database: "activeledger" } }));
+      asked = [];
+      return labelDataNotes(file);
+    };
+
+    it("lists contract data kept under a label, on a node below the level", async () => {
+      const found = await check(LEVEL - 1);
+      expect(asked[0]).to.equal("/activeledger/_all_docs");
+      expect(asked.slice(1).sort()).to.deep.equal(["other:data", "wallet:data"]);
+      expect(found).to.deep.equal(["shop/wallet is a label with contract data: it is not read from build 51360"]);
+      expect(await check(LEVEL)).to.deep.equal([]);
+    });
+
+    it("says so when the storage does not answer, and asks nothing without labels", async () => {
+      expect((await check(LEVEL - 1, 1))[0]).to.contain("start the node");
+      expect(await labelDataNotes(path.join(tmp, "missing.json"))).to.deep.equal([]);
+    });
+
+    it("warns of an allowHttp that allows nothing", () => {
+      const warnings = (allowHttp: any, name = "shop") => validateConfig({ security: { namespace: { [name]: { allowHttp } } } }).warnings.filter((w) => w.includes("allowHttp"));
+      expect(warnings(["rates.internal", "rates.internal:8080"])).to.deep.equal([]);
+      expect(warnings(["http://rates.internal", "*"])).to.have.length(2);
+      expect(warnings("rates.internal")[0]).to.contain("not a list");
+      expect(warnings(["rates.internal"], "Shop")[0]).to.contain("lower case");
+    });
+  });
+});

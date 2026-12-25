@@ -148,7 +148,12 @@ export class ActiveOptions {
    */
   public static get<T>(name: string, defValue: any = null): T {
     // Return Config, CLI, Default
-    return ActiveOptions.config[name] ?? ActiveOptions.argv[name] ?? defValue;
+    const own = Object.prototype.hasOwnProperty;
+    return (
+      (own.call(ActiveOptions.config, name) ? ActiveOptions.config[name] : undefined) ??
+      (own.call(ActiveOptions.argv, name) ? ActiveOptions.argv[name] : undefined) ??
+      defValue
+    );
   }
 
   /**

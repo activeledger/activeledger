@@ -348,6 +348,14 @@ export class Process extends EventEmitter {
   private dataDeclared: boolean;
 
   /**
+   * The contract is called by its label, so it has no contract data
+   * (StreamUpdater.calledByLabel). Known once the contract file is.
+   *
+   * @private
+   */
+  private dataByLabel = false;
+
+  /**
    * Per-execution VM options. Undefined for a supernode.
    *
    * @private
@@ -685,6 +693,14 @@ export class Process extends EventEmitter {
    * `>=` check.
    */
   public static readonly CONTRACT_REVISION_BUILD = 51350;
+
+  /**
+   * Build level from which a contract's connections to other machines use TLS
+   * (see VirtualMachine.contractTls), and a contract called by its label has
+   * no contract data (StreamUpdater.calledByLabel). Below the levels kept for
+   * later, 51400 and 51500, which include it.
+   */
+  public static readonly CONTRACT_ACCESS_BUILD = 51360;
 
   private signatureKeysChecked(): boolean {
     return (
@@ -1024,6 +1040,7 @@ export class Process extends EventEmitter {
         ? setupDefaultLocation()
         : setupLocation());
       ActiveTiming.mark(this.entry.$umid, "proto.contractPath");
+      this.dataByLabel = StreamUpdater.calledByLabel(this.entry.$tx, this.contractLocation);
     } catch (error) {
       // Simple Error Return (Can't use postVote yet due to VM)
       this.entry.$nodes[this.reference].error = `Init Contract Error - ${error.message || error
@@ -1093,6 +1110,14 @@ export class Process extends EventEmitter {
         return this.postVote(virtualMachine, {
           code: 1220,
           reason: "Signatures Use A Reserved Key",
+        });
+      }
+
+      // Contract data is declared by the contract's id
+      if (this.dataByLabel && this.dataDeclared) {
+        return this.postVote(virtualMachine, {
+          code: 1242,
+          reason: StreamUpdater.LABEL_CONTRACT_DATA,
         });
       }
 
@@ -1348,6 +1373,8 @@ export class Process extends EventEmitter {
   private async getContractDate(
     contractData: ActiveDefinitions.IContractData | undefined | null
   ): Promise<ActiveDefinitions.IContractData | undefined | null> {
+    // Called by label: no document is read, and none is recorded in $revs
+    if (this.dataByLabel) return undefined;
     if (ActiveOptions.get<number>("build", 0) >= Process.CONTRACT_REVISION_BUILD) {
       return this.agreedContractData(contractData);
     }
@@ -2177,7 +2204,8 @@ export class Process extends EventEmitter {
             this,
             this.shared,
             this.contractId,
-            this.dataDeclared
+            this.dataDeclared,
+            this.dataByLabel
           );
 
           // TODO - manage async if it is really needed
@@ -2190,9 +2218,13 @@ export class Process extends EventEmitter {
             StreamUpdater.submittedTransactionRules() &&
             !this.dataDeclared &&
             virtualMachine.wroteContractData(this.entry.$umid);
+          // Or it used contract data when it was called by its label
+          const byLabel =
+            this.dataByLabel &&
+            (undeclared || String(error?.error ?? error?.message ?? error).includes(StreamUpdater.LABEL_CONTRACT_DATA));
 
           // Don't let local error stop other nodes
-          if (earlyCommit && !undeclared) earlyCommit();
+          if (earlyCommit && !undeclared && !byLabel) earlyCommit();
           ActiveLogger.debug(error, "VM Commit Failure");
 
           // The caller only gets a generic message outside debug mode, so the
@@ -2203,12 +2235,12 @@ export class Process extends EventEmitter {
             }`
           );
 
-          if (undeclared) {
+          if (undeclared || byLabel) {
             // As when the commit check refuses it: the commit is not run again
             this.nodeResponse.commit = true;
             this.shared.raiseLedgerError(
-              1241,
-              new Error(Stream.UNDECLARED_CONTRACT_DATA)
+              byLabel ? 1242 : 1241,
+              new Error(byLabel ? StreamUpdater.LABEL_CONTRACT_DATA : Stream.UNDECLARED_CONTRACT_DATA)
             );
             return;
           }
@@ -2276,7 +2308,8 @@ export class Process extends EventEmitter {
                   this,
                   this.shared,
                   this.contractId,
-                  this.dataDeclared
+                  this.dataDeclared,
+                  this.dataByLabel
                 );
                 await streamUpdater.updateStreams();
               } else {

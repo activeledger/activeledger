@@ -246,7 +246,7 @@ const render = (d) => {
   // Written by the node at start and on admin-reload: the value as of then
   $("fp").textContent = cfg.fingerprint ? `fingerprint ${cfg.fingerprint} as of ${new Date(cfg.writtenAt).toLocaleString()}` : "";
   $("cfg").innerHTML = cfg.known
-    ? kv([["Written", new Date(cfg.writtenAt).toLocaleString()], ["Volatile data", cfg.volatileExposed ? "Shown (node setting)" : "Hidden"], ...Object.entries(cfg.fields || {}).map(([k, v]) => [k, fieldText(v)])])
+    ? kv([["Written", new Date(cfg.writtenAt).toLocaleString()], ["Volatile data", cfg.volatileExposed ? "Shown (node setting)" : "Hidden"], ...Object.entries({ "security.namespace": "not reported", ...cfg.fields }).map(([k, v]) => [k, fieldText(v)])])
     : kv([["Config", cfg.reason || "Not available"]]);
 
   $("logs").innerHTML = logs.source === "file"

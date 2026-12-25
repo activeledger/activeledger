@@ -209,5 +209,12 @@ export interface IContractIsolateBackend {
 
 /** Factory for a loaded, isolated contract - constructs an instance per umid. */
 export interface IIsolatedContractFactory {
+  /**
+   * The arguments are the contract's constructor arguments, as plain data. From
+   * build 51360 a contract called by its label is given {} for its contract
+   * data here, and refuseContractData(reason) is called on the instance
+   * afterwards: a backend must pass that call on. Until then, so in the
+   * constructor, the data reads as empty.
+   */
   instantiate(constructorArgs: unknown[]): Promise<unknown> | unknown;
 }

@@ -24,9 +24,9 @@
 import { ActiveRequest } from "./request";
 import { ActiveGZip } from "./gzip";
 import { ActiveClone } from "./clone";
-export { ActiveRequest, ActiveGZip, ActiveClone, ActiveFrame, StorageSocket, ContractScope, StorageAccessError, IContractScope, IContractDestination };
+export { ActiveRequest, ActiveGZip, ActiveClone, ActiveFrame, StorageSocket, ContractScope, StorageAccessError, TlsRequiredError, IContractScope, IContractDestination, IContractTlsRule };
 export { clientAddress, normaliseAddress } from "./address";
 export { StoreViewAuth, fillPage, PageRead, PAGE_FILL_MAX_READ, liveRowVolatile, LIVE_ROW_TEXT } from "./storeview";
-import { ContractScope, StorageAccessError, IContractScope, IContractDestination } from "./contractscope";
+import { ContractScope, StorageAccessError, TlsRequiredError, IContractScope, IContractDestination, IContractTlsRule } from "./contractscope";
 import { StorageSocket } from "./storagesocket";
 import { ActiveFrame } from "./frame";

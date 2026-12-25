@@ -44,6 +44,7 @@
 const SCOPE = Symbol.for("activeledger.contractScope");
 const PORTS = Symbol.for("activeledger.protectedPorts");
 const NEVER = Symbol.for("activeledger.neverDatabases");
+const TLS_RULE = Symbol.for("activeledger.contractTlsRule");
 
 /** Where a contract's request is going */
 export interface IContractDestination {
@@ -57,6 +58,16 @@ export interface IContractDestination {
   method?: string;
   /** A method that can carry a body whose content the sender cannot show (a raw http request): never approved */
   unseenBody?: boolean;
+}
+
+/** How a contract's connections to other machines are held to TLS (see ContractScope.requireTls) */
+export interface IContractTlsRule {
+  /** A connection without TLS is refused. Otherwise it is only reported */
+  refuse: boolean;
+  /** `host[:port]` entries that may be connected to without TLS (security.namespace.<namespace>.allowHttp) */
+  allow: string[];
+  /** Told of each connection without TLS that is not on the list, as `host:port` */
+  onPlain?(destination: string): void;
 }
 
 export interface IContractScope {
@@ -94,6 +105,14 @@ export class StorageAccessError extends Error {
   constructor(what: string) {
     super(`${what} is not available to contracts`);
     this.name = "StorageAccessError";
+  }
+}
+
+/** A contract's connection to another machine that does not use TLS */
+export class TlsRequiredError extends Error {
+  constructor(destination: string) {
+    super(`A connection to ${destination} without TLS is not available to contracts (use https or wss)`);
+    this.name = "TlsRequiredError";
   }
 }
 
@@ -135,22 +154,98 @@ export class ContractScope {
     const scope = ContractScope.current();
     if (!scope) return undefined;
     let destination: IContractDestination;
-    if (typeof target === "number") destination = { port: target };
+    if (typeof target === "number") destination = { __proto__: null, port: target } as IContractDestination;
     else {
       try {
         const url = target instanceof URL ? target : new URL(String(target));
         destination = {
+          __proto__: null,
           host: url.hostname,
           port: Number(url.port || (url.protocol === "https:" ? 443 : 80)),
           path: url.pathname + url.search,
           body,
           method,
-        };
+        } as IContractDestination;
       } catch {
         return undefined;
       }
     }
     return ContractScope.enforce(scope, destination);
+  }
+
+  /**
+   * While contract code runs, a connection to another machine uses TLS. The
+   * certificate is not judged here. The rule is on globalThis like the scope,
+   * set by the protocol package for the length of a contract call, and is
+   * there when the storage guard is off as well.
+   *
+   * This machine is not covered: see denyLocalhost. A name counts as this
+   * machine by its text only, and the machine's own host name does not, so
+   * that every node gives the same answer.
+   *
+   * @param {string} [host] As the contract names it. None is this machine
+   * @param {(number | string)} [port]
+   * @param {boolean} [ownLookup] The caller looks the name up itself, so a
+   *  name of this machine is not taken as this machine
+   */
+  public static requireTls(host: string | undefined, port: number | string | undefined, ownLookup: boolean = false): void {
+    const rule: IContractTlsRule | undefined = (globalThis as any)[TLS_RULE]?.getStore();
+    if (!rule || (!ownLookup && ContractScope.readLoopback(host, false) === true)) return;
+    const destination = ContractScope.plainDestination(String(host ?? "localhost"), port);
+    if (rule.allow.some((entry) => ContractScope.plainEntry(entry) === destination)) return;
+    rule.onPlain?.(destination);
+    if (rule.refuse) throw new TlsRequiredError(destination);
+  }
+
+  /** Is the running contract refused connections without TLS? */
+  public static tlsRequired(): boolean {
+    return !!(globalThis as any)[TLS_RULE]?.getStore()?.refuse;
+  }
+
+  /** requireTls for the target of a request. One that is not a URL connects to nothing */
+  public static requireTlsUrl(target: unknown): void {
+    if (!(globalThis as any)[TLS_RULE]?.getStore()) return;
+    let url: URL;
+    try {
+      url = new URL(String(target));
+    } catch {
+      return;
+    }
+    if (url.protocol === "https:" || url.protocol === "wss:") return;
+    ContractScope.requireTls(url.hostname, url.port || 80);
+  }
+
+  /**
+   * A host in its one spelling, or undefined when it is not a host name or an
+   * IP address as written: other characters, or a form a URL reads as another host.
+   */
+  private static plainHost(host: string): string | undefined {
+    const bare = host.replace(/^\[(.*)\]$/, "$1").toLowerCase();
+    const address = require("net").isIP(bare);
+    if (!address && !/^[a-z0-9_-]+(\.[a-z0-9_-]+)*\.?$/.test(bare)) return undefined;
+    try {
+      const name = new URL(`http://${address === 6 ? `[${bare}]` : bare}`).hostname;
+      return address === 6 || name === bare ? name : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** `host:port`. A host that is not one is quoted, which no allowHttp entry equals */
+  private static plainDestination(host: string, port: number | string | undefined): string {
+    return `${ContractScope.plainHost(host) ?? JSON.stringify(host.slice(0, 255))}:${Number(port) || 80}`;
+  }
+
+  /**
+   * An allowHttp entry as `host:port` (port 80 when it names none), or
+   * undefined when it is not one: a host and an optional port only, with no
+   * scheme, path or wildcard.
+   */
+  public static plainEntry(entry: unknown): string | undefined {
+    const parts = typeof entry === "string" ? /^(\[[^\]]*\]|[^:]*)(?::(\d{1,5}))?$/.exec(entry) : null;
+    const host = parts && ContractScope.plainHost(parts[1]);
+    const port = Number(parts?.[2] ?? 80);
+    return host && port > 0 && port < 65536 ? `${host}:${port}` : undefined;
   }
 
   /**
@@ -317,20 +412,21 @@ export class ContractScope {
     destination: IContractDestination
   ): <T>(run: () => T) => T {
     const als = (globalThis as any)[SCOPE];
-    const approval = { host: destination.host, port: destination.port, expires: Date.now() + 5000, used: false };
+    const approval = { __proto__: null, host: destination.host, port: destination.port, expires: Date.now() + 5000, used: false };
     return <T>(run: () => T): T => {
       // The approval lasts while the request is being made (the call, or the
       // promise it returns) and is spent the moment that ends, so a callback or
       // a later step of the contract cannot use what is left of it
       let result: any;
       try {
-        result = als.run(Object.freeze({ ...scope, approved: approval }), run);
+        result = als.run(Object.freeze({ __proto__: null, ...scope, approved: approval }), run);
       } catch (error) {
         approval.used = true;
         throw error;
       }
-      if (result && typeof result.then === "function") {
-        return result.then(
+      if (require("util").types.isPromise(result)) {
+        return Promise.prototype.then.call(
+          result,
           (value: unknown) => { approval.used = true; return value; },
           (error: unknown) => { approval.used = true; throw error; }
         ) as T;
@@ -392,9 +488,16 @@ export class ContractScope {
    * (including the short and numeric spellings a resolver accepts), ::1, ::,
    * 0.0.0.0 and the IPv4-mapped forms. No host means localhost. A name that only
    * resolves to this machine is not seen here.
+   *
+   * @param {boolean} [ownName] The machine's own host name counts too
    */
-  public static isLoopbackHost(host: string | undefined): boolean {
-    if (host === undefined || host === null || host === "") return true;
+  public static isLoopbackHost(host: string | undefined, ownName: boolean = true): boolean {
+    return ContractScope.readLoopback(host, ownName) !== false;
+  }
+
+  /** isLoopbackHost, or undefined for an address that cannot be read */
+  private static readLoopback(host: string | undefined, ownName: boolean): boolean | undefined {
+    if (!host) return true;
     // The resolver reads fullwidth and ideographic forms (127。0。0。1) as the plain ones
     let h = String(host).normalize("NFKC").replace(/[\u3002\uff0e\uff61]/g, ".").trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
     if (/^[0-9a-fx.]+$/.test(h)) {
@@ -407,15 +510,17 @@ export class ContractScope {
     }
     if (h === "localhost" || h.endsWith(".localhost") || h === "localhost.localdomain" || h === "ip6-localhost" || h === "ip6-loopback") return true;
     // This machine's own name usually resolves to a loopback address (127.0.1.1)
-    const own = String(require("os").hostname()).toLowerCase();
-    if (h === own || h.startsWith(own + ".")) return true;
+    if (ownName) {
+      const own = String(require("os").hostname()).toLowerCase();
+      if (h === own || h.startsWith(own + ".")) return true;
+    }
     if (h.includes(":")) {
       // An IPv6 address: drop a zone id, let the URL parser put it in one canonical form
       // (::ffff:127.0.0.1 and 0:0:0:0:0:ffff:7f00:1 both become ::ffff:7f00:1), then compare
       try {
         h = new URL("http://[" + h.replace(/%.*$/, "") + "]").hostname.replace(/^\[|\]$/g, "");
       } catch {
-        return true; // not an address we can read: not one to let through
+        return undefined; // not an address we can read: not one to let through
       }
       if (h === "::1" || h === "::") return true;
       const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(h);
