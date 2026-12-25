@@ -141,6 +141,7 @@ Each message in `$summary.errors` is the reason. A contract's own refusal is wra
 | `Input Stream Position Incorrect` / `Output Stream Position Incorrect` | This node's copy of a stream is at a different revision from the rest of the network. The node repairs itself. | Send the transaction again. |
 | `Stream <id> lock cannot be changed (...)` / `Stream <id> owner fields can only be changed by the default namespace (...)` / `A stream can only be created for the namespace of its contract` / `A stream's state and meta must name the same stream` | The transaction tried to change a stream's lock or owner fields, or to create or write a stream in a way its contract may not. These are refused at commit. | Change locks only as the contract's own namespace rules allow. See [Contracts](contracts/reference.md). |
 | `A contract can only write its own data document` | A contract wrote a `:data` document that is not its own (from build `51300`). | Write only the contract's own data document. |
+| `Contract data needs the contract's id, not its label` | From build `51360` a contract called by its label has no contract data. Put the contract's id in `$contract`. |
 | `setContractData: the transaction did not declare that it writes contract data, set $data: true in $tx` / `Contract data written by a transaction that did not declare it ($tx.$data)` | The transaction wrote the contract's data document without `$tx.$data: true` (from build `51300`; the first text from `51350`). | Set `$tx.$data` to `true` in the transaction that writes it. |
 | `Self signed signature not found` / `Self signed - Must have inputs` | A self-signed onboarding transaction has no signature for its `$i` entry, or no inputs. | See [Identities](identities.md#onboard-the-identity). |
 | `Stream contract locked` / `Stream namespace locked` | The stream only accepts transactions from a particular contract or namespace. | Use that contract. |
@@ -149,7 +150,7 @@ Each message in `$summary.errors` is the reason. A contract's own refusal is wra
 | `Failed Network Voting Timeout - Voters Timed Out` | Nodes did not answer in time. | Check the network is up. See [Troubleshooting](operate/troubleshooting.md). |
 | `Vote Failure - "<reason>"` | The contract itself refused the transaction in its `vote` step. The quoted text is the reason it gave, for example `Vote Failure - "Namespace Reserved"`. | Read the contract. |
 
-Every error is also stored on the node in its error database, with a numeric code (position errors 1200, read-only stream 1210, signature errors 1220 to 1235 and 1250 to 1260, lock and stream-change refusals 1238 and 1239, contract-data refusals 1240 and 1241, voting errors 1500 to 1510). You only need those if you are reading node logs; see [Troubleshooting](operate/troubleshooting.md).
+Every error is also stored on the node in its error database, with a numeric code (position errors 1200, read-only stream 1210, signature errors 1220 to 1235 and 1250 to 1260, lock and stream-change refusals 1238 and 1239, contract-data refusals 1240, 1241 and 1242, voting errors 1500 to 1510). You only need those if you are reading node logs; see [Troubleshooting](operate/troubleshooting.md).
 
 ## A worked example
 

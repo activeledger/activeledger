@@ -1,6 +1,6 @@
 # Upgrading
 
-What changes for a running network when its nodes move to a newer release: 5.12.x and 5.13.x, then 5.14 to 5.16, then 5.17.0, then 5.18.0 (build `51350`). Builds and the order to upgrade nodes in are in [How many nodes, consensus, builds and upgrades](nodes.md).
+What changes for a running network when its nodes move to a newer release: 5.12.x and 5.13.x, then 5.14 to 5.16, then 5.17.0, then 5.18.0 (build `51350`), then 5.20.0 (build `51360`). Builds and the order to upgrade nodes in are in [How many nodes, consensus, builds and upgrades](nodes.md).
 
 ## Moving from 5.13 to 5.16
 
@@ -70,9 +70,42 @@ While some nodes are at `51350` and others are still at `51300`, the two treat a
 
 A new node that joins an existing network must have its `build` set to that network's level before it starts. Nodes with different builds still pair; each logs a warning naming both builds, once until one of them changes. The warning is expected while a network is being raised. See [Builds](nodes.md#builds).
 
+## Moving to build 51360
+
+5.20.0 adds build `51360`. A 5.20.0 node left at an earlier build behaves as 5.19.0 at that build, apart from one new log line, so nodes on both releases work together while every `build` stays below `51360`. New installs start at `51360`; an upgrade never changes the `build` in an existing `config.json`.
+
+From `51360`:
+
+- **A contract's connections to other machines use TLS.** While contract code runs, a connection without it (`http://`, `ws://`, a plain socket) is refused with `A connection to <host>:<port> without TLS is not available to contracts`. Any certificate is accepted, as before (`security.contractEgress.verifyTls` still makes the toolkit verify). This covers the `HTTP` toolkit, `fetch`, and the packages a contract imports, and each connection is checked, so a redirect to `http` is refused too. A namespace can list hosts that are allowed without TLS.
+- **Contract data needs the contract's id.** When `$contract` is a label, outside the `default` namespace, the contract cannot read or write contract data: `getContractData` and `setContractData` throw `Contract data needs the contract's id, not its label`, and a transaction with `$data: true` is refused with that text (`1242`) before the contract runs. A contract that uses no contract data is called by label as before, and a call by id is not changed.
+- **More packages work with the storage guard on.** A request option Node does not know is left out instead of refusing the call. A package that gives its own `createConnection`, for a proxy for example, then connects directly: see the [contract reference](../contracts/reference.md).
+
+Clients, nodes, hybrids, the CLI and the node's own storage are not affected. Connections to this machine stay as [`allowLocalhost`](configuration.md#security) says.
+
+1. Upgrade every node to 5.20.0, one at a time, keeping `build` as it is.
+2. **Read the warnings.** A 5.20.0 node below `51360` logs `Contract <namespace>/<contract> connects to <host>:<port> without TLS` once for each host and namespace (each worker process logs its own, and again after a restart). Run the network long enough for its contracts to make their usual calls, and read the log of every node.
+3. **Check the contracts.** Search their source, and the packages they import, for `http://` and `ws://`. An address built while the contract runs is only found in the warnings.
+4. Move those services to `https`, or list them in [`security.namespace.<namespace>.allowHttp`](configuration.md#security): `"security": { "namespace": { "myorg": { "allowHttp": ["rates.internal:8080"] } } }`. **The list must be equal on every node**, or their votes differ. A listed host is no longer logged.
+5. **Find contract data kept under a label.** With the node running, `activeledger check-config` in its folder notes each label that has contract data. That data stays in the database, and is not read from `51360`. For one that matters, have clients call the contract by its id, and have the contract's owner send a transaction that writes what is needed to the id's data (`setContractData`, called by id, with `$data: true`) before the level is raised.
+6. Change clients that call by label a contract that uses contract data: send the contract's id.
+7. Raise `build` to `51360` on every node, close together, by a restart or [a reload](nodes.md#upgrading-the-network), and on every hybrid. A network below `51350` does what [Moving to build 51350](#moving-to-build-51350) asks first. Then check `/a/status` on every node as described there.
+
+Some cases to know before raising the level:
+
+- A contract that reaches a service through another name for this machine (a hosts file entry, the machine's own host name) connects to another machine as far as this rule goes. Use `localhost`, or list the name.
+- A contract that uses a custom database on a storage that is on another host connects to it without TLS. List that host and port.
+- A protocol that starts without TLS and switches to it later (STARTTLS), and a connection through a plain `http` proxy, start with a connection that is refused. List the host or the proxy.
+- Datagrams (UDP) to another machine have no TLS, so they are refused as well. List the host and port.
+- A package that keeps its own `undici` agent keeps its connections open for every contract that uses it. List a host for every namespace that uses such a package, or for none.
+- Anything a contract starts outside the node's process or worker (`child_process`, `worker_threads`, a native module) is not checked.
+
+While some nodes are at `51360` and others are not, they answer such a call differently, so make these changes before raising the level and keep the time between the first node and the last short.
+
+**Going back.** Set the previous `build` on every node, close together. Stored data needs no change: documents kept under a label are used again.
+
 ## Networks below build 51103
 
-A node whose `build` is below `51103` logs a warning at start naming its build. Raise `build` to `51103` or later on every node: first upgrade every node to 5.11.3 or later, one at a time, keeping `build` as it is, then raise `build` on every node as described in [Builds](nodes.md#builds). A network that also moves to 5.13 can go straight to `51300` by following [Moving to build 51300](#moving-to-build-51300), and one that moves to 5.18.0 straight to `51350` by following that section and [Moving to build 51350](#moving-to-build-51350).
+A node whose `build` is below `51103` logs a warning at start naming its build. Raise `build` to `51103` or later on every node: first upgrade every node to 5.11.3 or later, one at a time, keeping `build` as it is, then raise `build` on every node as described in [Builds](nodes.md#builds). A network that also moves to 5.13 can go straight to `51300` by following [Moving to build 51300](#moving-to-build-51300), and one that moves to 5.18.0 straight to `51350` by following that section and [Moving to build 51350](#moving-to-build-51350). For `51360`, follow [Moving to build 51360](#moving-to-build-51360) as well.
 
 ## Storage
 

@@ -18,7 +18,7 @@
   var EXPIRY = { "1h": HOUR, "24h": 24 * HOUR, "7d": 7 * 24 * HOUR };
   var MAX_EXPIRY = 30 * 24 * HOUR;
   // The build levels the node's command takes: the highest is the default of the node's release
-  var MIN_BUILD = 40000, MAX_BUILD = 51350;
+  var MIN_BUILD = 40000, MAX_BUILD = 51360;
   var WINDOW_PRESETS = {
     none: null,
     weekdays: [{ days: ["Mon", "Tue", "Wed", "Thu", "Fri"], hours: "09:00-17:00" }],

@@ -125,6 +125,17 @@ A write by a transaction that did not declare it:
 
 A contract that catches the error in `verify`, `vote` or `commit` does not change the outcome: the commit is refused with `1241`. So is a write in the constructor, where the call does not throw. `getContractData` never throws for this.
 
+From build `51360` contract data belongs to calls by id. When the transaction names the contract by a label, outside the `default` namespace, `getContractData` and `setContractData` throw `Contract data needs the contract's id, not its label`, and the transaction is refused with `1242` when it sets `$data: true`, or when the contract writes, even if it catches the error. A contract that uses no contract data can be called by label.
+
+From build `51360` a contract's connections to other machines use TLS (`https`, `wss`). One without it throws or fails with `A connection to <host>:<port> without TLS is not available to contracts`, unless the node's config lists the host in `security.namespace.<namespace>.allowHttp`. See [Configuration](../operate/configuration.md#security).
+
+From build `51360`, with the storage guard on (the default), a package's own options on an `http` or `https` request are left out when Node does not know them, so packages such as `ws` and `ethers` work. What to know:
+
+- `signal` works for `http`, `https` and `fetch`. It must be one of Node's own `AbortSignal`s.
+- `fetch` takes a `Headers`, and a `Request` that has no body. Pass a body as text in the second argument.
+- Options that change how the connection is made (`agent`, `lookup`, `socketPath`, `localAddress`), how it is verified (`rejectUnauthorized`, `ca`, `cert`) or how the answer is read (`maxHeaderSize`, `insecureHTTPParser`) are refused with `The option <name> is not available to contracts`. `fetch` has no `agent`, so one given to it is left out.
+- `createConnection` is left out, because the node makes the connection. **A package that uses it to go through a proxy connects directly to the service instead.**
+
 From build `51350` `this.transactions` is the contract's own copy of the submitted `$tx`. Changing it (setting `$data`, for example) declares nothing, and is not stored or passed on. Below that build a change a contract makes to it is stored with the transaction. So a value a contract blanks there is stored in full from `51350`: leave it out of the transaction, or send it encrypted. Do not edit `this.transactions`: copy the values you need. Only `$tx` is copied, not the signatures the contract is given.
 
 The check is on `setContractData`, not on the object `getContractData` returns. Editing that object in place is not stopped: see the next section.
