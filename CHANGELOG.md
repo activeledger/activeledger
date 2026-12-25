@@ -24,6 +24,11 @@ the log. To move a running network, upgrade every node, read the warnings, then 
 - **From build `51360` contract data needs the contract's id.** A contract called by its label, outside the `default`
   namespace, cannot read or write contract data: the calls throw `Contract data needs the contract's id, not its label`,
   and a transaction that sets `$tx.$data` is refused with it (`1242`). Calls that use no contract data work as before.
+- **From build `51360` more packages work with the storage guard on.** An option of an `http` or `https` request that Node
+  does not know (`ws`, `ethers` and others add their own) is left out instead of refusing the call. `signal` works for
+  `http`, `https` and `fetch`, and `fetch` takes a `Headers` and a `Request` without a body. Options that change how the
+  connection is made or verified, or how the answer is read, are still refused, except `createConnection`, which is left
+  out: the node makes the connection itself.
 
 ## [5.19.1] - 2026-12-25
 

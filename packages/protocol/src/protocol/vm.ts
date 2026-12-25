@@ -347,13 +347,16 @@ export class VirtualMachine
    */
   private tlsByTx = new WeakMap<object, IContractTlsRule>();
   private static readonly plainReported = new Set<string>();
+  /** The settings the config itself has, and nothing inherited */
+  private static readonly ownSettings = (value: any): any => ({ __proto__: null, ...value });
   private contractTls(tx: any): IContractTlsRule {
     const key = tx && typeof tx === "object" ? tx : undefined;
     let rule = key && this.tlsByTx.get(key);
     if (rule) return rule;
     const namespace = String(tx?.$namespace ?? "").toLowerCase();
     const contract = `${namespace}/${String(tx?.$contract ?? "").split("@")[0]}`;
-    const list = ActiveOptions.get<any>("security", {})?.namespace?.[namespace]?.allowHttp;
+    const own = VirtualMachine.ownSettings;
+    const list = own(own(own(ActiveOptions.get<any>("security", {})).namespace)[namespace]).allowHttp;
     const refuse = ActiveOptions.get<number>("build", 0) >= Process.CONTRACT_ACCESS_BUILD;
     rule = {
       refuse,
@@ -389,7 +392,7 @@ export class VirtualMachine
     verifyTls: boolean;
   } {
     // Only what the config itself says
-    const own = (value: any): any => ({ __proto__: null, ...value });
+    const own = VirtualMachine.ownSettings;
     const security = own(ActiveOptions.get<any>("security", {}));
     const policy = own(security.contractEgress);
     // From build 50600, like the namespace binding it goes with, so a network

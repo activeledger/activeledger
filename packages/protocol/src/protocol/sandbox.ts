@@ -206,7 +206,7 @@ const ownOptions = (args: unknown[], what: string): unknown[] => {
     init.body ??= null;
     init.headers ??= Object.create(null);
     init.redirect ??= "follow";
-    init.signal = null;
+    init.signal ??= null;
     init.dispatcher = (globalThis as any)[Symbol.for("undici.globalDispatcher.1")];
     return [args[0], init];
   }
@@ -264,6 +264,141 @@ const snapshotArgs = (args: unknown[], what: string): unknown[] =>
     }
     return copy;
   }), what);
+
+// What Node reads of a request's options that a contract may set, for http and https and for fetch
+const HTTP_KEYS = ["host", "hostname", "port", "defaultPort", "path", "method", "headers", "protocol", "family", "timeout", "servername", "auth", "setHost", "signal"];
+const FETCH_KEYS = ["method", "headers", "body", "redirect", "cache", "credentials", "mode", "referrer", "referrerPolicy", "integrity", "keepalive", "signal"];
+// What it may not: how the connection is made, how the other side is verified, and how the answer is read
+const REQUEST_REFUSED = new Set([
+  ...UNSET_OPTIONS.filter((key) => !["createConnection", "signal", "defaultPort"].includes(key)),
+  "dispatcher", "rejectUnauthorized", "ciphers", "checkServerIdentity", "minDHSize",
+]);
+
+// Taken now, before a contract could replace them
+const { urlToHttpOptions } = require("url");
+const signalOf: (signal: unknown) => AbortSignal = (() => {
+  const any = AbortSignal.any.bind(AbortSignal), proto = AbortSignal.prototype;
+  return (signal: any) => {
+    // One of Node's own, with nothing of its own that is code: Node follows it without calling it
+    const own: any = signal && typeof signal === "object" && !require("util").types.isProxy(signal) && Object.getPrototypeOf(signal) === proto
+      ? Object.getOwnPropertyDescriptors(signal) : undefined;
+    if (!own || Reflect.ownKeys(own).some((key) => own[key].get || own[key].set)) throw new StorageAccessError("A signal that is not an AbortSignal");
+    try {
+      return any([signal]);
+    } catch {
+      throw new StorageAccessError("A signal that is not an AbortSignal");
+    }
+  };
+})();
+const HEADERS_EACH = Headers.prototype.forEach;
+const REQUEST_GETTERS: Array<[string, () => unknown]> = ["url", "body", ...FETCH_KEYS.filter((key) => key !== "body")].map((key) => [
+  key,
+  Object.getOwnPropertyDescriptor(Request.prototype, key)!.get!,
+]);
+
+/** Headers as an object of strings: from a plain object, or for fetch a Headers of Node's */
+const plainHeaders = (value: any, what: string): any => {
+  const refused = () => new StorageAccessError("A header that is not plain data");
+  if (!value || typeof value !== "object" || Array.isArray(value) || require("util").types.isProxy(value)) throw new StorageAccessError("The option headers");
+  const headers: any = Object.create(null);
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) {
+    if (what !== "fetch") throw new StorageAccessError("The option headers");
+    try {
+      HEADERS_EACH.call(value, (text: string, name: string) => { headers[name] = text; });
+    } catch {
+      throw new StorageAccessError("The option headers");
+    }
+    return headers;
+  }
+  const own: any = Object.getOwnPropertyDescriptors(value);
+  for (const name of Object.keys(own)) {
+    if (own[name].get || own[name].set) throw refused();
+    const given = own[name].value;
+    if (!Array.isArray(given)) {
+      headers[name] = String(given);
+      continue;
+    }
+    if (require("util").types.isProxy(given)) throw refused();
+    const list: string[] = [];
+    for (let i = 0; i < given.length; i++) {
+      const d = Object.getOwnPropertyDescriptor(given, i);
+      if (d?.get || d?.set) throw refused();
+      list.push(String(d?.value));
+    }
+    headers[name] = list;
+  }
+  return headers;
+};
+
+/** The options of a request put into copy: known ones as plain data. Any other is left out, or refused if it is one of REQUEST_REFUSED */
+const copyOptions = (copy: any, options: unknown, keys: string[], what: string): void => {
+  if (options === null || options === undefined) return;
+  if (typeof options !== "object" || require("util").types.isProxy(options)) throw new StorageAccessError("An argument that is not plain data");
+  const proto = Object.getPrototypeOf(options);
+  if (proto !== Object.prototype && proto !== null) throw new StorageAccessError("An argument that is not plain data");
+  const own: any = Object.getOwnPropertyDescriptors(options);
+  for (const key of Object.keys(own)) {
+    if (own[key].get || own[key].set) throw new StorageAccessError(`The option ${key}`);
+    const value = own[key].value;
+    // Set to nothing it still goes over the same option of the URL, as Node does it
+    if (keys.includes(key)) {
+      if (value !== undefined && value !== null && key === "headers") copy.headers = plainHeaders(value, what);
+      else if (value !== undefined && value !== null && key === "signal") copy.signal = signalOf(value);
+      else if (isPlain(value)) copy[key] = value;
+      else throw new StorageAccessError(`The option ${key}`);
+    } else if (REQUEST_REFUSED.has(key) && value !== undefined && value !== null && !(what === "fetch" && key === "agent")) {
+      // fetch has no agent: Node does not read one there
+      throw new StorageAccessError(`The option ${key}`);
+    }
+  }
+};
+
+/**
+ * snapshotArgs from the build of the TLS rule. One copy of a request's options
+ * is checked and used, and holds only what Node reads and a contract may set.
+ * An option Node does not know (a package's own) is left out, and so is
+ * createConnection: the node makes the connection.
+ */
+const requestArgs = (args: unknown[], what: string): unknown[] => {
+  if (what === "fetch") {
+    const copy: any = Object.create(null);
+    let target: any = args[0];
+    if (typeof target === "function") throw new StorageAccessError("An argument that is not plain data");
+    if (target instanceof URL) target = new URL(target.href).href;
+    else if (target && typeof target === "object") {
+      // A Request: read with Node's own getters. A body in it is a stream, which cannot be looked at
+      const request: any = Object.create(null);
+      try {
+        if (require("util").types.isProxy(target)) throw target;
+        for (const [key, get] of REQUEST_GETTERS) request[key] = get.call(target);
+      } catch {
+        throw new StorageAccessError("An argument that is not plain data");
+      }
+      if (request.body !== null || typeof request.url !== "string") throw new StorageAccessError("A Request with a body");
+      target = request.url;
+      delete request.url;
+      copyOptions(copy, request, FETCH_KEYS, what);
+    }
+    copyOptions(copy, args[1], FETCH_KEYS, what);
+    return ownOptions([target, copy], what);
+  }
+  const copy: any = Object.create(null);
+  for (const key of REQUEST_OPTIONS) copy[key] = undefined;
+  let [first, options, callback] = args as any[];
+  if (typeof first === "string" || first instanceof URL) {
+    const url = urlToHttpOptions(new URL(typeof first === "string" ? first : first.href));
+    for (const key of ["protocol", "hostname", "port", "path", "auth"]) copy[key] = url[key];
+    if (typeof options === "function") (callback = options), (options = undefined);
+  } else {
+    callback = options;
+    options = first;
+  }
+  copyOptions(copy, options, HTTP_KEYS, what);
+  // As Node reads it: a port that is not set is the default one
+  copy.port = copy.port || copy.defaultPort || undefined;
+  return typeof callback === "function" ? [copy, callback] : [copy];
+};
 
 /**
  * For net and tls, whose own code passes normalised argument arrays between its
@@ -619,7 +754,7 @@ const guard = (
       if (ctx.mode === "storage") {
         if (destination) {
           try {
-            if (what === "http" || what === "https" || what === "fetch") safe = snapshotArgs(args, what);
+            if (what === "http" || what === "https" || what === "fetch") safe = tlsRule.getStore()?.refuse ? requestArgs(args, what) : snapshotArgs(args, what);
             else {
               // Checked and connected with one copy of the arguments
               if (readNet) safe = plainNet(this, args);
