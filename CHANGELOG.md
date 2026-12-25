@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [5.20.0] - 2026-12-25
+
 Adds build level `51360`; new nodes start at it. Below `51360` a node behaves as 5.19.1, apart from one new warning in
 the log. To move a running network, upgrade every node, read the warnings, then raise `build` on all of them: see
 [Moving to build 51360](docs/guide/operate/upgrading.md#moving-to-build-51360).
@@ -29,6 +31,9 @@ the log. To move a running network, upgrade every node, read the warnings, then 
   `http`, `https` and `fetch`, and `fetch` takes a `Headers` and a `Request` without a body. Options that change how the
   connection is made or verified, or how the answer is read, are still refused, except `createConnection`, which is left
   out: the node makes the connection itself.
+
+### Fixed
+- Two starts at the same time no longer write through each other's module link for the default contracts.
 
 ## [5.19.1] - 2026-12-25
 
