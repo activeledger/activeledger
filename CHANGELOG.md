@@ -2,7 +2,20 @@
 
 ## [Unreleased]
 
+## [5.20.2] - 2026-12-25
+
+### Changed
+- **Dashboard: a config change is a draft until you act on it.** Only you see it until you approve it or leave it to the
+  other owners, **Cancel** drops it, and a draft does not count toward the open changes.
+- The dashboard reads the status in the header on every tab, and says how old it is when it cannot be read. The open tab
+  is kept in the address, **Copy** buttons answer, dialogs are the browser's own, and narrow screens no longer scroll
+  sideways. Role and action names are in words and errors show at their field.
+- The guide gives the invite default as 8 hours and names the release each dashboard feature came in.
+
 ### Fixed
+- The pending count in the status no longer includes finished transactions.
+- Dashboard: a status read that fails no longer shows the owner as signed out, signing out clears the details drawer, the
+  **Updates** link works, and recording an approval that gets no answer times out and can be tried again.
 - The `peer` (version, build and features) of each neighbour in the local `GET /a/status` no longer stays as it was when
   the nodes paired. Reading the status asks the neighbours that are home again, each at most every 10 seconds, and waits
   up to a second for them. One that does not answer keeps its last `peer` and its state. The warning about a neighbour
