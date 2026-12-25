@@ -188,7 +188,9 @@ function defaultLinks(defaults: string, modules: string, packages: Record<string
   const entries = Object.entries(packages);
   if (leadsTo(link, entries)) return;
 
-  if (isLink(link) || !fs.existsSync(link)) {
+  // One look: another start may put a link back between two, and its target must not be written into
+  const there = fs.lstatSync(link, { throwIfNoEntry: false });
+  if (!there || there.isSymbolicLink()) {
     if (leadsTo(modules, entries)) change(link, modules, log, () => replaceLink(modules, link));
     else change(link, "a folder with a link for each package", log, () => replaceWithFolder(link, entries));
     return;

@@ -232,6 +232,30 @@ describe("contract node_modules links", () => {
     expect(from("default_contracts", "typescript-api")).to.contain(app());
   });
 
+  it("does not write through a link another start puts back while it looks", () => {
+    install(app(), DEFAULT_CONTRACT_PACKAGES);
+    const old = path.join(node, "..", "old-install");
+    fs.mkdirSync(old, { recursive: true });
+    const at = modulesLink("default_contracts");
+    fs.rmSync(at, { recursive: true, force: true });
+    const raw = require("fs");
+    const real = raw.lstatSync;
+    let looked = 0;
+    raw.lstatSync = (file: any, ...rest: any[]) => {
+      const seen = real(file, ...rest);
+      // Put back just after the first look found nothing there
+      if (file === at && !looked++) fs.symlinkSync(old, at, "dir");
+      return seen;
+    };
+    try {
+      link();
+    } finally {
+      raw.lstatSync = real;
+    }
+    expect(fs.readdirSync(old)).to.deep.equal([]);
+    expect(from("default_contracts", "typescript-api")).to.contain(app());
+  });
+
   for (const layout of ["together", "split"]) {
     it(`many starts at once all succeed over stale links (${layout})`, async function () {
       this.timeout(60000);
