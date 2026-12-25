@@ -110,7 +110,8 @@ export const labelDataNotes = async (file: string): Promise<string[]> => {
       signal: AbortSignal.timeout(5000),
     });
     const { rows } = (await response.json()) as any;
-    const held = new Set(rows.filter((row: any) => row?.id && !row.error && !row.value?.deleted).map((row: any) => row.id));
+    // Asked for by key, storage answers with the documents themselves: { doc }
+    const held = new Set(rows.map((row: any) => (row?.doc?._deleted ? undefined : row?.doc?._id)));
     return [...labels].flatMap(([label, namespaces]) =>
       held.has(`${label}:data`) ? namespaces.map((n) => `${n}/${label} is a label with contract data: it is not read from build ${LABEL_DATA_BUILD}`) : []
     );

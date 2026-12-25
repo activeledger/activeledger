@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Fixed
+- `check-config` notes the labels that have contract data. In 5.20.0 it noted none.
+
 ## [5.20.0] - 2026-12-25
 
 Adds build level `51360`; new nodes start at it. Below `51360` a node behaves as 5.19.1, apart from one new warning in
