@@ -82,11 +82,11 @@ From `51360`:
 
 Clients, nodes, hybrids, the CLI and the node's own storage are not affected. Connections to this machine stay as [`allowLocalhost`](configuration.md#security) says.
 
-1. Upgrade every node to 5.20.0, one at a time, keeping `build` as it is.
+1. Upgrade every node to 5.20.1 or later, one at a time, keeping `build` as it is.
 2. **Read the warnings.** A 5.20.0 node below `51360` logs `Contract <namespace>/<contract> connects to <host>:<port> without TLS` once for each host and namespace (each worker process logs its own, and again after a restart). Run the network long enough for its contracts to make their usual calls, and read the log of every node.
 3. **Check the contracts.** Search their source, and the packages they import, for `http://` and `ws://`. An address built while the contract runs is only found in the warnings.
 4. Move those services to `https`, or list them in [`security.namespace.<namespace>.allowHttp`](configuration.md#security): `"security": { "namespace": { "myorg": { "allowHttp": ["rates.internal:8080"] } } }`. **The list must be equal on every node**, or their votes differ. A listed host is no longer logged.
-5. **Find contract data kept under a label.** With the node running, `activeledger check-config` in its folder notes each label that has contract data. That data stays in the database, and is not read from `51360`. For one that matters, have clients call the contract by its id, and have the contract's owner send a transaction that writes what is needed to the id's data (`setContractData`, called by id, with `$data: true`) before the level is raised.
+5. **Find contract data kept under a label.** With the node running, `activeledger check-config` in its folder notes each label that has contract data (5.20.1 or later: 5.20.0 noted none). That data stays in the database, and is not read from `51360`. For one that matters, have clients call the contract by its id, and have the contract's owner send a transaction that writes what is needed to the id's data (`setContractData`, called by id, with `$data: true`) before the level is raised.
 6. Change clients that call by label a contract that uses contract data: send the contract's id.
 7. Raise `build` to `51360` on every node, close together, by a restart or [a reload](nodes.md#upgrading-the-network), and on every hybrid. A network below `51350` does what [Moving to build 51350](#moving-to-build-51350) asks first. Then check `/a/status` on every node as described there.
 

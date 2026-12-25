@@ -106,11 +106,12 @@ export const labelDataNotes = async (file: string): Promise<string[]> => {
     const response = await fetch(`${base}/${database}/_all_docs`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ keys: [...labels.keys()].map((label) => `${label}:data`) }),
+      body: JSON.stringify({ keys: [...labels.keys()].map((label) => `${label}:data`), include_docs: true }),
       signal: AbortSignal.timeout(5000),
     });
     const { rows } = (await response.json()) as any;
-    const held = new Set(rows.filter((row: any) => row?.id && !row.error && !row.value?.deleted).map((row: any) => row.id));
+    // Asked for by key, storage answers with the documents themselves: { doc }
+    const held = new Set(rows.map((row: any) => (row?.doc?._deleted ? undefined : row?.doc?._id)));
     return [...labels].flatMap(([label, namespaces]) =>
       held.has(`${label}:data`) ? namespaces.map((n) => `${n}/${label} is a label with contract data: it is not read from build ${LABEL_DATA_BUILD}`) : []
     );

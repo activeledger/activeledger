@@ -10,6 +10,7 @@ import { validateConfig } from "../packages/activeledger/src/cli/configcheck";
 import { labelDataNotes } from "../packages/activeledger/src/cli/health";
 import { Process } from "../packages/protocol/src/protocol/process";
 import { StreamUpdater } from "../packages/protocol/src/protocol/streamUpdater";
+import { LevelMe } from "../packages/storage/src/levelme";
 
 // From build 51360 contract data needs the contract's id: a call by label
 // cannot read or write it. Run through the real Process, VirtualMachine,
@@ -220,15 +221,18 @@ describe("Contract data and calls by label, build 51360 (Activeprotocol)", () =>
   });
 
   describe("check-config", () => {
-    let tmp: string, server: http.Server, port = 0, asked: any[] = [];
+    let tmp: string, server: http.Server, port = 0, asked: any[] = [], db: LevelMe;
     before(async () => {
       tmp = fs.mkdtempSync(path.join(os.tmpdir(), "al-label-data-"));
+      db = new LevelMe(tmp + path.sep, "store", "level", true);
+      await db.post({ _id: "wallet:data", data: {} });
       server = http.createServer((q, r) => {
         let body = "";
         q.on("data", (c) => (body += c)).on("end", () => {
           const { keys } = JSON.parse(body);
           asked.push(q.url, ...keys);
-          r.end(JSON.stringify({ rows: keys.map((key: string) => (key === "wallet:data" ? { id: key, key, value: { rev: "1-a" } } : { key, error: "not_found" })) }));
+          // Answered by the node's own storage code, so the shape is the real one
+          db.allDocs({ keys }).then((found) => r.end(JSON.stringify(found)), () => r.writeHead(500).end());
         });
       });
       await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
@@ -237,8 +241,9 @@ describe("Contract data and calls by label, build 51360 (Activeprotocol)", () =>
       const id = idOf("plain");
       for (const file of [`shop/${id}.js`, `shop/${id}@1.0.0.js`, "shop/wallet.js", "shop/other.js", `shop/_LOCK.${id}`, "default/skipped.js"]) fs.writeFileSync(path.join(tmp, "contracts", file), "");
     });
-    after(() => {
+    after(async () => {
       server.close();
+      await db.close();
       fs.rmSync(tmp, { recursive: true, force: true });
     });
     const check = (build: number, at = port) => {
