@@ -72,7 +72,7 @@ A new node that joins an existing network must have its `build` set to that netw
 
 ## Moving to build 51360
 
-5.20.0 adds build `51360`. A 5.20.0 node left at an earlier build behaves as 5.19.0 at that build, apart from one new log line, so nodes on both releases work together while every `build` stays below `51360`. New installs start at `51360`; an upgrade never changes the `build` in an existing `config.json`.
+5.20.0 adds build `51360`. A 5.20.0 node left at an earlier build behaves as 5.19.1 at that build, apart from one new log line, so nodes on both releases work together while every `build` stays below `51360`. New installs start at `51360`; an upgrade never changes the `build` in an existing `config.json`.
 
 From `51360`:
 
@@ -92,7 +92,7 @@ Clients, nodes, hybrids, the CLI and the node's own storage are not affected. Co
 
 Some cases to know before raising the level:
 
-- A contract that reaches a service through another name for this machine (a hosts file entry, the machine's own host name) connects to another machine as far as this rule goes. Use `localhost`, or list the name.
+- A contract that reaches a service through another name or address for this machine (its network address, a container or service name, a hosts file entry, the machine's own host name) connects to another machine as far as this rule goes, its own storage included. Use `localhost`, or list the host and port.
 - A contract that uses a custom database on a storage that is on another host connects to it without TLS. List that host and port.
 - A protocol that starts without TLS and switches to it later (STARTTLS), and a connection through a plain `http` proxy, start with a connection that is refused. List the host or the proxy.
 - Datagrams (UDP) to another machine have no TLS, so they are refused as well. List the host and port.
