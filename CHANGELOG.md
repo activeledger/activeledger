@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixed
+- The `peer` (version, build and features) of each neighbour in the local `GET /a/status` no longer stays as it was when
+  the nodes paired. Reading the status asks the neighbours that are home again, each at most every 10 seconds, and waits
+  up to a second for them. One that does not answer keeps its last `peer` and its state. The warning about a neighbour
+  at another build follows the new answer, still once until either build changes.
+
 ## [5.20.1] - 2026-12-25
 
 ### Fixed

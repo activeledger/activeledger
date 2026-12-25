@@ -38,7 +38,7 @@ These apply to a node that runs 5.17.0. None of them changes `build`.
 
 1. Upgrade every node to 5.18.0, one at a time, keeping `build` as it is. After each node, send a transfer and see it committed before moving to the next.
 2. When every node runs 5.18.0, raise `build` to `51350` on every node, close together, by a restart or [a reload](nodes.md#upgrading-the-network). A network below `51300` does what [Moving to build 51300](#moving-to-build-51300) asks first: `51350` includes everything below it.
-3. Check every node, from its own machine: `curl -s http://127.0.0.1:5260/a/status`. `node` must show `build` `51350` and `version` `5.18.0` or later, and so must the `peer` of every neighbour under `neighbourhood.neighbours`. `peer` is what the neighbour said when it was last asked, so it can be a moment behind.
+3. Check every node, from its own machine: `curl -s http://127.0.0.1:5260/a/status`. `node` must show `build` `51350` and `version` `5.18.0` or later, and so must the `peer` of every neighbour under `neighbourhood.neighbours`. In the release after 5.20.1, reading the status asks each neighbour that is `home` again when its `peer` is more than 10 seconds old. If a `peer` is not what you expect, read the status again after 10 seconds; if it stays that way, check that node's own status, as a neighbour that does not answer keeps the `peer` it last reported. Up to 5.20.1, `peer` is what the neighbour said when the two nodes last paired, and can still show the old build or version after a change: read `node` in each node's own status instead.
 
 The build number alone is not proof. A 5.17.1 node with `51350` in its `config.json` reports `51350` as well, but it does not have this level and behaves as at `51300`. Check the version too.
 

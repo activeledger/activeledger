@@ -1,6 +1,8 @@
 import { ActiveCrypto } from "@activeledger/activecrypto";
 import { NetworkHarness } from "./harness";
+import * as fs from "fs";
 import * as http from "http";
+import * as path from "path";
 
 const ok = (m: string) => console.log("  ✔ " + m);
 let failed = false;
@@ -35,7 +37,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
  * one from before the hello (it neither asks nor answers) still pairs.
  */
 (async () => {
-  const harness = new NetworkHarness({ nodeCount: 4, basePort: 7950, readyTimeoutMs: 40000 } as any);
+  const harness = new NetworkHarness({ nodeCount: 4, basePort: 7950, readyTimeoutMs: 40000, config: { remote: true } } as any);
   try {
     const nodes: any[] = await harness.start();
     const status = (i: number) => get(`${(harness as any).nodes[i].baseUrl}/a/status`);
@@ -66,6 +68,24 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
       "X-Activeledger-Nonce": "n",
     });
     check(stranger?.hello?.knows === false && stranger.hello.version === undefined, "a stranger is told it is not known, and nothing else");
+
+    console.log("== A build raised by a reload shows on the others without pairing again ==");
+    const configFile = path.join(nodes[2].dataDir, "config.json");
+    const config = JSON.parse(fs.readFileSync(configFile, "utf8"));
+    const s2: any = await status(2);
+    const built = config.build;
+    const seen2 = async () => (await status(0) as any).neighbourhood.neighbours[s2.reference];
+    const earlier: any = await seen2();
+    check(earlier.peer.build === built, `node 1 shows node 3 at build ${built}`);
+    fs.writeFileSync(configFile, JSON.stringify({ ...config, build: built + 1 }, null, 2));
+    await get(`${nodes[2].baseUrl}/a/admin-reload`).catch(() => undefined); // the answer is not JSON
+    await sleep(11000);
+    const later: any = await seen2();
+    check((await status(2) as any).node.build === built + 1, "node 3 runs at the new build");
+    check(later.peer.build === built + 1, "node 1 shows it on the first read");
+    check(later.isHome && later.since === earlier.since, "and node 3 stayed home on node 1 all along");
+    fs.writeFileSync(configFile, JSON.stringify(config, null, 2));
+    await get(`${nodes[2].baseUrl}/a/admin-reload`).catch(() => undefined);
 
     console.log("== A node from before the hello still pairs ==");
     await harness.killNode(3);

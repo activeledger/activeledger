@@ -38,6 +38,10 @@ import { Maintain } from "./maintain";
 // already suspected down, not the whole neighbourhood on a schedule.
 const RECOVERY_CHECK_INTERVAL = 3 * 1000;
 
+// How long what a neighbour said about itself is shown before a status read
+// asks it again (see refreshPeer)
+const PEER_REFRESH_INTERVAL = 10 * 1000;
+
 /**
  * Manages Node Connection Information
  *
@@ -146,6 +150,9 @@ export class Neighbour implements ActiveDefinitions.INeighbourBase {
 
   /** What the neighbour said about itself in its last hello */
   public peer?: { version: string | null; build: number | null; features: string[] };
+  /** When it was last asked for that by refreshPeer(), or last said it when pairing */
+  private peerAskedAt: number = 0;
+  private refreshing?: Promise<void>;
 
   private shouldHello(): boolean {
     // Without the neighbour's key there is nothing to check the answer with
@@ -333,18 +340,7 @@ export class Neighbour implements ActiveDefinitions.INeighbourBase {
   private async hello(): Promise<any> {
     Neighbour.statusKnocksSent++;
     const nonce = randomBytes(8).toString("hex");
-    const response: any = await ActiveRequest.send(
-      `http://${this.host}:${this.port}/a/hello`,
-      "GET",
-      [
-        "X-Activeledger:" + Home.reference,
-        "X-Activeledger-Nonce:" + nonce,
-        ...ActiveChain.idHeader(ActiveOptions.get<any>("chain", null)),
-      ],
-      null,
-      false,
-      60
-    );
+    const response = await this.helloRequest(nonce, 60);
     if (response?.data === null && response.status === undefined) {
       // Nothing answered. A neighbour that was refusing or booting is now just gone
       if (this.state === "booting" || this.state === "refused") {
@@ -392,11 +388,7 @@ export class Neighbour implements ActiveDefinitions.INeighbourBase {
       this.peer = undefined;
       return this.statusRequest("status");
     }
-    if (
-      hello.reference !== this.reference ||
-      hello.nonce !== nonce ||
-      !this.verifySignature(reply.signature, JSON.stringify(hello))
-    ) {
+    if (!this.signedHello(reply, nonce)) {
       this.setState("mismatch", "answer not signed by its key");
       if (!Neighbour.identityWarned.has(this.reference)) {
         Neighbour.identityWarned.add(this.reference);
@@ -423,13 +415,81 @@ export class Neighbour implements ActiveDefinitions.INeighbourBase {
       this.setState("booting", "its neighbourhood is not loaded yet");
       throw new Error("Neighbour is not ready");
     }
+    this.peerAskedAt = Date.now();
+    this.setPeer(hello);
+    return { data: hello };
+  }
+
+  /** The hello request itself; resolves whatever came back (timeout in seconds) */
+  private helloRequest(nonce: string, timeout: number): Promise<any> {
+    return ActiveRequest.send(
+      `http://${this.host}:${this.port}/a/hello`,
+      "GET",
+      [
+        "X-Activeledger:" + Home.reference,
+        "X-Activeledger-Nonce:" + nonce,
+        ...ActiveChain.idHeader(ActiveOptions.get<any>("chain", null)),
+      ],
+      null,
+      false,
+      timeout
+    );
+  }
+
+  /** Whether a hello answers this nonce, as this neighbour, signed by its key */
+  private signedHello(reply: any, nonce: string): boolean {
+    return (
+      reply.hello.reference === this.reference &&
+      reply.hello.nonce === nonce &&
+      this.verifySignature(reply.signature, JSON.stringify(reply.hello))
+    );
+  }
+
+  /** Keeps what the neighbour said about itself */
+  private setPeer(hello: any): void {
     this.peer = {
       version: typeof hello.version === "string" ? hello.version : null,
       build: typeof hello.build === "number" ? hello.build : null,
       features: Array.isArray(hello.features) ? hello.features.map(String) : [],
     };
     this.warnBuild(this.peer.build);
-    return { data: hello };
+  }
+
+  /**
+   * Asks a neighbour that is home for its version, build and features again,
+   * unless it was asked in the last ten seconds. A neighbour that is home is
+   * not polled, so without this `peer` stays as it was when it was paired.
+   *
+   * Only `peer` changes: no answer, or one that is not a good hello (a
+   * neighbour from before it), leaves it as it was, and never touches the
+   * state. A neighbour that is not home is already being asked by pairing.
+   * Never rejects.
+   */
+  public refreshPeer(): Promise<void> {
+    if (
+      !this.refreshing &&
+      this.isHome &&
+      !this.graceStop &&
+      this.identity &&
+      Neighbour.helloEnabled &&
+      this.reference !== Home.reference &&
+      Date.now() - this.peerAskedAt >= PEER_REFRESH_INTERVAL
+    ) {
+      this.peerAskedAt = Date.now();
+      this.refreshing = this.askPeer()
+        .catch(() => undefined)
+        .finally(() => (this.refreshing = undefined));
+    }
+    return this.refreshing ?? Promise.resolve();
+  }
+
+  private async askPeer(): Promise<void> {
+    const nonce = randomBytes(8).toString("hex");
+    const reply = (await this.helloRequest(nonce, 5))?.data;
+    // Without `knows` it leaves out its version and build
+    if (reply?.hello?.hello === 1 && reply.hello.knows && this.signedHello(reply, nonce)) {
+      this.setPeer(reply.hello);
+    }
   }
 
   /**

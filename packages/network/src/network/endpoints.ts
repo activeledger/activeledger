@@ -2825,7 +2825,24 @@ export class Endpoints {
 
   public static statusKnocksReceived = 0;
 
-  public static status(
+  /** The longest a local status read waits for the neighbours to answer */
+  private static readonly PEER_WAIT_MS = 1000;
+
+  /**
+   * Has the neighbours that are home say their version and build again (each
+   * at most every ten seconds, see Neighbour.refreshPeer). One that is slow is
+   * not waited for: its answer is shown by the next read.
+   */
+  private static async refreshPeers(host: Host): Promise<void> {
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      Promise.all(Object.values<Neighbour>(host.neighbourhood.get()).map((n) => n.refreshPeer?.())),
+      new Promise<void>((resolve) => (timer = setTimeout(resolve, Endpoints.PEER_WAIT_MS))),
+    ]);
+    clearTimeout(timer);
+  }
+
+  public static async status(
     host: Host,
     requester: string,
     peerChain?: string,
@@ -2833,6 +2850,10 @@ export class Endpoints {
     admin = true
   ): Promise<any> {
     Endpoints.statusKnocksReceived++;
+    // The detail below is for a caller on this machine (with the admin
+    // token, when security.adminToken is set)
+    const local = requester === "NA" && isLoopback(peerAddress) && admin;
+    if (local) await Endpoints.refreshPeers(host);
     return new Promise((resolve, reject) => {
       // Everyone can see this endpoint, Other Nodes just need 200 for now
       let neighbour = host.neighbourhood.get(requester);
@@ -2888,9 +2909,6 @@ export class Endpoints {
       } else {
         // Prevent circular (Added since no longer creating new left / right using reference for easy identity)
         // Status shouldn't be called much in comparison
-        // The detail below is for a caller on this machine (with the admin
-        // token, when security.adminToken is set)
-        const local = isLoopback(peerAddress) && admin;
         let neighbourhood = host.neighbourhood.get();
         let keys = host.neighbourhood.keys();
         let i = keys.length;
