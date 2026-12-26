@@ -155,7 +155,7 @@ table.early td { white-space: normal; }
 .badge[hidden] { display: none; }
 #audit-warn p { margin: 0 0 10px; }
 td .small, td .row { margin: 0; }
-#cfg-h { scroll-margin-top: 90px; }
+#cfg-h, #cv-h { scroll-margin-top: 90px; }
 #cfg-line { margin-top: 12px; }
 #cfg-line a { display: inline-block; padding: 4px 0; }
 .pad-x { padding: 0 18px; align-items: center; }
@@ -269,8 +269,22 @@ textarea.input { resize: vertical; height: auto; padding: 10px 12px; }
 #nb-changes .grow { min-width: min(260px, 100%); }
 #nb-list-card .bar, #nb-list-card .note-line { padding-left: 0; padding-right: 0; }
 @media (max-width: 700px) {
+  .cv-bar .grow { display: none; }
   #nb-rows td:last-child { display: block; }
   #nb-rows td:last-child::before { content: none; }
   #approve-cancel, #approve-go { flex: 1 0 auto; }
   #approve-leave { flex: 1 0 auto; }
 }
+
+/* The config view */
+#cv .code { font: 650 26px/1.3 var(--mono); letter-spacing: .02em; }
+#cv > .bar { padding: 12px 0 0; }
+#cv-result .btn { margin: 0 0 0 6px; }
+.cv-groups { list-style: none; margin: 14px 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+.cv-groups li { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; overflow-wrap: anywhere; }
+.cv-groups li.differs { border-color: var(--warn); }
+#cv .cv-groups .code { font-size: 18px; margin: 4px 0; }
+tr.differs td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
+.set strong { font-weight: 550; }
+.set > .mono { display: block; overflow-wrap: anywhere; }
+#cv-rows td, #cv-local-rows td { white-space: normal; }

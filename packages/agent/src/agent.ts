@@ -25,6 +25,7 @@ export * from "./config";
 export * from "./auth";
 export * from "./audit";
 export * from "./publicconfig";
+export * from "./configview";
 export * from "./logs";
 export * from "./collect";
 export * from "./server";

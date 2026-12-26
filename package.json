@@ -57,6 +57,7 @@
     "version:set": "node scripts/set-version.mjs",
     "test:network:hybrid": "tsx tests/network/hybrid.ts",
     "test:network:hybrid-enable": "tsx tests/network/hybrid-enable.ts",
+    "test:network:config-view": "tsx tests/network/config-view-live.ts",
     "test:network:leader": "tsx tests/network/leader-live.ts",
     "test:network:leader-edge": "tsx tests/network/leader-edge-live.ts",
     "test:network:territorial-order": "tsx tests/network/territorial-order-live.ts",

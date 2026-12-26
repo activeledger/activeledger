@@ -26,7 +26,7 @@ import * as http from "http";
 import * as https from "https";
 import * as os from "os";
 import { AgentConfig, nodePath } from "./config";
-import { PublicConfig } from "./publicconfig";
+import { PublicConfig, addressesFile } from "./publicconfig";
 import { readPlainFile } from "./safefile";
 import { LogSummary, readLogSummary } from "./logs";
 import { STORAGE_DEFAULTS, STOREVIEW_KEY, StoreAddress, StoreErrorLog, nodeErrorText, nodeViewGet, storeAddress, storeErrorText } from "./storage";
@@ -182,6 +182,11 @@ export class Collectors {
     this.locks = new Cached(5000, () => getJson(`${base}/a/locks`));
     this.store = new Cached(5 * 60 * 1000, () => this.readStore());
     this.log = new Cached(10000, async () => readLogSummary(this.config.log, this.config.logTailBytes, this.publicConfig()?.log?.format === "json"));
+  }
+
+  /** The addresses of the config view: for an owner with the `config` role only */
+  public configAddresses(): unknown {
+    return readJsonFile(addressesFile(nodePath(this.config, this.config.publicConfig)));
   }
 
   public publicConfig(): PublicConfig | undefined {

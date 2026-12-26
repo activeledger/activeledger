@@ -42,6 +42,7 @@ Make the node's public config and owners file readable by the group, and keep th
 |---|---|---|---|---|
 | `owner/` | node user | `al-agent` | 2750 (setgid) | reads |
 | `owner/config.public.json` | node user | `al-agent` | 0640 | reads |
+| `owner/config.addresses.json` | node user | `al-agent` | 0640 | reads |
 | `owner/owners.json` | node user | `al-agent` | 0640 | reads |
 | `owner/neighbours.json` | node user | `al-agent` | 0600 | cannot read it, and does not use it |
 | `agent/` | `al-agent` | `al-agent` | 0700 | writes the audit log |
@@ -57,7 +58,7 @@ In the node's `config.json`:
 "dashboard": { "enabled": true }
 ```
 
-Do this after step 1, so the folder and its group are already in place. Then restart the node, or run `activeledger reload` if the node has `"remote": true`. The node checks the folder from step 1, named by `dashboard.agentShare` (set it to `/var/lib/activeledger/agent-share`), without changing it, and logs a warning when it is missing, owned by the node's user, or writable by group or others; the agent then writes no passkey copy and its audit log says why. The node writes `owner/config.public.json`: a reduced copy of its config that holds no private key, token, password or address list. The node writes it at start and after each reload only, so a change to the neighbourhood shows there after the next one of those.
+Do this after step 1, so the folder and its group are already in place. Then restart the node, or run `activeledger reload` if the node has `"remote": true`. The node checks the folder from step 1, named by `dashboard.agentShare` (set it to `/var/lib/activeledger/agent-share`), without changing it, and logs a warning when it is missing, owned by the node's user, or writable by group or others; the agent then writes no passkey copy and its audit log says why. The node writes `owner/config.public.json`: a reduced copy of its config that holds no private key, token, password or address list. From the release after 5.20.2 it also writes `owner/config.addresses.json`, with the nodes' addresses and the `allowHttp` lists, which the agent gives only to owners with the `config` role. A node of 5.20.2 or earlier does not know this second file: after going back to one, remove it by hand. The node writes it at start, after each reload, and when settings kept on the ledger change, so a change to the neighbourhood shows there after the next one of those.
 
 | Key | Default | What it does |
 |---|---|---|

@@ -146,7 +146,7 @@ Volatile data is what a stream keeps outside the ledger's consensus, in `<stream
 | Status, locks, sync, logs, config, connections, transactions, owners, updates, entry | Counts and settings only. None of them carries a document, an id from the store, or a log line |
 | Error messages | They name the setting or the reason, never an id or a value from the store |
 
-Nothing on the dashboard downloads or exports documents, and there is no history or diff view, so there is nothing else to block.
+Nothing on the dashboard downloads or exports documents (a [config report](using.md#compare-the-config-with-another-node) has settings only), and there is no history or diff view, so there is nothing else to block.
 
 **Who enforces it** depends on how the agent reads the store:
 
@@ -183,7 +183,7 @@ These are things the dashboard does not do, or does only in part.
 - **The audit log's tail.** See above.
 - **Partly built.** The design describes a signed operator profile that can limit the explorer's databases and fields. No release reads it yet: the databases and the fields left out are fixed as described in [Using the dashboard](using.md#explorer). A check that warns when a component in `firstInstall` already has an install on record is not built, so remove the id yourself.
 - **A node name you set is shown before signing in** (from the release after 5.20.2). The sign-in page and `GET /o/auth/state` give the `name` in `agent.json` to anyone who can connect, so choose one you do not mind showing. Without one they give no name: the host's name is only for signed-in owners.
-- **The config fingerprint is not secret.** It is eight characters of a hash. If fingerprints are ever sent off the node, they must be keyed by the network's profile.
+- **The config's matching code and report are made to be shared** (from the release after 5.20.2). A code is made only of settings the page also shows. No secret, address or hash of an address is in either. A report does show how the node's security settings are set, so send it only to administrators of the same network. See [Compare the config with another node](using.md#compare-the-config-with-another-node).
 - **Requests signed in the older style.** `acceptSignatureV1` (default `false`) accepts signatures that are not bound to one agent. Leave it off. The agent warns at start when it is on.
 
 ## Floods

@@ -26,6 +26,7 @@ import * as path from "path";
 import * as net from "net";
 import { createHash, createPublicKey, randomBytes } from "crypto";
 import { ActiveCrypto } from "@activeledger/activecrypto";
+import { ConfigView, configView, packageFinder } from "./configview";
 
 /**
  * How a config field is shown. Never the raw list or object: a scalar value,
@@ -194,6 +195,14 @@ export interface PublicConfig {
   log?: { format: "json" | "text" };
   /** This node's own neighbourhood entry: what another node needs to add it */
   self?: NeighbourEntry | null;
+  /** The config view (see configview.ts) without its addresses, which are in a file of their own; null while settings kept on the ledger are not read yet, absent from files older nodes wrote */
+  view?: ConfigView | null;
+}
+
+/** What the node says of its engine: its version, and a file of the package that runs contracts */
+export interface EngineInfo {
+  version?: string;
+  contracts?: string;
 }
 
 /** A neighbourhood entry as the node reads one: public keys and its own address only */
@@ -263,7 +272,7 @@ const portOf = (hostPort: unknown): number | null => {
  * it carries are this node's own neighbourhood entry (`self`), which the
  * owner hands to other nodes so they can add this one.
  */
-export const publicConfig = (config: any, fields: DriftField[] = DEFAULT_DRIFT_FIELDS, now = new Date()): PublicConfig => {
+export const publicConfig = (config: any, fields: DriftField[] = DEFAULT_DRIFT_FIELDS, now = new Date(), view = configView(config, readPublicPem)): PublicConfig => {
   const reduced = reduceConfig(config, fields);
   const db = config?.db ?? {};
   const selfhost = db.selfhost && typeof db.selfhost === "object" ? db.selfhost : undefined;
@@ -296,28 +305,40 @@ export const publicConfig = (config: any, fields: DriftField[] = DEFAULT_DRIFT_F
     dashboard: { exposeVolatile: config?.dashboard?.exposeVolatile === true, storeView: config?.dashboard?.storeView === true },
     log: { format: config?.log?.format === "json" ? "json" : "text" },
     self: selfEntry(config),
+    view: view && { ...view, addresses: undefined },
   };
 };
 
 /** Where the node writes the public config, relative to its folder */
 export const PUBLIC_CONFIG_FILE = "owner/config.public.json";
 
+/** The addresses of the config view, beside the public config: the agent gives them only to owners with the `config` role */
+export const addressesFile = (publicFile: string): string => path.join(path.dirname(publicFile), "config.addresses.json");
+
 /**
  * Written by the node at start and on admin-reload when `dashboard.enabled`
  * is set: to a temporary file, then renamed, so the agent never reads half
- * of one. Mode 0640, for the agent user through the al-agent group.
+ * of one. Mode 0640, for the agent user through the al-agent group. The
+ * addresses are written first, with the code of the view they belong to.
  */
-export const writePublicConfig = (config: any, file: string = config?.dashboard?.publicConfig ?? PUBLIC_CONFIG_FILE): string => {
+export const writePublicConfig = (config: any, file: string = config?.dashboard?.publicConfig ?? PUBLIC_CONFIG_FILE, engine?: EngineInfo): string => {
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(publicConfig(config), null, 2), { mode: 0o640 });
-  fs.renameSync(tmp, file);
+  const view = configView(config, readPublicPem, { engine: engine?.version, findPackage: engine?.contracts ? packageFinder(engine.contracts) : undefined });
+  const write = (to: string, content: unknown): void => {
+    const tmp = `${to}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(content, null, 2), { mode: 0o640 });
+    fs.renameSync(tmp, to);
+  };
+  if (view) write(addressesFile(file), { v: 1, code: view.code, ...view.addresses });
+  else fs.rmSync(addressesFile(file), { force: true });
+  write(file, publicConfig(config, undefined, undefined, view));
   return file;
 };
 
 /** Removes the public config (a missing file is fine), so a stale one is not read after the dashboard is turned off */
 export const removePublicConfig = (config: any, file: string = config?.dashboard?.publicConfig ?? PUBLIC_CONFIG_FILE): void => {
   fs.rmSync(file, { force: true });
+  fs.rmSync(addressesFile(file), { force: true });
 };
 
 /**
@@ -418,14 +439,14 @@ export const nodeVolatileLine = (config: any): string =>
     : "Dashboard: volatile data is blocked from the dashboard (dashboard.exposeVolatile is off in this node's config)";
 
 /** Writes (or removes) the public config and the store view key, then checks agent-share without touching it; returns a warning to log, if any */
-export const syncPublicConfig = (config: any, file?: string): string | undefined => {
+export const syncPublicConfig = (config: any, file?: string, engine?: EngineInfo): string | undefined => {
   const keyWarning = syncStoreViewKey(config);
   if (config?.dashboard?.enabled !== true) {
     removePublicConfig(config, file);
     return keyWarning;
   }
   try {
-    writePublicConfig(config, file);
+    writePublicConfig(config, file, engine);
   } catch (e) {
     try {
       removePublicConfig(config, file);

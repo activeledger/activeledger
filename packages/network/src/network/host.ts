@@ -346,7 +346,8 @@ export class Host extends Home {
   public static onListening?: () => void;
 
   /**
-   * Called after `/a/admin-reload` has read config.json again. Lets the CLI
+   * Called after `/a/admin-reload` has read config.json again, and after the
+   * settings a network keeps on the ledger were read again. Lets the CLI
    * rewrite what it derives from the config.
    */
   public static onConfigReload?: () => void;
@@ -2259,6 +2260,8 @@ export class Host extends Home {
         ActiveLogger.info(
           `Configuration reloaded (network ${ActiveOptions.get<string>("network", "")}, hybrid minVersion ${ActiveOptions.get<any>("hybrid", {})?.minVersion})`
         );
+        // The file alone does not have these settings
+        if (config && ActiveOptions.get<string>("network", "")) Host.onConfigReload?.();
         if (config.neighbourhood) {
           ActiveLogger.debug(config.neighbourhood, "Reset Request");
 

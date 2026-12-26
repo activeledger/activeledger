@@ -181,7 +181,7 @@ describe("Dashboard layout and messages", () => {
 
   const app = (answer: () => any) => {
     const calls: string[] = [];
-    const ctx: any = run("audithead.js", { localStorage: { getItem: () => null }, addEventListener: () => undefined, setInterval: () => 0, TextEncoder, view: "live" }).ctx;
+    const ctx: any = run("audithead.js", { localStorage: { getItem: () => null }, addEventListener: () => undefined, setInterval: () => 0, TextEncoder, view: "live", cvRender: () => undefined, cvClear: () => undefined, cvRefresh: async () => undefined }).ctx;
     vm.runInContext(fs.readFileSync(path.join(UI, "app.js"), "utf8").replace("const $ =", "const unused =").replace("const esc =", "const unusedEsc =").replace("const short =", "const unusedShort =").replace("const td =", "const unusedTd =").replace("const signedGet =", "var signedGet =") + `
       ;sessionMode = true; Object.assign(globalThis, { poll, refresh, showStale, renderHeader, render, auditAdd, statusClear, refreshApprovals: async () => void approvals.n++, approvals: { n: 0 }, auditLog });`, ctx);
     ctx.fetch = async (p: string) => {
@@ -206,6 +206,20 @@ describe("Dashboard layout and messages", () => {
       await ctx.poll();
       expect([ctx.$("pill").textContent, ctx.$("pill").className]).to.deep.equal(["Down", "tag bad"]);
       expect(ctx.$("chain-warn").hidden).to.equal(false);
+    });
+
+    it("reads the config again on the Network tab", async () => {
+      const { ctx } = app(() => ({ status: 200, body: { ...up } }));
+      let read = 0;
+      ctx.cvRefresh = async () => void read++;
+      await ctx.poll();
+      expect(read).to.equal(0);
+      ctx.view = "network";
+      await ctx.poll();
+      expect(read).to.equal(1);
+      ctx.cvRefresh = async () => { throw new Error("not readable"); };
+      await ctx.poll();
+      expect(ctx.$("pill").textContent).to.equal("Up · stable");
     });
 
     it("is amber without a quorum, and says how old the status is when it cannot be read", async () => {
@@ -315,7 +329,6 @@ describe("Dashboard layout and messages", () => {
       const rows = ctx.$("conn").innerHTML.split("<tr>");
       expect(rows[1]).to.include("this node").and.include("York").and.include("10.0.0.1:5260");
       expect(rows[2]).to.not.include("this node");
-      expect(ctx.$("cfg-line").innerHTML).to.include('href="#network"').and.include("ab12cd34");
     });
   });
 

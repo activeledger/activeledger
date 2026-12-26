@@ -19,7 +19,7 @@ The first tab. It refreshes itself every 30 seconds while the page is visible, a
 | Approvals | The changes waiting for an approval or ready to run. The card is there only while there are any, and the **Status** tab shows how many on every tab |
 | Tiles | How many nodes are home, transactions committed and failed in the last hour as this node saw them, free disk, and errors in the log. A tile is coloured only when it needs attention |
 | Connections | Each node, this one marked: its state, version and whether peer-to-peer is on. A node is shown by its name when it has [one](neighbours.md#propose-a-change), and to owners with the `config` role by its address too. Otherwise it is a reference |
-| This node | State, version and build, role, uptime, pending transactions, memory, load and restarts, and the config's fingerprint with a link to the config |
+| This node | State, version and build, role, uptime, pending transactions, memory, load and restarts, and the config's [matching code](#compare-the-config-with-another-node) with a link to the config |
 | Store | For each of the node's databases, its size and, when the store reports one, its document count. The embedded store does not report a count, so it shows as unknown |
 | Logs | Counts by level and error code, mentions of SPI and catch-up, never the text of a line |
 
@@ -29,10 +29,6 @@ How fresh a number is shows with it. Each answer carries the time it was made, a
 
 !!! note
     The node gives its detailed local status (version, quorum, pending, transaction counts) only to a caller on its own machine, and only with the admin token when `security.adminToken` is set. The agent does not hold that token, so on such a node it shows the reduced status.
-
-### The config fingerprint
-
-The agent never reads `config.json`. It reads `owner/config.public.json`, which the node writes. In it, a field shows as a value (numbers, booleans and short names only), as present or not, or as a count or length. A field named like a secret (token, key, password, seed, cert, auth) shows as present or not and nothing more. A field named like an address (host, URL, neighbourhood, peers) shows as a count only. The fingerprint is the first 8 hex characters of the hash of those reduced fields. Two nodes with the same reduced config show the same fingerprint.
 
 ## Live
 
@@ -67,7 +63,7 @@ It is not the [database explorer](../operate/explorer.md) that the store serves 
 
 ## Network
 
-*From the release after 5.20.2.* Every owner sees the config here. The rest needs a role: `entry` for copying this node's entry, and `config`, with a passkey sign-in, for the nodes, changes and settings.
+*From the release after 5.20.2.* Every owner sees [the config](#compare-the-config-with-another-node) here. The rest needs a role: `entry` for copying this node's entry, and `config`, with a passkey sign-in, for the nodes, changes and settings.
 
 ### Copy our entry
 
@@ -83,6 +79,43 @@ Paste it into the other node's `neighbourhood` to add this one. See [Nodes, cons
 Owners with the `config` role propose a change to the neighbours or to a few settings, and owners approve it. A setting with a change that is not in use yet says so beside it. It is then applied on the host, by the command the tab shows. See [Neighbours and settings](neighbours.md). *From 5.19.0.*
 
 Without the dashboard, use [`activeledger config apply`](../cli/activeledger.md#change-the-config-from-a-file) with a file, on the host, as the node's user.
+
+### Compare the config with another node
+
+*From the release after 5.20.2, on the node and on the dashboard.* Settings that differ between nodes can make them disagree. **Config** shows a matching code, such as `7F3A-91C2`, that is the same on every node set up the same way. Every owner sees it.
+
+1. Read the code to the administrator of the other node. If it is the same there, the nodes match.
+2. If it is not, read the four smaller codes. The one that differs says where to look.
+
+| Code | What it covers |
+|---|---|
+| Network | `chain.id`, `build` and `consensus.reached` |
+| Security | The `security` settings that change how a node votes, with the default where one is not set, each namespace's `policy`, and the time limits of contracts (`contractCheckTimeout`, `contractMaxTimeout`) |
+| Nodes | The identity key and signing key of every node in the list, this one included |
+| Contract packages | For each namespace, every package in `std` and `external` with the version installed, or that it is not installed |
+
+To see which setting it is:
+
+1. On the other node, open **Network** and choose **Save report** or **Copy report**.
+2. On this node, choose **Compare with another node**, paste or open the report, and choose **Compare**. The page reads it in the browser and sends it nowhere.
+3. **Differences** lists the settings that are not the same, with both values, and every setting marked **not in the code**. **All** lists every setting.
+4. Compare the settings marked **not in the code** by hand with the other administrator, even when the codes match.
+5. Compare the nodes' addresses too. No code covers them, and a report does not have them. An owner with the `config` role sees each under its node.
+
+A report has the node's name (when `agent.json` has one without a dot or a colon, so not one that could be an address), the time, the engine version, the codes and the settings. It has no address and no secret.
+
+What to know about the code:
+
+- The order of a list, spaces in a key, and a setting written out at its default do not change it. Neither do addresses, names, ports, logging, request limits and other settings of one machine. Those are under **This machine only**.
+- A package's version is the one a contract would get: from the `contracts` folder, the node's folder, or the engine. The page says which. For packages of Node.js itself the version is not in the code. Packages are looked up when the node starts: restart the node after you add, update or remove one.
+- Hosts a namespace may reach without TLS (`allowHttp`), and store paths opened with `contractEgress.allow`, are addresses, so they are not in the code. Every owner sees how many there are, and owners with the `config` role see the list. The number is compared too. Compare the entries yourself: they must be the same on every node.
+- Hybrid rules, a `security` setting this release does not know, and a value it cannot use are marked **not in the code**. Such a value is not repeated: a name in `external` that is an address, or has dots and is not installed, shows as `?`.
+- Two releases can make their codes in different ways. The page then says the nodes cannot be compared, not that they differ. Update both to the same release.
+- It is there to find a mistake. It is not proof against someone who sends a false report.
+
+The node works the codes out from the settings it is using, also on a network that keeps them on the ledger, when it starts and after `activeledger reload`. With a node of 5.20.2 or earlier the page shows the fingerprint and the fields that node gives.
+
+The agent never reads `config.json`. It reads `owner/config.public.json`, which the node writes without any token, password or private key.
 
 ## Owners
 

@@ -16,7 +16,7 @@ Each owner has one or more roles. The agent checks them on every request, whatev
 | `read` | View | Every read: Status, Live, Explorer, the logs summary, the audit log, the approvals list, the Updates tab's state and log, the action windows. Every owner has it |
 | `entry` | Entry | **Copy our entry**: this node's neighbourhood entry (`GET /o/entry`). A convenience, not a secret: see below |
 | `update` | Update | Propose, start and cancel updates and rollbacks (`/o/updates/*`), begin and run `update` and `rollback` approvals, and cancel them |
-| `config` | Config | See the other nodes' addresses (`GET /o/neighbours`, and in `GET /o/connections`), propose and cancel config changes, and begin their approval. From 5.19.0 |
+| `config` | Config | See the other nodes' addresses (`GET /o/neighbours`, and in `GET /o/connections` and `GET /o/config`), propose and cancel config changes, and begin their approval. From 5.19.0 |
 | `approve` | Approve | Grant approvals. **Only owners with `approve` count towards a threshold**, and for a config change only those who have `config` as well. Also begins and runs the test approval |
 | `owners` | Owners | See the owners and invites on the **Owners** tab (`GET /o/owners`), revoke invites, and begin and run `owner.invite`, `owner.remove` and `owner.roles` approvals |
 
