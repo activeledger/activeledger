@@ -1,9 +1,11 @@
 /**
- * Live hybrid integration test: boots a 3-supernode network (build 40300),
+ * Live hybrid integration test, run at build 40300 and at the build a new
+ * node starts with (or AL_TEST_BUILD): boots a 3-supernode network,
  * asserts it to the ledger, registers a hybrid, runs `activehybrid start`
  * against it and checks the hybrid follows the ledger: same streams at the
  * same revisions, no divergences, health ready, and a transaction submitted
- * through the hybrid commits with its `$relay`. Not a Mocha suite - run via
+ * through the hybrid commits with its `$relay`. The 40300 network is raised to
+ * the other level at the end, while the hybrid runs. Not a Mocha suite - run via
  * `npm run test:network:hybrid`.
  */
 
@@ -52,10 +54,15 @@ async function until<T>(what: string, fn: () => Promise<T | undefined | false>, 
 
 const health = async () => requestJson(`http://127.0.0.1:${HYBRID_PORT}/health`, "GET").catch(() => undefined);
 
-async function main(): Promise<boolean> {
+/** The build a new node's config.json has, learned from the first network */
+let newest = Number(process.env.AL_TEST_BUILD) || 0;
+
+async function main(build?: number): Promise<boolean> {
   const report = new Report();
   const harness = new NetworkHarness({ nodeCount: 3, basePort: 5610, config: {
-      build: 40300,
+      ...(build ? { build } : {}),
+      // Lets /a/admin-reload read a raised build
+      remote: true,
       // The package is still 5.0.2 until the release bump, and the default
       // network minimum is 5.1.0, which a hybrid below it honours by staying idle
       hybrid: { admission: "open", required: [], window: { days: 30 }, minVersion: "5.0.0" },
@@ -72,8 +79,10 @@ async function main(): Promise<boolean> {
   };
 
   try {
-    report.phase("Booting 3 supernodes at build 40300");
+    report.phase(`Booting 3 supernodes at build ${build ?? "of a new node"}`);
     const nodes = await harness.start();
+    const network = JSON.parse(fs.readFileSync(path.join(nodes[0].dataDir, "config.json"), "utf8")).build as number;
+    if (!build) newest = network;
     report.ok(`ready on ${nodes.map((n) => n.port).join(", ")}`);
 
     report.phase("Asserting the network to the ledger, restarting every node");
@@ -119,6 +128,7 @@ async function main(): Promise<boolean> {
       return h?.ready ? h : undefined;
     }, 60000);
     report.ok(`ready, cursor ${h0.cursor}, lag ${h0.lagSeconds}s`);
+    check(h0.build === network, `runs at the network's build (${h0.build})`);
 
     report.phase("Hybrid matches the supernodes");
     const sameStream = async (id: string, label: string) => {
@@ -147,29 +157,54 @@ async function main(): Promise<boolean> {
       return mine.stream?._rev === chain._rev ? true : undefined;
     }, 40000);
     await sameStream(identity.streamId, "identity stream after new transactions");
+
+    /** New streams while the hybrid follows: an identity and a contract, each with its meta */
+    const newStreams = async (label: string) => {
+      const newcomer = await onboard(nodes[1].baseUrl);
+      const name = `returner${label.replace(/\W/g, "")}`;
+      const id = await deployContract(nodes[2].baseUrl, identity, "hybridtest", name, path.join(__dirname, "contracts/returner-contract.ts"));
+      for (const [what, stream] of [["identity", newcomer.streamId], ["contract", id]]) {
+        // From the feed: asking for a stream the hybrid does not hold would fetch it instead
+        const umid = (await storageGet(nodes[0].storageUrl, `${stream}:stream`)).umid;
+        await until("the feed cursor to pass it", async () => {
+          const datetime = (await storageGet(nodes[0].storageUrl, `${umid}:umid`)).umid.$datetime;
+          return Number((await health())?.cursor.split(/[:,]/)[1]) >= Date.parse(datetime);
+        }, 40000);
+        // The hybrid ran it from the feed: a stream it dropped would be fetched when asked for
+        check(!fs.readFileSync(path.join(hybridDir, "activehybrid.log"), "utf8").includes(`Dropped feed item ${umid}`), `new ${what} (${label}): taken from the feed`);
+        await sameStream(stream, `new ${what} (${label})`);
+        const mine = await requestJson(`http://127.0.0.1:${HYBRID_PORT}/stream/${stream}`, "GET");
+        const chain = await storageGet(nodes[0].storageUrl, `${stream}:stream`);
+        check(JSON.stringify(mine.meta) === JSON.stringify(chain), `new ${what} (${label}): meta identical, chain ${chain.chain}`);
+      }
+    };
+    await newStreams("following");
     const div = await requestJson(`http://127.0.0.1:${HYBRID_PORT}/divergences`, "GET");
     check(Array.isArray(div) && div.length === 0, `no divergences (${JSON.stringify(div).slice(0, 200)})`);
 
     report.phase("Transaction through the hybrid");
-    const txBody = {
-      $namespace: "hybridtest",
-      $contract: contractId,
-      $i: { [identity.streamId]: {} },
-      $o: { [identity.streamId]: { message: "via-hybrid" } },
-      $expire: new Date(Date.now() + 5 * 60_000).toISOString(),
+    const relayedThrough = async (label: string) => {
+      const txBody = {
+        $namespace: "hybridtest",
+        $contract: contractId,
+        $i: { [identity.streamId]: {} },
+        $o: { [identity.streamId]: { message: `via-hybrid ${label}` } },
+        $expire: new Date(Date.now() + 5 * 60_000).toISOString(),
+      };
+      const viaHybrid = await requestJson(`http://127.0.0.1:${HYBRID_PORT}/`, "POST", {
+        $tx: txBody,
+        $sigs: { [identity.streamId]: identity.keyPair.sign(txBody) },
+      });
+      check(!viaHybrid.$hybrid && !viaHybrid.$summary?.errors && !!viaHybrid.$umid, `supernode answered unchanged ($umid ${String(viaHybrid.$umid).slice(0, 12)}…)`);
+      if (viaHybrid.$umid) {
+        const umidDoc = await until("umid doc on node 0", async () => {
+          const d = await storageGet(nodes[0].storageUrl, `${viaHybrid.$umid}:umid`);
+          return d?._id ? d : undefined;
+        }, 20000);
+        check(!!umidDoc.umid?.$relay?.key, "the transaction, stored under the id the hybrid gives it, carries the hybrid's $relay");
+      }
     };
-    const viaHybrid = await requestJson(`http://127.0.0.1:${HYBRID_PORT}/`, "POST", {
-      $tx: txBody,
-      $sigs: { [identity.streamId]: identity.keyPair.sign(txBody) },
-    });
-    check(!viaHybrid.$hybrid && !viaHybrid.$summary?.errors && !!viaHybrid.$umid, `supernode answered unchanged ($umid ${String(viaHybrid.$umid).slice(0, 12)}…)`);
-    if (viaHybrid.$umid) {
-      const umidDoc = await until("umid doc on node 0", async () => {
-        const d = await storageGet(nodes[0].storageUrl, `${viaHybrid.$umid}:umid`);
-        return d?._id ? d : undefined;
-      }, 20000);
-      check(!!umidDoc.umid?.$relay?.key, "the stored transaction carries the hybrid's $relay");
-    }
+    await relayedThrough("first");
     const refused = await requestJson(`http://127.0.0.1:${HYBRID_PORT}/`, "POST", {
       $tx: { $namespace: "default", $contract: "contract", $i: {}, $expire: new Date(Date.now() + 60000).toISOString() },
       $sigs: {},
@@ -269,6 +304,22 @@ async function main(): Promise<boolean> {
       return mine?.stream?._rev === chain._rev ? true : undefined;
     }, 60000);
     report.ok("caught up on what it missed while stopped");
+
+    if (network < newest) {
+      report.phase(`Raising every supernode to build ${newest} while the hybrid runs`);
+      for (const n of nodes) {
+        const file = path.join(n.dataDir, "config.json");
+        fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), build: newest }, null, 2));
+      }
+      const reloads = await Promise.all(nodes.map((n) => requestJson(`${n.baseUrl}/a/admin-reload`, "GET")));
+      check(reloads.every((r) => r?.build === newest), `every supernode reloaded at ${newest}`);
+      await until("the hybrid to follow the raise", async () => (await health())?.build === newest, 90000);
+      report.ok(`the running hybrid is at build ${newest}`);
+      await newStreams("raised");
+      await relayedThrough("raised");
+      const divRaised = await requestJson(`http://127.0.0.1:${HYBRID_PORT}/divergences`, "GET");
+      check(Array.isArray(divRaised) && divRaised.length === 0, `no divergences after the raise (${JSON.stringify(divRaised).slice(0, 200)})`);
+    }
   } catch (e) {
     passed = false;
     report.fail(`aborted: ${(e as Error).message}`);
@@ -308,4 +359,9 @@ async function main(): Promise<boolean> {
   return passed;
 }
 
-main().then((ok) => process.exit(ok ? 0 : 1));
+(async () => {
+  // The new node's build first, so the 40300 network knows what to rise to
+  const atNewest = await main();
+  const at40300 = await main(40300);
+  return atNewest && at40300;
+})().then((ok) => process.exit(ok ? 0 : 1));

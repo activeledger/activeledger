@@ -244,6 +244,16 @@ describe("Hybrid POST /: Submitter", () => {
     expect(r.body).to.deep.equal({ $umid: "x" });
   });
 
+  it("holds the network's build from the id to the vote, and not while it waits for a supernode", async () => {
+    const order: string[] = [];
+    const sn = upstream(async () => (order.push("forward"), {}));
+    vote = () => (order.push("vote"), yes());
+    const build = { run: async (work: any) => { order.push("hold"); const r = await work(); order.push("release"); return r; } };
+    const lookup: any = { refreshToTip: async () => (order.push("refresh"), { missing: [] }) };
+    await make({ build, lookup }, [sn]).submit(tx());
+    expect(order).to.deep.equal(["refresh", "hold", "vote", "release", "forward"]);
+  });
+
   it("yes: attaches $relay {key, sig over $umid} and returns the answer unchanged", async () => {
     const answer = { $umid: "abc", $summary: { total: 1, vote: 1, commit: 1 }, $streams: { new: [], updated: [] } };
     const sn = upstream(async () => answer);
@@ -365,6 +375,21 @@ describe("Hybrid POST /: Submitter", () => {
 // The hybrid signs $umid into $relay before forwarding, so its computation
 // must be exactly the entry supernode's. Run the real ExternalInitalise on
 // what the hybrid forwarded.
+describe("computeUmid", () => {
+  const before = ActiveOptions.get<number>("build", 0);
+  afterEach(() => ActiveOptions.set("build", before));
+
+  it("is the node's id for the same transaction at every level", () => {
+    const body: any = { ...tx(), $selfsign: false, $relay: { key: "x", sig: "y" } };
+    const ofTx = ActiveCrypto.Hash.getHash(JSON.stringify(body.$tx));
+    for (const build of [40300, 51102, 51103, 51360, 51370, 60000]) {
+      ActiveOptions.set("build", build);
+      expect(computeUmid(body), `${build}`).to.equal(ActiveCrypto.TransactionId.of(body, build));
+      expect(computeUmid(body) === ofTx, `${build}`).to.equal(build >= 51103);
+    }
+  });
+});
+
 describe("Hybrid POST /: $umid equals the entry supernode's", () => {
   const registryId = ActiveCrypto.hybridStreamId(pem);
   const originUmid = "e".repeat(64);

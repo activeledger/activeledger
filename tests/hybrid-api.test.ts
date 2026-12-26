@@ -1,5 +1,7 @@
 import { expect } from "chai";
 import "mocha";
+import { ActiveLogger } from "@activeledger/activelogger";
+import { ActiveOptions } from "@activeledger/activeoptions";
 import { ActiveCrypto } from "../packages/crypto/src";
 import { HybridApi, HybridDb, LedgerHybridRegistry, RegisteredHybrid, recordFailed } from "../packages/network/src/network/hybridApi";
 
@@ -43,6 +45,7 @@ const make = (over: Partial<RegisteredHybrid> | null = {}, banned: string[] = []
       list: async () => (registered ? [{ ...registered, keyHash }] : []),
     },
     ledgerConfig: () => ({ required: ["req1", { id: "vol1" }], window: { days: 30 }, minVersion: "5.1.0" }),
+    sign: (digest) => `signed ${digest}`,
     setupStreamId: () => "setup",
     banned: () => new Set(banned),
     now,
@@ -266,6 +269,68 @@ describe("HybridApi", () => {
       expect(b.minVersion).to.equal("5.1.0");
       expect(b.contracts).to.deep.equal(["c1"]);
       expect(b.cursor).to.equal("umid:1000,u1");
+    });
+
+    it("bootstraps with the build this node runs at when asked", async () => {
+      const { api } = make();
+      const before = ActiveOptions.get<number>("build", 0);
+      try {
+        for (const build of [40300, 51360]) {
+          ActiveOptions.set("build", build);
+          expect((await api.bootstrap()).build.level).to.equal(build);
+        }
+      } finally {
+        ActiveOptions.set("build", before);
+      }
+    });
+
+    it("still bootstraps when signing its build fails, without one, and logs that once", async () => {
+      const { api } = make();
+      (api as any).deps.sign = () => {
+        throw new Error("bad key");
+      };
+      const error = ActiveLogger.error;
+      const logged: string[] = [];
+      (ActiveLogger as any).error = (_e: any, m: any) => void logged.push(String(m));
+      try {
+        for (let i = 0; i < 2; i++) {
+          const b = await api.bootstrap();
+          expect(b.build).to.equal(undefined);
+          expect(b.contracts).to.be.an("array");
+        }
+      } finally {
+        (ActiveLogger as any).error = error;
+      }
+      expect(logged).to.have.length(1);
+      expect(logged[0]).to.contain("sign this node's build");
+    });
+
+    it("signs its build over the setup stream, the level and the time, and names none without a key", () => {
+      const { api } = make();
+      const deps = (api as any).deps;
+      let now = 1_000_000;
+      const signed: string[] = [];
+      deps.now = () => now;
+      deps.sign = (digest: string) => (signed.push(digest), `sig${signed.length}`);
+      const before = ActiveOptions.get<number>("build", 0);
+      try {
+        ActiveOptions.set("build", 51360);
+        expect(api.build()).to.deep.equal({ level: 51360, time: now, sig: "sig1" });
+        expect(signed[0]).to.equal(ActiveCrypto.buildDigest("setup", 51360, now));
+        now += HybridApi.BUILD_TTL_MS - 1;
+        expect(api.build()!.sig, "one signature serves for a while").to.equal("sig1");
+        ActiveOptions.set("build", 51370);
+        expect(api.build(), "not past a raise").to.deep.equal({ level: 51370, time: now, sig: "sig2" });
+        now += HybridApi.BUILD_TTL_MS;
+        expect(api.build()!.time).to.equal(now);
+        now -= 60 * 60_000;
+        expect(api.build()!.time, "a clock set back does not keep the old one").to.equal(now);
+        deps.sign = undefined;
+        now += HybridApi.BUILD_TTL_MS;
+        expect(api.build()).to.equal(undefined);
+      } finally {
+        ActiveOptions.set("build", before);
+      }
     });
 
     it("answers bootstraps within CONTRACTS_TTL_MS from one scan, with the cursor read before it", async () => {

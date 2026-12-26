@@ -51,6 +51,8 @@ export interface NodeState {
   reason?: NotReadyReason;
   /** On-ledger `hybrid.minVersion`, once known */
   minVersion?: string;
+  /** The network's build level this node runs at, once known */
+  build?: number;
   /** Last feed cursor applied (or skipped as settled) */
   cursor: string;
   /** Last time a head poll or heartbeat confirmed we were at the upstream head */
@@ -68,8 +70,8 @@ export interface Sources {
   peers: Upstream[];
   /**
    * Other supernodes named by the setup stream. They are asked only for
-   * attestations and umid documents, which are signature- and hash-checked
-   * whoever serves them; never for stream content, tips or absence.
+   * attestations, umid documents and their build, which are signature- and
+   * hash-checked whoever serves them; never for stream content, tips or absence.
    */
   attesters?: Upstream[];
 }

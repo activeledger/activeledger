@@ -4,6 +4,8 @@ import * as fs from "fs";
 import * as http from "http";
 import * as os from "os";
 import * as path from "path";
+import { ActiveOptions } from "@activeledger/activeoptions";
+import { ActiveProtocol } from "@activeledger/activeprotocol";
 import { ActiveCrypto } from "../packages/crypto/src";
 import { defaultConfig } from "../packages/hybrid/src/config";
 import { HybridNode } from "../packages/hybrid/src/node";
@@ -11,7 +13,16 @@ import { UpstreamError } from "../packages/hybrid/src/http-upstream";
 import { BootstrapError } from "../packages/hybrid/src/bootstrap";
 
 const generated = new ActiveCrypto.KeyPair("rsa").generate();
-const nodePem = new ActiveCrypto.KeyPair("rsa").generate().pub.pkcs8pem;
+const nodeKeys = [0, 1, 2].map(() => {
+  const pair = new ActiveCrypto.KeyPair("rsa");
+  return { pair, pem: pair.generate().pub.pkcs8pem };
+});
+const nodePem = nodeKeys[0].pem;
+/** What the nth node of the setup stream says its build is */
+const says = (level: number, n = 0) => {
+  const time = Date.now();
+  return { level, time, sig: ActiveCrypto.signDigest(nodeKeys[n].pair, ActiveCrypto.buildDigest("setup", level, time)) };
+};
 
 const setupDoc = {
   _id: "setup",
@@ -287,6 +298,115 @@ describe("HybridNode", () => {
       expect(n.state.ready).to.equal(true);
       expect(n.state.reason).to.equal(undefined);
       expect(n.state.minVersion).to.equal("5.0.0");
+    });
+  });
+
+  describe("the network's build", () => {
+    const before = ActiveOptions.get<number>("build", 0);
+    afterEach(() => ActiveOptions.set("build", before));
+    const until = async (ok: () => boolean) => {
+      for (let i = 0; i < 400 && !ok(); i++) await new Promise((r) => setTimeout(r, 5));
+      expect(ok()).to.equal(true);
+    };
+
+    it("is taken from the bootstrap before the feed starts, shown in /health, and followed when a heartbeat raises it", async () => {
+      const { up, hooks } = driven();
+      const bootstrap = up.bootstrap;
+      let build = 51300;
+      up.bootstrap = async () => ({ ...(await bootstrap()), build: says(build) });
+      up.head = async () => ({ cursor: "umid:5,u5", time: Date.now(), build: says(build) });
+      const feed = up.feed;
+      let atFeed = 0;
+      up.feed = (...args: any[]) => {
+        atFeed ||= ActiveOptions.get<number>("build", 0);
+        return feed(...args);
+      };
+      const n = make(up);
+      await n.start();
+      expect(atFeed).to.equal(51300);
+      expect((await get(n.port!, "/health")).body.build).to.equal(51300);
+      build = 51370;
+      (hooks.beat as any)("umid:5,u5", Date.now(), undefined, says(build));
+      await until(() => ActiveOptions.get<number>("build", 0) === 51370);
+      expect((await get(n.port!, "/health")).body.build).to.equal(51370);
+    });
+
+    /** Hold what the node executes open, send a raise, and see it applied only once that ends */
+    const heldWhile = async (execute: (n: HybridNode, hooks: any) => Promise<unknown>) => {
+      let build = 51300;
+      const { up, hooks } = driven({ methods: { head: async () => ({ cursor: "umid:5,u5", time: Date.now(), build: says(build) }) } });
+      const n = make(up);
+      const P: any = ActiveProtocol.Process;
+      const original = P.dryRunHybrid;
+      let finish: (() => void) | undefined;
+      P.dryRunHybrid = () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ umid: "", vote: false, committed: false, error: "no", documents: {}, volatile: {}, events: [], supernodeDependent: false, dependence: [], adopt: [] });
+        });
+      try {
+        await n.start();
+        expect(n.state.build).to.equal(51300);
+        const executing = execute(n, hooks);
+        await until(() => !!finish);
+        build = 51370;
+        (hooks.beat as any)("umid:5,u5", Date.now(), undefined, says(build));
+        await new Promise((r) => setTimeout(r, 50));
+        expect(ActiveOptions.get<number>("build", 0), "while it executes").to.equal(51300);
+        finish!();
+        await executing;
+        await until(() => ActiveOptions.get<number>("build", 0) === 51370);
+      } finally {
+        finish?.();
+        P.dryRunHybrid = original;
+      }
+    };
+
+    it("does not change while a feed item executes", () =>
+      heldWhile((_n, hooks) => {
+        const $revs = { $i: {}, $o: {} };
+        const ref = ActiveCrypto.Hash.getHash("h1setup@2-s", "sha1");
+        const sig = ActiveCrypto.signDigest(nodeKeys[0].pair, ActiveCrypto.voteDigest("u6", false, $revs));
+        const tx = { $umid: "u6", $tx: { $namespace: "n", $contract: "c", $i: {} }, $sigs: {}, $datetime: new Date().toISOString() };
+        return hooks.item("umid:6,u6", { umid: "u6", outcome: "failed", tx, $revs, nodes: { [ref]: { vote: false, sig } } });
+      }));
+
+    it("does not change while a submitted transaction is voted on", () =>
+      heldWhile(
+        (n) =>
+          new Promise((resolve, reject) => {
+            const req = http.request({ host: "127.0.0.1", port: n.port, path: "/", method: "POST", headers: { "content-type": "application/json" } }, (res) => {
+              res.resume();
+              res.on("end", () => resolve(undefined));
+            });
+            req.on("error", reject);
+            req.end(JSON.stringify({ $tx: { $namespace: "n", $contract: "c", $i: {}, $expire: new Date(Date.now() + 60000).toISOString() }, $sigs: {} }));
+          })
+      ));
+
+    it("is hybrid.json's with supernodes that do not name one, and 40300 without either", async () => {
+      ActiveOptions.set("build", 0);
+      let n = make(upstream(), { config: { ...defaultConfig(), port: 0, upstreams: [{ host: "h", port: 1, transport: "http" }], build: 51360 } });
+      await n.start();
+      expect(ActiveOptions.get<number>("build", 0)).to.equal(51360);
+      await n.stop();
+      fs.rmSync(path.join(dir, "data"), { recursive: true, force: true });
+      n = make(upstream());
+      await n.start();
+      expect(ActiveOptions.get<number>("build", 0)).to.equal(40300);
+    });
+
+    it("is what most nodes of the setup stream name, when the one it follows differs", async () => {
+      const setup = { ...setupDoc, neighbourhood: [...setupDoc.neighbourhood, { host: "b", port: 1, identity: { type: "rsa", public: nodeKeys[1].pem } }, { host: "c", port: 1, identity: { type: "rsa", public: nodeKeys[2].pem } }] };
+      const up = upstream({ bootstrap: { setup, build: says(40300) } });
+      const n = make(up, {
+        makeUpstream: (e: any) => ({
+          ...up,
+          id: `${e.host}:${e.port}`,
+          head: async () => ({ cursor: "umid:5,u5", time: Date.now(), build: says(e.host === "h" ? 40300 : 51360, ["h", "b", "c"].indexOf(e.host)) }),
+        }),
+      });
+      await n.start();
+      expect(n.state.build).to.equal(51360);
     });
   });
 

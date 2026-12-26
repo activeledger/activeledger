@@ -89,6 +89,14 @@ export interface ICommitAttestation {
   sig: string;
 }
 
+/** A supernode's own word for the `build` it runs at. `sig` is over H(setup stream | level | time). */
+export interface IBuildStatement {
+  level: number;
+  /** When it was signed, ms */
+  time: number;
+  sig: string;
+}
+
 /** One item on `/h/feed` */
 export interface IFeedItem {
   umid: string;
@@ -146,6 +154,8 @@ export interface IHybridConfig {
   refuseOnboard: boolean;
   events?: { contracts?: string[]; where?: { [field: string]: string } };
   submit?: { contracts?: string[] };
+  /** The network's `build`, for supernodes that do not say theirs. What the supernodes say wins. */
+  build?: number;
   /**
    * Out-of-band trust anchor. The node keys a hybrid verifies votes against
    * come from the upstream it is pointed at, so a man in the middle could

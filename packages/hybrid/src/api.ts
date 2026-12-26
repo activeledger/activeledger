@@ -175,6 +175,7 @@ export class HybridServer {
     if (!s.ready) body.reason = s.reason ?? "starting";
     body.version = s.version;
     body.minVersion = s.minVersion ?? null;
+    body.build = s.build ?? null;
     body.lagSeconds = lagSeconds;
     body.cursor = s.cursor;
     body.upstreams = (s.upstreams ?? []).map((u) => ({ host: u.host, ok: !!u.ok }));

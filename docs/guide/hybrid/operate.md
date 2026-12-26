@@ -36,7 +36,7 @@ On `bind:port` (`127.0.0.1:5270` by default). When `token` is set in
 
 | Endpoint | What it does |
 |---|---|
-| `GET /health` | State, version, `minVersion`, `lagSeconds`, `cursor`, and each upstream with `ok`: true for the upstream the feed is on, false for the others until the hybrid switches to them. |
+| `GET /health` | State, version, `minVersion`, `build` (the level the hybrid runs at), `lagSeconds`, `cursor`, and each upstream with `ok`: true for the upstream the feed is on, false for the others until the hybrid switches to them. |
 | `GET /stream/:id` | A stream's state and its `:stream` meta, from the local copy. A stream the hybrid does not hold yet is fetched from a supernode first. 404 if nobody has it. Volatile is never served. |
 | `GET /umid/:umid` | A transaction record. One the hybrid has pruned is fetched from a supernode and checked against the supernodes' signed attestation before it is served. |
 | `GET /events` | A live event stream (server-sent events). Send `Last-Event-ID` to get everything you missed first. Filter with `?contract=<id>` (repeatable) and `?where=<field>:<value>`. |
@@ -183,6 +183,54 @@ knows the token. If you move `bind` off `127.0.0.1`, set a token and put TLS
 in front of the hybrid in the same way. See
 [Keeping it safe](../operate/security.md).
 
+## The network's build
+
+A hybrid runs contracts and works out transaction ids by the rules of the
+network's `build` level. `build` in `/health` shows the one it uses, and the
+log has a line each time it changes.
+
+- Supernodes on a release after 5.20.2 name their `build` when the hybrid
+  starts and with every heartbeat, signed with the node's key. The hybrid asks
+  every node in the network's setup, and counts each node of the setup once,
+  by its signature. A statement signed more than five minutes from the
+  hybrid's clock does not count, and the log says so. A node that names none
+  for an hour (down, or back on an older release) stops counting.
+- When more than half of all the nodes in the setup name a level, the hybrid
+  takes it, up or down.
+- After that, or when `build` is set in `hybrid.json`, it leaves the level only
+  for another that more than half of all the nodes name. Until then it stays
+  and logs what was named.
+- Before that, and without `build` in `hybrid.json`, the level is provisional:
+  the hybrid follows what most of the nodes it has heard name, up or down, so
+  one that reaches a single supernode follows that one. The log says how many
+  named the level (`named by 1 of 5 nodes`). Without a majority it stays, or at
+  a start takes the level of the supernode it follows.
+
+This has two costs:
+
+- A hybrid that agreed on a level and has since lost sight of most of the nodes
+  does not follow a raise. Restart it, and it takes what the nodes it reaches
+  name.
+- `build` in `hybrid.json` holds until more than half of all the nodes have
+  named another level, also when the hybrid can only ever reach fewer. Such a
+  hybrid follows a raise only when you change or remove the key and restart it.
+
+Also:
+
+- When the network's `build` is raised, a running hybrid follows without a
+  restart: within about 10 seconds of the last supernode it needs, or about a
+  minute when they are raised some time apart. Transactions it is running
+  finish at the old level first.
+- `build` in `hybrid.json` is for supernodes that do not name theirs. When
+  more than half of all the nodes name another, theirs is used, and the log
+  says so. Remove it once every supernode is upgraded.
+
+A transaction that was committed at the old level and reaches the hybrid after
+the change, or the other way round, can leave a divergence record. The hybrid's
+copy is repaired from the network, as for any other. A hybrid that was stopped
+while the network was raised runs everything it missed at the new level, so
+after a long stop there can be more of them.
+
 ## When it falls behind
 
 Signs: `activehybrid status` shows a growing lag, or `activehybrid.log` says
@@ -241,8 +289,9 @@ revisions involved. What to do:
   [Writing contracts that also run on hybrids](../contracts/hybrid.md).
   `adopt.undeclared` warnings in the log name the contracts that need it.
 - Many, across contracts, starting at once: the hybrid is probably on a
-  different release from the supernodes. Compare `version` and `minVersion`
-  in `/health`, and upgrade.
+  different release or build level from the supernodes. Compare `version`,
+  `minVersion` and `build` in `/health` with theirs, then upgrade, or see
+  [The network's build](#the-networks-build).
 - Repeated on one stream after repair: report it to the network's operators
   with the record. The hybrid's copy has been repaired from the network each
   time, so reads from it are correct; the record is the evidence that

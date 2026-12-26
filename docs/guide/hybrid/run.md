@@ -203,9 +203,10 @@ like this:
 | `refuseOnboard` | Refuse `default/onboard` transactions. `true` by default. |
 | `events` | Pin the event stream to certain contracts or payload fields: `{ "contracts": ["<contract id>"], "where": { "<field>": "<value>" } }`. |
 | `submit` | Accept transactions for these contracts only: `{ "contracts": ["<contract id>"] }`. |
+| `build` | The network's build level. Leave it out when the supernodes are on a release after 5.20.2: they tell the hybrid. With older supernodes set it to the `build` in their `config.json`, or the hybrid runs at `40300`, and remove it once they are upgraded. See [The network's build](operate.md#the-networks-build). |
 | `pin` | `{ "neighbourhoodSha256": "<hash>" }`, see step 4. |
 
-Most keys can also be given as flags, for example `--window-days 7` or
+Most keys (not `build` or `pin`) can also be given as flags, for example `--window-days 7` or
 `--max-lag-seconds 60`. A flag overrides the file. Check the file at any time
 with `activehybrid check-config`, which prints `./hybrid.json is valid`.
 

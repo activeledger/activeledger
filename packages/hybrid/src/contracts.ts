@@ -248,9 +248,8 @@ export class ContractBuilder {
  * Options Process reads from ActiveOptions. A hybrid takes them from the
  * on-ledger setup stream so it checks transactions as the supernodes do:
  * `security` (namespaces, signedOutputs, hardenedKeys, contractIsolation).
- * `build` is not on-ledger; a hybrid requires supernodes at 40300 or later,
- * so it runs at least that build (contract deploys store references from
- * 40100, for instance).
+ * `build` is not on-ledger: NetworkBuild sets what the supernodes say. This
+ * only makes sure of 40300, which a hybrid requires of its supernodes.
  */
 export function applyExecutionOptions(setupDoc: any, build = 40300): void {
   if (setupDoc && typeof setupDoc.security === "object" && setupDoc.security) {

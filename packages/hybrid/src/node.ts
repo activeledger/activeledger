@@ -28,6 +28,7 @@ import { ActiveProtocol } from "@activeledger/activeprotocol";
 import { openEmbeddedStorage } from "@activeledger/activestorage";
 import { IHybridConfig } from "@activeledger/activedefinitions/lib/definitions";
 import { HybridServer } from "./api";
+import { NetworkBuild } from "./build";
 import { BootstrapError, bootstrapNode, isOutdated, requiredIds, resumeCursor, saveCursor } from "./bootstrap";
 import { EventLog } from "./events";
 import { FeedManager, cursorKey } from "./feed";
@@ -146,6 +147,10 @@ export class HybridNode {
       peers: config.peers.map((p) => make(p, identity, network)),
     };
 
+    const build = new NetworkBuild({
+      configured: config.build,
+      onLevel: (level) => (this.state.build = level),
+    });
     const lookup = new SourceLookup({ store, sources: () => sources });
     const events = new EventLog(store.events);
     const processor = new Processor({
@@ -155,6 +160,7 @@ export class HybridNode {
       events,
       context: () => this.state.verify,
       setup: () => this.setupDoc,
+      build,
     });
     const orderer = new ItemOrderer({ processor, store });
     const submitter = new Submitter({
@@ -164,6 +170,7 @@ export class HybridNode {
       lookup,
       identity: { pair: identity.pair, publicPem: identity.publicPem },
       db: store.data as any,
+      build,
       dryRun: (entry) =>
         ActiveProtocol.Process.dryRunHybrid(entry, store.data as any),
     });
@@ -211,9 +218,9 @@ export class HybridNode {
 
     // A quorum of attestations needs more than the one supernode this node
     // follows. The setup stream names every supernode, and a registered key is
-    // accepted by all of them. They are asked for attestations and umid
-    // documents only: both are checked against signatures and hashes whoever
-    // serves them. They never serve stream content, tips or the feed, and the
+    // accepted by all of them. They are asked for attestations, umid
+    // documents and their build only: all are checked against signatures and
+    // hashes whoever serves them. They never serve stream content, tips or the feed, and the
     // plain-http connection to them is therefore not what the trust rests on.
     const known = new Set(sources.supernodes.map((u) => u.id));
     const followed = [boot.upstream, ...sources.supernodes.filter((u) => u !== boot.upstream)];
@@ -225,6 +232,15 @@ export class HybridNode {
       (sources.attesters ??= []).push(extra);
     }
 
+    // Before the first item is applied. The streams pulled and contracts built
+    // by the bootstrap do not depend on the level
+    await build.start({
+      ask: [...followed, ...(sources.attesters ?? [])],
+      setupId: boot.setup._id,
+      verify: boot.verify,
+      followed: boot.bootstrap.build,
+    });
+
     const cursor = await resumeCursor(store, boot.bootstrap.cursor);
     this.state.cursor = cursor;
     // First in the list is the one that answered the bootstrap
@@ -235,6 +251,7 @@ export class HybridNode {
       apply: (item, from) => orderer.submit(item, from),
       saveCursor: (c) => saveCursor(store, c),
       onMinVersion: (v) => this.minVersionSeen(v),
+      onBuild: (v) => void build.heard(v).catch((e) => ActiveLogger.error(e, "Following the network's build failed")),
       onOutcome: (o) => {
         const id = String(o.umid ?? "(no umid)").slice(0, 12);
         const line = `${id} ${o.action} (${o.vote})${o.reasons.length ? ": " + o.reasons.join("; ") : ""}`;

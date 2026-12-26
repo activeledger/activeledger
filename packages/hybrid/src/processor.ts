@@ -26,6 +26,7 @@ import { ActiveDefinitions } from "@activeledger/activedefinitions";
 import { ActiveLogger } from "@activeledger/activelogger";
 import { ActiveProtocol } from "@activeledger/activeprotocol";
 import { revPosition, spiConsensus } from "@activeledger/activesync";
+import type { NetworkBuild } from "./build";
 import { ContractBuilder, applyExecutionOptions } from "./contracts";
 import { writeDivergence } from "./divergence";
 import { readDoc, splitRev, writeAtRev } from "./lookup";
@@ -69,6 +70,8 @@ export interface ProcessorOptions {
   setup?: () => any;
   /** Builds contract files. Default one over the store, sources and lookup; null disables. */
   contracts?: ContractBuilder | null;
+  /** Holds the network's build level still while a transaction executes */
+  build?: Pick<NetworkBuild, "run">;
   /** Default Process.dryRunHybrid */
   execute?: ExecuteFn;
   /** SPI: how many hybrid peers to ask. Default 5. */
@@ -595,9 +598,12 @@ export class Processor implements ItemProcessor {
   }
 
   private async run(entry: ActiveDefinitions.LedgerEntry): Promise<IExecutionResult> {
-    if (this.options.setup) applyExecutionOptions(this.options.setup());
-    if (this.contracts) await this.contracts.ensureFor(entry);
-    return this.execute(entry, this.data, {});
+    const work = async () => {
+      if (this.options.setup) applyExecutionOptions(this.options.setup());
+      if (this.contracts) await this.contracts.ensureFor(entry);
+      return this.execute(entry, this.data, {});
+    };
+    return this.options.build ? this.options.build.run(work) : work();
   }
 
   /** Save the local result with normal revision assignment; resolves with the ids written */

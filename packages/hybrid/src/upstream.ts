@@ -31,6 +31,8 @@ export interface IBootstrap {
   required: ActiveDefinitions.IHybridLedgerConfig["required"];
   window?: { days: number };
   minVersion?: string;
+  /** The supernode's `build`, signed (IBuildStatement, unchecked); releases up to 5.20.2 do not send it */
+  build?: unknown;
   /** Contract stream ids */
   contracts: string[];
   /** The newest feed cursor, "" on an empty ledger */
@@ -44,7 +46,7 @@ export interface IBootstrap {
 export interface Upstream {
   readonly id: string;
   bootstrap(): Promise<IBootstrap>;
-  head(): Promise<{ cursor: string; time: number; minVersion?: string }>;
+  head(): Promise<{ cursor: string; time: number; minVersion?: string; build?: unknown }>;
   /**
    * Stream feed items after `cursor`. `onItem` is awaited before the next
    * item is read. Resolves when the upstream ends the stream or `signal`
@@ -54,7 +56,7 @@ export interface Upstream {
     cursor: string,
     onItem: (cursor: string, item: ActiveDefinitions.IFeedItem) => Promise<void>,
     signal: AbortSignal,
-    onHeartbeat?: (head: string, time: number, minVersion?: string) => void
+    onHeartbeat?: (head: string, time: number, minVersion?: string, build?: unknown) => void
   ): Promise<void>;
   streams(
     reqs: { id: string; rev?: string }[]

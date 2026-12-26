@@ -162,6 +162,16 @@ describe("FeedManager", () => {
     expect(seen).to.deep.equal(["6.0.0"]);
   });
 
+  it("passes the build a heartbeat names on, or that it carried none", async () => {
+    const up = fake("a", [async ({ onBeat }) => { onBeat("", 1, undefined, 51360); onBeat("", 2); }]);
+    const seen: any[] = [];
+    const { m } = make([up], { onBuild: (b: any) => seen.push(b) });
+    m.start("");
+    await until(() => seen.length > 1);
+    await m.stop();
+    expect(seen.slice(0, 2)).to.deep.equal([51360, undefined]);
+  });
+
   it("asks for the head while outdated, so a lowered minimum is seen", async () => {
     const up = fake("a", []);
     up.head = async () => ({ cursor: "", time: 1, minVersion: "5.0.0" });

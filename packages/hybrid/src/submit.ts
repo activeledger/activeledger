@@ -25,6 +25,7 @@ import { ActiveCrypto } from "@activeledger/activecrypto";
 import { ActiveDefinitions } from "@activeledger/activedefinitions";
 import { ActiveOptions, type ActiveDSConnect } from "@activeledger/activeoptions";
 import type { ActiveProtocol } from "@activeledger/activeprotocol";
+import type { NetworkBuild } from "./build";
 import type { Upstream } from "./upstream";
 import type { HybridOutcome, NodeState, Sources, StreamLookup } from "./types";
 
@@ -146,6 +147,8 @@ export interface SubmitterOptions {
   identity: { pair: ActiveCrypto.KeyPair; publicPem: string };
   /** The local store, for the default dry run */
   db?: ActiveDSConnect;
+  /** Holds the network's build level still from the id to the vote */
+  build?: Pick<NetworkBuild, "run">;
   /** The local vote. Default `Process.dryRunHybrid(entry, db)`. */
   dryRun?: (entry: ActiveDefinitions.LedgerEntry) => Promise<IExecutionResult>;
   /** How long to wait for an upstream's answer. Default 30s. */
@@ -197,10 +200,9 @@ export class Submitter {
       });
     }
 
-    // 1. $umid, as the entry supernode will compute it, and basic checks
     const clean: any = { ...body };
     delete clean.$relay;
-    const umid = computeUmid(clean);
+    // 1. Basic checks
     const basic = this.basicCheck(clean);
     if (basic) return hybrid(422, "refused", { error: basic });
 
@@ -215,23 +217,12 @@ export class Submitter {
       }
     }
 
-    // 3. Local dry-run vote, on a copy stamped with the hybrid's clock
-    const entry: any = JSON.parse(JSON.stringify(clean));
-    entry.$umid = umid;
-    entry.$datetime = new Date(this.now());
-    let result: IExecutionResult;
-    try {
-      result = await this.dryRun(entry);
-    } catch (e: any) {
-      return hybrid(422, "refused", { error: errorText(e) || "Execution failed" });
-    }
-    const yes = !!result.vote && !!result.committed && !result.error;
-    const conditional = !yes && !!result.supernodeDependent;
-
-    // 4. No: the contract's reason, nothing forwarded
-    if (!yes && !conditional) {
-      return hybrid(422, "refused", { error: result.error || "Vote failed" });
-    }
+    // 3 and 4, at one build level throughout. The refresh is outside, as a
+    // slow supernode would hold a change of level back
+    const { build } = this.opts;
+    const checked = await (build ? build.run(() => this.vote(clean)) : this.vote(clean));
+    if (typeof checked !== "string") return checked;
+    const umid = checked;
 
     // 5. Yes or conditional yes: relay
     const forwarded = {
@@ -252,6 +243,30 @@ export class Submitter {
       return { status: r.status, body: r.body };
     }
     return hybrid(503, "unavailable", { error: "No supernode or peer reachable" });
+  }
+
+  /** Steps 3 and 4: the `$umid` to relay under after a local yes, or the refusal */
+  private async vote(clean: any): Promise<string | SubmitResult> {
+    // $umid, as the entry supernode will compute it
+    const umid = computeUmid(clean);
+    // 3. Local dry-run vote, on a copy stamped with the hybrid's clock
+    const entry: any = JSON.parse(JSON.stringify(clean));
+    entry.$umid = umid;
+    entry.$datetime = new Date(this.now());
+    let result: IExecutionResult;
+    try {
+      result = await this.dryRun(entry);
+    } catch (e: any) {
+      return hybrid(422, "refused", { error: errorText(e) || "Execution failed" });
+    }
+    const yes = !!result.vote && !!result.committed && !result.error;
+    const conditional = !yes && !!result.supernodeDependent;
+
+    // 4. No: the contract's reason, nothing forwarded
+    if (!yes && !conditional) {
+      return hybrid(422, "refused", { error: result.error || "Vote failed" });
+    }
+    return umid;
   }
 
   /** Entry shape, signatures present, `$expire` a date still ahead */

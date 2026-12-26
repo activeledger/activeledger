@@ -79,6 +79,8 @@ export interface HybridApiDeps {
     revs: ActiveDefinitions.LedgerRevs,
     facts: ActiveDefinitions.IAttestFacts
   ) => ActiveDefinitions.ICommitAttestation | undefined;
+  /** Signs with the key this node attests commits with; undefined when it has none */
+  sign?: (digest: string) => string | undefined;
   /** Seconds a signed attestation is kept in memory for the next ask */
   attestCacheSeconds?: number;
   now?: () => number;
@@ -220,6 +222,32 @@ export class HybridApi {
     return this.deps.ledgerConfig().minVersion;
   }
 
+  /** How long one signed statement of this node's build is sent */
+  public static readonly BUILD_TTL_MS = 5_000;
+  private said?: ActiveDefinitions.IBuildStatement;
+  private signFailed = false;
+
+  /**
+   * This node's `build`, signed, sent as minVersion is: a hybrid runs
+   * contracts by the network's rules. Undefined when this node cannot sign.
+   */
+  public build(): ActiveDefinitions.IBuildStatement | undefined {
+    const level = ActiveOptions.get<number>("build", 0);
+    const time = (this.deps.now ?? Date.now)();
+    if (this.said?.level !== level || Math.abs(time - this.said.time) >= HybridApi.BUILD_TTL_MS) {
+      let sig: string | undefined;
+      try {
+        sig = this.deps.sign?.(ActiveCrypto.buildDigest(this.deps.setupStreamId(), level, time));
+      } catch (e) {
+        // The rest of the answer or heartbeat is still good without it
+        if (!this.signFailed) ActiveLogger.error(e, "Could not sign this node's build for hybrids; it is not sent");
+        this.signFailed = true;
+      }
+      this.said = sig ? { level, time, sig } : undefined;
+    }
+    return this.said;
+  }
+
   /** How long one scan for contract ids answers bootstrap requests */
   public static readonly CONTRACTS_TTL_MS = 10_000;
 
@@ -256,6 +284,7 @@ export class HybridApi {
       required: cfg.required ?? [],
       window: cfg.window,
       minVersion: cfg.minVersion,
+      build: this.build(),
       contracts: contracts.slice(),
       cursor,
     };

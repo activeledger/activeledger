@@ -1,5 +1,6 @@
 import { expect } from "chai";
 import "mocha";
+import { ActiveOptions } from "@activeledger/activeoptions";
 import * as http from "http";
 import { AddressInfo } from "net";
 import { ActiveCrypto } from "../packages/crypto/src";
@@ -74,6 +75,7 @@ const startServer = async (opts: ServerOpts = {}) => {
       list: async () => (registered ? [{ ...registered, keyHash: identity.keyHash }] : []),
     },
     ledgerConfig: () => ({ required: ["req1"], window: { days: 30 }, minVersion: "5.1.0" }),
+    sign: (digest) => `signed ${digest}`,
     setupStreamId: () => "setup",
     banned: () => new Set(opts.banned ? [identity.keyHash] : []),
   });
@@ -106,7 +108,7 @@ const startServer = async (opts: ServerOpts = {}) => {
 
     const p = url.pathname;
     if (req.method === "GET" && p === "/h/bootstrap") return json(res, 200, await api.bootstrap());
-    if (req.method === "GET" && p === "/h/head") return json(res, 200, { cursor: await api.head(), time: Date.now() });
+    if (req.method === "GET" && p === "/h/head") return json(res, 200, { cursor: await api.head(), time: Date.now(), build: api.build() });
     if (req.method === "POST" && p === "/h/streams") return json(res, 200, await api.streams(JSON.parse(body as string)));
     if (req.method === "GET" && p.startsWith("/h/umid/")) {
       const d = await api.umid(decodeURIComponent(p.slice(8)));
@@ -128,7 +130,7 @@ const startServer = async (opts: ServerOpts = {}) => {
         open.delete(res);
       });
       const heartbeat = async () => {
-        if (!closed) res.write(`event: heartbeat\ndata: ${JSON.stringify({ head: await api.head(), time: Date.now() })}\n\n`);
+        if (!closed) res.write(`event: heartbeat\ndata: ${JSON.stringify({ head: await api.head(), time: Date.now(), build: api.build() })}\n\n`);
       };
       await heartbeat();
       const timer = setInterval(heartbeat, opts.heartbeatMs ?? 10000);
@@ -305,6 +307,27 @@ describe("HttpUpstream", function () {
       const h = await srv.upstream().head();
       expect(h.cursor).to.equal("umid:3000,u3");
       expect(h.time).to.be.a("number");
+    });
+
+    it("reads the supernode's build from the bootstrap, the head and the heartbeat", async () => {
+      srv = await startServer({ heartbeatMs: 40 });
+      seed(srv.events, srv.db);
+      const before = ActiveOptions.get<number>("build", 0);
+      ActiveOptions.set("build", 51200);
+      try {
+        const up = srv.upstream();
+        expect((await up.bootstrap()).build.level).to.equal(51200);
+        expect((await up.head()).build.level).to.equal(51200);
+        const ctl = new AbortController();
+        const builds: unknown[] = [];
+        await up.feed("umid:3000,u3", async () => undefined, ctl.signal, (_h, _t, _m, build) => {
+          builds.push(build);
+          ctl.abort();
+        });
+        expect((builds[0] as any).level).to.equal(51200);
+      } finally {
+        ActiveOptions.set("build", before);
+      }
     });
 
     it("fetches streams and reports missing ones", async () => {

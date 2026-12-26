@@ -1,5 +1,6 @@
 import { expect } from "chai";
 import "mocha";
+import { ActiveOptions } from "@activeledger/activeoptions";
 import { ActiveCrypto } from "../packages/crypto/src";
 import { P2PClient, P2PIdentity } from "../packages/activep2p/src";
 import { HybridApi } from "../packages/network/src/network/hybridApi";
@@ -45,6 +46,7 @@ describe("supernode hybrid P2P listener", () => {
         list: async () => [],
       },
       ledgerConfig: () => ({ required: [], minVersion: "5.1.0" }),
+      sign: (digest) => `signed ${digest}`,
       setupStreamId: () => "setup",
       banned: () => (state.banned ? new Set([hybridHash]) : new Set()),
     });
@@ -73,6 +75,25 @@ describe("supernode hybrid P2P listener", () => {
     expect(await c.request("peers", {}, 2000)).to.deep.equal([]);
     expect(await c.request("umid", { umid: "../x" }, 2000)).to.equal(undefined);
     c.close();
+  });
+
+  it("names this node's build in the bootstrap, the head and the heartbeat", async () => {
+    const before = ActiveOptions.get<number>("build", 0);
+    ActiveOptions.set("build", 51360);
+    try {
+      const c = await dial();
+      expect((await c.request("bootstrap", {}, 2000)).build.level).to.equal(51360);
+      expect((await c.request("head", {}, 2000)).build.level).to.equal(51360);
+      const got: any[] = [];
+      c.handle("feed", (m) => { got.push(m); });
+      await c.request("feed", { from: "" }, 2000);
+      for (let i = 0; i < 100 && !got.length; i++) await new Promise((r) => setTimeout(r, 10));
+      expect(got[0].type).to.equal("heartbeat");
+      expect(got[0].build.level).to.equal(51360);
+      c.close();
+    } finally {
+      ActiveOptions.set("build", before);
+    }
   });
 
   it("refuses an unregistered key at the handshake", async () => {
