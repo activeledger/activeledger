@@ -79,6 +79,8 @@ export interface HybridApiDeps {
     revs: ActiveDefinitions.LedgerRevs,
     facts: ActiveDefinitions.IAttestFacts
   ) => ActiveDefinitions.ICommitAttestation | undefined;
+  /** Signs with the key this node attests commits with; undefined when it has none */
+  sign?: (digest: string) => string | undefined;
   /** Seconds a signed attestation is kept in memory for the next ask */
   attestCacheSeconds?: number;
   now?: () => number;
@@ -220,9 +222,22 @@ export class HybridApi {
     return this.deps.ledgerConfig().minVersion;
   }
 
-  /** This node's `build`, sent as minVersion is: a hybrid runs contracts by the network's rules */
-  public build(): number {
-    return ActiveOptions.get<number>("build", 0);
+  /** How long one signed statement of this node's build is sent */
+  public static readonly BUILD_TTL_MS = 5_000;
+  private said?: ActiveDefinitions.IBuildStatement;
+
+  /**
+   * This node's `build`, signed, sent as minVersion is: a hybrid runs
+   * contracts by the network's rules. Undefined when this node cannot sign.
+   */
+  public build(): ActiveDefinitions.IBuildStatement | undefined {
+    const level = ActiveOptions.get<number>("build", 0);
+    const time = (this.deps.now ?? Date.now)();
+    if (this.said?.level !== level || time - this.said.time >= HybridApi.BUILD_TTL_MS) {
+      const sig = this.deps.sign?.(ActiveCrypto.buildDigest(this.deps.setupStreamId(), level, time));
+      this.said = sig ? { level, time, sig } : undefined;
+    }
+    return this.said;
   }
 
   /** How long one scan for contract ids answers bootstrap requests */

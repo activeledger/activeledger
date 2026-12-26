@@ -89,6 +89,14 @@ export interface ICommitAttestation {
   sig: string;
 }
 
+/** A supernode's own word for the `build` it runs at. `sig` is over H(setup stream | level | time). */
+export interface IBuildStatement {
+  level: number;
+  /** When it was signed, ms */
+  time: number;
+  sig: string;
+}
+
 /** One item on `/h/feed` */
 export interface IFeedItem {
   umid: string;

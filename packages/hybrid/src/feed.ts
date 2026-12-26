@@ -58,8 +58,8 @@ export interface FeedManagerOptions {
   onOutcome?: (outcome: ApplyOutcome, cursor: string) => void;
   /** The `minVersion` a heartbeat named, so a raised one is seen without a restart */
   onMinVersion?: (minVersion: string) => void;
-  /** The `build` a heartbeat named (undefined from an older supernode), and who named it */
-  onBuild?: (build: number | undefined, from: Upstream) => void;
+  /** The signed `build` a heartbeat carried (undefined from an older supernode) */
+  onBuild?: (build: unknown) => void;
 }
 
 const defaultSleep = (ms: number, signal: AbortSignal) =>
@@ -221,7 +221,7 @@ export class FeedManager {
               this.mark(upstream, true);
               this.confirm(head);
               if (minVersion) this.options.onMinVersion?.(minVersion);
-              this.options.onBuild?.(build, upstream);
+              this.options.onBuild?.(build);
             }
           );
           if (signal.aborted) return;

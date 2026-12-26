@@ -21,9 +21,11 @@
  * SOFTWARE.
  */
 
+import { ActiveCrypto } from "@activeledger/activecrypto";
 import { ActiveLogger } from "@activeledger/activelogger";
 import { ActiveOptions } from "@activeledger/activeoptions";
 import type { Upstream } from "./upstream";
+import type { VerifyContext } from "./verify";
 
 /** Hybrids need supernodes at 40300 or later; six digits is release 99.99.99 */
 export const BUILD_MIN = 40300;
@@ -35,35 +37,60 @@ export const readBuild = (value: unknown): number | undefined =>
     ? (value as number)
     : undefined;
 
+/** Furthest a statement's time may be from this clock */
+const STATEMENT_WINDOW_MS = 5 * 60_000;
+/** How long a node counts after its last statement: one that is down, or went back to a release that names none */
+const STATEMENT_KEEP_MS = 60 * 60_000;
+
 export interface NetworkBuildOptions {
   /** `build` in hybrid.json: used until supernodes say theirs */
   configured?: number;
   /** Called with each level once it is in use */
   onLevel?: (build: number) => void;
-  /** Wait between asks while the supernodes differ. Default 60s. */
-  unsettledMs?: number;
-  /** Wait between asks while they agree. Default 10 minutes. */
-  settledMs?: number;
+  /** Least time between asks when no heartbeat brings a change. Default 60s. */
+  askEveryMs?: number;
+  /** How long a change waits for running executions before it is logged. Default 30s. */
+  slowChangeMs?: number;
   /** How long one ask waits for an answer. Default 5s. */
   askTimeoutMs?: number;
   now?: () => number;
 }
 
+export interface NetworkBuildStart {
+  /** Every supernode to ask; who carries a statement does not matter, only who signed it */
+  ask: Upstream[];
+  /** The setup stream, whose nodes' keys count */
+  setupId: string;
+  verify: Pick<VerifyContext, "keys" | "networkSize">;
+  /** The statement of the supernode this hybrid follows, from its bootstrap */
+  followed: unknown;
+}
+
 /**
  * The `build` this hybrid runs at. It is a setting of each supernode, not on
- * the ledger, so the hybrid takes what more than half of the supernodes that
- * name one agree on: each node of the setup stream counts once, and the
- * configured upstreams count only when no such node names one. Without that
- * majority it stays at the level it has (`build` in hybrid.json at first), or
- * starts at the level of the supernode it follows, whose attestations its
- * results are compared with (the lowest one named when that one names none).
+ * the ledger, so each signs its own, and only a statement signed by a node of
+ * the setup stream counts, once for each node.
+ *
+ *  - Up: more than half of the nodes that have named a level name this one. A
+ *    hybrid that reaches one supernode can so follow it. If that node is
+ *    wrong, the log says how few named the level, and once it is corrected a
+ *    restart starts from what the nodes name then.
+ *  - Down, from the level in use or from `build` in hybrid.json: more than
+ *    half of all the nodes of the setup stream name it. Or the operator sets
+ *    `build` and restarts.
+ *  - Otherwise the level stays. A start with no level to stay at takes the one
+ *    of the supernode followed, whose attestations the hybrid's results are
+ *    compared with, or the lowest one named.
  */
 export class NetworkBuild {
-  /** The last level each supernode named, by upstream id */
-  private readonly reports = new Map<string, number>();
+  /** The last statement of each node of the setup stream, by its public key */
+  private readonly reports = new Map<string, { level: number; time: number }>();
   private readonly said = new Set<string>();
-  private nodes: Upstream[] = [];
-  private upstreams: Upstream[] = [];
+  private from?: NetworkBuildStart;
+  private followed?: number;
+  /** Who named the level, for the log */
+  private basis = "";
+  /** The level to stay at: from hybrid.json, then the last one decided on */
   private known?: number;
   private asked = 0;
   private asking?: Promise<void>;
@@ -81,15 +108,10 @@ export class NetworkBuild {
     return ActiveOptions.get<number>("build", 0);
   }
 
-  /**
-   * Settle the level before the feed starts.
-   * `upstreams`: the configured supernodes, the one followed first.
-   * `nodes`: one source for each node of the setup stream.
-   */
-  public async start(upstreams: Upstream[], nodes: Upstream[], bootstrapBuild: unknown): Promise<void> {
-    this.upstreams = upstreams;
-    this.nodes = nodes;
-    this.note(upstreams[0], bootstrapBuild);
+  /** Settle the level before the feed starts */
+  public async start(from: NetworkBuildStart): Promise<void> {
+    this.from = from;
+    this.followed = this.note(from.followed)?.level;
     await this.ask();
     if (!this.reports.size && this.options.configured === undefined) {
       ActiveLogger.warn(
@@ -98,12 +120,10 @@ export class NetworkBuild {
     }
   }
 
-  /** The level a heartbeat named. A change, or an old answer, has the others asked too. */
-  public async heard(from: Upstream, build: unknown): Promise<void> {
-    const changed = this.note(from, build);
-    const settled = new Set(this.reports.values()).size <= 1;
-    const wait = settled ? this.options.settledMs ?? 600_000 : this.options.unsettledMs ?? 60_000;
-    if (changed || this.now() - this.asked >= wait) await this.ask();
+  /** The statement a heartbeat carried. A change has every supernode asked, and so does each minute. */
+  public async heard(statement: unknown): Promise<void> {
+    const changed = !!this.note(statement)?.changed;
+    if (changed || this.now() - this.asked >= (this.options.askEveryMs ?? 60_000)) await this.ask();
   }
 
   /**
@@ -124,30 +144,50 @@ export class NetworkBuild {
     return (this.options.now ?? Date.now)();
   }
 
-  /** Keep what a supernode named; true when it differs from what it named before */
-  private note(from: Upstream, build: unknown): boolean {
-    const level = readBuild(build);
-    if (level === undefined && build !== undefined && build !== null) {
-      this.warnOnce(`${from.id} names ${JSON.stringify(build)} as its build, which is not a level a hybrid can follow; ignored`);
+  /**
+   * Keep a statement if a node of the setup stream signed it, it is recent and
+   * it is not older than that node's last. Undefined when it does not count.
+   */
+  private note(statement: any): { level: number; changed: boolean } | undefined {
+    if (!statement || typeof statement !== "object" || !this.from) return;
+    const { time, sig } = statement;
+    const level = readBuild(statement.level);
+    if (level === undefined) {
+      this.warnOnce(`A supernode names ${JSON.stringify(statement.level)} as its build, which is not a level a hybrid can follow; ignored`);
+      return;
     }
-    if (this.reports.get(from.id) === level) return false;
-    if (level === undefined) this.reports.delete(from.id);
-    else this.reports.set(from.id, level);
-    return true;
+    if (typeof sig !== "string" || !Number.isInteger(time)) return;
+    const digest = ActiveCrypto.buildDigest(this.from.setupId, level, time);
+    const signer = [...this.from.verify.keys.values()].find((k) => ActiveCrypto.verifyDigest(k.public, k.type, digest, sig));
+    if (!signer) {
+      this.warnOnce("A supernode sent a build that no node of the setup stream signed; ignored");
+      return;
+    }
+    if (Math.abs(this.now() - time) > STATEMENT_WINDOW_MS) {
+      this.warnOnce("A supernode's build was signed at a time more than 5 minutes from this hybrid's clock; ignored. Check the clocks of the hybrid and the supernodes (NTP)");
+      return;
+    }
+    const last = this.reports.get(signer.public);
+    if (last && last.time > time) return;
+    this.reports.set(signer.public, { level, time });
+    return { level, changed: last?.level !== level };
   }
 
-  /** Ask every supernode, then use what they agree on. One that does not answer keeps its last level. */
-  private ask(): Promise<void> {
-    return (this.asking ??= (async () => {
+  /**
+   * Ask every supernode, then use what they agree on. Each caller settles for
+   * itself, so a level noted while another ask or a change waits is not missed.
+   */
+  private async ask(): Promise<void> {
+    await (this.asking ??= (async () => {
       this.asked = this.now();
       await Promise.all(
-        [...new Set([...this.nodes, ...this.upstreams])].map(async (source) => {
+        (this.from?.ask ?? []).map(async (source) => {
           let timer: NodeJS.Timeout | undefined;
           try {
             const late = new Promise<never>((_, reject) => {
               timer = setTimeout(() => reject(new Error("no answer")), this.options.askTimeoutMs ?? 5000);
             });
-            this.note(source, (await Promise.race([source.head(), late])).build);
+            this.note((await Promise.race([source.head(), late])).build);
           } catch {
             // Down, or it does not take this hybrid's key
           } finally {
@@ -155,31 +195,29 @@ export class NetworkBuild {
           }
         })
       );
-      await this.settle();
     })().finally(() => (this.asking = undefined)));
-  }
-
-  private votes(): [string, number][] {
-    const of = (sources: Upstream[]) =>
-      sources.flatMap((s): [string, number][] => {
-        const build = this.reports.get(s.id);
-        return build === undefined ? [] : [[s.id, build]];
-      });
-    const nodes = of(this.nodes);
-    return nodes.length ? nodes : of(this.upstreams);
+    await this.settle();
   }
 
   private settle(): Promise<void> {
-    const votes = this.votes();
-    const agreed = votes.map(([, b]) => b).find((b) => votes.filter(([, v]) => v === b).length * 2 > votes.length);
-    const level =
-      agreed ??
-      this.known ??
-      this.reports.get(this.upstreams[0]?.id) ??
-      (votes.length ? Math.min(...votes.map(([, b]) => b)) : undefined);
-    if (votes.some(([, b]) => b !== level)) {
+    for (const [key, { time }] of this.reports) {
+      if (this.now() - time > STATEMENT_KEEP_MS) this.reports.delete(key);
+    }
+    const votes = [...this.reports.values()].map((r) => r.level);
+    const count = (level: number) => votes.filter((v) => v === level).length;
+    const size = this.from?.verify.networkSize ?? 0;
+    const named = votes.find((v) => count(v) * 2 > votes.length);
+    const lowers = named !== undefined && this.known !== undefined && named < this.known;
+    const agreed = lowers && !(count(named) * 2 > size) ? undefined : named;
+    const level = agreed ?? this.known ?? this.followed ?? (votes.length ? Math.min(...votes) : undefined);
+
+    if (votes.some((v) => v !== level)) {
+      const tally = [...new Set(votes)].sort((a, b) => a - b).map((v) => `${v} by ${count(v)}`).join(", ");
       this.warnOnce(
-        `Supernodes name different builds (${votes.map(([id, b]) => `${id}: ${b}`).join(", ")}); this hybrid uses ${level}. Set the same "build" on every supernode`
+        `Not every supernode names build ${level}, which this hybrid uses (named: ${tally}, of ${size} nodes). ` +
+          (lowers && agreed === undefined
+            ? `It goes down only when more than half of all ${size} nodes name the lower one, or when "build" in hybrid.json is set to it and the hybrid restarted`
+            : `Set the same "build" on every supernode`)
       );
     }
     const { configured } = this.options;
@@ -187,6 +225,7 @@ export class NetworkBuild {
       this.warnOnce(`hybrid.json has build ${configured} but the supernodes run at ${agreed}; using ${agreed}. Update "build" in hybrid.json or remove it`);
     }
     this.known = level;
+    this.basis = level === undefined ? "named by none" : `named by ${count(level)} of ${size} nodes`;
     return this.use(level ?? BUILD_MIN);
   }
 
@@ -198,7 +237,16 @@ export class NetworkBuild {
       this.set();
       return Promise.resolve();
     }
+    const slow = setTimeout(
+      () =>
+        ActiveLogger.warn(
+          `The change to build ${this.next} is waiting for ${this.active} running execution(s); nothing new is executed until they end`
+        ),
+      this.options.slowChangeMs ?? 30_000
+    );
+    slow.unref();
     return (this.pending = new Promise<void>((resolve) => (this.idle = resolve)).then(() => {
+      clearTimeout(slow);
       this.idle = this.pending = undefined;
       this.set();
     }));
@@ -206,7 +254,7 @@ export class NetworkBuild {
 
   private set(): void {
     if (this.level !== this.next) {
-      ActiveLogger.info(`Running at the network's build ${this.next} (was ${this.level})`);
+      ActiveLogger.info(`Running at build ${this.next}, ${this.basis} (was ${this.level})`);
       ActiveOptions.set("build", this.next);
     }
     this.options.onLevel?.(this.next);

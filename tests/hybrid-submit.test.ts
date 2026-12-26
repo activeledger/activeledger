@@ -244,13 +244,14 @@ describe("Hybrid POST /: Submitter", () => {
     expect(r.body).to.deep.equal({ $umid: "x" });
   });
 
-  it("holds the network's build from the id to the vote, and not while it waits for the supernode", async () => {
+  it("holds the network's build from the id to the vote, and not while it waits for a supernode", async () => {
     const order: string[] = [];
     const sn = upstream(async () => (order.push("forward"), {}));
     vote = () => (order.push("vote"), yes());
     const build = { run: async (work: any) => { order.push("hold"); const r = await work(); order.push("release"); return r; } };
-    await make({ build }, [sn]).submit(tx());
-    expect(order).to.deep.equal(["hold", "vote", "release", "forward"]);
+    const lookup: any = { refreshToTip: async () => (order.push("refresh"), { missing: [] }) };
+    await make({ build, lookup }, [sn]).submit(tx());
+    expect(order).to.deep.equal(["refresh", "hold", "vote", "release", "forward"]);
   });
 
   it("yes: attaches $relay {key, sig over $umid} and returns the answer unchanged", async () => {

@@ -200,11 +200,27 @@ export class Submitter {
       });
     }
 
-    // 1 to 4, at one build level throughout
     const clean: any = { ...body };
     delete clean.$relay;
+    // 1. Basic checks
+    const basic = this.basicCheck(clean);
+    if (basic) return hybrid(422, "refused", { error: basic });
+
+    // 2. Streams to their tips, so a stale copy cannot vote no. Best
+    // effort: with no upstream the vote runs on the local copy.
+    const ids = this.streamIds(clean);
+    if (ids.length) {
+      try {
+        await this.opts.lookup.refreshToTip(ids);
+      } catch {
+        // stale copy; the vote below may be stale, which "refused" allows
+      }
+    }
+
+    // 3 and 4, at one build level throughout. The refresh is outside, as a
+    // slow supernode would hold a change of level back
     const { build } = this.opts;
-    const checked = await (build ? build.run(() => this.check(clean)) : this.check(clean));
+    const checked = await (build ? build.run(() => this.vote(clean)) : this.vote(clean));
     if (typeof checked !== "string") return checked;
     const umid = checked;
 
@@ -229,24 +245,10 @@ export class Submitter {
     return hybrid(503, "unavailable", { error: "No supernode or peer reachable" });
   }
 
-  /** Steps 1 to 4: the `$umid` to relay under after a local yes, or the refusal */
-  private async check(clean: any): Promise<string | SubmitResult> {
-    // 1. $umid, as the entry supernode will compute it, and basic checks
+  /** Steps 3 and 4: the `$umid` to relay under after a local yes, or the refusal */
+  private async vote(clean: any): Promise<string | SubmitResult> {
+    // $umid, as the entry supernode will compute it
     const umid = computeUmid(clean);
-    const basic = this.basicCheck(clean);
-    if (basic) return hybrid(422, "refused", { error: basic });
-
-    // 2. Streams to their tips, so a stale copy cannot vote no. Best
-    // effort: with no upstream the vote runs on the local copy.
-    const ids = this.streamIds(clean);
-    if (ids.length) {
-      try {
-        await this.opts.lookup.refreshToTip(ids);
-      } catch {
-        // stale copy; the vote below may be stale, which "refused" allows
-      }
-    }
-
     // 3. Local dry-run vote, on a copy stamped with the hybrid's clock
     const entry: any = JSON.parse(JSON.stringify(clean));
     entry.$umid = umid;

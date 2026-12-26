@@ -222,22 +222,24 @@ export class HybridNode {
     // documents only: both are checked against signatures and hashes whoever
     // serves them. They never serve stream content, tips or the feed, and the
     // plain-http connection to them is therefore not what the trust rests on.
-    const known = new Map(sources.supernodes.map((u) => [u.id, u]));
-    // One source for each node of the setup stream, to ask for its build
-    const nodes: Upstream[] = [];
+    const known = new Set(sources.supernodes.map((u) => u.id));
     const followed = [boot.upstream, ...sources.supernodes.filter((u) => u !== boot.upstream)];
     for (const n of boot.setup.neighbourhood ?? []) {
       if (typeof n?.host !== "string" || !Number.isInteger(Number(n?.port))) continue;
       const extra = make({ host: n.host, port: Number(n.port), transport: "http" }, identity, network);
-      const held = known.get(extra.id);
-      if (!nodes.includes(held ?? extra)) nodes.push(held ?? extra);
-      if (held) continue;
-      known.set(extra.id, extra);
+      if (known.has(extra.id)) continue;
+      known.add(extra.id);
       (sources.attesters ??= []).push(extra);
     }
 
-    // Before the first item is applied
-    await build.start(followed, nodes, boot.bootstrap.build);
+    // Before the first item is applied. The streams pulled and contracts built
+    // by the bootstrap do not depend on the level
+    await build.start({
+      ask: [...followed, ...(sources.attesters ?? [])],
+      setupId: boot.setup._id,
+      verify: boot.verify,
+      followed: boot.bootstrap.build,
+    });
 
     const cursor = await resumeCursor(store, boot.bootstrap.cursor);
     this.state.cursor = cursor;
@@ -249,7 +251,7 @@ export class HybridNode {
       apply: (item, from) => orderer.submit(item, from),
       saveCursor: (c) => saveCursor(store, c),
       onMinVersion: (v) => this.minVersionSeen(v),
-      onBuild: (v, from) => void build.heard(from, v).catch((e) => ActiveLogger.error(e, "Following the network's build failed")),
+      onBuild: (v) => void build.heard(v).catch((e) => ActiveLogger.error(e, "Following the network's build failed")),
       onOutcome: (o) => {
         const id = String(o.umid ?? "(no umid)").slice(0, 12);
         const line = `${id} ${o.action} (${o.vote})${o.reasons.length ? ": " + o.reasons.join("; ") : ""}`;

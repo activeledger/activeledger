@@ -142,6 +142,7 @@ describe("Hybrid routes (/h/*)", () => {
         list: async () => [{ key: pem, type: "rsa", endpoints: [], keyHash, label: "mine" }],
       },
       ledgerConfig: () => ({ required: [], window: { days: 30 }, minVersion: "5.1.0" }),
+      sign: (digest) => `signed ${digest}`,
       setupStreamId: () => "setup",
       banned: () => (state.banned ? new Set([keyHash]) : new Set()),
     });
@@ -231,6 +232,7 @@ describe("Hybrid routes (/h/*)", () => {
           list: async () => [],
         },
         ledgerConfig: () => ({}),
+        sign: (digest) => `signed ${digest}`,
         setupStreamId: () => "setup",
         banned: () => new Set(),
       });
@@ -257,9 +259,9 @@ describe("Hybrid routes (/h/*)", () => {
       try {
         for (const build of [40300, 51200]) {
           ActiveOptions.set("build", build);
-          expect((await request("GET", "/h/bootstrap", sign())).json().build).to.equal(build);
-          expect((await request("GET", "/h/head", sign())).json().build).to.equal(build);
-          expect(toSse({ type: "heartbeat", head: "", time: 1, build })).to.contain(`"build":${build}`);
+          expect((await request("GET", "/h/bootstrap", sign())).json().build.level).to.equal(build);
+          expect((await request("GET", "/h/head", sign())).json().build.level).to.equal(build);
+          expect(toSse({ type: "heartbeat", head: "", time: 1, build: { level: build, time: 1, sig: "s" } })).to.contain(`"build":{"level":${build}`);
         }
       } finally {
         ActiveOptions.set("build", before);

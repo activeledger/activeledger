@@ -24,6 +24,7 @@
 import { HttpRequest, HttpResponse, TemplatedApp } from "uWebSockets.js";
 import { ActiveLogger } from "@activeledger/activelogger";
 import { ActiveCrypto } from "@activeledger/activecrypto";
+import { ActiveDefinitions } from "@activeledger/activedefinitions";
 import { HybridApi } from "./hybridApi";
 
 /** How often a feed polls for new items, and how often it sends a heartbeat */
@@ -39,7 +40,7 @@ export const FEED_MAX_PENDING_BYTES = 16 * 1024 * 1024;
 /** What a feed sends, before a transport formats it */
 export type FeedEvent =
   | { type: "item"; cursor: string; item: any }
-  | { type: "heartbeat"; head: string; time: number; minVersion?: string; build?: number }
+  | { type: "heartbeat"; head: string; time: number; minVersion?: string; build?: ActiveDefinitions.IBuildStatement }
   | { type: "error"; error: string };
 
 /** Server-Sent Events text for one feed event */

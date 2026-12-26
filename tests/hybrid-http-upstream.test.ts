@@ -75,6 +75,7 @@ const startServer = async (opts: ServerOpts = {}) => {
       list: async () => (registered ? [{ ...registered, keyHash: identity.keyHash }] : []),
     },
     ledgerConfig: () => ({ required: ["req1"], window: { days: 30 }, minVersion: "5.1.0" }),
+    sign: (digest) => `signed ${digest}`,
     setupStreamId: () => "setup",
     banned: () => new Set(opts.banned ? [identity.keyHash] : []),
   });
@@ -315,15 +316,15 @@ describe("HttpUpstream", function () {
       ActiveOptions.set("build", 51200);
       try {
         const up = srv.upstream();
-        expect((await up.bootstrap()).build).to.equal(51200);
-        expect((await up.head()).build).to.equal(51200);
+        expect((await up.bootstrap()).build.level).to.equal(51200);
+        expect((await up.head()).build.level).to.equal(51200);
         const ctl = new AbortController();
         const builds: unknown[] = [];
         await up.feed("umid:3000,u3", async () => undefined, ctl.signal, (_h, _t, _m, build) => {
           builds.push(build);
           ctl.abort();
         });
-        expect(builds[0]).to.equal(51200);
+        expect((builds[0] as any).level).to.equal(51200);
       } finally {
         ActiveOptions.set("build", before);
       }

@@ -44,6 +44,7 @@ const make = (over: Partial<RegisteredHybrid> | null = {}, banned: string[] = []
       list: async () => (registered ? [{ ...registered, keyHash }] : []),
     },
     ledgerConfig: () => ({ required: ["req1", { id: "vol1" }], window: { days: 30 }, minVersion: "5.1.0" }),
+    sign: (digest) => `signed ${digest}`,
     setupStreamId: () => "setup",
     banned: () => new Set(banned),
     now,
@@ -275,8 +276,34 @@ describe("HybridApi", () => {
       try {
         for (const build of [40300, 51360]) {
           ActiveOptions.set("build", build);
-          expect((await api.bootstrap()).build).to.equal(build);
+          expect((await api.bootstrap()).build.level).to.equal(build);
         }
+      } finally {
+        ActiveOptions.set("build", before);
+      }
+    });
+
+    it("signs its build over the setup stream, the level and the time, and names none without a key", () => {
+      const { api } = make();
+      const deps = (api as any).deps;
+      let now = 1_000_000;
+      const signed: string[] = [];
+      deps.now = () => now;
+      deps.sign = (digest: string) => (signed.push(digest), `sig${signed.length}`);
+      const before = ActiveOptions.get<number>("build", 0);
+      try {
+        ActiveOptions.set("build", 51360);
+        expect(api.build()).to.deep.equal({ level: 51360, time: now, sig: "sig1" });
+        expect(signed[0]).to.equal(ActiveCrypto.buildDigest("setup", 51360, now));
+        now += HybridApi.BUILD_TTL_MS - 1;
+        expect(api.build()!.sig, "one signature serves for a while").to.equal("sig1");
+        ActiveOptions.set("build", 51370);
+        expect(api.build(), "not past a raise").to.deep.equal({ level: 51370, time: now, sig: "sig2" });
+        now += HybridApi.BUILD_TTL_MS;
+        expect(api.build()!.time).to.equal(now);
+        deps.sign = undefined;
+        now += HybridApi.BUILD_TTL_MS;
+        expect(api.build()).to.equal(undefined);
       } finally {
         ActiveOptions.set("build", before);
       }

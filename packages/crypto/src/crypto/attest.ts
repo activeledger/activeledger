@@ -229,6 +229,13 @@ export const commitDigest = (
     )}|${umidDocHash}`
   );
 
+/**
+ * What a supernode signs to say which `build` it runs at: the setup stream it
+ * belongs to, the level and when it said so.
+ */
+export const buildDigest = (setupStreamId: string, level: number, time: number): string =>
+  Hash.getHash(canonicalJson(["activeledger.build", setupStreamId, level, time]));
+
 export const signDigest = (pair: KeyPair, digest: string): string =>
   pair.sign(digest);
 

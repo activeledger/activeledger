@@ -346,7 +346,7 @@ export class HttpUpstream implements Upstream {
     return { ...b, required: Array.isArray(b.required) ? b.required : [] } as IBootstrap;
   }
 
-  public async head(): Promise<{ cursor: string; time: number; minVersion?: string; build?: number }> {
+  public async head(): Promise<{ cursor: string; time: number; minVersion?: string; build?: unknown }> {
     const h = await this.request("GET", "/h/head");
     if (!isObject(h) || typeof h.cursor !== "string" || typeof h.time !== "number") {
       throw new UpstreamError(`${this.id} GET /h/head: malformed response`, "protocol");
@@ -388,7 +388,7 @@ export class HttpUpstream implements Upstream {
     cursor: string,
     onItem: (cursor: string, item: ActiveDefinitions.IFeedItem) => Promise<void>,
     signal: AbortSignal,
-    onHeartbeat?: (head: string, time: number, minVersion?: string, build?: number) => void
+    onHeartbeat?: (head: string, time: number, minVersion?: string, build?: unknown) => void
   ): Promise<void> {
     if (signal.aborted) return;
     const what = "GET /h/feed";

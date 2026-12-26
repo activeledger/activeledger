@@ -120,7 +120,8 @@ A node whose `build` is below `51103` logs a warning at start naming its build. 
     2. Upgrade each hybrid and restart it. If you upgrade a hybrid before the supernodes, set `"build"` in its `hybrid.json` to the network's level first, and remove it when they are upgraded.
     3. Check that `build` in the hybrid's `/health` is the network's, and that `activehybrid divergences` stops growing. Records from before stay; the hybrid's copies were repaired from the network at the time.
     4. Records of transactions relayed before the upgrade do not name the hybrid, so it keeps them only inside `window.days`.
-- A supernode logs `Dropped the $relay of ...`, at most once in ten minutes for each hybrid, when a registered hybrid signed another id than the transaction's. That hybrid runs at another build: upgrade it, or set its `build`.
+    5. Before you go back to 5.20.2 or earlier, remove `build` from `hybrid.json`: an older hybrid does not start with a key it does not know.
+- A supernode logs `Dropped the $relay of ...`, at most once in ten minutes for each hybrid, when a registered hybrid signed another id than the transaction's. That hybrid may run at another build (upgrade it, or set its `build`), or the claim was not made by it.
 - A hybrid no longer follows redirects from its upstream. An `http://` upstream behind a proxy that redirects to `https://` now fails: set the `https://` URL in the hybrid's configuration.
 
 ## Contracts

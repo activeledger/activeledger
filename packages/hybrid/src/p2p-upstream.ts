@@ -237,7 +237,7 @@ export class P2PUpstream implements Upstream {
     return { ...b, required: Array.isArray(b.required) ? b.required : [] } as IBootstrap;
   }
 
-  public async head(): Promise<{ cursor: string; time: number; minVersion?: string; build?: number }> {
+  public async head(): Promise<{ cursor: string; time: number; minVersion?: string; build?: unknown }> {
     const h = await this.call("head", {});
     if (typeof h?.cursor !== "string" || typeof h?.time !== "number") {
       throw new UpstreamError(`${this.id} head: malformed response`, "protocol");
@@ -275,7 +275,7 @@ export class P2PUpstream implements Upstream {
     cursor: string,
     onItem: (cursor: string, item: ActiveDefinitions.IFeedItem) => Promise<void>,
     signal: AbortSignal,
-    onHeartbeat?: (head: string, time: number, minVersion?: string, build?: number) => void
+    onHeartbeat?: (head: string, time: number, minVersion?: string, build?: unknown) => void
   ): Promise<void> {
     if (signal.aborted) return;
     if (!this.verified) {

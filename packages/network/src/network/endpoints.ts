@@ -353,7 +353,7 @@ export class Endpoints {
         if (now - (Endpoints.relayWarned.get(id) ?? 0) >= Endpoints.RELAY_WARN_MS) {
           Endpoints.relayWarned.set(id, now);
           ActiveLogger.warn(
-            `Dropped the $relay of ${umid}: the hybrid ${ActiveCrypto.keyHash(relay.key)} did not sign this id. It may run at another build than this node's ${ActiveOptions.get<number>("build", 0)}`
+            `Dropped the $relay of ${umid}: the hybrid ${ActiveCrypto.keyHash(relay.key)} did not sign this id. It may run at another build than this node's ${ActiveOptions.get<number>("build", 0)}, or the claim was not made by it`
           );
         }
         return;

@@ -46,6 +46,7 @@ describe("supernode hybrid P2P listener", () => {
         list: async () => [],
       },
       ledgerConfig: () => ({ required: [], minVersion: "5.1.0" }),
+      sign: (digest) => `signed ${digest}`,
       setupStreamId: () => "setup",
       banned: () => (state.banned ? new Set([hybridHash]) : new Set()),
     });
@@ -81,13 +82,14 @@ describe("supernode hybrid P2P listener", () => {
     ActiveOptions.set("build", 51360);
     try {
       const c = await dial();
-      expect((await c.request("bootstrap", {}, 2000)).build).to.equal(51360);
-      expect((await c.request("head", {}, 2000)).build).to.equal(51360);
+      expect((await c.request("bootstrap", {}, 2000)).build.level).to.equal(51360);
+      expect((await c.request("head", {}, 2000)).build.level).to.equal(51360);
       const got: any[] = [];
       c.handle("feed", (m) => { got.push(m); });
       await c.request("feed", { from: "" }, 2000);
       for (let i = 0; i < 100 && !got.length; i++) await new Promise((r) => setTimeout(r, 10));
-      expect(got[0]).to.include({ type: "heartbeat", build: 51360 });
+      expect(got[0].type).to.equal("heartbeat");
+      expect(got[0].build.level).to.equal(51360);
       c.close();
     } finally {
       ActiveOptions.set("build", before);
