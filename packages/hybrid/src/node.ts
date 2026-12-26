@@ -171,8 +171,11 @@ export class HybridNode {
       identity: { pair: identity.pair, publicPem: identity.publicPem },
       db: store.data as any,
       build,
-      dryRun: (entry) =>
-        ActiveProtocol.Process.dryRunHybrid(entry, store.data as any),
+      dryRun: async (entry) => {
+        // The contract may not be built here yet; only verified code is
+        await processor.contractBuilder?.ensureFor(entry);
+        return ActiveProtocol.Process.dryRunHybrid(entry, store.data as any);
+      },
     });
 
     this.pruner = new Pruner({ store, config, publicPem: identity.publicPem });
@@ -196,41 +199,41 @@ export class HybridNode {
     });
     this.address = await this.server.start();
 
-    const boot = await this.step("bootstrap", async () => {
-      const result = await bootstrapNode({
+    const boot = await this.step("bootstrap", () =>
+      bootstrapNode({
         upstreams: sources.supernodes,
         pin: config.pin,
         version: this.options.version,
         store,
         lookup,
         contracts: processor.contractBuilder as NonNullable<typeof processor.contractBuilder>,
-      });
-      this.setupDoc = result.setup;
-      this.networkId = result.network;
-      this.state.verify = result.verify;
-      this.state.minVersion = result.minVersion;
-      if (result.outdated) {
-        this.state.reason = "outdated";
-        this.startedOutdated = true;
-      }
-      return result;
-    });
-
-    // A quorum of attestations needs more than the one supernode this node
-    // follows. The setup stream names every supernode, and a registered key is
-    // accepted by all of them. They are asked for attestations, umid
-    // documents and their build only: all are checked against signatures and
-    // hashes whoever serves them. They never serve stream content, tips or the feed, and the
-    // plain-http connection to them is therefore not what the trust rests on.
-    const known = new Set(sources.supernodes.map((u) => u.id));
+        onSetup: (result) => {
+          this.setupDoc = result.setup;
+          this.networkId = result.network;
+          this.state.verify = result.verify;
+          this.state.minVersion = result.minVersion;
+          if (result.outdated) {
+            this.state.reason = "outdated";
+            this.startedOutdated = true;
+          }
+          // A quorum of attestations needs more than the one supernode this node
+          // follows. The setup stream names every supernode, and a registered key is
+          // accepted by all of them. They are asked for attestations, umid
+          // documents and their build only: all are checked against signatures and
+          // hashes whoever serves them. They never serve stream content, tips or the feed, and the
+          // plain-http connection to them is therefore not what the trust rests on.
+          const known = new Set(sources.supernodes.map((u) => u.id));
+          for (const n of result.setup.neighbourhood ?? []) {
+            if (typeof n?.host !== "string" || !Number.isInteger(Number(n?.port))) continue;
+            const extra = make({ host: n.host, port: Number(n.port), transport: "http" }, identity, network);
+            if (known.has(extra.id)) continue;
+            known.add(extra.id);
+            (sources.attesters ??= []).push(extra);
+          }
+        },
+      })
+    );
     const followed = [boot.upstream, ...sources.supernodes.filter((u) => u !== boot.upstream)];
-    for (const n of boot.setup.neighbourhood ?? []) {
-      if (typeof n?.host !== "string" || !Number.isInteger(Number(n?.port))) continue;
-      const extra = make({ host: n.host, port: Number(n.port), transport: "http" }, identity, network);
-      if (known.has(extra.id)) continue;
-      known.add(extra.id);
-      (sources.attesters ??= []).push(extra);
-    }
 
     // Before the first item is applied. The streams pulled and contracts built
     // by the bootstrap do not depend on the level

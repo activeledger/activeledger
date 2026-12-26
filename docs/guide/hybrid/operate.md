@@ -256,6 +256,13 @@ reporting the lag. If your application must not act on stale data, have it
 gate on `/health`, or set `maxLagSeconds` so `/health` goes to 503 and a load
 balancer takes the hybrid out.
 
+The log line `streams not available at $revs: <contract id>:data`, repeated for
+every transaction of a contract that keeps contract data, means the hybrid's
+release does not follow changes to that data. Its copy stays old, and a
+transaction sent to the hybrid can be answered `refused` when the network would
+accept it. Upgrade the hybrid; the data is corrected the next time the contract
+is used.
+
 ## When it diverges
 
 A divergence is written when the hybrid ran a contract and got a different

@@ -131,14 +131,27 @@ export class SourceLookup implements StreamLookup {
     wanted: { id: string; rev?: string; sha256?: string; metaSha256?: string }[]
   ): Promise<{ missing: string[] }> {
     const need: Want[] = [];
+    const missing: string[] = [];
     const seen = new Set<string>();
     for (const w of wanted) {
       if (!w || typeof w.id !== "string" || seen.has(w.id)) continue;
       seen.add(w.id);
       const want: Want = { id: w.id, ...splitRev(w.rev), sha256: w.sha256, metaSha256: w.metaSha256 };
+      if (w.id.endsWith(":data")) {
+        // A contract's data document has no meta: $revs names a fixed
+        // "0-context" in its place
+        want.meta = undefined;
+        // Every transaction of the contract writes this one document, so an
+        // older revision never replaces the one held
+        const local = want.state ? await readDoc(this.db, w.id) : undefined;
+        if (local && revPosition(local._rev) > revPosition(want.state as string)) {
+          missing.push(w.id);
+          continue;
+        }
+      }
       if (!(await this.held(want))) need.push(want);
     }
-    if (!need.length) return { missing: [] };
+    if (!need.length) return { missing };
 
     const { peers, supernodes } = this.sources();
     let remaining = need;
@@ -146,7 +159,7 @@ export class SourceLookup implements StreamLookup {
       if (!remaining.length) break;
       remaining = await this.fetchFrom(source, remaining, peers.includes(source));
     }
-    return { missing: remaining.map((w) => w.id) };
+    return { missing: [...missing, ...remaining.map((w) => w.id)] };
   }
 
   /**

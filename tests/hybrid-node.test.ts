@@ -10,6 +10,8 @@ import { ActiveCrypto } from "../packages/crypto/src";
 import { defaultConfig } from "../packages/hybrid/src/config";
 import { HybridNode } from "../packages/hybrid/src/node";
 import { UpstreamError } from "../packages/hybrid/src/http-upstream";
+import { ContractBuilder } from "../packages/hybrid/src/contracts";
+import { docHash } from "../packages/hybrid/src/verify";
 import { BootstrapError } from "../packages/hybrid/src/bootstrap";
 
 const generated = new ActiveCrypto.KeyPair("rsa").generate();
@@ -408,6 +410,62 @@ describe("HybridNode", () => {
       await n.start();
       expect(n.state.build).to.equal(51360);
     });
+  });
+
+  it("verifies the contracts it pulls at start with every supernode, and makes sure of a contract before it votes", async () => {
+    const hosts = ["h", "b", "c"];
+    const setup = { ...setupDoc, neighbourhood: hosts.map((host, i) => ({ host, port: 1, identity: { type: "rsa", public: nodeKeys[i].pem } })) };
+    const contract = { _id: "c1", _rev: "1-c", namespace: "n", contract: { "0.0.1": "x" }, compiled: { "0.0.1": "y" } };
+    const meta = { _id: "c1:stream", _rev: "1-m", umid: "deploy" };
+    const $revs = { $i: {}, $o: {} };
+    const umidDoc = { _id: "deploy:umid", _rev: "1-u", umid: { $umid: "deploy", $revs } };
+    const revsOut = { c1: { rev: "1-c", sha256: docHash(contract) }, "c1:stream": { rev: "1-m", sha256: docHash(meta) } };
+    const attest = (i: number) => ({
+      node: ActiveCrypto.Hash.getHash(`${hosts[i]}1setup@2-s`, "sha1"), umid: "deploy", outcome: "committed", revsOut, umidDocHash: docHash(umidDoc),
+      sig: ActiveCrypto.signDigest(nodeKeys[i].pair, ActiveCrypto.commitDigest("deploy", "committed", $revs as any, revsOut, docHash(umidDoc))),
+    });
+    const up = upstream({ bootstrap: { setup, contracts: ["c1"] } });
+    const makeUpstream = (e: any) => ({
+      ...up,
+      id: `${e.host}:${e.port}`,
+      streams: async (reqs: any[]) => ({ docs: reqs.some((r) => r.id === "c1") ? [contract, meta] : [], missing: [] }),
+      umid: async () => umidDoc,
+      attest: async () => (asked.push(e.host), attest(hosts.indexOf(e.host))),
+    });
+    const proto: any = ContractBuilder.prototype;
+    const P: any = ActiveProtocol.Process;
+    const { rebuild, ensureFor } = proto;
+    const { dryRunHybrid } = P;
+    const order: string[] = [];
+    const asked: string[] = [];
+    proto.rebuild = async function (state: any) {
+      order.push(`${state._id} verified ${await this.trusted(state)}`);
+      return { built: [], failed: [] };
+    };
+    proto.ensureFor = async (entry: any) => void order.push(`ensure ${entry.$tx.$contract}`);
+    P.dryRunHybrid = async (entry: any) => {
+      order.push(`run ${entry.$tx.$contract}`);
+      return { vote: false, committed: false, error: "no" };
+    };
+    try {
+      const n = make(up, { makeUpstream });
+      await n.start();
+      expect(order).to.deep.equal(["c1 verified true"]);
+      // Two of three are enough: the third is not waited for
+      expect(asked).to.deep.equal(["h", "b"]);
+      await new Promise<void>((resolve, reject) => {
+        const req = http.request({ host: "127.0.0.1", port: n.port, path: "/", method: "POST", headers: { "content-type": "application/json" } }, (res) => {
+          res.resume();
+          res.on("end", () => resolve());
+        });
+        req.on("error", reject);
+        req.end(JSON.stringify({ $tx: { $namespace: "n", $contract: "c1", $i: {}, $expire: new Date(Date.now() + 60000).toISOString() }, $sigs: {} }));
+      });
+      expect(order.slice(1)).to.deep.equal(["ensure c1", "run c1"]);
+    } finally {
+      Object.assign(proto, { rebuild, ensureFor });
+      P.dryRunHybrid = dryRunHybrid;
+    }
   });
 
   it("makes a source for each supernode the setup stream names, skipping malformed entries", async () => {

@@ -168,6 +168,31 @@ describe("Hybrid lookup", () => {
     expect(await get("st")).to.equal(undefined);
   });
 
+  describe("a contract's data document", () => {
+    const data = (rev: string, runs: number) => ({ _id: "c:data", _rev: rev, data: { runs } });
+
+    it("is taken at the revision $revs names, though it has no meta", async () => {
+      await store.data.bulkDocs([data("2-old", 2)], { new_edits: false });
+      const r = await lookup([], [new FakeUpstream("sn1", [data("3-net", 3)], log)]).ensure([{ id: "c:data", rev: "0-context:3-net" }]);
+      expect(r.missing).to.deep.equal([]);
+      expect(await get("c:data")).to.deep.equal(data("3-net", 3));
+    });
+
+    it("needs no supernode when held at that revision", async () => {
+      await store.data.bulkDocs([data("3-net", 3)], { new_edits: false });
+      const r = await lookup([], [new FakeUpstream("sn1", [], log)]).ensure([{ id: "c:data", rev: "0-context:3-net" }]);
+      expect(r.missing).to.deep.equal([]);
+      expect(log).to.deep.equal([]);
+    });
+
+    it("is never replaced by an older revision a supernode still holds", async () => {
+      await store.data.bulkDocs([data("5-net", 5)], { new_edits: false });
+      const r = await lookup([], [new FakeUpstream("behind", [data("3-net", 3)], log)]).ensure([{ id: "c:data", rev: "0-context:3-net" }]);
+      expect(r.missing).to.deep.equal(["c:data"]);
+      expect(await get("c:data")).to.deep.equal(data("5-net", 5));
+    });
+  });
+
   it("refreshes to the tip from supernodes only and never moves a stream backwards", async () => {
     await store.data.bulkDocs([{ _id: "ahead", _rev: "9-local" }], { new_edits: false });
     const r = await lookup(

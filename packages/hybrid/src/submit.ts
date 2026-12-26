@@ -280,12 +280,15 @@ export class Submitter {
     return;
   }
 
-  /** Input, output and read-only streams named by the transaction */
+  /** Input, output and read-only streams named by the transaction, and its contract's data document */
   private streamIds(tx: any): string[] {
     const ids = new Set<string>();
     for (const k of ["$i", "$o", "$r"]) {
       if (isObject(tx.$tx[k])) for (const id of Object.keys(tx.$tx[k])) ids.add(id);
     }
+    // Default contracts keep no data document
+    const data = tx.$tx.$namespace === "default" ? undefined : ActiveDefinitions.contractDataId(tx.$tx.$contract);
+    if (data) ids.add(data);
     return [...ids];
   }
 

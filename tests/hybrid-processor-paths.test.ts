@@ -313,6 +313,79 @@ describe("Hybrid processor - paths a mutation pass found unchecked", function ()
       expect(await get(`${umid}:umid`)).to.equal(undefined);
     });
 
+    const D = "c1:data";
+    /** An item that also writes contract data, and what a supernode past it holds */
+    const dataItem = (named: boolean) => {
+      const umid = `d${++seq}`;
+      const revs = named ? { $i: REVS.$i, $o: { [D]: "0-context:1-dddd1111" } } : REVS;
+      const docs: any = { ...signedDocs(umid, 2), [D]: stored({ _id: D, data: { runs: 2 } }, named ? 2 : 1) };
+      return build({ umid, revs, docs });
+    };
+    const later = [
+      { _id: S, _rev: "4-aaaa1111", balance: 9 },
+      { _id: `${S}:stream`, _rev: "4-bbbb2222", umid: "later", name: "s" },
+      { _id: D, _rev: "4-dddd4444", data: { runs: 4 } },
+    ];
+
+    it("settles an item whose contract data has moved on at the supernode, and takes the newer document", async () => {
+      supernodes[0] = new FakeUpstream("sn1", later);
+      const out = await processor.apply(dataItem(true).item, from());
+      expect(out.reasons.join()).to.contain("superseded");
+      expect(out.action).to.equal("settled");
+      expect(executions).to.have.length(0);
+      expect(await get(D)).to.deep.equal(later[2]);
+    });
+
+    it("does not run the item that created the contract data on a later copy of it", async () => {
+      supernodes[0] = new FakeUpstream("sn1", later);
+      await store.data.bulkDocs([clone(later[2])], { new_edits: false });
+      const out = await processor.apply(dataItem(false).item, from());
+      expect(out.action).to.equal("settled");
+      expect(executions).to.have.length(0);
+      expect(await get(D)).to.deep.equal(later[2]);
+    });
+
+    for (const { what, ran } of [
+      { what: "the item is refused", ran: () => result({ vote: false, committed: false, error: "Output Stream Position Incorrect" }) },
+      { what: "the item cannot run", ran: () => { throw new Error("position"); } },
+      { what: "it gave a result", ran: (umid: string) => result({ documents: { ...localDocs(umid, 2), [D]: { _id: D, _rev: "1-dddd1111", data: { runs: 2 } } } }) },
+    ]) {
+      it(`records no divergence when newer state arrives while it runs and ${what}`, async () => {
+        const { item, umid } = dataItem(true);
+        await store.data.bulkDocs([{ _id: D, _rev: "1-dddd1111", data: { runs: 1 } }], { new_edits: false });
+        execute = async () => {
+          supernodes[0] = new FakeUpstream("sn1", later);
+          await new SourceLookup({ store: store as any, sources: { peers: [], supernodes: supernodes as any[] } }).refreshToTip([D]);
+          return ran(umid);
+        };
+        const out = await processor.apply(item, from());
+        expect(out.action, out.reasons.join()).to.equal("settled");
+        expect(out.divergence).to.equal(undefined);
+        for (const doc of later) expect(await get(doc._id)).to.deep.equal(doc);
+      });
+    }
+
+    it("still records a refused item whose streams did not move", async () => {
+      const { item, signed } = dataItem(true);
+      await store.data.bulkDocs([{ _id: D, _rev: "1-dddd1111", data: { runs: 1 } }], { new_edits: false });
+      item.attestations = [attest(nodes[1], item), attest(nodes[2], item)];
+      supernodes[0] = new FakeUpstream("sn1", Object.values(signed));
+      execute = async () => result({ vote: false, committed: false, error: "no" });
+      const out = await processor.apply(item, from());
+      expect(out.action).to.equal("repaired");
+      expect(out.divergence?.kind).to.equal("output-mismatch");
+    });
+
+    it("repairs contract data from a supernode when the local result differs", async () => {
+      const { item, signed } = dataItem(false);
+      item.attestations = [attest(nodes[1], item), attest(nodes[2], item)];
+      supernodes[0] = new FakeUpstream("sn1", Object.values(signed));
+      execute = async (e) => result({ documents: { ...localDocs(e.$umid, 7), [D]: { _id: D, data: { runs: 9 } } } });
+      const out = await processor.apply(item, from());
+      expect(out.action, out.reasons.join()).to.equal("repaired");
+      expect(await get(D)).to.deep.equal(signed[D]);
+    });
+
     it("does not call a different revision at the same position progress (a fork) and asks to retry", async () => {
       const { item } = build();
       for (const d of [{ _id: S, _rev: "2-ffff0000", balance: 9 }, { _id: `${S}:stream`, _rev: "2-ffff1111", umid: "fork", name: "s" }]) {

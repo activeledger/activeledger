@@ -71,6 +71,8 @@ export interface BootstrapDeps {
   store: Pick<HybridStore, "data">;
   lookup: StreamLookup;
   contracts: ContractBuilder;
+  /** Called with the accepted setup before any stream is pulled: verifying a contract needs its context */
+  onSetup?: (result: BootstrapResult) => void;
   /** Contracts built at once. Default 4. */
   concurrency?: number;
 }
@@ -122,6 +124,7 @@ export async function bootstrapNode(deps: BootstrapDeps): Promise<BootstrapResul
     const minVersion = bootstrap.minVersion;
     const outdated = isOutdated(deps.version, minVersion);
     const result: BootstrapResult = { upstream, bootstrap, setup, network, verify, minVersion, outdated };
+    deps.onSetup?.(result);
     // An outdated hybrid applies nothing, so it pulls nothing either
     if (outdated) return result;
 
@@ -147,12 +150,14 @@ async function pullStreams(deps: BootstrapDeps, bootstrap: IBootstrap): Promise<
 
   const contractIds = bootstrap.contracts ?? [];
   if (!contractIds.length) return;
-  await deps.lookup.refreshToTip(contractIds);
   const limit = Math.max(1, deps.concurrency ?? 4);
   let next = 0;
   const worker = async () => {
     while (next < contractIds.length) {
       const id = contractIds[next++];
+      // One at a time: contracts carry their code, and all of them together
+      // can be more than one answer may hold
+      await deps.lookup.refreshToTip([id]);
       const state = await readDoc(deps.store.data, id);
       if (!state || !isContractStream(state)) continue;
       const r = await deps.contracts.rebuild(state);

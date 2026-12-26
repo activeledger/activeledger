@@ -181,8 +181,16 @@ describe("Hybrid POST /: Submitter", () => {
   it("refreshes the $i, $o and $r streams to their tips before voting", async () => {
     const sn = upstream(async () => ({ ok: 1 }));
     await make({}, [sn]).submit(tx({ $r: { s3: {} } }));
-    expect(refreshed).to.deep.equal([["s1", "s2", "s3"]]);
+    expect(refreshed).to.deep.equal([["s1", "s2", "s3", "c:data"]]);
     expect(dryRuns).to.have.length(1);
+  });
+
+  it("refreshes the contract's data document too, by its id without the version", async () => {
+    const sn = upstream(async () => ({ ok: 1 }));
+    await make({}, [sn]).submit(tx({ $contract: "abc@=0.0.1" }));
+    expect(refreshed).to.deep.equal([["s1", "s2", "abc:data"]]);
+    await make({}, [sn]).submit(tx({ $namespace: "default", $contract: "other" }));
+    expect(refreshed[1]).to.deep.equal(["s1", "s2"]);
   });
 
   it("still votes when the refresh fails (the copy may be stale)", async () => {

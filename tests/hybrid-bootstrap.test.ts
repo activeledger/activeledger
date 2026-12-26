@@ -111,6 +111,7 @@ describe("bootstrapNode", () => {
     expect(r.verify.reachedPercent).to.equal(60);
     expect(r.outdated).to.equal(false);
     expect(refreshed[0]).to.deep.equal(["req1", "req2"]);
+    expect(refreshed.slice(1)).to.deep.equal([["contract1"], ["contract2"]]);
     expect(rebuilt.sort()).to.deep.equal(["contract1", "contract2"]);
     expect((await store.data.get("setup"))._rev).to.equal("3-s");
   });

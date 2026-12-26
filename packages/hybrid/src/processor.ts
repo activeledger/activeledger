@@ -132,9 +132,11 @@ export class Processor implements ItemProcessor {
       } catch {
         // Another supernode may answer
       }
+      // Enough of them: one that does not answer is not waited for
+      if (umidDoc?.umid?.$revs && this.attested(attestations, umidDoc, ctx).reached) break;
     }
     if (!umidDoc?.umid?.$revs) return false;
-    const q = quorum(attestations, umidDoc.umid.$revs, ctx.keys, ctx.reachedPercent, ctx.networkSize);
+    const q = this.attested(attestations, umidDoc, ctx);
     if (!q.reached) return false;
     const agreed = q.agreed[0];
     return (
@@ -142,6 +144,10 @@ export class Processor implements ItemProcessor {
       agreed.revsOut?.[state._id]?.sha256 === docHash(state) &&
       agreed.revsOut?.[`${state._id}:stream`]?.sha256 === docHash(meta)
     );
+  }
+
+  private attested(attestations: ActiveDefinitions.ICommitAttestation[], umidDoc: any, ctx: VerifyContext) {
+    return quorum(attestations, umidDoc.umid.$revs, ctx.keys, ctx.reachedPercent, ctx.networkSize);
   }
 
   /** The contract builder in use, so bootstrap can build with the same verifier */
@@ -263,6 +269,14 @@ export class Processor implements ItemProcessor {
       } catch (e2) {
         execError = errorText(e2);
       }
+    }
+    // Checked before anything is saved: the store would take the older result
+    // over the newer state
+    if (await this.movedOn(item)) {
+      const reason = "the streams moved past this item while it ran";
+      return (await this.coveredByNewerState(item, revsOut)) === true
+        ? outcome(umid, "settled", "no", [`superseded: ${reason}`])
+        : transient(umid, [reason]);
     }
     if (!result) {
       return this.repair(item, ctx, tallied, before, [], "execution-error", { error: execError });
@@ -531,6 +545,8 @@ export class Processor implements ItemProcessor {
     for (const side of [item.$revs?.$i, item.$revs?.$o]) {
       for (const id of Object.keys(side || {})) wanted.push({ id, rev: (side as any)[id] });
     }
+    const created = await this.createdDataHeld(item);
+    if (created.length) return created;
     if (!wanted.length) return [];
     const { missing } = await this.options.lookup.ensure(wanted);
     // A contract's data document does not exist until the contract first
@@ -549,6 +565,36 @@ export class Processor implements ItemProcessor {
   }
 
   /**
+   * Contract data documents the item created ($revs does not name them) that
+   * are held here at or past that first revision: this node is past the item.
+   */
+  private async createdDataHeld(item: IFeedItem): Promise<string[]> {
+    const held: string[] = [];
+    for (const [id, out] of Object.entries<IRevOut>(item.attestation?.revsOut ?? {})) {
+      if (!id.endsWith(":data") || item.$revs?.$i?.[id] || item.$revs?.$o?.[id]) continue;
+      const local = await readDoc(this.data, id);
+      if (local && revPosition(local._rev) >= revPosition(out.rev)) held.push(id);
+    }
+    return held;
+  }
+
+  /**
+   * A stream the item runs on is no longer at its `$revs`: a submitted
+   * transaction refreshed it to the network's tip while the item was running,
+   * so what the item did here says nothing about it.
+   */
+  private async movedOn(item: IFeedItem): Promise<boolean> {
+    for (const side of [item.$revs?.$i, item.$revs?.$o]) {
+      for (const id of Object.keys(side || {})) {
+        const { state } = splitRev((side as any)[id]);
+        const local = state ? await readDoc(this.data, id) : undefined;
+        if (local && revPosition(local._rev) > revPosition(state as string)) return true;
+      }
+    }
+    return (await this.createdDataHeld(item)).length > 0;
+  }
+
+  /**
    * Every output of an item (from the signed revsOut) is held here at its
    * attested revision or a later one: later items already moved it on, and
    * this node learned it from the tip. An output at exactly the attested
@@ -564,7 +610,7 @@ export class Processor implements ItemProcessor {
     if (!ids.length) return false;
     // Pull any output we do not hold at all (tip), then compare positions
     await this.options.lookup.refreshToTip(
-      ids.filter((id) => !id.includes(":"))
+      ids.filter((id) => !id.includes(":") || id.endsWith(":data"))
     );
     for (const id of ids) {
       const local = await readDoc(this.data, id);
@@ -721,7 +767,8 @@ export class Processor implements ItemProcessor {
   private static requests(revsOut: RevsOut, atRev: boolean): { id: string; rev?: string }[] {
     const reqs = new Map<string, { id: string; rev?: string }>();
     for (const id of Object.keys(revsOut)) {
-      const base = baseId(id);
+      // A contract's data document is served under its own id
+      const base = id.endsWith(":data") ? id : baseId(id);
       if (reqs.has(base)) continue;
       reqs.set(base, atRev && revsOut[base] ? { id: base, rev: revsOut[base].rev } : { id: base });
     }
