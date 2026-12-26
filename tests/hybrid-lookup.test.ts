@@ -336,6 +336,14 @@ describe("Hybrid lookup", () => {
       expect(fs.existsSync(`${root}acme/c0ffee.js`)).to.equal(true);
     });
 
+    it("does not trust a copy that replaced the one it was told was verified", async () => {
+      const replaced = { ...contractState(), _rev: "9-other", name: "other" };
+      await store.data.bulkDocs([replaced], { new_edits: false });
+      const builder = new ContractBuilder({ store: store as any, sources: { peers: [], supernodes: [] }, rootDir: root });
+      await builder.onWritten([{ ...contractState(), _rev: "8-checked" }]);
+      expect(fs.existsSync(`${root}acme/c0ffee.js`)).to.equal(false);
+    });
+
     it("refuses a contract stream older than the revision the transaction names, and takes the highest verified one", async () => {
       const newer = { ...contractState(), _rev: "9-new" };
       const older = { ...contractState(), _rev: "2-old" };
@@ -391,6 +399,45 @@ describe("Hybrid lookup", () => {
         Date.now = now;
       }
       expect(log).to.deep.equal(["sn1"]);
+    });
+
+    it("tries a contract again soon when a node did not answer, which is not a refusal", async () => {
+      const $tx = { $namespace: "acme", $contract: "c0ffee" };
+      const meta = { _id: "c0ffee:stream", _rev: "1-m" };
+      const now = Date.now;
+      const down = new FakeUpstream("sn1", [], log);
+      down.down = true;
+      const up = new FakeUpstream("sn1", [{ ...contractState(), _rev: "1-c" }, meta], log);
+      try {
+        for (const { source, verdict, soon } of [
+          { source: down, verdict: false, soon: true },
+          { source: up, verdict: undefined, soon: true },
+          { source: up, verdict: false, soon: false },
+        ]) {
+          let time = now();
+          Date.now = () => time;
+          log.length = 0;
+          const builder = new ContractBuilder({ store: store as any, sources: { peers: [], supernodes: [source as any] }, verify: async () => verdict, rootDir: root });
+          await builder.ensureForSubmit($tx);
+          await builder.ensureForSubmit($tx);
+          expect(log).to.have.length(1);
+          time += ContractBuilder.NO_ANSWER_RETRY_MS + 1;
+          await builder.ensureForSubmit($tx);
+          expect(log).to.have.length(soon ? 2 : 1);
+        }
+      } finally {
+        Date.now = now;
+      }
+    });
+
+    it("does not read the store for a contract name that is a path", async () => {
+      const read: string[] = [];
+      const db = { get: async (id: string) => (read.push(id), undefined), bulkDocs: async () => ({ ok: true }) };
+      const builder = new ContractBuilder({ store: { data: db } as any, sources: { peers: [], supernodes: [] }, verify: async () => true, rootDir: root });
+      for (const $contract of ["../x", "a/b", "..", "", "@1"]) await builder.ensureForSubmit({ $namespace: "acme", $contract });
+      expect(read).to.deep.equal([]);
+      await builder.ensureForSubmit({ $namespace: "acme", $contract: "plain" });
+      expect(read).to.include("plain");
     });
 
     it("never replaces the contract it holds with an older one, whatever revision a transaction names", async () => {

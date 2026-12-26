@@ -4,6 +4,7 @@ import * as fs from "fs";
 import * as http from "http";
 import * as os from "os";
 import * as path from "path";
+import { ActiveLogger } from "@activeledger/activelogger";
 import { ActiveOptions } from "@activeledger/activeoptions";
 import { ActiveProtocol } from "@activeledger/activeprotocol";
 import { ActiveCrypto } from "../packages/crypto/src";
@@ -487,9 +488,19 @@ describe("HybridNode", () => {
         },
       }),
     });
-    await n.start();
+    const { warn } = ActiveLogger;
+    const warned: string[] = [];
+    (ActiveLogger as any).warn = (m: any) => void warned.push(String(m));
+    try {
+      await n.start();
+    } finally {
+      (ActiveLogger as any).warn = warn;
+    }
     // The four workers' first requests were on their way together
     expect(asked.length).to.be.lessThan(contracts.length);
+    expect(warned.filter((m) => m.startsWith("Bootstrap: hung:1"))).to.deep.equal([
+      `Bootstrap: hung:1 timed out; ${contracts.length - asked.length} more request(s) to it were skipped`,
+    ]);
     asked.length = 0;
     answer = true;
     await get(n.port!, `/stream/${"a".repeat(64)}`);

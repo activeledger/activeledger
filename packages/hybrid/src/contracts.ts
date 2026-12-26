@@ -74,7 +74,8 @@ export interface ContractBuilderOptions {
    * this hybrid does not hold is not fetched at all: compiling code that
    * nothing signed would let an upstream run its own code here.
    */
-  verify?: (state: any, meta: any) => Promise<boolean>;
+  /** Undefined: not enough nodes answered to tell */
+  verify?: (state: any, meta: any) => Promise<boolean | undefined>;
   /** Default `<cwd>/contracts/`, where Process looks */
   rootDir?: string;
 }
@@ -92,9 +93,13 @@ export class ContractBuilder {
 
   /** How long a contract that could not be built for a submit is not tried again */
   public static readonly RETRY_MS = 30_000;
+  /** The same when a node that was asked did not answer, which settles nothing */
+  public static readonly NO_ANSWER_RETRY_MS = 3_000;
   private static readonly REFUSED_MAX = 1000;
   /** `<namespace>/<id>@<held revision>` -> when it may be tried again */
   private readonly refused = new Map<string, number>();
+  /** Contracts whose last ensureFor had a node not answer */
+  private readonly unanswered = new Set<string>();
   private readonly preparing = new Map<string, Promise<void>>();
 
   constructor(private readonly options: ContractBuilderOptions) {
@@ -171,7 +176,9 @@ export class ContractBuilder {
     const verify = this.options.verify;
     if (!verify) return false;
     const meta = await readDoc(this.options.store.data, `${state._id}:stream`);
-    if (!meta || !(await verify(state, meta))) return false;
+    const proven = meta ? await verify(state, meta) : false;
+    if (proven === undefined) this.unanswered.add(state._id);
+    if (!proven) return false;
     this.trustedRev.set(state._id, mark);
     return true;
   }
@@ -186,7 +193,9 @@ export class ContractBuilder {
       if (!isContractStream(doc)) continue;
       // Build from what was stored, which carries the final revision
       const stored = (await readDoc(this.options.store.data, doc._id)) ?? doc;
-      if (stored._rev) this.trustedRev.set(stored._id, `${stored._rev}:${docHash(stored)}`);
+      // It can have been replaced since the caller checked it: then it is not
+      // what was verified, and rebuild checks it
+      if (doc._rev && docHash(stored) === docHash(doc)) this.trustedRev.set(stored._id, `${stored._rev}:${docHash(stored)}`);
       await this.rebuild(stored);
     }
   }
@@ -213,9 +222,12 @@ export class ContractBuilder {
         const r = await up.streams([{ id }]);
         const state = r.docs.find((d: any) => d?._id === id);
         const meta = r.docs.find((d: any) => d?._id === `${id}:stream`);
-        if (!state || !meta || !(await verify(state, meta))) continue;
+        const proven = state && meta ? await verify(state, meta) : false;
+        if (proven === undefined) this.unanswered.add(id);
+        if (!proven) continue;
         if (!best || revPosition(state._rev) > revPosition(best.state._rev)) best = { state, meta };
       } catch (e) {
+        this.unanswered.add(id);
         ActiveLogger.warn(`Contract ${id}: ${up.id}: ${(e as Error)?.message || e}`);
       }
     }
@@ -239,7 +251,8 @@ export class ContractBuilder {
   public async ensureForSubmit($tx: any): Promise<void> {
     const ns = $tx?.$namespace;
     const id = String($tx?.$contract).split("@")[0];
-    if (ns === "default") return;
+    // It is read from the store below, so it has to be a plain id
+    if (ns === "default" || !id || id.includes("/") || id.includes("..")) return;
     const name = `${ns}/${id}`;
     const running = this.preparing.get(name);
     if (running) return running;
@@ -254,7 +267,7 @@ export class ContractBuilder {
         if (!held || this.built.get(id) !== `${held._rev}:${docHash(held)}`) {
           const key = `${name}@${held?._rev}`;
           this.refused.delete(key);
-          this.refused.set(key, Date.now() + ContractBuilder.RETRY_MS);
+          this.refused.set(key, Date.now() + (this.unanswered.has(id) ? ContractBuilder.NO_ANSWER_RETRY_MS : ContractBuilder.RETRY_MS));
           if (this.refused.size > ContractBuilder.REFUSED_MAX) this.refused.delete(this.refused.keys().next().value as string);
         }
       }
@@ -269,6 +282,7 @@ export class ContractBuilder {
     if (typeof ns !== "string" || typeof contract !== "string" || ns === "default") return;
     const id = contract.split("@")[0];
     if (!id || id.includes("/") || id.includes("..")) return;
+    this.unanswered.delete(id);
     let state = await readDoc(this.options.store.data, id);
     // A transaction that names this contract stream in its signed $revs fixes
     // the revision it must run against; an older one is a rollback

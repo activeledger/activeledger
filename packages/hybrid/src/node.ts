@@ -145,13 +145,17 @@ export class HybridNode {
     // While bootstrapping, a source that timed out once is not asked for
     // documents again: every contract is asked for, and each would wait for it
     let bootstrapping = true;
+    const skipped = new Map<string, number>();
     const make: typeof connect = (...args) => {
       const up = connect(...args);
       let hung = false;
       for (const method of ["streams", "umid", "attest"] as const) {
         const call = up[method].bind(up) as (arg: any) => Promise<any>;
         (up as any)[method] = async (arg: any) => {
-          if (bootstrapping && hung) throw new UpstreamError(`${up.id} ${method}: skipped, it timed out`, "timeout");
+          if (bootstrapping && hung) {
+            skipped.set(up.id, (skipped.get(up.id) ?? 0) + 1);
+            throw new UpstreamError(`${up.id} ${method}: skipped, it timed out`, "timeout");
+          }
           try {
             return await call(arg);
           } catch (e) {
@@ -252,6 +256,9 @@ export class HybridNode {
       })
     );
     bootstrapping = false;
+    for (const [id, count] of skipped) {
+      ActiveLogger.warn(`Bootstrap: ${id} timed out; ${count} more request(s) to it were skipped`);
+    }
     const followed = [boot.upstream, ...sources.supernodes.filter((u) => u !== boot.upstream)];
 
     // Before the first item is applied. The streams pulled and contracts built

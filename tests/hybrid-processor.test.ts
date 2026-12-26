@@ -940,8 +940,8 @@ describe("Hybrid processor", function () {
       network(item);
       supernodes[0].down = true;
       supernodes[1].down = true;
-      // One of four is below 60%
-      expect(await attested(processor, signed[S], signed[`${S}:stream`])).to.equal(false);
+      // One of four is below 60%, and the ones that are down could still attest it
+      expect(await attested(processor, signed[S], signed[`${S}:stream`])).to.equal(undefined);
     });
 
     it("refuses a meta with no umid, a state with no id, and any state before bootstrap", async () => {

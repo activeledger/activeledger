@@ -27,7 +27,7 @@ import { ActiveLogger } from "@activeledger/activelogger";
 import { ActiveProtocol } from "@activeledger/activeprotocol";
 import { revPosition, spiConsensus } from "@activeledger/activesync";
 import type { NetworkBuild } from "./build";
-import { ContractBuilder, applyExecutionOptions } from "./contracts";
+import { ContractBuilder, applyExecutionOptions, isContractStream } from "./contracts";
 import { writeDivergence } from "./divergence";
 import { heldNewer, readDoc, splitRev, writeAtRev } from "./lookup";
 import type {
@@ -116,13 +116,15 @@ export class Processor implements ItemProcessor {
    * Is this stream state the one the network agreed? Its last transaction
    * (the meta's umid) must have a quorum of matching, signed commit
    * attestations whose revsOut holds exactly this document's hash.
+   * Undefined when that was not shown and a node did not answer.
    */
-  private async streamAttested(state: any, meta: any): Promise<boolean> {
+  private async streamAttested(state: any, meta: any): Promise<boolean | undefined> {
     const ctx = this.options.context();
     const umid = meta?.umid;
     if (!ctx || typeof umid !== "string" || !state?._id) return false;
     const { supernodes, attesters = [] } = this.sources();
     let umidDoc: any;
+    let silent = false;
     const attestations: ActiveDefinitions.ICommitAttestation[] = [];
     for (const up of [...supernodes, ...attesters]) {
       try {
@@ -131,13 +133,15 @@ export class Processor implements ItemProcessor {
         if (a) attestations.push(a);
       } catch {
         // Another supernode may answer
+        silent = true;
       }
       // Enough of them: one that does not answer is not waited for
       if (umidDoc?.umid?.$revs && this.attested(attestations, umidDoc, ctx).reached) break;
     }
-    if (!umidDoc?.umid?.$revs) return false;
+    const no = silent ? undefined : false;
+    if (!umidDoc?.umid?.$revs) return no;
     const q = this.attested(attestations, umidDoc, ctx);
-    if (!q.reached) return false;
+    if (!q.reached) return no;
     const agreed = q.agreed[0];
     return (
       docHash(umidDoc) === agreed.umidDocHash &&
@@ -299,7 +303,7 @@ export class Processor implements ItemProcessor {
         reasons.push("local :umid doc streams/events differ from the received doc");
         divergence = await this.diverge(item, "umid-doc-mismatch", tallied, localSummary.result, localSummary.revs);
       }
-      await this.finishCommitted(item, revsOut, result);
+      await this.finishCommitted(item, revsOut, true, result);
       return { ...outcome(umid, "saved", "yes", reasons), ...(divergence ? { divergence } : {}) };
     }
 
@@ -370,7 +374,7 @@ export class Processor implements ItemProcessor {
           },
         });
       }
-      await this.finishCommitted(item, revsOut, result, fetched.docs);
+      await this.finishCommitted(item, revsOut, true, result);
       return { ...outcome(umid, "adopted", "yes", []), warnings };
     }
 
@@ -383,7 +387,7 @@ export class Processor implements ItemProcessor {
       { ...local.result, adoptReasons: verdict.reasons },
       local.revs
     );
-    await this.finishCommitted(item, revsOut, undefined, fetched.docs);
+    await this.finishCommitted(item, revsOut, true);
     return { ...outcome(umid, "repaired", "yes", verdict.reasons), divergence };
   }
 
@@ -413,16 +417,20 @@ export class Processor implements ItemProcessor {
       return { ...outcome(umid, "dropped", "no", reasons), divergence };
     }
     const divergence = await this.diverge(item, kind, tallied, localResult, localRevs);
-    await this.finishCommitted(item, revsOut, undefined, spi.docs);
+    await this.finishCommitted(item, revsOut, q.reached);
     return { ...outcome(umid, "repaired", "yes", [`repaired by SPI (${kind})`]), divergence };
   }
 
-  /** Write the :umid doc, local volatile, contract files and events of a committed item */
+  /**
+   * Write the :umid doc, local volatile, contract files and events of a
+   * committed item. `proven`: running the item here gave the attested outputs,
+   * or a quorum attests them. One node's attestation is not enough to run code.
+   */
   private async finishCommitted(
     item: IFeedItem,
     revsOut: RevsOut,
-    result?: IExecutionResult,
-    written?: Docs
+    proven: boolean,
+    result?: IExecutionResult
   ): Promise<void> {
     await this.writeUmidDoc(item);
     if (result && result.volatile && Object.keys(result.volatile).length) {
@@ -430,14 +438,13 @@ export class Processor implements ItemProcessor {
       await this.data.bulkDocs(Object.values(clone(result.volatile)), { new_edits: true });
     }
     if (this.contracts) {
-      const ids = Object.keys(written ?? revsOut).filter((id) => !id.includes(":"));
       const docs: any[] = [];
-      for (const id of ids) {
+      for (const id of Object.keys(revsOut).filter((id) => !id.includes(":"))) {
         const doc = await readDoc(this.data, id);
-        // Only what the network signed or the repair chose: a copy refreshed
-        // since then is not verified
-        const chosen = written?.[id];
-        if (doc && (ActiveProtocol.matchesRevOut(doc, revsOut[id]) || (chosen && docHash(doc) === docHash(chosen)))) docs.push(doc);
+        if (!doc) continue;
+        if (proven && ActiveProtocol.matchesRevOut(doc, revsOut[id])) docs.push(doc);
+        // Any other copy is built only once its own attestations are checked
+        else if (isContractStream(doc)) await this.contracts.rebuild(doc);
       }
       await this.contracts.onWritten(docs);
     }

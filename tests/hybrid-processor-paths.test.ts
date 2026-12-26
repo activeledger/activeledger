@@ -405,16 +405,66 @@ describe("Hybrid processor - paths a mutation pass found unchecked", function ()
       expect(await get(D)).to.deep.equal(later[2]);
     });
 
-    it("builds a contract only from the attested copy, not one refreshed since", async () => {
-      const built: any[] = [];
-      (processor as any).contracts = { ensureFor: async () => undefined, onWritten: async (docs: any[]) => void built.push(...docs) };
-      const { item, signed } = build();
-      await store.data.bulkDocs([clone(signed[S])], { new_edits: true, force_rev: signed[S]._rev } as any);
-      await (processor as any).finishCommitted(item, item.revsOut);
-      expect(built).to.deep.equal([signed[S]]);
-      await store.data.bulkDocs([clone(later[0])], { new_edits: true, force_rev: later[0]._rev } as any);
-      await (processor as any).finishCommitted(item, item.revsOut);
-      expect(built).to.have.length(1);
+    describe("contract code", () => {
+      const K = "k1";
+      const contract = (rev?: string) => ({ _id: K, ...(rev ? { _rev: rev } : {}), namespace: "ns", contract: { "0.0.1": "x" }, compiled: { "0.0.1": "y" } });
+      let trusted: any[];
+      let checked: any[];
+      /** An item whose attested outputs include a contract, repaired after a local no */
+      const repaired = async (quorum: boolean, served?: any[]) => {
+        trusted = [];
+        checked = [];
+        (processor as any).contracts = {
+          ensureFor: async () => undefined,
+          onWritten: async (docs: any[]) => void trusted.push(...docs),
+          rebuild: async (doc: any) => void checked.push(doc),
+        };
+        const umid = `k${++seq}`;
+        const docs: any = { ...signedDocs(umid, 2), [K]: stored(contract(), 1) };
+        const { item, signed } = build({ umid, docs });
+        if (quorum) item.attestations = [attest(nodes[1], item), attest(nodes[2], item)];
+        supernodes[0] = new FakeUpstream("sn1", served ?? Object.values(signed));
+        execute = async () => result({ vote: false, committed: false, error: "no" });
+        const out = await processor.apply(item, from());
+        expect(out.action, out.reasons.join()).to.equal("repaired");
+        return signed;
+      };
+
+      it("is not decided when a node that was asked does not answer", async () => {
+        const { item, signed, umid } = build();
+        const sn = (id: string, a?: any) => {
+          const up = new FakeUpstream(id);
+          up.umids.set(umid, item.umidDoc);
+          if (a) up.attestations.set(umid, a);
+          return up;
+        };
+        const ask = () => (processor as any).streamAttested(signed[S], signed[`${S}:stream`]);
+        supernodes = [sn("a", attest(nodes[0], item)), sn("b"), sn("c")];
+        expect(await ask()).to.equal(false);
+        supernodes[2].down = true;
+        expect(await ask()).to.equal(undefined);
+        supernodes = nodes.slice(0, 3).map((n, i) => sn(`n${i}`, attest(n, item)));
+        expect(await ask()).to.equal(true);
+      });
+
+      it("is trusted from a repair that a quorum attests", async () => {
+        const signed = await repaired(true);
+        expect(trusted).to.deep.include(signed[K]);
+        expect(checked).to.deep.equal([]);
+      });
+
+      it("is checked, not trusted, after a repair that only one node attests", async () => {
+        const signed = await repaired(false);
+        expect(trusted).to.deep.equal([]);
+        expect(checked).to.deep.equal([signed[K]]);
+      });
+
+      it("is checked, not trusted, at a later revision than the attested one", async () => {
+        const newer = contract("5-kkkk5555");
+        await repaired(true, [later[0], later[1], newer]);
+        expect(trusted).to.deep.equal([]);
+        expect(checked).to.deep.equal([newer]);
+      });
     });
 
     it("still records a refused item whose streams did not move", async () => {
