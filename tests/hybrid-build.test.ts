@@ -150,7 +150,7 @@ describe("NetworkBuild: the build a hybrid runs at", () => {
     }
   });
 
-  describe("going down needs more than half of all the nodes of the setup stream", () => {
+  describe("leaving hybrid.json's level needs more than half of all the nodes of the setup stream", () => {
     it("from hybrid.json's level: one of three, or two of five, that are all that answer do not", async () => {
       await started([node("a", 51350), node("b", "down"), node("c")], { configured: 51360 });
       expect(level()).to.equal(51360);
@@ -162,33 +162,57 @@ describe("NetworkBuild: the build a hybrid runs at", () => {
       expect(level()).to.equal(51350);
     });
 
-    it("from the level in use: until enough name it", async () => {
-      // Followed up on the word of one, the others silent
-      const nodes = [node("a", 51370), node("b", "down"), node("c", "down")];
-      const b = await started(nodes);
-      expect(level()).to.equal(51370);
-      nodes[0].build = 51360;
-      await b.heard(nodes[0].says());
-      expect(level()).to.equal(51370);
-      nodes[1].build = 51360;
-      time += 60_000;
-      await b.heard(nodes[0].says());
-      expect(level()).to.equal(51360);
-    });
-
     it("half is not more than half", async () => {
       await started([node("a", 51350), node("b", "down")], { configured: 51360 });
       expect(level()).to.equal(51360);
     });
   });
 
-  it("goes up on the word of the one supernode it reaches, over hybrid.json as well", async () => {
-    const nodes = [node("a", 51360), node("b", "down"), node("c", "down")];
-    const b = await started(nodes, { configured: 51350 });
-    expect(level()).to.equal(51360);
+  it("an agreed level outlives its statements: one node cannot move it when the others are long silent", async () => {
+    const nodes = ["a", "b", "c", "d", "e"].map((id) => node(id, 51360));
+    const b = await started(nodes);
+    for (const n of nodes.slice(1)) n.build = "down";
+    time += 2 * 60 * 60_000;
+    for (const odd of [60000, 40300]) {
+      nodes[0].build = odd;
+      time += 60_000;
+      await b.heard(nodes[0].says());
+      expect(level(), `${odd}`).to.equal(51360);
+      expect(warnings[warnings.length - 1]).to.contain(`${odd} by 1, of 5 nodes`).and.contain("more than half of all 5 nodes");
+    }
+    // More than half of all move it, up as well as down
+    nodes[1].build = nodes[2].build = 51370;
     nodes[0].build = 51370;
+    time += 60_000;
     await b.heard(nodes[0].says());
     expect(level()).to.equal(51370);
+    nodes[0].build = nodes[1].build = nodes[2].build = 51350;
+    time += 60_000;
+    await b.heard(nodes[0].says());
+    expect(level()).to.equal(51350);
+  });
+
+  it("hybrid.json's level holds against the only node it reaches, above it as well", async () => {
+    const nodes = [node("a", 60000), node("b", "down"), node("c", "down")];
+    const b = await started(nodes, { configured: 51360 });
+    expect(level()).to.equal(51360);
+    expect(warnings).to.have.length(1);
+    expect(warnings[0]).to.contain("60000 by 1, of 3 nodes").and.contain("hybrid.json");
+    nodes[1].build = 60000;
+    time += 60_000;
+    await b.heard(nodes[0].says());
+    expect(level()).to.equal(60000);
+  });
+
+  it("without an agreed level follows the one supernode it reaches, up and down", async () => {
+    const nodes = [node("a", 51360), node("b", "down"), node("c")];
+    const b = await started(nodes);
+    for (const next of [51370, 51350]) {
+      nodes[0].build = next;
+      time += 1;
+      await b.heard(nodes[0].says());
+      expect(level()).to.equal(next);
+    }
   });
 
   it("remembers what a node named while it does not answer", async () => {
@@ -371,15 +395,14 @@ describe("NetworkBuild: the build a hybrid runs at", () => {
   });
 
   it("a supernode that names no level any more stops counting after an hour, and moves nothing itself", async () => {
-    const nodes = [node("a", 51360), node("b", 51360), node("c", 51360)];
+    // Two of five: provisional, so what counts shows in the level
+    const nodes = [node("a", 51360), node("b", 51360), node("c", "down"), node("d", "down"), node("e", "down")];
     const b = await started(nodes);
-    nodes[1].build = nodes[2].build = undefined;
+    nodes[1].build = undefined;
     nodes[0].build = 51370;
     time += 60_000;
     await b.heard(nodes[0].says());
-    expect(level(), "the two still count").to.equal(51360);
-    await b.heard(undefined);
-    expect(level()).to.equal(51360);
+    expect(level(), "the other still counts").to.equal(51360);
     time += 60 * 60_000;
     await b.heard(nodes[0].says());
     expect(level()).to.equal(51370);

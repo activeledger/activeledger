@@ -218,9 +218,9 @@ export class HybridNode {
 
     // A quorum of attestations needs more than the one supernode this node
     // follows. The setup stream names every supernode, and a registered key is
-    // accepted by all of them. They are asked for attestations and umid
-    // documents only: both are checked against signatures and hashes whoever
-    // serves them. They never serve stream content, tips or the feed, and the
+    // accepted by all of them. They are asked for attestations, umid
+    // documents and their build only: all are checked against signatures and
+    // hashes whoever serves them. They never serve stream content, tips or the feed, and the
     // plain-http connection to them is therefore not what the trust rests on.
     const known = new Set(sources.supernodes.map((u) => u.id));
     const followed = [boot.upstream, ...sources.supernodes.filter((u) => u !== boot.upstream)];

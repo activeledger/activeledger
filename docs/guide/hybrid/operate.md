@@ -195,24 +195,35 @@ log has a line each time it changes.
   by its signature. A statement signed more than five minutes from the
   hybrid's clock does not count, and the log says so. A node that names none
   for an hour (down, or back on an older release) stops counting.
-- It goes up to a level that more than half of the nodes that have named one
-  name. A hybrid that reaches one supernode follows that one. If that
-  supernode's `build` was wrong, correct it, then restart the hybrid. The log
-  says how many of the nodes named the level (`named by 1 of 5 nodes`).
-- It goes down, from the level in use or from `build` in `hybrid.json`, only
-  when more than half of all the nodes in the setup name the lower level. To
-  take it down yourself, set `build` in `hybrid.json` to that level and restart
-  the hybrid. A hybrid without `build` starts at what the supernodes that
-  answer name.
-- Otherwise it stays at the level it has and logs what was named. At a start
-  without `build` in `hybrid.json`, it takes the level of the supernode it follows.
+- When more than half of all the nodes in the setup name a level, the hybrid
+  takes it, up or down.
+- After that, or when `build` is set in `hybrid.json`, it leaves the level only
+  for another that more than half of all the nodes name. Until then it stays
+  and logs what was named.
+- Before that, and without `build` in `hybrid.json`, the level is provisional:
+  the hybrid follows what most of the nodes it has heard name, up or down, so
+  one that reaches a single supernode follows that one. The log says how many
+  named the level (`named by 1 of 5 nodes`). Without a majority it stays, or at
+  a start takes the level of the supernode it follows.
+
+This has two costs:
+
+- A hybrid that agreed on a level and has since lost sight of most of the nodes
+  does not follow a raise. Restart it, and it takes what the nodes it reaches
+  name.
+- `build` in `hybrid.json` holds until more than half of all the nodes have
+  named another level, also when the hybrid can only ever reach fewer. Such a
+  hybrid follows a raise only when you change or remove the key and restart it.
+
+Also:
+
 - When the network's `build` is raised, a running hybrid follows without a
   restart: within about 10 seconds of the last supernode it needs, or about a
   minute when they are raised some time apart. Transactions it is running
   finish at the old level first.
 - `build` in `hybrid.json` is for supernodes that do not name theirs. When
-  they do and it differs, theirs is used by the rules above, and the log says so. Remove it once
-  every supernode is upgraded.
+  more than half of all the nodes name another, theirs is used, and the log
+  says so. Remove it once every supernode is upgraded.
 
 A transaction that was committed at the old level and reaches the hybrid after
 the change, or the other way round, can leave a divergence record. The hybrid's

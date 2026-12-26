@@ -43,9 +43,8 @@
 - **Hybrids run at the network's `build` level.** A hybrid always ran at `40300`. On a network above it, the hybrid recorded
   a divergence for each new stream (from `51000`), and from `51103` worked out another `$umid` than the network's, so
   its `$relay` was not recorded and it did not keep the transactions it relayed past its window. Supernodes now send
-  their signed `build` with `/h/bootstrap`, `/h/head` and the feed's heartbeat. The hybrid uses what most of them name,
-  goes down only when more than half of all the network's nodes name the lower level, follows a change without a
-  restart, and shows it as `build` in `/health`. For supernodes on an older release, set the new
+  their signed `build` with `/h/bootstrap`, `/h/head` and the feed's heartbeat. The hybrid uses the level that more
+  than half of all the network's nodes name, or most of those it hears until then, follows a change without a restart, and shows it as `build` in `/health`. For supernodes on an older release, set the new
   `build` in `hybrid.json`. See [Upgrading](docs/guide/operate/upgrading.md#hybrids).
 - A supernode logs a warning, at most once in ten minutes for each hybrid, when it drops a `$relay` whose signature is not
   over the transaction's id.

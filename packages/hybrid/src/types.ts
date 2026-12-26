@@ -70,8 +70,8 @@ export interface Sources {
   peers: Upstream[];
   /**
    * Other supernodes named by the setup stream. They are asked only for
-   * attestations and umid documents, which are signature- and hash-checked
-   * whoever serves them; never for stream content, tips or absence.
+   * attestations, umid documents and their build, which are signature- and
+   * hash-checked whoever serves them; never for stream content, tips or absence.
    */
   attesters?: Upstream[];
 }

@@ -225,6 +225,7 @@ export class HybridApi {
   /** How long one signed statement of this node's build is sent */
   public static readonly BUILD_TTL_MS = 5_000;
   private said?: ActiveDefinitions.IBuildStatement;
+  private signFailed = false;
 
   /**
    * This node's `build`, signed, sent as minVersion is: a hybrid runs
@@ -233,8 +234,15 @@ export class HybridApi {
   public build(): ActiveDefinitions.IBuildStatement | undefined {
     const level = ActiveOptions.get<number>("build", 0);
     const time = (this.deps.now ?? Date.now)();
-    if (this.said?.level !== level || time - this.said.time >= HybridApi.BUILD_TTL_MS) {
-      const sig = this.deps.sign?.(ActiveCrypto.buildDigest(this.deps.setupStreamId(), level, time));
+    if (this.said?.level !== level || Math.abs(time - this.said.time) >= HybridApi.BUILD_TTL_MS) {
+      let sig: string | undefined;
+      try {
+        sig = this.deps.sign?.(ActiveCrypto.buildDigest(this.deps.setupStreamId(), level, time));
+      } catch (e) {
+        // The rest of the answer or heartbeat is still good without it
+        if (!this.signFailed) ActiveLogger.error(e, "Could not sign this node's build for hybrids; it is not sent");
+        this.signFailed = true;
+      }
       this.said = sig ? { level, time, sig } : undefined;
     }
     return this.said;

@@ -71,16 +71,15 @@ export interface NetworkBuildStart {
  * the ledger, so each signs its own, and only a statement signed by a node of
  * the setup stream counts, once for each node.
  *
- *  - Up: more than half of the nodes that have named a level name this one. A
- *    hybrid that reaches one supernode can so follow it. If that node is
- *    wrong, the log says how few named the level, and once it is corrected a
- *    restart starts from what the nodes name then.
- *  - Down, from the level in use or from `build` in hybrid.json: more than
- *    half of all the nodes of the setup stream name it. Or the operator sets
- *    `build` and restarts.
- *  - Otherwise the level stays. A start with no level to stay at takes the one
- *    of the supernode followed, whose attestations the hybrid's results are
- *    compared with, or the lowest one named.
+ *  1. More than half of all the nodes of the setup stream name a level: it is
+ *     taken, up or down, and is agreed.
+ *  2. Otherwise a level that was agreed, or is from hybrid.json, stays. It
+ *     does not lapse with the statements it came from.
+ *  3. Otherwise the level is provisional: it follows what more than half of the
+ *     nodes that have named one name, up or down, so a hybrid that reaches one
+ *     supernode can follow it. Without such a majority it stays, or at a start
+ *     is that of the supernode followed, whose attestations the hybrid's
+ *     results are compared with, or else the lowest one named.
  */
 export class NetworkBuild {
   /** The last statement of each node of the setup stream, by its public key */
@@ -92,6 +91,8 @@ export class NetworkBuild {
   private basis = "";
   /** The level to stay at: from hybrid.json, then the last one decided on */
   private known?: number;
+  /** Only more than half of all nodes move `known`: they agreed on it, or it is from hybrid.json */
+  private agreed: boolean;
   private asked = 0;
   private asking?: Promise<void>;
   private active = 0;
@@ -101,6 +102,7 @@ export class NetworkBuild {
 
   constructor(private readonly options: NetworkBuildOptions = {}) {
     this.known = options.configured;
+    this.agreed = options.configured !== undefined;
   }
 
   /** The level in use */
@@ -207,22 +209,25 @@ export class NetworkBuild {
     const count = (level: number) => votes.filter((v) => v === level).length;
     const size = this.from?.verify.networkSize ?? 0;
     const named = votes.find((v) => count(v) * 2 > votes.length);
-    const lowers = named !== undefined && this.known !== undefined && named < this.known;
-    const agreed = lowers && !(count(named) * 2 > size) ? undefined : named;
-    const level = agreed ?? this.known ?? this.followed ?? (votes.length ? Math.min(...votes) : undefined);
+    const most = named !== undefined && count(named) * 2 > size;
+    if (most) this.agreed = true;
+    const level =
+      most || !this.agreed
+        ? named ?? this.known ?? this.followed ?? (votes.length ? Math.min(...votes) : undefined)
+        : this.known;
 
     if (votes.some((v) => v !== level)) {
       const tally = [...new Set(votes)].sort((a, b) => a - b).map((v) => `${v} by ${count(v)}`).join(", ");
       this.warnOnce(
         `Not every supernode names build ${level}, which this hybrid uses (named: ${tally}, of ${size} nodes). ` +
-          (lowers && agreed === undefined
-            ? `It goes down only when more than half of all ${size} nodes name the lower one, or when "build" in hybrid.json is set to it and the hybrid restarted`
+          (this.agreed && !most
+            ? `It changes when more than half of all ${size} nodes name another. If this level is wrong, correct or remove "build" in hybrid.json and restart the hybrid`
             : `Set the same "build" on every supernode`)
       );
     }
     const { configured } = this.options;
-    if (configured !== undefined && agreed !== undefined && configured !== agreed) {
-      this.warnOnce(`hybrid.json has build ${configured} but the supernodes run at ${agreed}; using ${agreed}. Update "build" in hybrid.json or remove it`);
+    if (configured !== undefined && most && configured !== named) {
+      this.warnOnce(`hybrid.json has build ${configured} but the supernodes run at ${named}; using ${named}. Update "build" in hybrid.json or remove it`);
     }
     this.known = level;
     this.basis = level === undefined ? "named by none" : `named by ${count(level)} of ${size} nodes`;
