@@ -582,6 +582,48 @@ describe("Node agent config changes", () => {
       expect(audit().filter((e) => e.action === "config.view")).to.have.length(1);
     });
 
+    it("names the nodes in Connections for every owner, with their addresses for the config role only, and marks this node", async () => {
+      await invite("raj", ["read"]);
+      const ref = (h: string) => ActiveCrypto.Hash.getHash(`${h}5260`, "sha1");
+      const neighbours = Object.fromEntries(["10.0.0.11", "10.0.0.12", "10.0.0.13"].map((h) => [ref(h), { isHome: true, peer: h.endsWith("11") ? undefined : { version: "5.20.0", build: 51360 } }]));
+      const status = { status: 4, reference: ref("10.0.0.11"), node: { version: "5.20.2", build: 51360 }, neighbourhood: { neighbours } };
+      (agent.collect as any).node = { get: async () => status, readAt: Date.now() };
+      const s = JSON.parse(fs.readFileSync(at("owner/config.state.json"), "utf8"));
+      s.neighbours[0].name = "York";
+      s.neighbours[1].name = "old 10.0.0.12";
+      fs.writeFileSync(at("owner/config.state.json"), JSON.stringify(s));
+      const rows = async (who: string) => (await call("/o/connections", who)).body.neighbours;
+      const raj = await rows("raj");
+      expect(raj.map((n: any) => [n.self, n.name, n.version])).to.deep.equal([[true, "York", "5.20.2"], [false, null, "5.20.0"], [false, null, "5.20.0"]]);
+      expect(JSON.stringify(raj)).to.not.match(/10\.0\.0\./);
+      expect(audit().filter((e) => e.action === "config.view")).to.have.length(0);
+      for (let i = 0; i < 2; i++) expect((await rows("ann")).map((n: any) => [n.name, n.address])).to.deep.equal([["York", "10.0.0.11:5260"], ["old 10.0.0.12", "10.0.0.12:5260"], [null, "10.0.0.13:5260"]]);
+      // One entry for the session's first look, here or on the Network tab
+      expect(audit().filter((e) => e.action === "config.view").map((e) => [e.owner.label, e.request.path])).to.deep.equal([["Ann", "/o/connections"]]);
+      await view();
+      expect(audit().filter((e) => e.action === "config.view")).to.have.length(1);
+      // A node that has not said what it lists: the references, as before
+      fs.rmSync(at("owner/config.state.json"));
+      expect((await rows("ann")).map((n: any) => [n.name, n.address])).to.deep.equal([[null, undefined], [null, undefined], [null, undefined]]);
+    });
+
+    it("gives an owner's passkeys with what the host needs to pin them, as the approver-pin command prints it", async () => {
+      const r = (await call("/o/owners", "ann")).body;
+      expect(r.passkeysCopy).to.equal(at("agent-share/passkeys.json"));
+      const store = new PasskeyStore(at("agent-share/passkeys.json"));
+      store.reload();
+      const c = store.owners()[0].credentials[0];
+      expect(r.owners[0].credentials).to.have.length(1);
+      expect(r.owners[0].credentials[0]).to.include({ id: c.id, publicKeyHash: ActiveCrypto.keyHash(c.publicPem), created: c.created });
+      // The owners role is enough: no config role is needed for it
+      await invite("olga", ["read", "owners"]);
+      const olga = (await call("/o/owners", "olga")).body;
+      expect(olga.owners.find((o: any) => o.label === r.owners[0].label).credentials[0].publicKeyHash).to.equal(ActiveCrypto.keyHash(c.publicPem));
+      expect(olga.passkeysCopy).to.equal(r.passkeysCopy);
+      config.configChanges = "";
+      expect((await call("/o/owners", "ann")).body.passkeysCopy).to.equal(null);
+    });
+
     it("takes up a refusal and changes made on the host, each once, and a bounded number of them", async () => {
       const { id } = (await propose([DEBUG])).body;
       await approve("ann", { action: "config.change", target: id });

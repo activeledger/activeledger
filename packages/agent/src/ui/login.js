@@ -334,7 +334,12 @@ const refreshApprovals = async () => {
   const list = r.status === 200 ? r.body : null;
   const open = (list?.approvals || []).filter((a) => a.state === "pending" || a.state === "approved");
   const testable = sessionMode && hasRole("approve") && (list?.actions || []).some((a) => a.action === "test-noop");
-  $("approvals-card").hidden = !open.length && !testable;
+  // Said about a change that has since left the list: kept until the next read
+  if (!approvalsSaid && !open.length) $("approvals-msg").textContent = "";
+  $("approvals-card").hidden = !open.length && !testable && !$("approvals-msg").textContent;
+  $("approvals-count").hidden = !open.length;
+  $("approvals-count").textContent = open.length || "";
+  $("approvals-count").title = `${open.length} waiting under Approvals`;
   $("approvals-test").hidden = !testable;
   $("approvals").innerHTML = open.length
     ? open.map((a) => {
@@ -376,9 +381,12 @@ document.addEventListener("click", async (e) => {
     const ok = r.status === 200 || (viaUpdater && r.status === 202);
     const u = r.body && r.body.updater;
     const cancelled = !u || !u.used ? "Cancelled." : u.runCancelled ? `Cancelled. The updater had started run ${u.runId}; it stops before apply.` : u.runId ? `Cancelled, but the updater's run ${u.runId} has reached apply: it finishes or rolls back on its own.` : "Cancelled, but the updater had already used this approval: see the Updates tab.";
-    // An invite's code is shown once, in the Owners card
-    if (ok && r.body.inviteCode) showInvite(r.body.inviteCode, r.body.inviteExpiresAt);
-    $("approvals-msg").textContent = ok ? (r.body.inviteCode ? "Invite made: its code is in the Owners card, shown once." : viaUpdater ? "Started: see the Updates tab." : apply ? "Done." : cancelled) : r.body.error;
+    // An invite's code is shown once, on the Owners tab
+    if (ok && r.body.inviteCode) {
+      showView("owners");
+      showInvite(r.body.inviteCode, r.body.inviteExpiresAt);
+    }
+    $("approvals-msg").textContent = ok ? (r.body.inviteCode ? "Invite made: its code is on the Owners tab, shown once." : viaUpdater ? "Started: see the Updates tab." : apply ? "Done." : cancelled) : r.body.error;
     approvalsSaid = true;
     if (ok && apply) refreshOwners().catch(() => {});
   }

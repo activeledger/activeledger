@@ -129,6 +129,9 @@ const error = (status: number, message: string): Reply => ({ status, body: { err
 const isObject = (v: unknown): v is Record<string, any> => !!v && typeof v === "object" && !Array.isArray(v);
 const at = (n: Address): string => `${n.host}:${n.port}`;
 
+/** The node names a neighbour by the hash of its address */
+const referenceOf = (n: Address): string => ActiveCrypto.Hash.getHash(`${n.host}${n.port}`, "sha1");
+
 /** The least number of yes votes that reaches the percentage, as the node counts it */
 export const votesFor = (nodes: number, percent: number): number => {
   for (let votes = 1; votes < nodes; votes++) if ((votes / nodes) * 100 >= percent) return votes;
@@ -317,6 +320,18 @@ export class ConfigChanges {
       this.stored.changes.splice(this.stored.changes.indexOf(c), 1);
       this.audit.append({ owner: { label: c.by.label, keyHash: c.by.keyHash }, action: "config.propose", result: "cancelled", detail: `${c.change.id}, a draft` });
     }
+  }
+
+  /** The nodes the node lists, by the reference its status names each with (the hash of its address); empty when it has not said */
+  public listed(): Map<string, { name?: string; address: string; namesAddress: boolean }> {
+    const state = this.state();
+    if (typeof state === "string") return new Map();
+    return new Map(
+      state.neighbours.filter(isObject).map((n) => {
+        const name = typeof n.name === "string" ? n.name.slice(0, 64) : undefined;
+        return [referenceOf(n as Address), { name, address: at(n as Address), namesAddress: !!name && (name.includes(n.host) || /\d+(\.\d+){3}/.test(name)) }];
+      })
+    );
   }
 
   /** What an approval by this owner is bound to; a string says why there is none. Counts only: every owner sees it */
@@ -615,8 +630,7 @@ export class ConfigChanges {
       settings: Object.fromEntries(PROPOSED_SETTINGS.map((k) => [k, state.settings[k] ?? null])),
       quorum: state.asserted ? null : votes(nodesAfter(state, [])),
       neighbours: state.neighbours.map((n) => {
-        // The node names a neighbour by the hash of its address
-        const connection = known?.[ActiveCrypto.Hash.getHash(`${n.host}${n.port}`, "sha1")];
+        const connection = known?.[referenceOf(n)];
         return { ...n, home: n.self || !connection ? null : !!connection.isHome, connection: connection?.state ?? null };
       }),
       nodeDir: path.resolve(this.config.nodeDir),

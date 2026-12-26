@@ -6,8 +6,18 @@
 - **The dashboard shows which node it is**: in the header, the browser's tab, the sign-in page and every approval. The
   installers write the wizard's node name to `agent.json` as `name`; anyone who can open the page sees it.
   Without one the page shows the host's name, to signed-in owners only.
+- **Owners tab**: the owners, their roles and invites, and the audit log, which were on **Status**. Each passkey is shown
+  with its id, its key hash, when it was added and last used, and the `activeagent approver-pin` command for the host.
+- The audit log leaves out owners' reads until you ask for them, names actions in words, gives the date when it is not
+  today, and goes back with **Older**. `GET /o/audit` takes `events=1` and `before`.
 
 ### Changed
+- **Status** starts with the changes waiting for approval, and the tab shows how many on every tab. It has four main
+  tiles, coloured only when something needs attention, and one list for the rest.
+- **Network** takes the place of **Entry** and **Nodes**, and holds the config. A kept address of either opens it. A
+  setting says when a change to it is waiting.
+- Connections marks this node with its version and shows the other nodes by name when they have one, and by address to
+  owners with the `config` role.
 - The install wizard asks where you will open the dashboard. For other devices it uses the node's private address with
   HTTPS, where the default was an address only the host could reach. `127.0.0.1` with HTTPS, for a proxy, gives a warning.
 - The install wizard checks each field when you leave it, says what is wrong in a sentence, and shows your answers so

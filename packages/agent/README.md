@@ -10,15 +10,16 @@ is healthy, what it is doing and what it holds, without a shell on the host.
 
 ## What it shows
 
-- **Status**: up or down, version and build, role, neighbours, sync, store sizes, memory, disk, restarts, a log
-  summary, a fingerprint of the config and the audit log.
+- **Status**: changes waiting for approval, up or down, version and build, role, the other nodes, store sizes, memory,
+  disk, restarts and a log summary.
 - **Live**: what the node writes as it happens, grouped by transaction.
 - **Explorer**: a read-only view of the node's own databases.
-- **Entry**: this node's neighbourhood entry, to add it to another node.
-- **Nodes**: the neighbours and a few settings, and the changes owners propose and approve. A person on the host applies
-  them with `activeledger config apply`; see "Config changes" below.
+- **Network**: the node's config, its neighbourhood entry to add it to another node, the neighbours and a few settings,
+  and the changes owners propose and approve. A person on the host applies them with `activeledger config apply`; see
+  "Config changes" below.
 - **Updates**: the running and offered releases and the steps of an update, when the updater
   ([`@activeledger/activeupdate`](https://www.npmjs.com/package/@activeledger/activeupdate)) is installed.
+- **Owners**: the owners with their roles, passkeys and invites, and the audit log.
 
 ## Why it is a separate program
 
@@ -433,25 +434,25 @@ All routes return `asOf`, the time of the answer. Routes that read through a cac
 | `/o/windows` | the action windows in the agent config, and the break-glass file | per request |
 | `/o/status`, `/o/version` | node `GET /a/status` on loopback (the node's key is dropped) | 5 s cache |
 | `/o/role` | the public config | per request (small file) |
-| `/o/connections` | node `GET /a/status`: neighbour reference, home, state, reason, P2P, version and build from their hello | 5 s cache |
+| `/o/connections` | node `GET /a/status`: neighbour reference, home, state, reason, P2P, version and build from their hello; whether it is this node, its name, and its address for owners with `config` | 5 s cache |
 | `/o/transactions` | node `GET /a/status`: pending, and committed and failed per minute over the last hour, as seen by this node (transactions with a pending entry on this node) | 5 s cache |
 | `/o/sync` | node `GET /a/locks` (counts and oldest queue age only) and SPI and catch-up mentions in the log | 5 s and 10 s caches |
 | `/o/store` | store `GET /<db>` on its loopback port for the node's three databases: size, and the document count when the store reports one (the self-hosted store does not: shown as unknown) | 5 min cache (size walks the folder) |
 | `/o/resources` | `os`, `/proc/meminfo`, `/proc/<pid>/status` for the pids in `.PID`, `statfs` of the node folder, restarts from `.STATS` | per request; never touches the node |
 | `/o/config` | the public config: fingerprint and reduced fields | per request |
 | `/o/logs/summary` | the last `logTailBytes` of the log file: counts by level, error code and known message; never line text | 10 s cache |
-| `/o/audit?after=&limit=` | the audit log, with the chain check from the last checkpoint; client addresses in full only for owners with `owners`, otherwise with their end hidden (`addressesRedacted: true`, `verifiedBy: "agent"`) and without `hash`, `prev`, `chain.head` or `chain.first`, which would let the hidden part be recovered by trying each value: the agent's chain check only | per request (new lines only) |
+| `/o/audit?after=&before=&events=1&limit=` | the audit log (`before`: the entries older than that sequence number, with `next` to go on from; `events=1`: without reads), with the chain check from the last checkpoint; client addresses in full only for owners with `owners`, otherwise with their end hidden (`addressesRedacted: true`, `verifiedBy: "agent"`) and without `hash`, `prev`, `chain.head` or `chain.first`, which would let the hidden part be recovered by trying each value: the agent's chain check only | per request (new lines only) |
 | `/o/live` | store `GET /<events db>/events?also=umid,fail,resent` on its loopback port (node mode: the node's `_live` view, polled every 2 s), live only, reduced to summaries (below) | one upstream while at least one viewer watches; streamed |
 | `/o/db/...` | store reads on its loopback port, allow-listed (below); the explorer view | per request, capped |
 | `/o/entry` | the public config: this node's own neighbourhood entry (`entry` role) | on a tap; every copy is written to the audit log |
 | `/o/neighbours` | `owner/config.state.json`, the node's status and the changes held (`config` role): addresses, key hashes, settings | per request; each session's first look is in the audit log |
-| `/o/owners` | the passkey store, the owners file and open invites (`owners` role): labels, key hashes, roles, confirmation, last sign-in since the agent started with the address redacted; never a code, hash of a code, public key or full address | per request |
+| `/o/owners` | the passkey store, the owners file and open invites (`owners` role): labels, key hashes, roles, confirmation, last sign-in since the agent started with the address redacted, and each passkey's id, key hash and times; never a code, hash of a code, public key or full address | per request |
 
 The node's local status details (version, quorum, pending, transaction counts) are given only to a caller on the node's machine, and only with the admin token when `security.adminToken` is set. The agent does not hold that token, so on such a node it shows the reduced status.
 
 ## Page views
 
-The page has five tabs: Status, Live, Explorer, Entry and Updates (shown when `updater` is set). Below 900 px the tab bar sits along the bottom of the screen.
+The page has six tabs: Status, Live, Explorer, Network, Updates and Owners. Below 900 px the tab bar sits along the bottom of the screen.
 
 ### Live
 

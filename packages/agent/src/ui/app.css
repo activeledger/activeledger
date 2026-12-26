@@ -71,17 +71,17 @@ main { padding: 18px 20px 40px; max-width: 1280px; margin: 0 auto; outline: 0; }
 .card > .bar { padding: 12px 18px 0; margin-bottom: 10px; }
 .card > .bar h2 { font-size: 16px; }
 .card.pad > h2 { padding: 0; }
-.tiles { list-style: none; padding: 0; margin: 0 0 16px; display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px; }
+.tiles { list-style: none; padding: 0; margin: 0 0 16px; display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
 .tile { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; min-height: 96px; container-type: inline-size; min-width: 0; }
 .tile .label { font-size: 13px; color: var(--muted); }
 /* Values wrap between words only, and shrink with a narrow tile so a word such as "Supernode" stays whole */
 .tile .value { font-size: clamp(17px, 15.5cqi, 26px); font-weight: 650; letter-spacing: -.02em; margin: 2px 0; overflow-wrap: normal; word-break: keep-all; hyphens: none; }
 .tile .note { font-size: 13px; color: var(--muted); }
 .tile.ok .value { color: var(--ok); } .tile.warn .value { color: var(--warn); } .tile.bad .value { color: var(--bad); }
-/* Connections across the top; Store and Logs beside the taller Config */
-.grid2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; grid-template-areas: "conn conn" "store cfg" "logs cfg"; align-items: start; margin-bottom: 16px; }
+/* Connections across the top; Store and Logs beside this node's list */
+.grid2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; grid-template-areas: "conn conn" "node store" "node logs"; align-items: start; margin-bottom: 16px; }
 .grid2 > .card { margin-bottom: 0; }
-.a-conn { grid-area: conn; } .a-store { grid-area: store; } .a-cfg { grid-area: cfg; align-self: stretch; } .a-logs { grid-area: logs; }
+.a-conn { grid-area: conn; } .a-store { grid-area: store; } .a-node { grid-area: node; align-self: stretch; } .a-logs { grid-area: logs; }
 /* Holds its hidden column labels (.sr), so they do not widen the page */
 .scroll { overflow-x: auto; position: relative; }
 table { width: 100%; border-collapse: collapse; }
@@ -106,7 +106,7 @@ pre.box { background: var(--bg); border: 1px solid var(--line); border-radius: 8
 .row { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0; }
 .err { color: var(--bad); }
 @media (max-width: 900px) {
-  .grid2 { grid-template-columns: minmax(0, 1fr); grid-template-areas: "conn" "store" "cfg" "logs"; }
+  .grid2 { grid-template-columns: minmax(0, 1fr); grid-template-areas: "conn" "node" "store" "logs"; }
   header { padding: 8px 12px; }
   main { padding: 14px 12px 40px; }
 }
@@ -150,6 +150,16 @@ table.early td { white-space: normal; }
 .tabs button:hover { color: var(--ink); }
 .tabs button[aria-current="page"] { background: var(--soft); color: var(--ink); font-weight: 600; }
 .tabs .ico { font-size: 16px; line-height: 1; }
+/* How many approvals wait, on the Status tab */
+.badge { min-width: 20px; padding: 0 6px; border-radius: 99px; background: var(--accent); color: var(--accent-ink); font-size: 12px; line-height: 20px; font-weight: 650; text-align: center; }
+.badge[hidden] { display: none; }
+#audit-warn p { margin: 0 0 10px; }
+td .small, td .row { margin: 0; }
+#cfg-h { scroll-margin-top: 90px; }
+#cfg-line { margin-top: 12px; }
+#cfg-line a { display: inline-block; padding: 4px 0; }
+.pad-x { padding: 0 18px; align-items: center; }
+.pad-x .small { margin: 0; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 12px; }
 .bar h2 { font-size: 18px; margin: 0; letter-spacing: -.01em; }
@@ -193,6 +203,8 @@ dialog::backdrop { background: #0007; }
   .tabs { position: fixed; top: auto; bottom: 0; left: 0; right: 0; margin: 0; gap: 0; background: var(--panel); border-top: 1px solid var(--line); justify-content: space-around; padding: 4px 4px calc(4px + env(safe-area-inset-bottom)); z-index: 6; }
   .tabs button { flex-direction: column; gap: 0; font-size: 12px; min-width: 0; flex: 1; padding: 4px 0; }
   .tabs .ico { font-size: 18px; }
+  .tabs button { position: relative; }
+  .badge { position: absolute; top: 2px; left: calc(50% + 8px); }
   main { padding-bottom: 96px; }
   .kids { padding-left: 18px; }
 }

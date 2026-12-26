@@ -3,7 +3,9 @@
 Who can open a node's dashboard, what each owner may do, and how owners are invited, changed and removed. This page is for the node's owners and its host operator.
 
 !!! note "From 5.16.0"
-    Roles beyond `read` and `approve`, the **Owners** card, invite links, revoking invites, and `owner.remove` and `owner.roles` from the dashboard came in 5.16.0. In 5.15.0 an owner has `read`, or `read` and `approve`.
+    Roles beyond `read` and `approve`, the Owners card, invite links, revoking invites, and `owner.remove` and `owner.roles` from the dashboard came in 5.16.0. In 5.15.0 an owner has `read`, or `read` and `approve`.
+
+The owners are on the **Owners** tab from the release after 5.20.2, and in a card on **Status** before.
 
 ## Roles
 
@@ -14,9 +16,9 @@ Each owner has one or more roles. The agent checks them on every request, whatev
 | `read` | View | Every read: Status, Live, Explorer, the logs summary, the audit log, the approvals list, the Updates tab's state and log, the action windows. Every owner has it |
 | `entry` | Entry | **Copy our entry**: this node's neighbourhood entry (`GET /o/entry`). A convenience, not a secret: see below |
 | `update` | Update | Propose, start and cancel updates and rollbacks (`/o/updates/*`), begin and run `update` and `rollback` approvals, and cancel them |
-| `config` | Config | See the **Nodes** tab with the other nodes' addresses (`GET /o/neighbours`), propose and cancel config changes, and begin their approval. From 5.19.0 |
+| `config` | Config | See the other nodes' addresses (`GET /o/neighbours`, and in `GET /o/connections`), propose and cancel config changes, and begin their approval. From 5.19.0 |
 | `approve` | Approve | Grant approvals. **Only owners with `approve` count towards a threshold**, and for a config change only those who have `config` as well. Also begins and runs the test approval |
-| `owners` | Owners | See the **Owners** card (`GET /o/owners`), revoke invites, and begin and run `owner.invite`, `owner.remove` and `owner.roles` approvals |
+| `owners` | Owners | See the owners and invites on the **Owners** tab (`GET /o/owners`), revoke invites, and begin and run `owner.invite`, `owner.remove` and `owner.roles` approvals |
 
 Roles are separate: an owner may have `update` without `approve`, for example. Beginning an action is not approving it. When an owner without `approve` begins an action (an invite, an update), their passkey still signs it and the grant is kept in the record and the audit log, but it counts for no one: an owner with `approve` must grant it before it can run. So `update` and `owners` let someone start changes, and `approve` is what lets them happen.
 
@@ -35,7 +37,7 @@ Roles are separate: an owner may have `update` without `approve`, for example. B
 | `POST /o/owners/invite/revoke` | `owners` |
 | `POST /o/auth/logout` | none |
 
-The page hides what an owner cannot use: the Entry tab without `entry`, the Nodes tab without `config`, the Owners card without `owners`, the Updates buttons without `update`, and in Approvals the buttons the owner's roles do not allow. Hiding is for clarity only; the agent's check is what counts.
+The page hides what an owner cannot use: **Copy our entry** without `entry`, the nodes, changes and settings without `config`, the owners and invites without `owners`, the Updates buttons without `update`, and in Approvals the buttons the owner's roles do not allow. Hiding is for clarity only; the agent's check is what counts.
 
 The `config` role is for [changing neighbours and settings](neighbours.md). No owner has it until an approved `owner.roles` gives it to them, not even the one who claimed the node, and it is the only role that shows the other nodes' addresses.
 
@@ -43,16 +45,16 @@ The `config` role is for [changing neighbours and settings](neighbours.md). No o
 
 An owner with `read` only cannot change anything, but sees a lot. Give `read` to people you would show the node's state to:
 
-- the node's status: up or down, version, build, chain id, role, quorum, neighbours (their references, state, versions), lock and queue counts, transaction counters, disk, memory, load, restarts;
+- the node's status: up or down, version, build, chain id, role, quorum, neighbours (their references, state, versions, and names when they have one, but not a name that holds an address), lock and queue counts, transaction counters, disk, memory, load, restarts;
 - the public config fields the node writes for the dashboard, and its databases' names, document counts and sizes;
 - the logs **summary**: counts by level and by error code, counts of watched messages, and the times of the last warning and error. No log line is shown;
 - the Explorer's documents in the node's own databases (ledger, events, errors), with the fields the agent always redacts taken out; volatile data only when the node shows it to every owner;
 - the Live tab's transactions as they happen, with the same volatile rule;
-- the whole audit log: every owner's label and key hash, each action and its result, and the client addresses of sign-ins and failed sign-ins with their end hidden (`203.0.x.x`, as on the Owners card; only owners with `owners` see them in full). Their page gets no entry hashes, no `prev` and no chain head, since each hash covers the full address and would let the hidden part be found by trying each value. It shows the agent's own chain check instead ("verified by the agent"), so an owner without `owners` cannot check the chain themselves, and their browser keeps no audit head;
+- the whole audit log: every owner's label and key hash, each action and its result, and the client addresses of sign-ins and failed sign-ins with their end hidden (`203.0.x.x`, as on the Owners tab; only owners with `owners` see them in full). Their page gets no entry hashes, no `prev` and no chain head, since each hash covers the full address and would let the hidden part be found by trying each value. It shows the agent's own chain check instead ("verified by the agent"), so an owner without `owners` cannot check the chain themselves, and their browser keeps no audit head;
 - the approvals list: every open approval's action, target, version, hash and the labels of the owners who granted it;
 - the Updates tab: installed and offered releases and the updater's log.
 
-They do not see the Owners card, invite codes, or the entry; they cannot begin, grant, cancel or run anything.
+They do not see the list of owners, invite codes, or the entry; they cannot begin, grant, cancel or run anything.
 
 `entry` is a convenience role, not a confidentiality boundary. What `GET /o/entry` adds to what a view-only owner sees is the node's host address as its neighbours know it and the full public keys (identity and attest). The node's port, build and role are in `GET /o/config`, and the hash of its identity key is in every approval record. Public keys are public by design, and the address is the one the node's neighbours already use; `entry` keeps the **Copy our entry** button for those who hand the entry on.
 
@@ -67,29 +69,29 @@ The roles were `read` and `approve` before. `agent/passkeys.json` and `owner/own
 
 Nothing changes for an owner until someone changes their roles. The agent writes `rolesVersion` and the full roles the next time it writes `passkeys.json` (at the next sign-in, say); `activeagent owner-add` does the same for `owners.json`. An older agent reading the new file keeps only `read` and `approve` and ignores the rest.
 
-**Going back to an older agent and forward again does not keep the roles.** An older agent rewrites `passkeys.json` without `rolesVersion` and without the new roles; when this agent reads it again it maps the roles as it does for any older file (the table above). An owner with `read` and `update` comes back with `read` and `entry`, one with `read` and `owners` with `read` and `entry`, and one with `approve` but not `owners` comes back with every role. Before going back, copy `agent/passkeys.json`; after coming forward again, if no owner was added, removed or changed in between, stop the agent, put the copy back and start it. Otherwise check every owner's roles in the Owners card and change them by approval.
+**Going back to an older agent and forward again does not keep the roles.** An older agent rewrites `passkeys.json` without `rolesVersion` and without the new roles; when this agent reads it again it maps the roles as it does for any older file (the table above). An owner with `read` and `update` comes back with `read` and `entry`, one with `read` and `owners` with `read` and `entry`, and one with `approve` but not `owners` comes back with every role. Before going back, copy `agent/passkeys.json`; after coming forward again, if no owner was added, removed or changed in between, stop the agent, put the copy back and start it. Otherwise check every owner's roles on the Owners tab and change them by approval.
 
 A browser key pinned with `owner-add` gets `read` and `entry`, as before. It can only read: approvals need a passkey.
 
 ## Inviting an owner
 
-1. In **Status**, open the **Owners** card and choose **Invite an owner**. The card is there for owners with the `owners` role.
+1. On the **Owners** tab, choose **Invite an owner**. It is there for owners with the `owners` role.
 2. Give the new owner's device a name, tick the roles (View is always given; nothing else is ticked to start with), and choose how long the invite is valid: 1, 4, 8 or 24 hours (8 unless another is chosen).
-3. Press **Approve and make the invite** and approve with your passkey. If the invite needs more owners (see [Thresholds](#thresholds)), it waits in **Approvals**; whoever presses **Run now** there gets the code.
+3. Press **Approve and make the invite** and approve with your passkey. If the invite needs more owners (see [Thresholds](#thresholds)), it waits in **Approvals** on the **Status** tab; whoever presses **Run now** there gets the code.
 4. The code is shown **once**, as a link and as text, with **Copy link** and **Copy code**. Send it by a channel you trust. **Done** clears it from the page; the agent keeps only its sha256, in memory, and no audit entry holds it.
 5. The new owner opens the link (or types the code under **I have an invite code**) and creates a passkey. The code is in the link's fragment (`#invite=...`), which the browser does not send to the agent; the page takes it out of the address bar at once.
 
-An invite works once, until it expires. Invites not yet used are listed in the Owners card with their roles, who made them and when they expire; **Revoke** ends one at once (`invite.revoke` in the audit log). Restarting the agent ends every open invite.
+An invite works once, until it expires. Invites not yet used are listed on the tab with their roles, who made them and when they expire; **Revoke** ends one at once (`invite.revoke` in the audit log). Restarting the agent ends every open invite.
 
 *From 5.19.0:* an open invite works only while the owner who began its approval and the owner who ran it (and was shown the code) are both owners with the `owners` role. When either is removed or loses that role, in the dashboard or on the host, the invite is revoked, and the audit log has an `invite.revoke` entry from the agent. An approved invite that has not run yet is refused (409) when the owner who began it no longer has the role. Invites made by other owners stay open.
 
-An invited owner counts as the owner who began the invite until the host runs `activeagent owner-confirm` (see [Sign-in and approvals](signin.md#invites-more-owners)). The card shows this as "Not yet: counts as ...".
+An invited owner counts as the owner who began the invite until the host runs `activeagent owner-confirm` (see [Sign-in and approvals](signin.md#invites-more-owners)). The tab shows this as "Not yet: counts as ...".
 
 Over the API, `owner.invite` takes `params.roles` (any of the roles above; `read` is always added; `["read"]` when not given) and `params.hours` (1 to 24, 8 when not given).
 
 ## Changing roles and removing an owner
 
-In the Owners card, **Change** on an owner opens its roles. **Approve new roles** begins an `owner.roles` approval; **Remove owner** an `owner.remove`. Both name the owner by key hash, and both need the `owners` role to begin and run, and the threshold of owners with `approve`.
+On the **Owners** tab, **Change** on an owner opens its roles and its passkeys. **Approve new roles** begins an `owner.roles` approval; **Remove owner** an `owner.remove`. Both name the owner by key hash, and both need the `owners` role to begin and run, and the threshold of owners with `approve`.
 
 - New roles apply from the owner's next request; their sessions stay open. Taking `owners` away also revokes the open invites they began or ran.
 - A removed owner's passkey stops working, their sessions and Live views end at once, and the open invites they began or ran are revoked. If the updater pins that passkey (`approvals.approvers`), remove it there on the host as well.
@@ -112,6 +114,8 @@ The rules for how many owners an action needs are those of [Two owners](signin.m
 
 `owner.invite`, `owner.remove` and `owner.roles` keep to the [action windows](signin.md#action-windows) by default.
 
-## Owners card
+## The list of owners
 
 For owners with `owners`: each passkey owner's label, key hash (shortened), roles, last sign-in, and whether the host has confirmed them. The last sign-in shows the time and the client address with its end hidden (`203.0.113.9` is shown as `203.0.x.x`; an IPv6 address by its first 32 bits). The address is held in memory only, since the agent's last start; before that only the passkey's last use is known, and no address is kept on disk.
+
+*From the release after 5.20.2:* **Change** also shows each of the owner's passkeys: its credential id, its `publicKeyHash`, when it was added and last used, and the command that prints its line for [the policy file](neighbours.md#2-pin-who-may-approve-on-the-host).

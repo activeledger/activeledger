@@ -1342,7 +1342,7 @@ export class AgentServer {
     let status = 200;
     let content: any;
     try {
-      content = await route(this, query, authOwner);
+      content = await route(this, query, authOwner, session);
     } catch (e: any) {
       status = 502;
       content = { error: "source not readable", detail: String(e?.message ?? e).slice(0, 120) };
@@ -1622,22 +1622,27 @@ export class AgentServer {
   }
 
   /**
-   * The Neighbours panel: the only answer that carries other nodes'
-   * addresses, for owners with the `config` role. A session's first look is
-   * written to the audit log as `config.view`; a signed key's, once an hour.
+   * Other nodes' addresses are shown to an owner with the `config` role. A
+   * session's first look is written to the audit log as `config.view`; a
+   * signed key's, once an hour.
    */
+  public addressesShown(url: string, owner: AuditInput["owner"] & { keyHash: string }, session?: Session): void {
+    if (session ? this.neighboursSeen.has(session.idHash) : !this.firstReadThisHour(owner.keyHash, "/o/neighbours", 200)) return;
+    this.audit.append({ owner, action: "config.view", request: { method: "GET", path: url.slice(0, 256) }, result: 200 });
+    if (session) this.neighboursSeen.add(session.idHash);
+  }
+
+  /** The Nodes card of the Network tab, for owners with the `config` role */
   private async neighbours(res: http.ServerResponse, url: string, owner: AuditInput["owner"] & { keyHash: string }, session?: Session): Promise<void> {
-    if (session ? !this.neighboursSeen.has(session.idHash) : this.firstReadThisHour(owner.keyHash, "/o/neighbours", 200)) {
-      this.audit.append({ owner, action: "config.view", request: { method: "GET", path: url.slice(0, 256) }, result: 200 });
-      if (session) this.neighboursSeen.add(session.idHash);
-    }
+    this.addressesShown(url, owner, session);
     this.send(res, 200, { asOf: new Date().toISOString(), ...(await this.changes.view(() => this.collect.node.get(), owner.keyHash)) });
   }
 
   /**
    * The Owners page: passkey owners with their roles, whether the host
-   * confirmed them, and their last sign-in since the agent started (address
-   * redacted); keys pinned in the owners file (changed on the host only);
+   * confirmed them, each passkey's id and key hash (what `activeagent
+   * approver-pin` asks for), and their last sign-in since the agent started
+   * (address redacted); keys pinned in the owners file (changed on the host only);
    * and invites not yet used, without their codes.
    */
   public ownersView(): any {
@@ -1647,6 +1652,8 @@ export class AgentServer {
     return {
       roles: OWNER_ROLES,
       inviteHours: INVITE_HOURS,
+      // The copy `activeagent approver-pin` reads on the host, written when config changes or an updater are set up
+      passkeysCopy: this.config.updaterPasskeys && (this.config.configChanges || this.config.updater) ? path.resolve(nodePath(this.config, this.config.updaterPasskeys)) : null,
       owners: owners.map((o) => ({
         label: o.label,
         keyHash: o.keyHash,
@@ -1656,6 +1663,7 @@ export class AgentServer {
         invitedByLabel: labelOf(o.invitedBy),
         confirmed: !o.invitedBy || !!o.confirmedAt,
         passkeys: o.credentials.length,
+        credentials: o.credentials.map((c) => ({ id: c.id, label: c.label, publicKeyHash: ActiveCrypto.keyHash(c.publicPem), created: c.created, lastUsed: c.lastUsed })),
         backedUp: o.credentials.some((c) => c.backedUp),
         lastUsed: lastUsed(o),
         lastSeen: this.login.lastSeen(o.keyHash),
@@ -1728,7 +1736,7 @@ const readBody = (req: http.IncomingMessage, length: number): Promise<string> =>
     req.on("error", reject);
   });
 
-type Route = (agent: AgentServer, query: URLSearchParams, owner: Owner) => Promise<any>;
+type Route = (agent: AgentServer, query: URLSearchParams, owner: Owner, session?: Session) => Promise<any>;
 
 /** An audit entry with the client addresses it holds redacted (redactAddress), and without its hash and prev */
 export const redactEntry = (e: AuditEntry): Omit<AuditEntry, "hash" | "prev"> => {
@@ -1775,18 +1783,26 @@ const ROUTES: Record<string, Route> = {
     return { known: true, ...pub.role, consensusReached: pub.fields["consensus.reached"] ?? null };
   },
 
-  "/o/connections": async (agent) => {
+  "/o/connections": async (agent, _q, owner, session) => {
     const s = await agent.collect.node.get();
+    const listed = agent.changes.listed();
+    const config = owner.roles.includes("config");
     const neighbours = Object.entries(s.neighbourhood?.neighbours ?? {}).map(([reference, n]: [string, any]) => ({
       reference,
+      self: reference === s.reference,
+      // A name that holds an address is shown as the address is
+      name: listed.get(reference)?.name && (config || !listed.get(reference)!.namesAddress) ? listed.get(reference)!.name : null,
+      ...(config && listed.has(reference) ? { address: listed.get(reference)!.address } : {}),
       isHome: !!n.isHome,
       state: n.state ?? null,
       reason: n.reason ?? null,
       since: n.since ?? null,
       p2p: n.p2p ?? null,
-      version: n.peer?.version ?? null,
-      build: n.peer?.build ?? null,
+      // The node says its own version and build once, not in its list
+      version: (reference === s.reference ? s.node?.version : n.peer?.version) ?? null,
+      build: (reference === s.reference ? s.node?.build : n.peer?.build) ?? null,
     }));
+    if (neighbours.some((n) => n.address)) agent.addressesShown("/o/connections", { label: owner.label, keyHash: owner.keyHash, ...(session ? { via: "session" as const } : {}) }, session);
     return {
       ...readTime(agent.collect.node),
       left: s.left ?? null,
@@ -1876,7 +1892,9 @@ const ROUTES: Record<string, Route> = {
   "/o/audit": async (agent, q, owner) => {
     const after = q.has("after") ? Math.max(0, Number(q.get("after")) || 0) : undefined;
     const limit = Math.min(500, Math.max(1, Number(q.get("limit")) || 100));
-    const read = agent.audit.read(after, limit);
+    const before = q.has("before") ? Math.max(1, Number(q.get("before")) || 1) : undefined;
+    // `events=1` leaves out owners' reads; `next` in the answer is the `before` of the page further back
+    const read = after !== undefined ? agent.audit.read(after, limit) : agent.audit.page(before, limit, q.get("events") === "1");
     agent.lastChain = read.chain;
     const base = { chainBroken: agent.chainBroken(), auditSize: agent.auditSize };
     // Owners with the owners role get the entries as written, with their hashes, so the page can keep the head
@@ -1887,6 +1905,7 @@ const ROUTES: Record<string, Route> = {
     const chain = (c: ChainCheck) => ({ ok: c.ok, count: c.count, breaks: c.breaks });
     return {
       entries: read.entries.map(redactEntry),
+      ...("next" in read ? { next: read.next } : {}),
       chain: chain(read.chain),
       addressesRedacted: true,
       verifiedBy: "agent",

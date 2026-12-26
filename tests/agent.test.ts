@@ -337,6 +337,30 @@ describe("Node agent (activeagent)", () => {
   });
 
   describe("audit log", () => {
+    it("pages back over rotated segments, one file at a time, and ends where the archive begins", () => {
+      const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "agent-audit-page-")), "audit.jsonl");
+      const log = new AuditLog(file, { maxBytes: 2000 });
+      for (let i = 1; i <= 700; i++) log.append({ owner: { label: "a", keyHash: null }, action: i % 10 ? "read" : "event", result: i });
+      const walk = (events: boolean, limit: number) => {
+        const seqs: number[] = [];
+        let before: number | undefined;
+        for (let i = 0; i < 2000; i++) {
+          const p = log.page(before, limit, events);
+          seqs.unshift(...p.entries.map((e) => e.seq));
+          if (p.next === null) return seqs;
+          expect(p.next).to.be.lessThan(before ?? Infinity);
+          before = p.next;
+        }
+        throw new Error("did not end");
+      };
+      expect(walk(false, 7)).to.deep.equal(Array.from({ length: 700 }, (_, i) => i + 1));
+      expect(walk(true, 100)).to.deep.equal(Array.from({ length: 70 }, (_, i) => (i + 1) * 10));
+      const segments = auditSegments(file);
+      for (const f of segments.slice(0, 5)) fs.rmSync(f);
+      const left = Number(segments[4].slice(-12)) + 1;
+      expect(walk(false, 50)[0]).to.equal(left);
+    }).timeout(20000);
+
     it("rebuilds the owners from the chained owners.snapshot forward, reading back only to it, and never from the checkpoint", () => {
       const file = path.join(tmp(), "audit.jsonl");
       const log = new AuditLog(file, { maxBytes: 600 });
@@ -1652,6 +1676,24 @@ describe("Node agent (activeagent)", () => {
       expect(a.body.entries).to.have.length(3);
       expect(a.body.chain.ok).to.equal(true);
       expect(a.body.chain.head.seq).to.equal(a.body.entries[2].seq);
+    });
+
+    it("pages the log back, without reads when asked, until its start", async () => {
+      const all = AuditLog.verify(path.join(dir, "agent", "audit.jsonl")).entries.length;
+      let before: number | null = null;
+      const seen: number[] = [];
+      for (let i = 0; i < 20; i++) {
+        const r: any = await request(`/o/audit?limit=60&events=1${before ? `&before=${before}` : ""}`);
+        expect(r.status).to.equal(200);
+        expect(r.body.entries.every((e: any) => e.action !== "read")).to.equal(true);
+        seen.push(...r.body.entries.map((e: any) => e.seq));
+        if (r.body.next === null) break;
+        expect(r.body.next).to.be.lessThan(before ?? Infinity);
+        before = r.body.next;
+      }
+      const events = AuditLog.verify(path.join(dir, "agent", "audit.jsonl")).entries.slice(0, all).filter((e) => e.action !== "read").map((e) => e.seq);
+      expect([...seen].sort((a, b) => a - b)).to.include.members(events);
+      expect(new Set(seen).size).to.equal(seen.length);
     });
 
     it("wrote the start check to the audit log", () => {

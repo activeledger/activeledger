@@ -6,7 +6,7 @@ How owners change a node's list of neighbours and a few of its settings from the
 
 The dashboard never writes the node's config. A change goes through four steps:
 
-1. **Propose.** An owner with the `config` role makes the change on the **Nodes** tab.
+1. **Propose.** An owner with the `config` role makes the change on the **Network** tab (**Nodes** up to 5.20.2).
 2. **Approve.** Owners with both the `approve` and `config` roles approve that exact change with their passkeys.
 3. **Apply.** Someone on the host runs one command as the node's own user. The command checks the approvals itself, shows what differs, asks for `yes`, and keeps a backup.
 4. **Restart** the node.
@@ -19,7 +19,7 @@ The [installer](install.md) makes the shared folder and the policy file. Three t
 
 ### 1. Give owners the config role
 
-No owner has the `config` role to begin with, not even the one who claimed the node. An owner with the `owners` role adds it in the **Owners** card, as any [role change](owners.md). An owner needs `config` **and** `approve` for their approval of a config change to count, because only `config` shows what the change holds.
+No owner has the `config` role to begin with, not even the one who claimed the node. An owner with the `owners` role adds it on the **Owners** tab, as any [role change](owners.md). An owner needs `config` **and** `approve` for their approval of a config change to count, because only `config` shows what the change holds.
 
 An owner who joined by an invite counts as the owner who invited them until the host confirms them. Where a change needs two owners, check outside the dashboard that the second one is who you meant, then run on the host, as the agent's user:
 
@@ -33,14 +33,16 @@ See [Invites](signin.md#invites-more-owners).
 
 The command counts only passkeys pinned in `/etc/activeledger/config-policy.json`. That file belongs to root, and nothing the agent writes adds to it. Until a passkey is pinned there, every change from the dashboard is refused.
 
-The dashboard does not show credential ids. They are in the copy of the passkeys the agent writes, `/var/lib/activeledger/agent-share/passkeys.json` (`updaterPasskeys` in `agent.json`). List each owner's label, key hash and credential ids:
+*From the release after 5.20.2:* an owner with the `owners` role finds the command for each passkey on the **Owners** tab, under **Change** and then **Passkeys**, with the credential id, its `publicKeyHash`, and when it was added and last used.
+
+Without that, the credential ids are in the copy of the passkeys the agent writes, `/var/lib/activeledger/agent-share/passkeys.json` (`updaterPasskeys` in `agent.json`). List each owner's label, key hash and credential ids:
 
 ```bash
 node -e 'for (const o of JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).owners) console.log(o.label, o.keyHash, ...o.credentials.map((c) => c.id))' \
   /var/lib/activeledger/agent-share/passkeys.json
 ```
 
-For each owner with both roles, print the line for their passkey:
+For each owner with both roles, run the command on the host. It prints the line for their passkey:
 
 ```bash
 activeagent approver-pin \
@@ -52,7 +54,7 @@ activeagent approver-pin \
 {"label":"alice","keyHash":"<64 hex>","credentialId":"<id>","publicKeyHash":"<64 hex>"}
 ```
 
-The line comes from a file the agent writes, so check it before you use it: compare `publicKeyHash` with that owner in person or by phone. For the passkey they signed up with it is the same as their key hash, which they can read in full by pointing at the short one in the **Owners** card (with the `owners` role) or beside their own entries in the audit log. The command warns when the owner has more than one passkey, when the passkey is not the one they signed up with, and when they do not have both roles.
+The line comes from a file the agent writes, so check it before you use it: compare `publicKeyHash` with that owner in person or by phone. For the passkey they signed up with it is the same as their key hash, which they can read in full by pointing at the short one on the **Owners** tab (with the `owners` role) or beside their own entries in the audit log. The command warns when the owner has more than one passkey, when the passkey is not the one they signed up with, and when they do not have both roles.
 
 Then add the line to `approvals.approvers`, as root. Every approver in this file counts for a config change, whatever roles the dashboard shows, so remove an owner's line when they should no longer approve. This list is separate from the updater's in `update.json`.
 
@@ -93,11 +95,11 @@ In `/etc/activeledger/agent.json`:
 
 ## Propose a change
 
-The **Nodes** tab is there for owners with the `config` role who signed in with a passkey. It lists each node with its address, the hash of its key and whether it is home, and says how many votes a transaction needs. The first look in each session is written to the audit log as `config.view`.
+The nodes, changes and settings are on the **Network** tab for owners with the `config` role who signed in with a passkey. **Nodes** lists each node with its address, the hash of its key and whether it is home, and says how many votes a transaction needs. The first look at the addresses in each session, here or in Connections on Status, is written to the audit log as `config.view`.
 
 | Button | What it proposes |
 |---|---|
-| **Add neighbour** | A node, by IPv4 address and port, with a name if you like. Paste the entry its owner copied from their **Entry** tab to give its key as well. Without a key the node is listed but not used |
+| **Add neighbour** | A node, by IPv4 address and port, with a name if you like. Paste the entry its owner copied with **Copy our entry** to give its key as well. Without a key the node is listed but not used |
 | **Add key**, **Change key** | The node's key, from its entry |
 | **Edit** | Another address or name |
 | **Remove** | Takes the node off this node's list |
@@ -162,7 +164,7 @@ To go back, propose the reverse change or run `activeledger config rollback` on 
 
 | What you see | Cause and fix |
 |---|---|
-| No **Nodes** tab | You do not have the `config` role, or you signed in with a browser key instead of a passkey |
+| No **Nodes** or **Changes** on the Network tab | You do not have the `config` role, or you signed in with a browser key instead of a passkey |
 | "config changes are not set up on this node" | `configChanges` is not set in `agent.json` |
 | "the node has not written what may be changed" | The node is on an older release, `dashboard.enabled` is off, or it has not started since |
 | "needs 2 owners with the approve and config roles" | Give another owner both roles. If they were invited and already have both, confirm them on the host with [`activeagent owner-confirm`](#1-give-owners-the-config-role) |

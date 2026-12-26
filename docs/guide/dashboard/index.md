@@ -12,18 +12,20 @@ It is for **node owners**: the people or organisations that run one node of a ne
 
 | Tab | What it is for |
 |---|---|
-| **Status** | Up or down, version and build, role, neighbours, sync, store sizes, memory and disk, a fingerprint of the config, a summary of the log, and the audit log |
+| **Status** | Changes waiting for approval, whether the node is well, the other nodes, store sizes, memory and disk, and a summary of the log |
 | **Live** | A feed of what the node writes as it happens, grouped by transaction |
 | **Explorer** | A read-only view of the node's own databases |
-| **Entry** | A copy of this node's own neighbourhood entry, for adding it to another node |
+| **Network** | The node's config, and a copy of its own neighbourhood entry for adding it to another node. For owners with the `config` role: the other nodes with their addresses, a few settings, and the changes proposed to them |
 | **Updates** | The running and offered releases, and the steps of an update |
-| **Nodes** | The neighbours with their addresses, a few settings, and the changes proposed to them. For owners with the `config` role. From 5.19.0 |
+| **Owners** | The owners, their roles and invites, for owners with the `owners` role; and the audit log |
+
+*From the release after 5.20.2.* Up to 5.20.2 the **Network** tab is two, **Entry** and **Nodes**, and the owners, the audit log and the config are on **Status**.
 
 See [Using the dashboard](using.md).
 
 ## Changing the node's config
 
-Owners can propose a change to the node's neighbours and a few settings on the **Nodes** tab, and approve it with their passkeys. Approving writes nothing: someone on the host then applies the change with `activeledger config apply`, which checks the approvals itself. See [Neighbours and settings](neighbours.md).
+Owners can propose a change to the node's neighbours and a few settings on the **Network** tab, and approve it with their passkeys. Approving writes nothing: someone on the host then applies the change with `activeledger config apply`, which checks the approvals itself. See [Neighbours and settings](neighbours.md).
 
 Everything else in the config is changed on the host, by hand or with [`activeledger config apply`](../cli/activeledger.md#change-the-config-from-a-file) and a file.
 
