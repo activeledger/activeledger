@@ -294,7 +294,7 @@ const render = (d) => {
       : `<tr><td colspan="3" class="muted">${esc(st.reason || st.error || "No store information.")}</td></tr>`;
 
   const cfg = d.config || {};
-  $("cfg-line").innerHTML = `${cfg.known ? `Config fingerprint <span class="mono">${esc(cfg.fingerprint)}</span>, written ${esc(stamp(cfg.writtenAt))}. ` : ""}<a href="#network">See the config</a>`;
+  $("cfg-line").innerHTML = `${cfg.known ? `Config fingerprint <span class="mono">${esc(cfg.fingerprint)}</span>, written ${esc(stamp(cfg.writtenAt))}. ` : ""}<a href="#network" id="cfg-link">See the config</a>`;
   // Written by the node at start and on admin-reload: the value as of then
   $("fp").textContent = cfg.fingerprint ? `fingerprint ${cfg.fingerprint} as of ${new Date(cfg.writtenAt).toLocaleString()}` : "";
   $("cfg").innerHTML = cfg.known
@@ -354,12 +354,19 @@ const stamp = (time) => {
   return d.toDateString() === new Date().toDateString() ? d.toLocaleTimeString() : d.toLocaleString();
 };
 const auditPath = (before) => `/o/audit?limit=100${auditLog.reads ? "" : "&events=1"}${before ? `&before=${before}` : ""}`;
-/** Adds a page of entries to those shown. The latest page also takes away what a log that started again no longer has */
+/**
+ * Adds a page of entries to those shown. The latest page also takes away what
+ * a log that started again no longer has, and starts afresh when it does not
+ * reach back to the last entry held: Older then goes on from it, over what
+ * was written between.
+ */
 const auditAdd = (page, older) => {
   const entries = page.entries || [];
   if (!older) {
     const last = Math.max(0, ...entries.map((e) => e.seq));
-    if ([...auditLog.rows.keys()].some((seq) => seq > last)) auditLog.rows.clear();
+    const held = Math.max(0, ...auditLog.rows.keys());
+    if (held > last && (entries.length || page.next === null)) auditLog.rows.clear();
+    if (held && page.next > held + 1) auditLog.rows.clear();
   }
   if (older || !auditLog.rows.size) auditLog.next = page.next ?? null;
   for (const e of entries) auditLog.rows.set(e.seq, e);
@@ -587,6 +594,14 @@ $("make-key").addEventListener("click", async () => {
     $("key-err").hidden = false;
     $("key-err").textContent = `This browser cannot make an Ed25519 key (${e.message || e}). Use a current browser over https or on this machine.`;
   }
+});
+// From Status to the config itself, not the top of its tab; after the address has changed the view
+document.addEventListener("click", (e) => {
+  if (!e.target.closest("#cfg-link")) return;
+  setTimeout(() => {
+    $("cfg-h").scrollIntoView();
+    $("cfg-h").focus({ preventScroll: true });
+  }, 0);
 });
 $("copy-pem").addEventListener("click", () => copyText(owner.pem, $("copy-pem")));
 const refreshFailed = (e) => ($("tabs").hidden ? ($("sentence").textContent = String(e.message || e)) : showStale());

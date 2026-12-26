@@ -599,6 +599,7 @@ describe("Node agent config changes", () => {
       expect(audit().filter((e) => e.action === "config.view")).to.have.length(0);
       for (let i = 0; i < 2; i++) expect((await rows("ann")).map((n: any) => [n.name, n.address])).to.deep.equal([["York", "10.0.0.11:5260"], ["old 10.0.0.12", "10.0.0.12:5260"], [null, "10.0.0.13:5260"]]);
       // One entry for the session's first look, here or on the Network tab
+      expect(audit().filter((e) => e.action === "config.view").map((e) => [e.owner.label, e.request.path])).to.deep.equal([["Ann", "/o/connections"]]);
       await view();
       expect(audit().filter((e) => e.action === "config.view")).to.have.length(1);
       // A node that has not said what it lists: the references, as before
@@ -614,6 +615,11 @@ describe("Node agent config changes", () => {
       const c = store.owners()[0].credentials[0];
       expect(r.owners[0].credentials).to.have.length(1);
       expect(r.owners[0].credentials[0]).to.include({ id: c.id, publicKeyHash: ActiveCrypto.keyHash(c.publicPem), created: c.created });
+      // The owners role is enough: no config role is needed for it
+      await invite("olga", ["read", "owners"]);
+      const olga = (await call("/o/owners", "olga")).body;
+      expect(olga.owners.find((o: any) => o.label === r.owners[0].label).credentials[0].publicKeyHash).to.equal(ActiveCrypto.keyHash(c.publicPem));
+      expect(olga.passkeysCopy).to.equal(r.passkeysCopy);
       config.configChanges = "";
       expect((await call("/o/owners", "ann")).body.passkeysCopy).to.equal(null);
     });

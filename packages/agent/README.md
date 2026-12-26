@@ -452,7 +452,7 @@ The node's local status details (version, quorum, pending, transaction counts) a
 
 ## Page views
 
-The page has five tabs: Status, Live, Explorer, Entry and Updates (shown when `updater` is set). Below 900 px the tab bar sits along the bottom of the screen.
+The page has six tabs: Status, Live, Explorer, Network, Updates and Owners. Below 900 px the tab bar sits along the bottom of the screen.
 
 ### Live
 

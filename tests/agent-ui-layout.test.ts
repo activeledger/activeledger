@@ -352,6 +352,15 @@ describe("Dashboard layout and messages", () => {
       await handlers["audit-reads"]();
       expect(calls.pop()).to.equal("/o/audit?limit=100");
       expect([...ctx.auditLog.rows.keys()]).to.deep.equal([9]);
+      // More was written since than the latest page holds: Older goes on from that page, over the gap
+      ctx.auditAdd({ entries: [entry(30), entry(31)], next: 30 });
+      expect([[...ctx.auditLog.rows.keys()], ctx.auditLog.next, ctx.$("audit-older").hidden]).to.deep.equal([[30, 31], 30, false]);
+      // Nothing between (the page begins at the entry after the last held), or only reads in the latest: what is shown stays
+      ctx.auditAdd({ entries: [entry(32)], next: 32 });
+      ctx.auditAdd({ entries: [], next: 20 });
+      expect([[...ctx.auditLog.rows.keys()], ctx.auditLog.next]).to.deep.equal([[30, 31, 32], 30]);
+      ctx.auditAdd({ entries: [], next: 600 });
+      expect([ctx.auditLog.rows.size, ctx.auditLog.next]).to.deep.equal([0, 600]);
       ctx.statusClear();
       expect([ctx.auditLog.rows.size, ctx.$("audit").innerHTML, ctx.$("conn").innerHTML]).to.deep.equal([0, "", ""]);
     });
@@ -374,6 +383,22 @@ describe("Dashboard layout and messages", () => {
     els["inv-done"].click = () => undefined;
     ctx.ownersClear();
     expect([els["owner-edit-keys"].innerHTML, ctx.owners.data]).to.deep.equal(["", null]);
+  });
+
+  it("shows the owners and their passkeys to an owner without the config role, and the nodes and entry only to their own", () => {
+    let roles: string[] = [];
+    const { ctx, els } = run("audithead.js", { document: { addEventListener: () => undefined, querySelectorAll: () => [] }, ROLE_TEXT: {}, nb: { data: null }, sessionMode: true, hasRole: (r: string) => roles.includes(r) });
+    vm.runInContext(fs.readFileSync(path.join(UI, "owners.js"), "utf8") + ";Object.assign(globalThis, { applyRoles });", ctx);
+    const hidden = (...r: string[]) => {
+      roles = r;
+      ctx.applyRoles();
+      return ["owners-card", "nb", "entry-card"].map((id) => els[id].hidden);
+    };
+    expect(hidden("read", "owners")).to.deep.equal([false, true, true]);
+    expect(hidden("read", "config")).to.deep.equal([true, false, true]);
+    expect(hidden("read", "entry")).to.deep.equal([true, true, false]);
+    const card = html.slice(html.indexOf('id="owners-card"'));
+    expect(card.slice(0, card.indexOf("</section>"))).to.include('id="owner-edit-keys"');
   });
 
   it("copies with an answer, and selects the text when the browser refuses", async () => {

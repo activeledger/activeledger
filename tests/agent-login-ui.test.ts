@@ -8,13 +8,14 @@ const UI = path.join(__dirname, "../packages/agent/src/ui");
 
 /** Runs the sign-in and approvals script with stand-ins for the page; esc and short are the page's own */
 const page = (hash = "") => {
+  const clicks: any[] = [];
   const els: Record<string, any> = {};
   const el = (id: string) =>
     (els[id] = els[id] ?? { id, className: "", textContent: "", innerHTML: "", value: "", hidden: false, open: false, handlers: {}, classes: new Set(), classList: { toggle: (c: string, on: boolean) => els[id].classes[on ? "add" : "delete"](c) }, focus: () => undefined, showModal: () => (els[id].open = true), close: () => (els[id].open = false), addEventListener: (t: string, f: any) => (els[id].handlers[t] = f), closest: () => ({ open: false }) });
   const replaced: string[] = [];
   const ctx: any = {
     $: el,
-    document: { addEventListener: () => undefined, querySelectorAll: () => [] },
+    document: { addEventListener: (t: string, f: any) => t === "click" && clicks.push(f), querySelectorAll: () => [] },
     window: { PublicKeyCredential: true },
     setTimeout: () => 0,
     clearTimeout: () => undefined,
@@ -28,11 +29,25 @@ const page = (hash = "") => {
   const app = fs.readFileSync(path.join(UI, "app.js"), "utf8");
   vm.runInContext(["const esc", "const short"].map((name) => app.split("\n").find((l) => l.startsWith(name))).join("\n") + "\nglobalThis.esc = esc; globalThis.short = short;", ctx);
   vm.runInContext(fs.readFileSync(path.join(UI, "login.js"), "utf8") + "\nObject.assign(globalThis, { renderApprove, approveDialog, showLogin, refreshApprovals, set: (o) => { if (o.info) authInfo = o.info; } });", ctx);
-  return { els, ctx, replaced };
+  return { els, ctx, replaced, clicks };
 };
 
 describe("Node agent sign-in page script", () => {
   const keyHash = "ab".repeat(32);
+
+  it("opens the Owners tab with an approved invite's code, and stays where it is for anything else", async () => {
+    const { els, ctx, clicks } = page();
+    const seen: any[] = [];
+    let body: any = { inviteCode: "code-1", inviteExpiresAt: "2030-01-01T00:00:00Z" };
+    Object.assign(ctx, { showView: (v: string) => seen.push(v), showInvite: (...a: string[]) => seen.push(a), refreshOwners: async () => undefined, fetch: async () => ({ status: 200, json: async () => body }), refresh: async () => undefined, ownersApprovals: () => undefined, signedGet: async () => ({ status: 200, body: { actions: [], approvals: [] } }) });
+    const press = () => Promise.all(clicks.map((f) => f({ target: { closest: (s: string) => (s === "[data-apply-id]" ? { dataset: { applyId: "x", applyAction: "owner.invite" } } : null) } })));
+    await press();
+    expect(seen).to.deep.equal(["owners", ["code-1", "2030-01-01T00:00:00Z"]]);
+    expect(els["approvals-msg"].textContent).to.include("on the Owners tab");
+    body = {};
+    await press();
+    expect(seen).to.have.length(2);
+  });
 
   it("shows a joining approver the owner change the node holds, escaped", () => {
     const { els, ctx } = page();
