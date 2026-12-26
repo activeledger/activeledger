@@ -400,6 +400,17 @@ const showFingerprint = (fp) => {
   }
 };
 
+/** The node's name the agent reports, in the header, the sign-in page and the browser's tab; bounded, and text only. Without one, what the page came with */
+const showNodeName = (name) => {
+  const text = [...(typeof name === "string" ? name : "")].slice(0, 64).join("");
+  document.title = text ? `${text} · Activeledger` : "Activeledger Node";
+  for (const el of document.querySelectorAll(".node-name")) {
+    el.textContent = text || "Node";
+    el.title = text;
+  }
+  document.querySelector(".login-node").hidden = !text;
+};
+
 const refresh = async () => {
   $("agent-ack").hidden = true;
   const state = await authState().catch(() => null);
@@ -410,6 +421,7 @@ const refresh = async () => {
   if (!state) unread();
   showFingerprint(typeof state?.certificateFingerprint === "string" ? state.certificateFingerprint : "");
   sessionMode = !!state?.signedIn;
+  if (sessionMode) showNodeName(state.nodeName);
   // A page opened again with a session still open: the agent id scopes this browser's saved state (the audit head)
   if (sessionMode && !agentId) {
     await hello();
@@ -417,11 +429,19 @@ const refresh = async () => {
   }
   if (!sessionMode) {
     // Without a session: this browser's pinned key, or the sign-in screen when passkeys are on
-    const noAuth = () => (state?.passkeys && !useKey ? showLogin(state) : showSetup());
-    if (!owner && !(await loadKey())) return agentWarning ? showAgentWarning() : noAuth();
+    const noAuth = () => {
+      showNodeName(state?.nodeName);
+      if (agentWarning) showAgentWarning();
+      else if (state?.passkeys && !useKey) showLogin(state);
+      else showSetup();
+    };
+    if (!owner && !(await loadKey())) return noAuth();
     const who = await signedGet("/o/whoami");
     if (who.status !== 200 && who.status !== 401 && who.status !== 403) unread();
     if (who.status !== 200) return noAuth();
+    // Signed in with this browser's key: the state above has no session to show the host's name to
+    if (state) state.nodeName = who.body.nodeName;
+    showNodeName(who.body.nodeName);
   }
   $("setup").hidden = true;
   $("login").hidden = true;

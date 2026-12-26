@@ -21,7 +21,7 @@
 <p class="sr copy-msg" role="status"></p>
 <!-- One row: brand and status, the views (along the bottom on a phone), Refresh and a menu -->
 <header>
-  <div class="brand"><img class="logo" src="logo.png" alt="" width="26" height="26"><span class="brand-name">Activeledger <span>Node</span></span></div>
+  <div class="brand"><img class="logo" src="logo.png" alt="" width="26" height="26"><span class="brand-name"><span class="brand-word">Activeledger </span><span class="node-name">Node</span></span></div>
   <span id="pill" class="tag" role="status">Not signed in</span>
   <nav class="tabs" id="tabs" aria-label="Views" hidden>
     <button type="button" data-view="status" aria-current="page"><span aria-hidden="true" class="ico">◉</span>Status</button>
@@ -57,6 +57,7 @@
   <section id="login" class="card pad narrow" hidden aria-labelledby="login-h">
     <img class="login-mark" src="logo.png" alt="" width="48" height="48">
     <h2 id="login-h">Sign in</h2>
+    <p class="login-node" hidden>Node: <strong class="node-name"></strong></p>
     <div id="pk-signin-row">
       <p>Sign in with the passkey you registered for this node. Your device asks for your face, fingerprint or device code; nothing secret leaves it.</p>
       <div class="row"><button type="button" class="btn wide" id="pk-signin">Sign in with passkey</button></div>

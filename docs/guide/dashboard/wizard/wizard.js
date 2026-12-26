@@ -216,10 +216,16 @@
 
   // ---------- checks ----------
 
+  /** As many keys as an installer takes in one list */
+  var MAX_SIGNERS = 16;
+  var LOCAL_CHOICE = "This machine or an SSH tunnel";
+  var LATE_ADDRESS_GUIDE = "https://activeledger.github.io/activeledger/dashboard/install/#the-address-is-not-there-yet-at-boot";
+
   var LABEL_RE = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 
+  /** A name, not an address: an address in four parts is refused, as the installers do */
   function isHostname(s) {
-    if (typeof s !== "string" || s.length < 1 || s.length > 253) return false;
+    if (typeof s !== "string" || s.length < 1 || s.length > 253 || parseIPv4(s)) return false;
     return s.split(".").every(function (l) { return LABEL_RE.test(l); });
   }
 
@@ -270,8 +276,9 @@
     return out;
   }
 
+  /** As the installers take it: an IPv6 address in lower case only */
   function isIP(s) {
-    return !!(parseIPv4(s) || parseIPv6(s));
+    return !!(parseIPv4(s) || parseIPv6(s)) && s === s.toLowerCase();
   }
 
   function isLoopback(s) {
@@ -286,8 +293,7 @@
       return v4[0] === 10 || (v4[0] === 172 && v4[1] >= 16 && v4[1] <= 31) || (v4[0] === 192 && v4[1] === 168) ||
         (v4[0] === 100 && v4[1] >= 64 && v4[1] <= 127);
     }
-    var v6 = parseIPv6(s);
-    return !!v6 && (v6[0] & 0xfe) === 0xfc;
+    return isIP(s) && (parseIPv6(s)[0] & 0xfe) === 0xfc;
   }
 
   /** Absolute Unix path: plain characters, no empty, . or .. segment, no trailing slash, not / */
@@ -360,11 +366,11 @@
     var keys = [], m, rest = text;
     while ((m = re.exec(text))) {
       var body = m[1].replace(/\s+/g, "");
-      if (!isSignerKey(body)) return { error: "a key is not an Ed25519 public key (SPKI PEM)" };
+      if (!isSignerKey(body)) return { error: "One of the keys is not an Ed25519 public key in PEM form." };
       keys.push(body);
       rest = rest.replace(m[0], "");
     }
-    if (rest.trim()) return { error: "only PEM public keys (-----BEGIN PUBLIC KEY-----) may be pasted here" };
+    if (rest.trim()) return { error: "Paste only public keys in PEM form, each starting with -----BEGIN PUBLIC KEY-----." };
     return { keys: keys };
   }
 
@@ -413,16 +419,16 @@
     for (var i = 0; i < lines.length; i++) {
       var line = lines[i].trim();
       if (!line) continue;
-      var where = "line " + (i + 1) + ": ";
+      var where = "Line " + (i + 1) + ": ";
       var m = /^([^\s:]+)(?::([^\s]*))?(?:[ \t]+(.+))?$/.exec(line);
-      if (!m || !isNodeAddress(m[1])) return { error: where + "start with an IPv4 address, such as 10.0.0.12 or 10.0.0.12:5260 leeds" };
+      if (!m || !isNodeAddress(m[1])) return { error: where + "start with an IPv4 address, such as 10.0.0.12 or 10.0.0.12:5260 leeds." };
       var port = m[2] === undefined ? 5260 : nodePort(m[2]);
-      if (port === null) return { error: where + "the port is a whole number from 2 to 65534" };
-      if (m[3] !== undefined && !isLabel(m[3])) return { error: where + "a name is 1 to 64 letters, digits, spaces, dots, _ or -" };
-      if (seen[m[1] + ":" + port]) return { error: where + m[1] + ":" + port + " is listed twice" };
+      if (port === null) return { error: where + "the port must be a whole number from 2 to 65534." };
+      if (m[3] !== undefined && !isLabel(m[3])) return { error: where + "use only letters, digits, spaces, dots, _ or - in the name, at most 64 characters." };
+      if (seen[m[1] + ":" + port]) return { error: where + m[1] + ":" + port + " is listed twice." };
       seen[m[1] + ":" + port] = true;
       nodes.push(m[3] === undefined ? { host: m[1], port: port } : { host: m[1], port: port, name: m[3] });
-      if (nodes.length > 50) return { error: "at most 50 other nodes" };
+      if (nodes.length > 50) return { error: "List at most 50 other nodes." };
     }
     return { nodes: nodes };
   }
@@ -439,30 +445,30 @@
    * known yet, so each is added without one. Adds to errors when it cannot.
    */
   function buildSetup(a, agentShare, errors) {
-    if (!isNodeAddress(a.nodeAddress)) errors.nodeAddress = "the IPv4 address the other nodes reach this node on, such as 10.0.0.11";
+    if (!isNodeAddress(a.nodeAddress)) errors.nodeAddress = "Enter the IPv4 address the other nodes reach this node on, such as 10.0.0.11.";
     var port = nodePort(a.nodePort);
-    if (port === null) errors.nodePort = "a whole number from 2 to 65534";
+    if (port === null) errors.nodePort = "Enter the node's port: a whole number from 2 to 65534.";
     var other = nodeLines(a.otherNodes);
     if (other.error) errors.otherNodes = other.error;
-    else if (other.nodes.some(function (n) { return n.host === a.nodeAddress && n.port === port; })) errors.otherNodes = "this node is in the list: list only the others";
+    else if (other.nodes.some(function (n) { return n.host === a.nodeAddress && n.port === port; })) errors.otherNodes = "This node is in the list. List only the others.";
     else if (other.nodes.some(function (n) { return n.host.indexOf("127.") !== 0; }) && a.nodeAddress && a.nodeAddress.indexOf("127.") === 0) {
-      errors.nodeAddress = "other machines cannot reach a 127.x address: give this node's network address";
+      errors.nodeAddress = "Other machines cannot reach a 127.x address. Enter this node's network address.";
     }
     var chain = null;
     if (a.purpose === "test") chain = 1;
     else if (a.purpose === "production") {
       chain = typeof a.chainId === "string" && /^[1-9][0-9]{0,9}$/.test(a.chainId) ? Number(a.chainId) : null;
-      if (chain === null || chain < 2 || chain > 2147483647) errors.chainId = "a whole number from 2 to 2147483647, the same on every node (1 is for test networks)";
-    } else errors.purpose = "choose test or production";
+      if (chain === null || chain < 2 || chain > 2147483647) errors.chainId = "Enter the network's chain id: a whole number from 2 to 2147483647, the same on every node. 1 is for test networks.";
+    } else errors.purpose = "Choose Production or Test.";
     var reached = intIn(a.consensus, 51, 100);
-    if (reached === null) errors.consensus = "a whole number from 51 to 100";
+    if (reached === null) errors.consensus = "Enter a percentage: a whole number from 51 to 100.";
     // Blank sends no operation: build stays as it is
     var level = a.build === "" ? null : /^[1-9]/.test(String(a.build)) ? intIn(a.build, MIN_BUILD, MAX_BUILD) : null;
-    if (a.build !== "" && level === null) errors.build = "blank, or the network's level: a whole number from " + MIN_BUILD + " to " + MAX_BUILD;
-    if (typeof a.dashboardOn !== "boolean") errors.dashboardOn = "yes or no";
+    if (a.build !== "" && level === null) errors.build = "Leave this empty, or enter the network's build level: a whole number from " + MIN_BUILD + " to " + MAX_BUILD + ".";
+    if (typeof a.dashboardOn !== "boolean") errors.dashboardOn = "Choose whether to turn the dashboard on.";
     var agentPort = intIn(a.port, 1, 65535);
     if (port !== null && agentPort !== null && Math.abs(agentPort - port) <= 1 && !errors.nodePort) {
-      errors.nodePort = "the node uses " + (port - 1) + " to " + (port + 1) + ", and the dashboard is on " + agentPort + ": change one of them";
+      errors.nodePort = "The node uses ports " + (port - 1) + " to " + (port + 1) + ", and the dashboard is on " + agentPort + ". Change one of them.";
     }
     if (other.error) return null;
     var ops = [
@@ -502,17 +508,17 @@
       build: "",
       dashboardOn: true,
       components: "agent",
+      reach: "network",
       hostnames: "",
       addresses: "",
       tlsMode: "local-ca",
       certFile: "",
       keyFile: "",
-      listenHost: "127.0.0.1",
+      listenHost: "",
       port: "5265",
       thresholds: "one",
       windowPreset: "none",
       timezone: timezone || "UTC",
-      ownerLabel: "owner",
       catalogUrl: "",
       updateSigners: "",
       updateThreshold: "1",
@@ -527,6 +533,56 @@
     };
   }
 
+  /**
+   * Where the agent listens: the address given, or the one that follows from
+   * where the page is opened. "" when that is not known.
+   */
+  function listenAddress(a) {
+    if (a.listenHost) return a.listenHost;
+    if (a.reach === "local") return "127.0.0.1";
+    var own = RELEASE.setup && a.nodeSetup === "new" ? a.nodeAddress : "";
+    return isListenHost(own) && !isLoopback(own) ? own : "";
+  }
+
+  /** The page must ask for the listen address: it does not follow from the node's address */
+  function listenNeeded(a) {
+    return !listenAddress(a) && !(RELEASE.setup && a.nodeSetup === "new" && !isNodeAddress(a.nodeAddress));
+  }
+
+  /** What the owner must do for other devices to connect */
+  function openPort(port) {
+    return "Open port " + port + " on this host for your own devices only, where the firewall can limit it.";
+  }
+
+  /** Where the dashboard will listen, for the page to show beside the choice; "" on this host only or when it is not known */
+  function listenNote(a) {
+    var listen = listenAddress(a);
+    if (a.reach !== "network" || !isListenHost(listen) || isLoopback(listen)) return "";
+    return "The dashboard will listen on " + listen + (a.listenHost ? "" : ", the node's address") + ". It must be an address of this host" + (a.listenHost ? "." : ": if the host has another one, enter that under More options.");
+  }
+
+  /** Opened from other devices, yet listening where only this host can connect */
+  function loopbackWarning(a) {
+    return a.reach === "network" && isLoopback(listenAddress(a))
+      ? "Only programs on this host can reach " + listenAddress(a) + ". Use it only with a proxy on this host that passes the HTTPS connection on to the agent. Otherwise no other device can open the dashboard."
+      : "";
+  }
+
+  /** A sentence for an address in upper case, which the installers refuse; "" for anything else */
+  function upperCase(s) {
+    return parseIPv6(s) && !isIP(s) ? "Write the IPv6 address in lower case: " + s.toLowerCase() + "." : "";
+  }
+
+  /** Something a browser reads as an address and not as a name: IPv6, or a last part that is a number */
+  function looksLikeAddress(s) {
+    return !!parseIPv6(s) || /(^|\.)([0-9]+|0x[0-9a-f]*)$/i.test(s);
+  }
+
+  /** The agent itself opens an address that may not be there yet when the host starts. Below 1024 systemd opens it */
+  function lateAddress(config) {
+    return !isLoopback(config.listen.host) && config.listen.port >= 1024;
+  }
+
   function signerBlock(text, threshold, prefix, field, errors) {
     var parsed = pemKeys(text);
     if (parsed.error) {
@@ -534,20 +590,24 @@
       return null;
     }
     if (!parsed.keys.length) {
-      errors[field + "Signers"] = "paste at least one signer public key (PEM)";
+      errors[field + "Signers"] = "Paste at least one signer's public key, in PEM form.";
+      return null;
+    }
+    if (parsed.keys.length > MAX_SIGNERS) {
+      errors[field + "Signers"] = "Paste at most " + MAX_SIGNERS + " public keys.";
       return null;
     }
     var seen = {};
     for (var i = 0; i < parsed.keys.length; i++) {
       if (seen[parsed.keys[i]]) {
-        errors[field + "Signers"] = "the same key is pasted twice";
+        errors[field + "Signers"] = "The same key is pasted twice.";
         return null;
       }
       seen[parsed.keys[i]] = true;
     }
     var n = intIn(threshold, 1, parsed.keys.length);
     if (n === null) {
-      errors[field + "Threshold"] = "a whole number from 1 to " + parsed.keys.length + " (the number of keys)";
+      errors[field + "Threshold"] = "Enter a whole number from 1 to " + parsed.keys.length + ", the number of keys you pasted.";
       return null;
     }
     return {
@@ -565,58 +625,69 @@
     var errors = {};
     var now = opts.now;
     if (a.os === "macos") return { errors: { os: "macOS is not supported by the installer yet. Follow the Turn it on guide by hand." } };
-    if (a.os !== "linux" && a.os !== "windows") return { errors: { os: "choose Linux or Windows" } };
+    if (a.os !== "linux" && a.os !== "windows") return { errors: { os: "Choose Linux or Windows." } };
     var win = a.os === "windows";
     var pathOk = win ? isWindowsPath : isUnixPath;
-    var pathHint = win ? "an absolute path such as C:\\activeledger\\node (letters, digits, . _ - only)" : "an absolute path such as /var/lib/activeledger/node (letters, digits, . _ - / only, no .. or trailing /)";
+    var pathHint = win
+      ? "Enter a full path such as C:\\activeledger\\node, with only letters, digits, dots, _ and -."
+      : "Enter a full path such as /var/lib/activeledger/node, with only letters, digits, dots, _ and -, no .. and no / at the end.";
 
     if (!pathOk(a.nodeDir)) errors.nodeDir = pathHint;
-    if (!isUser(a.nodeUser)) errors.nodeUser = "a user name: lower case letters, digits, _ and -, starting with a letter or _; not root or al-agent";
-    if (!isLabel(a.name)) errors.name = "1 to 64 letters, digits, spaces, dots, _ or -";
-    if (!isLabel(a.ownerLabel)) errors.ownerLabel = "1 to 64 letters, digits, spaces, dots, _ or -";
+    if (!isUser(a.nodeUser)) errors.nodeUser = "Enter the user the node runs as: lower-case letters, digits, _ and -, starting with a letter or _. It cannot be root or al-agent.";
+    if (typeof a.name !== "string" || !a.name.trim()) errors.name = "Enter a name for this node.";
+    else if (!isLabel(a.name)) errors.name = "Use only letters, digits, spaces, dots, _ or - in the name, at most 64 characters.";
 
     var components = { agent: ["agent"], updater: ["updater"], both: ["agent", "updater"] }[a.components];
-    if (!components) errors.components = "choose the agent, the updater or both";
+    if (!components) errors.components = "Choose the agent, the updater or both.";
 
-    var hostnames = list(a.hostnames), addresses = list(a.addresses);
-    var badHost = hostnames.filter(function (h) { return !isHostname(h); })[0];
-    if (badHost !== undefined) errors.hostnames = "not a host name (lower case, letters, digits, - and dots): " + badHost.slice(0, 40);
+    // On this machine or through an SSH tunnel the page is http://localhost: no names, no certificate
+    var local = a.reach === "local";
+    if (!local && a.reach !== "network") errors.reach = "Choose where you will open the dashboard.";
+    var mode = local ? "off" : a.tlsMode;
+    var hostnames = local ? [] : list(a.hostnames), addresses = local ? [] : list(a.addresses);
+    var badHost = hostnames.filter(function (h) { return !isHostname(h) || looksLikeAddress(h); })[0];
+    if (badHost !== undefined && looksLikeAddress(badHost)) errors.hostnames = badHost.slice(0, 45) + " is an address, not a host name. Enter a name here, such as node.lan, and put addresses in the field below.";
+    else if (badHost !== undefined) errors.hostnames = "This is not a host name: " + badHost.slice(0, 40) + ". Use lower-case letters, digits, - and dots.";
     var badAddr = addresses.filter(function (x) { return !isIP(x); })[0];
-    if (badAddr !== undefined) errors.addresses = "not an IPv4 or IPv6 address: " + badAddr.slice(0, 40);
-    if (hostnames.length > 20) errors.hostnames = "at most 20 host names";
-    if (addresses.length > 20) errors.addresses = "at most 20 addresses";
-    if (new Set(hostnames).size !== hostnames.length) errors.hostnames = "a host name is listed twice";
-    if (new Set(addresses).size !== addresses.length) errors.addresses = "an address is listed twice";
+    if (badAddr !== undefined) errors.addresses = upperCase(badAddr) || "This is not an IPv4 or IPv6 address: " + badAddr.slice(0, 40) + ".";
+    if (hostnames.length > 20) errors.hostnames = "List at most 20 host names.";
+    if (addresses.length > 20) errors.addresses = "List at most 20 addresses.";
+    if (new Set(hostnames).size !== hostnames.length) errors.hostnames = "A host name is listed twice.";
+    if (new Set(addresses).size !== addresses.length) errors.addresses = "An address is listed twice.";
 
-    var mode = a.tlsMode;
-    if (mode !== "local-ca" && mode !== "files" && mode !== "off") errors.tlsMode = "choose local CA, certificate files or off";
-    if (mode !== "off" && !hostnames.length && !errors.hostnames) errors.hostnames = "HTTPS needs at least one host name";
-    if (mode === "off" && (hostnames.length || addresses.length)) errors.hostnames = "with HTTPS off the page is reached over an SSH tunnel: leave host names and addresses empty";
+    if (!local && mode !== "local-ca" && mode !== "files") errors.tlsMode = "Choose a local CA or certificate files.";
+    if (!local && !hostnames.length && !errors.hostnames) errors.hostnames = "Enter the host name you will open the dashboard with, such as node.lan.";
     if (mode === "files") {
       if (!pathOk(a.certFile)) errors.certFile = pathHint;
       if (!pathOk(a.keyFile)) errors.keyFile = pathHint;
     }
 
-    if (!isListenHost(a.listenHost)) errors.listenHost = "127.0.0.1, ::1 or a private address (10.x, 172.16-31.x, 192.168.x, 100.64-127.x, fc00::/7)";
-    else if (mode === "off" && !isLoopback(a.listenHost)) errors.listenHost = "with HTTPS off the agent listens on 127.0.0.1 or ::1 only";
+    var listen = listenAddress(a);
+    if (listenNeeded(a)) errors.listenHost = "Enter this host's private address, such as 192.168.1.10, so that your other devices can reach the dashboard. If it has only a public one, choose " + LOCAL_CHOICE + " above.";
+    // Still to follow from the node's address, which has its own error
+    else if (listen && !isListenHost(listen)) {
+      errors.listenHost = upperCase(listen) || "Enter a private address of this host (10.x, 172.16-31.x, 192.168.x, 100.64-127.x or fc00::/7), or 127.0.0.1 or ::1." +
+        (local ? "" : " If it has only a public one, choose " + LOCAL_CHOICE + " above.");
+    }
+    else if (local && !isLoopback(listen)) errors.listenHost = "For this machine or an SSH tunnel, leave this empty or enter 127.0.0.1 or ::1.";
     var port = intIn(a.port, 1, 65535);
-    if (port === null) errors.port = "a whole number from 1 to 65535";
+    if (port === null) errors.port = "Enter the dashboard's port: a whole number from 1 to 65535.";
 
-    if (!THRESHOLDS[a.thresholds]) errors.thresholds = "choose one or two approvals";
-    if (!Object.prototype.hasOwnProperty.call(WINDOW_PRESETS, a.windowPreset)) errors.windowPreset = "choose a window";
-    if (a.windowPreset !== "none" && !isTimezone(a.timezone)) errors.timezone = "an IANA time zone such as Europe/London";
+    if (!THRESHOLDS[a.thresholds]) errors.thresholds = "Choose one or two owners.";
+    if (!Object.prototype.hasOwnProperty.call(WINDOW_PRESETS, a.windowPreset)) errors.windowPreset = "Choose when actions may be approved.";
+    if (a.windowPreset !== "none" && !isTimezone(a.timezone)) errors.timezone = "Enter a time zone such as Europe/London.";
 
     var updates = null, profile = null;
     var withUpdater = components && components.indexOf("updater") >= 0;
     if (withUpdater) {
-      if (!isHttpsUrl(a.catalogUrl)) errors.catalogUrl = "an https URL, at most 512 characters, no user name or password";
+      if (!isHttpsUrl(a.catalogUrl)) errors.catalogUrl = "Enter an https address of at most 512 characters, with no user name or password.";
       var up = signerBlock(a.updateSigners, a.updateThreshold, "r", "update", errors);
-      if (typeof a.firstInstall !== "boolean") errors.firstInstall = "yes or no";
+      if (typeof a.firstInstall !== "boolean") errors.firstInstall = "Choose whether to allow the first install.";
       if (up && !errors.catalogUrl) updates = { catalogUrl: a.catalogUrl, signers: up.signers, threshold: up.threshold, firstInstall: a.firstInstall };
       var wantsProfile = !!(a.profileUrl || a.profileSha256 || (a.profileSigners && a.profileSigners.trim()));
       if (wantsProfile) {
-        if (!isHttpsUrl(a.profileUrl)) errors.profileUrl = "an https URL, at most 512 characters, no user name or password";
-        if (!isSha256(a.profileSha256)) errors.profileSha256 = "64 lower-case hex characters";
+        if (!isHttpsUrl(a.profileUrl)) errors.profileUrl = "Enter an https address of at most 512 characters, with no user name or password.";
+        if (!isSha256(a.profileSha256)) errors.profileSha256 = "Enter the profile's sha256: 64 lower-case hex characters.";
         var pr = signerBlock(a.profileSigners, a.profileThreshold, "p", "profile", errors);
         if (pr && !errors.profileUrl && !errors.profileSha256) profile = { url: a.profileUrl, sha256: a.profileSha256, signers: pr.signers, threshold: pr.threshold };
       }
@@ -626,15 +697,16 @@
     var setup = null;
     if (RELEASE.setup) {
       if (a.nodeSetup === "new") setup = buildSetup(a, (!!withUpdater || !!RELEASE.changes) && !win, errors);
-      else if (a.nodeSetup !== "existing") errors.nodeSetup = "choose whether to set the node up";
+      else if (a.nodeSetup !== "existing") errors.nodeSetup = "Choose whether to set the node up.";
     }
 
-    if (a.expectHost && !isHostname(a.expectHost)) errors.expectHost = "a host name (lower case) or empty";
-    if (typeof a.dryRun !== "boolean") errors.dryRun = "yes or no";
+    if (parseIPv4(a.expectHost) || parseIPv6(a.expectHost)) errors.expectHost = "Enter the host's name, not its address, or leave this empty.";
+    else if (a.expectHost && !isHostname(a.expectHost)) errors.expectHost = "Leave this empty, or enter the host's name in lower case.";
+    if (typeof a.dryRun !== "boolean") errors.dryRun = "Choose whether this is a dry run.";
     var expires;
-    if (!Object.prototype.hasOwnProperty.call(EXPIRY, a.expiry)) errors.expiry = "choose 1 hour, 24 hours or 7 days";
+    if (!Object.prototype.hasOwnProperty.call(EXPIRY, a.expiry)) errors.expiry = "Choose 1 hour, 24 hours or 7 days.";
     else expires = expiryFor(a.expiry, now);
-    if (!isSha256(opts.claimHash)) errors.claim = "no claim code yet";
+    if (!isSha256(opts.claimHash)) errors.claim = "There is no claim code yet.";
 
     if (Object.keys(errors).length) return { errors: errors };
     var config = {
@@ -646,10 +718,11 @@
       nodeDir: a.nodeDir,
       nodeUser: a.nodeUser,
       name: a.name,
-      ownerLabel: a.ownerLabel,
+      // Installers ask for it. The claim page asks the first owner for the name that is used
+      ownerLabel: "owner",
       components: components,
       claimHash: opts.claimHash,
-      listen: { host: a.listenHost, port: port },
+      listen: { host: listen, port: port },
       tls: {
         mode: mode,
         hostnames: hostnames,
@@ -786,7 +859,7 @@
       add("Packages", pk);
       var files = [];
       if (agent || updater) {
-        files.push("/etc/activeledger/agent.json root:al-agent 0640: listen " + config.listen.host + ":" + config.listen.port +
+        files.push("/etc/activeledger/agent.json root:al-agent 0640: " + (RELEASE.names ? "name " + config.name + ", " : "") + "listen " + config.listen.host + ":" + config.listen.port +
           ", HTTPS " + config.tls.mode + (config.tls.hostnames.length ? " for " + config.tls.hostnames.concat(config.tls.addresses).join(", ") : "") +
           ", claim hash only (never the code), approvals " + (config.thresholds === "two" ? "two for update, rollback, build.raise and config.change" : "one") +
           (config.windows ? ", action windows " + config.windows.windows.map(function (w) { return w.days.join(" ") + " " + w.hours; }).join("; ") + " " + config.windows.timezone : ", no action windows") + ".");
@@ -816,15 +889,19 @@
       var next = [];
       if (agent) {
         next.push(config.tls.mode === "off"
-          ? "Open an SSH tunnel (ssh -L " + config.listen.port + ":127.0.0.1:" + config.listen.port + " <host>) and claim at http://localhost:" + config.listen.port + "/ as " + config.ownerLabel + " with the claim code."
-          : "Claim at https://" + config.tls.hostnames[0] + ":" + config.listen.port + "/ as " + config.ownerLabel + " with the claim code.");
+          ? "Claim at http://localhost:" + config.listen.port + "/ with the claim code: on the host itself, or from another machine after opening an SSH tunnel (ssh -L " + config.listen.port + ":" + (config.listen.host === "::1" ? "[::1]" : config.listen.host) + ":" + config.listen.port + " <host>)."
+          : "Claim at https://" + config.tls.hostnames[0] + ":" + config.listen.port + "/ with the claim code. " + config.tls.hostnames[0] + (isLoopback(config.listen.host)
+            ? " must lead to the proxy on this host: the agent itself answers only on " + config.listen.host + "."
+            : " must lead to " + config.listen.host + " on your devices."));
+        if (!isLoopback(config.listen.host)) next.push(openPort(config.listen.port));
+        if (!RELEASE.names && lateAddress(config)) next.push("The service of installer " + v + " can stay stopped after a restart of the host, when it starts before " + config.listen.host + " is there. Add the few lines from the guide once: " + LATE_ADDRESS_GUIDE);
         if (config.tls.mode === "local-ca") next.push("Trust the agent's CA on each device after comparing its fingerprint with tls-info on the host.");
       }
       if (setup && setup.waiting) next.push("Add the public key of each other node with activeledger config apply --local. The node does not start until every one is in.");
       if (setup) next.push("Start the node.");
       if (agent && RELEASE.changes) next.push("To change neighbours and settings from the dashboard, pin who may approve in config-policy.json and give those owners the config role.");
       if (!setup || !setup.dashboard) next.push("Set \"dashboard\": {\"enabled\": true, \"agentShare\": \"" + VARLIB + "/agent-share\"} in the node's config.json yourself.");
-      add("Next steps (printed at the end)", next);
+      add("Next steps", next);
       add("It will not", [
         setup ? "Write the node's config.json itself (the node's own command does, as its user), or touch its key or its data." : "Edit the node's config.json, its key or its data.",
         "Start, stop or restart the node.",
@@ -834,6 +911,26 @@
       add("Undo", ["sh activeledger-dashboard-install.sh --uninstall removes only what this installer created, as listed in its manifest; it keeps the audit log, passkeys and the node folder."]);
     }
     return out;
+  }
+
+  /** The answers so far in a few lines, before they are complete: [[what, text]] */
+  function overview(a) {
+    var rows = [["Node", (a.name.trim() || "No name yet") + ", in " + a.nodeDir]];
+    if (RELEASE.setup && a.nodeSetup === "new") {
+      var other = nodeLines(a.otherNodes).nodes, percent = intIn(a.consensus, 51, 100);
+      var n = other ? other.length + 1 : 0;
+      rows.push(["Network", (a.purpose === "test" ? "Test" : "Production") + (n ? ", " + (n === 1 ? "this node alone" : n + " nodes") : "") +
+        (n > 1 && percent ? ", " + votesNeeded(n, percent) + " must agree" : "")]);
+    }
+    rows.push(["Installs", { agent: "The dashboard agent", updater: "The updater", both: "The dashboard agent and the updater" }[a.components]]);
+    var host = list(a.hostnames)[0], listen = listenAddress(a);
+    rows.push(["Opened at", a.reach === "local"
+      ? "http://localhost:" + a.port + "/ on the host, or through an SSH tunnel"
+      : (host ? "https://" + host + ":" + a.port + "/" : "No host name yet") + (listen ? ", listening on " + listen : "")]);
+    rows.push(["Approvals", (a.thresholds === "two" ? "Two owners" : "One owner") + ", " +
+      { none: "any time", weekdays: "Mon-Fri 09-17", midweek: "Tue-Thu 09-16" }[a.windowPreset] + (a.windowPreset === "none" ? "" : " " + a.timezone)]);
+    rows.push(["Command", "Valid for " + { "1h": "1 hour", "24h": "24 hours", "7d": "7 days" }[a.expiry] + (a.expectHost ? ", only on " + a.expectHost : "") + (a.dryRun ? ", dry run" : "")]);
+    return rows;
   }
 
   /**
@@ -893,7 +990,13 @@
     encodeConfig: encodeConfig,
     installerUrl: installerUrl,
     buildCommand: buildCommand,
+    listenAddress: listenAddress,
+    listenNeeded: listenNeeded,
+    loopbackWarning: loopbackWarning,
+    listenNote: listenNote,
+    openPort: openPort,
     summary: summary,
+    overview: overview,
     plan: plan,
   };
 });

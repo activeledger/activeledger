@@ -146,6 +146,8 @@ const release = {
   setup: true,
   // It makes the shared folder and the policy file for config changes with or without the updater
   changes: true,
+  // It writes the node's name into agent.json, so the dashboard shows it
+  names: true,
   sh: { sha256: sha256(sh), sig: !!key },
   ps1: { sha256: sha256(ps1), sig: !!key },
   signerPem: key ? createPublicKey(key).export({ type: "spki", format: "pem" }).toString() : "",

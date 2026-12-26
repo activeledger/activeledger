@@ -89,6 +89,7 @@ Every other key has a default. The ones you might change:
 | Key | Default | What it does |
 |---|---|---|
 | `enabled` | `false` | The agent does not start unless this is `true` |
+| `name` | the host's name | From the release after 5.20.2: what the dashboard calls this node. See [The node's name](#the-nodes-name) |
 | `host`, `port` | `127.0.0.1`, `5265` | Where it listens. Loopback only; a private address needs `allowPrivateBind: true` and `tls` on (5.15.0). It never listens on every interface |
 | `tls` | off | 5.15.0: HTTPS served by the agent, with a certificate signed by a local CA it makes (trusted once on each device), a self-signed one, or one you supply. See [HTTPS from the agent](remote.md#https-from-the-agent) |
 | `allowHosts` | `[]` | Extra `Host` names it answers, such as a tunnel's name (see [the tunnel](#5-reach-the-page-with-an-ssh-tunnel)) |
@@ -105,6 +106,19 @@ Every other key has a default. The ones you might change:
 `port` must be a number from 1 to 65535 and `allowHosts` a list of strings, or the agent will not start.
 
 Settings for [passkeys](signin.md), the [reverse proxy](remote.md) and [updates](updates.md) are described on those pages.
+
+### The node's name
+
+*From the release after 5.20.2.* The page says which node it is in its header, in the title of the browser's tab, on the sign-in page and at the top of every approval, so an owner of several nodes does not approve a change on the wrong one. The name is `name` in `agent.json`: up to 64 letters, digits, spaces, `.`, `_` and `-`; the agent does not start with anything else. The [install wizard](install.md) sets it. Without one, as on an install from before, the page shows the host's name once you have signed in, and no name before. To set it:
+
+```json
+"name": "York"
+```
+
+Then restart the agent (`sudo systemctl restart activeagent`). It is for people only: it is not in the node's config and other nodes do not see it.
+
+!!! note "Anyone who can open the page sees a name you set"
+    The sign-in page and the browser's tab show `name` before anyone signs in, so choose one you do not mind showing. The host's name is never shown before signing in.
 
 ### Reading the store through the node
 
@@ -150,7 +164,9 @@ To keep it running, use a systemd unit. This is an example to adapt, not a teste
 # /etc/systemd/system/activeagent.service
 [Unit]
 Description=Activeledger node agent
+Wants=network-online.target
 After=network-online.target
+StartLimitIntervalSec=0
 
 [Service]
 User=al-agent
@@ -162,10 +178,13 @@ ProtectSystem=strict
 ReadWritePaths=/var/lib/activeledger/node/agent /var/lib/activeledger/agent-share
 PrivateTmp=yes
 Restart=on-failure
+RestartSec=5
 
 [Install]
 WantedBy=multi-user.target
 ```
+
+The agent exits when its listen address is not on the host yet, as can happen while the host starts. `Wants=` makes systemd wait for the network, and `RestartSec=5` with `StartLimitIntervalSec=0` makes it try again every 5 seconds without giving up.
 
 `<path to activeagent>` is the result of `command -v activeagent`. A systemd unit needs the full path, and `/usr/bin/activeagent` may not be where npm put it.
 

@@ -5,8 +5,8 @@ import * as path from "path";
 import * as vm from "vm";
 import * as http from "http";
 import * as os from "os";
-import { AGENT_DEFAULTS, HostAccess } from "../packages/agent/src/config";
-import { AgentServer } from "../packages/agent/src/server";
+import { AGENT_DEFAULTS, HostAccess, loadAgentConfig } from "../packages/agent/src/config";
+import { AgentServer, nodeName } from "../packages/agent/src/server";
 
 const UI = path.join(__dirname, "../packages/agent/src/ui");
 
@@ -118,6 +118,51 @@ describe("Dashboard layout and messages", () => {
     });
   });
 
+  describe("the node's name", () => {
+    it("is the one in the agent's config, or the host's name", () => {
+      const host = "york-1.lan";
+      expect(nodeName({ name: "York" }, host)).to.equal("York");
+      for (const name of ["", "  "]) expect(nodeName({ name }, host)).to.equal(host);
+      expect(nodeName({ name: "" }, "a\u202eb\n" + "x".repeat(100))).to.equal("ab" + "x".repeat(62));
+      expect(nodeName({ name: "" }, "")).to.equal("node");
+      expect(nodeName(AGENT_DEFAULTS)).to.be.a("string").and.not.equal("");
+    });
+
+    it("is refused in the config when it is not plain text of at most 64 characters", () => {
+      const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "agent-name-")), "agent.json");
+      const load = (raw: any) => (fs.writeFileSync(file, JSON.stringify(raw)), loadAgentConfig(file).name);
+      expect(load({})).to.equal("");
+      for (const ok of ["York 1.a_b-c", "\u4e2d\u6587", "x".repeat(64), ""]) expect(load({ name: ok })).to.equal(ok);
+      for (const bad of ["<b>York</b>", "a\nb", "a\u202eb", "x".repeat(65), 7, null, ["York"]]) expect(() => load({ name: bad }), JSON.stringify(bad)).to.throw(/name in .* must be at most 64/);
+    });
+
+    it("is shown as text in the header, the sign-in page and the browser's tab, bounded", () => {
+      const els = [{ textContent: "Node", title: "" }, { textContent: "", title: "" }];
+      const line = { hidden: true };
+      const document: any = { title: "Activeledger Node", querySelectorAll: () => els, querySelector: (q: string) => (q === ".login-node" ? line : null) };
+      const code = fs.readFileSync(path.join(UI, "app.js"), "utf8");
+      const ctx: any = vm.createContext({ document });
+      vm.runInContext(code.slice(code.indexOf("const showNodeName"), code.indexOf("const refresh = async")) + ";globalThis.show = showNodeName;", ctx);
+      ctx.show("<b>York</b>");
+      expect(els.map((e) => e.textContent)).to.deep.equal(["<b>York</b>", "<b>York</b>"]);
+      expect(document.title).to.equal("<b>York</b> · Activeledger");
+      ctx.show("\u{1F600}".repeat(100));
+      expect([...els[0].textContent]).to.have.length(64);
+      expect(line.hidden).to.equal(false);
+      // Without a name nothing of the last one stays: it may be the host's, shown while signed in
+      for (const none of [undefined, "", 5, {}]) {
+        ctx.show("host-1");
+        ctx.show(none);
+        expect([els[0].textContent, els[0].title, document.title, line.hidden]).to.deep.equal(["Node", "", "Activeledger Node", true]);
+      }
+      expect(html).to.include('<p class="login-node" hidden>').and.include("<title>Activeledger Node</title>");
+      expect(html.match(/class="node-name"/g)).to.have.length(2);
+      expect(html.slice(html.indexOf('<section id="login"'), html.indexOf('<section id="setup"'))).to.include('class="node-name"');
+      expect(css).to.match(/\.brand-name \.node-name \{[^}]*text-overflow: ellipsis/);
+      expect(css).to.not.match(/\.brand-name \{ display: none/);
+    });
+  });
+
   it("links to guide pages that the guide has", () => {
     const mk = fs.readFileSync(path.join(__dirname, "../mkdocs.yml"), "utf8");
     const site = mk.match(/^site_url: (\S+)/m)![1];
@@ -138,7 +183,7 @@ describe("Dashboard layout and messages", () => {
     const app = (answer: () => any) => {
       const calls: string[] = [];
       const ctx: any = run("audithead.js", { localStorage: { getItem: () => null }, addEventListener: () => undefined, setInterval: () => 0, TextEncoder, view: "live" }).ctx;
-      vm.runInContext(fs.readFileSync(path.join(UI, "app.js"), "utf8").replace("const $ =", "const unused =").replace("const esc =", "const unusedEsc =").replace("const short =", "const unusedShort =").replace("const td =", "const unusedTd =") + `
+      vm.runInContext(fs.readFileSync(path.join(UI, "app.js"), "utf8").replace("const $ =", "const unused =").replace("const esc =", "const unusedEsc =").replace("const short =", "const unusedShort =").replace("const td =", "const unusedTd =").replace("const signedGet =", "var signedGet =") + `
         ;sessionMode = true; Object.assign(globalThis, { poll, refresh, showStale, renderHeader });`, ctx);
       ctx.fetch = async (p: string) => {
         calls.push(p);
@@ -189,8 +234,18 @@ describe("Dashboard layout and messages", () => {
       Object.assign(ctx, { authState: async () => ({ passkeys: true, signedIn: false }) });
       vm.runInContext('agentId = "a"', ctx);
       ctx.indexedDB = { open: () => { const r: any = {}; setTimeout(() => { r.result = { transaction: () => ({ objectStore: () => ({ get: () => { const q: any = {}; setTimeout(() => q.onsuccess(), 0); return q; } }) }) }; r.onsuccess(); }, 0); return r; } };
+      const name = { textContent: "host-1", title: "host-1" }, line = { hidden: false };
+      ctx.document = { title: "host-1 · Activeledger", querySelectorAll: (q: string) => (q === ".node-name" ? [name] : []), querySelector: () => line };
       await ctx.refresh();
       expect(shown).to.equal("login");
+      // The name shown while signed in is taken away
+      expect([name.textContent, name.title, ctx.document.title, line.hidden]).to.deep.equal(["Node", "", "Activeledger Node", true]);
+      // This browser's key signs in: the agent's signed answer gives the name, for the approval dialog too
+      const state: any = { passkeys: true, signedIn: false, nodeName: "" };
+      Object.assign(ctx, { authState: async () => state, signedIn: () => { throw new Error("far enough"); }, applyRoles: () => undefined });
+      vm.runInContext('owner = { keyHash: "k" }; signedGet = async () => ({ status: 200, body: { nodeName: "host-1" } });', ctx);
+      await ctx.refresh().catch(() => undefined);
+      expect([name.textContent, ctx.document.title, state.nodeName]).to.deep.equal(["host-1", "host-1 · Activeledger", "host-1"]);
     });
 
     it("opens the view the address names, keeps it there, and leaves a release link alone", () => {

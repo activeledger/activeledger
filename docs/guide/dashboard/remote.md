@@ -222,7 +222,9 @@ WantedBy=sockets.target
 [Unit]
 Description=Activeledger node agent
 Requires=activeagent.socket
+Wants=network-online.target
 After=network-online.target activeagent.socket
+StartLimitIntervalSec=0
 
 [Service]
 User=al-agent
@@ -234,6 +236,7 @@ ProtectSystem=strict
 ReadWritePaths=/var/lib/activeledger/node/agent /var/lib/activeledger/agent-share
 PrivateTmp=yes
 Restart=on-failure
+RestartSec=5
 ```
 
 ```bash
@@ -241,6 +244,8 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now activeagent.socket
 sudo systemctl restart activeagent.service
 ```
+
+`FreeBind=yes` lets systemd open the port before the address is on the host, so the socket does not depend on the network at boot. `StartLimitIntervalSec=0` keeps an agent that stops several times from taking the socket down with it.
 
 The page is then `https://node.lan/`, and the passkey origin follows the socket's port (`https://node.lan`). These units are an example to adapt: the socket handover is tested with a socket passed as fd 3, not under systemd itself.
 

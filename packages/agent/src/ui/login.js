@@ -156,6 +156,8 @@ $("signout").addEventListener("click", async () => {
   await postJson("/o/auth/logout", {}).catch(() => {});
   sessionMode = false;
   signedOut();
+  // It may be the host's name, which is for signed-in owners; refresh shows a configured one again
+  showNodeName("");
   refresh().catch(() => {});
 });
 
@@ -206,7 +208,10 @@ const renderApprove = (spec, bound) => {
   const config = spec.action === "config.change";
   $("approve-life").textContent = config ? "24 hours" : "5 minutes";
   $("approve-h").textContent = spec.title || `Approve: ${actionText(spec.action)}`;
+  const name = authInfo?.nodeName ? `<strong>${esc([...String(authInfo.nodeName)].slice(0, 64).join(""))}</strong>` : "";
   const rows = [
+    // First, so an approval meant for another node's tab is noticed
+    ["Node", `${name}${name && bound?.node ? " " : ""}${bound?.node ? `<span class="mono muted" title="${esc(bound.node)}">${esc(short(bound.node))}</span>` : ""}`],
     ["Action", actionText(spec.action)],
     ["Target", bound?.target ?? spec.target],
     ["Owner key", owner && p.keyHash ? `<span class="mono hash" title="${esc(p.keyHash)}">${esc(short(p.keyHash))}</span>` : null],
@@ -220,7 +225,6 @@ const renderApprove = (spec, bound) => {
     ["Version", p.version],
     ["Integrity (sha512)", p.integrity ? `<span class="mono hash" title="${esc(p.integrity)}">${esc(short(p.integrity, 24))}</span> <button type="button" class="btn ghost small" data-copy="${esc(p.integrity)}">Copy</button>` : null],
     ["Hash (sha256)", p.sha256 ? `<span class="mono hash" title="${esc(p.sha256)}">${esc(short(p.sha256))}</span> <button type="button" class="btn ghost small" data-copy="${esc(p.sha256)}">Copy</button>` : null],
-    ["Node", bound?.node ? `<span class="mono">${esc(short(bound.node))}</span>` : null],
     ["Owners needed", bound ? `${bound.owners.length} of ${bound.needed} approved` : null],
   ].filter(([, v]) => v !== undefined && v !== null && v !== "");
   const raw = new Set(["Hash (sha256)", "Integrity (sha512)", "Node", "Owner key"]);

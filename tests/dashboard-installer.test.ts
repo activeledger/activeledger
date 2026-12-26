@@ -73,7 +73,12 @@ esac`,
   groupadd: `:`,
   userdel: `[ -z "\${SHIM_USERDEL_FAILS:-}" ] || exit 8; rm -f "$SHIM_STATE/al-agent"`,
   systemctl: `case "$1" in
-  is-enabled|is-active) [ -f "$SHIM_STATE/on-$3" ] ;;
+  is-active) [ -f "$SHIM_STATE/on-$3" ] || exit 3
+    # An agent that stops at once: up when it is first asked, then waiting to be started again
+    if [ -n "\${SHIM_AGENT_STOPS:-}" ] && [ "$3" = activeagent.service ]; then
+      echo x >> "$SHIM_STATE/asked"; [ $(( $(wc -l < "$SHIM_STATE/asked") % 3 )) -eq 1 ] || exit 3
+    fi ;;
+  is-enabled) [ -f "$SHIM_STATE/on-$3" ] ;;
   enable) touch "$SHIM_STATE/on-$3" ;;
   disable) rm -f "$SHIM_STATE/on-$3" ;;
   *) : ;;
@@ -91,6 +96,7 @@ case "$1" in
   uninstall) rm -rf "$SHIM_NPM_ROOT/$3" ;;
 esac`,
   curl: `exit 1`,
+  sleep: `:`,
   install: `skip=0
 for a in "$@"; do shift; if [ $skip = 1 ]; then skip=0; continue; fi; case $a in -o|-g) skip=1 ;; *) set -- "$@" "$a" ;; esac; done
 exec /usr/bin/install "$@"`,
@@ -122,8 +128,13 @@ const makeWorld = () => {
     const file = path.join(tarballs, `${`${pkg}@${V}`.replace(/[^A-Za-z0-9]/g, "_")}.tgz`);
     cp.execFileSync("tar", ["-czf", file, "-C", path.dirname(src), "package"]);
   }
+  // The addresses of the host the installer sees
+  const net = path.join(tmp, "net.js");
+  fs.writeFileSync(net, `const at = (address, internal = false) => [{ address, internal }];
+    require("os").networkInterfaces = () => ({ lo: at("127.0.0.1", true), eth0: at("192.168.1.10"), eth1: at("10.0.0.11"), eth2: at("fd00:0:0::5"), wan: at("203.0.113.5") });`);
   const env = (extra: Record<string, string> = {}) => ({
     ...process.env,
+    NODE_OPTIONS: `--require ${net}`,
     PATH: `${shim}:${process.env.PATH}`,
     AL_ROOT_PREFIX: root,
     SHIM_LOG: log,
@@ -245,7 +256,8 @@ describe("dashboard installer (install.sh)", function () {
     W.RELEASE.setup = true;
     const pem = crypto.generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString();
     const cases: Record<string, any>[] = [
-      { tlsMode: "off", components: "both", catalogUrl: "https://releases.example/catalog.json", updateSigners: pem, windowPreset: "weekdays", thresholds: "two", nodeAddress: "10.0.0.11", otherNodes: "10.0.0.12 leeds", chainId: "7", build: "51300" },
+      { reach: "local", components: "both", catalogUrl: "https://releases.example/catalog.json", updateSigners: pem, windowPreset: "weekdays", thresholds: "two", nodeAddress: "10.0.0.11", otherNodes: "10.0.0.12 leeds", chainId: "7", build: "51300" },
+      { components: "agent", hostnames: "york.lan", nodeAddress: "10.0.0.11", chainId: "7" },
       { nodeSetup: "existing", tlsMode: "local-ca", components: "agent", listenHost: "192.168.1.10", port: "443", hostnames: "node.lan", addresses: "192.168.1.10" },
     ];
     for (const extra of cases) {
@@ -259,6 +271,8 @@ describe("dashboard installer (install.sh)", function () {
       const r = w.run(SH, ["--dry-run", "--config", p.b64, "--config-sha256", p.sha256]);
       expect(r.status, r.err).to.equal(0);
       expect(r.out).to.include(`config sha256 ${p.sha256}`);
+      expect(r.out).to.include('"name": "Node A"');
+      if (extra.hostnames === "york.lan") expect(r.out).to.include('"host": "10.0.0.11"').and.include('"allowPrivateBind": true');
     }
   });
 
@@ -353,6 +367,39 @@ describe("dashboard installer (install.sh)", function () {
         refuse((c) => { c.setup = SETUP(); damage(c.setup); }, /setup/);
       }
     });
+    it("an address as a host name", () => {
+      const tls = (h: string) => (c: any) => { c.tls = { mode: "local-ca", hostnames: [h], addresses: [], certFile: "", keyFile: "" }; };
+      for (const h of ["10.0.0.11", "fd00::5"]) {
+        refuse(tls(h), /hostnames\[0\] is not a lower-case host name/);
+        refuse((c) => (c.expectHost = h), /expectHost is not a lower-case host name/);
+      }
+    });
+    it("a listen address the host does not have, before anything is changed", () => {
+      const lan = (host: string, port = 5265) => (c: any) => {
+        c.listen = { host, port };
+        c.tls = { mode: "local-ca", hostnames: ["node.lan"], addresses: [], certFile: "", keyFile: "" };
+      };
+      for (const [host, port] of [["10.0.0.12", 5265], ["10.0.0.12", 443], ["fd00::6", 5265]] as [string, number][])
+        refuse(lan(host, port), /is not an address of this host now \(it has 192\.168\.1\.10, 10\.0\.0\.11, fd00:0:0::5\).*More options/);
+      const w = makeWorld();
+      const s = stamp(w);
+      const go = (host: string, components?: string[]) => {
+        const cfg = baseConfig();
+        lan(host)(cfg);
+        if (components) cfg.components = components;
+        const c = encode(cfg);
+        return w.run(path.join(s.dir, "activeledger-dashboard-install.sh"), ["--config", c.b64, "--config-sha256", c.sha]);
+      };
+      const before = snapshot(w.root);
+      const r = go("10.0.0.12");
+      expect(r.status).to.not.equal(0);
+      expect(r.err).to.include("listen.host 10.0.0.12 is not an address of this host now");
+      expect(snapshot(w.root)).to.deep.equal(before);
+      expect(fs.existsSync(path.join(w.state, "al-agent"))).to.equal(false);
+      // The same address written another way; and the updater alone listens nowhere
+      expect(go("fd00::5").status).to.equal(0);
+      expect(go("10.0.0.12", ["updater"]).status).to.equal(0);
+    });
     it("other bad fields", () => {
       refuse((c) => (c.nodeDir = "/var/lib/../etc"), /nodeDir/);
       refuse((c) => (c.nodeUser = "root"), /nodeUser/);
@@ -380,8 +427,10 @@ describe("dashboard installer (install.sh)", function () {
     expect(r1.status, r1.err + r1.out).to.equal(0);
     expect(r1.out).to.include("install npm @activeledger/activeagent@5.15.0");
     const at = (p: string) => path.join(w.root, p);
+    // The first owner names themselves at the claim, so the label in the config is not repeated
+    expect(r1.out).to.include("Node Node A.").and.not.include("alice");
     const agent = JSON.parse(fs.readFileSync(at("etc/activeledger/agent.json"), "utf8"));
-    expect(agent).to.deep.include({ enabled: true, nodeDir: "/var/lib/activeledger/node", host: "127.0.0.1", port: 5265, allowPrivateBind: false, claimHash: cfg.claimHash, rpId: "localhost" });
+    expect(agent).to.deep.include({ enabled: true, name: "Node A", nodeDir: "/var/lib/activeledger/node", host: "127.0.0.1", port: 5265, allowPrivateBind: false, claimHash: cfg.claimHash, rpId: "localhost" });
     expect(agent.origins).to.deep.equal(["http://localhost:5265"]);
     expect(agent.approvalThresholds).to.deep.equal({});
     expect(agent.updater).to.equal("/run/activeledger/update.sock");
@@ -525,6 +574,57 @@ describe("dashboard installer (install.sh)", function () {
     expect(log).to.include("systemctl disable --now activeagent.service");
     expect(log).to.include("userdel al-agent");
     expect(w.run(script, ["--uninstall"]).out).to.include("nothing is removed");
+  });
+});
+
+describe("dashboard installer: the agent's service", function () {
+  this.timeout(60000);
+  const install = (port: number, extra: Record<string, string> = {}) => {
+    const w = makeWorld();
+    const s = stamp(w);
+    const cfg = baseConfig();
+    Object.assign(cfg, { components: ["agent"], updates: null, listen: { host: "10.0.0.11", port }, tls: { mode: "local-ca", hostnames: ["node.lan"], addresses: [], certFile: "", keyFile: "" } });
+    const c = encode(cfg);
+    const r = w.run(path.join(s.dir, "activeledger-dashboard-install.sh"), ["--config", c.b64, "--config-sha256", c.sha], extra);
+    return { w, r, unit: (n: string) => fs.readFileSync(path.join(w.root, "etc/systemd/system", n), "utf8") };
+  };
+  /** The settings under a heading of a unit file */
+  const section = (unit: string, name: string) => unit.split(`[${name}]\n`)[1].split("\n\n")[0].trim().split("\n");
+
+  it("waits for the network and is tried again until its address is there", () => {
+    const { r, unit } = install(5265);
+    expect(r.status, r.err).to.equal(0);
+    expect(section(unit("activeagent.service"), "Unit")).to.deep.equal(["Description=Activeledger node agent", "Wants=network-online.target", "After=network-online.target", "StartLimitIntervalSec=0"]);
+    expect(section(unit("activeagent.service"), "Service")).to.include.members(["Restart=on-failure", "RestartSec=5"]);
+    expect(r.out).to.include("Open port 5265 on this host for your own devices only");
+  });
+
+  it("with a port below 1024 keeps its socket, which opens before the address is there", () => {
+    const { r, unit } = install(443);
+    expect(r.status, r.err).to.equal(0);
+    expect(section(unit("activeagent.service"), "Unit")).to.include.members(["Requires=activeagent.socket", "Wants=network-online.target", "After=network-online.target activeagent.socket", "StartLimitIntervalSec=0"]);
+    expect(section(unit("activeagent.socket"), "Socket")).to.deep.equal(["ListenStream=10.0.0.11:443", "FreeBind=yes"]);
+    expect(unit("activeagent.socket")).to.not.include("network-online");
+  });
+
+  it("is seen running for a while, and one that keeps stopping is an error at the end, after the next steps", () => {
+    const { r } = install(5265, { SHIM_AGENT_STOPS: "1" });
+    expect(r.status).to.equal(1);
+    expect(r.err).to.include("activeagent.service does not stay running").and.include("journalctl -u activeagent");
+    expect(r.out).to.include("Next steps");
+    expect(install(5265).r.err).to.not.include("does not stay running");
+  });
+
+  it("is the same in the guide's examples, and the guide's lines for 5.20.2 give the same settings", () => {
+    const read = (f: string) => fs.readFileSync(path.join(repo, "docs/guide/dashboard", f), "utf8");
+    const wanted = ["Wants=network-online.target", "StartLimitIntervalSec=0", "RestartSec=5"];
+    for (const f of ["enable.md", "remote.md"]) {
+      const unit = read(f).split("# /etc/systemd/system/activeagent.service\n")[1].split("```")[0];
+      expect([...section(unit, "Unit"), ...section(unit, "Service")], f).to.include.members(wanted);
+    }
+    const dropIn = read("install.md").split("activeagent.service.d/network.conf >/dev/null <<'EOF'\n")[1].split("\nEOF")[0];
+    expect([section(dropIn, "Unit"), section(dropIn, "Service")]).to.deep.equal([wanted.slice(0, 2), wanted.slice(2)]);
+    expect(read("install.md")).to.include("### The address is not there yet at boot\n");
   });
 });
 
@@ -991,6 +1091,22 @@ describe("dashboard installer (install.ps1, static checks only: pwsh is not inst
     expect(ps).to.include("activeledger config apply --setup setup.json");
     expect(ps).to.include("$Known = @('agent.json', 'update.json', 'setup.json')");
   });
+  it("writes the node's name for the dashboard, after checking it", () => {
+    expect(ps).to.include("$a = [ordered]@{ enabled = $true; name = $c.name; nodeDir = $c.nodeDir;");
+    expect(ps.indexOf("$c.name -cnotmatch $labelRe")).to.be.within(1, ps.indexOf("name = $c.name;"));
+  });
+  it("refuses an address as a host name, in the certificate and as the host it runs on", () => {
+    const ipv4 = new RegExp(/\$ipv4Re = '([^']+)'/.exec(ps)![1]);
+    for (const a of ["10.0.0.11", "255.255.255.255", "0.0.0.0"]) expect(ipv4.test(a), a).to.equal(true);
+    for (const n of ["node.lan", "10.0.0", "a.10.0.0.1", "10.0.0.11.lan", "256.0.0.1"]) expect(ipv4.test(n), n).to.equal(false);
+    expect(ps).to.include("if ($c.expectHost -cmatch $ipv4Re -or $c.expectHost -cnotmatch $hostRe");
+    expect(ps).to.include("if ($hn -cmatch $ipv4Re -or $hn -cnotmatch $hostRe) { Fail");
+  });
+  it("checks that the listen address is on the host before it writes anything", () => {
+    const at = ps.indexOf("is not an address of this host now");
+    expect(at).to.be.within(ps.indexOf("GetAllNetworkInterfaces()"), ps.indexOf("CreateDirectory($Dir"));
+    expect(ps).to.include("if ($wantAgent -and -not $loop) {");
+  });
   it("never evaluates strings and registers no service", () => {
     expect(ps).not.to.match(/Invoke-Expression|\biex\b|New-Service|sc\.exe|Start-Process/i);
     expect(ps).to.include("not supported or tested");
@@ -1017,7 +1133,7 @@ describe("make-installer-release", function () {
     for (const [, f, h] of rows) expect(sha256(fs.readFileSync(path.join(s.dir, f))), f).to.equal(h);
     const wiz = fs.readFileSync(path.join(s.dir, "activeledger-dashboard-wizard.js"), "utf8");
     const rel = JSON.parse(/\/\*RELEASE-BEGIN\*\/(.*?)\/\*RELEASE-END\*\//.exec(wiz)![1]);
-    expect(rel).to.deep.equal({ version: V, stamped: true, setup: true, changes: true, sh: { sha256: sha256(sh), sig: false }, ps1: { sha256: rows.find((m) => m[1].endsWith(".ps1"))![2], sig: false }, signerPem: "" });
+    expect(rel).to.deep.equal({ version: V, stamped: true, setup: true, changes: true, names: true, sh: { sha256: sha256(sh), sig: false }, ps1: { sha256: rows.find((m) => m[1].endsWith(".ps1"))![2], sig: false }, signerPem: "" });
     const html = fs.readFileSync(path.join(s.dir, "activeledger-dashboard-wizard.html"), "utf8");
     expect(html).not.to.match(/<script[^>]*src=/);
     const inline = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);

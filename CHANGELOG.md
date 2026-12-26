@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+### Added
+- **The dashboard shows which node it is**: in the header, the browser's tab, the sign-in page and every approval. The
+  installers write the wizard's node name to `agent.json` as `name`; anyone who can open the page sees it.
+  Without one the page shows the host's name, to signed-in owners only.
+
+### Changed
+- The install wizard asks where you will open the dashboard. For other devices it uses the node's private address with
+  HTTPS, where the default was an address only the host could reach. `127.0.0.1` with HTTPS, for a proxy, gives a warning.
+- The install wizard checks each field when you leave it, says what is wrong in a sentence, and shows your answers so
+  far. After an edit the old command stays, greyed and with **Copy** off. Rare fields are under **More options**.
+- The install wizard refuses what the installer refuses: an address as a host name, an IPv6 address in upper case and
+  more than 16 signers. It shows the address the dashboard will listen on, says that its port must be open for your
+  devices, and points a host with only a public address to the SSH tunnel.
+- The dashboard installers check that the listen address is on the host before they change anything, and `install.sh`
+  checks at the end that the agent keeps running. The agent's unit waits for the network and tries again until its
+  address is there; the guide has the lines to add for 5.20.2 and earlier.
+- The install wizard no longer asks for the first owner's label, which was not used: the claim page asks for the name.
+
 ## [5.20.2] - 2026-12-25
 
 ### Changed

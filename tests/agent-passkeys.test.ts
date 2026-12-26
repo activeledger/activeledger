@@ -10,7 +10,7 @@ import { createHash, generateKeyPairSync, randomBytes } from "crypto";
 import { AGENT_DEFAULTS, AgentConfig, HostAccess, loadAgentConfig, loginConfigRefusal, nodePath } from "../packages/agent/src/config";
 import { AuditBudget, AuditLog, BUDGET_LIMITS } from "../packages/agent/src/audit";
 import { writePublicConfig } from "../packages/agent/src/publicconfig";
-import { AgentServer } from "../packages/agent/src/server";
+import { AgentServer, nodeName } from "../packages/agent/src/server";
 import { CLAIM_RESET, readClaimMarker, resetClaim, STORE_LOCK_STALE_MS, STORE_LOCK_SUFFIX, lockStore, AUTH_ATTEMPTS_ALL_PER_MINUTE, AUTH_ATTEMPTS_PER_MINUTE, AUTH_BEGINS_ALL_PER_MINUTE, AUTH_FAILURES_PER_HOUR, OwnerLogin, addressKey, PasskeyOwner, PasskeyStore, SESSION_IDLE_MS, clientAddress, confirmOwner, personOf } from "../packages/agent/src/login";
 import { coseToPublicKey, decodeCbor, verifyAssertion, verifyRegistration } from "../packages/agent/src/webauthn";
 import { nextOpening, parseActionWindows, windowOpen, windowRefusal } from "../packages/agent/src/windows";
@@ -623,6 +623,7 @@ describe("Node agent passkeys and approvals", () => {
       config = {
         ...AGENT_DEFAULTS,
         enabled: true,
+        name: "York",
         port,
         nodeDir: dir,
         node: "http://127.0.0.1:1",
@@ -642,7 +643,13 @@ describe("Node agent passkeys and approvals", () => {
     });
 
     it("claims the node once with the install secret and the first passkey, then closes the claim", async () => {
-      expect((await call("/o/auth/state")).body).to.include({ passkeys: true, claimOpen: true, signedIn: false });
+      expect((await call("/o/auth/state")).body).to.include({ passkeys: true, claimOpen: true, signedIn: false, nodeName: "York" });
+      // Without a name the host's name is not given to someone who has not signed in
+      config.name = "";
+      expect((await call("/o/auth/state")).body.nodeName).to.equal("");
+      expect((await call("/o/auth/state", { cookie: `__Host-al-session=${"A".repeat(43)}` })).body.nodeName).to.equal("");
+      config.name = "York";
+      expect((await call("/o/hello")).body).to.have.all.keys("agentId", "time", "version");
       const wrong = await call("/o/auth/claim/begin", { body: { secret: "x".repeat(32) } });
       expect(wrong.status).to.equal(403);
       expect(audit().at(-1)).to.include({ action: "claim.failed" });
@@ -658,6 +665,11 @@ describe("Node agent passkeys and approvals", () => {
       const state = (await call("/o/auth/state", { cookie: cookie1 })).body;
       expect(state).to.include({ claimOpen: false, signedIn: true });
       expect(state.session.label).to.equal("tablet");
+      expect(state.nodeName).to.equal("York");
+      config.name = "";
+      for (const p of ["/o/auth/state", "/o/whoami"]) expect((await call(p, { cookie: cookie1 })).body.nodeName, p).to.equal(nodeName({ name: "" }));
+      expect((await call("/o/auth/state")).body.nodeName).to.equal("");
+      config.name = "York";
       expect((await call("/o/auth/claim/begin", { body: { secret: SECRET } })).status).to.equal(403);
       const store = path.join(dir, "agent", "passkeys.json");
       expect(fs.statSync(store).mode & 0o777).to.equal(0o600);

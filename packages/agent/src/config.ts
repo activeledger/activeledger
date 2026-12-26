@@ -37,6 +37,8 @@ import { STORAGE_DEFAULTS, StorageConfig, parseStorage } from "./storage";
 export interface AgentConfig {
   /** Off unless set: the agent refuses to start without it */
   enabled: boolean;
+  /** What the page calls this node (see nodeName); "" for the host name, which only a signed-in owner sees. A name set here is seen by anyone who can open the page */
+  name: string;
   /** Address to listen on. Loopback unless allowPrivateBind is set */
   host: string;
   port: number;
@@ -145,6 +147,7 @@ export interface ConfigSkips {
 
 export const AGENT_DEFAULTS: AgentConfig = {
   enabled: false,
+  name: "",
   host: "127.0.0.1",
   port: 5265,
   allowPrivateBind: false,
@@ -307,6 +310,9 @@ export const loadAgentConfig = (file: string, skips: ConfigSkips = {}): AgentCon
   }
   if (raw.allowHosts !== undefined && !(Array.isArray(raw.allowHosts) && raw.allowHosts.every((h: unknown) => typeof h === "string"))) {
     throw new Error(`allowHosts in ${file} must be an array of strings`);
+  }
+  if (raw.name !== undefined && !(typeof raw.name === "string" && /^[\p{L}\p{N} ._-]{0,64}$/u.test(raw.name))) {
+    throw new Error(`name in ${file} must be at most 64 letters, digits, spaces, dots, dashes or underscores`);
   }
   const config: AgentConfig = { ...AGENT_DEFAULTS, ...raw };
   config.identity = skips.identity ? "" : raw.identity || AGENT_DEFAULTS.identity;

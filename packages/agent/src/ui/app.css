@@ -39,6 +39,14 @@ main { scroll-padding-top: 72px; }
 :target, section:focus { scroll-margin-top: 72px; }
 .brand { font-weight: 650; letter-spacing: -.01em; display: flex; align-items: center; gap: 9px; white-space: nowrap; }
 .brand span { color: var(--accent); }
+/* The node's own name: cut short in the header, whole on the sign-in page and in the Approve dialog */
+header > .brand { flex: 0 4 auto; min-width: 72px; }
+.brand-name { display: flex; min-width: 0; white-space: pre; }
+.brand-name .node-name { min-width: 0; max-width: 16em; overflow: hidden; text-overflow: ellipsis; }
+.login-node { margin: 0 0 8px; overflow-wrap: anywhere; }
+@media (max-width: 1200px) { .brand-word { display: none; } }
+/* The name gives way before a short status does */
+@media (max-width: 900px) { header #pill { flex-shrink: 0; max-width: 30vw; } }
 /* The Activeledger mark (logo.png), as published */
 .logo { width: 26px; height: 26px; object-fit: contain; display: inline-block; flex: none; }
 .login-mark { display: block; width: 48px; height: 48px; object-fit: contain; margin: 16px 0 0; }
@@ -228,11 +236,6 @@ fieldset.roles { border: 0; margin: 0; padding: 0; min-width: 0; }
   .modal { left: 0; right: 0; top: auto; bottom: 0; transform: none; width: 100%; max-height: 92%; border-radius: 14px 14px 0 0; padding-bottom: calc(14px + env(safe-area-inset-bottom)); }
   .row.end .btn { flex: 1; }
 }
-/* A phone: the name gives way to the status pill */
-@media (max-width: 420px) {
-  .brand-name { display: none; }
-}
-
 /* Updates tab */
 .checks { list-style: none; margin: 8px 0 12px; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 6px 16px; }
 .checks li { color: inherit; } .checks li.ok span:first-child { color: var(--ok); } .checks li.bad { color: var(--bad); }
