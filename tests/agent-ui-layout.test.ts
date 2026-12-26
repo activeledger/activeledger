@@ -179,26 +179,27 @@ describe("Dashboard layout and messages", () => {
     expect(css).to.match(/\.scroll \{[^}]*position: relative/);
   });
 
-  describe("the header's status and the view in the address", () => {
-    const app = (answer: () => any) => {
-      const calls: string[] = [];
-      const ctx: any = run("audithead.js", { localStorage: { getItem: () => null }, addEventListener: () => undefined, setInterval: () => 0, TextEncoder, view: "live" }).ctx;
-      vm.runInContext(fs.readFileSync(path.join(UI, "app.js"), "utf8").replace("const $ =", "const unused =").replace("const esc =", "const unusedEsc =").replace("const short =", "const unusedShort =").replace("const td =", "const unusedTd =").replace("const signedGet =", "var signedGet =") + `
-        ;sessionMode = true; Object.assign(globalThis, { poll, refresh, showStale, renderHeader });`, ctx);
-      ctx.fetch = async (p: string) => {
-        calls.push(p);
-        const r = answer();
-        return { status: r.status, json: async () => r.body };
-      };
-      return { ctx, calls };
+  const app = (answer: () => any) => {
+    const calls: string[] = [];
+    const ctx: any = run("audithead.js", { localStorage: { getItem: () => null }, addEventListener: () => undefined, setInterval: () => 0, TextEncoder, view: "live" }).ctx;
+    vm.runInContext(fs.readFileSync(path.join(UI, "app.js"), "utf8").replace("const $ =", "const unused =").replace("const esc =", "const unusedEsc =").replace("const short =", "const unusedShort =").replace("const td =", "const unusedTd =").replace("const signedGet =", "var signedGet =") + `
+      ;sessionMode = true; Object.assign(globalThis, { poll, refresh, showStale, renderHeader, render, auditAdd, statusClear, refreshApprovals: async () => void approvals.n++, approvals: { n: 0 }, auditLog });`, ctx);
+    ctx.fetch = async (p: string) => {
+      calls.push(p);
+      const r = answer();
+      return { status: r.status, json: async () => r.body };
     };
-    const up = { up: true, status: 4, statusName: "stable", sentence: "The node is up.", quorum: { reached: true } };
+    return { ctx, calls };
+  };
+  const up = { up: true, status: 4, statusName: "stable", sentence: "The node is up.", quorum: { reached: true } };
 
+  describe("the header's status and the view in the address", () => {
     it("reads only the status on a tab other than Status, and shows a node that went down or a broken chain", async () => {
       let body: any = { ...up, chainBroken: false };
       const { ctx, calls } = app(() => ({ status: 200, body }));
       await ctx.poll();
       expect(calls).to.deep.equal(["/o/status"]);
+      expect(ctx.approvals.n).to.equal(1);
       expect([ctx.$("pill").textContent, ctx.$("pill").className]).to.deep.equal(["Up · stable", "tag ok"]);
       expect(ctx.$("chain-warn").hidden).to.equal(true);
       body = { up: false, sentence: "The node does not answer.", chainBroken: true };
@@ -257,13 +258,122 @@ describe("Dashboard layout and messages", () => {
       };
       const at = views("#updates");
       expect(at("view")).to.equal("updates");
-      at('showView("neighbours")');
+      at('showView("network")');
       at('showView("status", false)');
-      expect(urls).to.deep.equal(["push /#neighbours", "replace /"]);
+      expect(urls).to.deep.equal(["push /#network", "replace /"]);
       expect(views("#invite=x")("view")).to.equal("status");
-      views("#sha256=ab", "ab")('showView("entry")');
+      // Tabs of an earlier release
+      for (const old of ["#entry", "#neighbours"]) expect(views(old)("view")).to.equal("network");
+      views("#sha256=ab", "ab")('showView("owners")');
       expect(urls).to.have.length(2);
     });
+  });
+
+  describe("where things are", () => {
+    const section = (id: string) => html.slice(html.indexOf(`<section id="${id}"`), html.indexOf("\n  </section>", html.indexOf(`<section id="${id}"`)));
+
+    it("puts waiting approvals first on Status, and owners and the audit log on their own tab", () => {
+      const dash = section("dash");
+      expect(dash.indexOf('id="approvals-card"')).to.be.greaterThan(0).and.lessThan(dash.indexOf('id="tiles"'));
+      for (const id of ["owners-card", "audit", "cfg", "nb-rows"]) expect(dash, id).to.not.include(`id="${id}"`);
+      for (const id of ["owners-card", "audit"]) expect(section("owners"), id).to.include(`id="${id}"`);
+      for (const id of ["nb-list-card", "nb-changes", "entry-copy", "cfg"]) expect(section("network"), id).to.include(`id="${id}"`);
+      expect([...html.matchAll(/data-view="(\w+)"/g)].map((m) => m[1])).to.deep.equal(["status", "live", "explorer", "network", "updates", "owners"]);
+      // The warning about the log is over every tab
+      expect(html.indexOf('id="audit-warn"')).to.be.lessThan(html.indexOf('<section id="login"'));
+    });
+
+    it("counts the open approvals on the Status tab, and shows no empty card", async () => {
+      const code = fs.readFileSync(path.join(UI, "login.js"), "utf8");
+      const { ctx, els } = run("audithead.js", { window: {}, location: { hash: "" }, history: {}, signedGet: async () => ({ status: 200, body: { actions: [], approvals: ctx.list } }), ownersApprovals: () => undefined, sessionMode: true });
+      vm.runInContext(code + ";Object.assign(globalThis, { refreshApprovals });", ctx);
+      const a = (id: string, state: string) => ({ id, state, action: "owner.invite", target: "x", owners: [], needed: 1, people: 0, applyAfter: "2020-01-01T00:00:00Z", expiresAt: "2030-01-01T00:00:00Z" });
+      ctx.list = [a("1", "pending"), a("2", "approved"), a("3", "used")];
+      await ctx.refreshApprovals();
+      expect([els["approvals-count"].hidden, els["approvals-count"].textContent, els["approvals-card"].hidden]).to.deep.equal([false, 2, false]);
+      ctx.list = [];
+      await ctx.refreshApprovals();
+      expect([els["approvals-count"].hidden, els["approvals-card"].hidden]).to.deep.equal([true, true]);
+    });
+
+    it("has four main tiles, coloured only when something needs attention, and names this node in Connections", () => {
+      const { ctx } = app(() => ({ status: 200, body: {} }));
+      const show = (over: any = {}) => {
+        ctx.render({
+          status: { ...up, version: "5.21.0", build: 51360, quorum: { home: 4, configured: 4, needed: 3, reached: true }, ...over.status },
+          resources: { disk: { freeBytes: 50, totalBytes: 100 } }, transactions: { counters: { lastHour: { committed: 3, failed: over.failed ?? 0 } } }, logs: { source: "file", byLevel: { ERROR: over.errors ?? 0 } },
+          connections: { neighbours: [{ reference: "a".repeat(40), self: true, name: "<b>York</b>", address: "10.0.0.1:5260", isHome: true, version: "5.21.0" }, { reference: "b".repeat(40), isHome: true }] },
+          config: { known: true, fingerprint: "ab12cd34", writtenAt: "2026-12-26T10:00:00Z", fields: {} },
+        });
+        return ctx.$("tiles").innerHTML;
+      };
+      const good = show();
+      expect(good.match(/<li/g)).to.have.length(4);
+      expect(good).to.not.match(/class="tile (ok|warn|bad)/);
+      expect(show({ status: { quorum: { home: 3, configured: 4, needed: 3, reached: true } } })).to.include('class="tile warn"');
+      expect(show({ status: { quorum: { home: 1, configured: 4, needed: 3, reached: false } }, errors: 2 }).match(/class="tile bad"/g)).to.have.length(2);
+      const rows = ctx.$("conn").innerHTML.split("<tr>");
+      expect(rows[1]).to.include("this node").and.include("York").and.include("10.0.0.1:5260");
+      expect(rows[2]).to.not.include("this node");
+      expect(ctx.$("cfg-line").innerHTML).to.include('href="#network"').and.include("ab12cd34");
+    });
+  });
+
+  describe("the audit log", () => {
+    const entry = (seq: number, action = "owner.invite", time = "2026-01-02T03:04:05Z") => ({ seq, action, time, owner: { label: "Ann", keyHash: "ab".repeat(32) }, result: "ok" });
+
+    it("asks without reads until they are asked for, names actions in words, and gives the date of another day", async () => {
+      let body: any = { entries: [entry(5), entry(6, "own.kind"), entry(7, "login.ok", new Date().toISOString())], next: 5 };
+      const { ctx, calls } = app(() => ({ status: 200, body }));
+      const handlers: any = {};
+      for (const id of ["audit-older", "audit-reads"]) ctx.$(id).addEventListener = (_t: string, f: any) => (handlers[id] = f);
+      const code = fs.readFileSync(path.join(UI, "app.js"), "utf8");
+      vm.runInContext(code.slice(code.indexOf('$("audit-older").addEventListener'), code.indexOf("/** At sign-out: nothing of the log")), ctx);
+      ctx.auditAdd(body);
+      const html = ctx.$("audit").innerHTML;
+      expect(html).to.include("Invite made").and.include("own.kind").and.include("Signed in");
+      expect(html).to.include(new Date("2026-01-02T03:04:05Z").toLocaleString());
+      expect(ctx.$("audit-older").hidden).to.equal(false);
+      body = { entries: [], next: 3 };
+      await handlers["audit-older"]();
+      expect(calls.pop()).to.equal("/o/audit?limit=100&events=1&before=5");
+      expect(ctx.$("audit-msg").textContent).to.include("Only reads");
+      body = { entries: [entry(1), entry(2)], next: null };
+      await handlers["audit-older"]();
+      expect(calls.pop()).to.equal("/o/audit?limit=100&events=1&before=3");
+      expect([...ctx.auditLog.rows.keys()].sort()).to.deep.equal([1, 2, 5, 6, 7]);
+      expect(ctx.$("audit-older").hidden).to.equal(true);
+      // A refresh keeps the older pages; a log that started again does not
+      ctx.auditAdd({ entries: [entry(7), entry(8)], next: 7 });
+      expect([ctx.auditLog.rows.size, ctx.auditLog.next]).to.deep.equal([6, null]);
+      ctx.auditAdd({ entries: [entry(1)], next: null });
+      expect([...ctx.auditLog.rows.keys()]).to.deep.equal([1]);
+      body = { entries: [{ ...entry(9, "read"), request: { path: "/o/status" } }], next: null };
+      await handlers["audit-reads"]();
+      expect(calls.pop()).to.equal("/o/audit?limit=100");
+      expect([...ctx.auditLog.rows.keys()]).to.deep.equal([9]);
+      ctx.statusClear();
+      expect([ctx.auditLog.rows.size, ctx.$("audit").innerHTML, ctx.$("conn").innerHTML]).to.deep.equal([0, "", ""]);
+    });
+  });
+
+  it("shows each passkey of an owner with the command for the host, escaped", () => {
+    const { ctx, els } = run("audithead.js", { document: { addEventListener: () => undefined, querySelectorAll: () => [] }, ROLE_TEXT: {}, nb: {}, sessionMode: true, hasRole: () => true });
+    const nbCode = fs.readFileSync(path.join(UI, "neighbours.js"), "utf8");
+    ctx.esc = (v: any) => String(v ?? "").replace(/</g, "&lt;");
+    vm.runInContext(nbCode.slice(nbCode.indexOf("const shellText"), nbCode.indexOf("/** The command for the host */")) + fs.readFileSync(path.join(UI, "owners.js"), "utf8") + ";Object.assign(globalThis, { owners, openEditor, ownersClear });", ctx);
+    const o = { label: "Ann", keyHash: "k", roles: [], credentials: [{ id: "-abc_DEF", publicKeyHash: "cd".repeat(32), created: "2026-01-02T03:04:05Z", lastUsed: null }, { id: "<img>", publicKeyHash: "x", created: null, lastUsed: null }] };
+    ctx.owners.data = { owners: [o], passkeysCopy: "/srv/my node/passkeys.json" };
+    ctx.openEditor("k");
+    const html = els["owner-edit-keys"].innerHTML;
+    expect(html).to.include("activeagent approver-pin --passkeys '/srv/my node/passkeys.json' --credential -abc_DEF").and.include("cd".repeat(32)).and.include("another channel").and.include("never");
+    expect(html).to.not.include("<img>");
+    ctx.owners.data.passkeysCopy = null;
+    ctx.openEditor("k");
+    expect(els["owner-edit-keys"].innerHTML).to.include("-abc_DEF").and.not.include("approver-pin");
+    els["inv-done"].click = () => undefined;
+    ctx.ownersClear();
+    expect([els["owner-edit-keys"].innerHTML, ctx.owners.data]).to.deep.equal(["", null]);
   });
 
   it("copies with an answer, and selects the text when the browser refuses", async () => {

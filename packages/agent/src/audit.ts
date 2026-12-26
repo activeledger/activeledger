@@ -583,6 +583,37 @@ export class AuditLog {
   }
 
   /**
+   * A page of the log going back: at most `limit` entries before `before`
+   * (or the latest), oldest first, without owners' reads when `events`.
+   * `next` is the `before` of the page further back, null at the start of the
+   * log. A page with `before` reads one file at most, so it can hold fewer
+   * entries than there are, or none, with a `next`.
+   */
+  public page(before: number | undefined, limit: number, events: boolean): { entries: AuditEntry[]; next: number | null; chain: ChainCheck } {
+    const walker = this.advance();
+    const wanted = (e: AuditEntry) => !events || e.action !== "read";
+    const end = before ?? Infinity;
+    const recent = walker.entries.filter((e) => e.seq < end);
+    let found = recent.filter(wanted);
+    // The entries before `low` are not looked at yet
+    let low = Math.min(end, recent[0]?.seq ?? Infinity);
+    if (before !== undefined && found.length < limit && low > 1) {
+      const files = [...auditSegments(this.file), this.file];
+      // A segment is named for its last seq: the first that reaches back from `low`, or the current file
+      const file = files.find((f) => f === this.file || Number(f.slice(this.file.length + 1)) >= low - 1)!;
+      const held = (fs.existsSync(file) ? fs.readFileSync(file, "utf8").split("\n") : []).map((l) => (l.trim() ? parse(l) : undefined)).filter((e): e is AuditEntry => !!e && e.seq < low);
+      found = [...held.filter(wanted), ...found];
+      // Nothing there (archived, or cut): no page further back
+      low = held[0]?.seq ?? 1;
+    }
+    if (found.length > limit) {
+      found = found.slice(-limit);
+      low = found[0].seq;
+    }
+    return { entries: found, next: low > 1 && low < end ? low : null, chain: walker.check() };
+  }
+
+  /**
    * The whole chain, as `verify`, walking again only what changed. Each
    * sealed segment that checked clean is recorded (its size and modified
    * time, and the chain state before and after) in `checkpointFile`; a

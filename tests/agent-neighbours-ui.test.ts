@@ -25,7 +25,7 @@ const page = (data: any, answers: Record<string, any> = {}) => {
     ownersApprovals: () => undefined,
     setTimeout: () => 0,
     clearTimeout: () => undefined,
-    view: "neighbours",
+    view: "network",
     activityHeaders: () => ({}),
     signedGet: async () => ({ status: 200, body: data }),
   };
@@ -103,6 +103,18 @@ describe("Neighbours page script", () => {
     const { ctx, els } = page(state({ asserted: true, neighbours: [], quorum: null }));
     await ctx.t.nbRefresh();
     expect([els["nb-ledger"].hidden, els["nb-table"].hidden, els["nb-add"].hidden, els["nb-settings-card"].hidden]).to.deep.equal([false, true, true, false]);
+  });
+
+  it("says beside a setting that a change to it is waiting, approved or needs a restart, and nothing for a draft or one that ended", async () => {
+    const note = async (over: any) => {
+      const { ctx, els } = page(state({ changes: [change({ ops: [{ op: "set", key: "debug", value: false }], ...over })] }));
+      await ctx.t.nbRefresh();
+      return /Debug logging(?: <span class="tag warn">([^<]*)<\/span>)?<\/label>/.exec(els["nb-settings"].innerHTML)![1];
+    };
+    expect(await note({ stage: "waiting for owners" })).to.equal("Off, waiting for approval");
+    expect(await note({ stage: "ready to apply" })).to.equal("Off, approved, not applied on the host yet");
+    expect(await note({ stage: "restart needed" })).to.equal("Off, applied, used after a restart");
+    for (const over of [{ stage: "proposed", draft: true }, { stage: "cancelled" }, { stage: "in use" }, { stage: "ready to apply", outdated: true }]) expect(await note(over), JSON.stringify(over)).to.equal(undefined);
   });
 
   it("escapes every text that comes from the agent", async () => {
@@ -247,7 +259,7 @@ describe("Neighbours page script", () => {
   });
 
   it("leaves nothing of the node's neighbours in the page at sign-out, nor puts back an answer still on its way", async () => {
-    expect(fs.readFileSync(path.join(UI, "views.js"), "utf8")).to.match(/function signedOut\(\) \{[^}]*\n  \$\("drawer"\)\.close\(\);[^}]*\$\("drawer-body"\)\.innerHTML = "";\n  neighboursClear\(\);\n\}/);
+    expect(fs.readFileSync(path.join(UI, "views.js"), "utf8")).to.match(/function signedOut\(\) \{[^}]*\n  \$\("drawer"\)\.close\(\);[^}]*\$\("drawer-body"\)\.innerHTML = "";\n  neighboursClear\(\);\n  ownersClear\(\);\n  statusClear\(\);\n\}/);
     const { ctx, els } = page(state({ changes: [change({ stage: "proposed" })] }));
     await ctx.t.nbRefresh();
     void ctx.t.approveChange("cc_1");

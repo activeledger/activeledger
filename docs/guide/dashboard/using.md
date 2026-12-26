@@ -3,25 +3,27 @@
 What each tab shows, and what the dashboard leaves out on purpose. Everything on this page is read only.
 
 !!! note "5.14.0 and 5.15.0"
-    Status, Live, Explorer and Entry are in 5.14.0. The Updates tab, and the Approvals card on Status, came in 5.15.0. See [Updates](updates.md).
+    Status, Live and Explorer are in 5.14.0. The Updates tab, and the Approvals card on Status, came in 5.15.0. See [Updates](updates.md).
+
+!!! note "From the release after 5.20.2"
+    The tabs are Status, Live, Explorer, Network, Updates and Owners. **Network** takes the place of **Entry** and **Nodes** and holds the config, and **Owners** holds the owners, invites and audit log that were on Status. An address kept from an earlier release (`#entry`, `#neighbours`) opens Network.
 
 *From the release after 5.20.2:* the header, the browser's tab, the sign-in page and every approval show [the node's name](enable.md#the-nodes-name). When no name is set, the host's name is shown instead, only after signing in. A long name is cut short in the header.
 
 ## Status
 
-The first tab. It refreshes itself every 30 seconds while the page is visible, and when you press **Refresh**. *From 5.20.2:* on the other tabs the state in the header, the sentence under it and the warning about a broken audit log are read again just as often. When the status cannot be read, the header says how old the last one is. A sentence at the top says in words whether the node is up. The tiles and cards under it show:
+The first tab. It refreshes itself every 30 seconds while the page is visible, and when you press **Refresh**. *From 5.20.2:* on the other tabs the state in the header, the sentence under it and the warning about a broken audit log are read again just as often. When the status cannot be read, the header says how old the last one is. A sentence at the top says in words whether the node is up. Under it:
 
 | Part | What it shows |
 |---|---|
-| Tiles | Whether the node is up, its version and build, its role |
-| Connections | Each neighbour: its state, version and whether peer-to-peer is on. A neighbour is named by a reference, not its address |
-| Transactions | Pending now, and committed and failed per minute over the last hour, as this node saw them |
-| Sync | Lock counts and how long the oldest waiter has queued, and mentions of SPI and catch-up in the log |
+| Approvals | The changes waiting for an approval or ready to run. The card is there only while there are any, and the **Status** tab shows how many on every tab |
+| Tiles | How many nodes are home, transactions committed and failed in the last hour as this node saw them, free disk, and errors in the log. A tile is coloured only when it needs attention |
+| Connections | Each node, this one marked: its state, version and whether peer-to-peer is on. A node is shown by its name when it has [one](neighbours.md#propose-a-change), and to owners with the `config` role by its address too. Otherwise it is a reference |
+| This node | State, version and build, role, uptime, pending transactions, memory, load and restarts, and the config's fingerprint with a link to the config |
 | Store | For each of the node's databases, its size and, when the store reports one, its document count. The embedded store does not report a count, so it shows as unknown |
-| Resources | Memory, disk and restarts of the node's processes. It reads the machine, never the node |
-| Config | A fingerprint (8 hex characters) of a reduced copy of the node's config, and when it was written |
-| Logs | Counts by level and error code, never the text of a line |
-| Audit log | The agent's own record of what owners did, with its chain check. See [the audit log](security.md#the-audit-log) |
+| Logs | Counts by level and error code, mentions of SPI and catch-up, never the text of a line |
+
+Memory, disk and restarts are read from the machine, never from the node.
 
 How fresh a number is shows with it. Each answer carries the time it was made, and cached ones say when the data was read. The node's status is cached for 5 seconds, so many viewers do not load the node more. A node whose status cannot be read, or whose last good read is over 15 seconds old, shows as down.
 
@@ -63,20 +65,32 @@ It is not the [database explorer](../operate/explorer.md) that the store serves 
 - Client addresses (`remoteAddr`, `ip`, `x-forwarded-for` and similar names, at any depth) are always removed from documents.
 - The first time you read each kind of thing in an hour, the audit log notes it.
 
-## Copy our entry
+## Network
 
-On the **Entry** tab, **Copy our entry** gives this node's own neighbourhood entry: its identity key, its signing key when it has one, and the host and port other nodes reach it on. It holds public keys only, and nothing about any other node.
+*From the release after 5.20.2.* Every owner sees the config here. The rest needs a role: `entry` for copying this node's entry, and `config`, with a passkey sign-in, for the nodes, changes and settings.
+
+### Copy our entry
+
+**Copy our entry** gives this node's own neighbourhood entry: its identity key, its signing key when it has one, and the host and port other nodes reach it on. It holds public keys only, and nothing about any other node.
 
 Paste it into the other node's `neighbourhood` to add this one. See [Nodes, consensus and upgrades](../operate/nodes.md). Every copy is written to the audit log as `entry.copy`, at most 10 a minute for each owner.
 
 !!! note
     The node finds its own entry as the one in its neighbourhood whose `host:port` is its own `host` setting. If the page says the entry is not available, the node has no such entry, or its key is not labelled `rsa` or `ed25519`. Check `config.json`, then restart or reload the node, so it writes the public config again.
 
-## Changing the config or the neighbours
+### Changing the config or the neighbours
 
-On the **Nodes** tab, owners with the `config` role propose a change to the neighbours or to a few settings, and owners approve it. It is then applied on the host, by the command the tab shows. See [Neighbours and settings](neighbours.md). *From 5.19.0.*
+Owners with the `config` role propose a change to the neighbours or to a few settings, and owners approve it. A setting with a change that is not in use yet says so beside it. It is then applied on the host, by the command the tab shows. See [Neighbours and settings](neighbours.md). *From 5.19.0.*
 
-Without the tab, use [`activeledger config apply`](../cli/activeledger.md#change-the-config-from-a-file) with a file, on the host, as the node's user.
+Without the dashboard, use [`activeledger config apply`](../cli/activeledger.md#change-the-config-from-a-file) with a file, on the host, as the node's user.
+
+## Owners
+
+*From the release after 5.20.2.* The owners, their roles and passkeys, and invites are here for owners with the `owners` role. See [Owners and permissions](owners.md). Under them, for every owner, is the audit log: the agent's own record of what owners did, with its chain check. See [the audit log](security.md#the-audit-log).
+
+- Owners' reads are left out. **Show reads** adds them, and reads of one thing by one owner are shown as one row with a count.
+- A row has the date when it is not from today. Point at an action to see the name it has in the file.
+- **Older** goes back through the log, as far as the files on the host reach.
 
 ## What is hidden by default
 

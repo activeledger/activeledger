@@ -1,6 +1,6 @@
 # Sign-in and approvals
 
-Who can open the dashboard, how they prove it, and how a change is approved. Reading and changing are separate: anyone listed as an owner can read, and only an owner with the `approve` role can approve a change. What each role allows, and the Owners card, are in [Owners and permissions](owners.md).
+Who can open the dashboard, how they prove it, and how a change is approved. Reading and changing are separate: anyone listed as an owner can read, and only an owner with the `approve` role can approve a change. What each role allows, and the **Owners** tab, are in [Owners and permissions](owners.md).
 
 !!! note "Mostly 5.15.0"
     Only [owner keys](#owner-keys) are in 5.14.0. Passkeys, sessions, invites, approvals, thresholds and action windows came in 5.15.0. A 5.14.0 agent ignores the settings on this page.
@@ -54,7 +54,7 @@ The claim is open only while `claimHash` is set, no passkey owner exists, and th
 
 ### Invites: more owners
 
-An owner with the `owners` role makes an invite from the **Owners** card: a name, the roles (view only unless more are ticked), and how long it is valid: 8 hours unless another time is chosen, up to 24. It needs an `owner.invite` approval by owners with `approve`. The code is shown once, as a link and as text; the agent keeps only its hash, in memory. The new owner opens the link, or chooses **I have an invite code** and enters it, and creates a passkey. Open invites are listed in the card and can be revoked; one is also revoked when an owner who made it is removed or loses the `owners` role. See [Owners and permissions](owners.md#inviting-an-owner).
+An owner with the `owners` role makes an invite on the **Owners** tab: a name, the roles (view only unless more are ticked), and how long it is valid: 8 hours unless another time is chosen, up to 24. It needs an `owner.invite` approval by owners with `approve`. The code is shown once, as a link and as text; the agent keeps only its hash, in memory. The new owner opens the link, or chooses **I have an invite code** and enters it, and creates a passkey. Open invites are listed in the card and can be revoked; one is also revoked when an owner who made it is removed or loses the `owners` role. See [Owners and permissions](owners.md#inviting-an-owner).
 
 An invite that gives `approve` needs more care, because one owner could otherwise invite a second passkey for themselves and then act as two people:
 
@@ -72,7 +72,7 @@ The updater makes its own count for `update` and `rollback`: only passkeys pinne
 
 ### Removing a passkey owner
 
-From the dashboard: **Change** on the owner in the Owners card, then **Remove owner**, approved like any change (see [Owners and permissions](owners.md#changing-roles-and-removing-an-owner)). From the host, when no owner can: stop the agent, take the owner out of `agent/passkeys.json`, and start the agent again. The `agent/` folder is `0700` and belongs to `al-agent`, so make the edit as that user (`sudo -u al-agent`). If the updater is in use, also remove the owner's line from `approvals.approvers` in the updater's config, and restart the updater: a passkey stays pinned there until you do. Sessions of an owner removed from the file end at once, and `owner.remove` is logged.
+From the dashboard: **Change** on the owner on the **Owners** tab, then **Remove owner**, approved like any change (see [Owners and permissions](owners.md#changing-roles-and-removing-an-owner)). From the host, when no owner can: stop the agent, take the owner out of `agent/passkeys.json`, and start the agent again. The `agent/` folder is `0700` and belongs to `al-agent`, so make the edit as that user (`sudo -u al-agent`). If the updater is in use, also remove the owner's line from `approvals.approvers` in the updater's config, and restart the updater: a passkey stays pinned there until you do. Sessions of an owner removed from the file end at once, and `owner.remove` is logged.
 
 ## Sessions
 

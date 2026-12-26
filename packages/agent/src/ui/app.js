@@ -213,7 +213,7 @@ const tile = (label, value, note, tone) =>
   `<li class="tile ${tone || ""}"><div class="label">${esc(label)}</div><div class="value">${esc(value)}</div><div class="note">${esc(note || "")}</div></li>`;
 // One wrapper per cell, so a narrow layout that labels each cell keeps its content together
 const td = (label, html, cls) => `<td data-label="${esc(label)}"${cls ? ` class="${cls}"` : ""}><span>${html}</span></td>`;
-const kv = (rows) => rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("");
+const kv = (rows) => rows.map(([k, v, tone]) => `<dt>${esc(k)}</dt><dd${tone ? ` class="${tone}"` : ""}>${esc(v)}</dd>`).join("");
 const fieldText = (v) => {
   if (v === null || v === undefined) return "–";
   if (Array.isArray(v)) return v.length ? v.join(", ") : "none";
@@ -257,26 +257,29 @@ const render = (d) => {
 
   renderHeader(s);
 
+  // What says whether the node is well; the rest is in the list under them. Coloured only when it needs attention
   $("tiles").innerHTML = [
-    tile("Node", !known ? "–" : s.up ? "Up" : "Down", `${!known ? "Status not read" : s.up ? `Status: ${s.statusName}` : "Not answering"}${s.readAt ? `, read ${ago(Date.parse(s.readAt))}` : ""}`, !known ? "warn" : s.up ? "ok" : "bad"),
-    tile("Version", s.version || "–", `Build ${s.build ?? "–"}`),
-    tile("Role", d.role?.known ? (d.role.supernode ? "Supernode" : "Node") : "–", d.role?.known ? (d.role.hybrid ? "Hybrids on" : "Hybrids off") : "No public config"),
-    tile("Nodes home", q.configured ? `${q.home} of ${q.configured}` : "–", q.needed ? `${q.needed} needed for consensus` : "", q.reached === false ? "bad" : q.reached ? "ok" : ""),
-    tile("Pending", t.pending ?? "–", "Transactions in flight on this node"),
+    tile("Nodes home", q.configured ? `${q.home} of ${q.configured}` : "–", q.needed ? `${q.needed} needed for consensus` : "", q.reached === false ? "bad" : q.home < q.configured ? "warn" : ""),
     tile("Last hour", c ? `${c.lastHour.committed} ok` : "–", c ? `${c.lastHour.failed} failed, as seen by this node` : "No counters from the node", c && c.lastHour.failed ? "warn" : ""),
     tile("Disk free", r.disk ? bytes(r.disk.freeBytes) : "–", r.disk ? `of ${bytes(r.disk.totalBytes)}` : "", diskFree !== null && diskFree < 0.1 ? "bad" : ""),
-    tile("Memory available", bytes(memAvail), `Node uses ${bytes(r.rss?.node)}`),
-    tile("Load", r.load ? r.load[0] : "–", r.cpus ? `${r.cpus} CPUs` : ""),
-    tile("Restarts", r.restarts ? r.restarts.all : "–", r.restarts ? `${r.restarts.auto} automatic` : "No stats file", r.restarts && r.restarts.auto ? "warn" : ""),
+    tile("Log errors", logs.source === "file" ? err : "–", logs.source === "file" ? `${logs.byLevel?.WARN || 0} warnings` : "No log file set", err ? "bad" : ""),
     ...(s.exposedWithoutAllowFrom ? [tile("Access", "Exposed without allowFrom", "Set allowFrom, or a firewall or front proxy", "warn")] : []),
     ...(s.undeclaredProxy ? [tile("Proxy", "Not in trustedProxies", "Clients behind it share one sign-in budget; add it to trustedProxies", "warn")] : []),
-    tile("Log errors", logs.source === "file" ? err : "–", logs.source === "file" ? `${logs.byLevel?.WARN || 0} warnings` : "No log file set", err ? "bad" : ""),
-    tile("Uptime", duration(s.uptimeSeconds), "Node process"),
   ].join("");
+  $("node").innerHTML = kv([
+    ["State", `${!known ? "Status not read" : s.up ? s.statusName : "Not answering"}${s.readAt ? `, read ${ago(Date.parse(s.readAt))}` : ""}`, !known || !s.up ? "bad" : ""],
+    ["Version", `${s.version || "–"}, build ${s.build ?? "–"}`],
+    ["Role", d.role?.known ? `${d.role.supernode ? "Supernode" : "Node"}, hybrids ${d.role.hybrid ? "on" : "off"}` : "No public config"],
+    ["Uptime", duration(s.uptimeSeconds)],
+    ["Pending", t.pending === undefined || t.pending === null ? "–" : `${t.pending} transactions in flight on this node`],
+    ["Memory available", `${bytes(memAvail)}, the node uses ${bytes(r.rss?.node)}`],
+    ["Load", r.load ? `${r.load[0]}${r.cpus ? ` on ${r.cpus} CPUs` : ""}` : "–"],
+    ["Restarts", r.restarts ? `${r.restarts.all}, ${r.restarts.auto} automatic` : "No stats file", r.restarts?.auto ? "warn" : ""],
+  ]);
 
-  const conn = d.connections?.neighbours || [];
+  const conn = [...(d.connections?.neighbours || [])].sort((a, b) => !!b.self - !!a.self);
   $("conn").innerHTML = conn.length
-    ? conn.map((n) => `<tr>${td("Node", `<span title="${esc(n.reference)}">${esc(short(n.reference))}</span>`, "mono")}${td("State", `<span class="${n.isHome ? "ok" : "bad"}">${n.isHome ? "Home" : esc(n.state || "Away")}</span>${n.reason ? ` <span class="muted">(${esc(n.reason)})</span>` : ""}`)}${td("Version", `${esc(n.version || "–")}${n.build ? ` <span class="muted">${esc(n.build)}</span>` : ""}`)}${td("P2P", esc(n.p2p || "–"))}</tr>`).join("")
+    ? conn.map((n) => `<tr>${td("Node", nodeText(n))}${td("State", `<span class="${n.isHome ? "ok" : "bad"}">${n.isHome ? "Home" : esc(n.state || "Away")}</span>${n.reason ? ` <span class="muted">(${esc(n.reason)})</span>` : ""}`)}${td("Version", `${esc(n.version || "–")}${n.build ? ` <span class="muted">${esc(n.build)}</span>` : ""}`)}${td("P2P", esc(n.p2p || "–"))}</tr>`).join("")
     : `<tr><td colspan="4" class="muted">No neighbours reported.</td></tr>`;
 
   const st = d.store || {};
@@ -291,6 +294,7 @@ const render = (d) => {
       : `<tr><td colspan="3" class="muted">${esc(st.reason || st.error || "No store information.")}</td></tr>`;
 
   const cfg = d.config || {};
+  $("cfg-line").innerHTML = `${cfg.known ? `Config fingerprint <span class="mono">${esc(cfg.fingerprint)}</span>, written ${esc(stamp(cfg.writtenAt))}. ` : ""}<a href="#network">See the config</a>`;
   // Written by the node at start and on admin-reload: the value as of then
   $("fp").textContent = cfg.fingerprint ? `fingerprint ${cfg.fingerprint} as of ${new Date(cfg.writtenAt).toLocaleString()}` : "";
   $("cfg").innerHTML = cfg.known
@@ -318,14 +322,99 @@ const render = (d) => {
   $("chain").textContent = a.chain ? (a.chain.ok ? `chain intact · ${a.chain.count}${by}` : `chain broken · ${breaks.length} ${breaks.length === 1 ? "break" : "breaks"}, first at ${breaks[0]?.file} line ${breaks[0]?.line}${by}`) : "";
   $("chain").className = `tag ${a.chain?.ok ? "ok" : "bad"}`;
   $("audit-note").textContent = d.auditWarning || "";
-  $("audit-note").className = `muted note-line ${d.auditWarning ? "bad" : ""}`;
-  $("audit-ack").hidden = !d.auditWarning;
-  $("audit").innerHTML = groupAudit(a.entries || [])
-    .map(({ e, count }) => {
-      const who = e.owner?.keyHash ? `${e.owner?.label || ""} ${short(e.owner.keyHash)}` : e.owner?.claimed ? `key not pinned` : e.owner?.label || "–";
-      const path = e.request?.path ? e.request.path.split("?")[0] : e.detail || "";
-      return `<tr class="${e.action === "read" ? "" : "event"}">${td("Last time", esc(new Date(e.time).toLocaleTimeString()))}${td("Owner key", `<span title="${esc(e.owner?.keyHash || "")}">${esc(who)}</span>`, "mono")}${td("Action", `${esc(e.action)}${count > 1 ? `<span class="count" aria-label="${count} times">×${count}</span>` : ""}`)}${td("Path", esc(path), "mono")}${td("Result", esc(e.result))}</tr>`;
-    }).join("");
+  $("audit-warn").hidden = !d.auditWarning;
+  auditAdd(a);
+};
+
+/** A node of the Connections list: its name or address when the agent gives one, else the short form of its reference */
+const nodeText = (n) => {
+  const called = n.name || n.address;
+  const under = [n.name && n.address, short(n.reference)].filter(Boolean).join(" · ");
+  const self = n.self ? ` <span class="tag">this node</span>` : "";
+  return called ? `<strong>${esc(called)}</strong>${self}<div class="muted small mono" title="${esc(n.reference)}">${esc(under)}</div>` : `<span class="mono" title="${esc(n.reference)}">${esc(short(n.reference))}</span>${self}`;
+};
+
+// ---- the audit log: the owners' reads are left out until they are asked for
+const auditLog = { rows: new Map(), reads: false, next: null };
+/** What each action is called on the page; one not listed is shown as it is */
+const AUDIT_TEXT = {
+  read: "Read", start: "Agent started", refused: "Request refused", "refused.summary": "Refused requests, summary", "permission.denied": "Not allowed by role", recovered: "Log recovered after a stop",
+  "login.ok": "Signed in", "login.failed": "Sign-in failed", logout: "Signed out", "session.end": "Session ended",
+  "claim.used": "Node claimed", "claim.failed": "Claim failed", "claim.reset": "Claim reset on the host", "invite.failed": "Invite failed", "invite.revoke": "Invite revoked",
+  "owner.add": "Owner added", "owner.remove": "Owner removed", "owner.invite": "Invite made", "owner.roles": "Roles changed", "owner.confirm": "Owner confirmed on the host", "owners.snapshot": "Owners restated", "owners.unreadable": "Owners file not readable", "passkeys.unreadable": "Passkeys file not readable",
+  "approval.grant": "Approved", "approval.use": "Approval used", "approval.cancel": "Approval cancelled", "approval.expire": "Approval expired", "approval.refused": "Approval refused",
+  "config.view": "Saw the nodes' addresses", "config.propose": "Config change proposed", "config.queued": "Config change ready for the host", "config.applied": "Config change applied", "config.refused": "Config change refused on the host", "config.rolled-back": "Config rolled back on the host", "config.in-use": "Config change in use",
+  "entry.copy": "Entry copied", "live.watch": "Watched Live", "volatile.read": "Read volatile data", "listen.exposed": "Listening beyond this machine", "proxy.undeclared": "Proxy not declared", "audit.size": "Log is large", "tls.ca": "Local CA", "tls.certificate": "Certificate",
+  "update.propose": "Update looked up", "update.link": "Release link checked", "update.step": "Update step", "update.cancel": "Update cancelled", "update.refused": "Update refused", "update.revoke": "Update approval taken back", "update.log": "Updater's log", "update.passkey-copy": "Passkey copy for the host", "window.break-glass": "Action windows opened on the host",
+};
+const auditText = (action) => (Object.prototype.hasOwnProperty.call(AUDIT_TEXT, action) ? AUDIT_TEXT[action] : action);
+/** The time, with the date when it is not today */
+const stamp = (time) => {
+  const d = new Date(time);
+  return d.toDateString() === new Date().toDateString() ? d.toLocaleTimeString() : d.toLocaleString();
+};
+const auditPath = (before) => `/o/audit?limit=100${auditLog.reads ? "" : "&events=1"}${before ? `&before=${before}` : ""}`;
+/** Adds a page of entries to those shown. The latest page also takes away what a log that started again no longer has */
+const auditAdd = (page, older) => {
+  const entries = page.entries || [];
+  if (!older) {
+    const last = Math.max(0, ...entries.map((e) => e.seq));
+    if ([...auditLog.rows.keys()].some((seq) => seq > last)) auditLog.rows.clear();
+  }
+  if (older || !auditLog.rows.size) auditLog.next = page.next ?? null;
+  for (const e of entries) auditLog.rows.set(e.seq, e);
+  auditDraw();
+};
+const auditDraw = () => {
+  const rows = [...auditLog.rows.values()].sort((a, b) => a.seq - b.seq);
+  $("audit-older").hidden = !auditLog.next;
+  $("audit").innerHTML = rows.length
+    ? groupAudit(rows).map(({ e, count }) => {
+        const who = e.owner?.keyHash ? `${esc(e.owner?.label || "")} <span class="mono muted" title="${esc(e.owner.keyHash)}">${esc(short(e.owner.keyHash))}</span>` : e.owner?.claimed ? "key not pinned" : esc(e.owner?.label || "–");
+        const path = e.request?.path ? e.request.path.split("?")[0] : e.detail || "";
+        return `<tr class="${auditLog.reads && e.action !== "read" ? "event" : ""}">${td("Time", esc(stamp(e.time)))}${td("Owner", who)}${td("Action", `<span title="${esc(e.action)}">${esc(auditText(e.action))}</span>${count > 1 ? `<span class="count" aria-label="${count} times">×${count}</span>` : ""}`)}${td("Detail", esc(path), "mono")}${td("Result", esc(e.result))}</tr>`;
+      }).join("")
+    : `<tr><td colspan="5" class="muted">Nothing but reads in the latest entries.</td></tr>`;
+};
+$("audit-older").addEventListener("click", async () => {
+  const { next, reads } = auditLog;
+  if (!next) return;
+  $("audit-older").disabled = true;
+  $("audit-msg").textContent = "Reading…";
+  try {
+    const r = await signedGet(auditPath(next));
+    if (r.status !== 200) throw new Error(r.body.error || `Not readable (${r.status})`);
+    // Asked for something else meanwhile, or signed out
+    if (reads !== auditLog.reads || next !== auditLog.next || $("tabs").hidden) return;
+    auditAdd(r.body, true);
+    $("audit-msg").textContent = r.body.entries.length ? "" : auditLog.next ? "Only reads in that part. Press Older to look further back." : "This is the start of the log.";
+  } catch (e) {
+    $("audit-msg").textContent = String(e.message || e);
+  } finally {
+    $("audit-older").disabled = false;
+  }
+});
+$("audit-reads").addEventListener("click", async () => {
+  auditLog.reads = !auditLog.reads;
+  $("audit-reads").setAttribute("aria-pressed", String(auditLog.reads));
+  $("audit-reads").textContent = auditLog.reads ? "Hide reads" : "Show reads";
+  $("audit-msg").textContent = "";
+  const { reads } = auditLog;
+  const r = await signedGet(auditPath()).catch(() => ({ body: {} }));
+  if (r.status !== 200) return void ($("audit-msg").textContent = r.body.error || "The log cannot be read now.");
+  if (reads !== auditLog.reads || $("tabs").hidden) return;
+  auditLog.rows.clear();
+  auditAdd(r.body);
+});
+/** At sign-out: nothing of the log, or of what Status showed, stays in the page */
+const statusClear = () => {
+  for (const id of ["tiles", "conn", "node", "cfg-line", "store", "logs", "cfg"]) $(id).innerHTML = "";
+  auditLog.rows.clear();
+  auditLog.next = null;
+  $("audit").innerHTML = "";
+  $("audit-older").hidden = true;
+  $("audit-msg").textContent = "";
+  $("audit-warn").hidden = true;
 };
 
 /** The store panel's one line: a failure shared by every database (its hint follows, muted) */
@@ -386,8 +475,7 @@ document.addEventListener("click", async (e) => {
   if (!e.target.closest("#audit-ack") || !pendingHead) return;
   await idb("readwrite", (s) => s.put(pendingHead, stateKey("auditHead")));
   pendingHead = undefined;
-  $("audit-note").textContent = "";
-  $("audit-ack").hidden = true;
+  $("audit-warn").hidden = true;
 });
 
 const ROUTES = ["status", "role", "connections", "transactions", "store", "resources", "config", "logs/summary"];
@@ -455,7 +543,7 @@ const refresh = async () => {
     const res = await signedGet(`/o/${r}`);
     d[r === "logs/summary" ? "logs" : r] = res.status === 200 ? res.body : { error: res.body?.error };
   }));
-  const audit = await signedGet("/o/audit?limit=100");
+  const audit = await signedGet(auditPath());
   d.audit = audit.body;
   d.auditWarning = await checkAuditHead(audit.body);
   render(d);
@@ -507,18 +595,19 @@ $("refresh").addEventListener("click", () => refresh().catch(refreshFailed));
 // After every page script has run (login.js and views.js follow this one)
 document.addEventListener("DOMContentLoaded", () => refresh().catch(refreshFailed));
 
-/** Every 30 s while the page is visible, and when it is shown again: all of Status on its tab, and only the header's status and chain check on the others */
+/** Every 30 s while the page is visible, and when it is shown again: everything on Status and Owners, and only the header's status, chain check and count of approvals on the others */
 const POLL_MS = 30000;
 const poll = async () => {
   if (document.visibilityState !== "visible" || $("tabs").hidden) return;
   // A read that never answers leaves the old status: say how old it is
   if (Date.now() - statusAt > POLL_MS * 2) showStale();
-  if (view === "status" || (!sessionMode && !owner)) return refresh();
+  if (view === "status" || view === "owners" || (!sessionMode && !owner)) return refresh();
   const r = await signedGet("/o/status");
   if ($("tabs").hidden) return;
   if (r.status === 401) return refresh();
   renderHeader(r.status === 200 ? r.body : null);
   if (r.status === 200) $("chain-warn").hidden = !r.body.chainBroken;
+  await refreshApprovals().catch(() => {});
 };
 setInterval(() => poll().catch(showStale), POLL_MS);
 document.addEventListener("visibilitychange", () => poll().catch(showStale));

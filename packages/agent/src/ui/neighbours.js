@@ -1,4 +1,4 @@
-// The Neighbours tab, for owners with the config role: this node's list of
+// The Network tab's cards for owners with the config role: this node's list of
 // nodes with their addresses, a few settings, and the changes proposed to
 // them. A change is proposed and approved here with a passkey; a person at
 // the host then applies it with the command shown, which checks the approval
@@ -34,11 +34,13 @@ const opText = (o) => {
       return `Remove ${nbAt(o)}`;
   }
 };
-/** The command for the host, its folder quoted when it needs it */
-const applyCommand = (id) => {
-  const dir = String(nb.data?.nodeDir || "");
-  return `cd ${/^[\w./-]+$/.test(dir) ? dir : `'${dir.replace(/'/g, "'\\''")}'`} && activeledger config apply ${id}`;
+/** Text for a shell command, quoted when it needs it */
+const shellText = (v) => {
+  const text = String(v || "");
+  return /^[\w./-]+$/.test(text) ? text : `'${text.replace(/'/g, "'\\''")}'`;
 };
+/** The command for the host */
+const applyCommand = (id) => `cd ${shellText(nb.data?.nodeDir)} && activeledger config apply ${id}`;
 const nbVotes = (q) => `${q.needed} of ${q.nodes}`;
 
 const nbMsg = (text, tone) => {
@@ -94,6 +96,16 @@ const nbChange = (c) => {
     <p class="small hash">${esc(lines.join(" "))}</p>${host}</div><div class="row">${buttons}</div></li>`;
 };
 
+/** What is said beside a setting while a change to it is not in use yet; "" when there is none */
+const settingNote = (key, changes) => {
+  for (const c of changes) {
+    const op = c.outdated ? null : c.ops.find((o) => o.op === "set" && o.key === key);
+    const when = { proposed: "waiting for approval", "waiting for owners": "waiting for approval", "cancel window": "approved", "ready to apply": "approved, not applied on the host yet", "restart needed": "applied, used after a restart" }[c.stage];
+    if (op && when) return `${op.value ? "On" : "Off"}, ${when}`;
+  }
+  return "";
+};
+
 const nbRefresh = async () => {
   const session = nb.session;
   const r = await signedGet("/o/neighbours");
@@ -121,7 +133,7 @@ const nbRefresh = async () => {
     // Not drawn again while an owner is choosing
     if (!$("nb-settings").contains(document.activeElement)) {
       $("nb-settings").innerHTML = Object.entries(d.settings)
-        .map(([k, v]) => `<label class="field" for="nb-set-${esc(k)}">${esc(SETTING_TEXT[k] || k)}</label><select id="nb-set-${esc(k)}" class="input" data-nb-setting="${esc(k)}">${v === null ? `<option value="" selected>Not set (the node's default)</option>` : ""}<option value="true"${v === true ? " selected" : ""}>On</option><option value="false"${v === false ? " selected" : ""}>Off</option></select>`)
+        .map(([k, v]) => `<label class="field" for="nb-set-${esc(k)}">${esc(SETTING_TEXT[k] || k)}${settingNote(k, changes) ? ` <span class="tag warn">${esc(settingNote(k, changes))}</span>` : ""}</label><select id="nb-set-${esc(k)}" class="input" data-nb-setting="${esc(k)}">${v === null ? `<option value="" selected>Not set (the node's default)</option>` : ""}<option value="true"${v === true ? " selected" : ""}>On</option><option value="false"${v === false ? " selected" : ""}>Off</option></select>`)
         .join("");
     }
   }
@@ -129,17 +141,18 @@ const nbRefresh = async () => {
 };
 function nbSchedule() {
   clearTimeout(nb.timer);
-  if (view !== "neighbours" || $("tabs").hidden) return;
+  if (view !== "network" || $("tabs").hidden || $("nb").hidden) return;
   nb.timer = setTimeout(() => nbRefresh().catch(() => nbSchedule()), 10000);
 }
 function neighboursOpen() {
+  if ($("nb").hidden) return;
   nbRefresh().catch((e) => nbMsg(String(e.message || e), "err"));
 }
 function neighboursClose() {
   clearTimeout(nb.timer);
   nb.timer = null;
 }
-/** At sign-out: nothing of this node's neighbours, or of what was typed, is left in the page */
+/** At sign-out, or without the config role: nothing of this node's neighbours, or of what was typed, is left in the page */
 function neighboursClear() {
   neighboursClose();
   nb.session++;
@@ -211,7 +224,7 @@ const proposeOps = async (ops, say = nbMsg) => {
 };
 
 /**
- * Another node's entry as its owner copied it: from its Entry tab, or the
+ * Another node's entry as its owner copied it: from its dashboard, or the
  * neighbour.key line `activeledger config` prints. Throws with the reason.
  */
 const readEntry = (text) => {
@@ -221,7 +234,7 @@ const readEntry = (text) => {
   } catch {
     throw new Error("The entry is not complete: paste all of it, from { to }.");
   }
-  if (/PRIVATE KEY/.test(text)) throw new Error("This holds a private key. It must never leave its node: ask for the entry from the Entry tab.");
+  if (/PRIVATE KEY/.test(text)) throw new Error("This holds a private key. It must never leave its node: ask for the entry its dashboard copies.");
   if (!e || typeof e !== "object" || !e.identity?.type || !e.identity?.public || !e.host || !e.port) throw new Error("This is not a node's entry: it needs identity, host and port.");
   const key = (k) => ({ type: String(k.type), public: String(k.public) });
   return { host: String(e.host), port: String(e.port), identity: key(e.identity), ...(e.attest?.public ? { attest: key(e.attest) } : {}) };
@@ -311,6 +324,7 @@ document.addEventListener("click", async (e) => {
     else if (of("approve")) await approveChange(of("approve"));
     else if (of("cancel")) {
       const r = await postJson("/o/config/cancel", { id: of("cancel") });
+      refreshApprovals().catch(() => {});
       nbMsg(r.status === 200 ? "Cancelled." : r.body.error || `Refused (${r.status})`, r.status === 200 ? "ok" : "err");
       await nbRefresh();
     }

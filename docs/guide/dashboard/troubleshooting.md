@@ -40,7 +40,7 @@ The agent checks the machine at start and refuses on any failure. The full list,
 
 ## The page will not open or read
 
-For the Nodes tab and `activeledger config apply <id>`, see [Neighbours and settings](neighbours.md#when-it-does-not-work).
+For the nodes and changes on the Network tab, and `activeledger config apply <id>`, see [Neighbours and settings](neighbours.md#when-it-does-not-work).
 
 | What you see | Cause and fix |
 |---|---|

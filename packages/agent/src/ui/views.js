@@ -1,12 +1,15 @@
-// Live, Explorer and Entry views, and the tab bar. Uses $, esc, short,
+// Live and Explorer views, this node's entry, and the tab bar. Uses $, esc, short,
 // signedFetch and signedGet from app.js. Every request is a signed GET to
 // this agent; nothing is sent anywhere else.
 "use strict";
 
 // ---- tabs
-const VIEWS = ["status", "live", "explorer", "entry", "updates", "neighbours"];
+const VIEWS = ["status", "live", "explorer", "network", "updates", "owners"];
+/** Tabs of an earlier release, now part of another: a kept address still opens */
+const MOVED = { entry: "network", neighbours: "network" };
+const namedView = () => MOVED[location.hash.slice(1)] || location.hash.slice(1);
 /** The view the address names (#explorer), Status when it names none */
-const addressView = () => (VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "status");
+const addressView = () => (VIEWS.includes(namedView()) ? namedView() : "status");
 let view = addressView();
 /** Keeps the open view in the address, so a reload and Back return to it; a release link not yet read stays */
 const keepAddress = (chosen) => {
@@ -16,12 +19,12 @@ const keepAddress = (chosen) => {
 };
 addEventListener("popstate", () => {
   // Any other fragment (an invite link) is not a view
-  if (location.hash && !VIEWS.includes(location.hash.slice(1))) return;
+  if (location.hash && !VIEWS.includes(namedView())) return;
   const next = addressView();
   if ($("tabs").hidden) view = next;
-  else if (next !== view) showView(document.querySelector(`#tabs [data-view="${next}"]`).hidden ? "status" : next, false);
+  else if (next !== view) showView(next, false);
 });
-const SECTION = { status: "dash", live: "live", explorer: "explorer", entry: "entry", updates: "updates", neighbours: "neighbours" };
+const SECTION = { status: "dash", live: "live", explorer: "explorer", network: "network", updates: "updates", owners: "owners" };
 
 function signedIn() {
   $("tabs").hidden = false;
@@ -36,6 +39,8 @@ function signedOut() {
   $("drawer-h").textContent = "";
   $("drawer-body").innerHTML = "";
   neighboursClear();
+  ownersClear();
+  statusClear();
 }
 function showView(next, focus = true) {
   view = next;
@@ -49,7 +54,7 @@ function showView(next, focus = true) {
   if (view === "explorer") exOpen();
   if (view === "updates") updatesOpen();
   else updatesClose();
-  if (view === "neighbours") neighboursOpen();
+  if (view === "network") neighboursOpen();
   else neighboursClose();
   if (focus) $(SECTION[view]).focus?.();
   keepAddress(focus);

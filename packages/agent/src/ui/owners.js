@@ -1,4 +1,4 @@
-// The Owners card: who can open this node's page and what each may do,
+// The Owners tab's card: who can open this node's page and what each may do,
 // invites (made, shown once, revoked), and role changes and removals. Every
 // change goes through the Approve dialog (login.js); the agent checks each
 // role again on every request, so hiding a button here is for clarity only.
@@ -8,14 +8,12 @@
 
 const owners = { data: null, editing: null, waiting: null };
 
-/** Shows or hides what the signed-in owner's roles allow: the Entry and Nodes tabs and this card */
+/** Shows or hides what the signed-in owner's roles allow: the Network tab's entry, nodes and changes, and this card */
 const applyRoles = () => {
-  // The Nodes tab is for a passkey session: a change is approved with a passkey
-  for (const [name, off] of [["entry", sessionMode && !hasRole("entry")], ["neighbours", !(sessionMode && hasRole("config"))]]) {
-    const tab = document.querySelector(`#tabs [data-view="${name}"]`);
-    if (tab) tab.hidden = off;
-    if (off && view === name) showView("status", false);
-  }
+  $("entry-card").hidden = sessionMode && !hasRole("entry");
+  // The nodes and changes are for a passkey session: a change is approved with a passkey
+  $("nb").hidden = !(sessionMode && hasRole("config"));
+  if ($("nb").hidden && nb.data) neighboursClear();
   $("owners-card").hidden = !(sessionMode && hasRole("owners"));
 };
 
@@ -86,7 +84,7 @@ $("inv-done").addEventListener("click", () => {
 const applyIfReady = async (a) => {
   if (!a) return null;
   if (a.state !== "approved" || Date.parse(a.applyAfter) > Date.now()) {
-    ownersMsg(a.state === "approved" ? `Approved. You can run it under Approvals from ${new Date(a.applyAfter).toLocaleTimeString()}, when its cancel window ends.` : "Approved by you. Another owner with the approve role must approve it too, under Approvals.");
+    ownersMsg(a.state === "approved" ? `Approved. You can run it under Approvals on the Status tab from ${new Date(a.applyAfter).toLocaleTimeString()}, when its cancel window ends.` : "Approved by you. Another owner with the approve role must approve it too, under Approvals on the Status tab.");
     owners.waiting = { id: a.id, state: a.state };
     return null;
   }
@@ -131,8 +129,26 @@ const openEditor = (keyHash) => {
   owners.editing = o;
   $("owner-edit-h").textContent = `Change ${o.label}`;
   roleBoxes("owner-edit-roles", o.roles);
+  $("owner-edit-keys").innerHTML = (o.credentials || []).map(passkeyHtml).join("");
   $("owner-edit").hidden = false;
   $("owner-edit-save").focus();
+};
+/** One passkey of the open owner, with what the host needs to pin it as an approver */
+const passkeyHtml = (c) => {
+  const day = (t) => (t ? new Date(t).toLocaleString() : "never");
+  const copy = (text, what) => `<button type="button" class="btn ghost small" data-copy="${esc(text)}" aria-label="Copy the ${what}">Copy</button>`;
+  const file = owners.data?.passkeysCopy;
+  const pin = file ? `activeagent approver-pin --passkeys ${shellText(file)} --credential ${shellText(c.id)}` : "";
+  return `<dl class="kv">${[["Added", esc(day(c.created))], ["Last used", esc(day(c.lastUsed))], ["Credential id", `<span class="mono hash">${esc(c.id)}</span> ${copy(c.id, "credential id")}`], ["publicKeyHash", `<span class="mono hash">${esc(c.publicKeyHash)}</span> ${copy(c.publicKeyHash, "publicKeyHash")}`]].map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>${pin ? `<p class="small">To count this owner's approvals of config changes, print the line for the policy file on the host:</p><pre class="mono box">${esc(pin)}</pre><div class="row">${copy(pin, "command")}</div><p class="small muted">Compare publicKeyHash with the owner by another channel, such as in person or by phone, before you add the line.</p>` : ""}`;
+};
+/** At sign-out: nothing of the owners, or of an invite code, stays in the page */
+const ownersClear = () => {
+  owners.data = owners.editing = null;
+  $("owner-edit").hidden = true;
+  for (const id of ["owners-list", "invites", "owner-edit-keys", "owner-edit-roles"]) $(id).innerHTML = "";
+  $("owners-keys").textContent = $("owner-edit-h").textContent = "";
+  $("inv-done").click();
+  ownersMsg("");
 };
 $("owner-edit-close").addEventListener("click", () => {
   $("owner-edit").hidden = true;
