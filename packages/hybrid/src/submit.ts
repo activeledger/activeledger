@@ -207,6 +207,7 @@ export class Submitter {
     // $revs must not steer the vote, nor count toward the $umid
     const clean: any = { ...body };
     for (const field of ActiveCrypto.TransactionId.NODE_FIELDS) delete clean[field];
+    if (ActiveOptions.get<number>("build", 0) >= ActiveCrypto.TransactionId.DERIVED_BUILD) delete clean.$attempt;
     // 1. Basic checks
     const basic = this.basicCheck(clean);
     if (basic) return hybrid(422, "refused", { error: basic });

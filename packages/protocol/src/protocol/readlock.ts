@@ -207,7 +207,45 @@ export class ReadLock {
   }
 
   /**
-   * A read made by contract code. Refuses it when the stream's read lock does
+   * Build level from which contract data is read only by its contract's id.
+   * With the levels kept for later, 51400 and 51500, above it.
+   */
+  public static readonly DATA_ID_BUILD = 51370;
+
+  /**
+   * Is this the name of a contract's data document without the contract's id
+   * before `:data`? A version (`<id>@1.0.0`) or a virtual prefix on the id is
+   * fine. Always false below DATA_ID_BUILD.
+   *
+   * @param {unknown} id The document's name
+   */
+  public static dataWithoutId(id: unknown): boolean {
+    if (typeof id !== "string" || ActiveOptions.get<number>("build", 0) < ReadLock.DATA_ID_BUILD) return false;
+    const [name, ...parts] = id.split(":");
+    return parts.includes("data") && !/[0-9a-f]{64}(@[\w.-]{1,40})?$/.test(name);
+  }
+
+  public static readonly DATA_NEEDS_ID = "Contract data is read by the contract's id: use <contract id>:data";
+
+  /**
+   * A read made by contract code (see fetch). From DATA_ID_BUILD contract data
+   * is read by the contract's id, in every namespace.
+   */
+  public static async read(
+    db: Parameters<typeof ReadLock.fetch>[0],
+    id: string,
+    namespace: string | undefined,
+    known?: (stream: string) => ActiveDefinitions.IMeta | undefined
+  ): Promise<any> {
+    if (ReadLock.dataWithoutId(id)) throw new Error(ReadLock.DATA_NEEDS_ID);
+    const doc = await ReadLock.fetch(db, id, namespace, known);
+    // The storage can know a document by more than one spelling
+    if (ReadLock.dataWithoutId(doc?._id)) throw new Error(ReadLock.DATA_NEEDS_ID);
+    return doc;
+  }
+
+  /**
+   * Refuses a read when the stream's read lock does
    * not allow the namespace, and otherwise returns the document, as db.get
    * would. The lock lives in the stream's `:stream` document, so the meta is
    * fetched with the document in one call, taken from the transaction's own
@@ -219,7 +257,7 @@ export class ReadLock {
    * @param {string | undefined} namespace The transaction's namespace
    * @param {(stream: string) => ActiveDefinitions.IMeta | undefined} [known]
    */
-  public static async read(
+  private static async fetch(
     db: {
       get(id: string): Promise<any>;
       allDocs?(options: any): Promise<any>;

@@ -626,6 +626,9 @@ export async function recordFailed(
         $origin: entry.$origin,
         $remoteAddr: entry.$remoteAddr,
         ...((entry as any).$relay ? { $relay: (entry as any).$relay } : {}),
+        ...(entry.$attempt !== undefined && build >= ActiveCrypto.TransactionId.DERIVED_BUILD
+          ? { $replaces: entry.$replaces, $attempt: entry.$attempt }
+          : {}),
       },
       $revs: entry.$revs,
       nodes,

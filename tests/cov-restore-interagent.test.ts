@@ -3,6 +3,7 @@ import { Provider } from "../packages/restore/src/modules/provider/provider";
 import { ErrorCodes } from "../packages/restore/src/modules/interagent/error-codes.enum";
 import { ActiveLogger } from "@activeledger/activelogger";
 import { ActiveCrypto } from "@activeledger/activecrypto";
+import { ActiveOptions } from "@activeledger/activeoptions";
 import { expect } from "chai";
 import "mocha";
 
@@ -303,6 +304,30 @@ describe("Restore Interagent (cov)", () => {
       knockResult = [umidDoc("u15")];
       await build().processDocument({ _id: "e15", code: ErrorCodes.StreamNotFound, umid: "u15" });
       expect(bulk).to.have.length(1);
+    });
+
+    it("from build 51370 prefers the document whose id is the id of its content", async () => {
+      const was = [ActiveOptions.get("build", 0), ActiveOptions.get("security", {})];
+      const umid: any = { $tx: { a: 1 }, $sigs: {}, $datetime: "2027-01-01T00:00:00.000Z" };
+      umid.$umid = ActiveCrypto.TransactionId.derive(umid);
+      const good = { _id: `${umid.$umid}:umid`, umid };
+      const other = { ...good, umid: { ...umid, $tx: { a: 2 } } };
+      const run = async (level: number, check?: string) => {
+        bulk = [];
+        ActiveOptions.set("build", level);
+        ActiveOptions.set("security", { transactionIdCheck: check });
+        knockResult = [good, other, { ...good }, { ...other }, { ...other }];
+        await build().processDocument({ _id: "e16", code: ErrorCodes.StreamNotFound, umid: umid.$umid });
+        return bulk[0].docs[0].umid.$tx.a;
+      };
+      try {
+        expect(await run(51370, "enforce")).to.equal(1);
+        expect(await run(51370)).to.equal(2);
+        expect(await run(51369, "enforce")).to.equal(2);
+      } finally {
+        ActiveOptions.set("build", was[0]);
+        ActiveOptions.set("security", was[1]);
+      }
     });
 
     it("discards neighbour answers that carry no umid", async () => {

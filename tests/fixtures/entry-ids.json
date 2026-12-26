@@ -1,0 +1,202 @@
+{
+ "51102": {
+  "no $expire": {
+   "ids": [
+    "388d92dab7e8ea3f",
+    "b68fdfab54fdd52f",
+    "8b5e3d05087b13f6"
+   ],
+   "entries": "b999021f2cb5035b"
+  },
+  "with $expire": {
+   "ids": [
+    "ef240616dc399b15",
+    "0c0082b7ea00b950",
+    "1e7692ec981c5da5"
+   ],
+   "entries": "ca2a66ed086defbc"
+  },
+  "keys in another order, self signed": {
+   "ids": [
+    "7e72ba452bdceaad",
+    "52c85659754a13cc",
+    "68f76c5d34196054"
+   ],
+   "entries": "d32cdc47db2b3a23"
+  },
+  "fields of its own": {
+   "ids": [
+    "1605420fa42f2e1c",
+    "90ff1845dc3c776c",
+    "e9c91eac731038e0"
+   ],
+   "entries": "c7e2b549cfde076a"
+  },
+  "fields of its own, with $expire": {
+   "ids": [
+    "bdfd026a3dfd9e03",
+    "27757990a509f1d9",
+    "d4ac3ecc47092d9d"
+   ],
+   "entries": "93a681bef0064e8b"
+  },
+  "named territory": {
+   "ids": [
+    "a890b2eb2485f187",
+    "881a1a2a51adcf15",
+    "595fc07bafa85841"
+   ],
+   "entries": "9084e0af4398b553"
+  }
+ },
+ "51103": {
+  "no $expire": {
+   "ids": [
+    "388d92dab7e8ea3f",
+    "b68fdfab54fdd52f",
+    "8b5e3d05087b13f6"
+   ],
+   "entries": "b999021f2cb5035b"
+  },
+  "with $expire": {
+   "ids": [
+    "bc021724763d631b",
+    "41dee15cc290b651",
+    "5fb77738a35fbc60"
+   ],
+   "entries": "2bb3aa5b9d6e576a"
+  },
+  "keys in another order, self signed": {
+   "ids": [
+    "7e72ba452bdceaad",
+    "52c85659754a13cc",
+    "68f76c5d34196054"
+   ],
+   "entries": "d32cdc47db2b3a23"
+  },
+  "fields of its own": {
+   "ids": [
+    "1605420fa42f2e1c",
+    "90ff1845dc3c776c",
+    "e9c91eac731038e0"
+   ],
+   "entries": "c7e2b549cfde076a"
+  },
+  "fields of its own, with $expire": {
+   "ids": [
+    "bc021724763d631b",
+    "c35e4251baf83625",
+    "92bbadf58d900afb"
+   ],
+   "entries": "8fdfe042bd84c410"
+  },
+  "named territory": {
+   "ids": [
+    "a890b2eb2485f187",
+    "881a1a2a51adcf15",
+    "595fc07bafa85841"
+   ],
+   "entries": "9084e0af4398b553"
+  }
+ },
+ "51360": {
+  "no $expire": {
+   "ids": [
+    "388d92dab7e8ea3f",
+    "b68fdfab54fdd52f",
+    "8b5e3d05087b13f6"
+   ],
+   "entries": "b999021f2cb5035b"
+  },
+  "with $expire": {
+   "ids": [
+    "bc021724763d631b",
+    "41dee15cc290b651",
+    "5fb77738a35fbc60"
+   ],
+   "entries": "2bb3aa5b9d6e576a"
+  },
+  "keys in another order, self signed": {
+   "ids": [
+    "7e72ba452bdceaad",
+    "52c85659754a13cc",
+    "68f76c5d34196054"
+   ],
+   "entries": "d32cdc47db2b3a23"
+  },
+  "fields of its own": {
+   "ids": [
+    "1605420fa42f2e1c",
+    "90ff1845dc3c776c",
+    "e9c91eac731038e0"
+   ],
+   "entries": "c7e2b549cfde076a"
+  },
+  "fields of its own, with $expire": {
+   "ids": [
+    "bc021724763d631b",
+    "c35e4251baf83625",
+    "92bbadf58d900afb"
+   ],
+   "entries": "8fdfe042bd84c410"
+  },
+  "named territory": {
+   "ids": [
+    "a890b2eb2485f187",
+    "881a1a2a51adcf15",
+    "595fc07bafa85841"
+   ],
+   "entries": "9084e0af4398b553"
+  }
+ },
+ "51369": {
+  "no $expire": {
+   "ids": [
+    "388d92dab7e8ea3f",
+    "b68fdfab54fdd52f",
+    "8b5e3d05087b13f6"
+   ],
+   "entries": "b999021f2cb5035b"
+  },
+  "with $expire": {
+   "ids": [
+    "bc021724763d631b",
+    "41dee15cc290b651",
+    "5fb77738a35fbc60"
+   ],
+   "entries": "2bb3aa5b9d6e576a"
+  },
+  "keys in another order, self signed": {
+   "ids": [
+    "7e72ba452bdceaad",
+    "52c85659754a13cc",
+    "68f76c5d34196054"
+   ],
+   "entries": "d32cdc47db2b3a23"
+  },
+  "fields of its own": {
+   "ids": [
+    "1605420fa42f2e1c",
+    "90ff1845dc3c776c",
+    "e9c91eac731038e0"
+   ],
+   "entries": "c7e2b549cfde076a"
+  },
+  "fields of its own, with $expire": {
+   "ids": [
+    "bc021724763d631b",
+    "c35e4251baf83625",
+    "92bbadf58d900afb"
+   ],
+   "entries": "8fdfe042bd84c410"
+  },
+  "named territory": {
+   "ids": [
+    "a890b2eb2485f187",
+    "881a1a2a51adcf15",
+    "595fc07bafa85841"
+   ],
+   "entries": "9084e0af4398b553"
+  }
+ }
+}

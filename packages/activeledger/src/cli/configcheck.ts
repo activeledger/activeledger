@@ -46,6 +46,11 @@ export interface ConfigCheck {
 
 export const isObject = (v: unknown): v is Record<string, any> => v !== null && typeof v === "object" && !Array.isArray(v);
 
+/** An entry node can hold a transaction for over a minute (waiting for a lock, resending it), so less than this is too little */
+const LOW_CLOCK_DRIFT_MS = 120_000;
+/** Clocks kept by NTP are never this far apart */
+const HIGH_CLOCK_DRIFT_MS = 900_000;
+
 /** A dotted IPv4 address. The node cannot use a name or IPv6 for a neighbour yet */
 export const isIPv4 = (host: unknown): host is string => typeof host === "string" && net.isIPv4(host);
 
@@ -137,6 +142,23 @@ export const validateConfig = (config: unknown, own?: string): ConfigCheck => {
       if (!ContractScope.plainEntry(entry)) warnings.push(`${setting}: ${JSON.stringify(entry)} is not <host> or <host>:<port>, so it allows nothing`);
     }
     if (name !== name.toLowerCase()) warnings.push(`${setting} is not read: write the namespace in lower case`);
+  }
+
+  if (isObject(config.security)) {
+    const { transactionIdCheck: check, clockDriftMs: drift } = config.security;
+    const from = ActiveCrypto.TransactionId.DERIVED_BUILD;
+    if (check !== undefined && check !== "log" && check !== "enforce") {
+      warnings.push(`security.transactionIdCheck is ${JSON.stringify(check)}, not "log" or "enforce", so it is read as "log"`);
+    } else if (check === "enforce" && !(Number(config.build ?? 0) >= from)) {
+      warnings.push(`security.transactionIdCheck "enforce" does nothing below build ${from}`);
+    }
+    if (drift !== undefined && !(typeof drift === "number" && drift > 0)) {
+      warnings.push("security.clockDriftMs is not a number of milliseconds above 0, so the default is used");
+    } else if (drift < LOW_CLOCK_DRIFT_MS) {
+      warnings.push(`security.clockDriftMs is ${drift}: a transaction can wait longer than that on its entry node; use ${LOW_CLOCK_DRIFT_MS} or more`);
+    } else if (drift > HIGH_CLOCK_DRIFT_MS) {
+      warnings.push(`security.clockDriftMs is ${drift}, so the time of a transaction is hardly checked; use ${HIGH_CLOCK_DRIFT_MS} or less`);
+    }
   }
 
   // Once asserted, the nodes and the vote percentage are on the ledger

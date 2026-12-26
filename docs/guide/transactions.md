@@ -183,7 +183,7 @@ The transaction, as sent (public key shortened):
 
 What happens on the node:
 
-1. The node adds a timestamp and works out `$umid`. From build `51103`, for a transaction with `$expire`, it is the hash of `$tx` alone (the part the signatures cover), so the same signed transaction has the same id however it is wrapped; otherwise it comes from the whole message.
+1. The node adds a timestamp and works out `$umid`. From build `51103`, for a transaction with `$expire`, it is the hash of `$tx` alone (the part the signatures cover), so the same signed transaction has the same id however it is wrapped; otherwise it comes from the whole message, or from build `51370` from `$tx`, `$sigs` and the timestamp.
 2. `$selfsign` is set, so it checks the signature under `$sigs.identity` against `$i.identity.publicKey`.
 3. It runs the `onboard` contract, which creates a new stream named `activeledger.default.identity.identity` and records the public key as the stream's authority.
 4. The nodes vote, then write the stream.

@@ -16,6 +16,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import * as http from "http";
+import { storageGet } from "./http";
 
 const LEDGER_ENTRY = path.resolve(
   __dirname,
@@ -293,18 +294,21 @@ export class NetworkHarness {
     // AL_TEST_BUILD runs a suite at that build (to check a release at the
     // level of the network it joins). Only a suite that leaves the build to
     // the default config takes it: one that sets a build does so on purpose,
-    // to test what that level does, and keeps it.
+    // to test what that level does, and keeps it (AL_TEST_BUILD_ALL=1: it does
+    // not). AL_TEST_ID_CHECK sets security.transactionIdCheck the same way.
+    const idCheck = process.env.AL_TEST_ID_CHECK;
     const forcedBuild =
-      this.opts.config && "build" in this.opts.config
+      this.opts.config && "build" in this.opts.config && !process.env.AL_TEST_BUILD_ALL
         ? undefined
         : Number(process.env.AL_TEST_BUILD) || undefined;
-    if (this.opts.config || forcedBuild) {
+    if (this.opts.config || forcedBuild || idCheck) {
       for (const [i, dataDir] of dataDirs.entries()) {
         const configPath = path.join(dataDir, "config.json");
         const config = JSON.parse(fs.readFileSync(configPath, "utf8"));
         const extra = typeof this.opts.config === "function" ? this.opts.config(i) : this.opts.config;
         if (extra) deepMerge(config, extra);
         if (forcedBuild) config.build = forcedBuild;
+        if (idCheck) deepMerge(config, { security: { transactionIdCheck: idCheck } });
         fs.writeFileSync(configPath, JSON.stringify(config, null, 2));
       }
     }
@@ -426,6 +430,19 @@ export class NetworkHarness {
    * catch unrelated ones).
    */
   public async stop(): Promise<void> {
+    if (process.env.AL_TEST_ID_CHECK) {
+      const lines = this.idCheckLines();
+      console.log(`Transaction id check at ${process.env.AL_TEST_ID_CHECK}: ${lines.length} line(s) logged`);
+      for (const line of lines.slice(0, 10)) {
+        console.log(`  ${line}`);
+        // Refused because it is on the ledger under another id: is it, and where?
+        const as = /it was committed as ([0-9a-f]{64})/.exec(line)?.[1];
+        if (as) {
+          const held = await Promise.all(this.nodes.map((n) => storageGet(n.storageUrl, `${as}:umid`).then((d) => !!d?._id, () => false)));
+          console.log(`    ${as} is held by ${held.filter(Boolean).length} of ${held.length} nodes`);
+        }
+      }
+    }
     // Capture the worker pool's PIDs before touching anything - once the
     // main process exits, its /proc entry (and the parent/child
     // relationship recorded there) disappears, so this only works if done
@@ -563,6 +580,18 @@ export class NetworkHarness {
         }
       }
     }
+  }
+
+  /** What the nodes logged about transactions that do not pass the id check */
+  public idCheckLines(): string[] {
+    return this.nodes.flatMap((node) => {
+      try {
+        const log = fs.readFileSync(node.logPath, "utf8").split("\n");
+        return log.filter((l) => l.includes("Transaction id check:")).map((l) => `node ${node.index}: ${l}`);
+      } catch {
+        return [];
+      }
+    });
   }
 
   /** Every process belonging to a node: its ledger, workers, storage and restore. */
