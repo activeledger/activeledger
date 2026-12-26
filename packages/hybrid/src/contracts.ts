@@ -80,6 +80,11 @@ export interface ContractBuilderOptions {
   rootDir?: string;
 }
 
+/** Set when a node that was asked did not answer: a "no" then settles nothing */
+interface Asked {
+  silent: boolean;
+}
+
 export class ContractBuilder {
   private readonly files: ContractFiles;
   /** Contract stream id -> `<rev>:<content hash>` last built */
@@ -95,11 +100,12 @@ export class ContractBuilder {
   public static readonly RETRY_MS = 30_000;
   /** The same when a node that was asked did not answer, which settles nothing */
   public static readonly NO_ANSWER_RETRY_MS = 3_000;
+  /** Longest contract id, as a supernode serves (HybridApi.isStreamId), and namespace, a directory name */
+  private static readonly ID_MAX = 128;
+  private static readonly NAMESPACE_MAX = 255;
   private static readonly REFUSED_MAX = 1000;
   /** `<namespace>/<id>@<held revision>` -> when it may be tried again */
   private readonly refused = new Map<string, number>();
-  /** Contracts whose last ensureFor had a node not answer */
-  private readonly unanswered = new Set<string>();
   private readonly preparing = new Map<string, Promise<void>>();
 
   constructor(private readonly options: ContractBuilderOptions) {
@@ -134,13 +140,13 @@ export class ContractBuilder {
    * last so `<id>.js` is the highest version. Skipped when this revision was
    * already built.
    */
-  public async rebuild(state: any): Promise<{ built: string[]; failed: { version: string; reason: string }[] }> {
+  public async rebuild(state: any, asked: Asked = { silent: false }): Promise<{ built: string[]; failed: { version: string; reason: string }[] }> {
     const out = { built: [] as string[], failed: [] as { version: string; reason: string }[] };
     if (!isContractStream(state)) return out;
     if (state._rev && this.built.get(state._id) === `${state._rev}:${docHash(state)}`) return out;
     // Whatever path put this state in the store, code is compiled only from
     // a revision the network is known to have agreed
-    if (!(await this.trusted(state))) {
+    if (!(await this.trusted(state, asked))) {
       out.failed.push({ version: "*", reason: "contract stream is not verified" });
       ActiveLogger.warn(`Not building contract ${state._id}@${state._rev}: not verified`);
       return out;
@@ -170,14 +176,14 @@ export class ContractBuilder {
    * written from a verified feed item (`onWritten`) or fetched through
    * `verify`; otherwise it is checked now.
    */
-  private async trusted(state: any): Promise<boolean> {
+  private async trusted(state: any, asked: Asked): Promise<boolean> {
     const mark = `${state._rev}:${docHash(state)}`;
     if (this.trustedRev.get(state._id) === mark) return true;
     const verify = this.options.verify;
     if (!verify) return false;
     const meta = await readDoc(this.options.store.data, `${state._id}:stream`);
     const proven = meta ? await verify(state, meta) : false;
-    if (proven === undefined) this.unanswered.add(state._id);
+    if (proven === undefined) asked.silent = true;
     if (!proven) return false;
     this.trustedRev.set(state._id, mark);
     return true;
@@ -206,7 +212,7 @@ export class ContractBuilder {
    * with the node and need nothing.
    */
   /** Fetch a contract stream from the supernodes and keep it only if it verifies */
-  private async fetchVerified(id: string): Promise<any | undefined> {
+  private async fetchVerified(id: string, asked: Asked): Promise<any | undefined> {
     const verify = this.options.verify;
     if (!verify) {
       ActiveLogger.warn(`Contract ${id} is not held and no verifier is set; not fetched`);
@@ -223,11 +229,11 @@ export class ContractBuilder {
         const state = r.docs.find((d: any) => d?._id === id);
         const meta = r.docs.find((d: any) => d?._id === `${id}:stream`);
         const proven = state && meta ? await verify(state, meta) : false;
-        if (proven === undefined) this.unanswered.add(id);
+        if (proven === undefined) asked.silent = true;
         if (!proven) continue;
         if (!best || revPosition(state._rev) > revPosition(best.state._rev)) best = { state, meta };
       } catch (e) {
-        this.unanswered.add(id);
+        asked.silent = true;
         ActiveLogger.warn(`Contract ${id}: ${up.id}: ${(e as Error)?.message || e}`);
       }
     }
@@ -253,6 +259,7 @@ export class ContractBuilder {
     const id = String($tx?.$contract).split("@")[0];
     // It is read from the store below, so it has to be a plain id
     if (ns === "default" || !id || id.includes("/") || id.includes("..")) return;
+    if (id.length > ContractBuilder.ID_MAX || String(ns).length > ContractBuilder.NAMESPACE_MAX) return;
     const name = `${ns}/${id}`;
     const running = this.preparing.get(name);
     if (running) return running;
@@ -260,14 +267,15 @@ export class ContractBuilder {
       const state = () => readDoc(this.options.store.data, id);
       const until = this.refused.get(`${name}@${(await state())?._rev}`);
       if (until !== undefined && Date.now() < until) return;
+      const asked: Asked = { silent: false };
       try {
-        await this.ensureFor({ $tx });
+        await this.ensureFor({ $tx }, asked);
       } finally {
         const held = await state();
         if (!held || this.built.get(id) !== `${held._rev}:${docHash(held)}`) {
           const key = `${name}@${held?._rev}`;
           this.refused.delete(key);
-          this.refused.set(key, Date.now() + (this.unanswered.has(id) ? ContractBuilder.NO_ANSWER_RETRY_MS : ContractBuilder.RETRY_MS));
+          this.refused.set(key, Date.now() + (asked.silent ? ContractBuilder.NO_ANSWER_RETRY_MS : ContractBuilder.RETRY_MS));
           if (this.refused.size > ContractBuilder.REFUSED_MAX) this.refused.delete(this.refused.keys().next().value as string);
         }
       }
@@ -276,13 +284,12 @@ export class ContractBuilder {
     return work;
   }
 
-  public async ensureFor(entry: any): Promise<void> {
+  public async ensureFor(entry: any, asked: Asked = { silent: false }): Promise<void> {
     const ns = entry?.$tx?.$namespace;
     const contract = entry?.$tx?.$contract;
     if (typeof ns !== "string" || typeof contract !== "string" || ns === "default") return;
     const id = contract.split("@")[0];
     if (!id || id.includes("/") || id.includes("..")) return;
-    this.unanswered.delete(id);
     let state = await readDoc(this.options.store.data, id);
     // A transaction that names this contract stream in its signed $revs fixes
     // the revision it must run against; an older one is a rollback
@@ -292,13 +299,13 @@ export class ContractBuilder {
     // Already built at this revision, and not older than the transaction needs
     if (state && !behind(state) && this.files.exists(ns, id) && this.built.get(id) === `${state._rev}:${docHash(state)}`) return;
     if (state && behind(state)) state = undefined;
-    if (!state) state = await this.fetchVerified(id);
+    if (!state) state = await this.fetchVerified(id, asked);
     if (state && behind(state)) {
       ActiveLogger.warn(`Contract ${id} is at ${state._rev}, the transaction needs ${expected}; not built`);
       return;
     }
     // A label (symlink) is not a stream; Process resolves it on disk
-    if (state) await this.rebuild(state);
+    if (state) await this.rebuild(state, asked);
   }
 }
 

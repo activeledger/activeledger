@@ -453,6 +453,23 @@ describe("Hybrid processor - paths a mutation pass found unchecked", function ()
         expect(checked).to.deep.equal([]);
       });
 
+      it("is checked, not trusted, when running the item here gave the attested outputs", async () => {
+        trusted = [];
+        checked = [];
+        (processor as any).contracts = {
+          ensureFor: async () => undefined,
+          onWritten: async (docs: any[]) => void trusted.push(...docs),
+          rebuild: async (doc: any) => void checked.push(doc),
+        };
+        const umid = `k${++seq}`;
+        const { item, signed } = build({ umid, docs: { ...signedDocs(umid, 2), [K]: stored(contract(), 1) } });
+        execute = async () => result({ documents: { ...localDocs(umid, 2), [K]: contract() } });
+        const out = await processor.apply(item, from());
+        expect(out.action, out.reasons.join()).to.equal("saved");
+        expect(trusted).to.deep.equal([]);
+        expect(checked).to.deep.equal([signed[K]]);
+      });
+
       it("is checked, not trusted, after a repair that only one node attests", async () => {
         const signed = await repaired(false);
         expect(trusted).to.deep.equal([]);

@@ -61,6 +61,12 @@ to it refreshed those streams first. It raises no contract events and no
 `tx.committed` for that transaction, and does not keep its `:umid` record:
 `GET /umid/:umid` then asks a supernode for it.
 
+A hybrid builds a newly deployed or updated contract once enough supernodes
+attest it: as many as the network's `consensus.reached` needs. Until then the
+log says `Not building contract <id>@<revision>: not verified`, and a
+transaction for it can be `refused`. It is checked again when the contract is
+next used, for transactions sent to the hybrid after up to 30 seconds.
+
 The events the hybrid raises itself are `tx.committed`, `tx.failed`,
 `divergence` and `adopt.undeclared`. Contract events appear under the
 contract's name. A `where` pinned in the config hides the hybrid's own

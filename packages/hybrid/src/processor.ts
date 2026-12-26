@@ -303,7 +303,7 @@ export class Processor implements ItemProcessor {
         reasons.push("local :umid doc streams/events differ from the received doc");
         divergence = await this.diverge(item, "umid-doc-mismatch", tallied, localSummary.result, localSummary.revs);
       }
-      await this.finishCommitted(item, revsOut, true, result);
+      await this.finishCommitted(item, revsOut, false, result);
       return { ...outcome(umid, "saved", "yes", reasons), ...(divergence ? { divergence } : {}) };
     }
 
@@ -423,8 +423,9 @@ export class Processor implements ItemProcessor {
 
   /**
    * Write the :umid doc, local volatile, contract files and events of a
-   * committed item. `proven`: running the item here gave the attested outputs,
-   * or a quorum attests them. One node's attestation is not enough to run code.
+   * committed item. `proven`: a quorum attests the outputs. One node's
+   * attestation is not enough to run code, nor is running the item here giving
+   * the same outputs: its inputs came from a supernode, unsigned.
    */
   private async finishCommitted(
     item: IFeedItem,

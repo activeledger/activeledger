@@ -646,7 +646,7 @@ describe("Hybrid processor", function () {
       expect((await get(`${S}:volatile`)).secret).to.equal(1);
     });
 
-    it("tells the contract builder which stream states were written, and builds for the entry before executing", async () => {
+    it("keeps a stream that is no contract from the contract builder, and builds for the entry before executing", async () => {
       const { item, signed, umid } = committedItem(2);
       const ensured: any[] = [];
       const written: any[] = [];
@@ -666,8 +666,7 @@ describe("Hybrid processor", function () {
       const out = await withContracts.apply(item, from());
       expect(out.action).to.equal("saved");
       expect(ensured).to.deep.equal([umid]);
-      // State documents only: the :stream meta is not a contract
-      expect(written).to.deep.equal([[S]]);
+      expect(written).to.deep.equal([[]]);
       expect(await get(S)).to.deep.equal(signed[S]);
     });
 

@@ -430,6 +430,26 @@ describe("Hybrid lookup", () => {
       }
     });
 
+    it("keeps nothing without limit for names a client makes up, while a node does not answer", async () => {
+      const down = new FakeUpstream("sn1", [], log);
+      down.down = true;
+      const builder = new ContractBuilder({ store: store as any, sources: { peers: [], supernodes: [down as any] }, verify: async () => false, rootDir: root });
+      for (let i = 0; i < 1005; i++) await builder.ensureForSubmit({ $namespace: "acme", $contract: `made-up-${i}` });
+      expect(log).to.have.length(1005);
+      const sizes = Object.entries(builder).filter(([, v]) => v instanceof Map || v instanceof Set).map(([k, v]) => [k, (v as any).size]);
+      expect(Object.fromEntries(sizes)).to.deep.equal({ built: 0, trustedRev: 0, refused: 1000, preparing: 0 });
+
+      // Longer than any id or namespace there is: neither looked up nor remembered
+      log.length = 0;
+      (builder as any).refused.clear();
+      await builder.ensureForSubmit({ $namespace: "acme", $contract: "a".repeat(129) });
+      await builder.ensureForSubmit({ $namespace: "n".repeat(256), $contract: "a" });
+      expect(log).to.deep.equal([]);
+      expect((builder as any).refused.size).to.equal(0);
+      await builder.ensureForSubmit({ $namespace: "n".repeat(255), $contract: "a".repeat(128) });
+      expect(log).to.have.length(1);
+    });
+
     it("does not read the store for a contract name that is a path", async () => {
       const read: string[] = [];
       const db = { get: async (id: string) => (read.push(id), undefined), bulkDocs: async () => ({ ok: true }) };

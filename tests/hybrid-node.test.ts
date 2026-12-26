@@ -440,7 +440,7 @@ describe("HybridNode", () => {
     const order: string[] = [];
     const asked: string[] = [];
     proto.rebuild = async function (state: any) {
-      order.push(`${state._id} verified ${await this.trusted(state)}`);
+      order.push(`${state._id} verified ${await this.trusted(state, { silent: false })}`);
       return { built: [], failed: [] };
     };
     proto.ensureForSubmit = async ($tx: any) => void order.push(`ensure ${$tx.$contract}`);
