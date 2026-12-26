@@ -293,13 +293,7 @@ const render = (d) => {
       ? st.databases.map((x) => `<tr>${td("Database", esc(x.name), "mono")}${td("Documents", x.error ? `<span class="bad">${esc(x.error)}</span>` : (x.docCount === null || x.docCount === undefined ? `<span class="muted">unknown</span>` : esc(x.docCount)))}${td("Size", x.error ? "" : bytes(x.dataSize))}</tr>`).join("")
       : `<tr><td colspan="3" class="muted">${esc(st.reason || st.error || "No store information.")}</td></tr>`;
 
-  const cfg = d.config || {};
-  $("cfg-line").innerHTML = `${cfg.known ? `Config fingerprint <span class="mono">${esc(cfg.fingerprint)}</span>, written ${esc(stamp(cfg.writtenAt))}. ` : ""}<a href="#network" id="cfg-link">See the config</a>`;
-  // Written by the node at start and on admin-reload: the value as of then
-  $("fp").textContent = cfg.fingerprint ? `fingerprint ${cfg.fingerprint} as of ${new Date(cfg.writtenAt).toLocaleString()}` : "";
-  $("cfg").innerHTML = cfg.known
-    ? kv([["Written", new Date(cfg.writtenAt).toLocaleString()], ["Volatile data", cfg.volatileExposed ? "Shown (node setting)" : "Hidden"], ...Object.entries({ "security.namespace": "not reported", ...cfg.fields }).map(([k, v]) => [k, fieldText(v)])])
-    : kv([["Config", cfg.reason || "Not available"]]);
+  cvRender(d.config || {});
 
   $("logs").innerHTML = logs.source === "file"
     ? kv([
@@ -415,7 +409,8 @@ $("audit-reads").addEventListener("click", async () => {
 });
 /** At sign-out: nothing of the log, or of what Status showed, stays in the page */
 const statusClear = () => {
-  for (const id of ["tiles", "conn", "node", "cfg-line", "store", "logs", "cfg"]) $(id).innerHTML = "";
+  for (const id of ["tiles", "conn", "node", "store", "logs"]) $(id).innerHTML = "";
+  cvClear();
   auditLog.rows.clear();
   auditLog.next = null;
   $("audit").innerHTML = "";
@@ -599,8 +594,9 @@ $("make-key").addEventListener("click", async () => {
 document.addEventListener("click", (e) => {
   if (!e.target.closest("#cfg-link")) return;
   setTimeout(() => {
-    $("cfg-h").scrollIntoView();
-    $("cfg-h").focus({ preventScroll: true });
+    const heading = $($("cv").hidden ? "cfg-h" : "cv-h");
+    heading.scrollIntoView();
+    heading.focus({ preventScroll: true });
   }, 0);
 });
 $("copy-pem").addEventListener("click", () => copyText(owner.pem, $("copy-pem")));
@@ -610,7 +606,7 @@ $("refresh").addEventListener("click", () => refresh().catch(refreshFailed));
 // After every page script has run (login.js and views.js follow this one)
 document.addEventListener("DOMContentLoaded", () => refresh().catch(refreshFailed));
 
-/** Every 30 s while the page is visible, and when it is shown again: everything on Status and Owners, and only the header's status, chain check and count of approvals on the others */
+/** Every 30 s while the page is visible, and when it is shown again: everything on Status and Owners, and only the header's status, chain check and count of approvals on the others, with the config on Network */
 const POLL_MS = 30000;
 const poll = async () => {
   if (document.visibilityState !== "visible" || $("tabs").hidden) return;
@@ -622,6 +618,7 @@ const poll = async () => {
   if (r.status === 401) return refresh();
   renderHeader(r.status === 200 ? r.body : null);
   if (r.status === 200) $("chain-warn").hidden = !r.body.chainBroken;
+  if (view === "network") await cvRefresh().catch(() => {});
   await refreshApprovals().catch(() => {});
 };
 setInterval(() => poll().catch(showStale), POLL_MS);

@@ -10,6 +10,7 @@
 <link rel="stylesheet" href="app.css">
 <script src="audithead.js" defer></script>
 <script src="app.js" defer></script>
+<script src="config.js" defer></script>
 <script src="login.js" defer></script>
 <script src="views.js" defer></script>
 <script src="updates.js" defer></script>
@@ -244,8 +245,42 @@
       <p id="entry-msg" role="status" class="muted"></p>
       <pre class="mono box" id="entry-out" hidden></pre>
     </section>
-    <section class="card pad" aria-labelledby="cfg-h">
-      <h2 id="cfg-h" tabindex="-1">Config <span class="mono muted" id="fp"></span></h2>
+    <section class="card pad" id="cv" aria-labelledby="cv-h" hidden>
+      <div class="bar cv-bar">
+        <div><h2 id="cv-h" tabindex="-1">Config</h2><div class="muted small">Matching code, the same on every node of this network</div><div class="code" id="cv-code"></div></div>
+        <div class="grow"></div>
+        <button type="button" class="btn" id="cv-compare">Compare with another node</button><button type="button" class="btn ghost" id="cv-save">Save report</button><button type="button" class="btn ghost" id="cv-copy">Copy report</button>
+      </div>
+      <div class="sub" id="cv-form" hidden>
+        <p>On the other node's dashboard, open Network and save or copy the report. Paste or open it here. It is read in this page only and not sent anywhere.</p>
+        <label class="field" for="cv-text">The other node's report</label>
+        <textarea id="cv-text" class="input full mono" rows="5" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="cv-msg"></textarea>
+        <label class="field" for="cv-file">Or open the file</label>
+        <input id="cv-file" class="input full" type="file" accept=".json,application/json">
+        <p id="cv-msg" class="err small" role="alert"></p>
+        <div class="row"><button type="button" class="btn" id="cv-go">Compare</button><button type="button" class="btn ghost" id="cv-close">Close</button></div>
+      </div>
+      <div class="strip" id="cv-result" role="status" tabindex="-1" hidden><span id="cv-result-text"></span> <button type="button" class="btn ghost small" id="cv-stop">Stop comparing</button></div>
+      <ul class="cv-groups" id="cv-groups"></ul>
+      <p class="muted small">The code covers the chain id, build level and consensus, the security settings that change how a node votes, the time limits of contracts, the keys of the listed nodes, and the packages contracts may use. Rows marked "not in the code", and the nodes' addresses, are compared by hand. It is for finding a mistake, not proof against someone who means to mislead. A report has the codes and the settings below, and no address or secret.</p>
+      <p class="muted small" id="cv-when"></p>
+      <p class="small warn" id="cv-unread" hidden>The nodes' addresses and the lists of hosts cannot be read, so they are not shown. Restart the node, or run "activeledger reload", to write them again.</p>
+    </section>
+    <section class="card" id="cv-match" aria-labelledby="cv-match-h" hidden>
+      <div class="bar"><h2 id="cv-match-h">Must match on every node</h2><div class="grow"></div><div class="seg" id="cv-seg" role="group" aria-label="Rows shown"></div></div>
+      <div class="scroll"><table class="stack"><thead id="cv-head"></thead><tbody id="cv-rows"></tbody></table></div>
+    </section>
+    <section class="card" id="cv-packages" aria-labelledby="cv-packages-h" hidden>
+      <h2 id="cv-packages-h">Contract packages</h2>
+      <p class="muted small pad-x" id="cv-engine"></p>
+      <div class="scroll"><table class="stack"><thead><tr><th scope="col">Namespace</th><th scope="col">Package</th><th scope="col">Version</th><th scope="col">Found in</th></tr></thead><tbody id="cv-package-rows"></tbody></table></div>
+    </section>
+    <section class="card" id="cv-local" aria-labelledby="cv-local-h" hidden>
+      <h2 id="cv-local-h">This machine only <span class="muted small">may differ between nodes, not in the code</span></h2>
+      <div class="scroll"><table class="stack"><thead><tr><th scope="col">Setting</th><th scope="col">Value</th></tr></thead><tbody id="cv-local-rows"></tbody></table></div>
+    </section>
+    <section class="card pad" id="cfg-card" aria-labelledby="cfg-h">
+      <h2 id="cfg-h">Config <span class="mono muted" id="fp"></span></h2>
       <dl class="kv" id="cfg"></dl>
     </section>
   </section>

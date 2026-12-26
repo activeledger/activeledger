@@ -11,7 +11,16 @@
 - The audit log leaves out owners' reads until you ask for them, names actions in words, gives the date when it is not
   today, and goes back with **Older**. `GET /o/audit` takes `events=1` and `before`.
 
+- **Dashboard: compare a node's config with another node's.** **Network** shows a matching code for the settings, nodes and
+  contract packages that must be the same on every node, one for each of four groups, and each setting with what differs
+  from its default. Save or copy a report on one node and open it on another to see which settings differ. The node writes
+  this to `owner/config.public.json`, and the addresses to `owner/config.addresses.json`, which the dashboard shows only
+  to owners with the `config` role. It takes the place of
+  the config fingerprint when both the node and the dashboard are updated.
+
 ### Changed
+- On a network that keeps its settings on the ledger, the node writes `owner/config.public.json` again once a reload has
+  read them.
 - **Status** starts with the changes waiting for approval, and the tab shows how many on every tab. It has four main
   tiles, coloured only when something needs attention, and one list for the rest.
 - **Network** takes the place of **Entry** and **Nodes**, and holds the config. A kept address of either opens it. A

@@ -36,6 +36,7 @@ import { CLAIM_RESET, INVITE_HOURS, OwnerLogin, Reply, SESSION_MAX_MS, Session, 
 import { Approvals, CONFIG_CHANGE, permissionText } from "./approve";
 import { UpdatesClient } from "./updates";
 import { ConfigChanges } from "./configchanges";
+import { readConfigView } from "./configview";
 import { AuditBudget, AuditEntry, AuditInput, AuditLog, ChainCheck, auditSegments, ownersFromLog } from "./audit";
 import { Cached, Collectors } from "./collect";
 import { HUB_LIMITS, HubLimits, LIVE_POLLING_NOTE, LiveHub, UpstreamOpener, Viewer, storageUpstream, viewUpstream } from "./live";
@@ -74,6 +75,7 @@ const UI_FILES: Record<string, string> = {
   "/": "index.html",
   "/index.html": "index.html",
   "/app.js": "app.js",
+  "/config.js": "config.js",
   "/login.js": "login.js",
   "/views.js": "views.js",
   "/updates.js": "updates.js",
@@ -1103,6 +1105,12 @@ export class AgentServer {
     return nodeName(this.config);
   }
 
+  /** The name for a report, which leaves this machine: one the owner set, and none that could be an address or a host name */
+  public reportName(): string {
+    const name = this.config.name.trim();
+    return /[.:]/.test(name) ? "" : name;
+  }
+
   /** Volatile data is shown only when the node's own config says so in a public config written since the node started, and the audit chain is intact */
   public volatileExposed(): boolean {
     return this.collect.publicConfig()?.dashboard?.exposeVolatile === true && !this.collect.publicConfigStale() && !this.chainBroken();
@@ -1856,10 +1864,19 @@ const ROUTES: Record<string, Route> = {
     };
   },
 
-  "/o/config": async (agent) => {
+  "/o/config": async (agent, _q, owner, session) => {
     const pub = agent.collect.publicConfig();
     if (!pub) return { known: false, reason: "no public config; set dashboard.enabled in the node config" };
+    const config = owner.roles.includes("config");
+    const view = readConfigView(pub.view, config ? agent.collect.configAddresses() : undefined);
+    if (view?.addresses && (view.addresses.nodes.length || Object.keys(view.addresses.lists).length)) {
+      agent.addressesShown("/o/config", { label: owner.label, keyHash: owner.keyHash, ...(session ? { via: "session" as const } : {}) }, session);
+    }
     return {
+      // Null: the node has not read its settings from the ledger; undefined: an older node, which has only the fields and fingerprint
+      view: view ?? (pub.view === null ? null : undefined),
+      ...(view && config && !view.addresses ? { addressesUnread: true } : {}),
+      reportName: agent.reportName(),
       known: true,
       writtenAt: pub.writtenAt,
       fingerprint: pub.fingerprint,

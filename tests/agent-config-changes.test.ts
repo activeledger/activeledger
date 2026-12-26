@@ -12,6 +12,7 @@ import { AuditLog } from "../packages/agent/src/audit";
 import { OWNER_ROLES, OwnerRole } from "../packages/agent/src/auth";
 import { PROPOSED_SETTINGS, readOps, votesFor } from "../packages/agent/src/configchanges";
 import { PasskeyStore } from "../packages/agent/src/login";
+import { writePublicConfig } from "../packages/agent/src/publicconfig";
 import { AgentServer } from "../packages/agent/src/server";
 import { EDITABLE, NEIGHBOURS_FILE, applyOps, configCommand, parseChange, writeConfigState } from "../packages/activeledger/src/cli/config";
 import { fingerprint, readPublicKey, votesNeeded } from "../packages/activeledger/src/cli/configcheck";
@@ -605,6 +606,44 @@ describe("Node agent config changes", () => {
       // A node that has not said what it lists: the references, as before
       fs.rmSync(at("owner/config.state.json"));
       expect((await rows("ann")).map((n: any) => [n.name, n.address])).to.deep.equal([[null, undefined], [null, undefined], [null, undefined]]);
+    });
+
+    it("gives every owner the config view, its addresses to the config role only, and an older node's file as before", async () => {
+      await invite("raj", ["read"]);
+      const file = at("owner/config.public.json");
+      const node = { build: 51360, chain: { id: 7 }, consensus: { reached: 60 }, neighbourhood: [{ host: "10.0.0.11", port: 5260 }], security: { namespace: { myorg: { allowHttp: ["rates.internal:80"] } } }, dashboard: { enabled: true } };
+      writePublicConfig(node, file);
+      const raj = (await call("/o/config", "raj")).body;
+      expect(raj.view.code).to.match(/^[0-9a-f]{64}$/);
+      expect(raj.view.rows.find((r: any) => r.id === "security.namespace.myorg.allowHttp").value).to.equal(1);
+      expect(JSON.stringify(raj)).to.not.match(/10\.0\.0\.|rates\.internal|addresses/);
+      expect(audit().filter((e) => e.action === "config.view")).to.have.length(0);
+      const ann = (await call("/o/config", "ann")).body;
+      expect(ann.view.code).to.equal(raj.view.code);
+      expect(ann.view.addresses).to.deep.equal({ lists: { "security.namespace.myorg.allowHttp": ["rates.internal:80"] }, nodes: [{ key: "unreadable key", address: "10.0.0.11:5260" }] });
+      expect(audit().filter((e) => e.action === "config.view")).to.have.length(1);
+      // The name goes into a report, so not one that is an address
+      for (const [name, given] of [["York", "York"], ["10.0.0.11", ""], ["york:5260", ""], ["york.internal", ""], ["", ""]]) {
+        config.name = name;
+        expect((await call("/o/config", "raj")).body.reportName).to.equal(given);
+      }
+      // Addresses of another config than the one shown are left out
+      const beside = at("owner/config.addresses.json");
+      const kept = fs.readFileSync(beside, "utf8");
+      fs.writeFileSync(beside, JSON.stringify({ ...JSON.parse(kept), code: "0".repeat(64) }));
+      const unread = (await call("/o/config", "ann")).body;
+      expect(unread.view).to.not.have.property("addresses");
+      expect(unread.addressesUnread).to.equal(true);
+      expect((await call("/o/config", "raj")).body).to.not.have.property("addressesUnread");
+      fs.writeFileSync(beside, kept);
+      const { view, ...older } = JSON.parse(fs.readFileSync(file, "utf8"));
+      fs.writeFileSync(file, JSON.stringify(older));
+      const old = (await call("/o/config", "ann")).body;
+      expect(old).to.not.have.property("view");
+      expect(old.fingerprint).to.equal(raj.fingerprint);
+      // Its settings are on the ledger, and not read yet
+      writePublicConfig({ ...node, network: "abc@1", neighbourhood: undefined }, file);
+      expect((await call("/o/config", "ann")).body.view).to.equal(null);
     });
 
     it("gives an owner's passkeys with what the host needs to pin them, as the approver-pin command prints it", async () => {

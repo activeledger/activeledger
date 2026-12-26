@@ -737,10 +737,10 @@ export class CLIHandler {
 
   /**
    * With `dashboard.enabled`, the reduced public config the node agent reads
-   * (never a host, key, token or credential), so the agent need not read
-   * config.json. Written at boot and after each admin-reload only: a config
-   * change made another way (such as a neighbourhood change) shows in it at
-   * the next of those. Off by default. The agent package is loaded here only
+   * (never a host, key, token or credential), so the agent need not read config.json.
+   * Written at boot, after each admin-reload, and when settings kept on the
+   * ledger were read again: a config change made another way (such as a
+   * neighbourhood change) shows in it at the next of those. Off by default. The agent package is loaded here only
    * when `dashboard.enabled` is true, so the node starts without it otherwise.
    */
   private static writeOwnerConfig(starting = false): void {
@@ -749,7 +749,9 @@ export class CLIHandler {
       if (config?.dashboard?.enabled !== true) {
         // Off: the agent package is not loaded, and a file from before is removed
         try {
-          fs.rmSync(config?.dashboard?.publicConfig ?? "owner/config.public.json", { force: true });
+          const file = config?.dashboard?.publicConfig ?? "owner/config.public.json";
+          fs.rmSync(file, { force: true });
+          fs.rmSync(path.join(path.dirname(file), "config.addresses.json"), { force: true });
           // And the agent's store view key, so an old one is never left usable
           fs.rmSync(config?.dashboard?.storeViewKey ?? "owner/storeview.key", { force: true });
           fs.rmSync(STATE_FILE, { force: true });
@@ -759,7 +761,7 @@ export class CLIHandler {
         return;
       }
       const { syncPublicConfig, nodeVolatileLine } = require("@activeledger/activeagent");
-      const warning = syncPublicConfig(config);
+      const warning = syncPublicConfig(config, undefined, { version: CLIHandler.version, contracts: require.resolve("@activeledger/activeprotocol") });
       if (warning) ActiveLogger.warn(`Node agent: ${warning}`);
       ActiveLogger.info(nodeVolatileLine(config));
       // What the dashboard may propose to change, from the file itself: the same reading `activeledger config` makes

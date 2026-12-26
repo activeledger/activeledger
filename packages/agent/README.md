@@ -196,6 +196,7 @@ Set the files up as:
 |---|---|---|---|---|
 | `owner/` | node user | `al-agent` | 2750 (setgid) | reads |
 | `owner/config.public.json` | node user | `al-agent` | 0640 | reads |
+| `owner/config.addresses.json` | node user | `al-agent` | 0640 | reads |
 | `owner/owners.json` | node user | `al-agent` | 0640 | reads |
 | `agent/` | `al-agent` | `al-agent` | 0700 | writes the audit log and `passkeys.json` (0600) |
 | `.identity`, `config.json` | node user | node group | 0600 / 0640 | cannot read |
@@ -439,7 +440,7 @@ All routes return `asOf`, the time of the answer. Routes that read through a cac
 | `/o/sync` | node `GET /a/locks` (counts and oldest queue age only) and SPI and catch-up mentions in the log | 5 s and 10 s caches |
 | `/o/store` | store `GET /<db>` on its loopback port for the node's three databases: size, and the document count when the store reports one (the self-hosted store does not: shown as unknown) | 5 min cache (size walks the folder) |
 | `/o/resources` | `os`, `/proc/meminfo`, `/proc/<pid>/status` for the pids in `.PID`, `statfs` of the node folder, restarts from `.STATS` | per request; never touches the node |
-| `/o/config` | the public config: fingerprint and reduced fields | per request |
+| `/o/config` | the public config: the config view (`view`: codes, rows, and addresses for owners with `config`), the fingerprint and the reduced fields | per request |
 | `/o/logs/summary` | the last `logTailBytes` of the log file: counts by level, error code and known message; never line text | 10 s cache |
 | `/o/audit?after=&before=&events=1&limit=` | the audit log (`before`: the entries older than that sequence number, with `next` to go on from; `events=1`: without reads), with the chain check from the last checkpoint; client addresses in full only for owners with `owners`, otherwise with their end hidden (`addressesRedacted: true`, `verifiedBy: "agent"`) and without `hash`, `prev`, `chain.head` or `chain.first`, which would let the hidden part be recovered by trying each value: the agent's chain check only | per request (new lines only) |
 | `/o/live` | store `GET /<events db>/events?also=umid,fail,resent` on its loopback port (node mode: the node's `_live` view, polled every 2 s), live only, reduced to summaries (below) | one upstream while at least one viewer watches; streamed |
@@ -491,9 +492,13 @@ The page has six tabs: Status, Live, Explorer, Network, Updates and Owners. Belo
 
 `GET /o/entry` returns this node's own `neighbourhood` entry (`identity`, `attest` when listed, `host`, `port`; a key must be labelled `rsa` or `ed25519` and parse as that type), which another node needs to add this one. The node writes it into the public config as `self`: the entry whose `host:port` is the node's `host` setting, public keys only. It is fetched only when the owner taps "Copy our entry", written to the audit log as `entry.copy` each time, at most 10 a minute an owner.
 
-## Config fingerprint
+## Config view and fingerprint
 
-The node writes `owner/config.public.json` (mode 0640) at start and after each `admin-reload` only, so the neighbourhood count and `self` may be stale after other config changes until the next of those. The node loads this package only when it writes the file, so a node with the dashboard off starts without it. It holds role flags, the node and store ports, the database names (and which one holds events), the reduced fields, and this node's own neighbourhood entry (`self`). A field is shown as a value (numbers, booleans and short names only), present or not, boolean children, key names, a length or count, or a length or count with the first 8 hex characters of its sha256.
+The node writes `owner/config.public.json` (mode 0640) at start, after each `admin-reload` and when settings kept on the ledger were read again, so the neighbourhood count and `self` may be stale after other config changes until the next of those. The node loads this package only when it writes the file, so a node with the dashboard off starts without it. It holds role flags, the node and store ports, the database names (and which one holds events), the reduced fields, and this node's own neighbourhood entry (`self`). A field is shown as a value (numbers, booleans and short names only), present or not, boolean children, key names, a length or count, or a length or count with the first 8 hex characters of its sha256.
+
+`view` is what the page's Config card shows (`src/configview.ts`): rows in the groups `network`, `security`, `nodes` and `packages`, a sha256 of each group's rows, and one of the four hashes. `format` is raised whenever what a code covers, or how, changes; codes of two formats are not compared. Rows of the group `note` are compared but in no code. The `allowHttp` and `contractEgress.allow` lists and each node's address are not in this file but in `owner/config.addresses.json` beside it (mode 0640), which the agent reads only for owners with the `config` role. An older node does not remove or update it, so delete it after a downgrade. The agent uses it only while its code is the one of the view. `view` is null while a network that keeps its settings on the ledger has not given them to the node, and absent from an older node's file; the page then shows the fields and the fingerprint. An older agent ignores it.
+
+The rules for the reduced fields:
 
 - Paths named like a secret (token, key, password, seed, secret, cert, auth and similar) are shown as present or not only.
 - Paths named like an address (host, URL, address, neighbourhood, peers) are never a value and never hashed: a length or count only.

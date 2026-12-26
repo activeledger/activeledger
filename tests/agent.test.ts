@@ -761,7 +761,7 @@ describe("Node agent (activeagent)", () => {
       const file = writePublicConfig(config, path.join(dir, "owner", "config.public.json"));
       expect(fs.statSync(file).mode & 0o777).to.equal(0o640);
       expect(JSON.parse(fs.readFileSync(file, "utf8")).schema).to.equal(1);
-      expect(fs.readdirSync(path.dirname(file))).to.deep.equal(["config.public.json"]);
+      expect(fs.readdirSync(path.dirname(file))).to.deep.equal(["config.addresses.json", "config.public.json"]);
     });
   });
 
