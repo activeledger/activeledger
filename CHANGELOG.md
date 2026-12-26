@@ -39,6 +39,16 @@
   address is there; the guide has the lines to add for 5.20.2 and earlier.
 - The install wizard no longer asks for the first owner's label, which was not used: the claim page asks for the name.
 
+### Fixed
+- **Hybrids run at the network's `build` level.** A hybrid always ran at `40300`. On a network above it, the hybrid recorded
+  a divergence for each new stream (from `51000`), and from `51103` worked out another `$umid` than the network's, so
+  its `$relay` was not recorded and it did not keep the transactions it relayed past its window. Supernodes now send
+  `build` with `/h/bootstrap`, `/h/head` and the feed's heartbeat. The hybrid uses what most of them name, follows a
+  change without a restart, and shows it as `build` in `/health`. For supernodes on an older release, set the new
+  `build` in `hybrid.json`. See [Upgrading](docs/guide/operate/upgrading.md#hybrids).
+- A supernode logs a warning, at most once in ten minutes for each hybrid, when it drops a `$relay` whose signature is not
+  over the transaction's id.
+
 ## [5.20.2] - 2026-12-25
 
 ### Changed

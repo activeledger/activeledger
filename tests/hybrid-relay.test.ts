@@ -2,6 +2,7 @@ import { expect } from "chai";
 import "mocha";
 // By package name: endpoints and streamUpdater read build through the built
 // lib's ActiveOptions, a different module instance from ../packages/options/src
+import { ActiveLogger } from "@activeledger/activelogger";
 import { ActiveOptions } from "@activeledger/activeoptions";
 import { ActiveCrypto } from "../packages/crypto/src";
 import { Endpoints } from "../packages/network/src/network/endpoints";
@@ -122,10 +123,41 @@ describe("Relayed transactions ($relay)", () => {
     expect(Object.keys(tx.$relay)).to.deep.equal(["key", "sig"]);
   });
 
-  it("drops $relay silently when the signature is not over $umid", async () => {
+  it("drops $relay when the signature is not over $umid", async () => {
     register();
     const tx = await submit(relayed(body(), kp.sign("something else")));
     expect("$relay" in tx).to.equal(false);
+  });
+
+  it("logs a $relay dropped for its signature, at most once in RELAY_WARN_MS for each hybrid", async () => {
+    register();
+    const warnings: string[] = [];
+    const warn = ActiveLogger.warn;
+    const now = Date.now;
+    (ActiveLogger as any).warn = (m: any) => void warnings.push(String(m));
+    (Endpoints as any).relayWarned.clear();
+    try {
+      const wrong = () => submit(relayed(body(), kp.sign("something else")));
+      await wrong();
+      await wrong();
+      const ours = () => warnings.filter((w) => /Dropped the \$relay/.test(w));
+      expect(ours()).to.have.length(1);
+      expect(ours()[0]).to.contain(ActiveCrypto.keyHash(pem)).and.contain("40300");
+      const later = now() + Endpoints.RELAY_WARN_MS;
+      Date.now = () => later;
+      await submit({ ...relayed({ ...body(), $tx: { ...body().$tx, $expire: new Date(later + 60000).toISOString() } }, kp.sign("something else")) });
+      expect(ours()).to.have.length(2);
+      // A right one, and a key nobody registered, say nothing
+      (Endpoints as any).relayWarned.clear();
+      Date.now = now;
+      await submit(relayed(body()));
+      docs = {};
+      await submit(relayed(body(), kp.sign("something else")));
+      expect(ours()).to.have.length(2);
+    } finally {
+      Date.now = now;
+      (ActiveLogger as any).warn = warn;
+    }
   });
 
   it("drops $relay for an unregistered key", async () => {

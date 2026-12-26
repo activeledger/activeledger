@@ -220,6 +220,11 @@ export class HybridApi {
     return this.deps.ledgerConfig().minVersion;
   }
 
+  /** This node's `build`, sent as minVersion is: a hybrid runs contracts by the network's rules */
+  public build(): number {
+    return ActiveOptions.get<number>("build", 0);
+  }
+
   /** How long one scan for contract ids answers bootstrap requests */
   public static readonly CONTRACTS_TTL_MS = 10_000;
 
@@ -256,6 +261,7 @@ export class HybridApi {
       required: cfg.required ?? [],
       window: cfg.window,
       minVersion: cfg.minVersion,
+      build: this.build(),
       contracts: contracts.slice(),
       cursor,
     };

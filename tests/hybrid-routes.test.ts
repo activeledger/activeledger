@@ -2,9 +2,10 @@ import { expect } from "chai";
 import "mocha";
 import * as http from "http";
 import { App, TemplatedApp, us_listen_socket, us_listen_socket_close, us_socket_local_port } from "uWebSockets.js";
+import { ActiveOptions } from "@activeledger/activeoptions";
 import { ActiveCrypto } from "../packages/crypto/src";
 import { HybridApi, HybridDb } from "../packages/network/src/network/hybridApi";
-import { FeedClient, registerHybridRoutes } from "../packages/network/src/network/hybridRoutes";
+import { FeedClient, registerHybridRoutes, toSse } from "../packages/network/src/network/hybridRoutes";
 
 // The `/h/*` routes on a real uWebSockets app, over real HTTP. FeedSession and
 // HybridApi have their own tests; these cover what the routes add: auth on
@@ -251,6 +252,20 @@ describe("Hybrid routes (/h/*)", () => {
   });
 
   describe("read routes", () => {
+    it("names this node's build in the bootstrap, the head and the heartbeat, as it is now", async () => {
+      const before = ActiveOptions.get<number>("build", 0);
+      try {
+        for (const build of [40300, 51200]) {
+          ActiveOptions.set("build", build);
+          expect((await request("GET", "/h/bootstrap", sign())).json().build).to.equal(build);
+          expect((await request("GET", "/h/head", sign())).json().build).to.equal(build);
+          expect(toSse({ type: "heartbeat", head: "", time: 1, build })).to.contain(`"build":${build}`);
+        }
+      } finally {
+        ActiveOptions.set("build", before);
+      }
+    });
+
     it("GET /h/head returns the newest feed cursor, the time and the on-ledger minVersion", async () => {
       seedItem(1);
       seedItem(2);

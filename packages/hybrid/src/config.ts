@@ -24,6 +24,7 @@
 import * as fs from "fs";
 import { ActiveDefinitions } from "@activeledger/activedefinitions";
 import { ActiveLogger } from "@activeledger/activelogger";
+import { BUILD_MAX, BUILD_MIN, readBuild } from "./build";
 
 type IHybridConfig = ActiveDefinitions.IHybridConfig;
 type IHybridEndpoint = ActiveDefinitions.IHybridEndpoint;
@@ -58,6 +59,7 @@ const TOP_KEYS = [
   "events",
   "submit",
   "pin",
+  "build",
 ];
 const TRANSPORTS = ["p2p", "http"];
 
@@ -246,6 +248,13 @@ export function validateConfig(raw: unknown): IHybridConfig {
       }
       cfg.submit = submit;
     }
+  }
+
+  if (raw.build !== undefined) {
+    const build = readBuild(raw.build);
+    if (build === undefined) {
+      errors.push(`build: expected an integer from ${BUILD_MIN} to ${BUILD_MAX}, got ${JSON.stringify(raw.build)}`);
+    } else cfg.build = build;
   }
 
   if (raw.pin !== undefined) {

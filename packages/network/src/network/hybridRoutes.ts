@@ -39,7 +39,7 @@ export const FEED_MAX_PENDING_BYTES = 16 * 1024 * 1024;
 /** What a feed sends, before a transport formats it */
 export type FeedEvent =
   | { type: "item"; cursor: string; item: any }
-  | { type: "heartbeat"; head: string; time: number; minVersion?: string }
+  | { type: "heartbeat"; head: string; time: number; minVersion?: string; build?: number }
   | { type: "error"; error: string };
 
 /** Server-Sent Events text for one feed event */
@@ -47,7 +47,7 @@ export const toSse = (e: FeedEvent): string =>
   e.type === "item"
     ? `id: ${e.cursor}\ndata: ${JSON.stringify(e.item)}\n\n`
     : e.type === "heartbeat"
-    ? `event: heartbeat\ndata: ${JSON.stringify({ head: e.head, time: e.time, minVersion: e.minVersion })}\n\n`
+    ? `event: heartbeat\ndata: ${JSON.stringify({ head: e.head, time: e.time, minVersion: e.minVersion, build: e.build })}\n\n`
     : `event: error\ndata: ${JSON.stringify({ error: e.error })}\n\n`;
 
 export interface FeedClient {
@@ -143,7 +143,7 @@ export class FeedSession {
       return this.stop();
     }
     const head = await this.api.head(this.now());
-    if (!this.write({ type: "heartbeat", head, time: this.now(), minVersion: this.api.minVersion() })) {
+    if (!this.write({ type: "heartbeat", head, time: this.now(), minVersion: this.api.minVersion(), build: this.api.build() })) {
       this.stop();
     }
   }
@@ -235,7 +235,7 @@ export const registerHybridRoutes = (
   app.get("/h/bootstrap", guard(async (res) => send(res, 200, await api.bootstrap())));
   app.get("/h/head", guard(async (res) => {
     const now = Date.now();
-    send(res, 200, { cursor: await api.head(now), time: now, minVersion: api.minVersion() });
+    send(res, 200, { cursor: await api.head(now), time: now, minVersion: api.minVersion(), build: api.build() });
   }));
   app.get("/h/peers", guard(async (res) => send(res, 200, await api.peers())));
   app.get("/h/umid/:umid", guard(async (res, c) => {

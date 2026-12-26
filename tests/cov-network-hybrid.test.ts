@@ -40,6 +40,7 @@ describe("FeedSession end conditions (cov)", () => {
     feedSince: async () => [],
     head: async () => "umid:1,a",
     minVersion: () => "5.1.0",
+    build: () => 51360,
     ...over,
   });
 

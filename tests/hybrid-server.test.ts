@@ -171,6 +171,7 @@ describe("Hybrid API server", () => {
   describe("GET /health", () => {
     it("ready: 200 with every field and no reason", async () => {
       state.headConfirmedAt = Date.now() - 5500;
+      state.build = 51360;
       await start();
       const r = await request("GET", "/health");
       expect(r.status).to.equal(200);
@@ -178,6 +179,7 @@ describe("Hybrid API server", () => {
         ready: true,
         version: "5.1.0",
         minVersion: "5.1.0",
+        build: 51360,
         lagSeconds: 5,
         cursor: "umid:1,abc",
         upstreams: [{ host: "sn1:5260:http", ok: true }],

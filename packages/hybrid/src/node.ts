@@ -28,6 +28,7 @@ import { ActiveProtocol } from "@activeledger/activeprotocol";
 import { openEmbeddedStorage } from "@activeledger/activestorage";
 import { IHybridConfig } from "@activeledger/activedefinitions/lib/definitions";
 import { HybridServer } from "./api";
+import { NetworkBuild } from "./build";
 import { BootstrapError, bootstrapNode, isOutdated, requiredIds, resumeCursor, saveCursor } from "./bootstrap";
 import { EventLog } from "./events";
 import { FeedManager, cursorKey } from "./feed";
@@ -146,6 +147,10 @@ export class HybridNode {
       peers: config.peers.map((p) => make(p, identity, network)),
     };
 
+    const build = new NetworkBuild({
+      configured: config.build,
+      onLevel: (level) => (this.state.build = level),
+    });
     const lookup = new SourceLookup({ store, sources: () => sources });
     const events = new EventLog(store.events);
     const processor = new Processor({
@@ -155,6 +160,7 @@ export class HybridNode {
       events,
       context: () => this.state.verify,
       setup: () => this.setupDoc,
+      build,
     });
     const orderer = new ItemOrderer({ processor, store });
     const submitter = new Submitter({
@@ -164,6 +170,7 @@ export class HybridNode {
       lookup,
       identity: { pair: identity.pair, publicPem: identity.publicPem },
       db: store.data as any,
+      build,
       dryRun: (entry) =>
         ActiveProtocol.Process.dryRunHybrid(entry, store.data as any),
     });
@@ -215,15 +222,22 @@ export class HybridNode {
     // documents only: both are checked against signatures and hashes whoever
     // serves them. They never serve stream content, tips or the feed, and the
     // plain-http connection to them is therefore not what the trust rests on.
-    const known = new Set(sources.supernodes.map((u) => u.id));
+    const known = new Map(sources.supernodes.map((u) => [u.id, u]));
+    // One source for each node of the setup stream, to ask for its build
+    const nodes: Upstream[] = [];
     const followed = [boot.upstream, ...sources.supernodes.filter((u) => u !== boot.upstream)];
     for (const n of boot.setup.neighbourhood ?? []) {
       if (typeof n?.host !== "string" || !Number.isInteger(Number(n?.port))) continue;
       const extra = make({ host: n.host, port: Number(n.port), transport: "http" }, identity, network);
-      if (known.has(extra.id)) continue;
-      known.add(extra.id);
+      const held = known.get(extra.id);
+      if (!nodes.includes(held ?? extra)) nodes.push(held ?? extra);
+      if (held) continue;
+      known.set(extra.id, extra);
       (sources.attesters ??= []).push(extra);
     }
+
+    // Before the first item is applied
+    await build.start(followed, nodes, boot.bootstrap.build);
 
     const cursor = await resumeCursor(store, boot.bootstrap.cursor);
     this.state.cursor = cursor;
@@ -235,6 +249,7 @@ export class HybridNode {
       apply: (item, from) => orderer.submit(item, from),
       saveCursor: (c) => saveCursor(store, c),
       onMinVersion: (v) => this.minVersionSeen(v),
+      onBuild: (v, from) => void build.heard(from, v).catch((e) => ActiveLogger.error(e, "Following the network's build failed")),
       onOutcome: (o) => {
         const id = String(o.umid ?? "(no umid)").slice(0, 12);
         const line = `${id} ${o.action} (${o.vote})${o.reasons.length ? ": " + o.reasons.join("; ") : ""}`;

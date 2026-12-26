@@ -25,6 +25,7 @@ import { ActiveCrypto } from "@activeledger/activecrypto";
 import { ActiveDefinitions } from "@activeledger/activedefinitions";
 import { ActiveOptions, type ActiveDSConnect } from "@activeledger/activeoptions";
 import type { ActiveProtocol } from "@activeledger/activeprotocol";
+import type { NetworkBuild } from "./build";
 import type { Upstream } from "./upstream";
 import type { HybridOutcome, NodeState, Sources, StreamLookup } from "./types";
 
@@ -146,6 +147,8 @@ export interface SubmitterOptions {
   identity: { pair: ActiveCrypto.KeyPair; publicPem: string };
   /** The local store, for the default dry run */
   db?: ActiveDSConnect;
+  /** Holds the network's build level still from the id to the vote */
+  build?: Pick<NetworkBuild, "run">;
   /** The local vote. Default `Process.dryRunHybrid(entry, db)`. */
   dryRun?: (entry: ActiveDefinitions.LedgerEntry) => Promise<IExecutionResult>;
   /** How long to wait for an upstream's answer. Default 30s. */
@@ -197,9 +200,38 @@ export class Submitter {
       });
     }
 
-    // 1. $umid, as the entry supernode will compute it, and basic checks
+    // 1 to 4, at one build level throughout
     const clean: any = { ...body };
     delete clean.$relay;
+    const { build } = this.opts;
+    const checked = await (build ? build.run(() => this.check(clean)) : this.check(clean));
+    if (typeof checked !== "string") return checked;
+    const umid = checked;
+
+    // 5. Yes or conditional yes: relay
+    const forwarded = {
+      ...clean,
+      $relay: {
+        key: this.opts.identity.publicPem,
+        sig: ActiveCrypto.signDigest(this.opts.identity.pair, umid),
+      },
+    };
+    const { supernodes, peers } = this.opts.sources;
+    for (const up of [...supernodes, ...peers]) {
+      const r = await this.forward(up, forwarded);
+      if (r.kind === "undelivered") continue;
+      if (r.kind === "unanswered") {
+        return hybrid(504, "unanswered", { $umid: umid, error: "No answer in time" });
+      }
+      // 6. The upstream's answer, unchanged
+      return { status: r.status, body: r.body };
+    }
+    return hybrid(503, "unavailable", { error: "No supernode or peer reachable" });
+  }
+
+  /** Steps 1 to 4: the `$umid` to relay under after a local yes, or the refusal */
+  private async check(clean: any): Promise<string | SubmitResult> {
+    // 1. $umid, as the entry supernode will compute it, and basic checks
     const umid = computeUmid(clean);
     const basic = this.basicCheck(clean);
     if (basic) return hybrid(422, "refused", { error: basic });
@@ -232,26 +264,7 @@ export class Submitter {
     if (!yes && !conditional) {
       return hybrid(422, "refused", { error: result.error || "Vote failed" });
     }
-
-    // 5. Yes or conditional yes: relay
-    const forwarded = {
-      ...clean,
-      $relay: {
-        key: this.opts.identity.publicPem,
-        sig: ActiveCrypto.signDigest(this.opts.identity.pair, umid),
-      },
-    };
-    const { supernodes, peers } = this.opts.sources;
-    for (const up of [...supernodes, ...peers]) {
-      const r = await this.forward(up, forwarded);
-      if (r.kind === "undelivered") continue;
-      if (r.kind === "unanswered") {
-        return hybrid(504, "unanswered", { $umid: umid, error: "No answer in time" });
-      }
-      // 6. The upstream's answer, unchanged
-      return { status: r.status, body: r.body };
-    }
-    return hybrid(503, "unavailable", { error: "No supernode or peer reachable" });
+    return umid;
   }
 
   /** Entry shape, signatures present, `$expire` a date still ahead */

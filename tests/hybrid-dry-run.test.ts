@@ -55,6 +55,17 @@ describe("Process hybrid mode and dry run (Activeprotocol)", () => {
         async commit() {}
       }
       exports.default = C;`,
+    hynew: `${header}
+      class C extends Standard {
+        async verify() { return true; }
+        async vote() { return true; }
+        async commit() {
+          const made = this.newActivityStream("made");
+          made.setAuthority("key", "rsa");
+          made.setState({ made: true });
+        }
+      }
+      exports.default = C;`,
     hyvolatile: `${header}
       class C extends Standard {
         async vote() { return true; }
@@ -151,6 +162,38 @@ describe("Process hybrid mode and dry run (Activeprotocol)", () => {
 
     // ...and wrote nothing at all
     expect(writes).to.deep.equal([]);
+  });
+
+  describe("follows the build level it runs at", () => {
+    const before = ActiveOptions.get<number>("build", 0);
+    afterEach(() => ActiveOptions.set("build", before));
+
+    it("an undeclared contract data write passes at 40300 and is refused from 51300", async () => {
+      ActiveOptions.set("build", 40300);
+      expect((await Process.dryRunHybrid(entry("hyplain"), store().db)).committed).to.equal(true);
+      for (const build of [51300, 51350]) {
+        ActiveOptions.set("build", build);
+        const result = await Process.dryRunHybrid(entry("hyplain"), store().db);
+        expect(result.committed, `${build}`).to.equal(false);
+        expect(result.error, `${build}`).to.match(/\$data/);
+        const declared = entry("hyplain");
+        declared.$tx.$data = true;
+        expect((await Process.dryRunHybrid(declared, store().db)).committed, `${build}, declared`).to.equal(true);
+      }
+    });
+
+    it("a new stream's meta has the transaction's chain from 51000", async () => {
+      const metaChain = async (build: number) => {
+        ActiveOptions.set("build", build);
+        const result = await Process.dryRunHybrid({ ...entry("hynew"), $chain: 7 }, store().db);
+        expect(result.committed, result.error).to.equal(true);
+        const id = Object.keys(result.documents).find((k) => k.endsWith(":stream") && !k.startsWith(S)) as string;
+        return result.documents[id].chain;
+      };
+      expect(await metaChain(40300)).to.equal(undefined);
+      expect(await metaChain(51000)).to.equal(7);
+      expect(await metaChain(51360)).to.equal(7);
+    });
   });
 
   it("does not modify the entry it was given", async () => {

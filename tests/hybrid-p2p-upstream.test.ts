@@ -1,5 +1,6 @@
 import { expect } from "chai";
 import "mocha";
+import { ActiveOptions } from "@activeledger/activeoptions";
 import { ActiveCrypto } from "../packages/crypto/src";
 import { P2PConnection, P2PIdentity, P2PServer } from "../packages/activep2p/src";
 import { HybridApi } from "../packages/network/src/network/hybridApi";
@@ -330,6 +331,24 @@ describe("hybrid P2P upstream", function () {
       ]);
       // The first heartbeat comes before any item, as the supernode sent it
       expect(seen[0]).to.match(/^beat /);
+    });
+
+    it("reads the supernode's build from the head and each heartbeat", async () => {
+      const before = ActiveOptions.get<number>("build", 0);
+      ActiveOptions.set("build", 51360);
+      try {
+        const u = upstream();
+        expect((await u.head()).build).to.equal(51360);
+        const ac = new AbortController();
+        const builds: unknown[] = [];
+        await u.feed("", async () => undefined, ac.signal, (_h, _t, _m, build) => {
+          builds.push(build);
+          ac.abort();
+        });
+        expect(builds[0]).to.equal(51360);
+      } finally {
+        ActiveOptions.set("build", before);
+      }
     });
 
     it("resolves on abort, only once the running onItem has returned", async () => {

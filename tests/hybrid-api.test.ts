@@ -1,5 +1,6 @@
 import { expect } from "chai";
 import "mocha";
+import { ActiveOptions } from "@activeledger/activeoptions";
 import { ActiveCrypto } from "../packages/crypto/src";
 import { HybridApi, HybridDb, LedgerHybridRegistry, RegisteredHybrid, recordFailed } from "../packages/network/src/network/hybridApi";
 
@@ -266,6 +267,19 @@ describe("HybridApi", () => {
       expect(b.minVersion).to.equal("5.1.0");
       expect(b.contracts).to.deep.equal(["c1"]);
       expect(b.cursor).to.equal("umid:1000,u1");
+    });
+
+    it("bootstraps with the build this node runs at when asked", async () => {
+      const { api } = make();
+      const before = ActiveOptions.get<number>("build", 0);
+      try {
+        for (const build of [40300, 51360]) {
+          ActiveOptions.set("build", build);
+          expect((await api.bootstrap()).build).to.equal(build);
+        }
+      } finally {
+        ActiveOptions.set("build", before);
+      }
     });
 
     it("answers bootstraps within CONTRACTS_TTL_MS from one scan, with the cursor read before it", async () => {

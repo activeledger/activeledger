@@ -299,6 +299,11 @@ export class Endpoints {
    */
   public static readonly RELAY_BUILD = 40300;
 
+  /** How often a `$relay` dropped for its signature is logged, for each hybrid */
+  public static readonly RELAY_WARN_MS = 10 * 60 * 1000;
+  /** When each hybrid's was last logged, by registry stream id */
+  private static relayWarned = new Map<string, number>();
+
   /**
    * Check a `$relay` claim: the key belongs to a registered hybrid that has
    * not retired, and `sig` is that key's signature over `$umid`. Returns
@@ -344,6 +349,13 @@ export class Endpoints {
       }
 
       if (!ActiveCrypto.verifyDigest(relay.key, entry.keyType, umid, relay.sig)) {
+        const now = Date.now();
+        if (now - (Endpoints.relayWarned.get(id) ?? 0) >= Endpoints.RELAY_WARN_MS) {
+          Endpoints.relayWarned.set(id, now);
+          ActiveLogger.warn(
+            `Dropped the $relay of ${umid}: the hybrid ${ActiveCrypto.keyHash(relay.key)} did not sign this id. It may run at another build than this node's ${ActiveOptions.get<number>("build", 0)}`
+          );
+        }
         return;
       }
       return { key: relay.key, sig: relay.sig };
@@ -730,7 +742,8 @@ export class Endpoints {
             // Only the entry node decides on $relay, before the transaction
             // is broadcast or forwarded. From here it travels inside the
             // entry like $origin and no other node touches it, so every node
-            // writes the same :umid doc. Dropped silently when invalid.
+            // writes the same :umid doc. Dropped when invalid; the client
+            // is not told.
             if (relay !== undefined) {
               const verified = await Endpoints.verifyRelay(db, relay, tx.$umid);
               if (verified) tx.$relay = verified;
