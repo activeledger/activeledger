@@ -336,7 +336,7 @@ export class HybridApi {
       for (const row of rows) {
         // With include_docs the store answers the documents themselves, whose
         // own fields can be called id or doc
-        const d = row._id && row.id !== row._id ? row : row.doc ?? row;
+        const d = row.doc?._id && row.doc._id === (row._id ?? row.id) ? row.doc : row;
         if (d._id === start) continue;
         if (d.namespace && d.contract && d.compiled) ids.push(d._id);
       }

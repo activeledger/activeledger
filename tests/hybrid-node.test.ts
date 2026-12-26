@@ -434,7 +434,7 @@ describe("HybridNode", () => {
     });
     const proto: any = ContractBuilder.prototype;
     const P: any = ActiveProtocol.Process;
-    const { rebuild, ensureFor } = proto;
+    const { rebuild, ensureForSubmit } = proto;
     const { dryRunHybrid } = P;
     const order: string[] = [];
     const asked: string[] = [];
@@ -442,7 +442,7 @@ describe("HybridNode", () => {
       order.push(`${state._id} verified ${await this.trusted(state)}`);
       return { built: [], failed: [] };
     };
-    proto.ensureFor = async (entry: any) => void order.push(`ensure ${entry.$tx.$contract}`);
+    proto.ensureForSubmit = async ($tx: any) => void order.push(`ensure ${$tx.$contract}`);
     P.dryRunHybrid = async (entry: any) => {
       order.push(`run ${entry.$tx.$contract}`);
       return { vote: false, committed: false, error: "no" };
@@ -463,9 +463,37 @@ describe("HybridNode", () => {
       });
       expect(order.slice(1)).to.deep.equal(["ensure c1", "run c1"]);
     } finally {
-      Object.assign(proto, { rebuild, ensureFor });
+      Object.assign(proto, { rebuild, ensureForSubmit });
       P.dryRunHybrid = dryRunHybrid;
     }
+  });
+
+  it("does not ask a source that timed out again while it bootstraps, and does afterwards", async () => {
+    const asked: string[] = [];
+    let answer = false;
+    const contracts = ["c1", "c2", "c3", "c4", "c5", "c6"];
+    const n = make(undefined, {
+      config: { ...defaultConfig(), port: 0, upstreams: ["h", "hung"].map((host) => ({ host, port: 1, transport: "http" as const })) },
+      makeUpstream: (e: any) => ({
+        ...upstream({ bootstrap: { contracts } }),
+        id: `${e.host}:${e.port}`,
+        streams: async (reqs: any[]) => {
+          if (e.host === "hung") {
+            asked.push(reqs[0].id);
+            await new Promise((r) => setTimeout(r, 20));
+            if (!answer) throw new UpstreamError("timed out", "timeout");
+          }
+          return { docs: [], missing: [] };
+        },
+      }),
+    });
+    await n.start();
+    // The four workers' first requests were on their way together
+    expect(asked.length).to.be.lessThan(contracts.length);
+    asked.length = 0;
+    answer = true;
+    await get(n.port!, `/stream/${"a".repeat(64)}`);
+    expect(asked).to.have.length(1);
   });
 
   it("makes a source for each supernode the setup stream names, skipping malformed entries", async () => {

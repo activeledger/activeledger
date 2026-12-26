@@ -29,7 +29,7 @@ import { revPosition, spiConsensus } from "@activeledger/activesync";
 import type { NetworkBuild } from "./build";
 import { ContractBuilder, applyExecutionOptions } from "./contracts";
 import { writeDivergence } from "./divergence";
-import { readDoc, splitRev, writeAtRev } from "./lookup";
+import { heldNewer, readDoc, splitRev, writeAtRev } from "./lookup";
 import type {
   ApplyAction,
   ApplyOutcome,
@@ -434,7 +434,10 @@ export class Processor implements ItemProcessor {
       const docs: any[] = [];
       for (const id of ids) {
         const doc = await readDoc(this.data, id);
-        if (doc) docs.push(doc);
+        // Only what the network signed or the repair chose: a copy refreshed
+        // since then is not verified
+        const chosen = written?.[id];
+        if (doc && (ActiveProtocol.matchesRevOut(doc, revsOut[id]) || (chosen && docHash(doc) === docHash(chosen)))) docs.push(doc);
       }
       await this.contracts.onWritten(docs);
     }
@@ -703,8 +706,12 @@ export class Processor implements ItemProcessor {
   private async rollback(before: Docs, touched: string[]): Promise<void> {
     for (const id of touched) {
       try {
+        // The local write is one position on; further than that, newer state
+        // was written over it
+        const held = await readDoc(this.data, id);
+        if (held && revPosition(held._rev) > (before[id] ? revPosition(before[id]._rev) : 0) + 1) continue;
         if (before[id]) await writeAtRev(this.data, before[id]);
-        else if (await readDoc(this.data, id)) await this.data.purge({ _id: id });
+        else if (held) await this.data.purge({ _id: id });
       } catch (e) {
         ActiveLogger.error(e, `Rollback of ${id} failed`);
       }
@@ -712,7 +719,7 @@ export class Processor implements ItemProcessor {
   }
 
   /**
-   * Write documents at their network revisions; local writes that are not
+   * Write documents at their network revisions, unless newer state is held; local writes that are not
    * among them are put back as they were.
    */
   private async writeDocs(docs: Docs, before: Docs, touched: string[]): Promise<boolean> {
@@ -720,6 +727,8 @@ export class Processor implements ItemProcessor {
     // Meta before state, so a reader that finds the state finds its meta
     const ids = Object.keys(docs).sort((a, b) => Number(b.includes(":")) - Number(a.includes(":")));
     for (const id of ids) {
+      // Newer state can have arrived while a quorum or the documents were asked for
+      if (await heldNewer(this.data, docs[id])) continue;
       if (!(await writeAtRev(this.data, clone(docs[id])))) ok = false;
     }
     await this.rollback(before, touched.filter((id) => !docs[id]));

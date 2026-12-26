@@ -282,10 +282,10 @@ describe("HybridApi", () => {
         const contract = (_id: string) => ({ _id, namespace: "ns", contract: { "0.0.1": "x" }, compiled: { "0.0.1": "y" } });
         // A stream's own fields can be called id and doc
         const plain = Array.from({ length: 1100 }, (_, i) => ({ _id: `b${String(i).padStart(4, "0")}`, id: "zzzz", doc: { x: i } }));
-        await store.data.bulkDocs([contract("a1"), ...plain, contract("b0700x"), contract("c1")], { new_edits: true });
+        await store.data.bulkDocs([contract("a1"), ...plain, contract("b0700x"), { ...contract("c1"), id: "c1", doc: { x: 1 } }, { ...contract("c2"), doc: { x: 1 } }], { new_edits: true });
         const { api } = make();
         (api as any).deps.db = store.data;
-        expect((await api.bootstrap()).contracts).to.deep.equal(["a1", "b0700x", "c1"]);
+        expect((await api.bootstrap()).contracts).to.deep.equal(["a1", "b0700x", "c1", "c2"]);
       } finally {
         await store.close();
         fs.rmSync(dir, { recursive: true, force: true });

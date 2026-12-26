@@ -49,7 +49,8 @@
 - **Hybrids follow contract data.** A hybrid did not apply a transaction that changed an existing contract data document
   (`streams not available at $revs: <contract id>:data` in its log), kept the old data, and could answer `422` to a
   transaction the network would accept. It now applies them, also when it joins late, and refreshes the contract's data
-  before it votes on a transaction sent to it. Data that is behind is corrected the next time the contract is used.
+  before it votes on a transaction sent to it. Data that is behind is corrected the next time the contract is used
+  while a supernode can be reached.
 - **Hybrids run contracts deployed before they first started.** A transaction sent to the hybrid for one was refused with
   `Namespace not found` or `Contract not found` until the hybrid had followed a transaction of that contract. The
   contracts are now verified and built at start, and when a transaction needs one. Upgrade the supernodes too: the list

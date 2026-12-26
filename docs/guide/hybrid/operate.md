@@ -55,6 +55,12 @@ supernode, carries a `$hybrid` field so your code can tell:
 A transaction sent through a hybrid must set `$tx.$expire`. See
 [Sending a transaction](../transactions.md) for the transaction format.
 
+A hybrid that already holds newer state than a transaction made settles it
+without running it, for example just after it joins, or when a transaction sent
+to it refreshed those streams first. It raises no contract events and no
+`tx.committed` for that transaction, and does not keep its `:umid` record:
+`GET /umid/:umid` then asks a supernode for it.
+
 The events the hybrid raises itself are `tx.committed`, `tx.failed`,
 `divergence` and `adopt.undeclared`. Contract events appear under the
 contract's name. A `where` pinned in the config hides the hybrid's own
@@ -261,7 +267,7 @@ every transaction of a contract that keeps contract data, means the hybrid's
 release does not follow changes to that data. Its copy stays old, and a
 transaction sent to the hybrid can be answered `refused` when the network would
 accept it. Upgrade the hybrid; the data is corrected the next time the contract
-is used.
+is used while a supernode can be reached.
 
 ## When it diverges
 

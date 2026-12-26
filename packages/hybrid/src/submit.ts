@@ -23,6 +23,7 @@
 
 import { ActiveCrypto } from "@activeledger/activecrypto";
 import { ActiveDefinitions } from "@activeledger/activedefinitions";
+import { ActiveLogger } from "@activeledger/activelogger";
 import { ActiveOptions, type ActiveDSConnect } from "@activeledger/activeoptions";
 import type { ActiveProtocol } from "@activeledger/activeprotocol";
 import type { NetworkBuild } from "./build";
@@ -149,6 +150,8 @@ export interface SubmitterOptions {
   db?: ActiveDSConnect;
   /** Holds the network's build level still from the id to the vote */
   build?: Pick<NetworkBuild, "run">;
+  /** Builds the contract a transaction runs when it is not built here yet. Only verified code is */
+  ensureContract?: ($tx: any) => Promise<void>;
   /** The local vote. Default `Process.dryRunHybrid(entry, db)`. */
   dryRun?: (entry: ActiveDefinitions.LedgerEntry) => Promise<IExecutionResult>;
   /** How long to wait for an upstream's answer. Default 30s. */
@@ -200,8 +203,10 @@ export class Submitter {
       });
     }
 
+    // Fields only nodes set are dropped, as the supernode does: a client's
+    // $revs must not steer the vote, nor count toward the $umid
     const clean: any = { ...body };
-    delete clean.$relay;
+    for (const field of ActiveCrypto.TransactionId.NODE_FIELDS) delete clean[field];
     // 1. Basic checks
     const basic = this.basicCheck(clean);
     if (basic) return hybrid(422, "refused", { error: basic });
@@ -211,13 +216,21 @@ export class Submitter {
     const ids = this.streamIds(clean);
     if (ids.length) {
       try {
-        await this.opts.lookup.refreshToTip(ids);
+        await this.opts.lookup.refreshToTip(ids, { dataFromFirst: true });
       } catch {
         // stale copy; the vote below may be stale, which "refused" allows
       }
     }
 
-    // 3 and 4, at one build level throughout. The refresh is outside, as a
+    // The contract too. It gets $tx alone: which revision is fetched and kept
+    // is not the client's to say
+    try {
+      await this.opts.ensureContract?.(clean.$tx);
+    } catch (e) {
+      ActiveLogger.warn(`Contract ${clean.$tx.$contract} could not be prepared: ${errorText(e)}`);
+    }
+
+    // 3 and 4, at one build level throughout. The fetches are outside, as a
     // slow supernode would hold a change of level back
     const { build } = this.opts;
     const checked = await (build ? build.run(() => this.vote(clean)) : this.vote(clean));

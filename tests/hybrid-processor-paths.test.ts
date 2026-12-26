@@ -365,6 +365,58 @@ describe("Hybrid processor - paths a mutation pass found unchecked", function ()
       });
     }
 
+    it("does not save the item that created the contract data over a later copy that arrives while it runs", async () => {
+      const { item, umid } = dataItem(false);
+      execute = async () => {
+        supernodes[0] = new FakeUpstream("sn1", later);
+        await new SourceLookup({ store: store as any, sources: { peers: [], supernodes: supernodes as any[] } }).refreshToTip([D]);
+        return result({ documents: { ...localDocs(umid, 2), [D]: { _id: D, data: { runs: 2 } } } });
+      };
+      const out = await processor.apply(item, from());
+      expect(out.action, out.reasons.join()).to.equal("settled");
+      for (const doc of later) expect(await get(doc._id)).to.deep.equal(doc);
+    });
+
+    for (const adopt of [false, true]) {
+      it(`${adopt ? "adopt" : "repair"} keeps newer contract data that arrives while the documents are fetched`, async () => {
+        const { item, signed } = dataItem(true);
+        await store.data.bulkDocs([{ _id: D, _rev: "1-dddd1111", data: { runs: 1 } }], { new_edits: false });
+        item.attestations = [attest(nodes[1], item), attest(nodes[2], item)];
+        const sn = new FakeUpstream("sn1", Object.values(signed));
+        const serve = sn.streams.bind(sn);
+        sn.streams = async (reqs) => {
+          const answer = await serve(reqs);
+          await store.data.bulkDocs([clone(later[2])], { new_edits: true, force_rev: later[2]._rev } as any);
+          return answer;
+        };
+        supernodes[0] = sn;
+        execute = async () => result({ vote: false, committed: false, error: "no", supernodeDependent: adopt });
+        await processor.apply(item, from());
+        expect(sn.calls.streams).to.be.greaterThan(0);
+        expect(await get(D)).to.deep.equal(later[2]);
+        expect(await get(S)).to.deep.equal(signed[S]);
+      });
+    }
+
+    it("a repair that fails does not put old contract data back over newer", async () => {
+      await store.data.bulkDocs([clone(later[2])], { new_edits: false });
+      await (processor as any).rollback({ [D]: { _id: D, _rev: "1-dddd1111", data: { runs: 1 } } }, [D]);
+      await (processor as any).rollback({}, [D]);
+      expect(await get(D)).to.deep.equal(later[2]);
+    });
+
+    it("builds a contract only from the attested copy, not one refreshed since", async () => {
+      const built: any[] = [];
+      (processor as any).contracts = { ensureFor: async () => undefined, onWritten: async (docs: any[]) => void built.push(...docs) };
+      const { item, signed } = build();
+      await store.data.bulkDocs([clone(signed[S])], { new_edits: true, force_rev: signed[S]._rev } as any);
+      await (processor as any).finishCommitted(item, item.revsOut);
+      expect(built).to.deep.equal([signed[S]]);
+      await store.data.bulkDocs([clone(later[0])], { new_edits: true, force_rev: later[0]._rev } as any);
+      await (processor as any).finishCommitted(item, item.revsOut);
+      expect(built).to.have.length(1);
+    });
+
     it("still records a refused item whose streams did not move", async () => {
       const { item, signed } = dataItem(true);
       await store.data.bulkDocs([{ _id: D, _rev: "1-dddd1111", data: { runs: 1 } }], { new_edits: false });

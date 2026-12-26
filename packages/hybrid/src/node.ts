@@ -32,7 +32,7 @@ import { NetworkBuild } from "./build";
 import { BootstrapError, bootstrapNode, isOutdated, requiredIds, resumeCursor, saveCursor } from "./bootstrap";
 import { EventLog } from "./events";
 import { FeedManager, cursorKey } from "./feed";
-import { HttpUpstream, HybridIdentity, loadIdentity } from "./http-upstream";
+import { HttpUpstream, HybridIdentity, loadIdentity, UpstreamError } from "./http-upstream";
 import { SourceLookup } from "./lookup";
 import { ItemOrderer } from "./orderer";
 import { P2PUpstream } from "./p2p-upstream";
@@ -135,13 +135,33 @@ export class HybridNode {
     // Process runs contracts from ./contracts and ./default_contracts
     if (this.options.prepareWorkspace !== false) prepareWorkspace();
 
-    const make =
+    const connect =
       this.options.makeUpstream ??
       ((e, id, network) =>
         e.transport === "p2p"
           ? new P2PUpstream({ host: e.host, port: e.port, identity: id, network })
           : new HttpUpstream({ host: e.host, port: e.port, identity: id, tls: e.tls }));
     const network = () => this.networkId;
+    // While bootstrapping, a source that timed out once is not asked for
+    // documents again: every contract is asked for, and each would wait for it
+    let bootstrapping = true;
+    const make: typeof connect = (...args) => {
+      const up = connect(...args);
+      let hung = false;
+      for (const method of ["streams", "umid", "attest"] as const) {
+        const call = up[method].bind(up) as (arg: any) => Promise<any>;
+        (up as any)[method] = async (arg: any) => {
+          if (bootstrapping && hung) throw new UpstreamError(`${up.id} ${method}: skipped, it timed out`, "timeout");
+          try {
+            return await call(arg);
+          } catch (e) {
+            if (e instanceof UpstreamError && e.kind === "timeout") hung = true;
+            throw e;
+          }
+        };
+      }
+      return up;
+    };
     const sources: Sources = {
       supernodes: config.upstreams.map((u) => make(u, identity, network)),
       peers: config.peers.map((p) => make(p, identity, network)),
@@ -171,11 +191,9 @@ export class HybridNode {
       identity: { pair: identity.pair, publicPem: identity.publicPem },
       db: store.data as any,
       build,
-      dryRun: async (entry) => {
-        // The contract may not be built here yet; only verified code is
-        await processor.contractBuilder?.ensureFor(entry);
-        return ActiveProtocol.Process.dryRunHybrid(entry, store.data as any);
-      },
+      ensureContract: async ($tx) => processor.contractBuilder?.ensureForSubmit($tx),
+      dryRun: (entry) =>
+        ActiveProtocol.Process.dryRunHybrid(entry, store.data as any),
     });
 
     this.pruner = new Pruner({ store, config, publicPem: identity.publicPem });
@@ -233,6 +251,7 @@ export class HybridNode {
         },
       })
     );
+    bootstrapping = false;
     const followed = [boot.upstream, ...sources.supernodes.filter((u) => u !== boot.upstream)];
 
     // Before the first item is applied. The streams pulled and contracts built

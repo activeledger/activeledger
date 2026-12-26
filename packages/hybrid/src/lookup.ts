@@ -40,6 +40,12 @@ export async function readDoc(db: Pick<DocStore, "get">, id: string): Promise<an
   }
 }
 
+/** The store holds a later position of this document than the copy to be written */
+export async function heldNewer(db: Pick<DocStore, "get">, doc: any): Promise<boolean> {
+  const held = await readDoc(db, doc._id);
+  return !!held && revPosition(held._rev) > revPosition(doc._rev);
+}
+
 /**
  * Write a document with the network's revision, choosing the write mode
  * from what is held, exactly as restore's quick-restore does:
@@ -212,6 +218,11 @@ export class SourceLookup implements StreamLookup {
         left.push(w);
         continue;
       }
+      // It may have been refreshed while the source was answering
+      if (w.id.endsWith(":data") && (await heldNewer(this.db, state))) {
+        left.push(w);
+        continue;
+      }
       // Meta first: a reader that finds the state finds its meta too
       let ok = true;
       for (const doc of [meta, state]) {
@@ -225,15 +236,21 @@ export class SourceLookup implements StreamLookup {
   /**
    * Refresh to the upstream tip, from supernodes only: a tip has no signed
    * hash to check a peer's copy against. A tip behind the local copy never
-   * replaces it.
+   * replaces it. With `dataFromFirst` a contract data document the first
+   * supernode that answers does not have is not asked of the others: most
+   * contracts keep none, and one that hangs would hold every submit up.
    */
-  public async refreshToTip(ids: string[]): Promise<{ missing: string[]; absent: string[] }> {
+  public async refreshToTip(
+    ids: string[],
+    options: { dataFromFirst?: boolean } = {}
+  ): Promise<{ missing: string[]; absent: string[] }> {
     const { supernodes } = this.sources();
     let remaining = [...new Set(ids.filter((id) => typeof id === "string" && id))];
     // Whether any supernode actually answered: only then is "not served" an
     // answer rather than a failure to ask
     let silent = 0;
     const served = new Set<string>();
+    const unasked: string[] = [];
     for (const source of supernodes) {
       if (!remaining.length) break;
       let answer: { docs: any[] };
@@ -252,7 +269,7 @@ export class SourceLookup implements StreamLookup {
       for (const id of remaining) {
         const state = byId.get(id);
         if (!state || typeof state._rev !== "string") {
-          left.push(id);
+          (options.dataFromFirst && id.endsWith(":data") ? unasked : left).push(id);
           continue;
         }
         // Served by someone: whatever happens next, it is not absent
@@ -270,7 +287,7 @@ export class SourceLookup implements StreamLookup {
     // Absent only when every supernode was reachable and none served the id
     // (including one whose copy could not be written)
     return {
-      missing: remaining,
+      missing: [...remaining, ...unasked],
       absent: silent === 0 && supernodes.length > 0 ? remaining.filter((id) => !served.has(id)) : [],
     };
   }

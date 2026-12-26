@@ -257,9 +257,46 @@ describe("Hybrid POST /: Submitter", () => {
     const sn = upstream(async () => (order.push("forward"), {}));
     vote = () => (order.push("vote"), yes());
     const build = { run: async (work: any) => { order.push("hold"); const r = await work(); order.push("release"); return r; } };
-    const lookup: any = { refreshToTip: async () => (order.push("refresh"), { missing: [] }) };
+    const asked: any[] = [];
+    const lookup: any = { refreshToTip: async (_ids: any, options: any) => (asked.push(options), order.push("refresh"), { missing: [] }) };
     await make({ build, lookup }, [sn]).submit(tx());
     expect(order).to.deep.equal(["refresh", "hold", "vote", "release", "forward"]);
+    expect(asked).to.deep.equal([{ dataFromFirst: true }]);
+  });
+
+  it("prepares the contract from $tx alone, before it holds the network's build, and still votes when that fails", async () => {
+    const order: string[] = [];
+    const given: any[] = [];
+    vote = () => (order.push("vote"), yes());
+    const build = { run: async (work: any) => (order.push("hold"), work()) };
+    const ensureContract = async (entry: any) => {
+      order.push("ensure");
+      given.push(entry);
+      throw new Error("down");
+    };
+    const sn = upstream(async () => ({ ok: 1 }));
+    const t: any = { ...tx(), $revs: { $i: { c: "9-m:9-x" }, $o: {} }, $umid: "mine" };
+    expect((await make({ build, ensureContract }, [sn]).submit(t)).body).to.deep.equal({ ok: 1 });
+    expect(order).to.deep.equal(["ensure", "hold", "vote"]);
+    expect(given).to.deep.equal([t.$tx]);
+  });
+
+  it("drops the fields only nodes set, as a supernode does, so the vote and the $umid ignore them", async () => {
+    const before = ActiveOptions.get<number>("build", 0);
+    const sn = upstream(async () => ({ ok: 1 }));
+    const t: any = tx();
+    const preset = { ...t, $revs: { $i: { s1: "9-m:9-x" }, $o: {} }, $nodes: { n: { vote: true } }, $umid: "mine", $datetime: "2020-01-01T00:00:00.000Z" };
+    try {
+      ActiveOptions.set("build", 40300);
+      await make({ now: () => 1234 }, [sn]).submit(preset);
+      expect(dryRuns[0]).to.not.have.any.keys("$revs", "$nodes");
+      expect(dryRuns[0].$datetime.getTime()).to.equal(1234);
+      expect(dryRuns[0].$umid).to.not.equal("mine");
+      expect(sn.got[0]).to.not.have.any.keys("$revs", "$nodes");
+      for (const field of ActiveCrypto.TransactionId.NODE_FIELDS) if (field !== "$relay") expect(sn.got[0]).to.not.have.property(field);
+    } finally {
+      ActiveOptions.set("build", before);
+    }
   });
 
   it("yes: attaches $relay {key, sig over $umid} and returns the answer unchanged", async () => {

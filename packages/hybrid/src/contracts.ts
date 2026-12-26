@@ -29,7 +29,7 @@ import {
   ContractSource,
 } from "@activeledger/activecontracts/lib/source";
 import type { HybridStore, Sources, StreamLookup } from "./types";
-import { readDoc, splitRev, writeAtRev } from "./lookup";
+import { heldNewer, readDoc, splitRev, writeAtRev } from "./lookup";
 import { revPosition } from "@activeledger/activesync";
 import { docHash } from "./verify";
 
@@ -89,6 +89,13 @@ export class ContractBuilder {
    * kept while the document under it is swapped.
    */
   private readonly trustedRev = new Map<string, string>();
+
+  /** How long a contract that could not be built for a submit is not tried again */
+  public static readonly RETRY_MS = 30_000;
+  private static readonly REFUSED_MAX = 1000;
+  /** `<namespace>/<id>@<held revision>` -> when it may be tried again */
+  private readonly refused = new Map<string, number>();
+  private readonly preparing = new Map<string, Promise<void>>();
 
   constructor(private readonly options: ContractBuilderOptions) {
     this.files = new ContractFiles(
@@ -214,9 +221,46 @@ export class ContractBuilder {
     }
     if (!best) return undefined;
     const db = this.options.store.data;
+    if (await heldNewer(db, best.state)) {
+      ActiveLogger.warn(`Contract ${id} is held at a later revision than ${best.state._rev}, which was not kept`);
+      return undefined;
+    }
     if (!((await writeAtRev(db, best.meta)) && (await writeAtRev(db, best.state)))) return undefined;
     this.trustedRev.set(id, `${best.state._rev}:${docHash(best.state)}`);
     return best.state;
+  }
+
+  /**
+   * ensureFor for a submitted transaction. Anyone can name any contract, so
+   * calls for the same one share the work, and one that could not be built (a
+   * label, or a contract that does not verify) is left alone for a while,
+   * until its stored revision changes.
+   */
+  public async ensureForSubmit($tx: any): Promise<void> {
+    const ns = $tx?.$namespace;
+    const id = String($tx?.$contract).split("@")[0];
+    if (ns === "default") return;
+    const name = `${ns}/${id}`;
+    const running = this.preparing.get(name);
+    if (running) return running;
+    const work = (async () => {
+      const state = () => readDoc(this.options.store.data, id);
+      const until = this.refused.get(`${name}@${(await state())?._rev}`);
+      if (until !== undefined && Date.now() < until) return;
+      try {
+        await this.ensureFor({ $tx });
+      } finally {
+        const held = await state();
+        if (!held || this.built.get(id) !== `${held._rev}:${docHash(held)}`) {
+          const key = `${name}@${held?._rev}`;
+          this.refused.delete(key);
+          this.refused.set(key, Date.now() + ContractBuilder.RETRY_MS);
+          if (this.refused.size > ContractBuilder.REFUSED_MAX) this.refused.delete(this.refused.keys().next().value as string);
+        }
+      }
+    })().finally(() => this.preparing.delete(name));
+    this.preparing.set(name, work);
+    return work;
   }
 
   public async ensureFor(entry: any): Promise<void> {

@@ -185,6 +185,29 @@ describe("Hybrid lookup", () => {
       expect(log).to.deep.equal([]);
     });
 
+    it("is not asked of the other supernodes on a submit once one has answered, unlike a stream", async () => {
+      const wanted: string[][] = [];
+      const hung = { id: "hung", streams: async (reqs: any[]) => (wanted.push(reqs.map((r) => r.id)), { docs: [] }) } as any;
+      const l = lookup([], [new FakeUpstream("sn1", [], log), hung]);
+      const r = await l.refreshToTip(["st", "c:data"], { dataFromFirst: true });
+      expect(wanted).to.deep.equal([["st"]]);
+      expect(r.missing).to.have.members(["st", "c:data"]);
+      // Only one was asked, which does not prove there is none
+      expect(r.absent).to.deep.equal(["st"]);
+      expect((await l.refreshToTip(["c:data"])).absent).to.deep.equal(["c:data"]);
+    });
+
+    it("is kept when it was refreshed while an older copy was on its way", async () => {
+      const slow = new FakeUpstream("sn1", [data("3-net", 3)], log);
+      const serve = slow.streams.bind(slow);
+      slow.streams = async (reqs) => {
+        await store.data.bulkDocs([data("5-net", 5)], { new_edits: false });
+        return serve(reqs);
+      };
+      expect((await lookup([], [slow]).ensure([{ id: "c:data", rev: "0-context:3-net" }])).missing).to.deep.equal(["c:data"]);
+      expect(await get("c:data")).to.deep.equal(data("5-net", 5));
+    });
+
     it("is never replaced by an older revision a supernode still holds", async () => {
       await store.data.bulkDocs([data("5-net", 5)], { new_edits: false });
       const r = await lookup([], [new FakeUpstream("behind", [data("3-net", 3)], log)]).ensure([{ id: "c:data", rev: "0-context:3-net" }]);
@@ -333,6 +356,52 @@ describe("Hybrid lookup", () => {
       });
       await lone.ensureFor({ $tx: { $namespace: "acme", $contract: "c0ffee@0.0.2" }, $revs: { $i: { c0ffee: "1-m:9-new" }, $o: {} } });
       expect(fs.existsSync(`${root2}acme/c0ffee.js`)).to.equal(false);
+    });
+
+    it("shares the work of submits for one contract, and leaves one that cannot be built alone until its revision changes", async () => {
+      const meta = { _id: "c0ffee:stream", _rev: "1-m" };
+      const state = { ...contractState(), _rev: "1-c" };
+      let checks = 0;
+      let good = false;
+      const verify = async () => (checks++, good);
+      const builder = new ContractBuilder({ store: store as any, sources: { peers: [], supernodes: [new FakeUpstream("sn1", [state, meta], log) as any] }, verify, rootDir: root });
+      const $tx = { $namespace: "acme", $contract: "c0ffee" };
+      await Promise.all([1, 2, 3].map(() => builder.ensureForSubmit($tx)));
+      await builder.ensureForSubmit($tx);
+      expect(log).to.deep.equal(["sn1"]);
+      expect(checks).to.equal(1);
+
+      // The stream arrives: tried again at once, and once
+      good = true;
+      await store.data.bulkDocs([state, meta], { new_edits: false });
+      await builder.ensureForSubmit($tx);
+      expect(checks).to.equal(2);
+      expect(fs.existsSync(`${root}acme/c0ffee.js`)).to.equal(true);
+
+      // Names a client makes up do not pile up, and a refusal ends
+      for (let i = 0; i < 1005; i++) await builder.ensureForSubmit({ $namespace: "acme", $contract: `label${i}` });
+      expect((builder as any).refused.size).to.equal(1000);
+      expect((builder as any).preparing.size).to.equal(0);
+      log.length = 0;
+      const now = Date.now;
+      try {
+        Date.now = () => now() + ContractBuilder.RETRY_MS + 1;
+        await builder.ensureForSubmit({ $namespace: "acme", $contract: "label1004" });
+      } finally {
+        Date.now = now;
+      }
+      expect(log).to.deep.equal(["sn1"]);
+    });
+
+    it("never replaces the contract it holds with an older one, whatever revision a transaction names", async () => {
+      const held = { ...contractState(), _rev: "5-held" };
+      const meta = { _id: "c0ffee:stream", _rev: "5-m" };
+      await store.data.bulkDocs([held, meta], { new_edits: false });
+      const older = [{ ...contractState(), _rev: "2-old" }, { _id: "c0ffee:stream", _rev: "2-m" }];
+      const builder = new ContractBuilder({ store: store as any, sources: { peers: [], supernodes: [new FakeUpstream("sn1", older) as any] }, verify: async () => true, rootDir: root });
+      await builder.ensureFor({ $tx: { $namespace: "acme", $contract: "c0ffee" }, $revs: { $i: { c0ffee: "9-m:9-new" }, $o: {} } });
+      expect((await store.data.get("c0ffee"))._rev).to.equal("5-held");
+      expect((await store.data.get("c0ffee:stream"))._rev).to.equal("5-m");
     });
 
     it("does not reuse a built older revision for a transaction that needs a newer one, and keys trust on content", async () => {
