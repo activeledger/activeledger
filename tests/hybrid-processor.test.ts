@@ -646,7 +646,7 @@ describe("Hybrid processor", function () {
       expect((await get(`${S}:volatile`)).secret).to.equal(1);
     });
 
-    it("tells the contract builder which stream states were written, and builds for the entry before executing", async () => {
+    it("keeps a stream that is no contract from the contract builder, and builds for the entry before executing", async () => {
       const { item, signed, umid } = committedItem(2);
       const ensured: any[] = [];
       const written: any[] = [];
@@ -666,8 +666,7 @@ describe("Hybrid processor", function () {
       const out = await withContracts.apply(item, from());
       expect(out.action).to.equal("saved");
       expect(ensured).to.deep.equal([umid]);
-      // State documents only: the :stream meta is not a contract
-      expect(written).to.deep.equal([[S]]);
+      expect(written).to.deep.equal([[]]);
       expect(await get(S)).to.deep.equal(signed[S]);
     });
 
@@ -940,8 +939,8 @@ describe("Hybrid processor", function () {
       network(item);
       supernodes[0].down = true;
       supernodes[1].down = true;
-      // One of four is below 60%
-      expect(await attested(processor, signed[S], signed[`${S}:stream`])).to.equal(false);
+      // One of four is below 60%, and the ones that are down could still attest it
+      expect(await attested(processor, signed[S], signed[`${S}:stream`])).to.equal(undefined);
     });
 
     it("refuses a meta with no umid, a state with no id, and any state before bootstrap", async () => {

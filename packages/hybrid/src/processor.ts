@@ -27,9 +27,9 @@ import { ActiveLogger } from "@activeledger/activelogger";
 import { ActiveProtocol } from "@activeledger/activeprotocol";
 import { revPosition, spiConsensus } from "@activeledger/activesync";
 import type { NetworkBuild } from "./build";
-import { ContractBuilder, applyExecutionOptions } from "./contracts";
+import { ContractBuilder, applyExecutionOptions, isContractStream } from "./contracts";
 import { writeDivergence } from "./divergence";
-import { readDoc, splitRev, writeAtRev } from "./lookup";
+import { heldNewer, readDoc, splitRev, writeAtRev } from "./lookup";
 import type {
   ApplyAction,
   ApplyOutcome,
@@ -92,6 +92,8 @@ const baseId = (id: string) => id.split(":")[0];
  * `$revs` order and never concurrently.
  */
 export class Processor implements ItemProcessor {
+  /** How long after a transaction its missing attestations may still be on their way */
+  private static readonly RECENT_MS = 2 * 60_000;
   private readonly execute: ExecuteFn;
   private readonly contracts: ContractBuilder | null;
   /** Recently settled items, `<outcome>:<umid>` */
@@ -116,13 +118,16 @@ export class Processor implements ItemProcessor {
    * Is this stream state the one the network agreed? Its last transaction
    * (the meta's umid) must have a quorum of matching, signed commit
    * attestations whose revsOut holds exactly this document's hash.
+   * Undefined when there is no quorum yet but may be one soon: a node did not
+   * answer, or the transaction is so recent that some may not have committed it.
    */
-  private async streamAttested(state: any, meta: any): Promise<boolean> {
+  private async streamAttested(state: any, meta: any): Promise<boolean | undefined> {
     const ctx = this.options.context();
     const umid = meta?.umid;
     if (!ctx || typeof umid !== "string" || !state?._id) return false;
     const { supernodes, attesters = [] } = this.sources();
     let umidDoc: any;
+    let silent = false;
     const attestations: ActiveDefinitions.ICommitAttestation[] = [];
     for (const up of [...supernodes, ...attesters]) {
       try {
@@ -131,17 +136,29 @@ export class Processor implements ItemProcessor {
         if (a) attestations.push(a);
       } catch {
         // Another supernode may answer
+        silent = true;
       }
+      // Enough of them: one that does not answer is not waited for
+      if (umidDoc?.umid?.$revs && this.attested(attestations, umidDoc, ctx).reached) break;
     }
-    if (!umidDoc?.umid?.$revs) return false;
-    const q = quorum(attestations, umidDoc.umid.$revs, ctx.keys, ctx.reachedPercent, ctx.networkSize);
-    if (!q.reached) return false;
+    const no = silent ? undefined : false;
+    if (!umidDoc?.umid?.$revs) return no;
+    const q = this.attested(attestations, umidDoc, ctx);
+    if (!q.reached) {
+      const now = (this.options.now ? this.options.now() : new Date()).getTime();
+      const recent = now - new Date(umidDoc.umid.$datetime).getTime() < Processor.RECENT_MS;
+      return recent ? undefined : no;
+    }
     const agreed = q.agreed[0];
     return (
       docHash(umidDoc) === agreed.umidDocHash &&
       agreed.revsOut?.[state._id]?.sha256 === docHash(state) &&
       agreed.revsOut?.[`${state._id}:stream`]?.sha256 === docHash(meta)
     );
+  }
+
+  private attested(attestations: ActiveDefinitions.ICommitAttestation[], umidDoc: any, ctx: VerifyContext) {
+    return quorum(attestations, umidDoc.umid.$revs, ctx.keys, ctx.reachedPercent, ctx.networkSize);
   }
 
   /** The contract builder in use, so bootstrap can build with the same verifier */
@@ -264,6 +281,14 @@ export class Processor implements ItemProcessor {
         execError = errorText(e2);
       }
     }
+    // Checked before anything is saved: the store would take the older result
+    // over the newer state
+    if (await this.movedOn(item)) {
+      const reason = "the streams moved past this item while it ran";
+      return (await this.coveredByNewerState(item, revsOut)) === true
+        ? outcome(umid, "settled", "no", [`superseded: ${reason}`])
+        : transient(umid, [reason]);
+    }
     if (!result) {
       return this.repair(item, ctx, tallied, before, [], "execution-error", { error: execError });
     }
@@ -285,7 +310,7 @@ export class Processor implements ItemProcessor {
         reasons.push("local :umid doc streams/events differ from the received doc");
         divergence = await this.diverge(item, "umid-doc-mismatch", tallied, localSummary.result, localSummary.revs);
       }
-      await this.finishCommitted(item, revsOut, result);
+      await this.finishCommitted(item, revsOut, false, result);
       return { ...outcome(umid, "saved", "yes", reasons), ...(divergence ? { divergence } : {}) };
     }
 
@@ -356,7 +381,7 @@ export class Processor implements ItemProcessor {
           },
         });
       }
-      await this.finishCommitted(item, revsOut, result, fetched.docs);
+      await this.finishCommitted(item, revsOut, true, result);
       return { ...outcome(umid, "adopted", "yes", []), warnings };
     }
 
@@ -369,7 +394,7 @@ export class Processor implements ItemProcessor {
       { ...local.result, adoptReasons: verdict.reasons },
       local.revs
     );
-    await this.finishCommitted(item, revsOut, undefined, fetched.docs);
+    await this.finishCommitted(item, revsOut, true);
     return { ...outcome(umid, "repaired", "yes", verdict.reasons), divergence };
   }
 
@@ -399,16 +424,21 @@ export class Processor implements ItemProcessor {
       return { ...outcome(umid, "dropped", "no", reasons), divergence };
     }
     const divergence = await this.diverge(item, kind, tallied, localResult, localRevs);
-    await this.finishCommitted(item, revsOut, undefined, spi.docs);
+    await this.finishCommitted(item, revsOut, q.reached);
     return { ...outcome(umid, "repaired", "yes", [`repaired by SPI (${kind})`]), divergence };
   }
 
-  /** Write the :umid doc, local volatile, contract files and events of a committed item */
+  /**
+   * Write the :umid doc, local volatile, contract files and events of a
+   * committed item. `proven`: a quorum attests the outputs. One node's
+   * attestation is not enough to run code, nor is running the item here giving
+   * the same outputs: its inputs came from a supernode, unsigned.
+   */
   private async finishCommitted(
     item: IFeedItem,
     revsOut: RevsOut,
-    result?: IExecutionResult,
-    written?: Docs
+    proven: boolean,
+    result?: IExecutionResult
   ): Promise<void> {
     await this.writeUmidDoc(item);
     if (result && result.volatile && Object.keys(result.volatile).length) {
@@ -416,11 +446,13 @@ export class Processor implements ItemProcessor {
       await this.data.bulkDocs(Object.values(clone(result.volatile)), { new_edits: true });
     }
     if (this.contracts) {
-      const ids = Object.keys(written ?? revsOut).filter((id) => !id.includes(":"));
       const docs: any[] = [];
-      for (const id of ids) {
+      for (const id of Object.keys(revsOut).filter((id) => !id.includes(":"))) {
         const doc = await readDoc(this.data, id);
-        if (doc) docs.push(doc);
+        if (!doc) continue;
+        if (proven && ActiveProtocol.matchesRevOut(doc, revsOut[id])) docs.push(doc);
+        // Any other copy is built only once its own attestations are checked
+        else if (isContractStream(doc)) await this.contracts.rebuild(doc);
       }
       await this.contracts.onWritten(docs);
     }
@@ -531,6 +563,8 @@ export class Processor implements ItemProcessor {
     for (const side of [item.$revs?.$i, item.$revs?.$o]) {
       for (const id of Object.keys(side || {})) wanted.push({ id, rev: (side as any)[id] });
     }
+    const created = await this.createdDataHeld(item);
+    if (created.length) return created;
     if (!wanted.length) return [];
     const { missing } = await this.options.lookup.ensure(wanted);
     // A contract's data document does not exist until the contract first
@@ -549,6 +583,36 @@ export class Processor implements ItemProcessor {
   }
 
   /**
+   * Contract data documents the item created ($revs does not name them) that
+   * are held here at or past that first revision: this node is past the item.
+   */
+  private async createdDataHeld(item: IFeedItem): Promise<string[]> {
+    const held: string[] = [];
+    for (const [id, out] of Object.entries<IRevOut>(item.attestation?.revsOut ?? {})) {
+      if (!id.endsWith(":data") || item.$revs?.$i?.[id] || item.$revs?.$o?.[id]) continue;
+      const local = await readDoc(this.data, id);
+      if (local && revPosition(local._rev) >= revPosition(out.rev)) held.push(id);
+    }
+    return held;
+  }
+
+  /**
+   * A stream the item runs on is no longer at its `$revs`: a submitted
+   * transaction refreshed it to the network's tip while the item was running,
+   * so what the item did here says nothing about it.
+   */
+  private async movedOn(item: IFeedItem): Promise<boolean> {
+    for (const side of [item.$revs?.$i, item.$revs?.$o]) {
+      for (const id of Object.keys(side || {})) {
+        const { state } = splitRev((side as any)[id]);
+        const local = state ? await readDoc(this.data, id) : undefined;
+        if (local && revPosition(local._rev) > revPosition(state as string)) return true;
+      }
+    }
+    return (await this.createdDataHeld(item)).length > 0;
+  }
+
+  /**
    * Every output of an item (from the signed revsOut) is held here at its
    * attested revision or a later one: later items already moved it on, and
    * this node learned it from the tip. An output at exactly the attested
@@ -564,7 +628,7 @@ export class Processor implements ItemProcessor {
     if (!ids.length) return false;
     // Pull any output we do not hold at all (tip), then compare positions
     await this.options.lookup.refreshToTip(
-      ids.filter((id) => !id.includes(":"))
+      ids.filter((id) => !id.includes(":") || id.endsWith(":data"))
     );
     for (const id of ids) {
       const local = await readDoc(this.data, id);
@@ -657,8 +721,12 @@ export class Processor implements ItemProcessor {
   private async rollback(before: Docs, touched: string[]): Promise<void> {
     for (const id of touched) {
       try {
+        // The local write is one position on; further than that, newer state
+        // was written over it
+        const held = await readDoc(this.data, id);
+        if (held && revPosition(held._rev) > (before[id] ? revPosition(before[id]._rev) : 0) + 1) continue;
         if (before[id]) await writeAtRev(this.data, before[id]);
-        else if (await readDoc(this.data, id)) await this.data.purge({ _id: id });
+        else if (held) await this.data.purge({ _id: id });
       } catch (e) {
         ActiveLogger.error(e, `Rollback of ${id} failed`);
       }
@@ -666,7 +734,7 @@ export class Processor implements ItemProcessor {
   }
 
   /**
-   * Write documents at their network revisions; local writes that are not
+   * Write documents at their network revisions, unless newer state is held; local writes that are not
    * among them are put back as they were.
    */
   private async writeDocs(docs: Docs, before: Docs, touched: string[]): Promise<boolean> {
@@ -674,6 +742,8 @@ export class Processor implements ItemProcessor {
     // Meta before state, so a reader that finds the state finds its meta
     const ids = Object.keys(docs).sort((a, b) => Number(b.includes(":")) - Number(a.includes(":")));
     for (const id of ids) {
+      // Newer state can have arrived while a quorum or the documents were asked for
+      if (await heldNewer(this.data, docs[id])) continue;
       if (!(await writeAtRev(this.data, clone(docs[id])))) ok = false;
     }
     await this.rollback(before, touched.filter((id) => !docs[id]));
@@ -721,7 +791,8 @@ export class Processor implements ItemProcessor {
   private static requests(revsOut: RevsOut, atRev: boolean): { id: string; rev?: string }[] {
     const reqs = new Map<string, { id: string; rev?: string }>();
     for (const id of Object.keys(revsOut)) {
-      const base = baseId(id);
+      // A contract's data document is served under its own id
+      const base = id.endsWith(":data") ? id : baseId(id);
       if (reqs.has(base)) continue;
       reqs.set(base, atRev && revsOut[base] ? { id: base, rev: revsOut[base].rev } : { id: base });
     }

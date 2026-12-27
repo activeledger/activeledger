@@ -55,6 +55,21 @@ supernode, carries a `$hybrid` field so your code can tell:
 A transaction sent through a hybrid must set `$tx.$expire`. See
 [Sending a transaction](../transactions.md) for the transaction format.
 
+A hybrid that already holds newer state than a transaction made settles it
+without running it, for example just after it joins, or when a transaction sent
+to it refreshed those streams first. It raises no contract events and no
+`tx.committed` for that transaction, and does not keep its `:umid` record:
+`GET /umid/:umid` then asks a supernode for it.
+
+A hybrid builds a newly deployed or updated contract once enough supernodes
+attest it: as many as the network's `consensus.reached` needs. The hybrid asks
+them itself, so it must be able to reach that many of the supernodes in the
+network's setup, not only its `upstreams`; otherwise new and updated contracts
+are not built. Until a contract is built the log says `Not building contract <id>@<revision>: not verified`, and a
+transaction for it can be `refused`. It is checked again when the contract is
+next used. For transactions sent to the hybrid that is at most every 3 seconds
+in the first two minutes after the deploy or update, then every 30 seconds.
+
 The events the hybrid raises itself are `tx.committed`, `tx.failed`,
 `divergence` and `adopt.undeclared`. Contract events appear under the
 contract's name. A `where` pinned in the config hides the hybrid's own
@@ -255,6 +270,13 @@ A hybrid keeps answering reads from its local copy while behind, and keeps
 reporting the lag. If your application must not act on stale data, have it
 gate on `/health`, or set `maxLagSeconds` so `/health` goes to 503 and a load
 balancer takes the hybrid out.
+
+The log line `streams not available at $revs: <contract id>:data`, repeated for
+every transaction of a contract that keeps contract data, means the hybrid's
+release does not follow changes to that data. Its copy stays old, and a
+transaction sent to the hybrid can be answered `refused` when the network would
+accept it. Upgrade the hybrid; the data is corrected the next time the contract
+is used while a supernode can be reached.
 
 ## When it diverges
 

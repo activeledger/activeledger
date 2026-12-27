@@ -3,7 +3,8 @@
  * node starts with (or AL_TEST_BUILD): boots a 3-supernode network,
  * asserts it to the ledger, registers a hybrid, runs `activehybrid start`
  * against it and checks the hybrid follows the ledger: same streams at the
- * same revisions, no divergences, health ready, and a transaction submitted
+ * same revisions, contract data and contracts from before it started included,
+ * no divergences, health ready, and a transaction submitted
  * through the hybrid commits with its `$relay`. The 40300 network is raised to
  * the other level at the end, while the hybrid runs. Not a Mocha suite - run via
  * `npm run test:network:hybrid`.
@@ -18,6 +19,7 @@ import { requestJson, storageGet, submit } from "./http";
 import { Report } from "./report";
 import { onboard, registerNamespace, deployContract, runContract, lockContract } from "./actions";
 import { ActiveCrypto } from "../../packages/crypto/src";
+import { openEmbeddedStorage } from "../../packages/storage/src/embedded";
 
 const LEDGER = path.resolve(__dirname, "../../packages/activeledger/lib/index.js");
 const HYBRID = path.resolve(__dirname, "../../packages/hybrid/lib/index.js");
@@ -119,6 +121,18 @@ async function main(build?: number): Promise<boolean> {
       if (r.$summary?.errors) throw new Error(`pre-history tx failed: ${JSON.stringify(r.$summary)}`);
     }
     report.ok("3 contract runs committed");
+    // Counts its runs in contract data, and votes no when told another count
+    const gateId = await deployContract(nodes[1].baseUrl, identity, "hybridtest", "gate", path.join(__dirname, "contracts/data-gate-contract.ts"));
+    let gateRuns = 0;
+    const runGate = async (times: number) => {
+      for (let i = 0; i < times; i++) {
+        const r = await runContract(nodes[1].baseUrl, identity, "hybridtest", gateId, {}, undefined, undefined, { $data: true });
+        if (r.$summary?.errors) throw new Error(`contract data tx failed: ${JSON.stringify(r.$summary)}`);
+        gateRuns++;
+      }
+    };
+    await runGate(3);
+    report.ok("3 contract data writes committed");
 
     report.phase("Starting the hybrid");
     const startOut = await run(HYBRID, ["start", "--quiet"], hybridDir, 120000);
@@ -129,6 +143,34 @@ async function main(build?: number): Promise<boolean> {
     }, 60000);
     report.ok(`ready, cursor ${h0.cursor}, lag ${h0.lagSeconds}s`);
     check(h0.build === network, `runs at the network's build (${h0.build})`);
+
+    report.phase("A contract deployed, and its data written, before the hybrid started");
+    /** A POST the hybrid only votes yes on with the contract built and its data current */
+    const gateThroughHybrid = async (label: string) => {
+      const $tx = {
+        $namespace: "hybridtest",
+        $contract: gateId,
+        $i: { [identity.streamId]: {} },
+        $o: { [identity.streamId]: { expect: gateRuns } },
+        $expire: new Date(Date.now() + 5 * 60_000).toISOString(),
+        $data: true,
+      };
+      const r = await requestJson(`http://127.0.0.1:${HYBRID_PORT}/`, "POST", { $tx, $sigs: { [identity.streamId]: identity.keyPair.sign($tx) } });
+      if (check(!r.$hybrid && !r.$summary?.errors && r.$summary?.commit > 0, `${label}: committed through the hybrid at ${gateRuns} runs (${JSON.stringify(r).slice(0, 160)})`)) gateRuns++;
+    };
+    const hybridLog = () => fs.readFileSync(path.join(hybridDir, "activehybrid.log"), "utf8");
+    check(!/Not building contract|Bootstrap: contract/.test(hybridLog()), "every contract pulled at start was verified");
+    for (const id of [contractId, gateId]) {
+      check(fs.existsSync(path.join(hybridDir, "contracts/hybridtest", `${id}.js`)), `contract ${id.slice(0, 12)}… was built at start`);
+    }
+    await gateThroughHybrid("first use");
+    const followed = () =>
+      until("the hybrid to follow", async () => {
+        const chain = await storageGet(nodes[0].storageUrl, identity.streamId);
+        const mine = await requestJson(`http://127.0.0.1:${HYBRID_PORT}/stream/${identity.streamId}`, "GET");
+        return mine.stream?._rev === chain._rev;
+      }, 40000);
+    await followed();
 
     report.phase("Hybrid matches the supernodes");
     const sameStream = async (id: string, label: string) => {
@@ -210,6 +252,13 @@ async function main(build?: number): Promise<boolean> {
       $sigs: {},
     });
     check(refused.$hybrid === "denied", "a contract deploy is denied by the hybrid");
+
+    report.phase("Contract data written while the hybrid follows");
+    await runGate(3);
+    await gateThroughHybrid("after three writes");
+    await runGate(2);
+    await followed();
+    await sameStream(identity.streamId, "identity stream after contract data writes");
 
     report.phase("A locked contract version");
     const lockedTx = await lockContract(nodes[0].baseUrl, identity, "hybridtest", contractId, "0.0.1");
@@ -295,7 +344,13 @@ async function main(build?: number): Promise<boolean> {
     check(status.code === 0, `status: ${status.out.trim()}`);
     const stop = await run(HYBRID, ["stop"], hybridDir, 40000);
     check(stop.code === 0, `stop: ${stop.out.trim()}`);
+    const held = await openEmbeddedStorage(path.join(hybridDir, "data"));
+    const heldData = await held.data.get(`${gateId}:data`);
+    await held.close();
+    const chainData = await storageGet(nodes[0].storageUrl, `${gateId}:data`);
+    check(chainData.data?.runs === gateRuns && JSON.stringify(heldData) === JSON.stringify(chainData), `contract data followed from the feed: hybrid ${heldData?._rev} == supernode ${chainData._rev}, ${gateRuns} runs`);
     await runContract(nodes[2].baseUrl, identity, "hybridtest", contractId, { message: "while-stopped" });
+    await runGate(2);
     const restart = await run(HYBRID, ["start", "--quiet"], hybridDir, 120000);
     check(restart.code === 0, "restarted");
     await until("hybrid caught up after restart", async () => {
@@ -304,6 +359,10 @@ async function main(build?: number): Promise<boolean> {
       return mine?.stream?._rev === chain._rev ? true : undefined;
     }, 60000);
     report.ok("caught up on what it missed while stopped");
+    await gateThroughHybrid("after the restart");
+    check(!hybridLog().includes("streams not available at $revs"), "no item was dropped for want of a stream");
+    const divData = await requestJson(`http://127.0.0.1:${HYBRID_PORT}/divergences`, "GET");
+    check(Array.isArray(divData) && divData.length === 0, `no divergences from contract data (${JSON.stringify(divData).slice(0, 300)})`);
 
     if (network < newest) {
       report.phase(`Raising every supernode to build ${newest} while the hybrid runs`);

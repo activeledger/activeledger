@@ -334,12 +334,15 @@ export class HybridApi {
       });
       const rows: any[] = r?.rows ?? [];
       for (const row of rows) {
-        const d = row.doc ?? row;
-        if (row.id === start || d._id === start) continue;
-        if (d?.namespace && d?.contract && d?.compiled) ids.push(d._id);
+        // With include_docs the store answers the documents themselves, whose
+        // own fields can be called id or doc
+        const d = row.doc?._id && row.doc._id === (row._id ?? row.id) ? row.doc : row;
+        if (d._id === start) continue;
+        if (d.namespace && d.contract && d.compiled) ids.push(d._id);
       }
       if (rows.length < 500) break;
-      start = rows[rows.length - 1].id ?? rows[rows.length - 1]._id;
+      const last = rows[rows.length - 1];
+      start = last._id ?? last.id;
     }
     return ids;
   }

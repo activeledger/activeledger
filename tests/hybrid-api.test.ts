@@ -1,8 +1,12 @@
 import { expect } from "chai";
 import "mocha";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
 import { ActiveLogger } from "@activeledger/activelogger";
 import { ActiveOptions } from "@activeledger/activeoptions";
 import { ActiveCrypto } from "../packages/crypto/src";
+import { openEmbeddedStorage } from "../packages/storage/src/embedded";
 import { HybridApi, HybridDb, LedgerHybridRegistry, RegisteredHybrid, recordFailed } from "../packages/network/src/network/hybridApi";
 
 // An in-memory store with the allDocs range rules of LevelMe: startkey
@@ -269,6 +273,23 @@ describe("HybridApi", () => {
       expect(b.minVersion).to.equal("5.1.0");
       expect(b.contracts).to.deep.equal(["c1"]);
       expect(b.cursor).to.equal("umid:1000,u1");
+    });
+
+    it("lists the contracts of a real store, on every page", async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hybrid-api-"));
+      const store = await openEmbeddedStorage(dir);
+      try {
+        const contract = (_id: string) => ({ _id, namespace: "ns", contract: { "0.0.1": "x" }, compiled: { "0.0.1": "y" } });
+        // A stream's own fields can be called id and doc
+        const plain = Array.from({ length: 1100 }, (_, i) => ({ _id: `b${String(i).padStart(4, "0")}`, id: "zzzz", doc: { x: i } }));
+        await store.data.bulkDocs([contract("a1"), ...plain, contract("b0700x"), { ...contract("c1"), id: "c1", doc: { x: 1 } }, { ...contract("c2"), doc: { x: 1 } }], { new_edits: true });
+        const { api } = make();
+        (api as any).deps.db = store.data;
+        expect((await api.bootstrap()).contracts).to.deep.equal(["a1", "b0700x", "c1", "c2"]);
+      } finally {
+        await store.close();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
     });
 
     it("bootstraps with the build this node runs at when asked", async () => {

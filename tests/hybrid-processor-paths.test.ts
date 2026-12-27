@@ -313,6 +313,228 @@ describe("Hybrid processor - paths a mutation pass found unchecked", function ()
       expect(await get(`${umid}:umid`)).to.equal(undefined);
     });
 
+    const D = "c1:data";
+    /** An item that also writes contract data, and what a supernode past it holds */
+    const dataItem = (named: boolean) => {
+      const umid = `d${++seq}`;
+      const revs = named ? { $i: REVS.$i, $o: { [D]: "0-context:1-dddd1111" } } : REVS;
+      const docs: any = { ...signedDocs(umid, 2), [D]: stored({ _id: D, data: { runs: 2 } }, named ? 2 : 1) };
+      return build({ umid, revs, docs });
+    };
+    const later = [
+      { _id: S, _rev: "4-aaaa1111", balance: 9 },
+      { _id: `${S}:stream`, _rev: "4-bbbb2222", umid: "later", name: "s" },
+      { _id: D, _rev: "4-dddd4444", data: { runs: 4 } },
+    ];
+
+    it("settles an item whose contract data has moved on at the supernode, and takes the newer document", async () => {
+      supernodes[0] = new FakeUpstream("sn1", later);
+      const out = await processor.apply(dataItem(true).item, from());
+      expect(out.reasons.join()).to.contain("superseded");
+      expect(out.action).to.equal("settled");
+      expect(executions).to.have.length(0);
+      expect(await get(D)).to.deep.equal(later[2]);
+    });
+
+    it("does not run the item that created the contract data on a later copy of it", async () => {
+      supernodes[0] = new FakeUpstream("sn1", later);
+      await store.data.bulkDocs([clone(later[2])], { new_edits: false });
+      const out = await processor.apply(dataItem(false).item, from());
+      expect(out.action).to.equal("settled");
+      expect(executions).to.have.length(0);
+      expect(await get(D)).to.deep.equal(later[2]);
+    });
+
+    for (const { what, ran } of [
+      { what: "the item is refused", ran: () => result({ vote: false, committed: false, error: "Output Stream Position Incorrect" }) },
+      { what: "the item cannot run", ran: () => { throw new Error("position"); } },
+      { what: "it gave a result", ran: (umid: string) => result({ documents: { ...localDocs(umid, 2), [D]: { _id: D, _rev: "1-dddd1111", data: { runs: 2 } } } }) },
+    ]) {
+      it(`records no divergence when newer state arrives while it runs and ${what}`, async () => {
+        const { item, umid } = dataItem(true);
+        await store.data.bulkDocs([{ _id: D, _rev: "1-dddd1111", data: { runs: 1 } }], { new_edits: false });
+        execute = async () => {
+          supernodes[0] = new FakeUpstream("sn1", later);
+          await new SourceLookup({ store: store as any, sources: { peers: [], supernodes: supernodes as any[] } }).refreshToTip([D]);
+          return ran(umid);
+        };
+        const out = await processor.apply(item, from());
+        expect(out.action, out.reasons.join()).to.equal("settled");
+        expect(out.divergence).to.equal(undefined);
+        for (const doc of later) expect(await get(doc._id)).to.deep.equal(doc);
+      });
+    }
+
+    it("does not save the item that created the contract data over a later copy that arrives while it runs", async () => {
+      const { item, umid } = dataItem(false);
+      execute = async () => {
+        supernodes[0] = new FakeUpstream("sn1", later);
+        await new SourceLookup({ store: store as any, sources: { peers: [], supernodes: supernodes as any[] } }).refreshToTip([D]);
+        return result({ documents: { ...localDocs(umid, 2), [D]: { _id: D, data: { runs: 2 } } } });
+      };
+      const out = await processor.apply(item, from());
+      expect(out.action, out.reasons.join()).to.equal("settled");
+      for (const doc of later) expect(await get(doc._id)).to.deep.equal(doc);
+    });
+
+    for (const adopt of [false, true]) {
+      it(`${adopt ? "adopt" : "repair"} keeps newer contract data that arrives while the documents are fetched`, async () => {
+        const { item, signed } = dataItem(true);
+        await store.data.bulkDocs([{ _id: D, _rev: "1-dddd1111", data: { runs: 1 } }], { new_edits: false });
+        item.attestations = [attest(nodes[1], item), attest(nodes[2], item)];
+        const sn = new FakeUpstream("sn1", Object.values(signed));
+        const serve = sn.streams.bind(sn);
+        sn.streams = async (reqs) => {
+          const answer = await serve(reqs);
+          await store.data.bulkDocs([clone(later[2])], { new_edits: true, force_rev: later[2]._rev } as any);
+          return answer;
+        };
+        supernodes[0] = sn;
+        execute = async () => result({ vote: false, committed: false, error: "no", supernodeDependent: adopt });
+        await processor.apply(item, from());
+        expect(sn.calls.streams).to.be.greaterThan(0);
+        expect(await get(D)).to.deep.equal(later[2]);
+        expect(await get(S)).to.deep.equal(signed[S]);
+      });
+    }
+
+    it("a repair that fails does not put old contract data back over newer", async () => {
+      await store.data.bulkDocs([clone(later[2])], { new_edits: false });
+      await (processor as any).rollback({ [D]: { _id: D, _rev: "1-dddd1111", data: { runs: 1 } } }, [D]);
+      await (processor as any).rollback({}, [D]);
+      expect(await get(D)).to.deep.equal(later[2]);
+    });
+
+    describe("contract code", () => {
+      const K = "k1";
+      const contract = (rev?: string) => ({ _id: K, ...(rev ? { _rev: rev } : {}), namespace: "ns", contract: { "0.0.1": "x" }, compiled: { "0.0.1": "y" } });
+      let trusted: any[];
+      let checked: any[];
+      /** An item whose attested outputs include a contract, repaired after a local no */
+      const repaired = async (quorum: boolean, served?: any[]) => {
+        trusted = [];
+        checked = [];
+        (processor as any).contracts = {
+          ensureFor: async () => undefined,
+          onWritten: async (docs: any[]) => void trusted.push(...docs),
+          rebuild: async (doc: any) => void checked.push(doc),
+        };
+        const umid = `k${++seq}`;
+        const docs: any = { ...signedDocs(umid, 2), [K]: stored(contract(), 1) };
+        const { item, signed } = build({ umid, docs });
+        if (quorum) item.attestations = [attest(nodes[1], item), attest(nodes[2], item)];
+        supernodes[0] = new FakeUpstream("sn1", served ?? Object.values(signed));
+        execute = async () => result({ vote: false, committed: false, error: "no" });
+        const out = await processor.apply(item, from());
+        expect(out.action, out.reasons.join()).to.equal("repaired");
+        return signed;
+      };
+
+      it("is not decided when a node that was asked does not answer", async () => {
+        const { item, signed, umid } = build();
+        const sn = (id: string, a?: any) => {
+          const up = new FakeUpstream(id);
+          up.umids.set(umid, item.umidDoc);
+          if (a) up.attestations.set(umid, a);
+          return up;
+        };
+        const ask = () => (processor as any).streamAttested(signed[S], signed[`${S}:stream`]);
+        supernodes = [sn("a", attest(nodes[0], item)), sn("b"), sn("c")];
+        expect(await ask()).to.equal(false);
+        supernodes[2].down = true;
+        expect(await ask()).to.equal(undefined);
+        supernodes = nodes.slice(0, 3).map((n, i) => sn(`n${i}`, attest(n, item)));
+        expect(await ask()).to.equal(true);
+      });
+
+      describe("with the transaction's age", () => {
+        const at = Date.parse("2026-10-23T10:00:00.000Z");
+        /** What is said of a stream `age` after its transaction, attested by the first `count` nodes */
+        const ask = (age: number, count: number, change: any = {}) => {
+          const { item, signed, umid } = build();
+          supernodes = nodes.slice(0, 3).map((n, i) => {
+            const up = new FakeUpstream(`n${i}`);
+            up.umids.set(umid, item.umidDoc);
+            if (i < count) up.attestations.set(umid, attest(n, item));
+            return up;
+          });
+          (processor as any).options.now = () => new Date(at + age);
+          return (processor as any).streamAttested({ ...signed[S], ...change }, signed[`${S}:stream`]);
+        };
+
+        it("is not decided without a quorum just after the transaction: others may still commit it", async () => {
+          expect(await ask(0, 1)).to.equal(undefined);
+          expect(await ask(119_000, 1)).to.equal(undefined);
+        });
+
+        it("is refused without a quorum once the transaction is old", async () => {
+          expect(await ask(121_000, 1)).to.equal(false);
+        });
+
+        it("is refused at any age when a quorum attests other content", async () => {
+          expect(await ask(0, 3)).to.equal(true);
+          expect(await ask(0, 3, { balance: 1000 })).to.equal(false);
+        });
+      });
+
+      it("is trusted from a repair that a quorum attests", async () => {
+        const signed = await repaired(true);
+        expect(trusted).to.deep.include(signed[K]);
+        expect(checked).to.deep.equal([]);
+      });
+
+      it("is checked, not trusted, when running the item here gave the attested outputs", async () => {
+        trusted = [];
+        checked = [];
+        (processor as any).contracts = {
+          ensureFor: async () => undefined,
+          onWritten: async (docs: any[]) => void trusted.push(...docs),
+          rebuild: async (doc: any) => void checked.push(doc),
+        };
+        const umid = `k${++seq}`;
+        const { item, signed } = build({ umid, docs: { ...signedDocs(umid, 2), [K]: stored(contract(), 1) } });
+        execute = async () => result({ documents: { ...localDocs(umid, 2), [K]: contract() } });
+        const out = await processor.apply(item, from());
+        expect(out.action, out.reasons.join()).to.equal("saved");
+        expect(trusted).to.deep.equal([]);
+        expect(checked).to.deep.equal([signed[K]]);
+      });
+
+      it("is checked, not trusted, after a repair that only one node attests", async () => {
+        const signed = await repaired(false);
+        expect(trusted).to.deep.equal([]);
+        expect(checked).to.deep.equal([signed[K]]);
+      });
+
+      it("is checked, not trusted, at a later revision than the attested one", async () => {
+        const newer = contract("5-kkkk5555");
+        await repaired(true, [later[0], later[1], newer]);
+        expect(trusted).to.deep.equal([]);
+        expect(checked).to.deep.equal([newer]);
+      });
+    });
+
+    it("still records a refused item whose streams did not move", async () => {
+      const { item, signed } = dataItem(true);
+      await store.data.bulkDocs([{ _id: D, _rev: "1-dddd1111", data: { runs: 1 } }], { new_edits: false });
+      item.attestations = [attest(nodes[1], item), attest(nodes[2], item)];
+      supernodes[0] = new FakeUpstream("sn1", Object.values(signed));
+      execute = async () => result({ vote: false, committed: false, error: "no" });
+      const out = await processor.apply(item, from());
+      expect(out.action).to.equal("repaired");
+      expect(out.divergence?.kind).to.equal("output-mismatch");
+    });
+
+    it("repairs contract data from a supernode when the local result differs", async () => {
+      const { item, signed } = dataItem(false);
+      item.attestations = [attest(nodes[1], item), attest(nodes[2], item)];
+      supernodes[0] = new FakeUpstream("sn1", Object.values(signed));
+      execute = async (e) => result({ documents: { ...localDocs(e.$umid, 7), [D]: { _id: D, data: { runs: 9 } } } });
+      const out = await processor.apply(item, from());
+      expect(out.action, out.reasons.join()).to.equal("repaired");
+      expect(await get(D)).to.deep.equal(signed[D]);
+    });
+
     it("does not call a different revision at the same position progress (a fork) and asks to retry", async () => {
       const { item } = build();
       for (const d of [{ _id: S, _rev: "2-ffff0000", balance: 9 }, { _id: `${S}:stream`, _rev: "2-ffff1111", umid: "fork", name: "s" }]) {

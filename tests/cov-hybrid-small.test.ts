@@ -177,7 +177,7 @@ describe("Hybrid ContractBuilder failure paths (cov)", () => {
     const meta = { _id: "c1:stream", _rev: "1-m" };
     it("is not fetched without a verifier", async () => {
       const b: any = make(fakeData(), { supernodes: [{ id: "s", streams: async () => { throw new Error("asked"); } }], peers: [] });
-      expect(await b.fetchVerified("c1")).to.equal(undefined);
+      expect(await b.fetchVerified("c1", { silent: false })).to.equal(undefined);
       expect(warns.some((w) => w.includes("no verifier"))).to.equal(true);
     });
     it("skips a supernode that throws and uses one that verifies", async () => {
@@ -191,7 +191,7 @@ describe("Hybrid ContractBuilder failure paths (cov)", () => {
         peers: [],
       };
       const b: any = make(data, sources, async () => true);
-      expect(await b.fetchVerified("c1")).to.equal(state);
+      expect(await b.fetchVerified("c1", { silent: false })).to.equal(state);
       expect(warns.some((w) => w.includes("Contract c1: bad: offline"))).to.equal(true);
       expect(data.docs.get("c1")).to.equal(state);
       expect(data.docs.get("c1:stream")).to.equal(meta);
@@ -203,20 +203,20 @@ describe("Hybrid ContractBuilder failure paths (cov)", () => {
       const forged = contractState({ _rev: "9-z" });
       const serve = (s: any) => ({ id: "n", streams: async () => ({ docs: [s, meta], missing: [] }) });
       const b: any = make(data, { supernodes: [serve(low), serve(forged), serve(high)], peers: [] }, async (s: any) => s._rev !== "9-z");
-      expect((await b.fetchVerified("c1"))._rev).to.equal("3-c");
+      expect((await b.fetchVerified("c1", { silent: false }))._rev).to.equal("3-c");
       expect(data.docs.get("c1")._rev).to.equal("3-c");
     });
     it("fetches nothing when no supernode serves both the state and its meta", async () => {
       const data = fakeData();
       const b: any = make(data, { supernodes: [{ id: "n", streams: async () => ({ docs: [contractState()], missing: [] }) }], peers: [] }, async () => true);
-      expect(await b.fetchVerified("c1")).to.equal(undefined);
+      expect(await b.fetchVerified("c1", { silent: false })).to.equal(undefined);
       expect(data.docs.size).to.equal(0);
     });
     it("fetches nothing when the write is not confirmed", async () => {
       const data: any = fakeData();
       data.bulkDocs = async () => ({});
       const b: any = make(data, { supernodes: [{ id: "n", streams: async () => ({ docs: [contractState(), meta], missing: [] }) }], peers: [] }, async () => true);
-      expect(await b.fetchVerified("c1")).to.equal(undefined);
+      expect(await b.fetchVerified("c1", { silent: false })).to.equal(undefined);
     });
   });
 });
