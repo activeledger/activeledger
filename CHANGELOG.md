@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+- **Territorial mode with `p2pStream` on:** a node that gives up waiting for a stream's lock passes the transaction on to
+  the next node and now waits for that node's answer, as it does without `p2pStream`. The entry node gets the votes of
+  every node.
+
 ### Added
 - **The dashboard shows which node it is**: in the header, the browser's tab, the sign-in page and every approval. The
   installers write the wizard's node name to `agent.json` as `name`; anyone who can open the page sees it.

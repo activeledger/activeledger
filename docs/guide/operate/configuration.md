@@ -186,7 +186,7 @@ See [Restoring a node](restore.md) for what these mean in practice.
 | `proxy` | A string used in place of the port when the node works out its own reference (sha1 of host + proxy + network). Set it to the port the other nodes list for this node when that differs from this node's own port (a node behind a proxy). Use `neighbourhoodRemap` instead to map the hash. | none |
 | `neighbourhoodRemap` | An object mapping a node's reference hash to another reference hash, for a node whose reference differs from the one the network computes for it (a node reached through a proxy, say). It applies to this node's own reference and to each neighbour's. | `{}` |
 | `gzip` | Compress the requests of 16 KB or more that this node sends to neighbours over HTTP. | `true` |
-| `queue_retry` | When above `0`, the most times a queued transaction is retried before the node gives up on it. At `0` the node gives up on how long the transaction has waited (7 seconds). | `0` |
+| `queue_retry` | When above `0`, the most times a queued transaction is retried before the node gives up on it. At `0` the node gives up on how long the transaction has waited (7 seconds). In [territorial mode](nodes.md#territorial-mode) each node in the ring can wait this long in turn, so allow for it in client timeouts. | `0` |
 | `rebaseThrottle` | How many calls from a known neighbour (a status knock or a hello) the node answers before it rebuilds its view of the neighbourhood. | `8` |
 
 The generated file also carries `CORS` and `experimental`. Nothing reads `experimental`.
