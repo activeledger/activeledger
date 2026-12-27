@@ -2892,11 +2892,13 @@ export class Host extends Home {
 
               // Not Broadcast & Not Last
               if (!v.$broadcast && Home.right.reference != v.$origin) {
-                // Forward on to the next node and compile responses back
+                // Forward on to the next node and compile responses back. As a
+                // request (init-legacy, as in Process), so its answer is waited
+                // for: over p2pStream "init" only says that it was sent
                 (async () => {
                   let next: any;
                   try {
-                    next = await Home.right.knock("init", v);
+                    next = await Home.right.knock("init-legacy", v);
                   } catch (e) {
                     // Right is unreachable, respond with our failure alone
                     next = { data: {} };

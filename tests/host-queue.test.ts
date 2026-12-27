@@ -456,7 +456,7 @@ describe("Host lock queue, release and broadcast (Activeledger)", () => {
         await new Promise((r) => setImmediate(r));
 
         expect(knocks).to.have.length(1);
-        expect(knocks[0][0]).to.equal("init");
+        expect(knocks[0][0]).to.equal("init-legacy");
         expect(knocks[0][1]).to.equal(e);
         expect(calls.resolved).to.have.length(1);
         expect(calls.resolved[0].status).to.equal(200);
