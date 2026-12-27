@@ -62,10 +62,13 @@ to it refreshed those streams first. It raises no contract events and no
 `GET /umid/:umid` then asks a supernode for it.
 
 A hybrid builds a newly deployed or updated contract once enough supernodes
-attest it: as many as the network's `consensus.reached` needs. Until then the
-log says `Not building contract <id>@<revision>: not verified`, and a
+attest it: as many as the network's `consensus.reached` needs. The hybrid asks
+them itself, so it must be able to reach that many of the supernodes in the
+network's setup, not only its `upstreams`; otherwise new and updated contracts
+are not built. Until a contract is built the log says `Not building contract <id>@<revision>: not verified`, and a
 transaction for it can be `refused`. It is checked again when the contract is
-next used, for transactions sent to the hybrid after up to 30 seconds.
+next used. For transactions sent to the hybrid that is at most every 3 seconds
+in the first two minutes after the deploy or update, then every 30 seconds.
 
 The events the hybrid raises itself are `tx.committed`, `tx.failed`,
 `divergence` and `adopt.undeclared`. Contract events appear under the

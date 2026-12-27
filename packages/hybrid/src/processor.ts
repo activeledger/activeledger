@@ -92,6 +92,8 @@ const baseId = (id: string) => id.split(":")[0];
  * `$revs` order and never concurrently.
  */
 export class Processor implements ItemProcessor {
+  /** How long after a transaction its missing attestations may still be on their way */
+  private static readonly RECENT_MS = 2 * 60_000;
   private readonly execute: ExecuteFn;
   private readonly contracts: ContractBuilder | null;
   /** Recently settled items, `<outcome>:<umid>` */
@@ -116,7 +118,8 @@ export class Processor implements ItemProcessor {
    * Is this stream state the one the network agreed? Its last transaction
    * (the meta's umid) must have a quorum of matching, signed commit
    * attestations whose revsOut holds exactly this document's hash.
-   * Undefined when that was not shown and a node did not answer.
+   * Undefined when there is no quorum yet but may be one soon: a node did not
+   * answer, or the transaction is so recent that some may not have committed it.
    */
   private async streamAttested(state: any, meta: any): Promise<boolean | undefined> {
     const ctx = this.options.context();
@@ -141,7 +144,11 @@ export class Processor implements ItemProcessor {
     const no = silent ? undefined : false;
     if (!umidDoc?.umid?.$revs) return no;
     const q = this.attested(attestations, umidDoc, ctx);
-    if (!q.reached) return no;
+    if (!q.reached) {
+      const now = (this.options.now ? this.options.now() : new Date()).getTime();
+      const recent = now - new Date(umidDoc.umid.$datetime).getTime() < Processor.RECENT_MS;
+      return recent ? undefined : no;
+    }
     const agreed = q.agreed[0];
     return (
       docHash(umidDoc) === agreed.umidDocHash &&

@@ -72,15 +72,16 @@ export interface ContractBuilderOptions {
    * Proves a fetched contract stream is what the network agreed (its state
    * hash is in a quorum-signed commit attestation). Without it a contract
    * this hybrid does not hold is not fetched at all: compiling code that
-   * nothing signed would let an upstream run its own code here.
+   * nothing signed would let an upstream run its own code here. Undefined
+   * when it cannot tell yet: a node did not answer, or the transaction is too
+   * recent for every node to have attested it.
    */
-  /** Undefined: not enough nodes answered to tell */
   verify?: (state: any, meta: any) => Promise<boolean | undefined>;
   /** Default `<cwd>/contracts/`, where Process looks */
   rootDir?: string;
 }
 
-/** Set when a node that was asked did not answer: a "no" then settles nothing */
+/** Set when `verify` could not tell yet or a node did not answer: a "no" then settles nothing */
 interface Asked {
   silent: boolean;
 }
@@ -98,7 +99,7 @@ export class ContractBuilder {
 
   /** How long a contract that could not be built for a submit is not tried again */
   public static readonly RETRY_MS = 30_000;
-  /** The same when a node that was asked did not answer, which settles nothing */
+  /** The same when it could not be told yet (see Asked) */
   public static readonly NO_ANSWER_RETRY_MS = 3_000;
   /** Longest contract id, as a supernode serves (HybridApi.isStreamId), and namespace, a directory name */
   private static readonly ID_MAX = 128;
@@ -172,9 +173,9 @@ export class ContractBuilder {
   }
 
   /**
-   * Is this exact revision what the network agreed? Known when it was
-   * written from a verified feed item (`onWritten`) or fetched through
-   * `verify`; otherwise it is checked now.
+   * Is this exact revision what the network agreed, with a quorum of
+   * attestations for it? Known when a quorum was already shown (`onWritten`,
+   * or fetched through `verify`); otherwise it is checked now.
    */
   private async trusted(state: any, asked: Asked): Promise<boolean> {
     const mark = `${state._rev}:${docHash(state)}`;
@@ -191,8 +192,9 @@ export class ContractBuilder {
 
   /**
    * Rebuild any contract streams among documents just written. The caller
-   * writes only documents that passed verification (a feed item's signed
-   * outputs), so the stored revision is trusted.
+   * passes only documents that a quorum of attestations backs, so they are
+   * trusted. A verified feed item is not enough: it carries one node's
+   * attestation. Any other copy goes to `rebuild`, which checks it.
    */
   public async onWritten(docs: any[]): Promise<void> {
     for (const doc of docs) {

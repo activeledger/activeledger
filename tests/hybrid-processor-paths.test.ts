@@ -447,6 +447,36 @@ describe("Hybrid processor - paths a mutation pass found unchecked", function ()
         expect(await ask()).to.equal(true);
       });
 
+      describe("with the transaction's age", () => {
+        const at = Date.parse("2026-10-23T10:00:00.000Z");
+        /** What is said of a stream `age` after its transaction, attested by the first `count` nodes */
+        const ask = (age: number, count: number, change: any = {}) => {
+          const { item, signed, umid } = build();
+          supernodes = nodes.slice(0, 3).map((n, i) => {
+            const up = new FakeUpstream(`n${i}`);
+            up.umids.set(umid, item.umidDoc);
+            if (i < count) up.attestations.set(umid, attest(n, item));
+            return up;
+          });
+          (processor as any).options.now = () => new Date(at + age);
+          return (processor as any).streamAttested({ ...signed[S], ...change }, signed[`${S}:stream`]);
+        };
+
+        it("is not decided without a quorum just after the transaction: others may still commit it", async () => {
+          expect(await ask(0, 1)).to.equal(undefined);
+          expect(await ask(119_000, 1)).to.equal(undefined);
+        });
+
+        it("is refused without a quorum once the transaction is old", async () => {
+          expect(await ask(121_000, 1)).to.equal(false);
+        });
+
+        it("is refused at any age when a quorum attests other content", async () => {
+          expect(await ask(0, 3)).to.equal(true);
+          expect(await ask(0, 3, { balance: 1000 })).to.equal(false);
+        });
+      });
+
       it("is trusted from a repair that a quorum attests", async () => {
         const signed = await repaired(true);
         expect(trusted).to.deep.include(signed[K]);

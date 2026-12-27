@@ -54,8 +54,9 @@
 - **Hybrids run contracts deployed before they first started.** A transaction sent to the hybrid for one was refused with
   `Namespace not found` or `Contract not found` until the hybrid had followed a transaction of that contract. The
   contracts are now verified and built at start, and when a transaction needs one. Upgrade the supernodes too: the list
-  of contracts a hybrid builds at start comes from them. The limits for contracts from before hybrids were turned on, or
-  before a change to the hybrid rules, stay as they are.
+  of contracts a hybrid builds at start comes from them. The hybrid must be able to reach as many supernodes as
+  `consensus.reached` needs, as that many must attest a contract; otherwise new and updated contracts are not built.
+  The limits for contracts from before hybrids were turned on, or before a change to the hybrid rules, stay as they are.
 - A hybrid no longer records a divergence for a transaction whose streams a submitted transaction refreshed while it ran.
 - A supernode logs a warning, at most once in ten minutes for each hybrid, when it drops a `$relay` whose signature is not
   over the transaction's id.
