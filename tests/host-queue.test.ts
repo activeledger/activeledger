@@ -476,8 +476,17 @@ describe("Host lock queue, release and broadcast (Activeledger)", () => {
         const calls = addPending(host, e);
 
         host.hold(e, 3, Date.now() - 60_000);
+        // Asked three times, a second apart
+        for (let tries = 1; tries < 3; tries++) {
+          await new Promise((r) => setImmediate(r));
+          expect(calls.resolved).to.have.length(0);
+          const waits = timers.splice(0).filter((t) => t.ms === 1000);
+          expect(waits).to.have.length(1);
+          waits[0].fn();
+        }
         await new Promise((r) => setImmediate(r));
 
+        expect(timers.filter((t) => t.ms === 1000)).to.have.length(0);
         expect(calls.resolved).to.have.length(1);
         expect(calls.resolved[0].data.$nodes.me.error).to.equal("IBL01");
       });

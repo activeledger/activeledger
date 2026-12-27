@@ -32,6 +32,9 @@ import { Neighbourhood } from "./neighbourhood";
 import { P2PClient } from "./p2pClient";
 import { Maintain } from "./maintain";
 
+// Seconds a neighbour has to answer a request
+const KNOCK_TIMEOUT = 60;
+
 // How often to re-check a neighbour that's been marked unavailable, once
 // it's known to be down. Deliberately much tighter than the old routine
 // full-mesh interval (~10-25s) since this only ever runs for a neighbour
@@ -577,6 +580,7 @@ export class Neighbour implements ActiveDefinitions.INeighbourBase {
         setTimeout(resolve, Neighbour.simulatedRttMs / 2)
       );
     }
+    let ring = false;
     // Persistent P2P Broadcast Path.
     //
     // Only when the HTTP path would have sent an UNSIGNED, UNENCRYPTED
@@ -620,7 +624,8 @@ export class Neighbour implements ActiveDefinitions.INeighbourBase {
       return { ok: 1 };
     } else {
       // Allow us to force http mostly for knock right non broadcast
-      if (endpoint === 'init-legacy') {
+      ring = endpoint === 'init-legacy';
+      if (ring) {
         endpoint = 'init'
       }
     }
@@ -667,6 +672,7 @@ export class Neighbour implements ActiveDefinitions.INeighbourBase {
       // Send SignedFor Post Request
       const sender = (postData: Buffer, extraHeader: string) =>
         new Promise<any>((resolve, reject) => {
+          const started = Date.now();
           let attempt = (attempts: number) => {
             ActiveRequest.send( // This is an async operation
               url,
@@ -678,7 +684,7 @@ export class Neighbour implements ActiveDefinitions.INeighbourBase {
               ],
               postData,
               ActiveOptions.get<boolean>("gzip", true),
-              60
+              KNOCK_TIMEOUT
             )
               .then((response: any) => {
                 if (bundle) {
@@ -702,7 +708,13 @@ export class Neighbour implements ActiveDefinitions.INeighbourBase {
                 // Same failure signal for the unbundled path: ActiveRequest
                 // resolves { data: null } when the neighbour is unreachable.
                 if (response?.data === null) {
-                  this.markUnavailable();
+                  if (ring && Date.now() - started > (KNOCK_TIMEOUT * 1000) / 2) {
+                    // It took the request, and its answer waits for every node
+                    // after it: only down if it does not answer for itself
+                    this.statusRequest("status").catch(() => this.markUnavailable());
+                  } else {
+                    this.markUnavailable();
+                  }
                   reject(new Error("Request Failed"));
                   return;
                 }

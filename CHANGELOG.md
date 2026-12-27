@@ -5,7 +5,7 @@
 ### Fixed
 - **Territorial mode with `p2pStream` on:** a node that gives up waiting for a stream's lock passes the transaction on to
   the next node and now waits for that node's answer, as it does without `p2pStream`. The entry node gets the votes of
-  every node, where it used to get only the answer of the node that gave up while the nodes after it went on.
+  every node.
 
 ### Added
 - **The dashboard shows which node it is**: in the header, the browser's tab, the sign-in page and every approval. The

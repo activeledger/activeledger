@@ -139,6 +139,11 @@ const KILL_PROC_SHUTDOWN = 2.5 * 1000;
 // well inside the 60s broadcast timeouts.
 const QUEUE_MAX_WAIT_MS = envNumber("AL_QUEUE_MAX_WAIT_MS", 7_000);
 
+// Passing on a transaction this node gave up waiting for, see askNextInRing().
+// The time is longer than a connection attempt takes to fail (10 s)
+const RING_ATTEMPTS = 3;
+const RING_RETRY_WITHIN_MS = 30_000;
+
 // How long after a release before the lock queue is re-checked.
 //
 // Was 200ms. Deliberately not 0/setImmediate, which benchmarks fastest but is
@@ -2892,20 +2897,13 @@ export class Host extends Home {
 
               // Not Broadcast & Not Last
               if (!v.$broadcast && Home.right.reference != v.$origin) {
-                // Forward on to the next node and compile responses back. As a
-                // request (init-legacy, as in Process), so its answer is waited
-                // for: over p2pStream "init" only says that it was sent
+                // Forward on to the next node and compile responses back
                 (async () => {
-                  let next: any;
-                  try {
-                    next = await Home.right.knock("init-legacy", v);
-                  } catch (e) {
-                    // Right is unreachable, respond with our failure alone
-                    next = { data: {} };
-                  }
-                  this.processPending[v.$umid].resolve({
+                  const next = await this.askNextInRing(v);
+                  // Without votes in it, respond with our failure alone
+                  this.processPending[v.$umid]?.resolve({
                     status: 200,
-                    data: { ...v, ...next.data },
+                    data: next?.$nodes && typeof next.$nodes === "object" ? { ...v, ...next } : v,
                   });
                 })();
               } else {
@@ -3410,6 +3408,40 @@ export class Host extends Home {
 
   private processingBLQ = false;
   private lastQueueScan = 0;
+
+  /**
+   * Passes a transaction this node gave up waiting for on to the next node in the
+   * ring, and gives that node's answer. As a request (init-legacy, as in Process),
+   * so the answer is waited for: over p2pStream "init" only says that it was sent.
+   * One that fails is tried again, like Process.initRightKnock, but not after
+   * RING_RETRY_WITHIN_MS: by then the nodes before this one may have stopped waiting.
+   *
+   * @private
+   * @param {ActiveDefinitions.LedgerEntry} entry
+   * @returns {Promise<any>} undefined when there is no answer
+   */
+  private async askNextInRing(entry: ActiveDefinitions.LedgerEntry): Promise<any> {
+    const started = Date.now();
+    for (let attempt = 1; ; attempt++) {
+      try {
+        // Read each time, a node that stops answering is routed around
+        const right = Home.right;
+        if (right.reference === entry.$origin) return undefined;
+        const answer = await right.knock("init-legacy", entry);
+        if (!answer?.data?.$nodes) {
+          ActiveLogger.warn(`${entry.$umid}: the next node in the ring (${right.reference}) answered without votes`);
+        }
+        return answer?.data;
+      } catch (error) {
+        ActiveLogger.warn(
+          error as any,
+          `${entry.$umid}: no answer from the next node in the ring, attempt ${attempt} of ${RING_ATTEMPTS}`
+        );
+        if (attempt >= RING_ATTEMPTS || Date.now() - started > RING_RETRY_WITHIN_MS) return undefined;
+      }
+      await new Promise<void>((resolve) => setTimeout(resolve, 1000));
+    }
+  }
 
   /**
    * hold() for a queued transaction. One that fails is answered and leaves the
