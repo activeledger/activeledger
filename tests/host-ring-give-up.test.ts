@@ -42,7 +42,7 @@ describe("A node that gave up on a lock in the ring (Activenetwork)", () => {
         reference,
         processPending: { u: { entry, resolve, reject, pid: 0 } },
         busyLocksQueue: { internal: [], external: [] },
-        neighbourhood: { get: () => ({}), keys: () => [] },
+        neighbourhood: { get: () => ({}), keys: () => [], isMember: (ref: string) => ["me", "second", "next", "last", "before"].includes(ref) },
       });
       Locker.hold([stream], "owner");
       expect(host.hold(entry, 3, Date.now() - 60_000)).to.equal(true);
@@ -137,6 +137,19 @@ describe("A node that gave up on a lock in the ring (Activenetwork)", () => {
       expect(asked).to.have.length(1);
     });
   }
+
+  it("takes only new votes of nodes in the neighbourhood and $territoriality from the answer", async () => {
+    Home.right = neighbour(true);
+    const before = { vote: true, commit: false };
+    const other = { vote: true, commit: true };
+    answer = (_, res) =>
+      res.end(JSON.stringify({ $umid: "other", $tx: {}, $sigs: { a: "b" }, extra: 1, $territoriality: "next", $nodes: { me: other, before: other, unknown: other, ...LATER } }));
+    const sent = { ...entry(), $territoriality: "last", $nodes: { before } };
+    const { data } = await giveUp("me", sent);
+    expect(data).to.deep.equal({ ...sent, $territoriality: "next", $nodes: { before, me: GAVE_UP, ...LATER } });
+    // What this node holds stays its own
+    expect(sent.$nodes).to.deep.equal({ before, me: GAVE_UP });
+  });
 
   it("has every vote when two nodes in a row give up", async () => {
     Home.right = neighbour(true);

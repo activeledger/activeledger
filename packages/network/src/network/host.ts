@@ -2900,10 +2900,9 @@ export class Host extends Home {
                 // Forward on to the next node and compile responses back
                 (async () => {
                   const next = await this.askNextInRing(v);
-                  // Without votes in it, respond with our failure alone
                   this.processPending[v.$umid]?.resolve({
                     status: 200,
-                    data: next?.$nodes && typeof next.$nodes === "object" ? { ...v, ...next } : v,
+                    data: this.ringAnswer(v, next),
                   });
                 })();
               } else {
@@ -3441,6 +3440,26 @@ export class Host extends Home {
       }
       await new Promise<void>((resolve) => setTimeout(resolve, 1000));
     }
+  }
+
+  /**
+   * The answer to the node before this one: the transaction as this node holds
+   * it, with the next node's answer adding what Process.ringNodes takes from one,
+   * the votes of neighbourhood nodes not held yet, and its $territoriality.
+   *
+   * @private
+   * @param {ActiveDefinitions.LedgerEntry} entry
+   * @param {*} next The next node's answer, if there is one
+   * @returns {ActiveDefinitions.LedgerEntry}
+   */
+  private ringAnswer(entry: ActiveDefinitions.LedgerEntry, next: any): ActiveDefinitions.LedgerEntry {
+    // Without votes in it, our failure alone
+    if (!next?.$nodes || typeof next.$nodes !== "object") return entry;
+    const $nodes = { ...entry.$nodes };
+    for (const ref of Object.keys(next.$nodes)) {
+      if (!$nodes[ref] && this.neighbourhood.isMember(ref)) $nodes[ref] = next.$nodes[ref];
+    }
+    return { ...entry, $nodes, $territoriality: next.$territoriality ?? entry.$territoriality };
   }
 
   /**

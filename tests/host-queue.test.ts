@@ -439,7 +439,7 @@ describe("Host lock queue, release and broadcast (Activeledger)", () => {
         expect(calls.rejected).to.have.length(0);
       });
 
-      it("forwards an internal non-broadcast on to the right neighbour and merges its reply", async () => {
+      it("forwards an internal non-broadcast on to the right neighbour and adds the votes in its reply", async () => {
         const knocks: any[] = [];
         Home.right = {
           reference: "right",
@@ -448,7 +448,7 @@ describe("Host lock queue, release and broadcast (Activeledger)", () => {
             return { data: { $nodes: { right: { vote: true } }, extra: 1 } };
           },
         } as any;
-        const host = makeHost();
+        const host = makeHost({ neighbourhood: { get: () => ({}), keys: () => [], isMember: (ref: string) => ref === "right" } });
         const e = busy("w-fwd", { $revs: {}, $origin: "someone-else" });
         const calls = addPending(host, e);
 
@@ -460,7 +460,8 @@ describe("Host lock queue, release and broadcast (Activeledger)", () => {
         expect(knocks[0][1]).to.equal(e);
         expect(calls.resolved).to.have.length(1);
         expect(calls.resolved[0].status).to.equal(200);
-        expect(calls.resolved[0].data.extra).to.equal(1);
+        expect(calls.resolved[0].data.$nodes.right).to.deep.equal({ vote: true });
+        expect(calls.resolved[0].data).to.not.have.property("extra");
         expect(calls.resolved[0].data.$umid).to.equal("w-fwd");
       });
 
