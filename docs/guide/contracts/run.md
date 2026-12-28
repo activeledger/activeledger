@@ -21,7 +21,7 @@ A run is an ordinary transaction (see [Sending a transaction](../transactions.md
 ## By id or by label
 
 - **By id:** `"$contract": "<contract stream id>"`. The id came back in `$streams.new[0].id` when you deployed (see [Deploy](deploy.md)).
-- **By label (deprecated):** `"$contract": "notebook"`, once a `link` has been made for the contract. A label always runs the latest version. Labels will be refused at a later build level: use the id. See [Labels](deploy.md#labels-deprecated).
+- **By label (deprecated):** `"$contract": "notebook"`, once a `link` has been made for the contract. It runs the latest version, unless the label was made for one version. Labels will be refused at a later build level: use the id. See [Labels](deploy.md#labels-deprecated).
 
 Both run the contract's highest version number.
 
@@ -33,7 +33,7 @@ Add `@=` and the version to the id:
 "$contract": "<contract stream id>@=0.0.1"
 ```
 
-That exact version runs, even after newer ones have been deployed. Pin with the stream id, not a label: a label only resolves to the latest version. If the version has been locked, the transaction fails with `Init Contract Error - Contract Version Lock 0.0.1`.
+That exact version runs, even after newer ones have been deployed. Pin with the stream id, not a label: `@=` does not work after a label. If the version has been locked, the transaction fails with `Init Contract Error - Contract Version Lock 0.0.1`.
 
 ## What comes back
 

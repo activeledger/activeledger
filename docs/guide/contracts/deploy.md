@@ -165,9 +165,10 @@ A link is a label that points at a contract. Transactions can then use the label
 
 To stop using a label:
 
-1. Find the labels in use. A node logs `Contract label <namespace>/<label>: labels are deprecated; call the contract by its id (<id>)` when a label is linked or used. Each worker process logs a label once, and again after a restart, in the node's own log.
-2. In your clients, replace the label in `$contract` with that id. It is also `$streams.new[0].id` in the reply to the deploy, and it stays the same when the contract is updated. Keep it in your application's settings if you want a name for it.
-3. When nothing uses the label any more, remove it with `unlink`.
+1. Find the labels in use. A node logs `Contract label <namespace>/<label>: labels are deprecated; call the contract by its id (<id>)` when a label is linked or used. Each worker process logs a label once, again after a restart or when the label is moved to another contract, and at most 1000 labels, in the node's own log.
+2. **Check for contract data first.** Below build `51360`, a contract called by its label keeps its data under the label (`<label>:data`), and one called by its id keeps it under the id (`<id>:data`). A client that changes to the id no longer sees the label's data. With the node running, `activeledger check-config` in its folder lists the labels that have contract data. For one that matters, have the contract's owner send a transaction, called by id and with `$data: true`, that writes what is needed to the id's data, before any client changes. See step 5 of [Moving to build 51360](../operate/upgrading.md#moving-to-build-51360).
+3. In your clients, replace the label in `$contract` with that id (`<id>@=<version>` when the label was made for one version). The id is also `$streams.new[0].id` in the reply to the deploy, and it stays the same when the contract is updated. Keep it in your application's settings if you want a name for it.
+4. When nothing uses the label any more, remove it with `unlink`.
 
 This is how a label is made:
 
@@ -186,7 +187,7 @@ This is how a label is made:
 }
 ```
 
-The same transaction with `$entry: "unlink"` removes it. A label always runs the contract's latest version. Labels are lowercased; a label already in use in the namespace is refused with `Link already exists`.
+The same transaction with `$entry: "unlink"` removes it. A label runs the contract's latest version, unless `contract` was given as `<id>@<version>`. Labels are lowercased; a label already in use in the namespace is refused with `Link already exists`.
 
 ## Next
 

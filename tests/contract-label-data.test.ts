@@ -258,10 +258,47 @@ describe("Contract data and calls by label, build 51360 (Activeprotocol)", () =>
       expect(warnings).to.deep.equal([]);
     });
 
-    it("remembers a bounded number of labels", () => {
-      for (let i = 0; i < 1100; i++) (Process as any).warnLabel(NS, `l${i}`, "id");
-      expect(warnings).to.have.length(1000);
-      expect((Process as any).labelsReported.size).to.equal(1000);
+    it("remembers a bounded number of labels, and says when it stops", async () => {
+      for (let i = 0; i < 1100; i++) await (Process as any).warnLabel(NS, `l${i}`, path.join(dir, "id.js"));
+      expect(warnings).to.have.length(1001);
+      expect(warnings[999]).to.contain("Contract label labeldata/l999:");
+      expect(warnings[1000]).to.equal("1000 contract labels logged as deprecated: this process logs no more of them");
+      expect((Process as any).labelsReported.size).to.equal(1001);
+    });
+
+    describe("what the label is a link to", () => {
+      const real = "d".repeat(64);
+      const alias = path.join(dir, "alias.js");
+      const says = (id: string) => `Contract label ${NS}/alias: labels are deprecated; call the contract by its id (${id})`;
+      before(() => {
+        // As a deploy writes them: two files, the latest not a link
+        for (const file of [`${real}.js`, `${real}@1.0.0.js`]) fs.writeFileSync(path.join(dir, file), contracts.plain);
+      });
+      afterEach(() => fs.rmSync(alias, { force: true }));
+      const use = async (target: string) => {
+        fs.rmSync(alias, { force: true });
+        fs.symlinkSync(target, alias);
+        Process.clearContractPathCache();
+        expect((await run("alias")).order.paid).to.equal(5);
+      };
+
+      it("another label: the contract's id is logged", async () => {
+        await use("plain.js");
+        expect(warnings).to.deep.equal([says(idOf("plain"))]);
+      });
+
+      it("one version: that version is logged, in the form a call takes", async () => {
+        await use(`${real}@1.0.0.js`);
+        expect(warnings).to.deep.equal([says(`${real}@=1.0.0`)]);
+        expect((await run(`${real}@=1.0.0`)).order.paid).to.equal(5);
+      });
+
+      it("another contract than before: it is logged again", async () => {
+        await use(`${real}.js`);
+        await use(`${real}.js`);
+        await use(`${idOf("plain")}.js`);
+        expect(warnings).to.deep.equal([says(real), says(idOf("plain"))]);
+      });
     });
 
     describe("default contracts", () => {
@@ -292,6 +329,29 @@ describe("Contract data and calls by label, build 51360 (Activeprotocol)", () =>
         expect(warnings).to.deep.equal([text("plain")]);
         await run("plain");
         expect(warnings).to.deep.equal([text("plain")]);
+      });
+
+      const linkTo = (contract: string, label: string) => run("contract", { tx: { $namespace: "default", $entry: "link", $i: { [S]: { namespace: NS, contract, link: label } } } });
+
+      it("a link to a label or a version logs what it leads to, not the name it was given", async () => {
+        const version = `${"e".repeat(64)}@1.0.0`;
+        for (const file of [version, version.split("@")[0]]) fs.writeFileSync(path.join(dir, `${file}.js`), contracts.plain);
+        fs.symlinkSync("plain.js", path.join(dir, "second.js"));
+        fs.symlinkSync(`${version}.js`, path.join(dir, "pinned.js"));
+        await linkTo("plain", "second");
+        await linkTo(version, "pinned");
+        expect(warnings).to.deep.equal([text("second").replace(idOf("second"), idOf("plain")), text("pinned").replace(idOf("pinned"), version.replace("@", "@="))]);
+      });
+
+      it("a link that cannot be logged still commits", async () => {
+        const r = await linkTo(idOf("plain"), "nofile");
+        expect(r.error).to.equal("");
+        expect(r.node.commit).to.equal(true);
+        (ActiveLogger as any).warn = () => { throw new Error("log"); };
+        const s = await linkTo(idOf("plain"), "plain");
+        expect(s.error).to.equal("");
+        expect(s.node.commit).to.equal(true);
+        expect(warnings).to.deep.equal([]);
       });
     });
   });

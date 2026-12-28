@@ -46,7 +46,8 @@
 
 ### Deprecated
 - **Contract labels**, the names made with the `contract` contract's `$entry: "link"`. Call a contract by its id
-  (`$streams.new[0].id` in the deploy's reply) instead. Labels work as before in this release and will be refused at a
+  (`$streams.new[0].id` in the deploy's reply) instead; below build `51360`, first copy any contract data kept under the
+  label, which a call by id does not read. Labels work as before in this release and will be refused at a
   later build level. A node logs `Contract label <namespace>/<label>: labels are deprecated; call the contract by its id
   (<id>)` when one is linked or used, once for each label in each worker process, in the node's own log. The default
   contracts (`onboard`, `namespace`, `contract`) are still called by name, and `name` in a deploy is not a label. See
