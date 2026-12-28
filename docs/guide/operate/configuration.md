@@ -14,7 +14,7 @@ The node reads `./config.json` from the folder it is started in (or the file giv
 | `neighbourhood` | The list of every node in the network, including this one. See [Neighbourhood](#neighbourhood). | this node only |
 | `consensus.reached` | The percentage of nodes that must vote yes before a transaction is committed. See [Nodes](nodes.md). | `60` |
 | `security` | Switches that change how transactions are checked. See [Security](#security). | all off |
-| `build` | The protocol level the node runs at. Raise it only after every node is upgraded. See [Nodes](nodes.md). | `51360` for a new node, or the network's level when joining one |
+| `build` | The protocol level the node runs at. Raise it only after every node is upgraded. See [Nodes](nodes.md). | `51370` for a new node, or the network's level when joining one |
 | `hybrid` | Rules for hybrid nodes that follow this network. Its presence on the ledger is what turns hybrids on: `activeledger hybrid enable`. See [Hybrid](#hybrid). | absent: hybrids off |
 | `restore` | How gently a full restore treats the network. See [Restore](#restore). | not written; throttled, with history |
 | `autostart.restore` | Start the restore engine (`activerestore`) beside the node. It repairs streams the node missed. Leave it `true`. | `true` |
@@ -126,6 +126,8 @@ All of these are off unless you turn them on.
 | `security.namespace.<namespace>.policy.allowLocalhost` | `true` lets contracts of that namespace connect to this machine (localhost, `127.x`, `::1`) on ports other than the storage's, and write such a URL in their source. From build 50600 a contract is otherwise refused those connections and the deploy scan refuses the URL. It never opens the storage port: the always-refused list under `security.contractEgress.storage` still applies. Only the value `true` counts. | not set |
 | `security.namespace.<namespace>.allowHttp` | Hosts that contracts of that namespace may connect to without TLS from build `51360`, for example `["rates.internal:8080"]`. Each entry is the exact host as the contract writes it, with its port when that is not 80: no scheme, path or wildcard. Write the namespace in lower case. It covers every connection without TLS to that host and port, not only `http`. **It must be the same on every node**: it decides what a contract may do, so nodes with different lists vote differently. `check-config` warns of an entry that allows nothing. | not set |
 | `security.maxRequestBytes` | The largest request body the node accepts. | `16777216` (16 MB) |
+| `security.transactionIdCheck` | What a node does from build `51370` with a transaction from another node whose `$umid` is not the one its content gives, or whose time of submission does not fit (see `security.clockDriftMs`). `"log"` writes a warning, at most one line every ten seconds for each reason, and carries on; `"enforce"` votes no. Set `"enforce"` only when every node is at `51370` or later and none logs these lines: see [Moving to build 51370](upgrading.md#moving-to-build-51370). Any other value is read as `"log"`. | `"log"` |
+| `security.clockDriftMs` | How far, in milliseconds, the time another node stamped on a transaction with an `$expire` may be from this node's clock, from build `51370`. A transaction can wait more than a minute on its entry node, so keep it at `120000` or more, and higher when `queue_retry` or `AL_QUEUE_MAX_WAIT_MS` is raised, since both let one wait longer. `check-config` warns below `120000` and above `900000`. Keep the nodes' clocks synchronised. | `300000` |
 | `security.trustedProxies` | Addresses of proxies allowed to name the client address with a PROXY protocol header, for example `["10.0.0.2"]`. From any other address the header is ignored and the connection's own address is used for the neighbour and loopback checks. See [Security](security.md). | `[]` |
 | `security.adminToken` | When set, the routes this node answers for its own machine (`/a/hybrid/*`, `GET /a/admin-reload` from loopback, the loopback detail of `/a/status` and `/a/locks`) also need header `X-Activeledger-Admin` with this value, so a reverse proxy on the same machine does not open them. Use letters and digits only. The `activeledger hybrid` and `reload` commands send it from `config.json`. Required for `/a/hybrid/*` and `/a/admin-reload` when `security.trustedProxies` is not empty, and for every route listed when the request carries a proxy header (PROXY protocol, `Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Real-IP`, `X-Client-IP`, `True-Client-IP`, `CF-Connecting-IP`, `Via`): unset, those routes then answer 403, with a message naming this setting to a caller on this machine. Set it whenever any proxy or tunnel fronts the node. See [Security](security.md#which-addresses-may-talk-to-a-node). | not set |
 | `security.deploy.allowlist` | List of identity stream ids. When set, only those identities may claim a namespace or deploy a contract. | not set |
@@ -251,7 +253,7 @@ Three nodes, embedded storage. This is what each node's file looks like before a
   "configVersion": 1,
   "host": "10.0.0.11:5260",
   "chain": { "id": 1 },
-  "build": 51360,
+  "build": 51370,
   "debug": false,
   "remote": false,
   "p2pStream": true,

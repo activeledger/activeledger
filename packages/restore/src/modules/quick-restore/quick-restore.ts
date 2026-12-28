@@ -36,7 +36,7 @@ import {
 import { Helper } from "../helper/helper";
 import { Contract } from "../contract/contract";
 import { Throttle } from "../helper/throttle";
-import { SyncContext, walkUmidHistory, bulkWriteFailed } from "@activeledger/activesync";
+import { SyncContext, idCheckMode, walkUmidHistory, bulkWriteFailed } from "@activeledger/activesync";
 import { ActiveOptions } from "@activeledger/activeoptions";
 import { ActiveCrypto } from "@activeledger/activecrypto";
 
@@ -217,6 +217,10 @@ export class QuickRestore {
       continuePastHeld: true,
       // The same bar SPI and the state pass use, unless the config sets one
       minAgree: Number.isFinite(given.minAgree) ? given.minAgree : Helper.votesNeeded(),
+      idCheck: idCheckMode(
+        ActiveOptions.get<number>("build", 0),
+        ActiveOptions.get<any>("security", {})
+      ),
     };
     const throttle = Throttle.fromConfig(
       section,

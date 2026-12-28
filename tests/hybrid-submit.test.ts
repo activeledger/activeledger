@@ -299,6 +299,23 @@ describe("Hybrid POST /: Submitter", () => {
     }
   });
 
+  it("drops $attempt too from the level a supernode does", async () => {
+    const before = ActiveOptions.get<number>("build", 0);
+    try {
+      for (const build of [51370, 51369]) {
+        ActiveOptions.set("build", build);
+        const sn = upstream(async () => ({ ok: 1 }));
+        const t: any = tx();
+        await make({}, [sn]).submit({ ...t, $attempt: 7 });
+        expect("$attempt" in sn.got[0], String(build)).to.equal(build < 51370);
+        expect("$attempt" in dryRuns[dryRuns.length - 1], String(build)).to.equal(build < 51370);
+        expect(ActiveCrypto.verifyDigest(pem, "secp256k1", computeUmid(t), sn.got[0].$relay.sig)).to.equal(true);
+      }
+    } finally {
+      ActiveOptions.set("build", before);
+    }
+  });
+
   it("yes: attaches $relay {key, sig over $umid} and returns the answer unchanged", async () => {
     const answer = { $umid: "abc", $summary: { total: 1, vote: 1, commit: 1 }, $streams: { new: [], updated: [] } };
     const sn = upstream(async () => answer);

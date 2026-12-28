@@ -30,6 +30,8 @@ import {
 import { ActiveLogger } from "@activeledger/activelogger";
 import { ErrorCodes } from "./error-codes.enum";
 import { ActiveCrypto } from "@activeledger/activecrypto";
+import { ActiveOptions } from "@activeledger/activeoptions";
+import { answersForId, idCheckMode } from "@activeledger/activesync";
 
 const REMOVE_CACHE_TIMER = 5 * 60 * 1000;
 
@@ -196,23 +198,30 @@ export class Interagent {
         const umids: any = {};
 
         // Only the document asked for counts
-        for (let i = responses.length; i--; ) {
-          const response = responses[i] as any;
-          if (
-            response?.umid?.$umid === changeDoc.umid &&
-            response._id === `${changeDoc.umid}:umid`
-          ) {
-            const hash = ActiveCrypto.Hash.getHash(
-              ActiveCrypto.canonicalJson(response)
-            );
-            if (!umids[hash]) {
-              umids[hash] = {
-                count: 1,
-                doc: response,
-              };
-            } else {
-              umids[hash].count++;
-            }
+        const answers = answersForId(
+          (responses as any[]).filter(
+            (response) =>
+              response?.umid?.$umid === changeDoc.umid &&
+              response._id === `${changeDoc.umid}:umid`
+          ),
+          changeDoc.umid,
+          idCheckMode(
+            ActiveOptions.get<number>("build", 0),
+            ActiveOptions.get<any>("security", {})
+          )
+        );
+        for (let i = answers.length; i--; ) {
+          const response = answers[i];
+          const hash = ActiveCrypto.Hash.getHash(
+            ActiveCrypto.canonicalJson(response)
+          );
+          if (!umids[hash]) {
+            umids[hash] = {
+              count: 1,
+              doc: response,
+            };
+          } else {
+            umids[hash].count++;
           }
         }
 

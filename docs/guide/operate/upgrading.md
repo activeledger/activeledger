@@ -1,6 +1,6 @@
 # Upgrading
 
-What changes for a running network when its nodes move to a newer release: 5.12.x and 5.13.x, then 5.14 to 5.16, then 5.17.0, then 5.18.0 (build `51350`), then 5.20.0 (build `51360`). Builds and the order to upgrade nodes in are in [How many nodes, consensus, builds and upgrades](nodes.md).
+What changes for a running network when its nodes move to a newer release: 5.12.x and 5.13.x, then 5.14 to 5.16, then 5.17.0, then 5.18.0 (build `51350`), then 5.20.0 (build `51360`), then build `51370`. Builds and the order to upgrade nodes in are in [How many nodes, consensus, builds and upgrades](nodes.md).
 
 ## Moving from 5.13 to 5.16
 
@@ -102,6 +102,32 @@ Some cases to know before raising the level:
 While some nodes are at `51360` and others are not, they answer such a call differently, so make these changes before raising the level and keep the time between the first node and the last short.
 
 **Going back.** Set the previous `build` on every node, close together. Stored data needs no change: documents kept under a label are used again.
+
+## Moving to build 51370
+
+This level comes with the release after 5.20.2. A node on that release left at an earlier build behaves as 5.20.2 at that build, so nodes on both work together while every `build` stays below `51370`. New installs start at `51370`, with the check at `"log"`. A new node for a network that is still lower must be given the network's `build` before it starts.
+
+From `51370`:
+
+- **Nodes check the id of a transaction.** `$umid` is worked out from the transaction in a way every node can repeat. A node that gets a transaction from another node works the id out again and compares. For a transaction with an `$expire` it also checks that it was submitted before its `$expire`, and at a time near its own clock (`security.clockDriftMs`, five minutes unless set). A transaction that takes a while to reach a node is not refused for an `$expire` that passed on the way.
+- **An `$expire` has to be a date**: an ISO 8601 string or a number of milliseconds, as before. Anything else is answered `Invalid $expire : <value> is not a date`.
+- **`security.transactionIdCheck` says what happens to one that does not match.** `"log"`, the default, writes a line that starts with `Transaction id check:`, at most one every ten seconds for each reason, and the transaction goes on as before. With `"enforce"` the node votes no and keeps no record of it; in territorial mode it still passes it on to the next node. It also votes no, with `Transaction Exists`, to one it knows as committed under another of its ids. Give a transaction an `$expire` to have it recognised until then.
+- **The `$umid` of some transactions is made another way.** With an `$expire` it is the hash of `$tx`, as from `51103`. Without one it is made from `$tx`, `$sigs` and the time the entry node stamped. A transaction its entry node resends, or one sent again with other signatures while the first copy is being answered, gets an id made from its first one, and its `:umid` document holds `$replaces` (the first id) and `$attempt`.
+- **Transaction documents a node fetches** in the catch-up or a restore are compared too. With `"enforce"`, a document whose id matches its content is preferred. One from before the level was raised cannot be compared, and is still taken; when two or more nodes answer with such a document, two must give the same transaction.
+- **Contract data is read by the contract's id.** A contract that reads a data document directly (`getAnyStreamReadOnly`, `$r`, or a stream named in `$i` or `$o`) names it `<contract id>:data`. Any other name before `:data` is refused with `Contract data is read by the contract's id: use <contract id>:data`.
+
+Clients and SDKs need no change, nor do contracts, unless one reads contract data by a name that is not an id: change that name to the contract's id before you raise the level. [Hybrids](#hybrids) run at the build of the nodes they follow, so there is nothing to raise on them. An id is still 64 hexadecimal characters, and the ids already on the ledger stay as they are.
+
+1. Upgrade every node, and every hybrid, to a release with this level, one at a time, keeping `build` as it is.
+2. Check that the clocks of all nodes are synchronised (NTP).
+3. Leave `security.transactionIdCheck` out, or at `"log"`. In a quiet period, raise `build` to `51370` on every node, close together, by a restart or [a reload](nodes.md#upgrading-the-network). A network below `51360` does what [Moving to build 51360](#moving-to-build-51360) asks first. Then check `/a/status` on every node: `build` is `51370`, and so is that of every neighbour.
+4. While some nodes are still below `51370`, the raised ones log transactions that enter at the others. That is expected, and ends once all are raised. A transaction its entry node resends in that time is stored with `$replaces` and `$attempt` on the raised nodes only, so its document differs between nodes: the streams do not, and that is why to raise in a quiet period.
+5. **Read the logs.** Run the network as usual for some days, including any restart, restore and busy period, and search the log of every node for `Transaction id check:`. Apart from the one kind named below, there should be no such line after the last node was raised. A line that names the time (`its $datetime is more than ...`) means that a clock is off. A line that ends `it was committed as <umid>` means that an entry node sent a transaction again after it had been committed, which can happen when many clients write one stream at once: the transaction is on the ledger under that id, and with `"enforce"` this node answers `Transaction Exists`. For any other line, find out what the node it names runs before you go on.
+6. Set `"transactionIdCheck": "enforce"` in the `security` section on every node, close together, by a restart or a reload. In a network that is asserted the `security` section is read from the ledger, so set it there: change it in the config file and [assert the network](../first-network.md) again. `activeledger check-config` warns of a value that does nothing.
+
+**Do not set `"enforce"` while a node is below `51370`.** The others would not take the transactions without an `$expire` that enter there. For the same reason a node that joins later must have the network's `build` before it starts.
+
+**Going back.** Set `transactionIdCheck` back to `"log"` on every node first, then the previous `build`, close together. Stored data needs no change.
 
 ## Networks below build 51103
 

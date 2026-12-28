@@ -60,6 +60,8 @@ export interface LedgerEntry {
   $spiRetry?:boolean
   /** The first id this transaction had, when its node gave it a new one while repairing its own streams. Set only by the entry node */
   $replaces?: string;
+  /** Which id after the first this is, with $replaces: 0 for one sent again with other signatures, 1 and up for a resend. Set only by the entry node, from build 51370 */
+  $attempt?: number;
   $$noreply?: boolean;
   $$labelOrKey?: string[]; // Need to move elsewhere as this will be sent with rightKnocks (or reduce right)
 }

@@ -32,6 +32,7 @@ import {
   ActiveClone,
 } from "@activeledger/activeoptions";
 import { clientAddress, normaliseAddress } from "@activeledger/activeutilities";
+import { IdCheckMode, idCheckMode } from "@activeledger/activesync";
 import { ActiveProtocol } from "@activeledger/activeprotocol";
 import { ActiveCrypto } from "@activeledger/activecrypto";
 import { ActiveLogger, ActiveTiming } from "@activeledger/activelogger";
@@ -68,6 +69,7 @@ import { reportedUpdatedStreams } from "./updatedstreams";
 import { changedNodes, nodeSignature } from "./nodedelta";
 import { releaseHoldMs, releaseStubMs, releaseTailMs } from "./releasetimes";
 import { voteOnlyRecord } from "./voteonly";
+import { RecentCommits } from "./recentcommits";
 import * as process from "process";
 import {
   App,
@@ -93,6 +95,13 @@ const RR_SLOW_MS = 1000;
 // How long a transaction with an $expire is held, just after a start, for the list of resent
 // transactions to be read before it is told to try again (normally a few milliseconds).
 const RESENT_LOAD_WAIT_MS = 5 * 1000;
+// How much longer than its $expire and the clock difference allowed a `resent:` row is kept
+const RESENT_MARGIN_MS = 60 * 1000;
+// How long a `resent:` row is kept when the $expire is not a date. No node takes one from a client
+// from build 51370, so this is for one from a node below it, or taken from another with the check at "log"
+const NO_DATE_NOTE_MS = 24 * 60 * 60 * 1000;
+// The storage saying a document is not there, not that it could not be read
+const isMissing = (doc: any): boolean => doc?.notFound === true || doc?.error === "not_found";
 
 /**
  * A number from an environment setting. Unset or empty gives the default; a
@@ -139,7 +148,7 @@ const KILL_PROC_SHUTDOWN = 2.5 * 1000;
 // well inside the 60s broadcast timeouts.
 const QUEUE_MAX_WAIT_MS = envNumber("AL_QUEUE_MAX_WAIT_MS", 7_000);
 
-// Passing on a transaction this node gave up waiting for, see askNextInRing().
+// Passing on a transaction this node does not run, see askNextInRing().
 // The time is longer than a connection attempt takes to fail (10 s)
 const RING_ATTEMPTS = 3;
 const RING_RETRY_WITHIN_MS = 30_000;
@@ -722,6 +731,16 @@ export class Host extends Home {
     ActiveLogger.info("Catch-up on");
   }
 
+  /**
+   * Whether a node's error says that it holds the transaction under another of
+   * its ids (committedAs, committedMeanwhile). The others may commit this one,
+   * so it calls for the same self repair check as a position error.
+   */
+  public static heldUnderAnotherId(error: string, umid: string): boolean {
+    const id = /^Transaction Exists : ([0-9a-f]{64})$/.exec(error)?.[1];
+    return id !== undefined && id !== umid;
+  }
+
   /** Transactions the self repair check was already started for (umid, when), so each runs it once */
   private spiStarted = new Map<string, number>();
 
@@ -746,7 +765,8 @@ export class Host extends Home {
     if (
       typeof error !== "string" ||
       (error.indexOf("Position Incorrect") === -1 &&
-        error.indexOf("Stream(s) not found") === -1)
+        error.indexOf("Stream(s) not found") === -1 &&
+        !Host.heldUnderAnotherId(error, entry.$umid))
     ) {
       return;
     }
@@ -777,7 +797,7 @@ export class Host extends Home {
   public readonly txCounters = new TxCounters();
 
   /** An $expire in ms, or NaN when there is none or it is not a string or number */
-  private static expireMs(expire: unknown): number {
+  public static expireMs(expire: unknown): number {
     return expire && (typeof expire === "string" || typeof expire === "number")
       ? new Date(expire).getTime()
       : NaN;
@@ -976,6 +996,29 @@ export class Host extends Home {
           }
         }
 
+        // Before a record is made (or replaced) for another node's transaction:
+        // the id is the one of this content
+        if (internal && entry.$tx && (forceRestart || !this.processPending[entry.$umid])) {
+          const refused = Host.prototype.checkTransactionId.call(this, entry, forceRestart);
+          if (refused) {
+            const no = { vote: false, commit: false, error: refused };
+            let data: any = { ok: true };
+            if (entry.$broadcast) {
+              // The node that asked for a vote gets this node's no
+              if (replyRecipients) {
+                this.neighbourhood
+                  .get(replyRecipients[0])
+                  .knock("init", { $umid: entry.$umid, $broadcast: true, $nodes: { [this.reference]: no }, $$noreply: true }, false, 0, true)
+                  .catch(() => undefined);
+              }
+            } else {
+              // On the ring the sender takes the votes from the answer
+              data = await Host.prototype.passOn.call(this, entry, no);
+            }
+            return resolve({ status: 200, data, dontRelease: true });
+          }
+        }
+
         if (forceRestart && this.processPending[entry.$umid]) {
           this.destroy(entry.$umid, true);
           delete this.processPending[entry.$umid];
@@ -1124,7 +1167,9 @@ export class Host extends Home {
           };
           // Need to check it doesn't exist
           // If this was the entry node it already chhecked so filter
-          if (entry.$tx.$expire && remoteAddr !== this.host) {
+          // (from TransactionId.DERIVED_BUILD committedAs() below asks it for other nodes' entries)
+          const byId = internal && !!idCheckMode(ActiveOptions.get<number>("build", 0), undefined);
+          if (!byId && entry.$tx.$expire && remoteAddr !== this.host) {
             if (await this.dbConnection.exists(`${entry.$umid}:umid`)) {
               if (entry.$nodes) {
                 entry.$nodes[this.reference] = {
@@ -1145,6 +1190,23 @@ export class Host extends Home {
                 status: 200,
                 data: entry,
               });
+            }
+          }
+
+          // The same transaction, under this id or another of its ids: looked up for
+          // every entry from another node that has an $expire, or that says which id
+          // it replaces. No other can have come before
+          if (byId && (entry.$replaces || entry.$tx.$expire)) {
+            const error = await Host.prototype.committedAs.call(this, entry);
+            if (error) {
+              const no = { vote: false, commit: false, error };
+              if (!entry.$broadcast) {
+                const data = await Host.prototype.passOn.call(this, entry, no);
+                return this.processPending[entry.$umid].resolve({ status: 200, data });
+              }
+              entry.$nodes = { ...entry.$nodes, [this.reference]: no };
+              if (!entry.$$noreply) this.broadcast(entry.$umid, false, true, replyRecipients);
+              return this.processPending[entry.$umid].resolve({ status: 200, data: entry });
             }
           }
 
@@ -1177,6 +1239,205 @@ export class Host extends Home {
         reject(error);
       }
     });
+  }
+
+  /** How far a transaction's $datetime may be from this node's clock unless security.clockDriftMs says */
+  public static readonly CLOCK_DRIFT_MS = 300_000;
+
+  /** For each reason, one log line per this long for transactions that do not pass checkTransactionId, with how many there were */
+  private static readonly ID_LOG_EVERY_MS = 10_000;
+  private idLogged?: Map<string, { at: number; more: number }>;
+
+  /** What another node sent, short enough for a log line */
+  private static brief(value: unknown): string {
+    return typeof value === "string" ? value.slice(0, 64).replace(/[^\x20-\x7e]/g, "?") : `(${typeof value})`;
+  }
+
+  private static clockDriftMs(security: any): number {
+    const drift = security?.clockDriftMs;
+    return typeof drift === "number" && drift > 0 ? drift : Host.CLOCK_DRIFT_MS;
+  }
+
+  /**
+   * Does the database hold this umid document? Unlike exists(), throws when that
+   * could not be read: only the storage saying it is not there is a no.
+   */
+  private static async isStored(db: Pick<ActiveDSConnect, "get">, umid: string): Promise<boolean> {
+    const doc = await db.get(`${umid}:umid`).catch(() => null);
+    if (doc?._id) return true;
+    if (isMissing(doc)) return false;
+    throw new Error("could not read whether it was committed");
+  }
+
+  /**
+   * Is a transaction from another node under the id of its content, and was it
+   * submitted before its $expire and at about this time? From
+   * TransactionId.DERIVED_BUILD, by `security.transactionIdCheck`.
+   *
+   * A transaction can wait on its entry node (for a lock, or while it is
+   * resent), so its $expire is held against the time it was submitted, never
+   * against this node's clock.
+   *
+   * @private
+   * @param {ActiveDefinitions.LedgerEntry} entry
+   * @param {boolean} restart It has been here already, only its id is checked
+   * @returns {string | undefined} why it is refused, only when set to "enforce"
+   */
+  private checkTransactionId(entry: ActiveDefinitions.LedgerEntry, restart: boolean): string | undefined {
+    const security = ActiveOptions.get<any>("security", {});
+    const mode = idCheckMode(ActiveOptions.get<number>("build", 0), security);
+    if (!mode) return undefined;
+
+    let problem = ActiveCrypto.TransactionId.problem(entry);
+    if (!problem && !restart && entry.$tx.$expire) {
+      const submitted = new Date(entry.$datetime).getTime();
+      const drift = Host.clockDriftMs(security);
+      const expires = Host.expireMs(entry.$tx.$expire);
+      if (!Number.isFinite(expires)) {
+        problem = "its $expire is not a date";
+      } else if (expires <= submitted) {
+        problem = "it was submitted after its $expire";
+      } else if (!(Math.abs(Date.now() - submitted) <= drift)) {
+        problem = `its $datetime is more than ${drift} ms from this node's clock`;
+      }
+    }
+    return problem ? this.idRefusal(entry, mode, problem) : undefined;
+  }
+
+  /**
+   * Logs a transaction that does not pass the check, and gives the reason to
+   * refuse it with when it is to be refused.
+   *
+   * @private
+   */
+  private idRefusal(entry: ActiveDefinitions.LedgerEntry, mode: IdCheckMode, problem: string): string | undefined {
+    const now = Date.now();
+    const reason = problem.replace(/[0-9a-f]{40,}/g, "");
+    const logged = (this.idLogged ??= new Map());
+    const last = logged.get(reason);
+    if (!last || now - last.at >= Host.ID_LOG_EVERY_MS) {
+      const more = last?.more ? ` (${last.more} more since the last such line)` : "";
+      ActiveLogger.warn(
+        `Transaction id check: ${Host.brief(entry.$umid)} from ${Host.brief(entry.$origin)} ${mode === "enforce" ? "refused" : "would be refused"}, ${problem}${more}`
+      );
+      logged.set(reason, { at: now, more: 0 });
+    } else {
+      last.more++;
+    }
+    return mode === "enforce" ? `Transaction id not accepted, ${problem}` : undefined;
+  }
+
+  /**
+   * Why a transaction from another node is not taken when this node holds it
+   * committed under this id, or another of its ids: its first one ($replaces), or
+   * one it was resent under. A resend that did not commit does not count. When this
+   * node cannot read what it holds it does not vote yes. With
+   * security.transactionIdCheck "log" all but the first (as below the level) is
+   * only logged.
+   *
+   * @private
+   * @param {ActiveDefinitions.LedgerEntry} entry
+   * @returns {Promise<string | undefined>}
+   */
+  private async committedAs(entry: ActiveDefinitions.LedgerEntry): Promise<string | undefined> {
+    const mode = idCheckMode(ActiveOptions.get<number>("build", 0), ActiveOptions.get<any>("security", {}));
+    if (!mode) return undefined;
+    const seen = new Set<string>();
+    let id: string | undefined = entry.$replaces ?? entry.$umid;
+    try {
+      // Its own id first, as below the level: with an $expire it can come again
+      if (entry.$tx.$expire && (await Host.isStored(this.dbConnection, entry.$umid))) {
+        return `Transaction Exists : ${entry.$umid}`;
+      }
+      // The entry node notes each resend from the one before it, so there can be several
+      while (id) {
+        if (id !== entry.$umid && (await Host.isStored(this.dbConnection, id))) {
+          return this.idRefusal(entry, mode, `it was committed as ${id}`) && `Transaction Exists : ${id}`;
+        }
+        seen.add(id);
+        id = await this.resentAs(id);
+        if (id && seen.has(id)) id = undefined;
+      }
+    } catch (error) {
+      return this.idRefusal(entry, mode, (error as Error)?.message ?? String(error));
+    }
+    return undefined;
+  }
+
+  /**
+   * On the ring a node that does not take a transaction still passes it on with
+   * its no, so the nodes after it are asked too. Gives the answer for the sender.
+   *
+   * @private
+   */
+  private async passOn(entry: ActiveDefinitions.LedgerEntry, no: any): Promise<any> {
+    entry.$nodes = { ...entry.$nodes, [this.reference]: no };
+    // To the end of the ring, or to a node that has answered
+    if (!Home.right || entry.$nodes[Home.right.reference]) return entry;
+    return Host.prototype.ringAnswer.call(this, entry, await Host.prototype.askNextInRing.call(this, entry));
+  }
+
+  private recentCommitsHeld?: { short: RecentCommits; long: RecentCommits };
+  /** One with another id than its first is held longer: without an $expire nothing else ties its resends together */
+  private get recentCommits(): { short: RecentCommits; long: RecentCommits } {
+    return (this.recentCommitsHeld ??= {
+      short: new RecentCommits(Math.max(30_000, QUEUE_MAX_WAIT_MS + 10_000), 100_000),
+      long: new RecentCommits(15 * 60_000, 10_000),
+    });
+  }
+
+  /**
+   * Notes under which id this node has just committed (or adopted) a
+   * transaction. At every build, so it is there when the level is raised.
+   *
+   * @param {ActiveDefinitions.LedgerEntry} entry
+   */
+  public noteCommitted(entry: ActiveDefinitions.LedgerEntry): void {
+    let first = entry.$umid;
+    if (entry.$replaces) {
+      const derived = ActiveOptions.get<number>("build", 0) >= ActiveCrypto.TransactionId.DERIVED_BUILD;
+      if (derived ? !ActiveCrypto.TransactionId.problem(entry) : this.firstIdHolds(entry)) first = entry.$replaces;
+    }
+    const waitingSince = Math.min(
+      this.busyLocksQueue?.internal[0]?.queuedAt ?? Infinity,
+      this.busyLocksQueue?.external[0]?.queuedAt ?? Infinity
+    );
+    this.recentCommits[entry.$replaces ? "long" : "short"].note(first, entry.$umid, waitingSince);
+  }
+
+  /**
+   * Looks at what this node has just committed once a transaction has its
+   * locks: it may have been committed under another of its ids while this one
+   * waited. Answers for it, and says so, when it is not to run.
+   *
+   * @private
+   * @param {ActiveDefinitions.LedgerEntry} v A transaction that has just taken its locks
+   * @returns {boolean} true when it was answered here
+   */
+  private committedMeanwhile(v: ActiveDefinitions.LedgerEntry): boolean {
+    const first = v.$replaces ?? v.$umid;
+    const id = this.recentCommits.long.get(first) ?? this.recentCommits.short.get(first);
+    if (!id || id === v.$umid) return false;
+    const mode = idCheckMode(ActiveOptions.get<number>("build", 0), ActiveOptions.get<any>("security", {}));
+    if (!mode || !this.idRefusal(v, mode, `it was committed as ${id}`)) return false;
+
+    const streams = v.$$labelOrKey || [];
+    Locker.release(streams, v.$umid);
+    // For the next one waiting for them, as in release()
+    setImmediate(() => this.handOff(streams));
+    this.scheduleQueueRecheck(QUEUE_RECHECK_MS);
+
+    const pending = this.processPending[v.$umid];
+    const no = { vote: false, commit: false, error: `Transaction Exists : ${id}` };
+    if (v.$broadcast) {
+      pending.entry.$nodes = { ...pending.entry.$nodes, [this.reference]: no };
+      this.broadcast(v.$umid, false, true);
+      this.spiFromOwnFailure(pending.entry);
+      pending.resolve({ status: 200, data: pending.entry });
+    } else {
+      void this.passOn(pending.entry, no).then((data) => pending.resolve({ status: 200, data }));
+    }
+    return true;
   }
 
   /** Peers already reported for a PROXY header that was not used */
@@ -2122,9 +2383,12 @@ export class Host extends Home {
           if (!pending) return; // Fail safe, May happen when process being closed
           this.txCounters.note("committed");
           this.noteStored(pending.entry.$umid, pending.entry.$tx?.$expire);
+          // Only a commit of its own: "commited" is also how a no is reported
+          const own = pending.entry.$nodes?.[this.reference];
+          if (own?.commit === true && !own.error) this.noteCommitted(pending.entry);
           // Under its first id too, on every node that commits it
           if (pending.entry.$replaces && this.firstIdHolds(pending.entry)) {
-            this.rememberResent(pending.entry.$replaces, pending.entry.$umid, pending.entry.$tx?.$expire);
+            this.rememberResent(pending.entry.$replaces, pending.entry.$umid, pending.entry.$tx?.$expire, true);
           }
           // A node that voted no on a position error still reports "commited"
           // here (Process.failed), with its error on its own entry
@@ -2781,6 +3045,8 @@ export class Host extends Home {
       !behindQueued &&
       Locker.hold(v.$$labelOrKey, v.$umid)
     ) {
+      if (this.committedMeanwhile(v)) return true;
+
       // Get next process from the array
       const robin = this.getRobin();
       // Make sure we have the response object
@@ -3161,34 +3427,54 @@ export class Host extends Home {
    * $expire is recorded, since without one the node stamps the time into the
    * umid and the same bytes can never produce it again.
    *
+   * From TransactionId.DERIVED_BUILD other nodes' transactions are looked up here
+   * too (committedAs), and those are taken for as long after their $expire as the
+   * clocks may differ, so the row is kept that much longer. From that level the id
+   * that committed also takes the place of a resend noted before it.
+   *
    * @param {string} replaced The umid being given up
    * @param {string} replacement The umid the transaction is resent under
    * @param {unknown} expire The transaction's $expire
+   * @param {boolean} committed This node committed it as `replacement`
    */
-  public rememberResent(replaced: string, replacement: string, expire: unknown): void {
-    const until = Host.expireMs(expire);
+  public rememberResent(replaced: string, replacement: string, expire: unknown, committed = false): void {
+    const derived = ActiveOptions.get<number>("build", 0) >= ActiveCrypto.TransactionId.DERIVED_BUILD;
+    const settles = committed && derived;
+    let expires = Host.expireMs(expire);
+    // One that is not a date never passes, see NO_DATE_NOTE_MS
+    if (derived && expire && !Number.isFinite(expires)) expires = Date.now() + NO_DATE_NOTE_MS;
+    const until =
+      expires + (derived ? Host.clockDriftMs(ActiveOptions.get<any>("security", {})) + RESENT_MARGIN_MS : 0);
     if (!Number.isFinite(until) || until <= Date.now()) return;
     // Noted once: the entry node notes it when it resends and again when it commits
-    if ((this.resentRecorded.get(replaced) ?? 0) > Date.now()) return;
+    if (!settles && (this.resentRecorded.get(replaced) ?? 0) > Date.now()) return;
     this.resentRecorded.set(replaced, until);
     if (this.resentRecorded.size > 1000) {
       for (const [id, end] of this.resentRecorded) if (end <= Date.now()) this.resentRecorded.delete(id);
     }
     this.resentGuardUntil = Math.max(this.resentGuardUntil, until);
     this.resentInFlight.set(replaced, replacement);
+    // Two may be on their way for one id: each ends its own only
+    const written = () => {
+      if (this.resentInFlight.get(replaced) === replacement) this.resentInFlight.delete(replaced);
+    };
+    const _id = `resent:${replaced}`;
+    const conflict = (error: any) => error?.status === 409 || error?.error === "conflict";
     this.dbEventConnection
-      .post({ _id: `resent:${replaced}`, to: replacement, until })
+      .post({ _id, to: replacement, until })
+      .catch(async (error: unknown) => {
+        if (!settles || !conflict(error)) throw error;
+        const row = await this.dbEventConnection.get(_id);
+        if (row?.to !== replacement) await this.dbEventConnection.post({ _id, _rev: row?._rev, to: replacement, until });
+      })
       .then(
-        () => void this.resentInFlight.delete(replaced),
+        written,
         (error: unknown) => {
           // Already there (the entry node notes it when it resends, and again when it commits)
-          if ((error as any)?.status === 409 || (error as any)?.error === "conflict") {
-            this.resentInFlight.delete(replaced);
-            return;
-          }
+          if (!settles && conflict(error)) return written();
           // The row did not get written, so memory is all there is: keep it until the transaction expires
           ActiveLogger.error({ replaced, error }, "Could not record a resent transaction; refusing a repost from memory only");
-          setTimeout(() => this.resentInFlight.delete(replaced), Math.max(0, until - Date.now())).unref();
+          setTimeout(written, Math.max(0, until - Date.now())).unref();
         }
       );
     this.startResentHousekeeping();
@@ -3213,7 +3499,9 @@ export class Host extends Home {
     const row = await this.dbEventConnection.get(`resent:${umid}`).catch(() => null);
     // An answer that is not a row is a definite "not resent". No answer at all (the
     // call failed) is not: while a resend is live it must not be taken as one
-    if (row === null || row === undefined) throw new Error("could not check whether the transaction was resent");
+    const failed =
+      ActiveOptions.get<number>("build", 0) >= ActiveCrypto.TransactionId.DERIVED_BUILD && !row?._id && !isMissing(row);
+    if (row === null || row === undefined || failed) throw new Error("could not check whether the transaction was resent");
     return typeof row.to === "string" && Number(row.until) > Date.now() ? row.to : undefined;
   }
 
@@ -3260,6 +3548,8 @@ export class Host extends Home {
    */
   public async refreshResentGuard(retryLater = true): Promise<boolean> {
     let latest = 0;
+    const before = this.resentGuardUntil;
+    const writing = this.resentInFlight.size > 0;
     try {
       const list = await this.dbEventConnection.allDocs({ startkey: "resent:", endkey: "resent:x", include_docs: true });
       if (!list || !Array.isArray(list.rows)) throw new Error("no answer");
@@ -3278,7 +3568,9 @@ export class Host extends Home {
       }
       return false;
     }
-    this.resentGuardUntil = Math.max(latest, this.resentInFlight.size ? this.resentGuardUntil : 0);
+    // One noted, or still being written, while the list was read may not be in it
+    const noted = writing || this.resentInFlight.size > 0 || this.resentGuardUntil !== before;
+    this.resentGuardUntil = Math.max(latest, noted ? this.resentGuardUntil : 0);
     this.resentLoaded = true;
     // Housekeeping only exists where there is something to look after
     if (latest > 0) this.startResentHousekeeping();
@@ -3409,8 +3701,8 @@ export class Host extends Home {
   private lastQueueScan = 0;
 
   /**
-   * Passes a transaction this node gave up waiting for on to the next node in the
-   * ring, and gives that node's answer. As a request (init-legacy, as in Process),
+   * Passes a transaction this node gave up waiting for, or does not take, on to the
+   * next node in the ring, and gives that node's answer. As a request (init-legacy, as in Process),
    * so the answer is waited for: over p2pStream "init" only says that it was sent.
    * One that fails is tried again, like Process.initRightKnock, but not after
    * RING_RETRY_WITHIN_MS: by then the nodes before this one may have stopped waiting.

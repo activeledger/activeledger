@@ -55,6 +55,15 @@ describe("Host.spiFromOwnFailure", () => {
     expect(calls).to.have.length(1);
   });
 
+  it("runs it when the transaction is held under another of its ids, not under the same one", () => {
+    const [id, another] = ["a".repeat(64), "b".repeat(64)];
+    const h = host();
+    h.spiFromOwnFailure(entry({ $umid: id, $nodes: { me: { error: `Transaction Exists : ${id}` } } }));
+    expect(calls).to.have.length(0);
+    h.spiFromOwnFailure(entry({ $umid: id, $nodes: { me: { error: `Transaction Exists : ${another}` } } }));
+    expect(calls).to.have.length(1);
+  });
+
   it("runs it once for a transaction, however many times the failure is reported", () => {
     const h = host();
     h.spiFromOwnFailure(entry());

@@ -2,12 +2,28 @@
 
 ## [Unreleased]
 
+Adds build level `51370`; new nodes start at it. What says "from build `51370`" does not apply below it. To move a running
+network, see [Moving to build 51370](docs/guide/operate/upgrading.md#moving-to-build-51370).
+
 ### Fixed
 - **Territorial mode with `p2pStream` on:** a node that gives up waiting for a stream's lock passes the transaction on to
   the next node and now waits for that node's answer, as it does without `p2pStream`. The entry node gets the votes of
   every node.
+- **`$tx.$expire` applies to every attempt:** the node a transaction is sent to starts each attempt at it before its
+  `$expire`, the first and any after a busy stream or a repair, and answers `Transaction Expired` once the date has
+  passed. An attempt under way at the date can still commit. Transactions without `$expire` are handled as before.
 
 ### Added
+- **From build `51370` a node works out the id of every transaction it receives from another node**, and compares it with
+  the `$umid` it came with, in broadcast, territorial and leader mode. For a transaction with an `$expire` it also
+  compares the time of submission with the `$expire` and with its own clock.
+- From build `51370` an `$expire` has to be a date (an ISO 8601 string or milliseconds). Anything else is answered
+  `Invalid $expire`.
+- **`security.transactionIdCheck`**: `"log"` (the default) writes a line, at most one every ten seconds for each
+  reason, for a transaction that does not match, and runs it as before; `"enforce"` votes no, so a node holds other
+  nodes to the check only once it is set to `"enforce"`. `security.clockDriftMs` (default five minutes) is how
+  far the time of submission may be from the node's clock. `check-config` warns of values that do nothing.
+- With `"enforce"`, the catch-up and `activerestore` prefer a transaction document whose id matches its content.
 - **The dashboard shows which node it is**: in the header, the browser's tab, the sign-in page and every approval. The
   installers write the wizard's node name to `agent.json` as `name`; anyone who can open the page sees it.
   Without one the page shows the host's name, to signed-in owners only.
@@ -32,6 +48,14 @@
   setting says when a change to it is waiting.
 - Connections marks this node with its version and shows the other nodes by name when they have one, and by address to
   owners with the `config` role.
+- **The default `build` is now `51370`** (was `51360`) in the `config.json` generated for a new node. An existing
+  `config.json` is not touched. `security.transactionIdCheck` stays at `"log"`.
+- **From build `51370` a contract reads contract data by the contract's id.** `getAnyStreamReadOnly`, `$r` and a stream
+  in `$i` or `$o` that end in `:data` need the contract's id before it; any other name is refused with an error that
+  says so.
+- **From build `51370` the `$umid` of a transaction without an `$expire`, of one its node resends, and of one sent again
+  with other signatures is made another way**, from what the other nodes receive. With an `$expire` it is the hash of
+  `$tx`, as before. The `:umid` document of the last two holds `$replaces` and `$attempt`. Clients and SDKs need no change.
 - The install wizard asks where you will open the dashboard. For other devices it uses the node's private address with
   HTTPS, where the default was an address only the host could reach. `127.0.0.1` with HTTPS, for a proxy, gives a warning.
 - The install wizard checks each field when you leave it, says what is wrong in a sentence, and shows your answers so

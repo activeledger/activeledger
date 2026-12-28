@@ -1126,6 +1126,11 @@ export class Process extends EventEmitter {
         this.labelOrKey(true);
       }
 
+      // As a contract's own reads (ReadLock.read). A self signed input is a name, not a stream
+      if ([...(this.entry.$selfsign ? [] : this.inputs), ...this.outputs].some((id) => ReadLock.dataWithoutId(id))) {
+        return this.shared.raiseLedgerError(1243, new Error(ReadLock.DATA_NEEDS_ID));
+      }
+
       // Are we checking revisions or setting?
       if (!this.entry.$revs) {
         //this.checkRevs = false;

@@ -8,6 +8,8 @@ import { ActiveProtocol } from "@activeledger/activeprotocol";
 import { VirtualMachine } from "../packages/protocol/src/protocol/vm";
 import { StreamUpdater } from "../packages/protocol/src/protocol/streamUpdater";
 import { Home } from "../packages/network/src/network/home";
+import { Host } from "../packages/network/src/network/host";
+import { TransactionId } from "../packages/crypto/src/crypto/txid";
 
 // The worker Processor lives in a module that starts itself on import: it
 // registers its IPC handler on the global process object. The handler is
@@ -1121,5 +1123,59 @@ describe("Network worker Processor (process.ts)", () => {
       p.emit("broadcast");
       expect(sent).to.deep.equal([]);
     });
+  });
+
+  describe("an answer given after the transaction was written", () => {
+    const { DERIVED_BUILD } = TransactionId;
+    const base: any = {
+      $tx: { $namespace: "ns", $contract: "contractid", $i: {}, $o: { s: { n: 1 } } },
+      $sigs: { s: "sig" },
+      $datetime: "2026-01-01T00:00:00.000Z",
+      $origin: "them",
+      $broadcast: true,
+    };
+    const first = TransactionId.derive(base);
+    const resent: any = { ...base, $replaces: first, $attempt: 1 };
+    resent.$umid = TransactionId.derive(resent);
+
+    for (const [how, fail] of [
+      ["failed()", (p: any) => p.emit("failed", { error: new Error("after the write") })],
+      ["an unhandled rejection", (_p: any) => rejection[first](new Error("after the write"))],
+    ] as const) {
+      it(`${how}: is a no from the worker, and a resend is still voted down by what the database holds`, async () => {
+        const own = { "self-ref": { vote: true, commit: true } };
+        fail(tx({ ...base, $umid: first, $nodes: own }));
+        const said = sent.find((m) => m.data?.umid === first && m.data.nodes)!;
+        expect(said.data.nodes["self-ref"].vote === false || said.data.nodes["self-ref"].error !== undefined).to.equal(true);
+
+        const config = ActiveOptions.fetch(false);
+        const { build, security } = config;
+        try {
+          ActiveOptions.set("build", DERIVED_BUILD);
+          ActiveOptions.set("security", { transactionIdCheck: "enforce" });
+          const queued: any[] = [];
+          const host: any = Object.assign(Object.create(Host.prototype), {
+            reference: "self-ref",
+            host: "1.1.1.1:5260",
+            processPending: { [first]: { entry: { ...base, $umid: first, $nodes: said.data.nodes }, pid: 1, finished: true, responded: true } },
+            processQueue: (e: any) => queued.push(e),
+            dbConnection: { get: async (id: string) => (id === `${first}:umid` ? { _id: id } : { notFound: true }) },
+            resentAs: async () => undefined,
+            release: () => undefined,
+            neighbourhood: { isMember: () => true, checkFirewall: () => true },
+          });
+          void host.pending(resent, "2.2.2.2", true);
+          await new Promise((done) => setImmediate(() => setImmediate(() => setImmediate(done))));
+          expect(resent.$nodes["self-ref"].error).to.equal(`Transaction Exists : ${first}`);
+          expect(queued).to.deep.equal([]);
+        } finally {
+          delete resent.$nodes;
+          for (const [name, value] of Object.entries({ build, security })) {
+            if (value === undefined) delete config[name];
+            else ActiveOptions.set(name, value);
+          }
+        }
+      });
+    }
   });
 });

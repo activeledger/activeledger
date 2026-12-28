@@ -555,6 +555,9 @@ export class Endpoints {
             for (const field of ActiveCrypto.TransactionId.NODE_FIELDS) {
               if (field !== "$relay") delete (tx as any)[field];
             }
+            const derived = ActiveOptions.get<number>("build", 0) >= ActiveCrypto.TransactionId.DERIVED_BUILD;
+            // Not in the list above, which older levels leave as it is
+            if (derived) delete tx.$attempt;
             // Keys starting with $$ are working fields between nodes (the
             // stream lock list, whether a reply is wanted); a node works
             // them out itself for a client's transaction.
@@ -603,6 +606,13 @@ export class Endpoints {
 
             // Check transaction hasn't expired
             if (tx.$tx.$expire) {
+              if (derived && !Number.isFinite(Host.expireMs(tx.$tx.$expire))) {
+                return resolve(
+                  this.successfulFailure(
+                    `Invalid $expire : ${String(tx.$tx.$expire).slice(0, 64)} is not a date`
+                  )
+                );
+              }
               if (new Date(tx.$tx.$expire) <= now) {
                 return resolve(
                   this.successfulFailure(
@@ -674,7 +684,12 @@ export class Endpoints {
                   }
                   if (waiting && Endpoints.refusedForSignature(waiting, host.reference)) {
                     tx.$replaces = tx.$umid;
-                    tx.$umid = ActiveCrypto.Hash.getHash(`${tx.$umid}:${JSON.stringify(tx.$sigs)}`);
+                    if (derived) {
+                      tx.$attempt = 0;
+                      tx.$umid = ActiveCrypto.TransactionId.again(tx.$replaces, tx);
+                    } else {
+                      tx.$umid = ActiveCrypto.Hash.getHash(`${tx.$umid}:${JSON.stringify(tx.$sigs)}`);
+                    }
                   }
                 }
 
@@ -685,7 +700,9 @@ export class Endpoints {
               // Set Date
               tx.$datetime = now;
               // Set Umid
-              tx.$umid = ActiveCrypto.Hash.getHash(JSON.stringify(tx));
+              tx.$umid = derived
+                ? ActiveCrypto.TransactionId.derive(tx)
+                : ActiveCrypto.Hash.getHash(JSON.stringify(tx));
             }
 
             // Make sure $sigs exists
@@ -745,7 +762,9 @@ export class Endpoints {
             // writes the same :umid doc. Dropped when invalid; the client
             // is not told.
             if (relay !== undefined) {
-              const verified = await Endpoints.verifyRelay(db, relay, tx.$umid);
+              // The hybrid signed the id it knows the transaction by, its first one
+              const signed = (derived && tx.$replaces) || tx.$umid;
+              const verified = await Endpoints.verifyRelay(db, relay, signed);
               if (verified) tx.$relay = verified;
             }
 
@@ -797,6 +816,10 @@ export class Endpoints {
               initTx: ActiveDefinitions.LedgerEntry,
               counter = 0
             ) => {
+              // Every attempt, the first and each one after it, starts before $expire
+              if (initTx.$tx.$expire && new Date(initTx.$tx.$expire) <= new Date()) {
+                return resolve(this.successfulFailure(`Transaction Expired : ${initTx.$tx.$expire}`));
+              }
               Endpoints.DirectInternalInitalise(host, initTx, leaderOwner)
                 .then(async (response: any) => {
                   // A transaction forwarded to another node (territorial, or the
@@ -2275,7 +2298,8 @@ export class Endpoints {
               const spi404Error =
                 ledger.data.$nodes[Home.reference].error.indexOf(
                   "Stream(s) not found"
-                ) !== -1;
+                ) !== -1 ||
+                Host.heldUnderAnotherId(ledger.data.$nodes[Home.reference].error, tx.$umid);
 
               if (spiError || spi404Error) {
                 // Now we know it needed rewriting stop next checks
@@ -3547,8 +3571,20 @@ export class Endpoints {
       },
       walkLimit: Endpoints.UMID_WALK_LIMIT,
       hopDelayMs: Endpoints.UMID_WALK_HOP_DELAY_MS,
+      idCheck: Sync.idCheckMode(
+        ActiveOptions.get<number>("build", 0),
+        ActiveOptions.get<any>("security", {})
+      ),
       // A transaction adopted this way is as committed as any other
-      onAdopted: (_umid, doc) => host.noteStored?.(_umid, doc?.umid?.$tx?.$expire),
+      onAdopted: (_umid, doc) => {
+        const tx = doc?.umid;
+        host.noteStored?.(_umid, tx?.$tx?.$expire);
+        if (tx?.$tx) host.noteCommitted?.(tx);
+        // Only from TransactionId.DERIVED_BUILD does a document hold $attempt. Under its first id too, as when it is committed
+        if (tx?.$attempt !== undefined && !ActiveCrypto.TransactionId.problem(tx)) {
+          host.rememberResent?.(tx.$replaces, _umid, tx.$tx?.$expire, true);
+        }
+      },
     };
   }
 
@@ -4251,8 +4287,9 @@ export class Endpoints {
    */
   /**
    * Gives a transaction that is being resent its new umid, and remembers the one
-   * it replaces (see Host.rememberResent). The new umid is made exactly as it
-   * always was: from the transaction as it stands, with the old umid still in it.
+   * it replaces (see Host.rememberResent). Below TransactionId.DERIVED_BUILD the
+   * new umid is made exactly as it always was: from the transaction as it stands,
+   * with the old umid still in it. From that level it is the next attempt's.
    *
    * @private
    * @static
@@ -4268,9 +4305,15 @@ export class Endpoints {
     const replaced = initTx.$umid;
     // The first id it had is the one the same transaction would be given again.
     // Carried with it, so every node that commits it can note that id too.
-    const next = ActiveCrypto.Hash.getHash(JSON.stringify(initTx) + counter);
-    initTx.$replaces ??= replaced;
-    initTx.$umid = next;
+    if (ActiveOptions.get<number>("build", 0) >= ActiveCrypto.TransactionId.DERIVED_BUILD) {
+      initTx.$replaces ??= replaced;
+      initTx.$attempt = (initTx.$attempt ?? 0) + 1;
+      initTx.$umid = ActiveCrypto.TransactionId.again(initTx.$replaces, initTx);
+    } else {
+      const next = ActiveCrypto.Hash.getHash(JSON.stringify(initTx) + counter);
+      initTx.$replaces ??= replaced;
+      initTx.$umid = next;
+    }
     host.rememberResent(replaced, initTx.$umid, initTx.$tx?.$expire);
   }
 
