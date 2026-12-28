@@ -832,6 +832,38 @@ export class Process extends EventEmitter {
       : contract;
   }
 
+  /** Labels warned about, each with what it ran */
+  private static readonly labelsReported = new Set<string>();
+  private static readonly LABELS_REPORTED_MAX = 1000;
+
+  /**
+   * Labels, made by the default contract's `link`, are deprecated. Each one
+   * linked or used is logged once by each worker, and again when it is moved
+   * to another contract. Nothing else changes.
+   *
+   * @param {string} file The contract file the label resolves to
+   */
+  private static async warnLabel(namespace: string, label: string, file: string): Promise<void> {
+    let id = path.basename(file, ".js");
+    const [contract, version] = id.split("@");
+    if (version) {
+      // The label is for this version only, unless <id>.js is itself a link to it
+      const latest = await fs.realpath(path.join(path.dirname(file), `${contract}.js`)).catch(() => "");
+      id = latest === file ? contract : `${contract}@=${version}`;
+    }
+    const name = `${namespace}/${label}`;
+    const key = `${name} ${id}`;
+    const seen = Process.labelsReported;
+    // Bounded: a namespace's owner chooses its labels
+    if (seen.has(key) || seen.size > Process.LABELS_REPORTED_MAX) return;
+    seen.add(key);
+    ActiveLogger.warn(
+      seen.size > Process.LABELS_REPORTED_MAX
+        ? `${Process.LABELS_REPORTED_MAX} contract labels logged as deprecated: this process logs no more of them`
+        : `Contract label ${name}: labels are deprecated; call the contract by its id (${id})`
+    );
+  }
+
   /**
    * Clears the contract path cache
    */
@@ -1006,6 +1038,14 @@ export class Process extends EventEmitter {
             throw new Error("Invalid $contract");
           }
           Process.contractPathCache[cacheKey] = resolvedPath;
+
+          // A label is a link to <id>.js, so it resolves to another name. Only
+          // looked at here: a path already cached costs nothing more
+          if (path.basename(resolvedPath, ".js").split("@")[0] !== this.contractId) {
+            // Not awaited: a log line never delays, changes or fails a
+            // transaction, and the cache is read below before anything can change it
+            Process.warnLabel(this.entry.$tx.$namespace, this.contractId, resolvedPath).catch(() => undefined);
+          }
         }
         this.contractLocation = Process.contractPathCache[cacheKey];
 
@@ -2177,6 +2217,19 @@ export class Process extends EventEmitter {
             this.entry.$umid
           );
           ActiveTiming.mark(this.entry.$umid, "proto.commitEnd");
+
+          // The default contract has made a label
+          const { $contract, $entry, $i } = this.entry.$tx;
+          if (this.isDefault && $contract === "contract" && $entry === "link") {
+            // Not awaited: a log line never delays or fails a commit
+            (async () => {
+              // Read as the contract's voteLink reads it. The new link is
+              // followed, as its target may be a label or a version
+              const input = Object.values<any>($i)[0];
+              const namespace = input.namespace.toLowerCase(), link = input.link.toLowerCase();
+              await Process.warnLabel(namespace, link, await fs.realpath(`${process.cwd()}/contracts/${namespace}/${link}.js`));
+            })().catch(() => undefined); // Logged when it is used
+          }
 
           // Update Commit Entry
           this.nodeResponse.commit = true;

@@ -68,6 +68,15 @@ network, see [Moving to build 51370](docs/guide/operate/upgrading.md#moving-to-b
   address is there; the guide has the lines to add for 5.20.2 and earlier.
 - The install wizard no longer asks for the first owner's label, which was not used: the claim page asks for the name.
 
+### Deprecated
+- **Contract labels**, the names made with the `contract` contract's `$entry: "link"`. Call a contract by its id
+  (`$streams.new[0].id` in the deploy's reply) instead; below build `51360`, first copy any contract data kept under the
+  label, which a call by id does not read. Labels work as before in this release and will be refused at a
+  later build level. A node logs `Contract label <namespace>/<label>: labels are deprecated; call the contract by its id
+  (<id>)` when one is linked or used, once for each label in each worker process, in the node's own log. The default
+  contracts (`onboard`, `namespace`, `contract`) are still called by name, and `name` in a deploy is not a label. See
+  [Labels](docs/guide/contracts/deploy.md#labels-deprecated).
+
 ### Fixed
 - **Hybrids run at the network's `build` level.** A hybrid always ran at `40300`. On a network above it, the hybrid recorded
   a divergence for each new stream (from `51000`), and from `51103` worked out another `$umid` than the network's, so

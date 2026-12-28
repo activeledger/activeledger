@@ -85,6 +85,7 @@ async function main(): Promise<number> {
     r = await send("desk", get(secure, "https"));
     check(committed(r), `https commits (${said(r)})`);
     check(logs().every((l) => l.includes(`connects to ${address}:${plain} without TLS`) && !l.includes(`${address}:${secure} without TLS`)), "every node logged the http address, and not the https one");
+    check(logs().every((l) => l.includes(`Contract label ${NAMESPACE}/desk: labels are deprecated; call the contract by its id (${id})`)), "every node logged that the label is deprecated");
     r = await send("desk", { op: "count" }, true);
     check(committed(r), `a label writes contract data (${said(r)})`);
     await agree("desk:data", "every node holds desk:data", (d) => d.data?.count === 1);

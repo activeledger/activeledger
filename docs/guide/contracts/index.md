@@ -33,7 +33,7 @@ contracts/<namespace>/<id>.js             the latest version
 contracts/<namespace>/<id>@<version>.js   one file per version
 contracts/<namespace>/_LOCK.<id>          present while the whole contract is locked
 contracts/<namespace>/_LOCK.<id>@<version>   present while that one version is locked
-contracts/<namespace>/<label>.js          a link (see Deploy), pointing at <id>.js
+contracts/<namespace>/<label>.js          a label (deprecated, see Deploy), a link to <id>.js
 ```
 
 The contracts that ship with Activeledger (identity onboarding, namespaces, deployment) are in the `default` namespace and live in `default_contracts/`. Only the `default` namespace is trusted with system work; your contracts run with the limits described in [Writing a contract](write.md).
