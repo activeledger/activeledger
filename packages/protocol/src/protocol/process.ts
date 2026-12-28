@@ -1042,7 +1042,9 @@ export class Process extends EventEmitter {
           // A label is a link to <id>.js, so it resolves to another name. Only
           // looked at here: a path already cached costs nothing more
           if (path.basename(resolvedPath, ".js").split("@")[0] !== this.contractId) {
-            await Process.warnLabel(this.entry.$tx.$namespace, this.contractId, resolvedPath);
+            // Not awaited: a log line never delays, changes or fails a
+            // transaction, and the cache is read below before anything can change it
+            Process.warnLabel(this.entry.$tx.$namespace, this.contractId, resolvedPath).catch(() => undefined);
           }
         }
         this.contractLocation = Process.contractPathCache[cacheKey];
@@ -2214,16 +2216,14 @@ export class Process extends EventEmitter {
           // The default contract has made a label
           const { $contract, $entry, $i } = this.entry.$tx;
           if (this.isDefault && $contract === "contract" && $entry === "link") {
-            try {
+            // Not awaited: a log line never delays or fails a commit
+            (async () => {
               // Read as the contract's voteLink reads it. The new link is
               // followed, as its target may be a label or a version
               const input = Object.values<any>($i)[0];
               const namespace = input.namespace.toLowerCase(), link = input.link.toLowerCase();
               await Process.warnLabel(namespace, link, await fs.realpath(`${process.cwd()}/contracts/${namespace}/${link}.js`));
-            } catch (error) {
-              // Never fails the commit: the label is logged when it is used
-              ActiveLogger.debug(error, "Label not logged");
-            }
+            })().catch(() => undefined); // Logged when it is used
           }
 
           // Update Commit Entry

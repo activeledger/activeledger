@@ -258,6 +258,44 @@ describe("Contract data and calls by label, build 51360 (Activeprotocol)", () =>
       expect(warnings).to.deep.equal([]);
     });
 
+    it("that cannot be written does not fail the transaction", async () => {
+      let tried = 0;
+      (ActiveLogger as any).warn = () => { tried++; throw new Error("log"); };
+      const r = await run("plain");
+      expect(tried).to.equal(1);
+      expect(r.error).to.equal("");
+      expect(r.order.paid).to.equal(5);
+    });
+
+    it("does not change or hold up which contract runs, whatever happens to the path cache meanwhile", async () => {
+      const real = (Process as any).warnLabel;
+      const cache = () => (Process as any).contractPathCache;
+      const other = path.join(dir, `${idOf("reads")}@1.0.0.js`);
+      let changed = 0;
+      const during: { [what: string]: () => void } = {
+        cleared: () => Process.clearContractPathCache(),
+        "another contract": () => Object.keys(cache()).forEach((key) => (cache()[key] = other)),
+      };
+      try {
+        for (const what of Object.keys(during)) {
+          Process.clearContractPathCache();
+          // Changes the cache while the warning is being worked out, and never ends
+          (Process as any).warnLabel = async () => {
+            await Promise.resolve();
+            during[what]();
+            changed++;
+            await new Promise(() => undefined);
+          };
+          const r = await run("plain");
+          expect(r.error, what).to.equal("");
+          expect(r.order.paid, what).to.equal(5);
+        }
+        expect(changed).to.equal(2);
+      } finally {
+        (Process as any).warnLabel = real;
+      }
+    });
+
     it("remembers a bounded number of labels, and says when it stops", async () => {
       for (let i = 0; i < 1100; i++) await (Process as any).warnLabel(NS, `l${i}`, path.join(dir, "id.js"));
       expect(warnings).to.have.length(1001);
