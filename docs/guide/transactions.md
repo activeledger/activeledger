@@ -136,7 +136,7 @@ Each message in `$summary.errors` is the reason. A contract's own refusal is wra
 | `Transaction has too many values` | The transaction holds more values (keys, array entries, typed-array elements) than one for every two bytes of `security.maxRequestBytes`. | Send less in one transaction. |
 | `Transaction is nested too deep` | Objects and arrays are nested more than 1024 deep. | Flatten the data. |
 | `Transaction contains an object inside itself` | A binary body holds an object that contains itself. | Send a plain tree. |
-| `Transaction Expired : <date>` | `$tx.$expire` was in the past when the transaction arrived, or passed before the node could try it again. | Read the stream, then build and sign a fresh transaction. |
+| `Transaction Expired : <date>` | `$tx.$expire` was in the past when the transaction arrived, or passed before the node could try it again (an earlier attempt may have committed). | Read the stream, then build and sign a fresh transaction. |
 | `Input Signature Incorrect` | A signature did not match the key on the input stream. | Check you signed `$tx` exactly as sent, with the right key, and that `type` matches the key. |
 | `Input Signature Expired` | The key that signed has passed its expiry date. | Sign with a key that is still valid for that stream. |
 | `Self signed signature not matching` / `Self signed publicKey property not found in $i <label>` | An onboarding transaction was wrongly formed: the signature does not match the `publicKey` in `$i`, or the `$i` entry (named by its label) has no `publicKey`. A bad self-signed signature can take about ten seconds to be refused, where other errors come back in milliseconds. | See [Identities](identities.md#onboard-the-identity). |
