@@ -23,7 +23,7 @@ A run is an ordinary transaction (see [Sending a transaction](../transactions.md
 - **By id:** `"$contract": "<contract stream id>"`. The id came back in `$streams.new[0].id` when you deployed (see [Deploy](deploy.md)).
 - **By label (deprecated):** `"$contract": "notebook"`, once a `link` has been made for the contract. It runs the latest version, unless the label was made for one version. Labels will be refused at a later build level: use the id. See [Labels](deploy.md#labels-deprecated).
 
-Both run the contract's highest version number.
+Both run the contract's highest version number, except a label made for one version.
 
 ## Pin a version
 
