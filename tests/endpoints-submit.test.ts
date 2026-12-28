@@ -675,6 +675,95 @@ describe("Endpoints transaction submission (Activeledger)", () => {
       }
     });
 
+    describe("when it sends a transaction again", () => {
+      const realRandom = Math.random;
+      const delay = (...a: number[]) => (Endpoints as any).resendDelay(...a);
+
+      afterEach(() => {
+        Math.random = realRandom;
+      });
+
+      it("waits at least the base, up to a range that doubles to one second", () => {
+        for (const [base, most] of [
+          [50, [100, 200, 400, 800, 1000, 1000, 1000, 1000, 1000, 1000, 1000]],
+          [250, [500, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000]],
+        ] as [number, number[]][]) {
+          most.forEach((longest, counter) => {
+            Math.random = () => 0;
+            expect(delay(base, counter)).to.equal(base);
+            Math.random = () => 0.5;
+            expect(delay(base, counter)).to.equal((base + longest) / 2);
+            Math.random = () => 0.999999;
+            expect(delay(base, counter)).to.equal(longest - 1);
+          });
+        }
+      });
+
+      const locks = {
+        me: { vote: false, commit: false, error: "Busy Locks" },
+        b: { vote: false, commit: false, error: "IBL01" },
+      };
+      // What comes back, the errors the client then gets, and the releases made for each attempt
+      const paths: [string, () => Promise<any>, string[], number][] = [
+        ["every node reports busy locks", voted(locks), ["IBL01", "Busy Locks"], 1],
+        ["the node itself rejects with Busy Locks", () => Promise.reject({ status: 100, error: "Busy Locks" }), ["Busy Locks"], 2],
+        ["a 200 comes back empty", () => Promise.resolve({ status: 200, data: undefined }), ["Empty Response"], 1],
+      ];
+      for (const [what, reply, errors, releases] of paths) {
+        it(`sends it again eleven times at most when ${what}`, async () => {
+          Math.random = () => 0;
+          const { host, pendingCalls, released } = makeHost({ replies: Array(12).fill(reply) });
+          const answer = await Endpoints.ExternalInitalise(host, tx(), "1.2.3.4", db());
+          expect(pendingCalls).to.have.length(12);
+          expect(released).to.have.length(12 * releases);
+          expect(answer.content.$summary.errors).to.deep.equal(errors);
+        }).timeout(10_000);
+      }
+
+      for (const [what, reply, base] of [
+        [paths[0][0], paths[0][1], 50],
+        [paths[1][0], paths[1][1], 250],
+        [paths[2][0], paths[2][1], 50],
+      ] as [string, () => Promise<any>, number][]) {
+        it(`waits as long as resendDelay says, from ${base} ms, when ${what}`, async () => {
+          const E = Endpoints as any;
+          const real = E.resendDelay;
+          const asked: number[][] = [];
+          E.resendDelay = (...a: number[]) => (asked.push(a), 400);
+          try {
+            const { host } = makeHost({ replies: [reply, reply, voted({ me: { vote: true, commit: true } })] });
+            const pending = host.pending;
+            const sentAt: number[] = [];
+            host.pending = (...a: any[]) => (sentAt.push(Date.now()), pending(...a));
+            await Endpoints.ExternalInitalise(host, tx(), "1.2.3.4", db());
+            expect(asked).to.deep.equal([[base, 0], [base, 1]]);
+            expect(sentAt).to.have.length(3);
+            expect(sentAt[1] - sentAt[0]).to.be.at.least(390);
+            expect(sentAt[2] - sentAt[1]).to.be.at.least(390);
+          } finally {
+            E.resendDelay = real;
+          }
+        });
+      }
+
+      it("lets go of an empty answer after 50 ms, however long the wait is", async () => {
+        Math.random = () => 0.999999;
+        const releasedAt: number[] = [];
+        const { host, pendingCalls } = makeHost(
+          { replies: [...Array(3).fill(paths[2][1]), voted({ me: { vote: true, commit: true } })] },
+          { release: () => releasedAt.push(Date.now()) }
+        );
+        const pending = host.pending;
+        const sentAt: number[] = [];
+        host.pending = (...a: any[]) => (sentAt.push(Date.now()), pending(...a));
+        await Endpoints.ExternalInitalise(host, tx(), "1.2.3.4", db());
+        expect(pendingCalls).to.have.length(4);
+        // The third wait is 399 ms, its release comes at 50
+        expect(sentAt[3] - sentAt[2]).to.be.at.least(390);
+        expect(sentAt[3] - releasedAt[2]).to.be.above(200);
+      });
+    });
+
     it("tells a $nolock client Busy Locks as a failure inside a 200", async () => {
       const { host, pendingCalls } = makeHost({
         replies: [() => Promise.reject({ status: 100, error: "Busy Locks" })],

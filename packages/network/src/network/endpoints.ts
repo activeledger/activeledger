@@ -47,6 +47,9 @@ import { addressGroup } from "@activeledger/activep2p";
 
 const MAX_COUNTERS = 10;
 
+/** The longest a transaction waits before it is sent again */
+const RESEND_MAX_DELAY_MS = 1000;
+
 /**
  * Endpoints used to manage Network Neighbourhood
  * TODO convert host.Knock to local calls.
@@ -840,6 +843,12 @@ export class Endpoints {
                     let tx: ActiveDefinitions.LedgerEntry = response.data;
 
                     if (!tx) {
+                      if (counter > MAX_COUNTERS) {
+                        if (!response.dontRelease) {
+                          host.release(initTx.$umid);
+                        }
+                        return resolve(this.successfulFailure("Empty Response"));
+                      }
                       // We got 200 response but no data? (This needs to be solved, we do have inittx we can resend)
                       // Is the problem because counter, then ++? Shouldn't be though
                       // retry!
@@ -861,8 +870,10 @@ export class Endpoints {
                         if (!response.dontRelease) {
                           host.release(initTx.$umid);
                         }
-                        resendable(initTx, ++counter);
                       }, 50);
+                      setTimeout(() => {
+                        resendable(initTx, ++counter);
+                      }, Endpoints.resendDelay(50, counter));
                       return;
                     }
 
@@ -1172,7 +1183,7 @@ export class Endpoints {
                                     );
                                     setTimeout(() => {
                                       resendable(initTx, ++counter);
-                                    }, 50);
+                                    }, Endpoints.resendDelay(50, counter));
                                     return;
                                   } else {
                                     // Return to calling client! All ok so release
@@ -1262,11 +1273,11 @@ export class Endpoints {
                             Endpoints.resendUmid(host, initTx, counter);
                             ActiveLogger.warn(
                               initTx.$tx,
-                              `SPI Resending #2 ${counter} in 5s`
+                              `SPI Resending #2 ${counter}`
                             );
                             setTimeout(() => {
                               resendable(initTx, ++counter);
-                            }, 50);
+                            }, Endpoints.resendDelay(50, counter));
                             return;
                           }
                         }
@@ -1330,7 +1341,7 @@ export class Endpoints {
                       );
                       setTimeout(() => {
                         resendable(initTx, ++counter);
-                      }, 250);
+                      }, Endpoints.resendDelay(250, counter));
                       return;
                     } else {
                       return resolve(
@@ -4315,6 +4326,23 @@ export class Endpoints {
       initTx.$umid = next;
     }
     host.rememberResent(replaced, initTx.$umid, initTx.$tx?.$expire);
+  }
+
+  /**
+   * How long to wait before a transaction is sent again: at least `base`, and a
+   * random part of a range that doubles with each attempt, up to one second in
+   * all, so entry nodes that send again for the same stream do so at different
+   * moments.
+   *
+   * @private
+   * @static
+   * @param {number} base Shortest wait in milliseconds
+   * @param {number} counter Attempts already sent again
+   * @returns {number}
+   */
+  private static resendDelay(base: number, counter: number): number {
+    const longest = Math.min(RESEND_MAX_DELAY_MS, base * 2 ** (counter + 1));
+    return Math.floor(base + Math.random() * (longest - base));
   }
 
   private static successfulFailure(error: string, counter: number = 0): any {

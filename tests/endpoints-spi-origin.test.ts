@@ -133,6 +133,31 @@ describe("Endpoints.ExternalInitalise - origin SPI repair (Activeledger)", () =>
     expect(reply.content.$summary.commit).to.equal(1);
   });
 
+  it("waits as long as resendDelay says before it resubmits after a repair", async () => {
+    const E = Endpoints as any;
+    const real = E.resendDelay;
+    const asked: number[][] = [];
+    E.resendDelay = (...a: number[]) => (asked.push(a), 500);
+    try {
+      let id = "";
+      const f = fixture("1-stale", async () => {
+        const winner = { _id: id, _rev: "2-winner" };
+        return [[winner], [winner], [winner]];
+      });
+      id = f.streamId;
+      const pending = f.host.pending;
+      const sentAt: number[] = [];
+      f.host.pending = (entry: any) => (sentAt.push(Date.now()), pending(entry));
+      await submit(f.host);
+      expect(asked).to.deep.equal([[50, 0]]);
+      expect(sentAt).to.have.length(2);
+      // The lookup itself starts after 100 ms
+      expect(sentAt[1] - sentAt[0]).to.be.at.least(590);
+    } finally {
+      E.resendDelay = real;
+    }
+  });
+
   it("asks once and does not wait for slow answers: the client is waiting for this reply", async () => {
     const originalWait = Endpoints.SPI_ASK_WAIT;
     (Endpoints as any).SPI_ASK_WAIT = 5000;
