@@ -613,6 +613,68 @@ describe("Endpoints transaction submission (Activeledger)", () => {
       expect(reply.content.$summary.commit).to.equal(1);
     });
 
+    describe("sending it again and $tx.$expire", () => {
+      const busy = () => voted({
+        me: { vote: false, commit: false, error: "Busy Locks" },
+        b: { vote: false, commit: false, error: "IBL01" },
+      })();
+      const committed = voted({ me: { vote: true, commit: true } });
+      const later = (ms: number, reply: () => Promise<any>) => () =>
+        new Promise((resolve) => setTimeout(resolve, ms)).then(reply);
+      const expiring = (ms?: number, over: any = {}): any =>
+        tx({ $tx: { ...tx().$tx, ...(ms ? { $expire: new Date(Date.now() + ms).toISOString() } : {}) }, ...over });
+
+      for (const [mode, over, hostOver] of [
+        ["broadcast", {}, {}],
+        ["territorial", { $territoriality: "t" }, { terriMap: () => "me" }],
+      ] as [string, any, any][]) {
+        for (const [what, reply] of [
+          ["every node reports busy locks", busy],
+          ["the node itself rejects with Busy Locks", () => Promise.reject({ status: 100, error: "Busy Locks" })],
+          ["a 200 comes back empty", () => Promise.resolve({ status: 200, data: undefined })],
+        ] as [string, () => Promise<any>][]) {
+          it(`${mode}: does not send it again after the date when ${what}, and lets go of it`, async () => {
+            const { host, pendingCalls, released } = makeHost({ replies: [later(100, reply), committed] }, hostOver);
+            const body = expiring(80, over);
+            const { $expire } = body.$tx;
+            const reply200 = await Endpoints.ExternalInitalise(host, body, "1.2.3.4", db());
+            expect(pendingCalls).to.have.length(1);
+            expect(pendingCalls[0].entry.$broadcast).to.equal(mode === "broadcast" ? true : undefined);
+            expect([...new Set(released.map((r) => r[0]))]).to.deep.equal([pendingCalls[0].entry.$umid]);
+            expect(reply200).to.deep.equal(failure(`Transaction Expired : ${$expire}`));
+          });
+        }
+
+        it(`${mode}: does not start it when the date passes while the node is checking it`, async () => {
+          const { host, pendingCalls } = makeHost({ replies: [committed] }, { ...hostOver, resentAs: later(100, async () => undefined) });
+          const reply = await Endpoints.ExternalInitalise(host, expiring(80, over), "1.2.3.4", db());
+          expect(pendingCalls).to.have.length(0);
+          expect(reply.content.$summary.errors[0]).to.match(/^Transaction Expired : /);
+        });
+
+        it(`${mode}: sends it again while the date is still ahead, and stops at the date`, async () => {
+          const { host, pendingCalls } = makeHost({ replies: [busy, later(400, busy), committed] }, hostOver);
+          const reply = await Endpoints.ExternalInitalise(host, expiring(300, over), "1.2.3.4", db());
+          expect(pendingCalls).to.have.length(2);
+          expect(reply.content.$summary.errors[0]).to.match(/^Transaction Expired : /);
+        });
+
+        it(`${mode}: gives the result of an attempt that was under way at the date`, async () => {
+          const { host, pendingCalls } = makeHost({ replies: [later(100, committed)] }, hostOver);
+          const reply = await Endpoints.ExternalInitalise(host, expiring(80, over), "1.2.3.4", db());
+          expect(pendingCalls).to.have.length(1);
+          expect(reply.content.$summary.commit).to.equal(1);
+        });
+
+        it(`${mode}: sends it again as before when there is no $expire`, async () => {
+          const { host, pendingCalls } = makeHost({ replies: [busy, later(100, busy), committed] }, hostOver);
+          const reply = await Endpoints.ExternalInitalise(host, expiring(undefined, over), "1.2.3.4", db());
+          expect(pendingCalls).to.have.length(3);
+          expect(reply.content.$summary.commit).to.equal(1);
+        });
+      }
+    });
+
     it("tells a $nolock client Busy Locks as a failure inside a 200", async () => {
       const { host, pendingCalls } = makeHost({
         replies: [() => Promise.reject({ status: 100, error: "Busy Locks" })],

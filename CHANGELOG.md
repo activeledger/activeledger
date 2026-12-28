@@ -6,6 +6,9 @@
 - **Territorial mode with `p2pStream` on:** a node that gives up waiting for a stream's lock passes the transaction on to
   the next node and now waits for that node's answer, as it does without `p2pStream`. The entry node gets the votes of
   every node.
+- **`$tx.$expire` applies to every attempt:** the node a transaction is sent to starts each attempt at it before its
+  `$expire`, the first and any after a busy stream or a repair, and answers `Transaction Expired` once the date has
+  passed. An attempt under way at the date can still commit. Transactions without `$expire` are handled as before.
 
 ### Added
 - **The dashboard shows which node it is**: in the header, the browser's tab, the sign-in page and every approval. The

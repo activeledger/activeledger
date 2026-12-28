@@ -797,6 +797,10 @@ export class Endpoints {
               initTx: ActiveDefinitions.LedgerEntry,
               counter = 0
             ) => {
+              // Every attempt, the first and each one after it, starts before $expire
+              if (initTx.$tx.$expire && new Date(initTx.$tx.$expire) <= new Date()) {
+                return resolve(this.successfulFailure(`Transaction Expired : ${initTx.$tx.$expire}`));
+              }
               Endpoints.DirectInternalInitalise(host, initTx, leaderOwner)
                 .then(async (response: any) => {
                   // A transaction forwarded to another node (territorial, or the
