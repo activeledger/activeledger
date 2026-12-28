@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [5.21.0] - 2026-12-28
+
 Adds build level `51370`; new nodes start at it. What says "from build `51370`" does not apply below it. To move a running
 network, see [Moving to build 51370](docs/guide/operate/upgrading.md#moving-to-build-51370).
 
