@@ -50,7 +50,7 @@ supernode, carries a `$hybrid` field so your code can tell:
 | `denied` | 403 | Refused before anything ran: a deploy, namespace, setup or fund transaction, an onboard while `refuseOnboard` is true, no `$tx.$expire`, or a contract not in `submit.contracts`. |
 | `refused` | 422 | The hybrid's own vote was no. The body has the contract's error. Nothing was forwarded. |
 | `unavailable` | 503 | The hybrid is not ready or outdated, or no supernode could be reached. Nothing was forwarded. Send it to a supernode instead. |
-| `unanswered` | 504 | Forwarded, but no answer in time. The body carries `$umid`. Look it up with `GET /umid/:umid` before sending again. A resend is safe: before `$expire` it is detected as a duplicate, after it the ledger rejects it. |
+| `unanswered` | 504 | Forwarded, but no answer in time. The body carries `$umid`. Look it up with `GET /umid/:umid` before sending again. Sending the same signed transaction again is safe: before `$expire` it is detected as a duplicate, after it the ledger rejects it. An attempt the supernode had under way at `$expire` can still commit, normally within about 7 seconds for each supernode, so wait that long and look it up before you sign a new one. |
 
 A transaction sent through a hybrid must set `$tx.$expire`. See
 [Sending a transaction](../transactions.md) for the transaction format.
