@@ -125,7 +125,7 @@ A write by a transaction that did not declare it:
 
 A contract that catches the error in `verify`, `vote` or `commit` does not change the outcome: the commit is refused with `1241`. So is a write in the constructor, where the call does not throw. `getContractData` never throws for this.
 
-From build `51360` contract data belongs to calls by id. When the transaction names the contract by a label, outside the `default` namespace, `getContractData` and `setContractData` throw `Contract data needs the contract's id, not its label`, and the transaction is refused with `1242` when it sets `$data: true`, or when the contract writes, even if it catches the error. A contract that uses no contract data can be called by label.
+From build `51360` contract data belongs to calls by id. When the transaction names the contract by a label, outside the `default` namespace, `getContractData` and `setContractData` throw `Contract data needs the contract's id, not its label`, and the transaction is refused with `1242` when it sets `$data: true`, or when the contract writes, even if it catches the error. A contract that uses no contract data can still be called by label, but [labels are deprecated](deploy.md#labels-deprecated).
 
 From build `51360` a contract's connections to other machines use TLS (`https`, `wss`). One without it throws or fails with `A connection to <host>:<port> without TLS is not available to contracts`, unless the node's config lists the host in `security.namespace.<namespace>.allowHttp`. See [Configuration](../operate/configuration.md#security).
 

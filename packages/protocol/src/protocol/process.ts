@@ -832,6 +832,22 @@ export class Process extends EventEmitter {
       : contract;
   }
 
+  /** Labels warned about, `<namespace>/<label>` */
+  private static readonly labelsReported = new Set<string>();
+
+  /**
+   * Labels, made by the default contract's `link`, are deprecated. Each one
+   * linked or used is logged once by each worker. Nothing else changes.
+   */
+  private static warnLabel(namespace: string, label: string, id: string): void {
+    const name = `${namespace}/${label}`;
+    const seen = Process.labelsReported;
+    // Bounded: a namespace's owner chooses its labels
+    if (seen.has(name) || seen.size >= 1000) return;
+    seen.add(name);
+    ActiveLogger.warn(`Contract label ${name}: labels are deprecated; call the contract by its id (${id})`);
+  }
+
   /**
    * Clears the contract path cache
    */
@@ -1006,6 +1022,13 @@ export class Process extends EventEmitter {
             throw new Error("Invalid $contract");
           }
           Process.contractPathCache[cacheKey] = resolvedPath;
+
+          // A label is a link to <id>.js, so it resolves to another name. Only
+          // looked at here: a path already cached costs nothing more
+          const id = path.basename(resolvedPath, ".js").split("@")[0];
+          if (id !== this.contractId) {
+            Process.warnLabel(this.entry.$tx.$namespace, this.contractId, id);
+          }
         }
         this.contractLocation = Process.contractPathCache[cacheKey];
 
@@ -2172,6 +2195,14 @@ export class Process extends EventEmitter {
             this.entry.$umid
           );
           ActiveTiming.mark(this.entry.$umid, "proto.commitEnd");
+
+          // The default contract has made a label
+          const { $contract, $entry, $i } = this.entry.$tx;
+          if (this.isDefault && $contract === "contract" && $entry === "link") {
+            // Read as the contract's voteLink reads it
+            const { namespace, link, contract } = Object.values<any>($i)[0];
+            Process.warnLabel(namespace.toLowerCase(), link.toLowerCase(), contract.toLowerCase());
+          }
 
           // Update Commit Entry
           this.nodeResponse.commit = true;

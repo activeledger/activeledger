@@ -4,7 +4,7 @@ How to send a transaction to a contract you have deployed, choose which version 
 
 ## The transaction
 
-A run is an ordinary transaction (see [Sending a transaction](../transactions.md)). `$namespace` is the namespace the contract was deployed into, and `$contract` is the contract's stream id or its label. This `$tx` adds a note to a notebook that a `create` transaction made earlier (see [Call it](write.md#5-call-it)):
+A run is an ordinary transaction (see [Sending a transaction](../transactions.md)). `$namespace` is the namespace the contract was deployed into, and `$contract` is the contract's stream id. This `$tx` adds a note to a notebook that a `create` transaction made earlier (see [Call it](write.md#5-call-it)):
 
 ```json
 {
@@ -21,7 +21,7 @@ A run is an ordinary transaction (see [Sending a transaction](../transactions.md
 ## By id or by label
 
 - **By id:** `"$contract": "<contract stream id>"`. The id came back in `$streams.new[0].id` when you deployed (see [Deploy](deploy.md)).
-- **By label:** `"$contract": "notebook"`, once a `link` has been made for the contract. A label always runs the latest version.
+- **By label (deprecated):** `"$contract": "notebook"`, once a `link` has been made for the contract. A label always runs the latest version. Labels will be refused at a later build level: use the id. See [Labels](deploy.md#labels-deprecated).
 
 Both run the contract's highest version number.
 

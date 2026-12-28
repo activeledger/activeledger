@@ -156,9 +156,20 @@ Some of the above depends on the `build` value in each node's `config.json` (see
 | `40100` | A contract stream records a reference to the deploy transaction and a hash of the source, instead of a copy of the source. |
 | `40300` | `lock` in an update, and locks recorded on the contract stream. Below it an update with `lock` is refused with `Locking versions on update needs build 40300`. |
 
-## Give a contract a name to run by
+## Labels (deprecated)
 
-A link is a label that points at a contract. Transactions can then use the label instead of the stream id.
+!!! warning "Deprecated"
+    Labels still work, and will be refused at a later build level. Do not make new ones: put the contract's id in `$contract`.
+
+A link is a label that points at a contract. Transactions can then use the label instead of the stream id. The `name` in a deploy is not a label, and the contracts in the `default` namespace (`onboard`, `namespace`, `contract`) are still called by name.
+
+To stop using a label:
+
+1. Find the labels in use. A node logs `Contract label <namespace>/<label>: labels are deprecated; call the contract by its id (<id>)` when a label is linked or used. Each worker process logs a label once, and again after a restart, in the node's own log.
+2. In your clients, replace the label in `$contract` with that id. It is also `$streams.new[0].id` in the reply to the deploy, and it stays the same when the contract is updated. Keep it in your application's settings if you want a name for it.
+3. When nothing uses the label any more, remove it with `unlink`.
+
+This is how a label is made:
 
 ```json
 {
@@ -175,7 +186,7 @@ A link is a label that points at a contract. Transactions can then use the label
 }
 ```
 
-`$entry: "unlink"` removes it. A label always runs the contract's latest version. Labels are lowercased; a label already in use in the namespace is refused with `Link already exists`.
+The same transaction with `$entry: "unlink"` removes it. A label always runs the contract's latest version. Labels are lowercased; a label already in use in the namespace is refused with `Link already exists`.
 
 ## Next
 

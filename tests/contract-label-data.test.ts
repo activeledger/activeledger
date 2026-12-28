@@ -5,6 +5,7 @@ import * as http from "http";
 import * as os from "os";
 import * as path from "path";
 import { ActiveOptions } from "@activeledger/activeoptions";
+import { ActiveLogger } from "@activeledger/activelogger";
 import { ActiveCrypto } from "../packages/crypto/src";
 import { validateConfig } from "../packages/activeledger/src/cli/configcheck";
 import { labelDataNotes } from "../packages/activeledger/src/cli/health";
@@ -69,13 +70,14 @@ describe("Contract data and calls by label, build 51360 (Activeprotocol)", () =>
   });
   beforeEach(() => (seen.length = 0));
 
+  const key = new ActiveCrypto.KeyPair("secp256k1").generate();
   let n = 0;
-  const run = async (name: string, opts: { build?: number; $data?: boolean; read?: boolean; hybrid?: boolean; revs?: any; right?: any; held?: boolean } = {}) => {
+  const run = async (name: string, opts: { build?: number; $data?: boolean; read?: boolean; hybrid?: boolean; revs?: any; right?: any; held?: boolean; tx?: any } = {}) => {
     ActiveOptions.set("build", opts.build ?? LEVEL);
     const dataId = `${name.split("@")[0]}:data`;
     const stored: { [id: string]: any } = {
       [S]: { _id: S, _rev: "1-state", items: 3 },
-      [`${S}:stream`]: { _id: `${S}:stream`, _rev: "1-meta", umid: "earlier", name: "order" },
+      [`${S}:stream`]: { _id: `${S}:stream`, _rev: "1-meta", umid: "earlier", name: "order", public: key.pub.pkcs8pem, type: "secp256k1" },
       ...(opts.held === false ? {} : { [dataId]: { _id: dataId, _rev: "1-data", data: { rate: 1 } } }),
     };
     const asked: string[] = [], writes: any[] = [], errors: any[] = [], cached: any[] = [];
@@ -88,11 +90,15 @@ describe("Contract data and calls by label, build 51360 (Activeprotocol)", () =>
     const dbe: any = { post: async (doc: any) => (errors.push(doc), { id: "error-id" }) };
     const entry: any = {
       $umid: `label-${++n}`, $datetime: "2026-12-25T10:00:00.000Z", $origin: "self", $broadcast: false,
-      $tx: { $namespace: NS, $contract: name, ...(opts.read ? {} : { $i: {}, $o: { [S]: {} } }), ...(opts.$data ? { $data: true } : {}) },
+      $tx: { $namespace: NS, $contract: name, ...(opts.read ? {} : { $i: {}, $o: { [S]: {} } }), ...(opts.$data ? { $data: true } : {}), ...opts.tx },
       $sigs: {}, $selfsign: false,
       $revs: opts.read ? undefined : { $i: {}, $o: { [S]: "1-meta:1-state", ...(opts.revs ?? {}) } },
       $nodes: { self: { vote: false, commit: false } },
     };
+    if (opts.tx?.$i) {
+      entry.$sigs[S] = new ActiveCrypto.KeyPair("secp256k1", key.prv.pkcs8pem).sign(entry.$tx);
+      entry.$revs = { $i: { [S]: "1-meta:1-state" }, $o: {} };
+    }
     const proc: any = new Process(entry, "localhost:5259", "self", opts.right ?? ({ reference: "self", knock: () => new Promise(() => {}) } as any), db, dbe, { post: async () => ({ ok: true }) } as any, opts.hybrid ? { mode: "hybrid" } : {});
     proc.on("contractData", (c: any) => cached.push(c));
     let failed: any;
@@ -218,6 +224,76 @@ describe("Contract data and calls by label, build 51360 (Activeprotocol)", () =>
     for (const $contract of ["onboard", "contract", "namespace"]) {
       expect(StreamUpdater.calledByLabel({ $namespace: "default", $contract }, `/d/${$contract}.js`)).to.equal(false);
     }
+  });
+
+  describe("the deprecation warning", () => {
+    let warnings: string[];
+    const warn = ActiveLogger.warn;
+    beforeEach(() => {
+      (Process as any).labelsReported.clear();
+      Process.clearContractPathCache();
+      warnings = [];
+      (ActiveLogger as any).warn = (...args: any[]) => warnings.push(args.join(" "));
+    });
+    afterEach(() => ((ActiveLogger as any).warn = warn));
+    const text = (label: string) => `Contract label ${NS}/${label}: labels are deprecated; call the contract by its id (${idOf(label)})`;
+
+    it("is logged once for each label used, at any level, and the call still works", async () => {
+      expect((await run("plain")).order.paid).to.equal(5);
+      expect(warnings).to.deep.equal([text("plain")]);
+      Process.clearContractPathCache();
+      expect((await run("plain", { build: 40300 })).order.paid).to.equal(5);
+      expect(warnings).to.deep.equal([text("plain")]);
+      await run("queries", { build: 40300, read: true });
+      expect(warnings).to.deep.equal([text("plain"), text("queries")]);
+    });
+
+    it("is not logged for an id, with or without a version", async () => {
+      for (const version of ["", "@1.0.0", "@=1.0.0"]) expect((await run(idOf("plain") + version)).order.paid).to.equal(5);
+      expect(warnings).to.deep.equal([]);
+    });
+
+    it("is not logged for a name that is not a label", async () => {
+      expect((await run("missing")).error).to.contain("Contract not found");
+      expect(warnings).to.deep.equal([]);
+    });
+
+    it("remembers a bounded number of labels", () => {
+      for (let i = 0; i < 1100; i++) (Process as any).warnLabel(NS, `l${i}`, "id");
+      expect(warnings).to.have.length(1000);
+      expect((Process as any).labelsReported.size).to.equal(1000);
+    });
+
+    describe("default contracts", () => {
+      // A node folder inside this test's own, so its default contracts are never the checkout's
+      const node = path.join(dir, "node");
+      const cwd = process.cwd();
+      before(() => {
+        fs.mkdirSync(path.join(node, "default_contracts"), { recursive: true });
+        for (const name of ["contract", "onboard", "namespace"]) fs.writeFileSync(path.join(node, "default_contracts", `${name}.js`), contracts.plain);
+        fs.symlinkSync(root, path.join(node, "contracts"));
+        process.chdir(node);
+      });
+      after(() => process.chdir(cwd));
+      const link = { [S]: { namespace: "LabelData", contract: idOf("plain"), link: "Plain" } };
+
+      it("called by name log nothing", async () => {
+        for (const name of ["contract", "onboard", "namespace"]) {
+          expect((await run(name, { tx: { $namespace: "default" } })).order.paid, name).to.equal(5);
+        }
+        for (const [name, $entry] of [["contract", "update"], ["contract", "unlink"], ["onboard", "link"]]) {
+          expect((await run(name, { tx: { $namespace: "default", $entry, $i: link } })).error, $entry).to.equal("");
+        }
+        expect(warnings).to.deep.equal([]);
+      });
+
+      it("a link logs its label once, and using the label then logs nothing more", async () => {
+        for (let i = 0; i < 2; i++) expect((await run("contract", { tx: { $namespace: "default", $entry: "link", $i: link } })).error).to.equal("");
+        expect(warnings).to.deep.equal([text("plain")]);
+        await run("plain");
+        expect(warnings).to.deep.equal([text("plain")]);
+      });
+    });
   });
 
   describe("check-config", () => {
