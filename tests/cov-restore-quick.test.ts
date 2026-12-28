@@ -5,6 +5,7 @@ import { Helper } from "../packages/restore/src/modules/helper/helper";
 import { ActiveOptions } from "@activeledger/activeoptions";
 import { ActiveLogger } from "@activeledger/activelogger";
 import { ActiveNetwork } from "@activeledger/activenetwork";
+import { ActiveCrypto } from "@activeledger/activecrypto";
 import { expect } from "chai";
 import "mocha";
 
@@ -344,6 +345,23 @@ describe("QuickRestore (cov)", () => {
       await history();
       expect(has(/no bar/)).to.equal(false);
       expect(store.has("U2:umid")).to.equal(true);
+    });
+
+    it("holds documents to their id as the node is set to, from build 51370", async () => {
+      const umid: any = { $tx: { a: 1 }, $sigs: {}, $datetime: "2027-01-01T00:00:00.000Z" };
+      umid.$umid = ActiveCrypto.TransactionId.derive(umid);
+      const good = { _id: `${umid.$umid}:umid`, umid, streams: { updated: [] } };
+      const other = { ...good, umid: { ...umid, $tx: { a: 2 } } };
+      opts.restore = { history: { minAgree: 1 } };
+      for (const [build, transactionIdCheck, held] of [[51370, "enforce", 1], [51370, "log", 2], [51369, "enforce", 2]] as const) {
+        opts.build = build;
+        opts.security = { transactionIdCheck };
+        store.delete(good._id);
+        store.set(`${S}:stream`, { _id: `${S}:stream`, umid: umid.$umid });
+        umidAnswers[umid.$umid] = [other, good, other];
+        await history();
+        expect(store.get(good._id).umid.$tx.a, `${build} ${transactionIdCheck}`).to.equal(held);
+      }
     });
 
     it("walks a stream's chain back and fetches what is missing", async () => {

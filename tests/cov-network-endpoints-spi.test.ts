@@ -174,6 +174,19 @@ describe("Non-origin SPI repair paths (cov)", () => {
       expect(s.bulk[0].docs).to.deep.equal([{ _id: s.id, _rev: "5-winner" }]);
     });
 
+    it("repairs the streams of a transaction it holds under another of its ids, not of one it holds under the same", async () => {
+      const [umid, another] = ["d".repeat(64), "e".repeat(64)];
+      const entry = { $umid: umid, $tx: { $contract: "c" }, $broadcast: true };
+      const other = setup({ entry, unanimous: false, known: true, meError: `Transaction Exists : ${another}` });
+      await Endpoints.InternalInitalise(other.host, other.entry, "10.0.0.2");
+      await settle();
+      expect(other.bulk.map((b) => b.docs)).to.deep.equal([[{ _id: other.id, _rev: "5-winner" }]]);
+      const same = setup({ entry: { ...entry, $umid: another }, unanimous: false, known: true, meError: `Transaction Exists : ${another}` });
+      await Endpoints.InternalInitalise(same.host, same.entry, "10.0.0.2");
+      await settle();
+      expect(same.bulk).to.deep.equal([]);
+    });
+
     it("does not count a failed rewrite as caught up, so there is no retry and nothing is backfilled for it", async () => {
       const s = setup({ known: true, bulk: () => ({ ok: false }) });
       const reply = await Endpoints.InternalInitalise(s.host, s.entry, "10.0.0.2");

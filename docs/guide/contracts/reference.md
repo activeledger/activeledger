@@ -127,6 +127,8 @@ A contract that catches the error in `verify`, `vote` or `commit` does not chang
 
 From build `51360` contract data belongs to calls by id. When the transaction names the contract by a label, outside the `default` namespace, `getContractData` and `setContractData` throw `Contract data needs the contract's id, not its label`, and the transaction is refused with `1242` when it sets `$data: true`, or when the contract writes, even if it catches the error. A contract that uses no contract data can be called by label.
 
+From build `51370` contract data is read by the contract's id in every namespace, `default` included: `getAnyStreamReadOnly("<contract id>:data")` or `"$r": { "d": "<contract id>:data" }`. With a name that is not an id before `:data`, the read fails with `Contract data is read by the contract's id: use <contract id>:data`. In `$i` or `$o` such a name refuses the transaction with code `1243`.
+
 From build `51360` a contract's connections to other machines use TLS (`https`, `wss`). One without it throws or fails with `A connection to <host>:<port> without TLS is not available to contracts`, unless the node's config lists the host in `security.namespace.<namespace>.allowHttp`. See [Configuration](../operate/configuration.md#security).
 
 From build `51360`, with the storage guard on (the default), a package's own options on an `http` or `https` request are left out when Node does not know them, so packages such as `ws` and `ethers` work. What to know:

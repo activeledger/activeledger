@@ -1276,7 +1276,29 @@ describe("Host HTTP listener (Activeledger)", () => {
         host.reference = realReference;
       }
       expect(noted.map((n) => n[1])).to.deep.equal(["m-r1", "m-r2"]);
-      expect(noted[0]).to.deep.equal(["c".repeat(64), "m-r1", "2999-01-01T00:00:00.000Z"]);
+      expect(noted[0]).to.deep.equal(["c".repeat(64), "m-r1", "2999-01-01T00:00:00.000Z", true]);
+    });
+
+    it("notes what it has just committed, and only that", () => {
+      const noted: string[] = [];
+      const realReference = host.reference;
+      host.reference = "me";
+      host.noteCommitted = (entry: any) => noted.push(entry.$umid);
+      try {
+        for (const [umid, vote] of [
+          ["m-n1", { vote: true, commit: true }],
+          ["m-n2", { vote: false, commit: false, error: "position" }],
+          ["m-n3", { vote: true, commit: false }],
+          ["m-n4", { vote: true, commit: true, error: "x" }],
+        ] as [string, any][]) {
+          addPending(umid, { $origin: "elsewhere" });
+          message(children[0], { type: "commited", data: { umid, nodes: { me: vote }, entry: {} } });
+        }
+      } finally {
+        delete host.noteCommitted;
+        host.reference = realReference;
+      }
+      expect(noted).to.deep.equal(["m-n1"]);
     });
 
     it("notes a first id only when it is in the right form, this node committed the transaction, and (at the build that makes it the hash of $tx) it is that hash", () => {

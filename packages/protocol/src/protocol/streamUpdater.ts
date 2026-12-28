@@ -24,6 +24,7 @@
 import { Attestation } from "./attest";
 import { ReadLock } from "./readlock";
 import { ActiveDefinitions } from "@activeledger/activedefinitions";
+import { ActiveCrypto } from "@activeledger/activecrypto";
 import { IReferenceStreams } from "./interfaces/process.interface";
 import { Shared } from "./shared";
 import { IVirtualMachine } from "./interfaces/vm.interface";
@@ -527,6 +528,12 @@ export class StreamUpdater {
       ...(this.entry.$chain !== undefined &&
       ActiveOptions.get<number>("build", 0) >= ActiveChain.STAMP_BUILD
         ? { $chain: this.entry.$chain }
+        : {}),
+      // What the id was worked out from when it is not the transaction's
+      // first one, so it can still be checked against this document
+      ...(this.entry.$attempt !== undefined &&
+      ActiveOptions.get<number>("build", 0) >= ActiveCrypto.TransactionId.DERIVED_BUILD
+        ? { $replaces: this.entry.$replaces, $attempt: this.entry.$attempt }
         : {}),
     };
   }

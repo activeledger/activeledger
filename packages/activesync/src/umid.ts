@@ -63,8 +63,54 @@ export interface SyncContext {
    * can ask for more than one.
    */
   minAgree?: number;
+  /** How documents are held to their id, see idCheckMode. Unset: not at all */
+  idCheck?: IdCheckMode;
   /** Called with each umid document this node has just written, so the host can remember it */
   onAdopted?: (umid: string, doc: any) => void;
+}
+
+/** What a node does with a transaction whose id is not the id of its content */
+export type IdCheckMode = "log" | "enforce";
+
+/**
+ * The transaction id check in force (`security.transactionIdCheck`), or
+ * undefined below the build level it comes with. Anything but "enforce" logs.
+ */
+export function idCheckMode(build: number, security: any): IdCheckMode | undefined {
+  if (!(build >= ActiveCrypto.TransactionId.DERIVED_BUILD)) return undefined;
+  return security?.transactionIdCheck === "enforce" ? "enforce" : "log";
+}
+
+/**
+ * The answers for one umid document that may be chosen from.
+ *
+ * An answer whose id is the id of its content is preferred to one whose is not.
+ * A document from before the network's build was raised can have an id that
+ * cannot be worked out again, and is still history a node may be missing: when
+ * no answer's id can be, two nodes must give the same transaction if two or
+ * more answered. "log" only says what "enforce" would leave out.
+ */
+export function answersForId(answers: any[], umid: string, mode?: IdCheckMode): any[] {
+  if (!mode) return answers;
+  let kept = answers.filter((answer) => !ActiveCrypto.TransactionId.problem(answer.umid));
+  if (!kept.length && answers.length > 1) {
+    const same = new Map<string, any[]>();
+    for (const answer of answers) {
+      const tx = JSON.stringify(answer.umid.$tx);
+      same.set(tx, [...(same.get(tx) ?? []), answer]);
+    }
+    kept = [...same.values()].sort((a, b) => b.length - a.length)[0];
+    if (kept.length < 2) kept = [];
+  } else if (!kept.length) {
+    return answers;
+  }
+  if (kept.length === answers.length) return answers;
+  ActiveLogger.warn(
+    `Transaction id check: ${answers.length - kept.length} of ${answers.length} documents for ${umid} ${
+      mode === "enforce" ? "not used" : "would not be used with security.transactionIdCheck \"enforce\""
+    }`
+  );
+  return mode === "enforce" ? kept : answers;
 }
 
 export const UMID_WALK_LIMIT = 100;
@@ -162,17 +208,20 @@ async function adoptUmid(ctx: SyncContext, umid: string): Promise<boolean> {
   // trusting whichever node replied first. Hashing the whole document
   // means two nodes only agree if they agree on the events too.
   const grouped: { [hash: string]: { count: number; doc: any } } = {};
-  for (let i = responses.length; i--; ) {
-    const response = responses[i];
-    // It has to be the document that was asked for. A peer answering with a
-    // different transaction's umid is not an answer.
-    if (
-      !response?.umid?.$umid ||
-      response.umid.$umid !== umid ||
-      response._id !== `${umid}:umid`
-    ) {
-      continue;
-    }
+  // It has to be the document that was asked for. A peer answering with a
+  // different transaction's umid is not an answer.
+  const answers = answersForId(
+    responses.filter(
+      (response) =>
+        response?.umid?.$umid &&
+        response.umid.$umid === umid &&
+        response._id === `${umid}:umid`
+    ),
+    umid,
+    ctx.idCheck
+  );
+  for (let i = answers.length; i--; ) {
+    const response = answers[i];
     const hash = ActiveCrypto.Hash.getHash(JSON.stringify(response));
     grouped[hash]
       ? grouped[hash].count++

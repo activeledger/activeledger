@@ -105,9 +105,9 @@ describe("A contract's connections to other machines use TLS, build 51360 (Activ
     "a redirect from https": async () => ((await fetch(`https://${SECURE}:${secure}/to-plain`)).ok ? "answered" : "not ok"),
   };
 
-  it("is the level a new node starts at, below the levels kept for later", () => {
+  it("is part of the level a new node starts at, below the levels kept for later", () => {
     expect(Process.CONTRACT_ACCESS_BUILD).to.equal(LEVEL);
-    expect(require("../packages/activeledger/src/default.config.json").build).to.equal(LEVEL);
+    expect(require("../packages/activeledger/src/default.config.json").build).to.be.at.least(LEVEL);
   });
 
   // "allow": the storage guard is off on the node; this rule is not part of it

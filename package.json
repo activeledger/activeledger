@@ -64,6 +64,7 @@
     "test:network:expire": "tsx tests/network/expire-live.ts",
     "test:network:project": "tsx tests/network/project-live.ts",
     "test:network:transaction-id": "tsx tests/network/transaction-id-live.ts",
+    "test:network:derived-id": "tsx tests/network/derived-id-live.ts",
     "test:network:prefix": "tsx tests/network/prefix-live.ts",
     "test:network:unhandled-rejection": "tsx tests/network/unhandled-rejection-live.ts",
     "test:network:state-json": "tsx tests/network/state-json-live.ts",
