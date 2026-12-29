@@ -346,6 +346,9 @@ export class Process extends EventEmitter {
    */
   private willEmitData: { status: number; error: string | Error } | undefined;
 
+  /** The failure has been given: once for a transaction, however many votes come after it */
+  private failureGiven = false;
+
   /**
    * Hybrid mode: one local node that votes and commits on its own, with no
    * broadcast or knocks, and writes nothing (see dryRun)
@@ -2050,8 +2053,7 @@ export class Process extends EventEmitter {
     this.refuse();
     // Nothing waits on votes from a network that was never told (leader mode)
     if (this.willEmit || noWait || this.broadcastHeld || this.settledByRefusals()) {
-      clearTimeout(this.willEmit);
-      this.emit("failed", this.willEmitData || data);
+      this.giveFailure(this.willEmitData || data);
     } else {
       // Only delay for broadcast method and if it has outstanding votes to count
       // or waiting for streams if can commit
@@ -2066,17 +2068,25 @@ export class Process extends EventEmitter {
         // have been and gone (a repeat of it is not forwarded). It is settled
         // now, so do not wait for a trigger that will not come.
         if (this.peerReportedStreams()) {
-          this.emit("failed", data);
+          this.giveFailure(data);
         } else {
           this.willEmitData = data;
           this.willEmit = setTimeout(() => {
-            this.emit("failed", this.willEmitData);
+            this.giveFailure(this.willEmitData);
           }, 10000);
         }
       } else {
-        this.emit("failed", data); //
+        this.giveFailure(data);
       }
     }
+  }
+
+  /** Answers with the failure, the first time only */
+  private giveFailure(data?: { status: number; error: string | Error }): void {
+    clearTimeout(this.willEmit);
+    if (this.failureGiven) return;
+    this.failureGiven = true;
+    this.emit("failed", data);
   }
 
   /**

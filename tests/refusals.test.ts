@@ -298,6 +298,29 @@ describe("Refusals the other nodes are told of", () => {
       });
     });
 
+    describe("one failure is given once", () => {
+      const votedNo = (...refs: string[]) => Object.fromEntries(refs.map((ref) => [ref, { vote: false, commit: false, error: "IBL01" }]));
+
+      it("when the votes that settle it arrive one after the other", async () => {
+        const f = make({ me: yes() });
+        f.proc.voting = false;
+        for (const ref of ["a", "b", "c"]) f.proc.updatedFromBroadcast(votedNo(ref));
+        await tick();
+        expect(f.failed).to.deep.equal(["Failed Network Voting Round - No More Voters - Error e"]);
+      });
+
+      it("when votes arrive after it was given", async () => {
+        const f = make({ me: yes(), a: yes(), b: yes() });
+        await f.proc.commit(refuses);
+        await tick();
+        f.proc.updatedFromBroadcast({ c: { ...yes(), streams: { new: [], updated: [] } } });
+        expect(f.failed).to.have.length(1);
+        f.proc.updatedFromBroadcast(votedNo("a"));
+        await tick();
+        expect(f.failed).to.have.length(1);
+      });
+    });
+
     it("does not run the commit again once it has refused", async () => {
       let commits = 0;
       const contract = vm({ commit: async () => { commits++; throw new Error("cannot"); } });

@@ -852,9 +852,7 @@ export class Endpoints {
                       // We got 200 response but no data? (This needs to be solved, we do have inittx we can resend)
                       // Is the problem because counter, then ++? Shouldn't be though
                       // retry!
-                      delete (initTx as any).$nodes;
-                      delete (initTx as any).$revs;
-                      delete (initTx as any).$streams;
+                      const again = Endpoints.withoutVotes(initTx);
                       // Should be seen as a new tx
                       // initTx.$umid = ActiveCrypto.Hash.getHash(
                       //   JSON.stringify(initTx) + counter
@@ -872,7 +870,7 @@ export class Endpoints {
                         }
                       }, 50);
                       setTimeout(() => {
-                        resendable(initTx, ++counter);
+                        resendable(again, ++counter);
                       }, Endpoints.resendDelay(50, counter));
                       return;
                     }
@@ -1186,19 +1184,17 @@ export class Endpoints {
 
                                   if (rewroteSomething) {
                                     return finish(() => {
-                                      delete (initTx as any).$nodes;
-                                      delete (initTx as any).$revs;
-                                      delete (initTx as any).$streams;
-                                      // Adjusted umid, send original, release before we modify shared object
+                                      const again = Endpoints.withoutVotes(initTx);
+                                      // Adjusted umid, send original
                                       host.release(initTx.$umid);
                                       // Should be seen as a new tx
-                                      Endpoints.resendUmid(host, initTx, counter);
+                                      Endpoints.resendUmid(host, again, counter);
                                       ActiveLogger.warn(
-                                        initTx,
+                                        again,
                                         `SPI (Rewrite) Resending #1 ${counter}`
                                       );
                                       setTimeout(() => {
-                                        resendable(initTx, ++counter);
+                                        resendable(again, ++counter);
                                       }, Endpoints.resendDelay(50, counter));
                                     });
                                   }
@@ -1244,19 +1240,16 @@ export class Endpoints {
                             // from the queue it is now out of date.
                             // We can resend it, But we don't want to keep resending it
                             return finish(() => {
-                              // Reset as if it was new
-                              delete (initTx as any).$nodes;
-                              delete (initTx as any).$revs;
-                              delete (initTx as any).$streams;
-                              // Adjusted umid, send original, release before we modify shared object
+                              const again = Endpoints.withoutVotes(initTx);
+                              // Adjusted umid, send original
                               host.release(initTx.$umid);
-                              Endpoints.resendUmid(host, initTx, counter);
+                              Endpoints.resendUmid(host, again, counter);
                               ActiveLogger.warn(
                                 initTx.$tx,
                                 `SPI Resending #2 ${counter}`
                               );
                               setTimeout(() => {
-                                resendable(initTx, ++counter);
+                                resendable(again, ++counter);
                               }, Endpoints.resendDelay(50, counter));
                             });
                           }
@@ -1310,10 +1303,8 @@ export class Endpoints {
                       !initTx.$nolock
                     ) {
                       // same umid safe here but probably still in memory
-                      delete (initTx as any).$nodes;
-                      delete (initTx as any).$revs;
-                      delete (initTx as any).$streams;
-                      Endpoints.resendUmid(host, initTx, counter);
+                      const again = Endpoints.withoutVotes(initTx);
+                      Endpoints.resendUmid(host, again, counter);
                       // As same umid should be safe here lets keep it
                       // Need to resend it in with diff umid, maybe a flag to "delete from memory instead"
                       ActiveLogger.warn(
@@ -1321,7 +1312,7 @@ export class Endpoints {
                         `SPI Resending #3 ${counter}`
                       );
                       setTimeout(() => {
-                        resendable(initTx, ++counter);
+                        resendable(again, ++counter);
                       }, Endpoints.resendDelay(250, counter));
                       return;
                     } else {
@@ -4579,6 +4570,20 @@ export class Endpoints {
     clearInterval(listen);
     Endpoints.confirming--;
     return { umid, held };
+  }
+
+  /**
+   * The transaction as it is sent again: an object of its own, without what the
+   * attempt before it collected. The host and its worker may still add to the
+   * record of that attempt, which stays under its own id. The values in it are
+   * shared, not copied.
+   *
+   * @private
+   * @static
+   */
+  private static withoutVotes(tx: ActiveDefinitions.LedgerEntry): ActiveDefinitions.LedgerEntry {
+    const { $nodes, $revs, $streams, ...again } = tx;
+    return again as ActiveDefinitions.LedgerEntry;
   }
 
   /**

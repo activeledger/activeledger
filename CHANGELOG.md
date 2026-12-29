@@ -10,6 +10,9 @@
   client called asks the other node for its status and marks it unavailable only if it does not answer that. The client
   is answered with `Result not confirmed, check the streams before sending this transaction again`. A node that cannot
   be reached is still marked unavailable at once, and the client gets `Request Failed`.
+- **A transaction that is sent again starts without the votes of the attempt before it.** A vote that arrives late for
+  the earlier id stays with that id. It could end up on the new attempt, which the entry node then answered with
+  `Bad Neighbour Payload`. A failure is now also given once for each attempt.
 
 ## [5.22.0] - 2026-12-29
 
