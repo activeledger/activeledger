@@ -104,7 +104,7 @@ async function main(): Promise<boolean> {
 
     report.phase("Killed and started again at once");
     const before = await killMain(node());
-    await harness.restartNode(index);
+    await harness.restartNode(index, undefined, true);
     check((await failedReads(node())) === 0, `${READS} of ${READS} reads of its storage work`);
     check(await settle(() => !before.some(alive), 10000), "nothing of the killed run is left");
     await commits(node(), "and a transaction commits through it");
@@ -122,7 +122,7 @@ async function main(): Promise<boolean> {
     const recorded = { ...pids(node()), activestorage: leftover.pid };
     fs.writeFileSync(pidFile(node()), JSON.stringify(recorded));
     const logged = fs.statSync(node().logPath).size;
-    const refused = await harness.restartNode(index).then(() => "", (e: Error) => e.message);
+    const refused = await harness.restartNode(index, undefined, true).then(() => "", (e: Error) => e.message);
     check(/exited early on restart \(code 1\)/.test(refused), `the node exits 1 rather than report ready (${refused || "it was ready"})`);
     const log = fs.readFileSync(node().logPath).subarray(logged).toString();
     check(/Database Not Started - .*is open in another process/.test(log), "and says why");
@@ -147,9 +147,9 @@ async function main(): Promise<boolean> {
     await commits(node(), "and a transaction commits through it");
 
     /** Restarts the node and returns what it logged */
-    const restarted = async (): Promise<string> => {
+    const restarted = async (portInUse = false): Promise<string> => {
       const from = fs.statSync(node().logPath).size;
-      await harness.restartNode(index);
+      await harness.restartNode(index, undefined, portInUse);
       return fs.readFileSync(node().logPath).subarray(from).toString();
     };
     report.phase("An address that is not this machine's in db.selfhost.host");
@@ -172,7 +172,7 @@ async function main(): Promise<boolean> {
       program.listen(node().storagePort, "127.0.0.1", resolve);
     });
     try {
-      const portTaken = await restarted();
+      const portTaken = await restarted(true);
       check(/the port is in use by another process.*over the local socket/.test(portTaken), "the node starts and warns of it");
       await commits(node(), "and a transaction commits through it");
       await harness.killNode(index);
