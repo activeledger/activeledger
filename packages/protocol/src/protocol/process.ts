@@ -1648,7 +1648,10 @@ export class Process extends EventEmitter {
     } catch (error) {
       ActiveLogger.debug(error, "Verify Failure");
       // Verification Failure
-      this.shared.raiseLedgerError(1310, error);
+      this.shared.raiseLedgerError(
+        1310,
+        new Error("Verify Failure - " + JSON.stringify(error?.message || error))
+      );
 
       // Stop processing
       continueProcessing = false;

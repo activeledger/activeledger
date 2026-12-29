@@ -561,14 +561,16 @@ export class Host extends Home {
 
   /**
    * After this node gave up waiting for a lock on a transaction another node
-   * sent it (IBL01), adopt the transaction if the others commit it, see
-   * repairGivenUp. Without this the node stayed behind on its streams until a
+   * sent it (IBL01), or, as the entry node, could not tell from the votes how
+   * one it did not commit ended (Endpoints.outcome; `how` is for the log), adopt
+   * the transaction if the others commit it, see repairGivenUp. Does nothing
+   * when `catchUp` is false. Without this the node stayed behind on its streams until a
    * later transaction touched them: two declared writers of one contract's data
    * entering at different nodes each hold the lock on half the nodes, both wait
    * out QUEUE_MAX_WAIT_MS, and the one that wins commits without the nodes that
    * timed out on it. Purely local: reads what SPI and the catch-up read.
    */
-  private repairAfterGivingUp(entry: ActiveDefinitions.LedgerEntry): void {
+  public repairAfterGivingUp(entry: ActiveDefinitions.LedgerEntry, how = "waiting for its locks (IBL01)"): void {
     const deps = this.catchupDeps;
     if (!deps || !entry?.$umid || !entry.$tx || this.givenUp.has(entry.$umid)) return;
     if (this.givenUp.size >= Host.GIVEN_UP_MAX) {
@@ -576,7 +578,7 @@ export class Host extends Home {
       return;
     }
     this.givenUp.add(entry.$umid);
-    ActiveLogger.info(`Given up ${entry.$umid} waiting for its locks (IBL01), checking whether the network commits it`);
+    ActiveLogger.info(`Given up ${entry.$umid} ${how}, checking whether the network commits it`);
     const extra = ActiveDefinitions.declaresContractData(entry.$tx)
       ? [ActiveDefinitions.contractDataId(entry.$tx.$contract)!]
       : [];

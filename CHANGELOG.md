@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### Changed
+- **A transaction is sent again only when the votes show that it cannot commit under the id it has.** A node that did not
+  answer, or that failed after its vote, counts as a possible yes.
+- **When the node a transaction was sent to did not commit it and the votes do not settle it, that node asks the others
+  for up to 3 seconds before it answers.** It answers as committed, with the `$umid` and `$streams`, when the streams of
+  enough nodes for consensus are at the revision the transaction gave them; `$summary.commit` is then the number of those
+  nodes. Otherwise the errors include `Result not confirmed, check <umid> before sending this transaction again`. A
+  refusal in a contract's `verify` or `commit` step can carry it too. See
+  [Reading the reply](docs/guide/transactions.md#reading-the-reply).
+- **A refusal by a contract's `verify` is reported as `Verify Failure - "<reason>"`**, in the form `Vote Failure` has. A
+  client that matches the exact text of a `verify` refusal must allow for the prefix and the quotes.
+
 ## [5.21.0] - 2026-12-28
 
 Adds build level `51370`; new nodes start at it. What says "from build `51370`" does not apply below it. To move a running

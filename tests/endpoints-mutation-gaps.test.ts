@@ -311,7 +311,7 @@ describe("Endpoints - edges the tests did not pin (Activeprotocol)", () => {
               : { status: 200, data: { $umid: "second", $nodes: { me: { vote: true, commit: true } } } }
           ),
         release: () => undefined,
-        neighbourhood: { count: () => 4, knockAll: async () => (asked++, answers(streamId)) },
+        neighbourhood: { isMember: () => true, keys: () => [], count: () => 4, knockAll: async () => (asked++, answers(streamId)) },
         dbConnection: {
           get: async () => (read ? read(streamId) : { _id: streamId, _rev: "1-stale" }),
           bulkDocs: async (docs: any[], opts: any) => (written.push({ docs, opts }), { ok: true }),

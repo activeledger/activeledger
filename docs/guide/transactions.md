@@ -112,7 +112,7 @@ The node you sent to replies as soon as consensus is reached, so the counts in `
 | `$umid` | The transaction's id: a SHA-256 of the transaction (of `$tx` alone from build `51103`, when `$expire` is set). Use it to look the transaction up later. |
 | `$summary.total` | How many nodes' answers the node you sent to had when it replied. On 3 nodes expect `2`; on a single node, `1`. |
 | `$summary.vote` | How many of those voted yes. |
-| `$summary.commit` | How many of those it knows have written the result. Normally `1` (itself). If this is `0`, nothing changed. |
+| `$summary.commit` | How many of those it knows have written the result. Normally `1` (itself). If this is `0`, no node is known to have written it. |
 | `$summary.errors` | Present only when something went wrong. A list of messages, one per node that reported a problem. |
 | `$streams.new` | Streams this transaction created: `id` and the `name` the contract gave each one. |
 | `$streams.updated` | Streams it changed: `id` and `prev`, the `$umid` of the previous transaction that changed that stream. |
@@ -121,15 +121,25 @@ The node you sent to replies as soon as consensus is reached, so the counts in `
 
 The HTTP status is 200 whether the transaction succeeded or failed; look at `$summary`. A status of 500 usually means the body was not a transaction at all (`Invalid Transaction`), and 413 means it was larger than the node allows (`security.maxRequestBytes`, 16 MB by default).
 
-`commit` greater than zero means the transaction is on the ledger. `commit` of zero means it is not, and `errors` says why.
+`commit` greater than zero means the transaction is on the ledger. `commit` of zero means it is not, and `errors` says why, unless one of them starts with `Result not confirmed`: then it may be, and you have to look. A transaction sent with `$instant` is answered before it commits, so there `0` says nothing either way.
+
+When the node you sent the transaction to did not commit it, and the votes do not show that it cannot commit, that node asks the others for up to 3 seconds before it replies. It reports the transaction as committed only when it finds the streams of enough nodes for consensus at the revision this transaction gave them. In that reply `commit` is the number of nodes whose streams were found there, whether they ran the transaction or copied its result, so it can be more than `vote`, and `$responses` can be missing values the contract returned while it committed. In every other case, such as a stream that a later transaction has already changed, the reply has `Result not confirmed`.
+
+Some refusals take up to 3 seconds longer to answer for this reason, and carry `Result not confirmed` next to their own error, because a node does not tell the others about them and one node cannot answer for the rest:
+
+- a contract that refuses in `verify` (`Verify Failure`) or cannot be started (`VM Init Failure`);
+- a refusal in the `commit` step: the contract's own, `Deterministic Stream Name Exists`, or a contract-data refusal.
+
+Read the other error first: it is the reason the node you sent to refused. Allow for the extra seconds in the client's timeout. Then look up the `<umid>` in the message a little later: if it is there the transaction was committed, and if it is not, correct what the error names and send a new transaction. Sending the same one unchanged gets the same refusal.
 
 ## Common errors
 
-Each message in `$summary.errors` is the reason. A contract's own refusal is wrapped as `Vote Failure - "<reason>"`, for example `Vote Failure - "Namespace Reserved"`. One message per list, the one from the node you sent to, ends with ` - Error <umid>:<time>`: the id of that node's error-log entry. Some messages have no suffix: `$sigs not found`, `Transaction Expired : <time>` and `Transaction Exists : <umid>`. The reasons you are most likely to see:
+Each message in `$summary.errors` is the reason. A contract's own refusal is wrapped as `Vote Failure - "<reason>"` (`Verify Failure - "<reason>"` from its `verify` step), for example `Vote Failure - "Namespace Reserved"`. One message per list, the one from the node you sent to, ends with ` - Error <umid>:<time>`: the id of that node's error-log entry. Some messages have no suffix: `$sigs not found`, `Transaction Expired : <time>` and `Transaction Exists : <umid>`. The reasons you are most likely to see:
 
 | Reason | What it means | What to do |
 |---|---|---|
 | `$sigs not found` | The transaction had no `$sigs` field. | Add signatures for every input. |
+| `Result not confirmed, check <umid> before sending this transaction again` | The node could not tell in time whether the network committed the transaction. The other messages are the errors it had. | Look up `<umid>` a little later. Send the transaction again only if it is not there. |
 | `Transaction Exists : <umid>` | The same transaction (one with `$expire` set) has already been accepted. | Nothing; it is already on the ledger. |
 | `Transaction Exists : <umid> (resent as <umid2>)` | The same transaction (one with `$expire` set) was resent by the node under a new umid while it repaired its own streams. | Nothing; look up `<umid2>`. It is the one on the ledger, or the one that failed. |
 | `Invalid key <key>` | The transaction has a key named `__proto__` somewhere in it. | Rename the field. |
@@ -151,6 +161,7 @@ Each message in `$summary.errors` is the reason. A contract's own refusal is wra
 | `Read Only Stream Error` | The node could not fetch the `$r` streams from its own storage at all (the request to the storage service failed). It is not raised for an `$r` id that does not exist. | Check the node's storage service is running. See [Troubleshooting](operate/troubleshooting.md). |
 | `Failed Network Voting Round - No Quorum` | Not enough nodes voted yes. | Read the other errors in the list; they usually say why the nodes refused. |
 | `Failed Network Voting Timeout - Voters Timed Out` | Nodes did not answer in time. | Check the network is up. See [Troubleshooting](operate/troubleshooting.md). |
+| `Verify Failure - "<reason>"` | The contract refused the transaction in its `verify` step. The quoted text is the reason it gave. | Read the contract. |
 | `Vote Failure - "<reason>"` | The contract itself refused the transaction in its `vote` step. The quoted text is the reason it gave, for example `Vote Failure - "Namespace Reserved"`. | Read the contract. |
 
 Every error is also stored on the node in its error database, with a numeric code (position errors 1200, read-only stream 1210, signature errors 1220 to 1235 and 1250 to 1260, lock and stream-change refusals 1238 and 1239, contract-data refusals 1240, 1241 and 1242, voting errors 1500 to 1510). You only need those if you are reading node logs; see [Troubleshooting](operate/troubleshooting.md).
