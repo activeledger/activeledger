@@ -141,10 +141,10 @@ In [territorial mode](operate/nodes.md#territorial-mode) and [leader mode](opera
 
 | `error` | What it means |
 |---|---|
-| `Result not confirmed, check the streams before sending this transaction again` | The other node took the transaction and did not answer within 280 seconds (60 when it was not available to begin with), or the connection to it closed after a long wait. The transaction may be committed, or may still commit. |
+| `Result not confirmed, check the streams before sending this transaction again` | The other node took the transaction and did not answer within 150 seconds in territorial mode or 60 in leader mode (60 in both when it was not available to begin with), or the connection to it closed after a long wait. The transaction may be committed, or may still commit. |
 | `Request Failed` | The other node could not be reached, or the connection to it closed early. In the second case the transaction may be committed. |
 
-After either, see [Before you send it again](#before-you-send-it-again). Set the client's own timeout above 280 seconds to receive the first of these.
+After either, see [Before you send it again](#before-you-send-it-again). Set the client's own timeout above 150 seconds in territorial mode, or 60 in leader mode, to receive the first of these.
 
 ### Before you send it again
 

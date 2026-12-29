@@ -3,12 +3,13 @@
 ## [Unreleased]
 
 ### Fixed
-- **A transaction that is passed to another node, in territorial or leader mode, has 280 seconds to be answered**, not 60.
-  When there is no answer by then, the node the client called asks the other node for its status and marks it unavailable
-  only if it does not answer that. The client is answered with
-  `Result not confirmed, check the streams before sending this transaction again`. A node that cannot be reached is still
-  marked unavailable at once, and the client gets `Request Failed`. A node that is not available to begin with has 60 seconds.
-  Other requests between nodes keep the 60 second limit.
+- **A territorial transaction that is passed to another node has 150 seconds to be answered**, not 60. A leader-mode
+  transaction that is passed on, and other requests between nodes, keep the 60 second limit, as does a node that is not
+  available to begin with.
+- **When a transaction passed to another node, in territorial or leader mode, is not answered in time**, the node the
+  client called asks the other node for its status and marks it unavailable only if it does not answer that. The client
+  is answered with `Result not confirmed, check the streams before sending this transaction again`. A node that cannot
+  be reached is still marked unavailable at once, and the client gets `Request Failed`.
 
 ## [5.22.0] - 2026-12-29
 

@@ -35,10 +35,9 @@ import { Maintain } from "./maintain";
 // Seconds a neighbour has to answer a request
 const KNOCK_TIMEOUT = 60;
 
-// Seconds a neighbour has to answer a client's transaction passed to it to
-// run. Its answer is the one for the client, so it comes after every vote. Below
-// 300, the default of many clients, so they are still there for the answer
-const FORWARD_TIMEOUT = 280;
+// Seconds a neighbour has to answer a territorial transaction passed to it to
+// run: its answer waits for the nodes of the ring, one after the other
+const TERRITORIAL_TIMEOUT = 150;
 
 // How often to re-check a neighbour that's been marked unavailable, once
 // it's known to be down. Deliberately much tighter than the old routine
@@ -679,7 +678,10 @@ export class Neighbour implements ActiveDefinitions.INeighbourBase {
         new Promise<any>((resolve, reject) => {
           const started = Date.now();
           // The longer wait is for a node that is up
-          const limit = external && this.isHome ? FORWARD_TIMEOUT : KNOCK_TIMEOUT;
+          const limit =
+            external && params.$territoriality && this.isHome
+              ? TERRITORIAL_TIMEOUT
+              : KNOCK_TIMEOUT;
           let attempt = (attempts: number) => {
             ActiveRequest.send( // This is an async operation
               url,

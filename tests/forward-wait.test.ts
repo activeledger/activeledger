@@ -67,9 +67,9 @@ describe("The wait for a forwarded transaction (Activenetwork)", () => {
     }) as any;
   };
 
-  const modes: [string, any, any][] = [
-    ["territorial", { $territoriality: "t" }, { terriMap: () => "other" }],
-    ["leader", { $tx: { $namespace: "default", $contract: "c", $i: { [S1]: {} }, $o: {}, $leader: true } }, { leaderOwner: () => "other" }],
+  const modes: [string, any, any, number][] = [
+    ["territorial", { $territoriality: "t" }, { terriMap: () => "other" }, 150],
+    ["leader", { $tx: { $namespace: "default", $contract: "c", $i: { [S1]: {} }, $o: {}, $leader: true } }, { leaderOwner: () => "other" }, 60],
   ];
 
   /** What the client is answered when this node passes the transaction to `node` */
@@ -90,13 +90,14 @@ describe("The wait for a forwarded transaction (Activenetwork)", () => {
 
   const settle = () => new Promise((r) => setTimeout(r, 50));
 
-  it("allows 280 seconds for a forward and 60 for every other request", async () => {
+  it("allows 150 seconds for a territorial forward and 60 for every other request", async () => {
     ActiveRequest.send = (async (url: string, ...rest: any[]) => {
       limits.push([url.replace(/^http:\/\/[^/]+/, ""), rest[4]]);
       return { data: { ok: 1 } };
     }) as any;
     const node = target();
-    await node.knock("", { $tx: {} }, true, 0, false);
+    await node.knock("", { $tx: {}, $territoriality: "t" }, true, 0, false);
+    await node.knock("", { $tx: { $leader: true }, $leaderFwd: true }, true, 0, false);
     await node.knock("init", { $umid: "u" });
     await node.knock("init-legacy", { $umid: "u" });
     await node.knock("stream", { $streams: [] });
@@ -104,7 +105,8 @@ describe("The wait for a forwarded transaction (Activenetwork)", () => {
     await settle();
     await node.knock("umid/u");
     expect(limits).to.deep.equal([
-      ["/", 280],
+      ["/", 150],
+      ["/", 60],
       ["/a/init", 60],
       ["/a/init", 60],
       ["/a/stream", 60],
@@ -113,7 +115,7 @@ describe("The wait for a forwarded transaction (Activenetwork)", () => {
     ]);
   });
 
-  for (const [mode, tx, over] of modes) {
+  for (const [mode, tx, over, limit] of modes) {
     describe(`${mode} mode`, () => {
       it("keeps a node that answers its status, and tells the client the result is not confirmed", async () => {
         unanswered(true);
@@ -121,7 +123,7 @@ describe("The wait for a forwarded transaction (Activenetwork)", () => {
         const reply = await submit(node, tx, over);
         await settle();
         expect(reply).to.deep.equal({ statusCode: 500, content: { error: NOT_CONFIRMED } });
-        expect(limits.map(([url]) => url)).to.deep.equal(["/", "/a/status"]);
+        expect(limits).to.deep.equal([["/", limit], ["/a/status", 60]]);
         expect(node.state).to.equal("home");
       });
 
@@ -166,11 +168,11 @@ describe("The wait for a forwarded transaction (Activenetwork)", () => {
           let skipped = 0;
           Date.now = () => real.now() + skipped;
           ActiveRequest.send = (async (url: string, ...rest: any[]) => {
-            const limit = rest[4];
-            limits.push([url.replace(/^http:\/\/[^/]+/, ""), limit]);
-            rest[4] = limit / 1000;
+            const seconds = rest[4];
+            limits.push([url.replace(/^http:\/\/[^/]+/, ""), seconds]);
+            rest[4] = seconds / 1000;
             const answer = await (real.send as any)(url, ...rest);
-            skipped += limit * 1000;
+            skipped += seconds * 1000;
             return answer;
           }) as any;
           const node = target((frozen.address() as AddressInfo).port);
@@ -178,7 +180,7 @@ describe("The wait for a forwarded transaction (Activenetwork)", () => {
           expect(reply).to.deep.equal({ statusCode: 500, content: { error: NOT_CONFIRMED } });
           for (let i = 0; i < 150 && node.state === "home"; i++) await settle();
           expect(node.state).to.equal("unreachable");
-          expect(limits).to.deep.equal([["/", 280], ["/a/status", 60]]);
+          expect(limits).to.deep.equal([["/", limit], ["/a/status", 60]]);
           expect(sockets.length).to.be.greaterThan(0);
         } finally {
           sockets.forEach((s) => s.destroy());
@@ -188,7 +190,7 @@ describe("The wait for a forwarded transaction (Activenetwork)", () => {
     });
   }
 
-  for (const [mode, tx, over] of modes) {
+  for (const [mode, tx, over, limit] of modes) {
     it(`allows 60 seconds for a node already marked unavailable, and does not ask its status (${mode} mode)`, async () => {
       unanswered(true);
       const node = target();
@@ -211,7 +213,7 @@ describe("The wait for a forwarded transaction (Activenetwork)", () => {
       const reply = await submit(node, tx, over);
       await settle();
       expect(reply).to.deep.equal({ statusCode: 500, content: { error: NOT_CONFIRMED } });
-      expect(limits).to.deep.equal([["/", 280]]);
+      expect(limits).to.deep.equal([["/", limit]]);
     });
   }
 
