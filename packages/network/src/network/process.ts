@@ -290,6 +290,11 @@ class Processor {
               this.broadcast(m.entry, early);
             });
 
+            // Event: This node refused, the others are told
+            this.protocols[m.entry.$umid].on("refused", (record: any) => {
+              this.send("refused", { umid: m.entry.$umid, record });
+            });
+
             // Event: Manage Reload Requests
             this.protocols[m.entry.$umid].on("reload", () => {
               this.reloadUp(m.entry.$umid);
@@ -462,10 +467,12 @@ class Processor {
       if (entry.$nodes[Home.reference]?.error) {
         entry.$nodes[Home.reference].error = error?.toString();
       } else {
+        const refused = entry.$nodes[Home.reference]?.refused;
         entry.$nodes[Home.reference] = {
           vote: false,
           commit: false,
           error: error?.toString(),
+          ...(refused ? { refused } : {}),
         };
       }
     }

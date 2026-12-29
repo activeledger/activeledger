@@ -117,7 +117,7 @@ A write by a transaction that did not declare it:
 
 | Called in | Outcome from build `51350` |
 |---|---|
-| `verify` | The transaction fails with that message (code `1310`) |
+| `verify` | The transaction fails: `Verify Failure`, with that message (code `1310`) |
 | `vote` | The node votes no: `Vote Failure`, with that message |
 | `commit` | The transaction is refused with code `1241` and that message, or `1240` when the contract has also changed the name it writes under (a name of 64 or more characters, or one with `:`); nothing is written |
 | `postProcess` | The transaction is already committed and stays so; the rest of `postProcess` does not run. Contract data set here is never stored, declared or not |

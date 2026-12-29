@@ -236,6 +236,8 @@ interface process {
   sentNodes?: { [reference: string]: string };
   /** signature of this node's own response as last handed to each neighbour (p2pQuietReplies) */
   sentVote?: { [reference: string]: string };
+  /** The nodes that said they refused, and why. Kept apart from the votes, which a broadcast takes out of the entry */
+  refusals?: { [reference: string]: string };
   /** Leader transaction: nodes not marked home that it was also sent to (once each) */
   leaderExtra?: Set<string>;
 }
@@ -561,14 +563,16 @@ export class Host extends Home {
 
   /**
    * After this node gave up waiting for a lock on a transaction another node
-   * sent it (IBL01), adopt the transaction if the others commit it, see
-   * repairGivenUp. Without this the node stayed behind on its streams until a
+   * sent it (IBL01), or, as the entry node, could not tell from the votes how
+   * one it did not commit ended (Endpoints.outcome; `how` is for the log), adopt
+   * the transaction if the others commit it, see repairGivenUp. Does nothing
+   * when `catchUp` is false. Without this the node stayed behind on its streams until a
    * later transaction touched them: two declared writers of one contract's data
    * entering at different nodes each hold the lock on half the nodes, both wait
    * out QUEUE_MAX_WAIT_MS, and the one that wins commits without the nodes that
    * timed out on it. Purely local: reads what SPI and the catch-up read.
    */
-  private repairAfterGivingUp(entry: ActiveDefinitions.LedgerEntry): void {
+  public repairAfterGivingUp(entry: ActiveDefinitions.LedgerEntry, how = "waiting for its locks (IBL01)"): void {
     const deps = this.catchupDeps;
     if (!deps || !entry?.$umid || !entry.$tx || this.givenUp.has(entry.$umid)) return;
     if (this.givenUp.size >= Host.GIVEN_UP_MAX) {
@@ -576,7 +580,7 @@ export class Host extends Home {
       return;
     }
     this.givenUp.add(entry.$umid);
-    ActiveLogger.info(`Given up ${entry.$umid} waiting for its locks (IBL01), checking whether the network commits it`);
+    ActiveLogger.info(`Given up ${entry.$umid} ${how}, checking whether the network commits it`);
     const extra = ActiveDefinitions.declaresContractData(entry.$tx)
       ? [ActiveDefinitions.contractDataId(entry.$tx.$contract)!]
       : [];
@@ -1028,6 +1032,12 @@ export class Host extends Home {
         if (entry.$broadcast) {
           // We may already have the $umid in memory
           if (this.processPending[entry.$umid]) {
+            for (const ref of Object.keys(entry.$nodes ?? {})) {
+              const refused = entry.$nodes[ref]?.refused;
+              if (typeof refused === "string" && ref !== this.reference && this.neighbourhood.isMember(ref)) {
+                (this.processPending[entry.$umid].refusals ||= {})[ref] = refused;
+              }
+            }
             // ActiveLogger.debug(
             //   this.processPending[entry.$umid],
             //   "Broadcast Recieved : " + entry.$umid
@@ -2418,6 +2428,9 @@ export class Host extends Home {
         case "broadcast":
           this.broadcast(m.data.umid, m.data.early);
           break;
+        case "refused":
+          this.tellRefused(m.data.umid, m.data.record);
+          break;
         case "reload":
           this.reload();
           break;
@@ -3667,6 +3680,28 @@ export class Host extends Home {
       ActiveLogger.warn(umid, "Trying to release unknown umid");
     }
   }
+  /**
+   * Tells the others that this node refused a transaction they may hold. Only
+   * its record goes out, with no answer asked for, and not through broadcast():
+   * its vote may still be on the way there, and must not be replaced.
+   *
+   * @private
+   */
+  private tellRefused(umid: string, record: ActiveDefinitions.INodeResponse): void {
+    const message = { $umid: umid, $broadcast: true, $nodes: { [this.reference]: record }, $$noreply: true };
+    for (const ref of this.neighbourhood.keys()) {
+      const neighbour = this.neighbourhood.get(ref);
+      if (ref === this.reference || !neighbour?.isHome) continue;
+      // One that does not get it asks the others itself, see Endpoints.outcome
+      neighbour.knock("init", message, false, 0, true).catch(() => undefined);
+    }
+  }
+
+  /** The other nodes that said they refused a transaction, and why */
+  public refusals(umid: string): { [reference: string]: string } {
+    return this.processPending[umid]?.refusals ?? {};
+  }
+
   /**
    * The entry this node holds for a umid that is still being processed, if any.
    *

@@ -1125,6 +1125,25 @@ describe("Network worker Processor (process.ts)", () => {
     });
   });
 
+  describe("a refusal (INodeResponse.refused)", () => {
+    const end = (umid: string, own: any) => {
+      tx(entryFor(umid, { $broadcast: true, $nodes: { "self-ref": own } })).emit("failed", { error: new Error("why") });
+      return sent.find((m) => m.data?.umid === umid && m.data.nodes)!.data.nodes["self-ref"];
+    };
+
+    it("stays in the record a failed transaction ends with", () => {
+      expect(end("refused-1", { vote: true, commit: false, refused: "why" })).to.deep.equal({ vote: false, commit: false, error: "Error: why", refused: "why" });
+      expect(end("refused-2", { vote: true, commit: false })).to.deep.equal({ vote: false, commit: false, error: "Error: why" });
+      expect(end("refused-3", { vote: false, commit: false, error: "x", refused: "x" })).to.deep.include({ refused: "x" });
+    });
+
+    it("is handed to the host for the other nodes", () => {
+      const record = { vote: true, commit: false, refused: "why" };
+      tx(entryFor("refused-4", { $broadcast: true })).emit("refused", record);
+      expect(lastSent("refused")!.data).to.deep.equal({ umid: "refused-4", record });
+    });
+  });
+
   describe("an answer given after the transaction was written", () => {
     const { DERIVED_BUILD } = TransactionId;
     const base: any = {

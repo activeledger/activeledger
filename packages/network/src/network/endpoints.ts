@@ -920,6 +920,39 @@ export class Endpoints {
                         }
                       }
 
+                      // How one with errors that this node saw no commit of ends.
+                      // It is sent again only when the votes show that this id
+                      // cannot commit. When they do not, the others are asked
+                      // whether they committed it before the client is answered
+                      const finish = async (sendAgain?: () => void) => {
+                        const refused = Endpoints.cannotCommit(host, tx);
+                        if (
+                          sendAgain &&
+                          refused &&
+                          !response.dontRelease &&
+                          !initTx.$instant &&
+                          // Stored under another id already
+                          !summary.errors?.some((e) => e.startsWith("Transaction Exists : "))
+                        ) {
+                          return sendAgain();
+                        }
+                        // The locks are not needed to ask
+                        if (!response.dontRelease) {
+                          host.release(tx.$umid);
+                        }
+                        const answer = await Endpoints.outcome(
+                          host,
+                          tx,
+                          summary,
+                          refused,
+                          response.dontRelease
+                        );
+                        resolve({
+                          statusCode: 200,
+                          content: Endpoints.buildClientResponse(answer.tx, answer.summary, responses),
+                        });
+                      };
+
                       if (
                         !summary.commit &&
                         summary.total > 1 &&
@@ -941,20 +974,6 @@ export class Endpoints {
                           ActiveLogger.warn(
                             `SPI Checked - Origin Node, Wrong. Starting lookup umid: ${tx.$umid}`
                           );
-                          // Release, and answer with the votes as they are
-                          const answerVotes = () => {
-                            if (!response.dontRelease) {
-                              host.release(tx.$umid);
-                            }
-                            resolve({
-                              statusCode: 200,
-                              content: Endpoints.buildClientResponse(
-                                tx,
-                                summary,
-                                responses
-                              ),
-                            });
-                          };
                           // Now if same i/o going to different nodes it can mix this up
                           // however we need a delay to at least know the record has been written!
                           const lookup = async () => {
@@ -975,7 +994,7 @@ export class Endpoints {
                             ];
 
                             // Nothing to look up: the votes are the answer
-                            if (!streams.length) return answerVotes();
+                            if (!streams.length) return finish();
 
                             // Should probably still wait on locks with priority to hold
                             if (streams.length) {
@@ -1132,12 +1151,10 @@ export class Endpoints {
                                     Endpoints.spiReleaseGates(gates);
                                   }
 
-                                  // The origin genuinely does not need a check on tx.$umid:
-                                  // its own transaction failed on every node, so no peer holds
-                                  // that umid and there is nothing to fetch. It resubmits under
-                                  // a fresh umid instead, which commits normally.
+                                  // Whether the network committed tx.$umid is looked at in
+                                  // finish(), before anything is sent under a fresh umid.
                                   //
-                                  // What it DOES miss is the transaction that produced the
+                                  // What this node also misses is the transaction that produced the
                                   // revision it just adopted - a different umid entirely, named
                                   // in the winning :stream meta. Without this the node ends up
                                   // with correct state and no record of how it got there: no
@@ -1168,70 +1185,34 @@ export class Endpoints {
                                   // retry!
 
                                   if (rewroteSomething) {
-                                    delete (initTx as any).$nodes;
-                                    delete (initTx as any).$revs;
-                                    delete (initTx as any).$streams;
-                                    // Adjusted umid, send original, release before we modify shared object
-                                    if (!response.dontRelease) {
+                                    return finish(() => {
+                                      delete (initTx as any).$nodes;
+                                      delete (initTx as any).$revs;
+                                      delete (initTx as any).$streams;
+                                      // Adjusted umid, send original, release before we modify shared object
                                       host.release(initTx.$umid);
-                                    }
-                                    // Should be seen as a new tx
-                                    Endpoints.resendUmid(host, initTx, counter);
-                                    ActiveLogger.warn(
-                                      initTx,
-                                      `SPI (Rewrite) Resending #1 ${counter}`
-                                    );
-                                    setTimeout(() => {
-                                      resendable(initTx, ++counter);
-                                    }, Endpoints.resendDelay(50, counter));
-                                    return;
-                                  } else {
-                                    // Return to calling client! All ok so release
-                                    if (!response.dontRelease) {
-                                      host.release(tx.$umid);
-                                    }
-                                    const output = Endpoints.buildClientResponse(
-                                      tx,
-                                      summary,
-                                      responses
-                                    );
-
-                                    ActiveLogger.warn(
-                                      output,
-                                      `SPI Failed to find an issue returning to client`
-                                    );
-
-                                    return resolve({
-                                      statusCode: 200,
-                                      content: output,
+                                      // Should be seen as a new tx
+                                      Endpoints.resendUmid(host, initTx, counter);
+                                      ActiveLogger.warn(
+                                        initTx,
+                                        `SPI (Rewrite) Resending #1 ${counter}`
+                                      );
+                                      setTimeout(() => {
+                                        resendable(initTx, ++counter);
+                                      }, Endpoints.resendDelay(50, counter));
                                     });
                                   }
+                                  ActiveLogger.warn(
+                                    summary,
+                                    `SPI Failed to find an issue returning to client : ${tx.$umid}`
+                                  );
+                                  return finish();
                                 } else {
                                   ActiveLogger.warn(
                                     `SPI Skipped not enough returned for consensus yet (${networkStreams.length}/${consensusReached})`
                                   );
                                   // Already asked more than once (knockStreamsForSpi)
-                                  //
-                                  // Releasing as well as responding. The
-                                  // sibling branch above does both; this one
-                                  // did neither, because it threw before it
-                                  // got here - so the transaction's streams
-                                  // stayed locked until Locker's three minute
-                                  // sweep, on a network already short of
-                                  // responding nodes.
-                                  if (!response.dontRelease) {
-                                    host.release(tx.$umid);
-                                  }
-
-                                  return resolve({
-                                    statusCode: 200,
-                                    content: Endpoints.buildClientResponse(
-                                      tx,
-                                      summary,
-                                      responses
-                                    ),
-                                  });
-
+                                  return finish();
                                 }
                               }
                             }
@@ -1240,7 +1221,7 @@ export class Endpoints {
                             lookup()
                               .catch((error) => {
                                 ActiveLogger.error(error, `SPI lookup did not finish : ${tx.$umid}`);
-                                answerVotes();
+                                return finish();
                               })
                               .catch(fail);
                           }, 100);
@@ -1262,26 +1243,26 @@ export class Endpoints {
                             // This happens because the "middle" node voted for the other one and when this got its turn
                             // from the queue it is now out of date.
                             // We can resend it, But we don't want to keep resending it
-                            // Reset as if it was new
-                            delete (initTx as any).$nodes;
-                            delete (initTx as any).$revs;
-                            delete (initTx as any).$streams;
-                            // Adjusted umid, send original, release before we modify shared object
-                            if (!response.dontRelease) {
+                            return finish(() => {
+                              // Reset as if it was new
+                              delete (initTx as any).$nodes;
+                              delete (initTx as any).$revs;
+                              delete (initTx as any).$streams;
+                              // Adjusted umid, send original, release before we modify shared object
                               host.release(initTx.$umid);
-                            }
-                            Endpoints.resendUmid(host, initTx, counter);
-                            ActiveLogger.warn(
-                              initTx.$tx,
-                              `SPI Resending #2 ${counter}`
-                            );
-                            setTimeout(() => {
-                              resendable(initTx, ++counter);
-                            }, Endpoints.resendDelay(50, counter));
-                            return;
+                              Endpoints.resendUmid(host, initTx, counter);
+                              ActiveLogger.warn(
+                                initTx.$tx,
+                                `SPI Resending #2 ${counter}`
+                              );
+                              setTimeout(() => {
+                                resendable(initTx, ++counter);
+                              }, Endpoints.resendDelay(50, counter));
+                            });
                           }
                         }
                       }
+                      if (!summary.commit && summary.errors) return finish();
                     }
 
                     // Just release coming to the end
@@ -4289,13 +4270,317 @@ export class Endpoints {
   }
 
   /**
-   * Creates a 200 return body with local error
+   * The errors a node gives with a vote of no, or before it votes. It does not
+   * vote yes on that id afterwards, except as VOTES_AGAIN says. A node whose
+   * commit fails after it voted yes, or whose voting round ends without enough
+   * votes, also reports vote: false, with another error, and is not counted as
+   * a no. The start of the string tells them apart. A refusal of the id is final
+   * when it is about the content; one about the node's clock, or about what it
+   * could read at the time, is not.
+   */
+  private static readonly VOTED_NO = new RegExp(
+    `^(${[
+      "(Input |Output )?Stream Position Incorrect",
+      "Stream\\(s\\) not found",
+      "Stream (contract|namespace) locked",
+      "(Inputs?|Output) (Signature (Incorrect|Expired)|Incorrect Signature List Length|Security Hardened Key Transactions Only)",
+      "Signatures (Name The Same Stream More Than Once|Use A Reserved Key)",
+      "Contract Not Found",
+      "(Init Contract Error|VM Init Failure|Verify Failure|Vote Failure) - ",
+      "IBL01$",
+      "Busy Locks$",
+      "Transaction Exists : ",
+      "Transaction id not accepted, (?!its \\$datetime |could not read )",
+    ].join("|")})`
+  );
+
+  /** The errors under which a node of a $unanimous transaction repairs its copy and votes again ($spiRetry) */
+  private static readonly VOTES_AGAIN = /Position Incorrect|^Stream\(s\) not found/;
+
+  /** The errors that end a transaction on its entry node before any other node is sent it */
+  private static readonly NOT_SENT = /^(Init Contract Error - |Self signed |Contract data is read by the contract's id)/;
+
+  /** The errors a transaction may be sent again for */
+  private static readonly SENT_AGAIN = /Position Incorrect|not found|IBL01|Busy Locks/;
+
+  /**
+   * How long the entry node asks whether a transaction was committed before it
+   * answers, the first pause between two looks (each pause is twice the one
+   * before, up to a second) and how many transactions it asks about at a time
+   */
+  public static confirmWaitMs = 3000;
+  public static confirmPollMs = 250;
+  public static confirmMax = 50;
+  /** How often it looks, meanwhile, whether enough nodes have said that they refused */
+  public static refusalPollMs = 10;
+  private static confirming = 0;
+
+  /** Are this many votes of the neighbourhood consensus? As Process.canCommit counts them */
+  private static isConsensus(host: Host, votes: number, unanimous = false): boolean {
+    const needed = unanimous ? 100 : ActiveOptions.get<any>("consensus", {})?.reached;
+    return (votes / host.neighbourhood.count()) * 100 >= needed;
+  }
+
+  /**
+   * Do the votes show that a transaction cannot reach consensus under its id?
+   * Every node that is not known to have voted no counts as a yes, one that
+   * did not answer included. A $unanimous transaction needs every vote, so
+   * there one certain no is enough.
+   *
+   * @static
+   * @param {Host} host
+   * @param {ActiveDefinitions.LedgerEntry} tx
+   * @returns {boolean}
+   */
+  public static cannotCommit(host: Host, tx: ActiveDefinitions.LedgerEntry): boolean {
+    // Each node may commit on its own leader vote
+    if (tx.$leaderOk) return false;
+    const no = Object.keys(tx.$nodes || {}).filter(
+      (ref) => (ref === Home.reference || host.neighbourhood.isMember(ref)) && Endpoints.votedNo(tx, ref)
+    ).length;
+    return !Endpoints.isConsensus(host, host.neighbourhood.count() - no, !!tx.$unanimous);
+  }
+
+  /** Has this node voted no on the transaction, or ended it before it voted, for certain? */
+  private static votedNo(tx: ActiveDefinitions.LedgerEntry, ref: string): boolean {
+    const { vote, commit, error } = tx.$nodes?.[ref] ?? ({} as Partial<ActiveDefinitions.INodeResponse>);
+    return (
+      !vote &&
+      !commit &&
+      typeof error === "string" &&
+      Endpoints.VOTED_NO.test(error) &&
+      // It holds this very transaction
+      error !== `Transaction Exists : ${tx.$umid}` &&
+      // The entry node, this one, does not vote again
+      !(tx.$unanimous && ref !== Home.reference && Endpoints.VOTES_AGAIN.test(error))
+    );
+  }
+
+  /**
+   * Have so many nodes refused it that the network does not hold it? Counts
+   * the ones that said so (INodeResponse.refused) and the certain votes of no,
+   * except on the ring, where a node that voted no can write it all the same
+   * once the others have consensus (the contract's reconcile).
+   * One that has not refused may have written it alone, so this answers the
+   * client, and is no reason to send the transaction again (see cannotCommit).
    *
    * @private
    * @static
-   * @param {string} error
-   * @returns {*}
    */
+  private static refusedByNetwork(host: Host, tx: ActiveDefinitions.LedgerEntry): boolean {
+    const nodes = tx.$nodes || {};
+    const told = host.refusals(tx.$umid);
+    const refused = [...new Set([...Object.keys(nodes), ...Object.keys(told)])].filter(
+      (ref) =>
+        (ref === Home.reference || host.neighbourhood.isMember(ref)) &&
+        (told[ref] || nodes[ref]?.refused || (tx.$broadcast && Endpoints.votedNo(tx, ref)))
+    ).length;
+    return (
+      !!refused &&
+      ActiveDefinitions.refusalsSettle(
+        host.neighbourhood.count(),
+        refused,
+        ActiveOptions.get<any>("consensus", {})?.reached
+      )
+    );
+  }
+
+  /** The summary with the reason of each node that refused and has given no error */
+  private static withRefusals(
+    host: Host,
+    tx: ActiveDefinitions.LedgerEntry,
+    summary: ActiveDefinitions.ISummary
+  ): ActiveDefinitions.ISummary {
+    const told = host.refusals(tx.$umid);
+    const more = Object.keys(told).filter((ref) => !tx.$nodes?.[ref]?.error).map((ref) => told[ref]);
+    return more.length ? { ...summary, errors: [...(summary.errors ?? []), ...more] } : summary;
+  }
+
+  /**
+   * Is this node the only one that can have had the transaction? There is no
+   * other, or it ended here before any other was sent it.
+   *
+   * @private
+   * @static
+   */
+  private static onlyHere(host: Host, tx: ActiveDefinitions.LedgerEntry): boolean {
+    if (!host.neighbourhood.keys().some((ref) => ref !== Home.reference && host.neighbourhood.isMember(ref))) {
+      return true;
+    }
+    const nodes = tx.$nodes || {};
+    const error = nodes[Home.reference]?.error;
+    if (typeof error !== "string" || Object.keys(nodes).length > 1) return false;
+    return (
+      Endpoints.NOT_SENT.test(error) ||
+      // On the ring it is passed on with this node's vote
+      (!tx.$broadcast && /^(VM Init|Verify) Failure - /.test(error)) ||
+      // A leader transaction is sent once this node has voted yes, except that
+      // the others are told of one it did not get the locks for
+      (!!tx.$leaderOk && Endpoints.VOTED_NO.test(error) && !/^(IBL01|Busy Locks|Transaction )/.test(error))
+    );
+  }
+
+  /**
+   * What to tell the client about a transaction that failed on this node. The
+   * votes as they are when they are the answer: it cannot commit, enough nodes
+   * refused it, no other node had it, the client asked for this node's yes
+   * alone ($instant), or this node holds the transaction already and says so.
+   * Otherwise the network is asked, and the answer is that it is committed, or
+   * that the result is not confirmed and which id to check.
+   *
+   * @private
+   * @static
+   * @param {Host} host
+   * @param {ActiveDefinitions.LedgerEntry} tx
+   * @param {ActiveDefinitions.ISummary} summary Its votes, counted
+   * @param {boolean} refused The votes show it cannot commit
+   * @param {boolean} [follow] Another request sent it, look at the id it is sent again under too
+   */
+  private static async outcome(
+    host: Host,
+    tx: ActiveDefinitions.LedgerEntry,
+    summary: ActiveDefinitions.ISummary,
+    refused: boolean,
+    follow = false
+  ): Promise<{ tx: ActiveDefinitions.LedgerEntry; summary: ActiveDefinitions.ISummary }> {
+    const asItIs = { tx, summary };
+    const errors = summary.errors ?? [];
+    const own = tx.$nodes?.[Home.reference];
+    // The request that sent it is about to send it again, so what becomes of
+    // this id is not the answer
+    const again = follow && errors.some((e) => Endpoints.SENT_AGAIN.test(e));
+    const settled = () => !again && Endpoints.refusedByNetwork(host, tx);
+    if (
+      (tx.$instant && own?.vote && !(own as any).early) ||
+      own?.error?.startsWith("Transaction Exists : ") ||
+      Endpoints.onlyHere(host, tx) ||
+      (refused && !again)
+    ) {
+      return asItIs;
+    }
+    if (settled()) return { tx, summary: Endpoints.withRefusals(host, tx, summary) };
+
+    // First, so that what this node lacks of it is here to be counted
+    if (!follow) host.repairAfterGivingUp(tx, "without committing it");
+    const { umid, held } = await Endpoints.committedByNetwork(host, tx, follow, settled);
+    if (held) {
+      ActiveLogger.warn(`${umid}: committed by the network, the streams of ${held.nodes} node(s) are at it`);
+      return {
+        tx: { ...tx, $umid: umid, $streams: held.streams },
+        summary: {
+          total: Math.max(summary.total, held.nodes),
+          vote: summary.vote,
+          commit: held.nodes,
+        },
+      };
+    }
+    // The others have said so since
+    if (umid === tx.$umid && settled()) {
+      return { tx, summary: Endpoints.withRefusals(host, tx, summary) };
+    }
+    // Not sent again after all
+    if (refused && umid === tx.$umid) return asItIs;
+    ActiveLogger.warn(`${umid}: could not confirm whether the network committed it`);
+    return {
+      tx: { ...tx, $umid: umid },
+      summary: {
+        ...summary,
+        errors: [...errors, `Result not confirmed, check ${umid} before sending this transaction again`],
+      },
+    };
+  }
+
+  /**
+   * Looks, for up to confirmWaitMs, whether the network committed a
+   * transaction. It did when the streams of a consensus share of the nodes, this
+   * one included, are at the revision it gave them.
+   *
+   * The transaction's own document is not enough: a node that voted no copies
+   * it later (backfillUmid), from as little as one holder. The `:stream`
+   * document of each stream names the transaction that wrote its revision, and
+   * a node that did not run that transaction only takes such a revision from a
+   * majority that agrees on it (SPI, repairGivenUp). A stream that is locked, or
+   * that another transaction has moved on, shows nothing, and neither does a
+   * transaction that lists no stream.
+   *
+   * @private
+   * @static
+   */
+  private static async committedByNetwork(
+    host: Host,
+    tx: ActiveDefinitions.LedgerEntry,
+    follow: boolean,
+    refused: () => boolean
+  ): Promise<{ umid: string; held?: { nodes: number; streams: IStreams } }> {
+    let umid = tx.$umid;
+    if (Endpoints.confirming >= Endpoints.confirmMax) return { umid };
+    Endpoints.confirming++;
+
+    const $tx = JSON.stringify(tx.$tx);
+    // What each node's streams were seen at, and who has not answered yet
+    const at = new Map<string, { outcome: string; streams: IStreams }>();
+    const waiting = new Set<string>();
+    let found: (held?: { nodes: number; streams: IStreams }) => void;
+    const settled = new Promise<{ nodes: number; streams: IStreams } | undefined>((resolve) => (found = resolve));
+
+    const look = async (ref: string, id: string) => {
+      const neighbour = host.neighbourhood.get(ref);
+      const home = ref === Home.reference;
+      if (!home && !neighbour?.isHome) return;
+      const doc: any = home
+        ? await host.dbConnection.get(`${id}:umid`)
+        : (await neighbour.knock(`umid/${id}`))?.data;
+      if (doc?._id !== `${id}:umid` || doc.umid?.$umid !== id || JSON.stringify(doc.umid.$tx) !== $tx) return;
+      const ids = [...(doc.streams?.new ?? []), ...(doc.streams?.updated ?? [])].map(
+        (stream: any) => `${Endpoints.filterPrefix(stream.id)}:stream`
+      );
+      if (!ids.length) return;
+      const metas: any[] = home
+        ? await Promise.all(ids.map((meta) => host.dbConnection.get(meta)))
+        : (await neighbour.knock("stream", { $streams: ids, $umid: id }))?.data;
+      const revs = ids.map((meta) => {
+        const held = metas.find((one) => one?._id === meta);
+        return held?.umid === id ? held._rev : undefined;
+      });
+      if (!revs.every(Boolean)) return;
+      const outcome = JSON.stringify([id, doc.streams, revs]);
+      at.set(ref, { outcome, streams: doc.streams });
+      const nodes = [...at.values()].filter((one) => one.outcome === outcome).length;
+      if (Endpoints.isConsensus(host, nodes)) {
+        umid = id;
+        found({ nodes, streams: doc.streams });
+      }
+    };
+
+    let done = false;
+    const rounds = async () => {
+      for (let pause = Endpoints.confirmPollMs; !done; pause = Math.min(pause * 2, 1000)) {
+        if (follow) umid = (await host.resentAs(umid).catch((): undefined => undefined)) ?? umid;
+        for (const ref of host.neighbourhood.keys()) {
+          // Each on its own, so one that does not answer holds up none of the others
+          if (done || waiting.has(ref) || (ref !== Home.reference && !host.neighbourhood.isMember(ref))) continue;
+          waiting.add(ref);
+          look(ref, umid)
+            .catch(() => undefined)
+            .finally(() => waiting.delete(ref));
+        }
+        await new Promise((next) => setTimeout(next, pause));
+      }
+    };
+    const timer = setTimeout(() => found(), Endpoints.confirmWaitMs);
+    // What the others say of themselves comes in on its own, nothing is asked for it
+    const listen = setInterval(() => {
+      if (umid === tx.$umid && refused()) found();
+    }, Endpoints.refusalPollMs);
+    rounds().catch((error) => ActiveLogger.error(error, `${umid}: could not ask the network`));
+    const held = await settled;
+    done = true;
+    clearTimeout(timer);
+    clearInterval(listen);
+    Endpoints.confirming--;
+    return { umid, held };
+  }
+
   /**
    * Gives a transaction that is being resent its new umid, and remembers the one
    * it replaces (see Host.rememberResent). Below TransactionId.DERIVED_BUILD the
@@ -4345,6 +4630,14 @@ export class Endpoints {
     return Math.floor(base + Math.random() * (longest - base));
   }
 
+  /**
+   * Creates a 200 return body with local error
+   *
+   * @private
+   * @static
+   * @param {string} error
+   * @returns {*}
+   */
   private static successfulFailure(error: string, counter: number = 0): any {
     return {
       statusCode: 200,

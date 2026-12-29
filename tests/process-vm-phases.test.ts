@@ -66,7 +66,7 @@ describe("Process - VM phases (Activeprotocol)", () => {
         "abc.js"
       );
 
-      expect(f.raised.map((r) => [r.code, r.message])).to.deep.equal([[1310, "bad signature"]]);
+      expect(f.raised.map((r) => [r.code, r.message])).to.deep.equal([[1310, 'Verify Failure - "bad signature"']]);
       // A contract that failed verification must not go on to vote
       expect(calls).to.deep.equal(["initialise", "verify"]);
       expect(postVoted).to.deep.equal([]);

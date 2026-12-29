@@ -44,7 +44,7 @@ describe("Origin SPI repair: a stream already rewritten (cov)", () => {
       reference: "me",
       pending: (entry: any) => (pendingCalls.push(JSON.parse(JSON.stringify(entry))), replies.shift()!()),
       release: (...a: any[]) => released.push(a),
-      neighbourhood: { count: () => 4, knockAll: async () => [[winner], [winner], [winner]] },
+      neighbourhood: { isMember: () => true, keys: () => [], count: () => 4, knockAll: async () => [[winner], [winner], [winner]] },
       dbConnection: {
         get: async () => ({ _id: streamId, _rev: stale }),
         bulkDocs: async (docs: any[], opts: any) => (written.push({ docs, opts }), { ok: true }),
@@ -150,7 +150,7 @@ describe("Non-origin SPI repair paths (cov)", () => {
       reference: "me",
       pending: (e: any, ...rest: any[]) => (pendingCalls.push({ e, rest }), replies.shift()!()),
       release: (...a: any[]) => released.push(a),
-      neighbourhood: { count: () => 4, knockAll: async () => (o.knock ? o.knock(id) : [[winner], [winner], [winner]]) },
+      neighbourhood: { isMember: () => true, keys: () => [], count: () => 4, knockAll: async () => (o.knock ? o.knock(id) : [[winner], [winner], [winner]]) },
       dbConnection: {
         get: async () => (o.known ? { _id: id, _rev: "4-old" } : {}),
         put: async (doc: any) => {

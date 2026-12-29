@@ -74,7 +74,7 @@ describe("Endpoints.ExternalInitalise - origin SPI repair (Activeledger)", () =>
         return replies.shift()!();
       },
       release: (...a: any[]) => released.push(a),
-      neighbourhood: { count: () => 4, knockAll: networkAnswers },
+      neighbourhood: { isMember: () => true, keys: () => [], count: () => 4, knockAll: networkAnswers },
       dbConnection: {
         get: async () => ({ _id: streamId, _rev: stale }),
         bulkDocs: async (docs: any[], opts: any) => (

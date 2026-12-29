@@ -67,7 +67,7 @@ describe("Endpoints transaction submission (Activeledger)", () => {
         return next();
       },
       release: (...a: any[]) => released.push(a),
-      neighbourhood: { get: () => ({}), keys: () => [], count: () => 3 },
+      neighbourhood: { isMember: () => true, get: () => ({}), keys: () => [], count: () => 3 },
       ...over,
     };
     return { host, pendingCalls, released, resent };
@@ -1375,7 +1375,7 @@ describe("Endpoints transaction submission (Activeledger)", () => {
                 data: { ...body, $umid: "u1", $nodes: { me: { ...positionError }, other: { ...positionError } } },
               }),
             ],
-          }, { neighbourhood: { count: () => { throw new Error("no neighbourhood"); } } });
+          }, { neighbourhood: { count: () => 2, keys: () => [], isMember: () => true, knockAll: async () => { throw new Error("no neighbourhood"); } } });
           const reply = await submit(host, body);
           expect(reply.statusCode).to.equal(200);
           expect(reply.content.$summary.errors).to.deep.equal([positionError.error, positionError.error]);

@@ -101,7 +101,7 @@ export default class Notebook extends Standard {
 
 **The class.** A contract is the `export default` class of its file. It extends `Standard`, which gives it `this.transactions` (the `$tx` part of the transaction), the stream methods and the three steps. The private fields carry what `vote` found through to `commit`.
 
-**`verify(selfsigned)`.** The engine passes `true` when the transaction was self-signed, which is how a brand-new identity is created before it has a stream of its own. A notebook always belongs to an existing identity, so the contract refuses those. Rejecting with a string is how a contract says no; the string is returned to the caller.
+**`verify(selfsigned)`.** The engine passes `true` when the transaction was self-signed, which is how a brand-new identity is created before it has a stream of its own. A notebook always belongs to an existing identity, so the contract refuses those. Rejecting with a string is how a contract says no; the caller gets it as `Verify Failure - "<reason>"`, or as `Vote Failure - "<reason>"` when `vote` rejects.
 
 **`vote()`.** The contract reads the input. In `$i`, each key is the id of a signed stream and the value is whatever the caller put there, here a `note`. The engine has already checked the signature, so the key is a trustworthy "who". On `add`, the contract fetches the notebook from `$o` with `getActivityStreams` and compares its stored `owner` with the signer. Nothing is changed in `vote`; it only decides.
 
