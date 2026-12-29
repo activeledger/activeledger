@@ -6,6 +6,7 @@ import * as os from "os";
 import * as path from "path";
 import { ActiveCrypto } from "@activeledger/activecrypto";
 import { ActiveHttpd } from "@activeledger/httpd";
+import { StorageSocket } from "@activeledger/activeutilities";
 import { SELFHOST, Storage, freePort, killAll, request, sleep, startStorage } from "./cov-storage-harness";
 
 /**
@@ -56,8 +57,12 @@ const launch = (script: string, args: string[], cwd: string, env: NodeJS.Process
     exit: new Promise((resolve) => proc.on("exit", (code, signal) => resolve({ code, signal }))),
   };
 };
-const launchStorage = (cwd: string, port: number): Launched =>
-  launch(SELFHOST, ["data", `${port}`, "level"], cwd, { ACTIVE_STORAGE_DATABASES: "activeledger" });
+const launchStorage = (cwd: string, port: number, env: NodeJS.ProcessEnv = {}, host = "127.0.0.1"): Launched =>
+  launch(SELFHOST, ["data", `${port}`, "level", host], cwd, {
+    ACTIVE_STORAGE_DATABASES: "activeledger,activeledgererrors,activeledgerevents",
+    ACTIVE_STORAGE_LEDGER: "activeledger",
+    ...env,
+  });
 
 describe("Processes a node starts end with it (Activestorage, Activerestore)", function () {
   this.timeout(60000);
@@ -89,6 +94,9 @@ describe("Processes a node starts end with it (Activestorage, Activerestore)", f
     try {
       expect((await request(port, "GET", "/activeledger")).status).to.equal(200);
       parent.proc.kill("SIGKILL");
+      // Workers have up to 3 seconds to send their last event rows
+      await sleep(3000);
+      expect((await request(port, "GET", "/activeledger")).status, "still serving after 3 seconds").to.equal(200);
       expect(await until(() => !alive(pid)), "the storage process is gone").to.equal(true);
     } finally {
       if (alive(pid)) process.kill(pid, "SIGKILL");
@@ -176,7 +184,125 @@ describe("Storage process start with its data or port in use (Activestorage)", f
     expect((await request(holder.port, "GET", "/activeledger/held")).json.v).to.equal(1);
   });
 
-  it("gives up at once on a database that cannot be opened", async () => {
+  it("waits the whole time for the port, however long the database took", async () => {
+    // Another folder on the same port, so what is waited for first (its own
+    // database, held by a second process) is not what is waited for next
+    const other = await startStorage();
+    await other.req("POST", "/activeledger", { _id: "x", v: 1 });
+    try {
+      const next = launchStorage(other.dir, holder.port);
+      await sleep(8000);
+      await other.stop();
+      await sleep(10000);
+      expect(next.messages, "18 seconds on, 10 of them for the port").to.deep.equal([]);
+      await holder.stop();
+      expect(await until(() => next.messages.length > 0), next.output()).to.equal(true);
+      expect(next.messages).to.deep.equal([{ storage: "ready" }]);
+    } finally {
+      await other.stop();
+      other.cleanup();
+    }
+  });
+
+  it("carries on without a damaged events or errors database, and says which folder", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "activeledger-start-"));
+    const damaged = ["activeledgerevents", "activeledgererrors"].map((n) => path.join(dir, "data", n));
+    for (const folder of damaged) {
+      fs.mkdirSync(folder, { recursive: true });
+      fs.writeFileSync(path.join(folder, "CURRENT"), "not a manifest\n");
+    }
+    try {
+      const port = await freePort();
+      const store = launchStorage(dir, port);
+      expect(await until(() => store.messages.length > 0), store.output()).to.equal(true);
+      expect(store.messages).to.deep.equal([{ storage: "ready" }]);
+      expect((await request(port, "POST", "/activeledger", { _id: "x", v: 1 })).status).to.equal(200);
+      for (const folder of damaged) {
+        expect(store.output()).to.contain(folder);
+        expect(fs.readFileSync(path.join(folder, "CURRENT"), "utf8")).to.equal("not a manifest\n");
+      }
+    } finally {
+      for (const proc of launched.splice(0)) proc.kill("SIGKILL");
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("an events database open in another process stops the start", async () => {
+    await holder.req("POST", "/activeledgerevents", { _id: "event:x", v: 1 });
+    await holder.req("DELETE", "/activeledger");
+    const next = launchStorage(holder.dir, await freePort());
+    expect(await next.exit).to.deep.equal({ code: 1, signal: null });
+    expect(next.messages[0].reason).to.match(/^Database activeledgerevents .* is open in another process$/);
+  });
+
+  it("says that a database is still opening", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "activeledger-start-"));
+    fs.mkdirSync(path.join(dir, "data"));
+    // Every open takes 11 seconds longer than it does
+    const slow = path.join(dir, "slow.js");
+    fs.writeFileSync(
+      slow,
+      `const { ClassicLevel } = require(${JSON.stringify(require.resolve("classic-level"))});
+       const open = ClassicLevel.prototype.open;
+       ClassicLevel.prototype.open = function (...a) {
+         return new Promise((r) => setTimeout(r, 11000)).then(() => open.apply(this, a));
+       };`
+    );
+    try {
+      const store = launchStorage(dir, await freePort(), { NODE_OPTIONS: `--require ${slow}`, ACTIVE_STORAGE_DATABASES: "activeledger" });
+      expect(await until(() => store.messages.length > 0, 20000), store.output()).to.equal(true);
+      expect(store.output()).to.match(/Database activeledger is still opening \(10 seconds\)/);
+    } finally {
+      for (const proc of launched.splice(0)) proc.kill("SIGKILL");
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  describe("an address that is not this machine's", () => {
+    // From the range kept for documentation
+    const ELSEWHERE = "203.0.113.1";
+    let dir: string;
+    beforeEach(() => {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), "activeledger-start-"));
+      fs.mkdirSync(path.join(dir, "data"));
+    });
+    afterEach(() => {
+      for (const proc of launched.splice(0)) proc.kill("SIGKILL");
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    it("warns and serves over the local socket, without waiting", async function () {
+      if (process.platform === "win32") this.skip();
+      const began = Date.now();
+      const socket = path.join(dir, "run", "ds.sock");
+      const store = launchStorage(dir, await freePort(), { ACTIVE_STORAGE_SOCKET: socket }, ELSEWHERE);
+      expect(await until(() => store.messages.length > 0), store.output()).to.equal(true);
+      expect(Date.now() - began).to.be.lessThan(8000);
+      expect(store.messages).to.deep.equal([{ storage: "ready" }]);
+      expect(store.output()).to.contain(`Cannot listen on ${ELSEWHERE}:`).and.contain("over the local socket");
+      StorageSocket.register("http://storage-start.test:1", socket);
+      try {
+        const reply = await StorageSocket.for("http://storage-start.test:1")!.request("GET", "/activeledger", undefined, 5000);
+        expect(reply?.status).to.equal(200);
+      } finally {
+        StorageSocket.unregisterAll();
+      }
+    });
+
+    it("gives up at once, naming the address, when there is no local socket", async () => {
+      const began = Date.now();
+      const port = await freePort();
+      const store = launchStorage(dir, port, {}, ELSEWHERE);
+      expect(await store.exit).to.deep.equal({ code: 1, signal: null });
+      expect(Date.now() - began).to.be.lessThan(8000);
+      expect(store.messages[0].reason).to.equal(
+        `Cannot listen on ${ELSEWHERE}:${port} (db.selfhost.host and port): EADDRNOTAVAIL, ` +
+          "and there is no local socket (db.selfhost.socket) to use instead"
+      );
+    });
+  });
+
+  it("gives up at once on a ledger database that cannot be opened", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "activeledger-start-"));
     fs.mkdirSync(path.join(dir, "data", "activeledger"), { recursive: true });
     fs.writeFileSync(path.join(dir, "data", "activeledger", "CURRENT"), "not a manifest\n");

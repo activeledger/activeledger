@@ -2,6 +2,22 @@
 
 What changes for a running network when its nodes move to a newer release: 5.12.x and 5.13.x, then 5.14 to 5.16, then 5.17.0, then 5.18.0 (build `51350`), then 5.20.0 (build `51360`), then build `51370`. Builds and the order to upgrade nodes in are in [How many nodes, consensus, builds and upgrades](nodes.md).
 
+## After 5.22.0: look for a storage process left running
+
+No change to `build`. From the release after 5.22.0 a node does not start while another process has its database open or listens on its storage port. On 5.22.0 and earlier, a node whose main process alone was killed (`kill -9`, the out-of-memory killer) left its storage process running, and the next start ran beside it. Look for one before the new release starts:
+
+1. Stop the node as you normally do (`activeledger stop`, or its service).
+2. Look for a storage process with this node's storage port (`db.selfhost.port`, 5259 unless you changed it):
+
+    ```
+    ps -eo pid,lstart,args | grep '[s]elfhost.js' | grep ' 5259 '
+    ```
+
+3. No line: nothing is left. A line is a storage process that outlived its node. `activeledger stop` does not find it when `.PID` names a newer one. If other nodes run on this machine, check that the port is this node's own, then end it with `kill <pid>`, without `-9`, so it closes its databases.
+4. Start the new release.
+
+If the node logs `Database Not Started` instead, see [Troubleshooting](troubleshooting.md#starting-and-stopping).
+
 ## Moving from 5.13 to 5.16
 
 5.14.0, 5.15.0 and 5.16.0 add the node dashboard, its agent and updater, and JSON log lines. They have no wire change and no new build level, so upgrade the nodes in any order and leave `build` alone. Everything new is off unless you turn it on (`dashboard.*`, `log.*`); see [Configuration](configuration.md) and [The node dashboard](../dashboard/index.md).

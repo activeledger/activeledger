@@ -12,6 +12,9 @@
  *  4. A second start in the folder of a running node exits 1 and leaves the
  *     running node as it was.
  *
+ *  5. With a db.selfhost.host that is not this machine's address, or a damaged
+ *     events database, it starts and commits as before, and logs what is wrong.
+ *
  * Run via `npm run test:network:node-killed`.
  */
 
@@ -140,6 +143,33 @@ async function main(): Promise<boolean> {
     check(ended === 1, `exits 1 (${ended})`);
     check(JSON.stringify(pids(node())) === JSON.stringify(running), ".PID still names the running node");
     check((await failedReads(node())) === 0, "whose reads still work");
+    await commits(node(), "and a transaction commits through it");
+
+    /** Restarts the node and returns what it logged */
+    const restarted = async (): Promise<string> => {
+      const from = fs.statSync(node().logPath).size;
+      await harness.restartNode(index);
+      return fs.readFileSync(node().logPath).subarray(from).toString();
+    };
+    report.phase("An address that is not this machine's in db.selfhost.host");
+    const configFile = path.join(node().dataDir, "config.json");
+    const original = fs.readFileSync(configFile, "utf8");
+    await harness.killNode(index);
+    const elsewhere = JSON.parse(original);
+    elsewhere.db.selfhost.host = "203.0.113.1";
+    fs.writeFileSync(configFile, JSON.stringify(elsewhere));
+    const socketOnly = await restarted();
+    check(/Cannot listen on 203\.0\.113\.1.*over the local socket/.test(socketOnly), "the node starts and warns of it");
+    await commits(node(), "and a transaction commits through it");
+    await harness.killNode(index);
+    fs.writeFileSync(configFile, original);
+
+    report.phase("A damaged events database");
+    const folder = path.join(node().dataDir, config.db.selfhost.dir || ".ds", "activeledgerevents");
+    fs.writeFileSync(path.join(folder, "CURRENT"), "not a manifest\n");
+    const damaged = await restarted();
+    check(damaged.includes(`${folder} aside`), "the node starts and names the folder");
+    check((await failedReads(node())) === 0, `${READS} of ${READS} reads of the ledger work`);
     await commits(node(), "and a transaction commits through it");
   } finally {
     if (leftover && leftover.exitCode === null && leftover.signalCode === null) leftover.kill("SIGKILL");

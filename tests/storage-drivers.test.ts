@@ -484,6 +484,21 @@ describe("ActiveDataStore (Activestorage)", () => {
       expect(await outcome(ds)).to.equal("ready");
     });
 
+    it("rejects with the reason when the process cannot be started at all", async () => {
+      const ds = launched();
+      spawned[0].proc.pid = undefined;
+      spawned[0].proc.emit("error", new Error("spawn EAGAIN"));
+      expect(await outcome(ds)).to.equal("The storage process could not be started: spawn EAGAIN");
+      expect(spawned).to.have.length(1);
+    });
+
+    it("only logs an error of a process that is running", async () => {
+      const ds = launched();
+      spawned[0].proc.emit("error", new Error("kill EPERM"));
+      expect(await outcome(ds)).to.equal("waiting");
+      expect(spawned).to.have.length(1);
+    });
+
     it("rejects once restarts are used up", async () => {
       const ds = launched();
       for (let i = 0; i < 6; i++) spawned[i].proc.emit("exit", 1, null);

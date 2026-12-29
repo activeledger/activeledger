@@ -187,6 +187,11 @@ export class ActiveDataStore {
     return this.startup;
   }
 
+  /** Pid of the storage process launched last */
+  public childPid(): number | undefined {
+    return this.process?.pid;
+  }
+
   /**
    * Launch data store process
    *
@@ -239,6 +244,8 @@ export class ActiveDataStore {
           ACTIVE_STORAGE_DATABASES: [dbInfo.database, dbInfo.error, dbInfo.event]
             .filter((n) => typeof n === "string" && n)
             .join(","),
+          // The one of them the node cannot run without
+          ACTIVE_STORAGE_LEDGER: `${dbInfo.database || ""}`,
           ...(dbInfo.selfhost.cacheMb > 0
             ? { ACTIVE_LEVEL_CACHE_MB: `${dbInfo.selfhost.cacheMb}` }
             : {}),
@@ -268,8 +275,7 @@ export class ActiveDataStore {
       }
     });
 
-    // Listen for possible exits
-    this.process.on("exit", (code: number, signal: string) => {
+    const ended = (code: number | null, signal: string | null) => {
       // Just restart as we need the database up
       ActiveLogger.error(
         `Self-hosted data engine has shutdown (${code} : ${
@@ -304,6 +310,19 @@ export class ActiveDataStore {
         this.started.reject(
           new Error(failure || `The storage process ended (${code} : ${signal || "No Signal"})`)
         );
+      }
+    };
+
+    // Listen for possible exits
+    this.process.on("exit", ended);
+
+    const launched = this.process;
+    this.process.on("error", (error: Error) => {
+      ActiveLogger.error(error, "Self-hosted data engine process error");
+      // Never started, so there is no exit to follow
+      if (launched.pid === undefined) {
+        failure = `The storage process could not be started: ${error.message}`;
+        ended(null, null);
       }
     });
 

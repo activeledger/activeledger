@@ -364,6 +364,29 @@ describe("CLIHandler (in-process)", () => {
       expect(code).to.equal(0);
     });
 
+    it("puts back what it found in .PID, and does not stop what was there before", async () => {
+      // Interrupted while waiting for the storage of a node that runs already
+      C.pidsFound = { activeledger: 11, activestorage: 22, activerestore: 33 };
+      C.datastore = { childPid: () => 44 };
+      const killed: number[] = [];
+      patch(process, "kill", (pid: number) => killed.push(pid));
+      const interrupt = async (held: any) => {
+        fs.writeFileSync(".PID", JSON.stringify(held));
+        await C.earlyShutdown().catch(() => undefined);
+        return JSON.parse(fs.readFileSync(".PID", "utf8"));
+      };
+      try {
+        expect(await interrupt({ activeledger: process.pid, activestorage: 44, activerestore: 33 })).to.deep.equal(C.pidsFound);
+        expect(killed).to.deep.equal([44]);
+        // Another start has written its own pids since: those stay
+        const other = { activeledger: 77, activestorage: 88, activerestore: 33 };
+        expect(await interrupt(other)).to.deep.equal(other);
+      } finally {
+        C.pidsFound = undefined;
+        C.datastore = undefined;
+      }
+    });
+
     it("skips children with no pid", async () => {
       fs.writeFileSync(
         ".PID",
@@ -902,23 +925,34 @@ describe("CLIHandler (in-process)", () => {
         it(`does not boot when the database cannot start${dbOnly ? " (--db-only)" : ""}: exits 1 and puts .PID back`, async () => {
           prepare(dbOnly ? { "db-only": true } : {});
           selfhostConfig();
-          // What an earlier start left: a storage still running, and a node pid this process has since been given
-          const found = { activeledger: process.pid, activestorage: 4321, activerestore: 0 };
-          fs.writeFileSync(".PID", JSON.stringify({ activeledger: 5, activestorage: 6, activerestore: 0 }));
+          // What an earlier start left: a storage still running, and a node that is gone
+          const found = { activeledger: 0, activestorage: 4321, activerestore: 0 };
+          // This process stands in for the start itself, so its own pid is what gets replaced
+          found.activeledger = 5;
+          fs.writeFileSync(".PID", JSON.stringify({ activeledger: process.pid, activestorage: 6, activerestore: 0 }));
+          patch(ActiveDataStore.prototype, "childPid", () => 6);
           C.pidsFound = found;
           let code: any;
-          patch(process, "exit", (c: any) => (code = c));
+          const exited = new Promise<void>((resolve) =>
+            patch(process, "exit", (c: any) => {
+              code = c;
+              resolve();
+            })
+          );
           const killed: number[] = [];
           patch(process, "kill", (pid: number, signal: any) => {
             if (signal !== 0) killed.push(pid);
+            if (pid === 5) throw new Error("gone");
             return true;
           });
           database = Promise.reject(new Error("port in use"));
           try {
             C.normalStart();
-            for (let i = 0; i < 100 && code === undefined; i++) await new Promise((r) => setImmediate(r));
+            // The stubbed exit, however long the .PID file takes (mocha's timeout bounds it)
+            await exited;
           } finally {
             C.pidsFound = undefined;
+            C.datastore = undefined;
           }
           expect(code).to.equal(1);
           expect(extended).to.equal(0);

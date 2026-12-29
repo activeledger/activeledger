@@ -126,6 +126,8 @@ export class CLIHandler {
   private static version: string;
   /** What .PID held before this start wrote its own pids into it */
   private static pidsFound?: IPID;
+  /** The storage this start launched */
+  private static datastore?: ActiveDataStore;
 
   /**
    * Start the local node
@@ -613,7 +615,7 @@ export class CLIHandler {
           dbConfig.autostart !== false
         ) {
           // Create Datastore instance
-          datastore = new ActiveDataStore();
+          datastore = CLIHandler.datastore = new ActiveDataStore();
 
           // Rewrite config for this process
           ActiveOptions.get<any>("db", {}).url = datastore.launch();
@@ -668,6 +670,20 @@ export class CLIHandler {
   }
 
   /**
+   * This start is over: the pids it wrote to .PID go back to what it found
+   * there. A field another start has written since is left as it is.
+   */
+  private static async restorePids(): Promise<void> {
+    const found = CLIHandler.pidsFound;
+    if (!found) return;
+    const now = await CLIHandler.pidHandler.getPids();
+    if (now.activeledger === process.pid) now.activeledger = found.activeledger;
+    const storage = CLIHandler.datastore?.childPid();
+    if (storage && now.activestorage === storage) now.activestorage = found.activestorage;
+    await CLIHandler.pidHandler.resetPidFile(now);
+  }
+
+  /**
    * The node's own database did not start, so neither does the node. No other
    * process is stopped: .PID gets back what it held, so `status` and `stop`
    * still find whatever an earlier start left running.
@@ -676,7 +692,7 @@ export class CLIHandler {
     const found = CLIHandler.pidsFound;
     let left: number[] = [];
     if (found) {
-      await CLIHandler.pidHandler.resetPidFile(found);
+      await CLIHandler.restorePids().catch((e) => ActiveLogger.error(e, "Error restoring PID file"));
       // In a container this process often has the pid the last run had
       left = [found.activeledger, found.activestorage].filter((pid) => pid && pid !== process.pid && alive(pid));
     }
@@ -746,8 +762,11 @@ export class CLIHandler {
   private static readonly earlyShutdown = async (): Promise<void> => {
     try {
       const pids = await CLIHandler.pidHandler.getPids();
-      for (const pid of [pids.activestorage, pids.activerestore]) {
-        if (pid) {
+      const found = CLIHandler.pidsFound;
+      for (const child of [EPIDChild.STORAGE, EPIDChild.RESTORE]) {
+        const pid = pids[child];
+        // A pid that was there before this start is not one of its children
+        if (pid && pid !== found?.[child]) {
           try {
             process.kill(pid);
           } catch {
@@ -755,6 +774,7 @@ export class CLIHandler {
           }
         }
       }
+      await CLIHandler.restorePids();
     } catch {
       // Nothing recorded yet, so nothing to stop
     }
