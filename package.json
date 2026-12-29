@@ -62,6 +62,7 @@
     "test:network:leader-edge": "tsx tests/network/leader-edge-live.ts",
     "test:network:territorial-order": "tsx tests/network/territorial-order-live.ts",
     "test:network:expire": "tsx tests/network/expire-live.ts",
+    "test:network:node-down": "tsx tests/network/node-down-live.ts",
     "test:network:project": "tsx tests/network/project-live.ts",
     "test:network:transaction-id": "tsx tests/network/transaction-id-live.ts",
     "test:network:derived-id": "tsx tests/network/derived-id-live.ts",

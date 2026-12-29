@@ -70,6 +70,7 @@ Run this before every release, on a quiet machine. CI runs only some of the live
 - `docker-style`: nodes configured as in containers (storage on `0.0.0.0` reached by a host name, data folders made beforehand at 0775, `allowDatabases` in a namespace policy) writing custom databases through the contract egress guard as an object, a JSON string and `text/plain`.
 - `admin-and-limits`: `security.adminToken` on the admin routes and `activeledger hybrid ban|unban`, the encrypted request limit, and storage reads of a database that does not exist.
 - `dashboard-agent`: an agent per node of a four-node network, each reading the public config its node writes, with the owner routes compared with the node itself.
+- `node-down`: what clients are told with one node of four down (ordinary transactions, vote refusals), with two down and once they are back, and that no answer to clients writing the same streams has `Bad Neighbour Payload`. Give it the directory of another built checkout to run that one's nodes.
 - `rolling-upgrade`: four nodes on the previous release moved to this checkout one at a time, then `build` raised on each, committing transfers and comparing documents throughout.
 
 ## Stress tests

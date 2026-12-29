@@ -39,6 +39,7 @@ const SUITES = [
   ["leader-edge", "npm run test:network:leader-edge"],
   ["territorial-order", "npm run test:network:territorial-order"],
   ["expire", "npm run test:network:expire"],
+  ["node-down", "npm run test:network:node-down"],
   ["project", "npm run test:network:project"],
   ["transaction-id", "npm run test:network:transaction-id"],
   ["prefix", "npm run test:network:prefix"],
