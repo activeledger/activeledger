@@ -4,7 +4,7 @@ What changes for a running network when its nodes move to a newer release: 5.12.
 
 ## After 5.22.0: look for a storage process left running
 
-No change to `build`. From the release after 5.22.0 a node does not start while another process has its database open or listens on its storage port. On 5.22.0 and earlier, a node whose main process alone was killed (`kill -9`, the out-of-memory killer) left its storage process running, and the next start ran beside it. Look for one before the new release starts:
+No change to `build`. From the release after 5.22.0 a node does not start while another process has its database open, or while the storage of another node has both its storage port and its local socket. A port kept by another program does not stop it: it logs a warning and uses the local socket, unless that is off. On 5.22.0 and earlier, a node whose main process alone was killed (`kill -9`, the out-of-memory killer) left its storage process running, and the next start ran beside it. Look for one before the new release starts:
 
 1. Stop the node as you normally do (`activeledger stop`, or its service).
 2. Look for a storage process with this node's storage port (`db.selfhost.port`, 5259 unless you changed it):

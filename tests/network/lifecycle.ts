@@ -71,6 +71,32 @@ async function main(): Promise<boolean> {
   check(await settle(() => !alive(earlyPids.activeledger), 60), "the node ends");
   check(await settle(() => !alive(earlyPids.activestorage), 30), "and its database with it");
 
+  report.phase("SIGTERM while the node is waiting for its storage");
+  {
+    // Its database is held, as by a node that runs in this folder already
+    const file = path.join(dir, ".PID");
+    const config = JSON.parse(fs.readFileSync(path.join(dir, "config.json"), "utf8"));
+    const holder = spawn(process.execPath, [path.join(root, "packages/storage/lib/selfhost.js"), config.db.selfhost.dir || "./.ds", String(PORT + 60)], {
+      cwd: dir,
+      stdio: "ignore",
+      env: { ...process.env, ACTIVE_STORAGE_DATABASES: config.db.database },
+    });
+    await sleep(2000);
+    const found = { activeledger: 0, activestorage: holder.pid, activerestore: 0 };
+    fs.writeFileSync(file, JSON.stringify(found));
+    const waiting = spawn(process.execPath, [ledger], { cwd: dir, stdio: "ignore" });
+    await settle(() => pids().activeledger === waiting.pid && pids().activestorage !== holder.pid);
+    await sleep(1000);
+    const storage = pids().activestorage;
+    waiting.kill("SIGTERM");
+    check(await settle(() => !alive(waiting.pid) && !alive(storage), 50), "the node and the storage it launched end");
+    check(JSON.stringify(pids()) === JSON.stringify(found), ".PID holds what it held before");
+    check(holder.exitCode === null && holder.signalCode === null, "the process holding the database is left alone");
+    holder.kill("SIGTERM");
+    await settle(() => !alive(holder.pid), 50);
+    fs.writeFileSync(file, JSON.stringify({ activeledger: 0, activestorage: 0, activerestore: 0 }));
+  }
+
   report.phase("Starting the node");
   const node = spawn(process.execPath, [ledger], { cwd: dir, stdio: "ignore" });
   const ready = await settle(() => {

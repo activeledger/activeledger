@@ -344,24 +344,29 @@ describe("CLIHandler (in-process)", () => {
   });
 
   describe("earlyShutdown", () => {
-    it("stops the storage and restore children, then exits 0", async () => {
+    it("stops the storage it launched, and only that, then exits 0", async () => {
       fs.writeFileSync(
         ".PID",
         JSON.stringify({ activeledger: 1, activestorage: 22, activerestore: 33 })
       );
-      const killed: number[] = [];
-      patch(process, "kill", (pid: number) => {
-        killed.push(pid);
-        if (pid === 22) throw new Error("gone");
-      });
-      let code: any = "none";
-      try {
-        await C.earlyShutdown();
-      } catch (e: any) {
-        code = e.code;
+      for (const gone of [false, true]) {
+        const killed: number[] = [];
+        patch(process, "kill", (pid: number) => {
+          killed.push(pid);
+          if (gone) throw new Error("gone");
+        });
+        C.datastore = { childPid: () => 44 };
+        let code: any = "none";
+        try {
+          await C.earlyShutdown();
+        } catch (e: any) {
+          code = e.code;
+        } finally {
+          C.datastore = undefined;
+        }
+        expect(killed).to.deep.equal([44]);
+        expect(code).to.equal(0);
       }
-      expect(killed).to.deep.equal([22, 33]);
-      expect(code).to.equal(0);
     });
 
     it("puts back what it found in .PID, and does not stop what was there before", async () => {
@@ -387,10 +392,10 @@ describe("CLIHandler (in-process)", () => {
       }
     });
 
-    it("skips children with no pid", async () => {
+    it("stops nothing when it has launched no storage", async () => {
       fs.writeFileSync(
         ".PID",
-        JSON.stringify({ activeledger: 0, activestorage: 0, activerestore: 0 })
+        JSON.stringify({ activeledger: 1, activestorage: 22, activerestore: 33 })
       );
       const killed: number[] = [];
       patch(process, "kill", (pid: number) => killed.push(pid));

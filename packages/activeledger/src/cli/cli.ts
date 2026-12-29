@@ -621,7 +621,7 @@ export class CLIHandler {
           ActiveOptions.get<any>("db", {}).url = datastore.launch();
           ActiveOptions.configVersion++; // written in place, so say it changed
 
-          // Carry on once it has its databases open and its port to itself
+          // Carry on once it has its databases open and serves them
           const dbOnly = ActiveOptions.get<any>("db-only", false);
           datastore.whenReady().then(
             () => {
@@ -759,24 +759,19 @@ export class CLIHandler {
   private static readonly earlySignals: NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGQUIT"];
 
   /** Handles a stop signal while the node is still starting up */
-  private static readonly earlyShutdown = async (): Promise<void> => {
+  public static readonly earlyShutdown = async (): Promise<void> => {
+    // The storage is the only child there is this early. .PID may still name
+    // the processes of another start, which are not this one's to stop.
+    const storage = CLIHandler.datastore?.childPid();
     try {
-      const pids = await CLIHandler.pidHandler.getPids();
-      const found = CLIHandler.pidsFound;
-      for (const child of [EPIDChild.STORAGE, EPIDChild.RESTORE]) {
-        const pid = pids[child];
-        // A pid that was there before this start is not one of its children
-        if (pid && pid !== found?.[child]) {
-          try {
-            process.kill(pid);
-          } catch {
-            // Already gone
-          }
-        }
-      }
+      if (storage) process.kill(storage);
+    } catch {
+      // Already gone
+    }
+    try {
       await CLIHandler.restorePids();
     } catch {
-      // Nothing recorded yet, so nothing to stop
+      // No .PID to put back
     }
     process.exit(0);
   };

@@ -33,14 +33,19 @@
   the out-of-memory killer), its storage process and `activerestore` stayed. The next start then ran a second storage
   process on the same port that could not open the database, and the node still reported ready. The storage process now
   closes its databases and ends within about five seconds of the main process.
-- **A node starts only once its storage has opened the databases and has its port to itself.** Before, it carried on
-  after two seconds whatever the storage was doing. If another process has a database open or listens on the port, the
-  node waits up to 15 seconds for it, then exits 1 with `Database Not Started` and the reason. It does not stop the other
-  process. The same goes for a second start in the folder of a running node. A ledger database that cannot be opened at
-  all stops the start at once; an events or errors database that is damaged is logged, with its folder, and the node
-  carries on without it as before. So does a node whose `db.selfhost.host` is not an address of its machine, over the
-  local socket, with a warning; without the socket (`db.selfhost.socket: false`, Windows) it exits 1 with the reason. See
-  [Troubleshooting](docs/guide/operate/troubleshooting.md#starting-and-stopping).
+- **A node starts only once its storage has opened the databases and serves them.** Before, it carried on after two
+  seconds whatever the storage was doing.
+  - If another process has one of the databases open, the node waits up to 15 seconds for it, then exits 1 with
+    `Database Not Started` and the reason. It does not stop the other process. This includes a second start in the folder
+    of a running node.
+  - A ledger database that cannot be opened at all stops the start at once. An events or errors database that is damaged
+    is logged, with its folder, and the node carries on without it as before.
+  - If another program keeps the storage port for those 15 seconds, or `db.selfhost.host` is not an address of the
+    machine, the node starts as before and reaches its storage over the local socket, now with a warning. It exits 1 with
+    the reason when there is no socket (`db.selfhost.socket: false`, Windows), or when the storage of another node
+    answers on it.
+
+  See [Troubleshooting](docs/guide/operate/troubleshooting.md#starting-and-stopping).
 
   **Before you upgrade**, check that no storage process of an earlier run is left: a node on an earlier release that was
   killed with `kill -9` or ran out of memory can have one, and the new release does not start beside it. Stop the node,

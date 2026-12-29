@@ -2,6 +2,7 @@ import { expect } from "chai";
 import "mocha";
 import * as child from "child_process";
 import * as fs from "fs";
+import * as net from "net";
 import * as os from "os";
 import * as path from "path";
 import { ActiveCrypto } from "@activeledger/activecrypto";
@@ -63,6 +64,16 @@ const launchStorage = (cwd: string, port: number, env: NodeJS.ProcessEnv = {}, h
     ACTIVE_STORAGE_LEDGER: "activeledger",
     ...env,
   });
+
+/** Status of a read of the ledger over the local socket */
+const overSocket = async (socket: string): Promise<number | undefined> => {
+  StorageSocket.register("http://storage-start.test:1", socket);
+  try {
+    return (await StorageSocket.for("http://storage-start.test:1")!.request("GET", "/activeledger", undefined, 5000))?.status;
+  } finally {
+    StorageSocket.unregisterAll();
+  }
+};
 
 describe("Processes a node starts end with it (Activestorage, Activerestore)", function () {
   this.timeout(60000);
@@ -174,6 +185,78 @@ describe("Storage process start with its data or port in use (Activestorage)", f
     }
   });
 
+  it("serves over the local socket when another program keeps the port", async function () {
+    if (process.platform === "win32") this.skip();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "activeledger-start-"));
+    fs.mkdirSync(path.join(dir, "data"));
+    const program = net.createServer();
+    await new Promise<void>((r) => program.listen(0, "127.0.0.1", r));
+    try {
+      const socket = path.join(dir, "run", "ds.sock");
+      const port = (program.address() as net.AddressInfo).port;
+      const store = launchStorage(dir, port, { ACTIVE_STORAGE_SOCKET: socket });
+      await sleep(5000);
+      expect(store.messages, "waits for the port first").to.deep.equal([]);
+      expect(await until(() => store.messages.length > 0, 20000), store.output()).to.equal(true);
+      expect(store.messages).to.deep.equal([{ storage: "ready" }]);
+      expect(store.output()).to.contain("the port is in use by another process").and.contain("over the local socket");
+      expect(await overSocket(socket)).to.equal(200);
+    } finally {
+      program.close();
+      for (const proc of launched.splice(0)) proc.kill("SIGKILL");
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("never takes the local socket another storage process serves on", async function () {
+    if (process.platform === "win32") this.skip();
+    const dirs = [0, 1, 2].map(() => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "activeledger-start-"));
+      fs.mkdirSync(path.join(dir, "data"));
+      return dir;
+    });
+    try {
+      const socket = path.join(dirs[0], "run", "ds.sock");
+      const port = await freePort();
+      const env = { ACTIVE_STORAGE_SOCKET: socket };
+      const first = launchStorage(dirs[0], port, env);
+      expect(await until(() => first.messages.length > 0), first.output()).to.equal(true);
+      const file = fs.lstatSync(socket).ino;
+      // Its port in use, and a free port
+      const samePort = launchStorage(dirs[1], port, env);
+      const otherPort = launchStorage(dirs[2], await freePort(), env);
+      for (const store of [samePort, otherPort]) {
+        expect(await store.exit).to.deep.equal({ code: 1, signal: null });
+        expect(store.messages[0].reason).to.contain(`another storage process answers on the local socket ${socket}`);
+      }
+      expect(fs.lstatSync(socket).ino).to.equal(file);
+      expect(await overSocket(socket)).to.equal(200);
+    } finally {
+      for (const proc of launched.splice(0)) proc.kill("SIGKILL");
+      for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("takes over a local socket that a killed process left behind", async function () {
+    if (process.platform === "win32") this.skip();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "activeledger-start-"));
+    fs.mkdirSync(path.join(dir, "data"));
+    try {
+      const socket = path.join(dir, "run", "ds.sock");
+      const port = await freePort();
+      for (let i = 0; i < 2; i++) {
+        const store = launchStorage(dir, port, { ACTIVE_STORAGE_SOCKET: socket });
+        expect(await until(() => store.messages.length > 0), store.output()).to.equal(true);
+        expect(await overSocket(socket)).to.equal(200);
+        store.proc.kill("SIGKILL");
+        await store.exit;
+        expect(fs.existsSync(socket)).to.equal(true);
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("waits for a process that is still closing, then serves its data on its port", async () => {
     const next = launchStorage(holder.dir, holder.port);
     await sleep(2000);
@@ -280,13 +363,7 @@ describe("Storage process start with its data or port in use (Activestorage)", f
       expect(Date.now() - began).to.be.lessThan(8000);
       expect(store.messages).to.deep.equal([{ storage: "ready" }]);
       expect(store.output()).to.contain(`Cannot listen on ${ELSEWHERE}:`).and.contain("over the local socket");
-      StorageSocket.register("http://storage-start.test:1", socket);
-      try {
-        const reply = await StorageSocket.for("http://storage-start.test:1")!.request("GET", "/activeledger", undefined, 5000);
-        expect(reply?.status).to.equal(200);
-      } finally {
-        StorageSocket.unregisterAll();
-      }
+      expect(await overSocket(socket)).to.equal(200);
     });
 
     it("gives up at once, naming the address, when there is no local socket", async () => {

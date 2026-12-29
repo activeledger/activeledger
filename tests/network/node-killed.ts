@@ -12,14 +12,15 @@
  *  4. A second start in the folder of a running node exits 1 and leaves the
  *     running node as it was.
  *
- *  5. With a db.selfhost.host that is not this machine's address, or a damaged
- *     events database, it starts and commits as before, and logs what is wrong.
+ *  5. With a db.selfhost.host that is not this machine's address, another
+ *     program on its storage port, or a damaged events database, it starts and commits as before, and logs what is wrong.
  *
  * Run via `npm run test:network:node-killed`.
  */
 
 import { ChildProcess, spawn, spawnSync } from "child_process";
 import * as fs from "fs";
+import * as net from "net";
 import * as path from "path";
 import { NetworkHarness, NetworkNode } from "./harness";
 import { requestJson } from "./http";
@@ -163,6 +164,21 @@ async function main(): Promise<boolean> {
     await commits(node(), "and a transaction commits through it");
     await harness.killNode(index);
     fs.writeFileSync(configFile, original);
+
+    report.phase("Another program on the storage port");
+    const program = net.createServer((socket) => socket.destroy());
+    await new Promise<void>((resolve, reject) => {
+      program.once("error", reject);
+      program.listen(node().storagePort, "127.0.0.1", resolve);
+    });
+    try {
+      const portTaken = await restarted();
+      check(/the port is in use by another process.*over the local socket/.test(portTaken), "the node starts and warns of it");
+      await commits(node(), "and a transaction commits through it");
+      await harness.killNode(index);
+    } finally {
+      program.close();
+    }
 
     report.phase("A damaged events database");
     const folder = path.join(node().dataDir, config.db.selfhost.dir || ".ds", "activeledgerevents");

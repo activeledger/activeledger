@@ -180,8 +180,8 @@ export class ActiveDataStore {
   }
 
   /**
-   * Resolves when the storage process has its databases open and its port to
-   * itself. Rejects, with the reason, when it cannot get there.
+   * Resolves when the storage process has its databases open and serves them,
+   * on its port or over the local socket alone. Rejects, with the reason, when it cannot get there.
    */
   public whenReady(): Promise<void> {
     return this.startup;
