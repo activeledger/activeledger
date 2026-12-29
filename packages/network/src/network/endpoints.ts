@@ -835,7 +835,7 @@ export class Endpoints {
                 !leaderOwner &&
                 host.nodesHome &&
                 !host.inFlight(initTx.$umid) &&
-                host.nodesHome.refuses(!!initTx.$unanimous)
+                host.nodesHome.refuses(!!initTx.$unanimous, !!initTx.$instant)
               ) {
                 if (!before) return resolve(this.successfulFailure(Endpoints.TOO_FEW_NODES));
                 const errors = [...(before.$summary.errors ?? []), Endpoints.TOO_FEW_NODES_AGAIN];
@@ -3029,7 +3029,7 @@ export class Endpoints {
   public static quorum(
     neighbourhood: any,
     keys: string[],
-    heard?: Set<string>
+    heard?: ReadonlyMap<string, number>
   ): { configured: number; home: number; needed: number; reached: boolean } {
     const active = keys.filter((key) => !neighbourhood[key].graceStop);
     const configured = active.length;

@@ -202,8 +202,27 @@ describe("Too few nodes for consensus", () => {
         w.pass(20);
         w.home.hear("2");
         expect(w.home.refuses()).to.equal(false);
-        w.home.forget("2");
+        // It was sent at 10 seconds, and the node has sent something since
+        w.home.forget("2", 10_000);
+        expect(w.home.refuses()).to.equal(false);
+        w.pass(1);
+        w.home.forget("2", 20_500);
         expect(w.home.refuses()).to.equal(true);
+      });
+
+      it("does not let an $instant transaction through for that", () => {
+        const w = cut(2, 3);
+        expect(w.home.refuses(false, true)).to.equal(false);
+        w.pass(20);
+        expect([w.home.refuses(false, true), w.home.refuses(), w.home.refuses()]).to.deep.equal([true, false, true]);
+      });
+
+      it("looks for all of them again after a restart, those it heard from too", () => {
+        const w = cut(2, 3);
+        w.home.hear("2");
+        expect(w.home.available().home).to.equal(3);
+        w.home.restart();
+        expect(w.home.available().home).to.equal(2);
       });
 
       it("counts none twice, nor one that is not among the nodes", () => {
@@ -242,11 +261,11 @@ describe("Too few nodes for consensus", () => {
   describe("a transaction sent to this node", () => {
     const S = "a".repeat(64);
     const submit = async (body: any = {}, over: any = {}, tx: any = {}) => {
-      const sent: any[] = [], asked: boolean[] = [];
+      const sent: any[] = [], asked: boolean[][] = [];
       const host: any = {
         reference: "me",
         resentAs: async () => undefined, mayBeStored: () => true, rememberResent: () => undefined, release: () => undefined,
-        nodesHome: { refuses: (unanimous: boolean) => (asked.push(unanimous), true) },
+        nodesHome: { refuses: (...how: boolean[]) => (asked.push(how), true) },
         inFlight: () => undefined,
         terriMap: (ref: string) => ref,
         leaderOwner: () => "me",
@@ -271,9 +290,10 @@ describe("Too few nodes for consensus", () => {
       }
     });
 
-    it("asks for every node only when it is $unanimous", async () => {
-      expect((await submit()).asked).to.deep.equal([false]);
-      expect((await submit({ $unanimous: true })).asked).to.deep.equal([true]);
+    it("says whether it is $unanimous and $instant", async () => {
+      expect((await submit()).asked).to.deep.equal([[false, false]]);
+      expect((await submit({ $instant: true })).asked).to.deep.equal([[false, true]]);
+      expect((await submit({ $unanimous: true })).asked).to.deep.equal([[true, false]]);
     });
 
     it("runs when enough are available, or this node does not listen yet", async () => {

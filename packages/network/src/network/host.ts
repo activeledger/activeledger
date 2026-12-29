@@ -635,9 +635,10 @@ export class Host extends Home {
     for (const umid of Object.keys(this.processPending)) {
       const { finished, voteOnly, pid, entry, dispatched } = this.processPending[umid];
       if (finished || voteOnly || !pid || !entry?.$broadcast || !(few || entry.$unanimous)) continue;
-      if (performance.now() - (dispatched ?? 0) < tooFewNodesMs()) continue;
+      const since = dispatched ?? 0;
+      if (performance.now() - since < tooFewNodesMs()) continue;
       for (const ref of this.neighbourhood.keys()) {
-        if (!this.heardFrom(this.processPending[umid], ref)) nodes.forget(ref);
+        if (!this.heardFrom(this.processPending[umid], ref)) nodes.forget(ref, since);
       }
       this.findProcessor(pid)?.send({ type: "tooFewNodes", data: { umid, home } });
     }
@@ -845,7 +846,7 @@ export class Host extends Home {
   }
 
   /** Home neighbours against what consensus needs, see Endpoints.quorum */
-  public quorum(heard?: Set<string>): { configured: number; home: number; needed: number; reached: boolean } {
+  public quorum(heard?: ReadonlyMap<string, number>): { configured: number; home: number; needed: number; reached: boolean } {
     return Endpoints.quorum(this.neighbourhood.get(), this.neighbourhood.keys(), heard);
   }
 

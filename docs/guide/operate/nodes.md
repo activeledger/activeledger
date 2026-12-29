@@ -23,7 +23,7 @@ A transaction commits as long as enough nodes for consensus are up; the others d
 - refuses transactions sent to it at once, all but one in every `tooFewNodesSeconds`, with `Not enough nodes are available, the transaction was not sent`. No other node was sent it, so it can be sent again later. A transaction that was already tried and is not sent again for this reason has the errors of that try, followed by `Not enough nodes are available, the transaction was not sent again`.
 - ends the wait for votes of transactions that were sent to the others `tooFewNodesSeconds` ago or longer, unless the votes it has and those of the nodes still available may be enough. The reply has `Failed Network Voting Timeout - Too Few Nodes Available` and, after asking the nodes it can reach for up to 3 seconds, `Result not confirmed`.
 
-The one that is let through shows whether transactions commit all the same: a node that this one cannot reach may get them from the others and send its votes back. A node that does so counts as available, until a transaction has waited `tooFewNodesSeconds` for its vote.
+The one that is let through, never an `$instant` one, shows whether transactions commit all the same: a node that this one cannot reach may get them from the others and send its votes back. A node that does so counts as available, until a transaction has waited `tooFewNodesSeconds` for its vote.
 
 When nodes come back before that time, the transactions under way are sent to them and can commit. The node takes transactions again as soon as enough nodes are back. It writes a line to its log when it begins to refuse, and when it stops and why.
 

@@ -49,8 +49,8 @@ export class NodesHome {
   private all: Needed = { met: false };
   /** When this node began to look for the others */
   private began: number;
-  /** Nodes that sent this one something while it could not reach them */
-  private heard = new Set<string>();
+  /** Nodes that sent this one something while it could not reach them, and when they last did */
+  private heard = new Map<string, number>();
   /** When a transaction that needs votes was last let through */
   private tried = -Infinity;
 
@@ -59,7 +59,7 @@ export class NodesHome {
    * @param now A clock that is not set back or forward
    */
   constructor(
-    private quorum: (heard?: Set<string>) => { configured: number; home: number; needed: number },
+    private quorum: (heard?: ReadonlyMap<string, number>) => { configured: number; home: number; needed: number },
     private now: () => number = () => performance.now()
   ) {
     this.began = this.now();
@@ -96,10 +96,14 @@ export class NodesHome {
     return home < (unanimous ? configured : needed);
   }
 
-  /** Is a transaction that needs votes refused? Not when none has been let through for `tooFewNodesSeconds` */
-  public refuses(unanimous = false): boolean {
-    if (this.tooFew(unanimous) && this.now() - this.tried < tooFewNodesMs()) return true;
-    this.tried = this.now();
+  /**
+   * Is a transaction that needs votes refused? Not when none has been let through
+   * for `tooFewNodesSeconds`. An `$instant` one is not let through for that: it is
+   * answered before the votes
+   */
+  public refuses(unanimous = false, instant = false): boolean {
+    if (this.tooFew(unanimous) && (instant || this.now() - this.tried < tooFewNodesMs())) return true;
+    if (!instant) this.tried = this.now();
     return false;
   }
 
@@ -110,12 +114,12 @@ export class NodesHome {
 
   /** A node this one cannot reach sent it something */
   public hear(reference: string): void {
-    this.heard.add(reference);
+    this.heard.set(reference, this.now());
   }
 
-  /** A transaction has waited `tooFewNodesSeconds` for the vote of this node */
-  public forget(reference: string): void {
-    this.heard.delete(reference);
+  /** A transaction has waited `tooFewNodesSeconds` for the vote of this node, which may have sent something else since */
+  public forget(reference: string, since: number): void {
+    if (this.heard.get(reference)! < since) this.heard.delete(reference);
   }
 
   /** The neighbourhood was replaced: its nodes are to be found again */

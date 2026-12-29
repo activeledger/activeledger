@@ -174,6 +174,8 @@ describe("Host lock queue, release and broadcast (Activeledger)", () => {
         early: true,
       });
       expect(host.processPending["hold-1"].pid).to.equal(4242);
+      // From when it waits for votes, see Host.endVoteWaits
+      expect(host.processPending["hold-1"].dispatched).to.be.closeTo(performance.now(), 5000);
       expect(host.robin.sent).to.have.length(1);
       expect(host.robin.sent[0].type).to.equal("tx");
       expect(host.robin.sent[0].entry).to.equal(e);

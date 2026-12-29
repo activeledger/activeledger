@@ -3,7 +3,7 @@
 ## [Unreleased]
 
 ### Added
-- **A transaction is answered within about 19 seconds when too few nodes are up for consensus**, not after 73. Once a
+- **A transaction is usually answered within about 19 seconds when too few nodes are up for consensus**, not 73. Once a
   node has reached fewer nodes than consensus needs for `tooFewNodesSeconds` (15 by default), it refuses transactions
   before it sends them to the others, with `Not enough nodes are available, the transaction was not sent`. One that was
   already sent is ended when it has waited that long, with `Failed Network Voting Timeout - Too Few Nodes Available` and
