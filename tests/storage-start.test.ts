@@ -237,6 +237,37 @@ describe("Storage process start with its data or port in use (Activestorage)", f
     }
   });
 
+  it("does not connect to a socket in a folder others can write to, and starts without one", async function () {
+    if (process.platform === "win32") this.skip();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "activeledger-start-"));
+    fs.mkdirSync(path.join(dir, "data"));
+    const run = path.join(dir, "run");
+    fs.mkdirSync(run);
+    fs.chmodSync(run, 0o777);
+    const socket = path.join(run, "ds.sock");
+    let connections = 0;
+    const answering = net.createServer((client) => {
+      connections++;
+      client.destroy();
+    });
+    await new Promise<void>((r) => answering.listen(socket, r));
+    try {
+      const file = fs.lstatSync(socket).ino;
+      const port = await freePort();
+      const store = launchStorage(dir, port, { ACTIVE_STORAGE_SOCKET: socket });
+      expect(await until(() => store.messages.length > 0), store.output()).to.equal(true);
+      expect(store.messages).to.deep.equal([{ storage: "ready" }]);
+      expect(connections).to.equal(0);
+      expect(store.output()).to.contain("is not a private folder of this user");
+      expect(fs.lstatSync(socket).ino).to.equal(file);
+      expect((await request(port, "GET", "/activeledger")).status).to.equal(200);
+    } finally {
+      answering.close();
+      for (const proc of launched.splice(0)) proc.kill("SIGKILL");
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("takes over a local socket that a killed process left behind", async function () {
     if (process.platform === "win32") this.skip();
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "activeledger-start-"));

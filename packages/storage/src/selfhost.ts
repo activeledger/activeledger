@@ -26,6 +26,7 @@ import * as path from "path";
 import * as os from "os";
 import { promises as fsPromises } from "fs";
 import { ActiveHttpd, IActiveHttpIncoming } from "@activeledger/httpd";
+import { StorageSocket } from "@activeledger/activeutilities";
 import { serveStorageSocket } from "./storagesocket";
 import { LevelMe } from "./levelme";
 //import { Socket } from "net";
@@ -949,11 +950,13 @@ import type { IStorageStartMessage } from "./datastore";
     });
 
   // Why the local socket must not be taken: a storage process is serving on
-  // it. One that a killed process left behind refuses the connection.
+  // it. One that a killed process left behind refuses the connection. Only a
+  // socket the node's own processes would connect to is asked; what becomes of
+  // any other is up to serveStorageSocket.
   const socketInUse = (): Promise<string | undefined> =>
     new Promise((resolve) => {
       const socketPath = process.env.ACTIVE_STORAGE_SOCKET;
-      if (!socketPath) return resolve(undefined);
+      if (!socketPath || !StorageSocket.trusted(socketPath)) return resolve(undefined);
       const reason = `another storage process answers on the local socket ${socketPath}`;
       const probe = net.connect(socketPath);
       probe.once("connect", () => {
