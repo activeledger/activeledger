@@ -135,6 +135,24 @@ When fewer nodes say so, the node waits up to 10 seconds for the others to vote 
 
 Read the other error first: it is the reason the node you sent to refused. Allow for that time in the client's timeout. Then look up the `<umid>` in the message a little later: if it is there the transaction was committed, and if it is not, correct what the error names and send a new transaction. Sending the same one unchanged gets the same refusal.
 
+### A transaction passed to another node
+
+In [territorial mode](operate/nodes.md#territorial-mode) and [leader mode](operate/nodes.md#leader-mode) the node you send to may pass the transaction to another node and give you that node's reply. When it has no reply to give, the body has an `error` instead of a `$summary`. Check for `error` whatever the HTTP status is.
+
+| `error` | What it means |
+|---|---|
+| `Result not confirmed, check the streams before sending this transaction again` | The other node took the transaction and did not answer within 150 seconds in territorial mode or 60 in leader mode (60 in both when it was not available to begin with), or the connection to it closed after a long wait. The transaction may be committed, or may still commit. |
+| `Request Failed` | The other node could not be reached, or the connection to it closed early. In the second case the transaction may be committed. |
+
+After either, see [Before you send it again](#before-you-send-it-again). Set the client's own timeout above 150 seconds in territorial mode, or 60 in leader mode, to receive the first of these.
+
+### Before you send it again
+
+Read the streams the transaction writes first. If they show it, it is committed and there is nothing to send. If they do not, it may still be on its way:
+
+- **With `$expire`:** wait until that time has passed, and then about 7 seconds more for each node, or a minute or more if a node has stopped answering. Read the streams again, and sign a new transaction only if they still do not show it. Before that time you can send the same signed transaction to the same node: if it is already on the ledger, the answer is `Transaction Exists`.
+- **Without `$expire`:** no time is set after which it can no longer commit. Read the streams again a few minutes later, and sign a new transaction, with `$expire`, only if they still do not show it. Set `$expire` on transactions you may need to send again.
+
 ## Common errors
 
 Each message in `$summary.errors` is the reason. A contract's own refusal is wrapped as `Vote Failure - "<reason>"` (`Verify Failure - "<reason>"` from its `verify` step), for example `Vote Failure - "Namespace Reserved"`. One message per list, the one from the node you sent to, ends with ` - Error <umid>:<time>`: the id of that node's error-log entry. Some messages have no suffix: `$sigs not found`, `Transaction Expired : <time>` and `Transaction Exists : <umid>`. The reasons you are most likely to see:
