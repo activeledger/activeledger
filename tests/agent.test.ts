@@ -1518,7 +1518,18 @@ describe("Node agent (activeagent)", () => {
       expect(withoutVolatile("/o/vola/tile")).to.equal("/o/vola/tile");
     });
 
+    // Refusal budgets start again each minute: hold the clock so a test cannot straddle two
+    const realNow = Date.now;
+    const holdClock = () => {
+      const at = realNow();
+      Date.now = () => at;
+    };
+    afterEach(() => {
+      Date.now = realNow;
+    });
+
     it("keeps a separate refusal budget for owners and summarises what it did not log", () => {
+      holdClock();
       const a = agent as any;
       a.auditBudget = new AuditBudget(agent.audit);
       const count = (detail: string) => agent.audit.read(undefined, 1000).entries.filter((e) => e.detail === detail).length;
@@ -1545,6 +1556,7 @@ describe("Node agent (activeagent)", () => {
     });
 
     it("never lets unauthenticated junk hide a failure naming a pinned key or another reason", () => {
+      holdClock();
       const a = agent as any;
       a.auditBudget = new AuditBudget(agent.audit);
       const written = (detail: string) => agent.audit.read(undefined, 5000).entries.filter((e) => e.detail === detail);
@@ -1573,6 +1585,7 @@ describe("Node agent (activeagent)", () => {
     });
 
     it("collapses repeated volatile refusals to a bounded number of lines whose counts add up", () => {
+      holdClock();
       const a = agent as any;
       const lines = () => agent.audit.read(undefined, 1000).entries.filter((e) => String(e.request?.path).startsWith("/o/vol"));
       const minute = Math.floor(Date.now() / 60000);
