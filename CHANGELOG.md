@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [5.22.0] - 2026-12-29
+
 ### Changed
 - **The wait before a transaction is sent again is now random and grows with each try**, from 50 ms (250 ms on some
   paths) up to at most 1 second. Transactions that collide on the same streams then tend to be tried at different
