@@ -141,7 +141,7 @@ In [territorial mode](operate/nodes.md#territorial-mode) and [leader mode](opera
 
 | `error` | What it means |
 |---|---|
-| `Result not confirmed, check the streams before sending this transaction again` | The other node took the transaction and did not answer within 280 seconds (60 when it was already marked unavailable), or the connection to it closed after a long wait. The transaction may be committed, or may still commit. |
+| `Result not confirmed, check the streams before sending this transaction again` | The other node took the transaction and did not answer within 280 seconds (60 when it was not available to begin with), or the connection to it closed after a long wait. The transaction may be committed, or may still commit. |
 | `Request Failed` | The other node could not be reached, or the connection to it closed early. In the second case the transaction may be committed. |
 
 After either, see [Before you send it again](#before-you-send-it-again). Set the client's own timeout above 280 seconds to receive the first of these.
@@ -150,8 +150,8 @@ After either, see [Before you send it again](#before-you-send-it-again). Set the
 
 Read the streams the transaction writes first. If they show it, it is committed and there is nothing to send. If they do not, it may still be on its way:
 
-- **With `$expire`:** wait until that time has passed, and in territorial mode about 7 seconds more for each node. Read the streams again, and sign a new transaction only if they still do not show it. Before that time you can send the same signed transaction to the same node: if it is already on the ledger, the answer is `Transaction Exists`.
-- **Without `$expire`:** no time is set after which it can no longer commit. Read the streams again a few minutes later, and send only if they still do not show it. Set `$expire` on transactions you may need to send again.
+- **With `$expire`:** wait until that time has passed, and then about 7 seconds more for each node, or a minute or more if a node has stopped answering. Read the streams again, and sign a new transaction only if they still do not show it. Before that time you can send the same signed transaction to the same node: if it is already on the ledger, the answer is `Transaction Exists`.
+- **Without `$expire`:** no time is set after which it can no longer commit. Read the streams again a few minutes later, and sign a new transaction, with `$expire`, only if they still do not show it. Set `$expire` on transactions you may need to send again.
 
 ## Common errors
 

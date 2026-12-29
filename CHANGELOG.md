@@ -7,7 +7,7 @@
   When there is no answer by then, the node the client called asks the other node for its status and marks it unavailable
   only if it does not answer that. The client is answered with
   `Result not confirmed, check the streams before sending this transaction again`. A node that cannot be reached is still
-  marked unavailable at once, and the client gets `Request Failed`. A node already marked unavailable has 60 seconds.
+  marked unavailable at once, and the client gets `Request Failed`. A node that is not available to begin with has 60 seconds.
   Other requests between nodes keep the 60 second limit.
 
 ## [5.22.0] - 2026-12-29
