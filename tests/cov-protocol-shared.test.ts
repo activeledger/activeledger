@@ -42,7 +42,7 @@ describe("Shared error handling and stream helpers (cov)", () => {
     };
     const emitter: any = {
       emitFailed: (...args: any[]) => emitted.push({ event: "emitFailed", args }),
-      emit: (event: string, ...args: any[]) => emitted.push({ event, args }),
+      giveFailure: (...args: any[]) => emitted.push({ event: "giveFailure", args }),
     };
     const shared = new Shared(!!opts.single, entry, dbe, emitter);
     return { shared, posts, emitted, entry };
@@ -178,7 +178,7 @@ describe("Shared error handling and stream helpers (cov)", () => {
       const { shared, emitted } = build({ post: () => Promise.reject(dbError) });
       await shared.raiseLedgerError(1600, "lost", false, 0, true);
       expect(emitted).to.deep.equal([
-        { event: "failed", args: [{ status: 1600, error: dbError }, true] },
+        { event: "giveFailure", args: [{ status: 1600, error: dbError }] },
       ]);
       expect(logged.find((l) => l.level === "fatal")!.args[1]).to.equal(
         "Database Error Log Issues"

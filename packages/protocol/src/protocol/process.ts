@@ -346,6 +346,9 @@ export class Process extends EventEmitter {
    */
   private willEmitData: { status: number; error: string | Error } | undefined;
 
+  /** The failure has been given: once for a transaction, however many votes come after it */
+  private failureGiven = false;
+
   /**
    * Hybrid mode: one local node that votes and commits on its own, with no
    * broadcast or knocks, and writes nothing (see dryRun)
@@ -1397,7 +1400,7 @@ export class Process extends EventEmitter {
       // need to make sure streams exists
       const nodes = Object.keys(this.entry.$nodes);
       // Do we have any votes left if not can fast forward
-      if (this.settledByRefusals() || (!(this.hasOutstandingVotes(/*nodes.length*/)) && !this.canCommit())) {
+      if (this.settled() || (!(this.hasOutstandingVotes(/*nodes.length*/)) && !this.canCommit())) {
         this.emitFailed(this.willEmitData);
       } else {
         // Waiting on commit confirmation for streams
@@ -2032,9 +2035,11 @@ export class Process extends EventEmitter {
    * The 10 s is only the worst case, for when the other nodes say nothing (a
    * peer down or cut off). It is waited for only when the transaction was
    * broadcast, votes are still outstanding (or a quorum could still commit)
-   * and no peer has reported its streams. Each peer broadcast that arrives
-   * ends it early (updatedFromBroadcast): when no votes are left and it
-   * cannot commit, or when any peer has reported streams. The wait is there
+   * and no peer has reported its streams. It is not waited for when the votes
+   * or refusals heard already settle it (settled). Each peer broadcast that
+   * arrives ends it early (updatedFromBroadcast): when it is settled, when no
+   * votes are left and it cannot commit, or when any peer has reported
+   * streams. The wait is there
    * so the client's error can carry the committing peer's $stream / $returns
    * to resync with; answering sooner would give a bare failure and a retry.
    * Reviewed 2026-11-21: not a bug. Shorten it only if clients are seen
@@ -2049,9 +2054,8 @@ export class Process extends EventEmitter {
     this.commiting = false;
     this.refuse();
     // Nothing waits on votes from a network that was never told (leader mode)
-    if (this.willEmit || noWait || this.broadcastHeld || this.settledByRefusals()) {
-      clearTimeout(this.willEmit);
-      this.emit("failed", this.willEmitData || data);
+    if (this.willEmit || noWait || this.broadcastHeld || this.settled()) {
+      this.giveFailure(this.willEmitData || data);
     } else {
       // Only delay for broadcast method and if it has outstanding votes to count
       // or waiting for streams if can commit
@@ -2066,17 +2070,25 @@ export class Process extends EventEmitter {
         // have been and gone (a repeat of it is not forwarded). It is settled
         // now, so do not wait for a trigger that will not come.
         if (this.peerReportedStreams()) {
-          this.emit("failed", data);
+          this.giveFailure(data);
         } else {
           this.willEmitData = data;
           this.willEmit = setTimeout(() => {
-            this.emit("failed", this.willEmitData);
+            this.giveFailure(this.willEmitData);
           }, 10000);
         }
       } else {
-        this.emit("failed", data); //
+        this.giveFailure(data);
       }
     }
+  }
+
+  /** Answers with the failure, the first time only */
+  public giveFailure(data?: { status: number; error: string | Error }): void {
+    clearTimeout(this.willEmit);
+    if (this.failureGiven) return;
+    this.failureGiven = true;
+    this.emit("failed", data);
   }
 
   /**
@@ -2122,6 +2134,26 @@ export class Process extends EventEmitter {
       refused,
       ActiveOptions.get<any>("consensus", {})?.reached
     );
+  }
+
+  /**
+   * Do the certain votes of no rule out consensus? By the rule the entry node
+   * answers with (Endpoints.cannotCommit): a node that did not answer may
+   * still vote yes
+   */
+  private cannotCommit(): boolean {
+    return !!this.entry && ActiveDefinitions.cannotCommit(
+      this.entry,
+      Process.networkNodeLength,
+      ActiveOptions.get<any>("consensus", {})?.reached,
+      this.entry.$origin,
+      (ref) => this.isMember(ref)
+    );
+  }
+
+  /** Is it known that the transaction does not commit, whatever the nodes not heard from say? */
+  private settled(): boolean {
+    return this.settledByRefusals() || this.cannotCommit();
   }
 
   /**
@@ -2547,7 +2579,9 @@ export class Process extends EventEmitter {
               if (
                 ((this.currentTrueVotes + outstandingVoters) / Process.networkNodeLength) *
                 100 >=
-                consensusNeeded
+                consensusNeeded &&
+                // $unanimous needs every vote, so one certain no ends it
+                !this.cannotCommit()
               ) {
                 // It *should* be possible to still reach consensus
                 // Nodes may also be down meaning we never respond so need to manage a timeout

@@ -852,9 +852,7 @@ export class Endpoints {
                       // We got 200 response but no data? (This needs to be solved, we do have inittx we can resend)
                       // Is the problem because counter, then ++? Shouldn't be though
                       // retry!
-                      delete (initTx as any).$nodes;
-                      delete (initTx as any).$revs;
-                      delete (initTx as any).$streams;
+                      const again = Endpoints.withoutVotes(initTx);
                       // Should be seen as a new tx
                       // initTx.$umid = ActiveCrypto.Hash.getHash(
                       //   JSON.stringify(initTx) + counter
@@ -872,7 +870,7 @@ export class Endpoints {
                         }
                       }, 50);
                       setTimeout(() => {
-                        resendable(initTx, ++counter);
+                        resendable(again, ++counter);
                       }, Endpoints.resendDelay(50, counter));
                       return;
                     }
@@ -1186,19 +1184,17 @@ export class Endpoints {
 
                                   if (rewroteSomething) {
                                     return finish(() => {
-                                      delete (initTx as any).$nodes;
-                                      delete (initTx as any).$revs;
-                                      delete (initTx as any).$streams;
-                                      // Adjusted umid, send original, release before we modify shared object
+                                      const again = Endpoints.withoutVotes(initTx);
+                                      // Adjusted umid, send original
                                       host.release(initTx.$umid);
                                       // Should be seen as a new tx
-                                      Endpoints.resendUmid(host, initTx, counter);
+                                      Endpoints.resendUmid(host, again, counter);
                                       ActiveLogger.warn(
-                                        initTx,
+                                        again,
                                         `SPI (Rewrite) Resending #1 ${counter}`
                                       );
                                       setTimeout(() => {
-                                        resendable(initTx, ++counter);
+                                        resendable(again, ++counter);
                                       }, Endpoints.resendDelay(50, counter));
                                     });
                                   }
@@ -1244,19 +1240,16 @@ export class Endpoints {
                             // from the queue it is now out of date.
                             // We can resend it, But we don't want to keep resending it
                             return finish(() => {
-                              // Reset as if it was new
-                              delete (initTx as any).$nodes;
-                              delete (initTx as any).$revs;
-                              delete (initTx as any).$streams;
-                              // Adjusted umid, send original, release before we modify shared object
+                              const again = Endpoints.withoutVotes(initTx);
+                              // Adjusted umid, send original
                               host.release(initTx.$umid);
-                              Endpoints.resendUmid(host, initTx, counter);
+                              Endpoints.resendUmid(host, again, counter);
                               ActiveLogger.warn(
                                 initTx.$tx,
                                 `SPI Resending #2 ${counter}`
                               );
                               setTimeout(() => {
-                                resendable(initTx, ++counter);
+                                resendable(again, ++counter);
                               }, Endpoints.resendDelay(50, counter));
                             });
                           }
@@ -1310,10 +1303,8 @@ export class Endpoints {
                       !initTx.$nolock
                     ) {
                       // same umid safe here but probably still in memory
-                      delete (initTx as any).$nodes;
-                      delete (initTx as any).$revs;
-                      delete (initTx as any).$streams;
-                      Endpoints.resendUmid(host, initTx, counter);
+                      const again = Endpoints.withoutVotes(initTx);
+                      Endpoints.resendUmid(host, again, counter);
                       // As same umid should be safe here lets keep it
                       // Need to resend it in with diff umid, maybe a flag to "delete from memory instead"
                       ActiveLogger.warn(
@@ -1321,7 +1312,7 @@ export class Endpoints {
                         `SPI Resending #3 ${counter}`
                       );
                       setTimeout(() => {
-                        resendable(initTx, ++counter);
+                        resendable(again, ++counter);
                       }, Endpoints.resendDelay(250, counter));
                       return;
                     } else {
@@ -4269,34 +4260,6 @@ export class Endpoints {
     return obj;
   }
 
-  /**
-   * The errors a node gives with a vote of no, or before it votes. It does not
-   * vote yes on that id afterwards, except as VOTES_AGAIN says. A node whose
-   * commit fails after it voted yes, or whose voting round ends without enough
-   * votes, also reports vote: false, with another error, and is not counted as
-   * a no. The start of the string tells them apart. A refusal of the id is final
-   * when it is about the content; one about the node's clock, or about what it
-   * could read at the time, is not.
-   */
-  private static readonly VOTED_NO = new RegExp(
-    `^(${[
-      "(Input |Output )?Stream Position Incorrect",
-      "Stream\\(s\\) not found",
-      "Stream (contract|namespace) locked",
-      "(Inputs?|Output) (Signature (Incorrect|Expired)|Incorrect Signature List Length|Security Hardened Key Transactions Only)",
-      "Signatures (Name The Same Stream More Than Once|Use A Reserved Key)",
-      "Contract Not Found",
-      "(Init Contract Error|VM Init Failure|Verify Failure|Vote Failure) - ",
-      "IBL01$",
-      "Busy Locks$",
-      "Transaction Exists : ",
-      "Transaction id not accepted, (?!its \\$datetime |could not read )",
-    ].join("|")})`
-  );
-
-  /** The errors under which a node of a $unanimous transaction repairs its copy and votes again ($spiRetry) */
-  private static readonly VOTES_AGAIN = /Position Incorrect|^Stream\(s\) not found/;
-
   /** The errors that end a transaction on its entry node before any other node is sent it */
   private static readonly NOT_SENT = /^(Init Contract Error - |Self signed |Contract data is read by the contract's id)/;
 
@@ -4323,9 +4286,7 @@ export class Endpoints {
 
   /**
    * Do the votes show that a transaction cannot reach consensus under its id?
-   * Every node that is not known to have voted no counts as a yes, one that
-   * did not answer included. A $unanimous transaction needs every vote, so
-   * there one certain no is enough.
+   * The worker asks the same (ActiveDefinitions.cannotCommit).
    *
    * @static
    * @param {Host} host
@@ -4333,26 +4294,13 @@ export class Endpoints {
    * @returns {boolean}
    */
   public static cannotCommit(host: Host, tx: ActiveDefinitions.LedgerEntry): boolean {
-    // Each node may commit on its own leader vote
-    if (tx.$leaderOk) return false;
-    const no = Object.keys(tx.$nodes || {}).filter(
-      (ref) => (ref === Home.reference || host.neighbourhood.isMember(ref)) && Endpoints.votedNo(tx, ref)
-    ).length;
-    return !Endpoints.isConsensus(host, host.neighbourhood.count() - no, !!tx.$unanimous);
-  }
-
-  /** Has this node voted no on the transaction, or ended it before it voted, for certain? */
-  private static votedNo(tx: ActiveDefinitions.LedgerEntry, ref: string): boolean {
-    const { vote, commit, error } = tx.$nodes?.[ref] ?? ({} as Partial<ActiveDefinitions.INodeResponse>);
-    return (
-      !vote &&
-      !commit &&
-      typeof error === "string" &&
-      Endpoints.VOTED_NO.test(error) &&
-      // It holds this very transaction
-      error !== `Transaction Exists : ${tx.$umid}` &&
-      // The entry node, this one, does not vote again
-      !(tx.$unanimous && ref !== Home.reference && Endpoints.VOTES_AGAIN.test(error))
+    return ActiveDefinitions.cannotCommit(
+      tx,
+      host.neighbourhood.count(),
+      ActiveOptions.get<any>("consensus", {})?.reached,
+      // The entry node is this one
+      Home.reference,
+      (ref) => ref === Home.reference || host.neighbourhood.isMember(ref)
     );
   }
 
@@ -4373,7 +4321,7 @@ export class Endpoints {
     const refused = [...new Set([...Object.keys(nodes), ...Object.keys(told)])].filter(
       (ref) =>
         (ref === Home.reference || host.neighbourhood.isMember(ref)) &&
-        (told[ref] || nodes[ref]?.refused || (tx.$broadcast && Endpoints.votedNo(tx, ref)))
+        (told[ref] || nodes[ref]?.refused || (tx.$broadcast && ActiveDefinitions.votedNo(tx, ref, Home.reference)))
     ).length;
     return (
       !!refused &&
@@ -4416,7 +4364,7 @@ export class Endpoints {
       (!tx.$broadcast && /^(VM Init|Verify) Failure - /.test(error)) ||
       // A leader transaction is sent once this node has voted yes, except that
       // the others are told of one it did not get the locks for
-      (!!tx.$leaderOk && Endpoints.VOTED_NO.test(error) && !/^(IBL01|Busy Locks|Transaction )/.test(error))
+      (!!tx.$leaderOk && ActiveDefinitions.VOTED_NO.test(error) && !/^(IBL01|Busy Locks|Transaction )/.test(error))
     );
   }
 
@@ -4579,6 +4527,20 @@ export class Endpoints {
     clearInterval(listen);
     Endpoints.confirming--;
     return { umid, held };
+  }
+
+  /**
+   * The transaction as it is sent again: an object of its own, without what the
+   * attempt before it collected. The host and its worker may still add to the
+   * record of that attempt, which stays under its own id. The values in it are
+   * shared, not copied.
+   *
+   * @private
+   * @static
+   */
+  private static withoutVotes(tx: ActiveDefinitions.LedgerEntry): ActiveDefinitions.LedgerEntry {
+    const { $nodes, $revs, $streams, ...again } = tx;
+    return again as ActiveDefinitions.LedgerEntry;
   }
 
   /**

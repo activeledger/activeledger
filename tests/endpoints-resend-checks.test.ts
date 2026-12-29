@@ -193,6 +193,35 @@ describe("Endpoints - before a transaction is sent again (Activenetwork)", () =>
       expect(r.content.$summary.commit).to.equal(1);
     });
 
+    describe("the transaction it sends again", () => {
+      const busy = { me: yes, a: no("IBL01"), b: no("IBL01"), c: yes };
+      const behind = { me: no(POSITION), a: no(POSITION), b: no(POSITION), c: yes };
+      for (const [what, run, answer] of [
+        ["after a busy node", submit, (entry: any) => ({ status: 200, data: Object.assign(entry, { $nodes: { ...busy } }) })],
+        ["after a repair", onStream, (entry: any) => ({ status: 200, data: Object.assign(entry, { $nodes: { ...behind } }) })],
+        ["after its own busy locks", submit, () => Promise.reject({ status: 100, error: "Busy Locks" })],
+        ["after an empty answer", submit, () => ({ status: 200 })],
+      ] as [string, typeof submit, (entry: any) => any][]) {
+        it(`${what} is an object of its own: what is added to the attempt before stays there`, async () => {
+          const entries: any[] = [], ids: string[] = [];
+          let seen: any;
+          await run({}, [at, at, at], { over: { pending: async (entry: any) => {
+            entries.push(entry);
+            ids.push(entry.$umid);
+            if (entries.length === 1) return answer(entry);
+            Object.assign(entries[0], { $nodes: { ...busy }, $revs: { $i: {}, $o: {} }, $streams: { new: [], updated: [] } });
+            seen = { ...entry };
+            return { status: 200, data: { $umid: entry.$umid, $nodes: { me: { vote: true, commit: true } } } };
+          } } });
+          expect(entries).to.have.length(2);
+          expect(seen).to.not.have.any.keys("$nodes", "$revs", "$streams");
+          // The attempt before keeps its id, and the values are the same objects
+          expect(entries[0].$umid).to.equal(ids[0]);
+          expect(seen.$tx).to.equal(entries[0].$tx);
+        });
+      }
+    });
+
     it("does not send it again when a node has it under another id", async () => {
       const exists = `Transaction Exists : ${"f".repeat(64)}`;
       const r = await submit({ me: no("IBL01"), a: no(exists), b: no("IBL01"), c: yes }, [at, at, at]);

@@ -419,6 +419,72 @@ export function refusalsSettle(nodes: number, refused: number, reached: number):
 }
 
 /**
+ * The errors a node gives with a vote of no, or before it votes. It does not
+ * vote yes on that id afterwards, except as VOTES_AGAIN says. A node whose
+ * commit fails after it voted yes, or whose voting round ends without enough
+ * votes, also reports vote: false, with another error, and is not counted as
+ * a no. The start of the string tells them apart. A refusal of the id is final
+ * when it is about the content; one about the node's clock, or about what it
+ * could read at the time, is not.
+ */
+export const VOTED_NO = new RegExp(
+  `^(${[
+    "(Input |Output )?Stream Position Incorrect",
+    "Stream\\(s\\) not found",
+    "Stream (contract|namespace) locked",
+    "(Inputs?|Output) (Signature (Incorrect|Expired)|Incorrect Signature List Length|Security Hardened Key Transactions Only)",
+    "Signatures (Name The Same Stream More Than Once|Use A Reserved Key)",
+    "Contract Not Found",
+    "(Init Contract Error|VM Init Failure|Verify Failure|Vote Failure) - ",
+    "IBL01$",
+    "Busy Locks$",
+    "Transaction Exists : ",
+    "Transaction id not accepted, (?!its \\$datetime |could not read )",
+  ].join("|")})`
+);
+
+/** The errors under which a node of a $unanimous transaction repairs its copy and votes again ($spiRetry) */
+const VOTES_AGAIN = /Position Incorrect|^Stream\(s\) not found/;
+
+/**
+ * Has this node voted no on the transaction, or ended it before it voted, for
+ * certain? The entry node does not vote again.
+ */
+export function votedNo(tx: LedgerEntry, ref: string, entryNode: string): boolean {
+  const { vote, commit, error, refused } = tx.$nodes?.[ref] ?? ({} as Partial<INodeResponse>);
+  // A node's own record has only `refused` until its answer is made
+  const reason = error ?? refused;
+  return (
+    !vote &&
+    !commit &&
+    typeof reason === "string" &&
+    VOTED_NO.test(reason) &&
+    // It holds this very transaction
+    reason !== `Transaction Exists : ${tx.$umid}` &&
+    !(tx.$unanimous && ref !== entryNode && VOTES_AGAIN.test(reason))
+  );
+}
+
+/**
+ * Do the votes show that a transaction cannot reach consensus under its id?
+ * Every node that is not known to have voted no counts as a yes, one that
+ * did not answer included. A $unanimous transaction needs every vote, so
+ * there one certain no is enough.
+ */
+export function cannotCommit(
+  tx: LedgerEntry,
+  nodes: number,
+  reached: number,
+  entryNode: string,
+  isMember: (ref: string) => boolean
+): boolean {
+  // Each node may commit on its own leader vote
+  if (tx.$leaderOk) return false;
+  const no = Object.keys(tx.$nodes || {}).filter((ref) => isMember(ref) && votedNo(tx, ref, entryNode)).length;
+  return !!no && !(((nodes - no) / nodes) * 100 >= (tx.$unanimous ? 100 : reached));
+}
+
+/**
  * The stream keys of one side of a transaction ($i or $o) that a node locks:
  * each entry's `$stream`, or its key, by its last 64 characters (a prefixed
  * id names the same stream). A `$sigOnly` entry is only signed for, so it is
