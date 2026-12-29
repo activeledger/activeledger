@@ -817,11 +817,29 @@ export class Endpoints {
             // Now sending direct reducing http overhead
             const resendable = (
               initTx: ActiveDefinitions.LedgerEntry,
-              counter = 0
+              counter = 0,
+              // The answer to the attempt before this one
+              before?: ActiveDefinitions.LedgerResponse
             ) => {
               // Every attempt, the first and each one after it, starts before $expire
               if (initTx.$tx.$expire && new Date(initTx.$tx.$expire) <= new Date()) {
                 return resolve(this.successfulFailure(`Transaction Expired : ${initTx.$tx.$expire}`));
+              }
+              // One that needs the votes of other nodes, when too few of them have been
+              // available for a while. Not when it is only read, passed on, led by this
+              // node, or here already
+              if (
+                initTx.$broadcast &&
+                initTx.$tx.$i &&
+                !initTx.$leaderOk &&
+                !leaderOwner &&
+                host.nodesHome &&
+                !host.inFlight(initTx.$umid) &&
+                host.nodesHome.refuses(!!initTx.$unanimous, !!initTx.$instant)
+              ) {
+                if (!before) return resolve(this.successfulFailure(Endpoints.TOO_FEW_NODES));
+                const errors = [...(before.$summary.errors ?? []), Endpoints.TOO_FEW_NODES_AGAIN];
+                return resolve({ statusCode: 200, content: { ...before, $summary: { ...before.$summary, errors } } });
               }
               Endpoints.DirectInternalInitalise(host, initTx, leaderOwner)
                 .then(async (response: any) => {
@@ -870,7 +888,9 @@ export class Endpoints {
                         }
                       }, 50);
                       setTimeout(() => {
-                        resendable(again, ++counter);
+                        // What became of this id is not known
+                        const { content } = this.successfulFailure(Endpoints.notConfirmed(initTx.$umid));
+                        resendable(again, ++counter, { ...content, $umid: initTx.$umid });
                       }, Endpoints.resendDelay(50, counter));
                       return;
                     }
@@ -1194,7 +1214,7 @@ export class Endpoints {
                                         `SPI (Rewrite) Resending #1 ${counter}`
                                       );
                                       setTimeout(() => {
-                                        resendable(again, ++counter);
+                                        resendable(again, ++counter, Endpoints.buildClientResponse(tx, summary, responses));
                                       }, Endpoints.resendDelay(50, counter));
                                     });
                                   }
@@ -1249,7 +1269,7 @@ export class Endpoints {
                                 `SPI Resending #2 ${counter}`
                               );
                               setTimeout(() => {
-                                resendable(again, ++counter);
+                                resendable(again, ++counter, Endpoints.buildClientResponse(tx, summary, responses));
                               }, Endpoints.resendDelay(50, counter));
                             });
                           }
@@ -1312,7 +1332,7 @@ export class Endpoints {
                         `SPI Resending #3 ${counter}`
                       );
                       setTimeout(() => {
-                        resendable(again, ++counter);
+                        resendable(again, ++counter, this.successfulFailure(error.error).content);
                       }, Endpoints.resendDelay(250, counter));
                       return;
                     } else {
@@ -3008,11 +3028,12 @@ export class Endpoints {
    */
   public static quorum(
     neighbourhood: any,
-    keys: string[]
+    keys: string[],
+    heard?: ReadonlyMap<string, number>
   ): { configured: number; home: number; needed: number; reached: boolean } {
     const active = keys.filter((key) => !neighbourhood[key].graceStop);
     const configured = active.length;
-    const home = active.filter((key) => neighbourhood[key].isHome).length;
+    const home = active.filter((key) => neighbourhood[key].isHome || heard?.has(key)).length;
     const needed = Endpoints.votesNeeded(
       configured,
       ActiveOptions.get<any>("consensus", {}).reached
@@ -4263,6 +4284,16 @@ export class Endpoints {
   /** The errors that end a transaction on its entry node before any other node is sent it */
   private static readonly NOT_SENT = /^(Init Contract Error - |Self signed |Contract data is read by the contract's id)/;
 
+  /** The answer to a transaction that no node was sent, because too few are available */
+  private static readonly TOO_FEW_NODES = "Not enough nodes are available, the transaction was not sent";
+  /** Added to the errors of the attempt before, when that is why it was not sent again */
+  private static readonly TOO_FEW_NODES_AGAIN = "Not enough nodes are available, the transaction was not sent again";
+
+  /** This node cannot tell whether the network committed the transaction */
+  private static notConfirmed(umid: string): string {
+    return `Result not confirmed, check ${umid} before sending this transaction again`;
+  }
+
   /** The errors a transaction may be sent again for */
   private static readonly SENT_AGAIN = /Position Incorrect|not found|IBL01|Busy Locks/;
 
@@ -4433,7 +4464,7 @@ export class Endpoints {
       tx: { ...tx, $umid: umid },
       summary: {
         ...summary,
-        errors: [...errors, `Result not confirmed, check ${umid} before sending this transaction again`],
+        errors: [...errors, Endpoints.notConfirmed(umid)],
       },
     };
   }

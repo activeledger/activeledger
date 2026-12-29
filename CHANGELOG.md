@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### Added
+- **A transaction is usually answered within about 19 seconds when too few nodes are up for consensus**, not 73. Once a
+  node has reached fewer nodes than consensus needs for `tooFewNodesSeconds` (15 by default), it refuses transactions
+  before it sends them to the others, with `Not enough nodes are available, the transaction was not sent`. One that was
+  already sent is ended when it has waited that long, with `Failed Network Voting Timeout - Too Few Nodes Available` and
+  `Result not confirmed`. One transaction is still let through in every `tooFewNodesSeconds`, and none is refused once
+  votes arrive from enough nodes, also from ones this node cannot reach itself. Transactions are taken again as soon as
+  enough nodes are back. A node that starts, or gets a new list of nodes, first has 60 seconds to find the others; until
+  then transactions wait as before. A node that hangs with its connections open still counts as available. Each node
+  goes by its own setting; `0` turns this off. See
+  [When too few nodes are available](docs/guide/operate/nodes.md#when-too-few-nodes-are-available).
+
 ### Fixed
 - **A territorial transaction that is passed to another node has 150 seconds to be answered**, not 60. A leader-mode
   transaction that is passed on, and other requests between nodes, keep the 60 second limit, as does a node that is not

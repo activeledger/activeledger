@@ -726,6 +726,14 @@ describe("Network worker Processor (process.ts)", () => {
       expect(broadcasts).to.deep.equal([{ a: 1 }, { b: 2 }, { d: 4 }]);
     });
 
+    it("ends the wait for votes of the transaction the host names, when it has it", () => {
+      const p = tx(entryFor("few1"));
+      const ended: string[] = [];
+      p.endVoteWait = (home: string[]) => ended.push(...home);
+      for (const umid of ["few1", "gone"]) handler({ type: "tooFewNodes", data: { umid, home: ["a", "b"] } });
+      expect(ended).to.deep.equal(["a", "b"]);
+    });
+
     it("fails a transaction it cannot start, and no other", () => {
       sent.length = 0;
       expect(() => handler({ type: "tx", entry: { $umid: "no-start", $tx: {} } })).to.not.throw();

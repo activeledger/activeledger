@@ -161,6 +161,12 @@ export const validateConfig = (config: unknown, own?: string): ConfigCheck => {
     }
   }
 
+  const few = config.tooFewNodesSeconds;
+  const fewIsNumber = typeof few === "number" || (typeof few === "string" && !!few.trim());
+  if (few !== undefined && few !== null && !(fewIsNumber && Number.isFinite(Number(few)) && Number(few) >= 0)) {
+    warnings.push("tooFewNodesSeconds is not a number of seconds of 0 or more, so the default is used");
+  }
+
   // Once asserted, the nodes and the vote percentage are on the ledger
   if (config.network) return { errors, warnings };
 

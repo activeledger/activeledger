@@ -30,6 +30,7 @@ const CV_LABEL = {
   remote: "Allow activeledger reload",
   p2pStream: "Connect to other nodes over TCP",
   p2pStreamServer: "Accept other nodes over TCP",
+  tooFewNodesSeconds: "Wait when too few nodes are up (seconds, 0 for off)",
   "log.format": "Log format",
   "dashboard.exposeVolatile": "Volatile data on the dashboard",
   "dashboard.storeView": "Dashboard reads the store through the node",

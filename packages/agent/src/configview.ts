@@ -152,12 +152,17 @@ const SECURITY_LOCAL = [
 /** Known, and never in the view */
 const SECURITY_LEFT_OUT = ["adminToken", "trustedProxies", "contractEgress.protect"];
 
+/** As the engine reads it: anything that is not a number of 0 or more is the default */
+export const tooFewNodesSeconds = (v: unknown): number =>
+  (typeof v === "number" || (typeof v === "string" && v.trim())) && Number(v) >= 0 && Number.isFinite(Number(v)) ? Number(v) : 15;
+
 const LOCAL: Array<[string, Reading]> = [
   ["debug", truthy],
   ["autostart.restore", truthy],
   ["remote", truthy],
   ["p2pStream", (v) => v !== false],
   ["p2pStreamServer", (v) => v !== false],
+  ["tooFewNodesSeconds", tooFewNodesSeconds],
   ["log.format", oneOf(["json"], "text")],
   ["dashboard.exposeVolatile", exactly],
   ["dashboard.storeView", exactly],

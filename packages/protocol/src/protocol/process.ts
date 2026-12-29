@@ -2092,6 +2092,37 @@ export class Process extends EventEmitter {
   }
 
   /**
+   * Ends the wait for the other nodes, as too few have been available for a
+   * while. Not when the votes that are in, with those `home` can still give,
+   * may be enough. Nothing changes while this node is still voting or commits.
+   *
+   * @param home The nodes that are available
+   */
+  public endVoteWait(home: string[]): void {
+    const over = () => !this.entry || this.failureGiven || this.isCommiting() || this.nodeResponse.commit;
+    if (over()) return;
+    const nodes = this.entry.$nodes;
+    const waitedFor = (ref: string) => !nodes[ref] || (nodes[ref] as any).early;
+    const possible =
+      Object.keys(nodes).filter((ref) => !waitedFor(ref) && nodes[ref].vote && this.isMember(ref)).length +
+      home.filter(waitedFor).length;
+    const needed = this.entry.$unanimous ? 100 : ActiveOptions.get<any>("consensus", {}).reached;
+    if ((possible / Process.networkNodeLength) * 100 >= needed) return;
+    if (this.willEmit) return this.giveFailure(this.willEmitData);
+    if (this.voting) return;
+    clearTimeout(this.broadcastTimeout);
+    this.shared.raiseLedgerError(
+      1510,
+      new Error("Failed Network Voting Timeout - Too Few Nodes Available"),
+      false,
+      0,
+      true,
+      // Votes can arrive, and the commit begin, while the error is stored
+      () => !over()
+    );
+  }
+
+  /**
    * This node refuses after its vote. Not when another commit step is under way
    * or one has begun to write: then it is not known that nothing is written
    *

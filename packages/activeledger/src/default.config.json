@@ -29,6 +29,7 @@
   "consensus": {
     "reached": 60
   },
+  "tooFewNodesSeconds": 15,
   "autostart": {
     "restore": true
   },

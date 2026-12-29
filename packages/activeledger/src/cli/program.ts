@@ -55,6 +55,7 @@ const CONFIG_KEYS = [
   "releaseTailSeconds",
   "remote",
   "security",
+  "tooFewNodesSeconds",
   "worker_semi_space",
 ];
 

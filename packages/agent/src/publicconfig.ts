@@ -26,7 +26,7 @@ import * as path from "path";
 import * as net from "net";
 import { createHash, createPublicKey, randomBytes } from "crypto";
 import { ActiveCrypto } from "@activeledger/activecrypto";
-import { ConfigView, configView, packageFinder } from "./configview";
+import { ConfigView, configView, packageFinder, tooFewNodesSeconds } from "./configview";
 
 /**
  * How a config field is shown. Never the raw list or object: a scalar value,
@@ -61,6 +61,7 @@ export const DEFAULT_DRIFT_FIELDS: DriftField[] = [
   { path: "security.deploy.allowlist", as: "length+hash8" },
   { path: "consensus.reached", as: "value" },
   { path: "neighbourhood", as: "length" },
+  { path: "tooFewNodesSeconds", as: "value" },
   { path: "p2pStream", as: "value" },
   { path: "p2pStreamServer", as: "value" },
   { path: "remote", as: "value" },
@@ -116,7 +117,8 @@ const plainName = (n: unknown): n is string =>
 export const reduceField = (config: any, field: DriftField): unknown => {
   const children = field.path.endsWith(".*");
   const dotted = children ? field.path.slice(0, -2) : field.path;
-  const value = at(config, dotted);
+  // The value the node uses, so one that is not set is the same as its default
+  const value = dotted === "tooFewNodesSeconds" ? tooFewNodesSeconds(at(config, dotted)) : at(config, dotted);
   const segments = dotted.split(".");
   const secret = segments.some((seg) => SECRET_NAME.test(seg));
   const sensitive = secret || segments.some(addressNamed);

@@ -50,7 +50,7 @@ const freePorts = async (count: number): Promise<number[]> => {
 
 describe("Host with P2P and hybrid listeners (cov)", () => {
   const iface = ActiveInterfaces as any;
-  const cfgKeys = ["host", "identity", "neighbourhood", "db", "cpus", "security", "remote", "p2pStreamServer", "hybrid-listen", "proxy"];
+  const cfgKeys = ["host", "identity", "neighbourhood", "db", "cpus", "security", "remote", "p2pStreamServer", "hybrid-listen", "proxy", "tooFewNodesSeconds"];
   let dir: string;
   let host: any;
   let port: number;
@@ -69,6 +69,7 @@ describe("Host with P2P and hybrid listeners (cov)", () => {
   };
   const errors: any[][] = [];
   const fatals: any[][] = [];
+  const warned: any[] = [];
   let realError: any;
   let realFatal: any;
 
@@ -108,6 +109,7 @@ describe("Host with P2P and hybrid listeners (cov)", () => {
     config.remote = false;
     config.p2pStreamServer = true;
     config["hybrid-listen"] = hybridPort;
+    config.tooFewNodesSeconds = "soon";
     delete config.proxy;
     saved.bindingHost = iface.bindingHost;
     saved.bindingPort = iface.bindingPort;
@@ -141,9 +143,12 @@ describe("Host with P2P and hybrid listeners (cov)", () => {
     realFatal = (ActiveLogger as any).fatal;
     (ActiveLogger as any).error = (...a: any[]) => errors.push(a);
     (ActiveLogger as any).fatal = (...a: any[]) => (fatals.push(a), new Error("fatal"));
+    const realWarn = ActiveLogger.warn;
+    (ActiveLogger as any).warn = (...a: any[]) => warned.push(a[0]);
     try {
       host = new Host();
     } finally {
+      ActiveLogger.warn = realWarn;
       global.setTimeout = realSetTimeout;
     }
     await new Promise<void>((resolve) => {
@@ -179,6 +184,16 @@ describe("Host with P2P and hybrid listeners (cov)", () => {
     await new Promise((r) => realSetTimeout(r, 1500));
     process.exit = realExit;
     fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  describe("tooFewNodesSeconds", () => {
+    it("is warned of at start when it is not a number of seconds", () => {
+      expect(warned).to.include('tooFewNodesSeconds is "soon", not a number of seconds of 0 or more, so 15 is used');
+    });
+
+    it("is watched once the host listens", () => {
+      expect(host.nodesHome?.tooFew()).to.equal(false);
+    });
   });
 
   describe("workers setting up", () => {

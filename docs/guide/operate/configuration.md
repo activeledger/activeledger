@@ -13,6 +13,7 @@ The node reads `./config.json` from the folder it is started in (or the file giv
 | `db` | Where the node keeps its data. See [Storage](#storage). | embedded store on port 5259 |
 | `neighbourhood` | The list of every node in the network, including this one. See [Neighbourhood](#neighbourhood). | this node only |
 | `consensus.reached` | The percentage of nodes that must vote yes before a transaction is committed. See [Nodes](nodes.md). | `60` |
+| `tooFewNodesSeconds` | How long, in seconds, there have to have been fewer nodes available than consensus needs before this node refuses transactions at once, all but one in each such period, and the longest a transaction under way then waits for votes. `0` turns it off. With a value under about 5, a single request between nodes that goes unanswered can be enough to refuse transactions, as a node marked unavailable is asked again only after a few seconds. Each node uses its own value. A value that is not a number of `0` or more is not used: the default is, with a warning at start and from `check-config`. See [When too few nodes are available](nodes.md#when-too-few-nodes-are-available). | `15` |
 | `security` | Switches that change how transactions are checked. See [Security](#security). | all off |
 | `build` | The protocol level the node runs at. Raise it only after every node is upgraded. See [Nodes](nodes.md). | `51370` for a new node, or the network's level when joining one |
 | `hybrid` | Rules for hybrid nodes that follow this network. Its presence on the ledger is what turns hybrids on: `activeledger hybrid enable`. See [Hybrid](#hybrid). | absent: hybrids off |
@@ -265,6 +266,7 @@ Three nodes, embedded storage. This is what each node's file looks like before a
     "error": "activeledgererrors"
   },
   "consensus": { "reached": 60 },
+  "tooFewNodesSeconds": 15,
   "security": {
     "signedConsensus": false,
     "encryptedConsensus": false,

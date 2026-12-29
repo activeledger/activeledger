@@ -16,6 +16,27 @@ Every node must use the same kind of storage (the embedded store or CouchDB) and
 
 Every node runs each transaction and votes yes or no. The transaction is committed when the share of yes votes reaches `consensus.reached` in `config.json`, a percentage of all nodes (default 60). A transaction with `$unanimous` set needs every node.
 
+### When too few nodes are available
+
+A transaction commits as long as enough nodes for consensus are up; the others do not have to be. When fewer than consensus needs are up (for a `$unanimous` transaction, when any node is missing), it cannot commit. A node goes by the nodes it can reach. When it has reached too few for `tooFewNodesSeconds` (default 15) it:
+
+- refuses transactions sent to it at once, all but one in every `tooFewNodesSeconds`, with `Not enough nodes are available, the transaction was not sent`. No other node was sent it, so it can be sent again later. A transaction that was already tried and is not sent again for this reason has the errors of that try, followed by `Not enough nodes are available, the transaction was not sent again`.
+- ends the wait for votes of transactions that were sent to the others `tooFewNodesSeconds` ago or longer, unless the votes it has and those of the nodes still available may be enough. The reply has `Failed Network Voting Timeout - Too Few Nodes Available` and, after asking the nodes it can reach for up to 3 seconds, `Result not confirmed`.
+
+The one that is let through, never an `$instant` one, shows whether transactions commit all the same: a node that this one cannot reach may get them from the others and send its votes back. A node that does so counts as available, until a transaction has waited `tooFewNodesSeconds` for its vote.
+
+When nodes come back before that time, the transactions under way are sent to them and can commit. The node takes transactions again as soon as enough nodes are back. It writes a line to its log when it begins to refuse, and when it stops and why.
+
+This is each node's own view, by its own setting: it counts the nodes it has marked available and those it hears from as above; `quorum` in `GET /a/status`, for a request from the node's own machine, has only the first. A node that stops is noticed when the next transaction is sent to it. One that hangs, or is cut off without its connections closing, still counts as available until they close: transactions wait for its vote for 60 seconds, as they do with the setting off.
+
+It does not apply to:
+
+- a node that is still looking for the others: for the first 60 seconds after it starts or its list of nodes is replaced, unless it finds enough of them sooner. Until then it sends transactions and waits for votes as before. After that it counts `tooFewNodesSeconds`, so a node that is restarted while too few are up refuses transactions after about 75 seconds;
+- [leader mode](#leader-mode) while the leader commits on its own vote, and read-only transactions, as neither needs votes;
+- [territorial mode](#territorial-mode), which does not broadcast: the transaction goes from node to node, and a node that is needed and not available fails it.
+
+Set `tooFewNodesSeconds` to `0` to turn it off. A transaction then waits for votes for 60 seconds, and is answered after about 73.
+
 ### Leader mode
 
 Leader mode answers the client without waiting for the other nodes to vote. It is fast and it is narrow: it only works for a transaction that writes **one stream**, or several streams that happen to live on the same node. Everything else runs as a normal transaction, with no error.
