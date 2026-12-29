@@ -817,7 +817,9 @@ export class Endpoints {
             // Now sending direct reducing http overhead
             const resendable = (
               initTx: ActiveDefinitions.LedgerEntry,
-              counter = 0
+              counter = 0,
+              // The answer to the attempt before this one
+              before?: ActiveDefinitions.LedgerResponse
             ) => {
               // Every attempt, the first and each one after it, starts before $expire
               if (initTx.$tx.$expire && new Date(initTx.$tx.$expire) <= new Date()) {
@@ -834,7 +836,9 @@ export class Endpoints {
                 host.nodesHome?.tooFew(!!initTx.$unanimous) &&
                 !host.inFlight(initTx.$umid)
               ) {
-                return resolve(this.successfulFailure(Endpoints.TOO_FEW_NODES));
+                if (!before) return resolve(this.successfulFailure(Endpoints.TOO_FEW_NODES));
+                const errors = [...(before.$summary.errors ?? []), Endpoints.TOO_FEW_NODES_AGAIN];
+                return resolve({ statusCode: 200, content: { ...before, $summary: { ...before.$summary, errors } } });
               }
               Endpoints.DirectInternalInitalise(host, initTx, leaderOwner)
                 .then(async (response: any) => {
@@ -883,7 +887,9 @@ export class Endpoints {
                         }
                       }, 50);
                       setTimeout(() => {
-                        resendable(again, ++counter);
+                        // What became of this id is not known
+                        const { content } = this.successfulFailure(Endpoints.notConfirmed(initTx.$umid));
+                        resendable(again, ++counter, { ...content, $umid: initTx.$umid });
                       }, Endpoints.resendDelay(50, counter));
                       return;
                     }
@@ -1207,7 +1213,7 @@ export class Endpoints {
                                         `SPI (Rewrite) Resending #1 ${counter}`
                                       );
                                       setTimeout(() => {
-                                        resendable(again, ++counter);
+                                        resendable(again, ++counter, Endpoints.buildClientResponse(tx, summary, responses));
                                       }, Endpoints.resendDelay(50, counter));
                                     });
                                   }
@@ -1262,7 +1268,7 @@ export class Endpoints {
                                 `SPI Resending #2 ${counter}`
                               );
                               setTimeout(() => {
-                                resendable(again, ++counter);
+                                resendable(again, ++counter, Endpoints.buildClientResponse(tx, summary, responses));
                               }, Endpoints.resendDelay(50, counter));
                             });
                           }
@@ -1325,7 +1331,7 @@ export class Endpoints {
                         `SPI Resending #3 ${counter}`
                       );
                       setTimeout(() => {
-                        resendable(again, ++counter);
+                        resendable(again, ++counter, this.successfulFailure(error.error).content);
                       }, Endpoints.resendDelay(250, counter));
                       return;
                     } else {
@@ -4278,6 +4284,13 @@ export class Endpoints {
 
   /** The answer to a transaction that no node was sent, because too few are available */
   private static readonly TOO_FEW_NODES = "Not enough nodes are available, the transaction was not sent";
+  /** Added to the errors of the attempt before, when that is why it was not sent again */
+  private static readonly TOO_FEW_NODES_AGAIN = "Not enough nodes are available, the transaction was not sent again";
+
+  /** This node cannot tell whether the network committed the transaction */
+  private static notConfirmed(umid: string): string {
+    return `Result not confirmed, check ${umid} before sending this transaction again`;
+  }
 
   /** The errors a transaction may be sent again for */
   private static readonly SENT_AGAIN = /Position Incorrect|not found|IBL01|Busy Locks/;
@@ -4449,7 +4462,7 @@ export class Endpoints {
       tx: { ...tx, $umid: umid },
       summary: {
         ...summary,
-        errors: [...errors, `Result not confirmed, check ${umid} before sending this transaction again`],
+        errors: [...errors, Endpoints.notConfirmed(umid)],
       },
     };
   }
