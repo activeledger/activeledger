@@ -42,6 +42,7 @@ import {
 } from "./selfhost-helpers";
 import { ActiveLogger } from "@activeledger/activelogger";
 import { IActiveHttpResponse } from "@activeledger/httpd/lib/httpd";
+import type { IStorageStartMessage } from "./datastore";
 
 (function () {
   // The explorer page, read once
@@ -89,6 +90,14 @@ import { IActiveHttpResponse } from "@activeledger/httpd/lib/httpd";
 
   // Track if we are shutting down
   let isShuttingDown = false;
+
+  // How long to keep serving once the node that started this process is gone
+  const PARENT_GONE_MS = 1000;
+
+  // How long a start waits for another process to close the databases or the
+  // port. The storage of the node's previous run may still be closing them.
+  const START_WAIT_MS = 15000;
+  const START_RETRY_MS = 250;
 
   /**
    * Graceful Shutdown
@@ -180,6 +189,12 @@ import { IActiveHttpResponse } from "@activeledger/httpd/lib/httpd";
   });
   process.on("SIGQUIT", () => {
     terminate(http);
+  });
+  // The node that started this process is gone, however it ended (SIGKILL
+  // included: the channel closes with the process). Its workers end the same
+  // way and first send the event rows they still hold, so stay up for those.
+  process.on("disconnect", () => {
+    setTimeout(() => terminate(http), PARENT_GONE_MS);
   });
 
 
@@ -865,12 +880,69 @@ import { IActiveHttpResponse } from "@activeledger/httpd/lib/httpd";
   http.use("_explorer", "GET", explorer);
   http.use("_explorer/**", "GET", explorer);
 
-  // Start Server
-  http.listen(parseInt(PORT), false, BIND_HOST);
+  // Tell the node that launched us (over the channel it opened, if it did)
+  const tellNode = (message: IStorageStartMessage): Promise<void> =>
+    new Promise((resolve) => {
+      if (process.send && process.connected) {
+        process.send(message, () => resolve());
+      } else {
+        resolve();
+      }
+    });
 
-  // Local socket for this node's own processes (db.selfhost.socket). The same
-  // routes, without HTTP. The path comes from the node that launched us.
-  if (process.env.ACTIVE_STORAGE_SOCKET) {
-    serveStorageSocket(http, process.env.ACTIVE_STORAGE_SOCKET);
-  }
+  // Runs attempt until it returns no reason to wait, or throws that reason
+  // once START_WAIT_MS has passed
+  const startDeadline = Date.now() + START_WAIT_MS;
+  const untilFree = async (attempt: () => Promise<string | undefined>): Promise<void> => {
+    let waiting = false;
+    for (;;) {
+      const reason = await attempt();
+      if (!reason) return;
+      if (Date.now() >= startDeadline) throw new Error(reason);
+      if (!waiting) {
+        waiting = true;
+        ActiveLogger.warn(`${reason}. Waiting up to ${START_WAIT_MS / 1000} seconds for it`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, START_RETRY_MS));
+    }
+  };
+
+  // Start Server. The node's databases are opened first and the port is not
+  // shared, so a store that answers is one that can read and write them.
+  const start = async (): Promise<void> => {
+    const databases = (process.env.ACTIVE_STORAGE_DATABASES || "").split(",").filter(isValidDbName);
+    for (const name of databases) {
+      await untilFree(async () => {
+        try {
+          await getDB(name)["open"]();
+          return undefined;
+        } catch (e: any) {
+          if (e?.cause?.code === "LEVEL_LOCKED") {
+            return `Database ${name} in ${DIR_PREFIX} is open in another process`;
+          }
+          throw new Error(`Database ${name} in ${DIR_PREFIX} cannot be opened: ${e?.cause?.message ?? e?.message ?? e}`);
+        }
+      });
+    }
+
+    await untilFree(async () =>
+      http.listen(parseInt(PORT), false, BIND_HOST, true)
+        ? undefined
+        : `Cannot listen on ${BIND_HOST}:${PORT}, the port is in use by another process or the address is not one of this machine's`
+    );
+
+    // Local socket for this node's own processes (db.selfhost.socket). The same
+    // routes, without HTTP. The path comes from the node that launched us.
+    if (process.env.ACTIVE_STORAGE_SOCKET) {
+      serveStorageSocket(http, process.env.ACTIVE_STORAGE_SOCKET);
+    }
+    await tellNode({ storage: "ready" });
+  };
+
+  start().catch(async (e: any) => {
+    if (isShuttingDown) return;
+    ActiveLogger.fatal(`Storage not started: ${e.message}`);
+    await tellNode({ storage: "failed", reason: e.message });
+    process.exit(1);
+  });
 })();

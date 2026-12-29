@@ -51,4 +51,10 @@ class ActiveRestore {
   }
 }
 
+// Started by a node: end when it is gone, however it ended (SIGKILL included:
+// the channel closes with the process). Started any other way there is no channel.
+process.on("disconnect", () => process.exit(0));
+// The listener alone must not keep a finished run alive
+process.channel?.unref();
+
 new ActiveRestore();

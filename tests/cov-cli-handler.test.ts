@@ -293,6 +293,10 @@ describe("CLIHandler (in-process)", () => {
       const seen: any[] = [];
       patch(C, "normalStart", () => seen.push("normalStart"));
       patch(C.pidHandler, "init", async () => seen.push("pid.init"));
+      patch(C.pidHandler, "getPids", async () => {
+        seen.push("getPids");
+        return { activeledger: 1, activestorage: 2, activerestore: 3 };
+      });
       patch(C.pidHandler, "addPid", async (c: any, pid: number) =>
         seen.push(["addPid", c, pid])
       );
@@ -317,10 +321,14 @@ describe("CLIHandler (in-process)", () => {
       expect(seen).to.deep.equal([
         "stats.init",
         "pid.init",
+        // What .PID held is kept before this start's pid is written
+        "getPids",
         ["addPid", EPIDChild.LEDGER, process.pid],
         "uptime",
         "normalStart",
       ]);
+      expect(C.pidsFound).to.deep.equal({ activeledger: 1, activestorage: 2, activerestore: 3 });
+      C.pidsFound = undefined;
       expect(signalCounts()).to.deep.equal([1, 1, 1]);
     });
 
@@ -838,7 +846,10 @@ describe("CLIHandler (in-process)", () => {
       let launched: number;
       let extended: number;
       let extendResult: Promise<any>;
+      let database: Promise<void>;
       beforeEach(() => {
+        database = Promise.resolve();
+        patch(ActiveDataStore.prototype, "whenReady", () => database);
         timers = [];
         launched = 0;
         extended = 0;
@@ -865,31 +876,66 @@ describe("CLIHandler (in-process)", () => {
           })
         );
 
-      it("launches the self hosted database and extends the config two seconds later", async () => {
+      it("launches the self hosted database and extends the config once it is ready", async () => {
         prepare();
         selfhostConfig();
         const before = ActiveOptions.configVersion;
+        let ready!: () => void;
+        database = new Promise((resolve) => (ready = resolve));
         C.normalStart();
         expect(launched).to.equal(1);
         expect(ActiveOptions.get<any>("db").url).to.equal("http://127.0.0.1:launched");
         expect(ActiveOptions.configVersion).to.be.greaterThan(before + 1);
-        expect(timers).to.have.length(1);
-        expect(timers[0].ms).to.equal(2000);
+        // No fixed wait
+        expect(timers).to.have.length(0);
+        await new Promise((r) => setImmediate(r));
+        expect(extended).to.equal(0);
         expect(booted).to.deep.equal([]);
-        timers[0].fn();
-        await Promise.resolve();
-        await Promise.resolve();
+        ready();
+        await new Promise((r) => setImmediate(r));
         expect(extended).to.equal(1);
         expect(booted).to.have.length(1);
         expect(logs.some((l) => l.level === "startup.done" && l.args[0] === "database")).to.equal(true);
       });
+
+      for (const dbOnly of [false, true]) {
+        it(`does not boot when the database cannot start${dbOnly ? " (--db-only)" : ""}: exits 1 and puts .PID back`, async () => {
+          prepare(dbOnly ? { "db-only": true } : {});
+          selfhostConfig();
+          // What an earlier start left: a storage still running, and a node pid this process has since been given
+          const found = { activeledger: process.pid, activestorage: 4321, activerestore: 0 };
+          fs.writeFileSync(".PID", JSON.stringify({ activeledger: 5, activestorage: 6, activerestore: 0 }));
+          C.pidsFound = found;
+          let code: any;
+          patch(process, "exit", (c: any) => (code = c));
+          const killed: number[] = [];
+          patch(process, "kill", (pid: number, signal: any) => {
+            if (signal !== 0) killed.push(pid);
+            return true;
+          });
+          database = Promise.reject(new Error("port in use"));
+          try {
+            C.normalStart();
+            for (let i = 0; i < 100 && code === undefined; i++) await new Promise((r) => setImmediate(r));
+          } finally {
+            C.pidsFound = undefined;
+          }
+          expect(code).to.equal(1);
+          expect(extended).to.equal(0);
+          expect(booted).to.deep.equal([]);
+          expect(killed).to.deep.equal([]);
+          expect(JSON.parse(fs.readFileSync(".PID", "utf8"))).to.deep.equal(found);
+          expect(logs.find((l) => l.level === "startup.fail")!.args).to.deep.equal(["Database Not Started", "database"]);
+          expect(messages("fatal")[0]).to.contain("Database Not Started - port in use");
+          expect(messages("fatal")[0]).to.contain("process(es) 4321:");
+        });
+      }
 
       it("reports a configuration extension failure instead of booting", async () => {
         prepare();
         selfhostConfig();
         extendResult = Promise.reject(new Error("no ledger"));
         C.normalStart();
-        timers[0].fn();
         await new Promise((r) => setImmediate(r));
         expect(booted).to.deep.equal([]);
         const fail = logs.find((l) => l.level === "startup.fail")!;
@@ -1193,7 +1239,7 @@ describe("CLIHandler (in-process)", () => {
       const bin = JSON.parse(fs.readFileSync(path.join(restorePkg, "package.json"), "utf8")).bin;
       const rel = typeof bin === "string" ? bin : Object.values(bin)[0];
       expect(args[0]).to.equal(fs.realpathSync(path.join(restorePkg, rel as string)));
-      expect(opts).to.deep.equal({ cwd: "./", stdio: "inherit" });
+      expect(opts).to.deep.equal({ cwd: "./", stdio: ["inherit", "inherit", "inherit", "ipc"] });
       expect(messages("info")).to.include("Auto starting - Restore Engine");
       expect(pidsAdded()).to.deep.equal([[EPIDChild.RESTORE, 4242]]);
       spawnedChild.handlers.error(new Error("spawn failed"));
@@ -1225,7 +1271,7 @@ describe("CLIHandler (in-process)", () => {
         expect(spawned).to.have.length(1);
         expect(spawned[0][0]).to.equal("activerestore");
         expect(spawned[0][1]).to.deep.equal([]);
-        expect(spawned[0][2]).to.deep.equal({ cwd: "./", stdio: "inherit" });
+        expect(spawned[0][2]).to.deep.equal({ cwd: "./", stdio: ["inherit", "inherit", "inherit", "ipc"] });
         spawnedChild.handlers.error(new Error("ENOENT"));
         expect(logs.find((l) => l.level === "error")!.args[1]).to.equal(
           "Restore Engine Failed to start - activerestore is not on PATH and could not be resolved"

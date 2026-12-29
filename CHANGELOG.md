@@ -29,6 +29,16 @@
   transaction that enough of the others vote against was answered, and its streams let go, only after 10 seconds. A node
   that did not answer still counts as a possible yes, and so does one whose commit failed. A `$unanimous` transaction is
   measured against every node, so one vote of no is enough.
+- **The processes a node starts end with it, however it ends.** When only the node's main process was killed (`kill -9`,
+  the out-of-memory killer), its storage process and `activerestore` stayed. The next start then ran a second storage
+  process on the same port that could not open the database, and the node still reported ready. The storage process now
+  closes its databases and ends about a second after the main process is gone.
+- **A node starts only once its storage has opened the databases and has its port to itself.** Before, it carried on
+  after two seconds whatever the storage was doing. If another process has a database open or listens on the port, the
+  node waits up to 15 seconds for it, then exits 1 with `Database Not Started` and the reason. It does not stop the other
+  process. The same goes for a database that cannot be opened at all, and for a second start in the folder of a running
+  node. If an earlier release was killed that way and left its storage running, stop it with `activeledger stop` in the
+  node's folder. See [Troubleshooting](docs/guide/operate/troubleshooting.md#starting-and-stopping).
 
 ## [5.22.0] - 2026-12-29
 

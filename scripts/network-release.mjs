@@ -49,6 +49,7 @@ const SUITES = [
   ["resend-replay-canonical", "npm run test:network:resend-replay-canonical"],
   ["missed-umids", "npm run test:network:missed-umids"],
   ["faults", "npm run test:network:faults"],
+  ["node-killed", "npm run test:network:node-killed"],
   ["restore-delayed", "npm run test:network:restore-delayed"],
   ["restore:load", "npm run test:network:restore:load"],
   ["state-json", "npm run test:network:state-json"],

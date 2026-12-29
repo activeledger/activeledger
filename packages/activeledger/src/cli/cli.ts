@@ -37,7 +37,8 @@ import {
 } from "@activeledger/activeoptions";
 import { TestnetHandler } from "./testnet";
 import { Startup } from "./startup";
-import { PIDHandler, EPIDChild } from "./pid";
+import { PIDHandler, EPIDChild, IPID } from "./pid";
+import { alive } from "./health";
 import { StatsHandler } from "./stats";
 import {
   CONTRACTS_PACKAGE,
@@ -123,6 +124,8 @@ export class CLIHandler {
   private static readonly pidHandler: PIDHandler = new PIDHandler();
   private static readonly statsHandler: StatsHandler = new StatsHandler();
   private static version: string;
+  /** What .PID held before this start wrote its own pids into it */
+  private static pidsFound?: IPID;
 
   /**
    * Start the local node
@@ -143,6 +146,7 @@ export class CLIHandler {
       "setup-only",
     ].some((flag) => ActiveOptions.get<boolean>(flag, false));
     if (!oneShot) {
+      CLIHandler.pidsFound = await CLIHandler.pidHandler.getPids().catch(() => undefined);
       await CLIHandler.pidHandler.addPid(EPIDChild.LEDGER, process.pid);
       await CLIHandler.statsHandler.resetUptime();
       // The real handlers need the host, which does not exist until the
@@ -614,6 +618,15 @@ export class CLIHandler {
           // Rewrite config for this process
           ActiveOptions.get<any>("db", {}).url = datastore.launch();
           ActiveOptions.configVersion++; // written in place, so say it changed
+
+          // Carry on once it has its databases open and its port to itself
+          const dbOnly = ActiveOptions.get<any>("db-only", false);
+          datastore.whenReady().then(
+            () => {
+              if (!dbOnly) extendConfig(this.boot, datastore);
+            },
+            (error) => CLIHandler.databaseFailed(error)
+          );
         } else {
           // We should have it running as another process so can assume
           ActiveOptions.get<any>("db", {}).url =
@@ -630,17 +643,15 @@ export class CLIHandler {
               process.exit(1);
             }
           );
-        }
 
-        // Enable Extended Debugging
-        ActiveLogger.enableDebug = ActiveOptions.get<boolean>("debug", false);
-
-        if (!ActiveOptions.get<any>("db-only", false)) {
-          // Wait a bit for process to fully start
+          // Leave time for the answer
           setTimeout(() => {
             extendConfig(this.boot, datastore);
           }, 2000);
         }
+
+        // Enable Extended Debugging
+        ActiveLogger.enableDebug = ActiveOptions.get<boolean>("debug", false);
       } else {
         // Check if they wanbt db-only
         if (ActiveOptions.get<any>("db-only", false)) {
@@ -654,6 +665,30 @@ export class CLIHandler {
         }
       }
     }
+  }
+
+  /**
+   * The node's own database did not start, so neither does the node. No other
+   * process is stopped: .PID gets back what it held, so `status` and `stop`
+   * still find whatever an earlier start left running.
+   */
+  private static async databaseFailed(error: Error): Promise<void> {
+    const found = CLIHandler.pidsFound;
+    let left: number[] = [];
+    if (found) {
+      await CLIHandler.pidHandler.resetPidFile(found);
+      // In a container this process often has the pid the last run had
+      left = [found.activeledger, found.activestorage].filter((pid) => pid && pid !== process.pid && alive(pid));
+    }
+    Startup.fail("Database Not Started", "database");
+    ActiveLogger.fatal(
+      `Database Not Started - ${error.message}` +
+        (left.length
+          ? `. The .PID file of an earlier start names running process(es) ${left.join(", ")}: ` +
+            `if they are this node's, "activeledger stop" in this folder ends them`
+          : "")
+    );
+    process.exit(1);
   }
 
   /**
@@ -899,11 +934,13 @@ export class CLIHandler {
           const restoreScript = resolveServiceScript(
             "@activeledger/activerestore"
           );
+          // The channel is how it learns that this process is gone
+          const withChannel: child.StdioOptions = ["inherit", "inherit", "inherit", "ipc"];
           const activerestoreChild = (
             restoreScript
               ? child.spawn(process.execPath, [restoreScript], {
                   cwd: "./",
-                  stdio: "inherit",
+                  stdio: withChannel,
                 })
               : child.spawn(
                   /^win/.test(process.platform)
@@ -912,7 +949,7 @@ export class CLIHandler {
                   [],
                   {
                     cwd: "./",
-                    stdio: "inherit",
+                    stdio: withChannel,
                   }
                 )
           ).on("error", (error) => {

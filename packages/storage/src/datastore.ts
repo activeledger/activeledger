@@ -34,6 +34,11 @@ const MAX_RESTARTS = 5;
 // How long until the restart counter is allowed to be reset.
 const MAX_RESTART_RESET_HOURS = 24;
 
+/** What the storage process tells the node about its start */
+export type IStorageStartMessage =
+  | { storage: "ready" }
+  | { storage: "failed"; reason: string };
+
 /**
  * Manage the self hosted data storage engine
  *
@@ -127,10 +132,22 @@ export class ActiveDataStore {
    */
   private lastRestart: number = Date.now();
 
+  /** Settles once: the first start is serving its databases, or will not */
+  private started!: { resolve: () => void; reject: (reason: Error) => void };
+  private startup = new Promise<void>((resolve, reject) => {
+    this.started = { resolve, reject };
+  });
+
+  /** Whether a storage process of this node has served its databases yet */
+  private hasServed = false;
+
   /**
    * Creates an instance of DataStore.
    */
   constructor() {
+    // A caller that does not wait for whenReady() sees the failure in the log
+    this.startup.catch(() => undefined);
+
     // Set Folder Location
     this.dsLocation = ActiveOptions.get<any>("db", {}).selfhost.dir || "./.ds";
 
@@ -163,6 +180,14 @@ export class ActiveDataStore {
   }
 
   /**
+   * Resolves when the storage process has its databases open and its port to
+   * itself. Rejects, with the reason, when it cannot get there.
+   */
+  public whenReady(): Promise<void> {
+    return this.startup;
+  }
+
+  /**
    * Launch data store process
    *
    * @private
@@ -171,8 +196,12 @@ export class ActiveDataStore {
   public launch(): string {
     const dbInfo = ActiveOptions.get<any>("db", {});
     // Launch Background Database Process
+    // Why this process could not start, when it has said so
+    let failure: string | undefined;
     this.process = child.spawn(
-      "node",
+      // This same node binary, not one found on PATH, which may be a wrapper
+      // that does not pass the channel below on
+      process.execPath,
       [
         __dirname + "/selfhost.js",
         this.dsLocation,
@@ -189,7 +218,9 @@ export class ActiveDataStore {
           : []),
       ],
       {
-        stdio: "inherit",
+        // The channel tells the storage process when this one is gone, even by
+        // SIGKILL, and brings back how its start went
+        stdio: ["inherit", "inherit", "inherit", "ipc"],
         // LevelDB memory (db.selfhost.writeBufferMb, db.selfhost.cacheMb),
         // when set; the storage process has its own larger defaults
         env: {
@@ -228,6 +259,15 @@ export class ActiveDataStore {
     // Store the PID for stop command
     this.storePid(this.process.pid || 0);
 
+    this.process.on("message", (message: IStorageStartMessage) => {
+      if (message?.storage === "ready") {
+        this.hasServed = true;
+        this.started.resolve();
+      } else if (message?.storage === "failed") {
+        failure = message.reason;
+      }
+    });
+
     // Listen for possible exits
     this.process.on("exit", (code: number, signal: string) => {
       // Just restart as we need the database up
@@ -246,8 +286,11 @@ export class ActiveDataStore {
 
       // As its an attached process killing activeledger will prevent this restart
       // If killed via activeledger --stop check for SIGTERM signal and don't restart if it is
+      // A first start that said why it cannot is not tried again here: it has
+      // already waited, and the node must not run without its database
       if (
         !this.isShuttingDown &&
+        !(failure && !this.hasServed) &&
         signal !== "SIGTERM" &&
         MAX_RESTARTS > this.restartCounter
       ) {
@@ -257,6 +300,9 @@ export class ActiveDataStore {
       } else {
         ActiveLogger.error(
           "Not attempting to restart either due to signal or counters reached"
+        );
+        this.started.reject(
+          new Error(failure || `The storage process ended (${code} : ${signal || "No Signal"})`)
         );
       }
     });
