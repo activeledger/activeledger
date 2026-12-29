@@ -1,10 +1,14 @@
 import { expect } from "chai";
 import "mocha";
+import { ActiveLogger } from "@activeledger/activelogger";
 import { ActiveOptions } from "@activeledger/activeoptions";
 import { validateConfig } from "../packages/activeledger/src/cli/configcheck";
 import { configView } from "../packages/agent/src/configview";
+import { reduceConfig } from "../packages/agent/src/publicconfig";
 import { Endpoints } from "../packages/network/src/network/endpoints";
+import { Home } from "../packages/network/src/network/home";
 import { Host } from "../packages/network/src/network/host";
+import { Maintain } from "../packages/network/src/network/maintain";
 import { NodesHome, tooFewNodesMs, tooFewNodesProblem } from "../packages/network/src/network/nodeshome";
 import { Process } from "../packages/protocol/src/protocol/process";
 
@@ -60,6 +64,8 @@ describe("Too few nodes for consensus", () => {
       for (const [value, used] of [[undefined, 15], [null, 15], [0, 0], [4, 4], ["20", 20]]) {
         expect(warned(value), String(value)).to.deep.equal([]);
         expect(shown(value), String(value)).to.equal(used);
+        // Compared between nodes: one without the key is the same as one with the default
+        expect(reduceConfig({ tooFewNodesSeconds: value }).tooFewNodesSeconds, String(value)).to.equal(used);
       }
       for (const bad of BAD) {
         expect(warned(bad), String(bad)).to.deep.equal(["tooFewNodesSeconds is not a number of seconds of 0 or more, so the default is used"]);
@@ -114,19 +120,34 @@ describe("Too few nodes for consensus", () => {
       expect(w.home.tooFew()).to.equal(false);
     });
 
-    it("is not so for a node that has not found enough nodes yet, or has a new neighbourhood", () => {
+    it("has 60 seconds to find enough nodes after a start, and then counts", () => {
+      for (const unanimous of [false, true]) {
+        const w = watch(4);
+        w.away(1, 2, 3);
+        for (let second = 0; second < 75; second++) {
+          expect(w.home.tooFew(unanimous), String(second)).to.equal(false);
+          w.pass(1);
+        }
+        expect(w.home.tooFew(unanimous)).to.equal(true);
+        w.away();
+        expect(w.home.tooFew(unanimous)).to.equal(false);
+      }
+    });
+
+    it("counts at once when it has found enough nodes sooner", () => {
       const w = watch(4);
       w.away(1, 2, 3);
-      w.pass(1000);
-      expect(w.home.tooFew()).to.equal(false);
-      expect(w.home.tooFew(true)).to.equal(false);
       w.away(3);
       w.away(2, 3);
       w.pass(15);
       expect(w.home.tooFew()).to.equal(true);
+      // A new neighbourhood is looked for again
       w.home.restart();
-      w.pass(1000);
-      expect(w.home.tooFew()).to.equal(false);
+      for (let second = 0; second < 75; second++) {
+        expect(w.home.tooFew(), String(second)).to.equal(false);
+        w.pass(1);
+      }
+      expect(w.home.tooFew()).to.equal(true);
     });
 
     it("counts in small neighbourhoods as consensus does", () => {
@@ -205,6 +226,136 @@ describe("Too few nodes for consensus", () => {
         expect((await submit(body, over, tx)).sent, what).to.have.length(1);
       }
     });
+  });
+
+  describe("a transaction that was tried and would be sent again", () => {
+    const S = "a".repeat(64);
+    const REFUSED = "Not enough nodes are available, the transaction was not sent again";
+    const reference = Home.reference;
+    beforeEach(() => (Home.reference = "me"));
+    afterEach(() => (Home.reference = reference));
+
+    /** The nodes go once it has been sent; `reply` answers the only attempt */
+    const resend = async (reply: (entry: any) => any) => {
+      const sent: any[] = [];
+      const host: any = {
+        reference: "me", resentAs: async () => undefined, mayBeStored: () => true, rememberResent: () => undefined, release: () => undefined, repairAfterGivingUp: () => undefined,
+        nodesHome: { tooFew: () => sent.length > 0 }, inFlight: () => undefined, terriMap: (ref: string) => ref, leaderOwner: () => undefined,
+        pending: async (entry: any) => (sent.push(entry), reply(entry)),
+        neighbourhood: { isMember: () => true, keys: () => [], count: () => 4, get: () => ({}) },
+      };
+      const { content } = await Endpoints.ExternalInitalise(
+        host, { $tx: { $namespace: "n", $contract: "c".repeat(64), $i: { [S]: {} } }, $sigs: { [S]: "s" } }, "1.2.3.4", { exists: async () => false } as any
+      );
+      expect(sent).to.have.length(1);
+      return { content, umid: sent[0].$umid };
+    };
+
+    it("is answered with the votes and errors of that attempt, under its id", async () => {
+      const no = { vote: false, commit: false, error: "Busy Locks" };
+      const { content, umid } = await resend((entry) => ({ status: 200, data: { ...entry, $nodes: { me: no, a: no, b: { vote: true, commit: false } } } }));
+      expect(content.$umid).to.equal(umid);
+      expect(content.$summary).to.deep.include({ total: 3, vote: 1, commit: 0 });
+      expect(content.$summary.errors).to.deep.equal(["Busy Locks", "Busy Locks", REFUSED]);
+    });
+
+    it("is answered with the reason this node could not run it", async () => {
+      const { content } = await resend(() => Promise.reject({ status: 100, error: "Busy Locks" }));
+      expect(content.$summary.errors).to.deep.equal(["Busy Locks", REFUSED]);
+    });
+
+    it("is not confirmed when it has no result and keeps its id", async () => {
+      const { content, umid } = await resend(() => ({ status: 200, data: undefined }));
+      expect(content.$umid).to.equal(umid);
+      expect(content.$summary.errors).to.deep.equal([`Result not confirmed, check ${umid} before sending this transaction again`, REFUSED]);
+    });
+  });
+
+  describe("the watch a node keeps", () => {
+    const real = { setInterval: global.setInterval, now: performance.now, info: ActiveLogger.info, warn: ActiveLogger.warn };
+    afterEach(() => {
+      global.setInterval = real.setInterval;
+      performance.now = real.now;
+      ActiveLogger.info = real.info;
+      ActiveLogger.warn = real.warn;
+    });
+
+    /** Host.watchNodes with a clock the test moves; the only interval is its own */
+    const keep = () => {
+      let at = 0, each: () => void = () => undefined, home = 4, every = 0;
+      const said: string[] = [], told: string[] = [];
+      performance.now = () => at;
+      (global as any).setInterval = (fn: () => void, ms: number) => ((each = fn), (every = ms), { unref: () => undefined });
+      (ActiveLogger as any).info = (line: string) => said.push(`info ${line}`);
+      (ActiveLogger as any).warn = (line: string) => said.push(`warn ${line}`);
+      const refs = ["me", "a", "b", "c"];
+      const host: any = Object.assign(Object.create(Host.prototype), {
+        neighbourhood: { keys: () => refs, get: () => Object.fromEntries(refs.map((ref, i) => [ref, { isHome: i < home }])) },
+        processPending: { u: { pid: 7, finished: false, entry: { $broadcast: true } } },
+        findProcessor: () => ({ send: (m: any) => told.push(`${m.type} ${m.data.umid} ${m.data.home}`) }),
+      });
+      host.watchNodes();
+      return {
+        host, said, told,
+        nodes: (count: number) => (home = count),
+        pass: (seconds: number) => {
+          for (let i = 0; i < seconds * 1000; i += every) (at += every), each();
+        },
+      };
+    };
+
+    it("looks every second, tells the workers, and says when it refuses and when it stops", () => {
+      const w = keep();
+      w.pass(1);
+      w.nodes(2);
+      // Seen as too few after 1 second, refused 15 after that
+      w.pass(15);
+      expect([w.host.nodesHome.tooFew(), w.told, w.said]).to.deep.equal([false, [], []]);
+      w.pass(2);
+      expect(w.host.nodesHome.tooFew()).to.equal(true);
+      expect(w.told).to.deep.equal(["tooFewNodes u me,a", "tooFewNodes u me,a"]);
+      expect(w.said).to.deep.equal(["warn 2 of 4 nodes are available, consensus needs 3: transactions are refused"]);
+      w.nodes(3);
+      w.pass(2);
+      expect(w.told).to.have.length(2);
+      expect(w.said.slice(1)).to.deep.equal(["info 3 of 4 nodes are available, consensus needs 3: transactions are accepted"]);
+    });
+
+    it("says why it stops when there are still too few", () => {
+      for (const [stop, line] of [
+        [() => setting(0), "info 2 of 4 nodes are available, consensus needs 3, tooFewNodesSeconds is 0: transactions are accepted"],
+        [(host: any) => host.nodesHome.restart(), "info 2 of 4 nodes are available, consensus needs 3, but not for long enough yet: transactions are sent and wait for votes"],
+        [() => setting(100), "info 2 of 4 nodes are available, consensus needs 3, but not for long enough yet: transactions are sent and wait for votes"],
+      ] as [(host: any) => void, string][]) {
+        setting(undefined);
+        const w = keep();
+        w.pass(1);
+        w.nodes(2);
+        w.pass(17);
+        stop(w.host);
+        w.pass(1);
+        expect(w.said.slice(1)).to.deep.equal([line]);
+      }
+    });
+  });
+
+  it("a new neighbourhood is looked for again from the reload", async () => {
+    const real = { extendConfig: ActiveOptions.extendConfig, restart: Maintain.restart, left: Home.left, right: Home.right, reference: Home.reference };
+    const did: string[] = [];
+    (ActiveOptions as any).extendConfig = async () => ({ neighbourhood: [] });
+    Maintain.restart = () => void did.push("pairing");
+    try {
+      (Host.prototype as any).reload.call({
+        host: "127.0.0.1", port: "5260", processors: [], standbyProcess: { send: () => did.push("workers") }, terriBuildMap: () => undefined,
+        neighbourhood: { reset: () => did.push("nodes"), get: () => ({}) }, nodesHome: { restart: () => did.push("watch") },
+      });
+      await tick();
+      expect(did).to.deep.equal(["nodes", "watch", "pairing", "workers"]);
+    } finally {
+      ActiveOptions.extendConfig = real.extendConfig;
+      Maintain.restart = real.restart;
+      Object.assign(Home, { left: real.left, right: real.right, reference: real.reference });
+    }
   });
 
   describe("transactions under way", () => {

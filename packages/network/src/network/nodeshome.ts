@@ -2,6 +2,9 @@ import { ActiveOptions } from "@activeledger/activeoptions";
 
 const DEFAULT_SECONDS = 15;
 
+/** How long a node looks for the others after it starts, or its list of nodes is replaced, before it counts the missing ones as gone */
+const DISCOVERY_MS = 60_000;
+
 /** The value as a number of seconds, 0 or more, or undefined when it is not one. A command line flag gives text */
 const seconds = (value: unknown): number | undefined => {
   const read = typeof value === "string" && value.trim() ? Number(value) : value;
@@ -24,7 +27,7 @@ export const tooFewNodesProblem = (): string | undefined => {
 };
 
 interface Needed {
-  /** There have been enough since this node started, so the ones missing now are gone, not still to be found */
+  /** There have been enough since this node began to look for them, so the ones missing now are gone, not still to be found */
   met: boolean;
   /** Since when there are too few */
   since?: number;
@@ -33,10 +36,14 @@ interface Needed {
 /**
  * Since when too few of the nodes have been available, as this node sees it:
  * fewer than consensus needs, or for a `$unanimous` transaction, not all of them.
+ * It counts from when there were enough, or else from DISCOVERY_MS after the
+ * node began to look for the others.
  */
 export class NodesHome {
   private consensus: Needed = { met: false };
   private all: Needed = { met: false };
+  /** When this node began to look for the others */
+  private began: number;
 
   /**
    * @param quorum How many nodes there are, are home (this one included) and are needed
@@ -45,7 +52,9 @@ export class NodesHome {
   constructor(
     private quorum: () => { configured: number; home: number; needed: number },
     private now: () => number = () => performance.now()
-  ) {}
+  ) {
+    this.began = this.now();
+  }
 
   /** Looks at which nodes are home. Called every second, and before each answer below */
   public look(): void {
@@ -58,7 +67,7 @@ export class NodesHome {
     if (enough) {
       state.met = true;
       state.since = undefined;
-    } else if (state.met) {
+    } else if (state.met || this.now() - this.began >= DISCOVERY_MS) {
       state.since ??= this.now();
     }
   }
@@ -75,5 +84,6 @@ export class NodesHome {
   public restart(): void {
     this.consensus = { met: false };
     this.all = { met: false };
+    this.began = this.now();
   }
 }

@@ -20,16 +20,16 @@ Every node runs each transaction and votes yes or no. The transaction is committ
 
 A transaction commits as long as enough nodes for consensus are up; the others do not have to be. When fewer are available than consensus needs (for a `$unanimous` transaction, when any node is missing), it cannot commit. A node that has seen this for `tooFewNodesSeconds` (default 15) then:
 
-- refuses a transaction sent to it at once, with `Not enough nodes are available, the transaction was not sent`. No other node was sent it, so it can be sent again later.
+- refuses a transaction sent to it at once, with `Not enough nodes are available, the transaction was not sent`. No other node was sent it, so it can be sent again later. A transaction that was already tried and is not sent again for this reason has the errors of that try, followed by `Not enough nodes are available, the transaction was not sent again`.
 - ends the wait for votes of transactions already sent to the others, unless the votes it has and those of the nodes still available may be enough. The reply has `Failed Network Voting Timeout - Too Few Nodes Available` and, after asking the nodes it can reach for up to 3 seconds, `Result not confirmed`.
 
-When nodes come back before that time, the transactions under way are sent to them and can commit. The node takes transactions again as soon as enough nodes are back. It writes a line to its log when it begins to refuse and when it stops.
+When nodes come back before that time, the transactions under way are sent to them and can commit. The node takes transactions again as soon as enough nodes are back. It writes a line to its log when it begins to refuse, and when it stops and why.
 
 This is each node's own view, by its own setting: it counts the nodes it has marked available, as `quorum` in `GET /a/status` does for a request from the node's own machine. A node that stops is noticed when the next transaction is sent to it. One that hangs, or is cut off without its connections closing, still counts as available until they close: transactions wait for its vote for 60 seconds, as they do with the setting off.
 
 It does not apply to:
 
-- a node that has not yet had enough nodes available since it started or since its list of nodes was replaced; it waits for votes as before;
+- a node that is still looking for the others: for the first 60 seconds after it starts or its list of nodes is replaced, unless it finds enough of them sooner. Until then it sends transactions and waits for votes as before. After that it counts `tooFewNodesSeconds`, so a node that is restarted while too few are up refuses transactions after about 75 seconds;
 - [leader mode](#leader-mode) while the leader commits on its own vote, and read-only transactions, as neither needs votes;
 - [territorial mode](#territorial-mode), which does not broadcast: the transaction goes from node to node, and a node that is needed and not available fails it.
 

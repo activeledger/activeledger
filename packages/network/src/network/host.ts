@@ -67,7 +67,7 @@ import { DEFAULT_WORKER_COUNT, workerCount } from "./workercount";
 import { workerExecArgv } from "./workerheap";
 import { reportedUpdatedStreams } from "./updatedstreams";
 import { changedNodes, nodeSignature } from "./nodedelta";
-import { NodesHome, tooFewNodesProblem } from "./nodeshome";
+import { NodesHome, tooFewNodesMs, tooFewNodesProblem } from "./nodeshome";
 import { releaseHoldMs, releaseStubMs, releaseTailMs } from "./releasetimes";
 import { voteOnlyRecord } from "./voteonly";
 import { RecentCommits } from "./recentcommits";
@@ -610,7 +610,10 @@ export class Host extends Home {
         const { home, configured, needed } = this.quorum();
         const now = `${home} of ${configured} nodes are available, consensus needs ${needed}`;
         if (few) ActiveLogger.warn(`${now}: transactions are refused`);
-        else ActiveLogger.info(`${now}: transactions are accepted`);
+        else if (home >= needed) ActiveLogger.info(`${now}: transactions are accepted`);
+        else if (!tooFewNodesMs()) ActiveLogger.info(`${now}, tooFewNodesSeconds is 0: transactions are accepted`);
+        // The list of nodes was replaced, or the time was made longer
+        else ActiveLogger.info(`${now}, but not for long enough yet: transactions are sent and wait for votes`);
       }
       this.endVoteWaits(nodes);
     }, 1000).unref();
