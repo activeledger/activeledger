@@ -418,6 +418,14 @@ describe("Refusals the other nodes are told of", () => {
       });
     });
 
+    it("one failure is given once when it cannot be stored", async () => {
+      const f = make(all(), { post: async () => { throw new Error("no database"); } });
+      await f.proc.shared.raiseLedgerError(1, "first");
+      await f.proc.shared.raiseLedgerError(2, "second");
+      f.proc.emitFailed({ status: 3, error: "third" }, true);
+      expect(f.failed.map(String)).to.deep.equal(["Error: no database"]);
+    });
+
     it("does not run the commit again once it has refused", async () => {
       let commits = 0;
       const contract = vm({ commit: async () => { commits++; throw new Error("cannot"); } });

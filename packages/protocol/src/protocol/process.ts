@@ -2084,7 +2084,7 @@ export class Process extends EventEmitter {
   }
 
   /** Answers with the failure, the first time only */
-  private giveFailure(data?: { status: number; error: string | Error }): void {
+  public giveFailure(data?: { status: number; error: string | Error }): void {
     clearTimeout(this.willEmit);
     if (this.failureGiven) return;
     this.failureGiven = true;

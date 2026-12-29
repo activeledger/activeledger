@@ -313,14 +313,10 @@ export class Shared {
       // Emit failed event for execution
       if (!stop) {
         // Skip over delay send it right away
-        this.emitter.emit(
-          "failed",
-          {
-            status: code,
-            error: error,
-          },
-          noWait
-        );
+        this.emitter.giveFailure({
+          status: code,
+          error: error as Error,
+        });
       }
     }
   }
