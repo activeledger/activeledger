@@ -127,10 +127,12 @@ When the node you sent the transaction to did not commit it, and the votes do no
 
 A node that refuses a transaction in `verify` or in its `commit` step, before it writes anything, says so to the others: the contract's own refusal, `VM Init Failure`, `Deterministic Stream Name Exists` or a contract-data refusal. When enough nodes have refused, the reply comes at once with their errors and without `Result not confirmed`. Enough is more than what rules out consensus, because nodes take a result they lack from the others: three of four nodes, or all of three, when consensus is 60%. The network then does not hold the transaction. One node that did not say it refused may still have written it on its own; the others do not take it from there.
 
-When fewer nodes say so, the node waits up to 10 seconds for the others to vote or commit. If the votes then rule out consensus, the reply has the errors alone. If they do not, the node asks the others for up to 3 seconds more, and a result it cannot confirm carries `Result not confirmed`. Expect this, and up to about 13 seconds in all, when:
+Votes of no have the same effect as soon as they rule out consensus: two of four nodes, or two of three, when consensus is 60%, and one node for a `$unanimous` transaction. The reply then comes at once with the errors heard so far, whether or not the other nodes have answered. This is a vote of no by the contract (`Vote Failure`), a stream position, a signature or a lock. For a `$unanimous` transaction a stream position reported by another node does not count, as that node repairs its copy and votes again.
 
-- a node is down or slow, or runs 5.21.0 or older, which does not tell the others;
-- the nodes did not all refuse;
+Otherwise the node waits up to 10 seconds for the others to vote or commit. If the votes then rule out consensus, the reply has the errors alone. If they do not, the node asks the others for up to 3 seconds more, and a result it cannot confirm carries `Result not confirmed`. Expect this, and up to about 13 seconds in all, when:
+
+- a node refused in `commit` while another is down or slow, or runs 5.21.0 or older, which does not tell the others;
+- the nodes did not all refuse in `commit`;
 - the transaction was sent with `$territoriality` and the contract itself refused in `verify` on a later node, or in `commit`.
 
 Read the other error first: it is the reason the node you sent to refused. Allow for that time in the client's timeout. Then look up the `<umid>` in the message a little later: if it is there the transaction was committed, and if it is not, correct what the error names and send a new transaction. Sending the same one unchanged gets the same refusal.

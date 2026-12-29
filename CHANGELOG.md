@@ -13,6 +13,10 @@
 - **A transaction that is sent again starts without the votes of the attempt before it.** A vote that arrives late for
   the earlier id stays with that id. It could end up on the new attempt, which the entry node then answered with
   `Bad Neighbour Payload`. A failure is now also given once for each attempt.
+- **Votes of no that rule out consensus end the wait for the other nodes at once**, on every node. With a node down, a
+  transaction that enough of the others vote against was answered, and its streams let go, only after 10 seconds. A node
+  that did not answer still counts as a possible yes, and so does one whose commit failed. A `$unanimous` transaction is
+  measured against every node, so one vote of no is enough.
 
 ## [5.22.0] - 2026-12-29
 

@@ -298,6 +298,103 @@ describe("Refusals the other nodes are told of", () => {
       });
     });
 
+    // Four nodes and 60 %: two certain votes of no rule out consensus
+    describe("votes of no that rule out consensus end the wait", () => {
+      const no = (error = 'Vote Failure - "no"') => ({ vote: false, commit: false, error });
+      const POSITION = "Input Stream Position Incorrect (1-a !== 2-b - Local)";
+      /** This node has voted, and hears from the others one after the other. What it has answered after each */
+      const hear = async (own: any, others: [string, any][], entry: any = {}) => {
+        const f = make({ me: own }, { entry });
+        f.proc.voting = false;
+        await f.proc.commit(vm());
+        const after: number[] = [];
+        for (const [ref, record] of others) {
+          f.proc.updatedFromBroadcast({ [ref]: record });
+          await tick();
+          after.push(f.failed.length);
+        }
+        return { ...f, after };
+      };
+
+      it("this node and another, two not heard from", async () => {
+        const f = await hear(no(), [["a", no()]]);
+        expect(f.after).to.deep.equal([1]);
+        expect(f.failed[0]).to.contain('Vote Failure - "no"');
+      });
+
+      it("two others, when this node voted yes", async () => {
+        expect((await hear(yes(), [["a", no()], ["b", no("IBL01")]])).after).to.deep.equal([0, 1]);
+      });
+
+      it("one that arrives while a failure is held", async () => {
+        const f = make({ me: yes(), a: no() });
+        f.proc.emitFailed({ status: 1510, error: "held" });
+        expect(f.failed).to.deep.equal([]);
+        f.proc.updatedFromBroadcast({ b: no() });
+        expect(f.failed).to.deep.equal(["held"]);
+      });
+
+      it("this node's refusal in verify counts with the others' votes", async () => {
+        const f = make({ me: { vote: false, commit: false, early: true }, a: no() });
+        await f.proc.handleVM(vm({ verify: async () => { throw new Error("no"); } }), { umid: "u" }, "c");
+        await tick();
+        expect(f.failed).to.have.length(1);
+      });
+
+      it("not one alone, a commit that failed, or a node outside the neighbourhood", async () => {
+        for (const others of [
+          [["a", yes()]],
+          [["a", no("Failed Commit Transaction - Error 1")], ["b", no("Failed to save streams")]],
+          [["x", no()], ["y", no()]],
+        ] as [string, any][][]) {
+          const f = await hear(no(), others);
+          expect(f.failed).to.deep.equal([]);
+        }
+      });
+
+      it("not for a leader transaction, where each node may commit on its own vote", async () => {
+        const f = make({ me: no(), a: no(), b: no() }, { entry: { $leaderOk: true } });
+        f.proc.emitFailed({ status: 1, error: "e" });
+        expect(f.failed).to.deep.equal([]);
+      });
+
+      describe("$unanimous", () => {
+        const all = { $unanimous: true };
+
+        it("one is enough, from this node or another", async () => {
+          expect((await hear(yes(), [["a", yes()], ["b", no()]], all)).after).to.deep.equal([0, 1]);
+          const own = await hear(no(), [], all);
+          await tick();
+          expect(own.failed).to.have.length(1);
+        });
+
+        it("not one of a node that repairs its copy and votes again", async () => {
+          const f = await hear(yes(), [["a", no(POSITION)], ["b", yes()]], all);
+          expect(f.failed).to.deep.equal([]);
+          // It votes again, and the last one votes too
+          let commits = 0;
+          const general = (Process as any).generalContractVM;
+          (Process as any).generalContractVM = vm({ commit: async () => void commits++ });
+          try {
+            f.proc.updatedFromBroadcast({ a: yes(), c: yes() });
+            await tick();
+          } finally {
+            (Process as any).generalContractVM = general;
+          }
+          expect(commits).to.equal(1);
+          expect(f.failed).to.deep.equal([]);
+        });
+
+        it("the entry node does not vote again, another node may", () => {
+          for (const [$origin, given] of [["me", 1], ["a", 0]] as [string, number][]) {
+            const f = make({ me: no(POSITION) }, { entry: { ...all, $origin } });
+            f.proc.emitFailed({ status: 1200, error: POSITION });
+            expect(f.failed).to.have.length(given);
+          }
+        });
+      });
+    });
+
     describe("one failure is given once", () => {
       const votedNo = (...refs: string[]) => Object.fromEntries(refs.map((ref) => [ref, { vote: false, commit: false, error: "IBL01" }]));
 
