@@ -183,6 +183,8 @@ Each message in `$summary.errors` is the reason. A contract's own refusal is wra
 | `Stream contract locked` / `Stream namespace locked` | The stream only accepts transactions from a particular contract or namespace. | Use that contract. |
 | `Read Only Stream Error` | The node could not fetch the `$r` streams from its own storage at all (the request to the storage service failed). It is not raised for an `$r` id that does not exist. | Check the node's storage service is running. See [Troubleshooting](operate/troubleshooting.md). |
 | `Failed Network Voting Round - No Quorum` | Not enough nodes voted yes. | Read the other errors in the list; they usually say why the nodes refused. |
+| `Not enough nodes are available, the transaction was not sent` | Fewer nodes than consensus needs have been available for a while (15 seconds unless set otherwise). No other node was sent the transaction. | Send it again once more nodes are up. See [When too few nodes are available](operate/nodes.md#when-too-few-nodes-are-available). |
+| `Failed Network Voting Timeout - Too Few Nodes Available` | The transaction was sent, and then too few nodes were available for too long. | As for `Result not confirmed`. |
 | `Failed Network Voting Timeout - Voters Timed Out` | Nodes did not answer in time. | Check the network is up. See [Troubleshooting](operate/troubleshooting.md). |
 | `Verify Failure - "<reason>"` | The contract refused the transaction in its `verify` step. The quoted text is the reason it gave. | Read the contract. |
 | `Vote Failure - "<reason>"` | The contract itself refused the transaction in its `vote` step. The quoted text is the reason it gave, for example `Vote Failure - "Namespace Reserved"`. | Read the contract. |

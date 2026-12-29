@@ -823,6 +823,19 @@ export class Endpoints {
               if (initTx.$tx.$expire && new Date(initTx.$tx.$expire) <= new Date()) {
                 return resolve(this.successfulFailure(`Transaction Expired : ${initTx.$tx.$expire}`));
               }
+              // One that needs the votes of other nodes, when too few of them have been
+              // available for a while. Not when it is only read, passed on, led by this
+              // node, or here already
+              if (
+                initTx.$broadcast &&
+                initTx.$tx.$i &&
+                !initTx.$leaderOk &&
+                !leaderOwner &&
+                host.nodesHome?.tooFew(!!initTx.$unanimous) &&
+                !host.inFlight(initTx.$umid)
+              ) {
+                return resolve(this.successfulFailure(Endpoints.TOO_FEW_NODES));
+              }
               Endpoints.DirectInternalInitalise(host, initTx, leaderOwner)
                 .then(async (response: any) => {
                   // A transaction forwarded to another node (territorial, or the
@@ -4262,6 +4275,9 @@ export class Endpoints {
 
   /** The errors that end a transaction on its entry node before any other node is sent it */
   private static readonly NOT_SENT = /^(Init Contract Error - |Self signed |Contract data is read by the contract's id)/;
+
+  /** The answer to a transaction that no node was sent, because too few are available */
+  private static readonly TOO_FEW_NODES = "Not enough nodes are available, the transaction was not sent";
 
   /** The errors a transaction may be sent again for */
   private static readonly SENT_AGAIN = /Position Incorrect|not found|IBL01|Busy Locks/;

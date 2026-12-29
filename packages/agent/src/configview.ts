@@ -158,6 +158,8 @@ const LOCAL: Array<[string, Reading]> = [
   ["remote", truthy],
   ["p2pStream", (v) => v !== false],
   ["p2pStreamServer", (v) => v !== false],
+  // As the engine reads it: anything that is not a number of 0 or more is the default
+  ["tooFewNodesSeconds", (v) => ((typeof v === "number" || (typeof v === "string" && v.trim())) && Number(v) >= 0 && Number.isFinite(Number(v)) ? Number(v) : 15)],
   ["log.format", oneOf(["json"], "text")],
   ["dashboard.exposeVolatile", exactly],
   ["dashboard.storeView", exactly],

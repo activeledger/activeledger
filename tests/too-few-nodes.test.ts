@@ -1,0 +1,300 @@
+import { expect } from "chai";
+import "mocha";
+import { ActiveOptions } from "@activeledger/activeoptions";
+import { validateConfig } from "../packages/activeledger/src/cli/configcheck";
+import { configView } from "../packages/agent/src/configview";
+import { Endpoints } from "../packages/network/src/network/endpoints";
+import { Host } from "../packages/network/src/network/host";
+import { NodesHome, tooFewNodesMs, tooFewNodesProblem } from "../packages/network/src/network/nodeshome";
+import { Process } from "../packages/protocol/src/protocol/process";
+
+const tick = (ms = 5) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// When fewer nodes than consensus needs have been available for
+// tooFewNodesSeconds, a node refuses a transaction before it sends it, and
+// ends the wait for votes of those it has sent.
+describe("Too few nodes for consensus", () => {
+  const saved: any = {};
+  const setting = (value: unknown) => ActiveOptions.set("tooFewNodesSeconds", value);
+  beforeEach(() => {
+    saved.consensus = ActiveOptions.get("consensus", undefined);
+    ActiveOptions.set("consensus", { reached: 60 });
+    setting(undefined);
+  });
+  afterEach(() => {
+    ActiveOptions.set("consensus", saved.consensus);
+    setting(undefined);
+  });
+
+  /** Values that are not a number of seconds of 0 or more */
+  const BAD = [-1, "soon", "", " ", true, {}, []];
+
+  describe("tooFewNodesSeconds", () => {
+    it("is 15 unless set, in the default config too", () => {
+      expect(tooFewNodesMs()).to.equal(15_000);
+      expect(tooFewNodesProblem()).to.equal(undefined);
+      expect(require("../packages/activeledger/src/default.config.json").tooFewNodesSeconds).to.equal(15);
+    });
+
+    it("takes a number of 0 or more, as text too", () => {
+      for (const [value, ms] of [[4, 4000], [0, 0], [0.5, 500], ["20", 20_000]]) {
+        setting(value);
+        expect(tooFewNodesMs()).to.equal(ms);
+        expect(tooFewNodesProblem()).to.equal(undefined);
+      }
+    });
+
+    it("uses the default for anything else, and says so", () => {
+      for (const bad of [...BAD, NaN, Infinity]) {
+        setting(bad);
+        expect(tooFewNodesMs(), String(bad)).to.equal(15_000);
+        expect(tooFewNodesProblem(), String(bad)).to.match(/^tooFewNodesSeconds is .*, so 15 is used$/);
+      }
+    });
+
+    it("check-config warns of the same values, and the dashboard shows what is used", () => {
+      const warned = (tooFewNodesSeconds: any) => validateConfig({ host: "10.0.0.1:5260", db: {}, network: "x@1", tooFewNodesSeconds }).warnings;
+      const shown = (tooFewNodesSeconds: any) =>
+        configView({ neighbourhood: [], tooFewNodesSeconds }, () => undefined as any, { engine: "1", findPackage: () => ({ version: "", found: "" }) })!
+          .local.find((row) => row.id === "tooFewNodesSeconds")!.value;
+      for (const [value, used] of [[undefined, 15], [null, 15], [0, 0], [4, 4], ["20", 20]]) {
+        expect(warned(value), String(value)).to.deep.equal([]);
+        expect(shown(value), String(value)).to.equal(used);
+      }
+      for (const bad of BAD) {
+        expect(warned(bad), String(bad)).to.deep.equal(["tooFewNodesSeconds is not a number of seconds of 0 or more, so the default is used"]);
+        expect(shown(bad), String(bad)).to.equal(15);
+      }
+    });
+  });
+
+  /** A neighbourhood of `size` nodes, all home but the ones named in `away`, and a clock */
+  const watch = (size: number, reached = 60) => {
+    ActiveOptions.set("consensus", { reached });
+    const nodes: any = {};
+    for (let i = 0; i < size; i++) nodes[i] = { isHome: true };
+    let at = 0;
+    const home = new NodesHome(() => Endpoints.quorum(nodes, Object.keys(nodes)), () => at);
+    return {
+      home,
+      away: (...refs: number[]) => {
+        for (const ref of Object.keys(nodes)) nodes[ref].isHome = !refs.includes(Number(ref));
+        home.look();
+      },
+      pass: (seconds: number) => (at += seconds * 1000),
+    };
+  };
+
+  describe("NodesHome", () => {
+    it("is so once they have been away for the time set, and no more when one is back", () => {
+      const w = watch(4);
+      w.away();
+      w.away(2, 3);
+      w.pass(14.9);
+      expect(w.home.tooFew()).to.equal(false);
+      w.pass(0.1);
+      expect(w.home.tooFew()).to.equal(true);
+      w.away(3);
+      expect(w.home.tooFew()).to.equal(false);
+      // The time starts again
+      w.away(2, 3);
+      w.pass(14);
+      expect(w.home.tooFew()).to.equal(false);
+    });
+
+    it("goes by the time set on this node, and is never so at 0", () => {
+      const w = watch(4);
+      w.away();
+      w.away(2, 3);
+      setting(4);
+      w.pass(4);
+      expect(w.home.tooFew()).to.equal(true);
+      setting(0);
+      w.pass(1000);
+      expect(w.home.tooFew()).to.equal(false);
+    });
+
+    it("is not so for a node that has not found enough nodes yet, or has a new neighbourhood", () => {
+      const w = watch(4);
+      w.away(1, 2, 3);
+      w.pass(1000);
+      expect(w.home.tooFew()).to.equal(false);
+      expect(w.home.tooFew(true)).to.equal(false);
+      w.away(3);
+      w.away(2, 3);
+      w.pass(15);
+      expect(w.home.tooFew()).to.equal(true);
+      w.home.restart();
+      w.pass(1000);
+      expect(w.home.tooFew()).to.equal(false);
+    });
+
+    it("counts in small neighbourhoods as consensus does", () => {
+      // Nodes, how many are away, and whether that is too few
+      for (const [size, gone, few] of [[1, [], false], [2, [1], true], [3, [2], false], [3, [1, 2], true], [4, [3], false], [5, [3, 4], false], [5, [2, 3, 4], true]] as [number, number[], boolean][]) {
+        const w = watch(size);
+        w.away();
+        w.away(...gone);
+        w.pass(15);
+        expect(w.home.tooFew(), `${gone.length} of ${size}`).to.equal(few);
+      }
+    });
+
+    it("needs every node for $unanimous", () => {
+      const w = watch(4);
+      w.away();
+      w.away(3);
+      w.pass(15);
+      expect(w.home.tooFew()).to.equal(false);
+      expect(w.home.tooFew(true)).to.equal(true);
+    });
+  });
+
+  describe("a transaction sent to this node", () => {
+    const S = "a".repeat(64);
+    const submit = async (body: any = {}, over: any = {}, tx: any = {}) => {
+      const sent: any[] = [], asked: boolean[] = [];
+      const host: any = {
+        reference: "me",
+        resentAs: async () => undefined, mayBeStored: () => true, rememberResent: () => undefined, release: () => undefined,
+        nodesHome: { tooFew: (unanimous: boolean) => (asked.push(unanimous), true) },
+        inFlight: () => undefined,
+        terriMap: (ref: string) => ref,
+        leaderOwner: () => "me",
+        pending: async (entry: any) => (sent.push(entry), { status: 200, data: { $umid: entry.$umid, $nodes: { me: { vote: true, commit: true } } } }),
+        neighbourhood: {
+          isMember: () => true, keys: () => [], count: () => 4,
+          get: () => ({ knock: async (_: string, sentOn: any) => (sent.push(sentOn), { status: 200, data: { $umid: "x", $summary: { commit: 1 } } }) }),
+        },
+        ...over,
+      };
+      const { content } = await Endpoints.ExternalInitalise(
+        host, { $tx: { $namespace: "n", $contract: "c".repeat(64), $i: { [S]: {} }, ...tx }, $sigs: { [S]: "s" }, ...body }, "1.2.3.4", { exists: async () => false } as any
+      );
+      return { content, sent, asked };
+    };
+
+    it("is refused, and no node is sent it", async () => {
+      for (const body of [{}, { $instant: true }]) {
+        const r = await submit(body);
+        expect(r.sent).to.deep.equal([]);
+        expect(r.content).to.deep.include({ $umid: "", $summary: { total: 1, vote: 0, commit: 0, errors: ["Not enough nodes are available, the transaction was not sent"], counter: 0 } });
+      }
+    });
+
+    it("asks for every node only when it is $unanimous", async () => {
+      expect((await submit()).asked).to.deep.equal([false]);
+      expect((await submit({ $unanimous: true })).asked).to.deep.equal([true]);
+    });
+
+    it("runs when enough are available, or this node does not listen yet", async () => {
+      expect((await submit({}, { nodesHome: { tooFew: () => false } })).sent).to.have.length(1);
+      expect((await submit({}, { nodesHome: undefined })).sent).to.have.length(1);
+    });
+
+    it("runs when this node leads it, it is passed on, on the ring, only read, or here already", async () => {
+      const leader = { $leader: true };
+      for (const [what, body, over, tx] of [
+        ["led by this node", {}, {}, leader],
+        ["led by another", {}, { leaderOwner: () => "other" }, leader],
+        ["territorial, another node", { $territoriality: "other" }, {}, {}],
+        ["territorial, this node", { $territoriality: "me" }, {}, {}],
+        ["only read", {}, {}, { $i: undefined, $entry: "read" }],
+        ["here already", {}, { inFlight: () => ({}) }, {}],
+      ] as [string, any, any, any][]) {
+        expect((await submit(body, over, tx)).sent, what).to.have.length(1);
+      }
+    });
+  });
+
+  describe("transactions under way", () => {
+    const told = (entries: any, few: boolean, notAll = true) => {
+      const sent: any[] = [];
+      const host: any = { processPending: entries, findProcessor: (pid: number) => ({ send: (m: any) => sent.push([pid, m.type, m.data.umid, m.data.home.join()]) }),
+        neighbourhood: { keys: () => ["me", "a", "b", "c"], get: () => ({ me: { isHome: true }, a: { isHome: true }, b: { isHome: false }, c: { isHome: true, graceStop: true } }) } };
+      (Host.prototype as any).endVoteWaits.call(host, { tooFew: (unanimous = false) => (unanimous ? notAll : few) });
+      return sent;
+    };
+    const held = (over: any = {}, entry: any = {}) => ({ pid: 7, finished: false, entry: { $broadcast: true, ...entry }, ...over });
+
+    it("the workers are told of the ones that wait for votes", () => {
+      const entries = {
+        a: held(), b: held({ pid: 8 }), all: held({}, { $unanimous: true }),
+        done: held({ finished: true }), kept: held({ voteOnly: true }), queued: held({ pid: 0 }), ring: held({}, { $broadcast: false }),
+      };
+      expect(told(entries, true)).to.deep.equal([[7, "tooFewNodes", "a", "me,a"], [8, "tooFewNodes", "b", "me,a"], [7, "tooFewNodes", "all", "me,a"]]);
+      expect(told(entries, false)).to.deep.equal([[7, "tooFewNodes", "all", "me,a"]]);
+      expect(told(entries, false, false)).to.deep.equal([]);
+    });
+
+    describe("Process.endVoteWait", () => {
+      const made: any[] = [];
+      let length: number;
+      beforeEach(() => (length = (Process as any).networkNodeLength));
+      afterEach(() => {
+        (Process as any).networkNodeLength = length;
+        for (const proc of made.splice(0)) (clearTimeout(proc.willEmit), clearTimeout(proc.broadcastTimeout));
+      });
+      const waiting = async (nodes: any = { me: { vote: true, commit: false } }) => {
+        const tx: any = { $umid: "u", $origin: "me", $broadcast: true, $nodes: nodes, $sigs: {}, $revs: { $i: {}, $o: {} }, $tx: { $namespace: "n", $contract: "c".repeat(64), $i: { s: {} }, $o: {} } };
+        const proc: any = new Process(tx, "h", "me", { reference: "a" } as any, {} as any, { post: async () => ({ id: "e" }) } as any, {} as any);
+        made.push(proc);
+        (Process as any).networkNodeLength = 4;
+        const failed: string[] = [];
+        proc.on("failed", (e: any) => failed.push(e.error));
+        proc.voting = false;
+        await proc.commit({});
+        return { proc, failed };
+      };
+      const FEW = "Failed Network Voting Timeout - Too Few Nodes Available - Error e";
+
+      it("answers at once, one time, a transaction that waits for votes", async () => {
+        const { proc, failed } = await waiting();
+        expect(failed).to.deep.equal([]);
+        proc.endVoteWait(["me", "a"]);
+        proc.endVoteWait(["me", "a"]);
+        await tick();
+        proc.endVoteWait(["me", "a"]);
+        expect(failed).to.deep.equal([FEW]);
+      });
+
+      it("counts the votes that are in from nodes that have gone, and waits for the ones that can still come", async () => {
+        const yes = { vote: true, commit: false }, no = { vote: false, commit: false, error: "Failed to save streams" };
+        // Three of four are needed; a is available, b and c are not
+        for (const [others, home, ended] of [
+          [{ b: yes }, ["me", "a"], 0],
+          [{ b: yes }, ["me"], 1],
+          [{ b: no }, ["me", "a"], 1],
+          [{ a: yes }, ["me", "a"], 1],
+          [{ b: { ...yes, early: true } }, ["me", "a"], 1],
+        ] as [any, string[], number][]) {
+          const { proc, failed } = await waiting({ me: { ...yes }, ...others });
+          proc.endVoteWait(home);
+          await tick();
+          expect(failed, JSON.stringify([others, home])).to.have.length(ended);
+        }
+      });
+
+      it("gives a failure that is being held", async () => {
+        const { proc, failed } = await waiting();
+        proc.emitFailed({ status: 1, error: "held" });
+        expect(failed).to.deep.equal([]);
+        proc.endVoteWait(["me", "a"]);
+        expect(failed).to.deep.equal(["held"]);
+      });
+
+      it("does nothing while this node votes or commits, or once it has committed", async () => {
+        const { proc, failed } = await waiting();
+        for (const [key, value] of [["voting", true], ["commiting", true]]) {
+          proc[key as string] = value;
+          proc.endVoteWait(["me", "a"]);
+          proc[key as string] = false;
+        }
+        proc.nodeResponse.commit = true;
+        proc.endVoteWait(["me", "a"]);
+        await tick();
+        expect(failed).to.deep.equal([]);
+      });
+    });
+  });
+});

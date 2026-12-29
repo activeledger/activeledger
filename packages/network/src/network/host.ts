@@ -67,6 +67,7 @@ import { DEFAULT_WORKER_COUNT, workerCount } from "./workercount";
 import { workerExecArgv } from "./workerheap";
 import { reportedUpdatedStreams } from "./updatedstreams";
 import { changedNodes, nodeSignature } from "./nodedelta";
+import { NodesHome, tooFewNodesProblem } from "./nodeshome";
 import { releaseHoldMs, releaseStubMs, releaseTailMs } from "./releasetimes";
 import { voteOnlyRecord } from "./voteonly";
 import { RecentCommits } from "./recentcommits";
@@ -523,6 +524,9 @@ export class Host extends Home {
     [reference: string]: process;
   } = {};
 
+  /** Whether enough nodes are available for consensus, once this node listens (see watchNodes) */
+  public nodesHome?: NodesHome;
+
   /** The catch-up driver, once started (see startCatchup) */
   private catchupDriver?: CatchupDriver;
 
@@ -589,6 +593,41 @@ export class Host extends Home {
         if (error?.message !== "stopped") ActiveLogger.warn(error, `Given up ${entry.$umid}: repair failed`);
       })
       .finally(() => this.givenUp.delete(entry.$umid));
+  }
+
+  /**
+   * Keeps watch on whether enough nodes are available. When too few have been
+   * for `tooFewNodesSeconds`, a transaction sent to this node is refused before
+   * it is sent on (Endpoints.ExternalInitalise), and the workers end the wait
+   * for votes of those under way.
+   */
+  private watchNodes(): void {
+    const nodes = (this.nodesHome = new NodesHome(() => this.quorum()));
+    let few = false;
+    setInterval(() => {
+      if (nodes.tooFew() !== few) {
+        few = !few;
+        const { home, configured, needed } = this.quorum();
+        const now = `${home} of ${configured} nodes are available, consensus needs ${needed}`;
+        if (few) ActiveLogger.warn(`${now}: transactions are refused`);
+        else ActiveLogger.info(`${now}: transactions are accepted`);
+      }
+      this.endVoteWaits(nodes);
+    }, 1000).unref();
+  }
+
+  /** Tells the workers which transactions no longer need to wait for votes. Again each time: one may not be waiting yet */
+  private endVoteWaits(nodes: NodesHome): void {
+    const few = nodes.tooFew();
+    // Too few for consensus is too few for every node as well
+    if (!few && !nodes.tooFew(true)) return;
+    const hood = this.neighbourhood.get();
+    const home = this.neighbourhood.keys().filter((ref) => hood[ref].isHome && !hood[ref].graceStop);
+    for (const umid of Object.keys(this.processPending)) {
+      const { finished, voteOnly, pid, entry } = this.processPending[umid];
+      if (finished || voteOnly || !pid || !entry?.$broadcast || !(few || entry.$unanimous)) continue;
+      this.findProcessor(pid)?.send({ type: "tooFewNodes", data: { umid, home } });
+    }
   }
 
   /**
@@ -1681,6 +1720,8 @@ export class Host extends Home {
     Host.checkTrustedProxies();
     warnAdminTokenNeeded();
     Host.checkCors();
+    const tooFewNodes = tooFewNodesProblem();
+    if (tooFewNodes) ActiveLogger.warn(tooFewNodes);
     const buildNotice = Host.transactionIdBuildNotice(ActiveOptions.get<number>("build", 0));
     if (buildNotice) ActiveLogger.warn(buildNotice);
 
@@ -2454,6 +2495,7 @@ export class Host extends Home {
                   );
                   Host.onListening?.();
                   this.startCatchup();
+                  this.watchNodes();
                 }
               );
               Maintain.healthTimer(true);
@@ -2568,6 +2610,7 @@ export class Host extends Home {
           this.terriBuildMap();
 
           // The new neighbours start as not home: find them again
+          this.nodesHome?.restart();
           Maintain.restart();
         }
 

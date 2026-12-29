@@ -354,6 +354,11 @@ class Processor {
             );
           }
           break;
+        case "tooFewNodes":
+          if (this.protocols[m.data.umid]) {
+            ActiveProtocol.runAsTransaction(m.data.umid, () => this.protocols[m.data.umid].endVoteWait(m.data.home));
+          }
+          break;
         case "destory":
           // Remove protocol from memory.
           this.clear(m.data.umid, m.data.skipTimeout);

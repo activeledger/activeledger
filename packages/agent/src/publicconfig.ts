@@ -61,6 +61,7 @@ export const DEFAULT_DRIFT_FIELDS: DriftField[] = [
   { path: "security.deploy.allowlist", as: "length+hash8" },
   { path: "consensus.reached", as: "value" },
   { path: "neighbourhood", as: "length" },
+  { path: "tooFewNodesSeconds", as: "value" },
   { path: "p2pStream", as: "value" },
   { path: "p2pStreamServer", as: "value" },
   { path: "remote", as: "value" },
