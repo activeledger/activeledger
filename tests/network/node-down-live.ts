@@ -60,12 +60,12 @@ withNetwork(
     const revisions = (stream: number, of: number[]) =>
       Promise.all(of.map((n) => storageGet(nodes[n].storageUrl, w.identities[stream].streamId).then((doc) => String(doc?._rev), () => "none")));
     /** The streams that still differ between nodes, given time to be brought level */
-    const apart = async (streams: number[]) => {
+    const apart = async (streams: number[], of = nodes.map((n) => n.index)) => {
       const until = Date.now() + 60_000;
       for (;;) {
         const differ: string[] = [];
         for (const s of streams) {
-          const revs = await revisions(s, nodes.map((n) => n.index));
+          const revs = await revisions(s, of);
           if (new Set(revs).size > 1 || revs[0] === "none" || revs[0] === "undefined") differ.push(`stream ${s}: ${revs.map((rev) => rev.slice(0, 8))}`);
         }
         if (!differ.length || Date.now() > until) return differ;
@@ -100,11 +100,8 @@ withNetwork(
 
     console.log("\none node down");
     await harness.crashNode(3);
-    const ordinary = [];
-    for (let i = 0; i < 15; i++) ordinary.push(await send(OWN[i % OWN.length], i % 3));
-    const failed = ordinary.filter((a) => !a.committed);
-    check(!failed.length, `${ordinary.length - failed.length} of ${ordinary.length} ordinary transactions commit, the slowest in ${seconds(Math.max(...ordinary.map((a) => a.ms)))}${failed.length ? `: ${failed[0].why}` : ""}`);
-    for (const [what, body] of [["a vote refusal", {}], ["a $unanimous vote refusal", { $unanimous: true }]] as [string, any][]) {
+    // The $unanimous one first: later it would be refused, as it needs every node
+    for (const [what, body] of [["a $unanimous vote refusal", { $unanimous: true }], ["a vote refusal", {}]] as [string, any][]) {
       const refusal = send(OWN[0], 0, { ...refused, ...body });
       await sleep(100);
       const [no, behind] = await Promise.all([refusal, send(OWN[0], 1)]);
@@ -112,8 +109,14 @@ withNetwork(
       check(no.ms < AT_ONCE, `  within ${seconds(AT_ONCE)} (${seconds(no.ms)})`);
       check(behind.committed && behind.ms < AT_ONCE, `  and a write behind it on the stream commits within ${seconds(AT_ONCE)} (${seconds(behind.ms)}${behind.committed ? "" : `, ${behind.why}`})`);
     }
+    const ordinary = [];
+    for (let i = 0; i < 15; i++) ordinary.push(await send(OWN[i % OWN.length], i % 3));
+    const failed = ordinary.filter((a) => !a.committed);
+    check(!failed.length, `${ordinary.length - failed.length} of ${ordinary.length} ordinary transactions commit, the slowest in ${seconds(Math.max(...ordinary.map((a) => a.ms)))}${failed.length ? `: ${failed[0].why}` : ""}`);
 
     console.log("\ntwo nodes down");
+    const level = await apart(OWN, [0, 1]);
+    check(!level.length, `nodes 0 and 1 have the same revisions before it${level.length ? ` (${level.join("; ")})` : ""}`);
     const before = await Promise.all(OWN.map((s) => revisions(s, [0, 1])));
     await harness.crashNode(2);
     const under = await send(OWN[0], 0);

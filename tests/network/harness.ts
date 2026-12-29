@@ -16,6 +16,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import * as http from "http";
+import * as net from "net";
 import { storageGet } from "./http";
 
 const LEDGER_ENTRY = path.resolve(
@@ -210,6 +211,15 @@ function isProcessAlive(pid: number): boolean {
  * --stop once, but a test harness that boots and tears down repeatedly
  * needs to actually not leak these.
  */
+function isListening(url: string): Promise<boolean> {
+  const { hostname, port } = new URL(url);
+  return new Promise((resolve) => {
+    const socket = net.connect(Number(port), hostname);
+    socket.once("connect", () => (socket.destroy(), resolve(true)));
+    socket.once("error", () => resolve(false));
+  });
+}
+
 function collectDescendantPids(rootPid: number): number[] {
   const descendants: number[] = [];
   const stack = [rootPid];
@@ -625,16 +635,26 @@ export class NetworkHarness {
   /**
    * Crashes a node: SIGKILL to everything it runs, with no chance to shut
    * down cleanly (killNode() is a graceful stop). restartNode() brings it back.
+   * The ledger process goes first: it starts its storage again when that ends.
    */
   public async crashNode(index: number): Promise<void> {
     const node = this.nodes[index];
     if (!node) throw new Error(`No node at index ${index}`);
-    this.signalNode(index, "SIGKILL");
+    // Listed before it ends, as the links to its children go with it
+    const pids = this.nodePids(node);
     await new Promise<void>((resolve) => {
-      if (node.child.exitCode !== null) return resolve();
+      if (node.child.exitCode !== null || node.child.signalCode !== null) return resolve();
       node.child.once("exit", () => resolve());
       setTimeout(resolve, 5000);
+      node.child.kill("SIGKILL");
     });
+    for (const pid of pids.filter(isProcessAlive)) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // already gone
+      }
+    }
   }
 
   /**
@@ -667,6 +687,13 @@ export class NetworkHarness {
     const node = this.nodes[index];
     if (!node) {
       throw new Error(`No node at index ${index}`);
+    }
+
+    // A storage process left from before would share the port with the new one
+    const freeBy = Date.now() + 10000;
+    while (await isListening(node.storageUrl)) {
+      if (Date.now() > freeBy) throw new Error(`Node ${index} cannot be started again, ${node.storageUrl} is still in use`);
+      await sleep(100);
     }
 
     const code = codeDir === undefined ? node.codeDir : codeDir ?? undefined;
