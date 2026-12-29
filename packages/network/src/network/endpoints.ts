@@ -833,8 +833,9 @@ export class Endpoints {
                 initTx.$tx.$i &&
                 !initTx.$leaderOk &&
                 !leaderOwner &&
-                host.nodesHome?.tooFew(!!initTx.$unanimous) &&
-                !host.inFlight(initTx.$umid)
+                host.nodesHome &&
+                !host.inFlight(initTx.$umid) &&
+                host.nodesHome.refuses(!!initTx.$unanimous)
               ) {
                 if (!before) return resolve(this.successfulFailure(Endpoints.TOO_FEW_NODES));
                 const errors = [...(before.$summary.errors ?? []), Endpoints.TOO_FEW_NODES_AGAIN];
@@ -3027,11 +3028,12 @@ export class Endpoints {
    */
   public static quorum(
     neighbourhood: any,
-    keys: string[]
+    keys: string[],
+    heard?: Set<string>
   ): { configured: number; home: number; needed: number; reached: boolean } {
     const active = keys.filter((key) => !neighbourhood[key].graceStop);
     const configured = active.length;
-    const home = active.filter((key) => neighbourhood[key].isHome).length;
+    const home = active.filter((key) => neighbourhood[key].isHome || heard?.has(key)).length;
     const needed = Endpoints.votesNeeded(
       configured,
       ActiveOptions.get<any>("consensus", {}).reached

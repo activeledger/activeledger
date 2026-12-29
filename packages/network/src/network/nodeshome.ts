@@ -38,19 +38,28 @@ interface Needed {
  * fewer than consensus needs, or for a `$unanimous` transaction, not all of them.
  * It counts from when there were enough, or else from DISCOVERY_MS after the
  * node began to look for the others.
+ *
+ * A node this one cannot reach may still get its transactions from the others
+ * and send its votes back. One that does is counted (`hear`), until a
+ * transaction has waited in vain for its vote (`forget`). One transaction is let
+ * through in every `tooFewNodesSeconds`, to find that out.
  */
 export class NodesHome {
   private consensus: Needed = { met: false };
   private all: Needed = { met: false };
   /** When this node began to look for the others */
   private began: number;
+  /** Nodes that sent this one something while it could not reach them */
+  private heard = new Set<string>();
+  /** When a transaction that needs votes was last let through */
+  private tried = -Infinity;
 
   /**
-   * @param quorum How many nodes there are, are home (this one included) and are needed
+   * @param quorum How many nodes there are, are home (this one and those in `heard` included) and are needed
    * @param now A clock that is not set back or forward
    */
   constructor(
-    private quorum: () => { configured: number; home: number; needed: number },
+    private quorum: (heard?: Set<string>) => { configured: number; home: number; needed: number },
     private now: () => number = () => performance.now()
   ) {
     this.began = this.now();
@@ -72,12 +81,41 @@ export class NodesHome {
     }
   }
 
-  /** Have too few been available for `tooFewNodesSeconds`? */
-  public tooFew(unanimous = false): boolean {
+  /** Have too few been within reach for `tooFewNodesSeconds`? */
+  public away(unanimous = false): boolean {
     this.look();
     const { since } = unanimous ? this.all : this.consensus;
     const limit = tooFewNodesMs();
     return limit > 0 && since !== undefined && this.now() - since >= limit;
+  }
+
+  /** The same, and there are still too few with the ones that were heard from */
+  public tooFew(unanimous = false): boolean {
+    if (!this.away(unanimous)) return false;
+    const { configured, home, needed } = this.available();
+    return home < (unanimous ? configured : needed);
+  }
+
+  /** Is a transaction that needs votes refused? Not when none has been let through for `tooFewNodesSeconds` */
+  public refuses(unanimous = false): boolean {
+    if (this.tooFew(unanimous) && this.now() - this.tried < tooFewNodesMs()) return true;
+    this.tried = this.now();
+    return false;
+  }
+
+  /** How many there are, counting the ones that were heard from, and are needed */
+  public available() {
+    return this.quorum(this.heard);
+  }
+
+  /** A node this one cannot reach sent it something */
+  public hear(reference: string): void {
+    this.heard.add(reference);
+  }
+
+  /** A transaction has waited `tooFewNodesSeconds` for the vote of this node */
+  public forget(reference: string): void {
+    this.heard.delete(reference);
   }
 
   /** The neighbourhood was replaced: its nodes are to be found again */
@@ -85,5 +123,6 @@ export class NodesHome {
     this.consensus = { met: false };
     this.all = { met: false };
     this.began = this.now();
+    this.heard.clear();
   }
 }

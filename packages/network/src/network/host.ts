@@ -225,6 +225,8 @@ interface process {
   resolve: any;
   reject: any;
   pid: number;
+  /** When it was given to a worker, by performance.now() */
+  dispatched?: number;
   finished: boolean;
   responded: boolean;
   shutdown?: boolean;
@@ -602,12 +604,12 @@ export class Host extends Home {
    * for votes of those under way.
    */
   private watchNodes(): void {
-    const nodes = (this.nodesHome = new NodesHome(() => this.quorum()));
+    const nodes = (this.nodesHome = new NodesHome((heard) => this.quorum(heard)));
     let few = false;
     setInterval(() => {
       if (nodes.tooFew() !== few) {
         few = !few;
-        const { home, configured, needed } = this.quorum();
+        const { home, configured, needed } = nodes.available();
         const now = `${home} of ${configured} nodes are available, consensus needs ${needed}`;
         if (few) ActiveLogger.warn(`${now}: transactions are refused`);
         else if (home >= needed) ActiveLogger.info(`${now}: transactions are accepted`);
@@ -619,16 +621,24 @@ export class Host extends Home {
     }, 1000).unref();
   }
 
-  /** Tells the workers which transactions no longer need to wait for votes. Again each time: one may not be waiting yet */
+  /**
+   * Tells the workers which transactions no longer need to wait for votes: those
+   * that have waited for tooFewNodesSeconds. Again each time: one may not be
+   * waiting yet
+   */
   private endVoteWaits(nodes: NodesHome): void {
-    const few = nodes.tooFew();
+    const few = nodes.away();
     // Too few for consensus is too few for every node as well
-    if (!few && !nodes.tooFew(true)) return;
+    if (!few && !nodes.away(true)) return;
     const hood = this.neighbourhood.get();
     const home = this.neighbourhood.keys().filter((ref) => hood[ref].isHome && !hood[ref].graceStop);
     for (const umid of Object.keys(this.processPending)) {
-      const { finished, voteOnly, pid, entry } = this.processPending[umid];
+      const { finished, voteOnly, pid, entry, dispatched } = this.processPending[umid];
       if (finished || voteOnly || !pid || !entry?.$broadcast || !(few || entry.$unanimous)) continue;
+      if (performance.now() - (dispatched ?? 0) < tooFewNodesMs()) continue;
+      for (const ref of this.neighbourhood.keys()) {
+        if (!this.heardFrom(this.processPending[umid], ref)) nodes.forget(ref);
+      }
       this.findProcessor(pid)?.send({ type: "tooFewNodes", data: { umid, home } });
     }
   }
@@ -835,8 +845,8 @@ export class Host extends Home {
   }
 
   /** Home neighbours against what consensus needs, see Endpoints.quorum */
-  public quorum(): { configured: number; home: number; needed: number; reached: boolean } {
-    return Endpoints.quorum(this.neighbourhood.get(), this.neighbourhood.keys());
+  public quorum(heard?: Set<string>): { configured: number; home: number; needed: number; reached: boolean } {
+    return Endpoints.quorum(this.neighbourhood.get(), this.neighbourhood.keys(), heard);
   }
 
   /** Committed and failed per minute over the last hour (for the local status view) */
@@ -1029,6 +1039,10 @@ export class Host extends Home {
               if (!this.neighbourhood.checkFirewall(remoteAddr, nodeCheck)) {
                 return reject("Bad Neighbour Payload");
               }
+            }
+            // What the check above lets through is from these nodes
+            for (const ref of this.nodesHome ? nodeSpoofCheck : []) {
+              if (!this.neighbourhood.get(ref)?.isHome) this.nodesHome!.hear(ref);
             }
           }
         } else if (entry.$nodes && typeof entry.$nodes === "object") {
@@ -3124,6 +3138,7 @@ export class Host extends Home {
 
       // Remember who got selected
       this.processPending[v.$umid].pid = robin.pid || 0;
+      this.processPending[v.$umid].dispatched = performance.now();
 
       //setTimeout(() => {
       // Pass transaction to sub processor

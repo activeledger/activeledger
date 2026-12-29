@@ -3,12 +3,15 @@
 ## [Unreleased]
 
 ### Added
-- **A transaction is answered within about 18 seconds when too few nodes are up for consensus**, not after 73. Once fewer
-  nodes than consensus needs have been available for `tooFewNodesSeconds` (15 by default), a node refuses a transaction
-  before it sends it to the others, with `Not enough nodes are available, the transaction was not sent`, and ends the
-  wait of those already sent, with `Failed Network Voting Timeout - Too Few Nodes Available` and `Result not confirmed`.
-  Transactions are taken again as soon as enough nodes are back. A node that starts, or gets a new list of nodes, first
-  has 60 seconds to find the others. A node that hangs with its connections open still counts as available. Each node goes by its own setting and by the nodes it can reach; `0` turns this off. See
+- **A transaction is answered within about 19 seconds when too few nodes are up for consensus**, not after 73. Once a
+  node has reached fewer nodes than consensus needs for `tooFewNodesSeconds` (15 by default), it refuses transactions
+  before it sends them to the others, with `Not enough nodes are available, the transaction was not sent`. One that was
+  already sent is ended when it has waited that long, with `Failed Network Voting Timeout - Too Few Nodes Available` and
+  `Result not confirmed`. One transaction is still let through in every `tooFewNodesSeconds`, and none is refused once
+  votes arrive from enough nodes, also from ones this node cannot reach itself. Transactions are taken again as soon as
+  enough nodes are back. A node that starts, or gets a new list of nodes, first has 60 seconds to find the others; until
+  then transactions wait as before. A node that hangs with its connections open still counts as available. Each node
+  goes by its own setting; `0` turns this off. See
   [When too few nodes are available](docs/guide/operate/nodes.md#when-too-few-nodes-are-available).
 
 ### Fixed

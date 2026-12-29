@@ -277,6 +277,7 @@ export class Shared {
    * @param {number} [priority]
    * @param {boolean} [noWait]
    * @param {Function} [still] Asked once the error is stored: is it still to be given?
+   * The error stays stored when it is not, also if the transaction then commits
    */
   public async raiseLedgerError(
     code: number,

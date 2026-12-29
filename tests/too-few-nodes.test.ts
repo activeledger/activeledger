@@ -80,7 +80,7 @@ describe("Too few nodes for consensus", () => {
     const nodes: any = {};
     for (let i = 0; i < size; i++) nodes[i] = { isHome: true };
     let at = 0;
-    const home = new NodesHome(() => Endpoints.quorum(nodes, Object.keys(nodes)), () => at);
+    const home = new NodesHome((heard) => Endpoints.quorum(nodes, Object.keys(nodes), heard), () => at);
     return {
       home,
       away: (...refs: number[]) => {
@@ -161,6 +161,74 @@ describe("Too few nodes for consensus", () => {
       }
     });
 
+    describe("when nodes this one cannot reach may still answer", () => {
+      const cut = (...refs: number[]) => {
+        const w = watch(4);
+        w.away();
+        w.away(...refs);
+        return w;
+      };
+
+      it("lets one transaction through in every tooFewNodesSeconds", () => {
+        const w = cut(2, 3);
+        w.pass(10);
+        expect(w.home.refuses()).to.equal(false);
+        w.pass(5);
+        // One was sent 5 seconds ago
+        expect(w.home.refuses()).to.equal(true);
+        w.pass(10);
+        expect([w.home.refuses(), w.home.refuses(), w.home.refuses()]).to.deep.equal([false, true, true]);
+        w.pass(15);
+        expect([w.home.refuses(), w.home.refuses()]).to.deep.equal([false, true]);
+      });
+
+      it("refuses none once enough of them were heard from, however long ago", () => {
+        const w = cut(2, 3);
+        w.pass(20);
+        expect([w.home.refuses(), w.home.refuses()]).to.deep.equal([false, true]);
+        w.home.hear("2");
+        for (let i = 0; i < 5; i++) {
+          expect([w.home.refuses(), w.home.tooFew()]).to.deep.equal([false, false]);
+          w.pass(i * 10);
+        }
+        // Not every node, for $unanimous
+        expect(w.home.tooFew(true)).to.equal(true);
+        w.home.hear("3");
+        expect(w.home.tooFew(true)).to.equal(false);
+      });
+
+      it("refuses again at once when a transaction waited for one of them in vain", () => {
+        const w = cut(2, 3);
+        w.pass(20);
+        w.home.hear("2");
+        expect(w.home.refuses()).to.equal(false);
+        w.home.forget("2");
+        expect(w.home.refuses()).to.equal(true);
+      });
+
+      it("counts none twice, nor one that is not among the nodes", () => {
+        const w = cut(2, 3);
+        w.pass(20);
+        w.home.hear("1");
+        w.home.hear("other");
+        expect(w.home.tooFew()).to.equal(true);
+        expect(w.home.available().home).to.equal(2);
+      });
+
+      it("a node is heard from when its vote arrives, and it is not available", async () => {
+        const heard: string[] = [];
+        const host: any = Object.assign(Object.create(Host.prototype), {
+          reference: "me", processPending: {}, nodesHome: { hear: (ref: string) => heard.push(ref) },
+          neighbourhood: { checkFirewall: (_: string, ref: string) => ref !== "false", isMember: () => true, get: (ref: string) => ({ isHome: ref === "home" }) },
+        });
+        for (const ref of ["home", "cut", "false"]) {
+          // A vote alone, for a transaction that is not held here
+          await Promise.race([host.pending({ $umid: "u", $broadcast: true, $nodes: { [ref]: { vote: true } } }, true, ref).catch(() => undefined), tick()]);
+        }
+        expect(heard).to.deep.equal(["cut"]);
+      });
+    });
+
     it("needs every node for $unanimous", () => {
       const w = watch(4);
       w.away();
@@ -178,7 +246,7 @@ describe("Too few nodes for consensus", () => {
       const host: any = {
         reference: "me",
         resentAs: async () => undefined, mayBeStored: () => true, rememberResent: () => undefined, release: () => undefined,
-        nodesHome: { tooFew: (unanimous: boolean) => (asked.push(unanimous), true) },
+        nodesHome: { refuses: (unanimous: boolean) => (asked.push(unanimous), true) },
         inFlight: () => undefined,
         terriMap: (ref: string) => ref,
         leaderOwner: () => "me",
@@ -209,7 +277,7 @@ describe("Too few nodes for consensus", () => {
     });
 
     it("runs when enough are available, or this node does not listen yet", async () => {
-      expect((await submit({}, { nodesHome: { tooFew: () => false } })).sent).to.have.length(1);
+      expect((await submit({}, { nodesHome: { refuses: () => false } })).sent).to.have.length(1);
       expect((await submit({}, { nodesHome: undefined })).sent).to.have.length(1);
     });
 
@@ -240,7 +308,7 @@ describe("Too few nodes for consensus", () => {
       const sent: any[] = [];
       const host: any = {
         reference: "me", resentAs: async () => undefined, mayBeStored: () => true, rememberResent: () => undefined, release: () => undefined, repairAfterGivingUp: () => undefined,
-        nodesHome: { tooFew: () => sent.length > 0 }, inFlight: () => undefined, terriMap: (ref: string) => ref, leaderOwner: () => undefined,
+        nodesHome: { refuses: () => sent.length > 0 }, inFlight: () => undefined, terriMap: (ref: string) => ref, leaderOwner: () => undefined,
         pending: async (entry: any) => (sent.push(entry), reply(entry)),
         neighbourhood: { isMember: () => true, keys: () => [], count: () => 4, get: () => ({}) },
       };
@@ -291,7 +359,7 @@ describe("Too few nodes for consensus", () => {
       const refs = ["me", "a", "b", "c"];
       const host: any = Object.assign(Object.create(Host.prototype), {
         neighbourhood: { keys: () => refs, get: () => Object.fromEntries(refs.map((ref, i) => [ref, { isHome: i < home }])) },
-        processPending: { u: { pid: 7, finished: false, entry: { $broadcast: true } } },
+        processPending: { u: { pid: 7, finished: false, dispatched: 0, entry: { $broadcast: true } } },
         findProcessor: () => ({ send: (m: any) => told.push(`${m.type} ${m.data.umid} ${m.data.home}`) }),
       });
       host.watchNodes();
@@ -359,14 +427,14 @@ describe("Too few nodes for consensus", () => {
   });
 
   describe("transactions under way", () => {
-    const told = (entries: any, few: boolean, notAll = true) => {
+    const told = (entries: any, few: boolean, notAll = true, forgot: string[] = []) => {
       const sent: any[] = [];
-      const host: any = { processPending: entries, findProcessor: (pid: number) => ({ send: (m: any) => sent.push([pid, m.type, m.data.umid, m.data.home.join()]) }),
+      const host: any = { heardFrom: (Host.prototype as any).heardFrom, processPending: entries, findProcessor: (pid: number) => ({ send: (m: any) => sent.push([pid, m.type, m.data.umid, m.data.home.join()]) }),
         neighbourhood: { keys: () => ["me", "a", "b", "c"], get: () => ({ me: { isHome: true }, a: { isHome: true }, b: { isHome: false }, c: { isHome: true, graceStop: true } }) } };
-      (Host.prototype as any).endVoteWaits.call(host, { tooFew: (unanimous = false) => (unanimous ? notAll : few) });
+      (Host.prototype as any).endVoteWaits.call(host, { away: (unanimous = false) => (unanimous ? notAll : few), forget: (ref: string) => forgot.push(ref) });
       return sent;
     };
-    const held = (over: any = {}, entry: any = {}) => ({ pid: 7, finished: false, entry: { $broadcast: true, ...entry }, ...over });
+    const held = (over: any = {}, entry: any = {}) => ({ pid: 7, finished: false, dispatched: performance.now() - 15_000, entry: { $broadcast: true, ...entry }, ...over });
 
     it("the workers are told of the ones that wait for votes", () => {
       const entries = {
@@ -376,6 +444,16 @@ describe("Too few nodes for consensus", () => {
       expect(told(entries, true)).to.deep.equal([[7, "tooFewNodes", "a", "me,a"], [8, "tooFewNodes", "b", "me,a"], [7, "tooFewNodes", "all", "me,a"]]);
       expect(told(entries, false)).to.deep.equal([[7, "tooFewNodes", "all", "me,a"]]);
       expect(told(entries, false, false)).to.deep.equal([]);
+    });
+
+    it("not of one that has waited for less than tooFewNodesSeconds", () => {
+      expect(told({ a: held({ dispatched: performance.now() - 14_000 }) }, true)).to.deep.equal([]);
+    });
+
+    it("the nodes that did not vote on it are not counted as heard from", () => {
+      const forgot: string[] = [];
+      told({ a: held({ sentNodes: { a: "signature" } }, { $nodes: { me: { vote: true }, b: { vote: false } } }) }, true, true, forgot);
+      expect(forgot).to.deep.equal(["c"]);
     });
 
     describe("Process.endVoteWait", () => {
