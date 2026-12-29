@@ -2099,7 +2099,8 @@ export class Process extends EventEmitter {
    * @param home The nodes that are available
    */
   public endVoteWait(home: string[]): void {
-    if (!this.entry || this.failureGiven || this.isCommiting() || this.nodeResponse.commit) return;
+    const over = () => !this.entry || this.failureGiven || this.isCommiting() || this.nodeResponse.commit;
+    if (over()) return;
     const nodes = this.entry.$nodes;
     const waitedFor = (ref: string) => !nodes[ref] || (nodes[ref] as any).early;
     const possible =
@@ -2115,7 +2116,9 @@ export class Process extends EventEmitter {
       new Error("Failed Network Voting Timeout - Too Few Nodes Available"),
       false,
       0,
-      true
+      true,
+      // Votes can arrive, and the commit begin, while the error is stored
+      () => !over()
     );
   }
 

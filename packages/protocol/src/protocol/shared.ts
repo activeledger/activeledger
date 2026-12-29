@@ -274,13 +274,17 @@ export class Shared {
    * @param {number} code
    * @param {Error} reason
    * @param {Boolean} [stop]
+   * @param {number} [priority]
+   * @param {boolean} [noWait]
+   * @param {Function} [still] Asked once the error is stored: is it still to be given?
    */
   public async raiseLedgerError(
     code: number,
     reason: Error | string,
     stop: Boolean = false,
     priority: number = 0,
-    noWait = false
+    noWait = false,
+    still: () => boolean = () => true
   ) {
     try {
 
@@ -291,7 +295,7 @@ export class Shared {
         priority
       ));
 
-      if (!stop) {
+      if (!stop && still()) {
         // Append database error id for easier reference
         let error = this._errorOut.reason;
         if (dbDoc.id) {
@@ -311,7 +315,7 @@ export class Shared {
       ActiveLogger.fatal(error, "Database Error Log Issues");
 
       // Emit failed event for execution
-      if (!stop) {
+      if (!stop && still()) {
         // Skip over delay send it right away
         this.emitter.giveFailure({
           status: code,

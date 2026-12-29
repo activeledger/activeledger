@@ -275,6 +275,20 @@ describe("Too few nodes for consensus", () => {
         }
       });
 
+      it("gives no failure when the commit begins while the error is stored", async () => {
+        for (const fails of [false, true]) {
+          let stored: () => void = () => undefined;
+          const { proc, failed } = await waiting();
+          proc.dbe.post = () => new Promise((resolve, reject) => (stored = () => (fails ? reject(new Error("no database")) : resolve({ id: "e" }))));
+          proc.endVoteWait(["me", "a"]);
+          proc.commiting = true;
+          stored();
+          await tick();
+          expect(failed).to.deep.equal([]);
+          expect(proc.isCommiting()).to.equal(true);
+        }
+      });
+
       it("gives a failure that is being held", async () => {
         const { proc, failed } = await waiting();
         proc.emitFailed({ status: 1, error: "held" });
