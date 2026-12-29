@@ -135,6 +135,17 @@ When fewer nodes say so, the node waits up to 10 seconds for the others to vote 
 
 Read the other error first: it is the reason the node you sent to refused. Allow for that time in the client's timeout. Then look up the `<umid>` in the message a little later: if it is there the transaction was committed, and if it is not, correct what the error names and send a new transaction. Sending the same one unchanged gets the same refusal.
 
+### A transaction passed to another node
+
+In [territorial mode](operate/nodes.md#territorial-mode) and [leader mode](operate/nodes.md#leader-mode) the node you send to may pass the transaction to another node and give you that node's reply. When it has no reply to give, the HTTP status is 500 and the body has an `error` instead of a `$summary`:
+
+| `error` | What it means | What to do |
+|---|---|---|
+| `Result not confirmed, check the streams before sending this transaction again` | The other node took the transaction and did not answer within 300 seconds. The transaction may be committed, or may still commit. | Read the streams it writes. Send a new transaction only when they show that this one was not committed and its `$expire` has passed. |
+| `Request Failed` | The other node could not be reached, or the connection to it closed before it answered. | Read the streams it writes before you send it again: when the connection closed after the transaction was sent, it may be committed. |
+
+Set the client's own timeout above 300 seconds to receive the first of these.
+
 ## Common errors
 
 Each message in `$summary.errors` is the reason. A contract's own refusal is wrapped as `Vote Failure - "<reason>"` (`Verify Failure - "<reason>"` from its `verify` step), for example `Vote Failure - "Namespace Reserved"`. One message per list, the one from the node you sent to, ends with ` - Error <umid>:<time>`: the id of that node's error-log entry. Some messages have no suffix: `$sigs not found`, `Transaction Expired : <time>` and `Transaction Exists : <umid>`. The reasons you are most likely to see:

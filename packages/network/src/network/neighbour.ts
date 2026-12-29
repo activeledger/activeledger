@@ -35,6 +35,10 @@ import { Maintain } from "./maintain";
 // Seconds a neighbour has to answer a request
 const KNOCK_TIMEOUT = 60;
 
+// Seconds a neighbour has to answer a client's transaction passed to it to
+// run. Its answer is the one for the client, so it comes after every vote
+const FORWARD_TIMEOUT = 300;
+
 // How often to re-check a neighbour that's been marked unavailable, once
 // it's known to be down. Deliberately much tighter than the old routine
 // full-mesh interval (~10-25s) since this only ever runs for a neighbour
@@ -673,6 +677,7 @@ export class Neighbour implements ActiveDefinitions.INeighbourBase {
       const sender = (postData: Buffer, extraHeader: string) =>
         new Promise<any>((resolve, reject) => {
           const started = Date.now();
+          const limit = external ? FORWARD_TIMEOUT : KNOCK_TIMEOUT;
           let attempt = (attempts: number) => {
             ActiveRequest.send( // This is an async operation
               url,
@@ -684,7 +689,7 @@ export class Neighbour implements ActiveDefinitions.INeighbourBase {
               ],
               postData,
               ActiveOptions.get<boolean>("gzip", true),
-              KNOCK_TIMEOUT
+              limit
             )
               .then((response: any) => {
                 if (bundle) {
@@ -708,14 +713,22 @@ export class Neighbour implements ActiveDefinitions.INeighbourBase {
                 // Same failure signal for the unbundled path: ActiveRequest
                 // resolves { data: null } when the neighbour is unreachable.
                 if (response?.data === null) {
-                  if (ring && Date.now() - started > (KNOCK_TIMEOUT * 1000) / 2) {
-                    // It took the request, and its answer waits for every node
-                    // after it: only down if it does not answer for itself
+                  const taken =
+                    (ring || external) && Date.now() - started > (limit * 1000) / 2;
+                  if (taken) {
+                    // It took the request, and its answer waits for other
+                    // nodes: only down if it does not answer for itself
                     this.statusRequest("status").catch(() => this.markUnavailable());
                   } else {
                     this.markUnavailable();
                   }
-                  reject(new Error("Request Failed"));
+                  reject(
+                    new Error(
+                      taken && external
+                        ? "Result not confirmed, check the streams before sending this transaction again"
+                        : "Request Failed"
+                    )
+                  );
                   return;
                 }
                 if (response.data?.$enc && response.data.$packet) {
