@@ -134,6 +134,7 @@ describe("Endpoints - before a transaction is sent again (Activenetwork)", () =>
       $tx = JSON.parse(JSON.stringify(tx.$tx));
       const host: any = {
         reference: "me", terriMap: (node: string) => node,
+        refusals: () => ({}),
         resentAs: async () => undefined, mayBeStored: () => true, rememberResent: () => undefined,
         release: (id: string) => released.push(id),
         repairAfterGivingUp: (entry: any) => repairs.push(entry.$umid),
@@ -376,6 +377,71 @@ describe("Endpoints - before a transaction is sent again (Activenetwork)", () =>
       });
     });
 
+    describe("when enough nodes refused it (INodeResponse.refused)", () => {
+      const why = "Deterministic Stream Name Exists";
+      const own = { ...no(`${why} - Error 1`), refused: why };
+      const told = (...refs: string[]) => ({ refusals: () => Object.fromEntries(refs.map((ref) => [ref, why])) });
+
+      it("answers at once, with the reason of each, and asks nobody", async () => {
+        const r = await submit({ me: own, a: yes, b: yes }, [at, at, at], { over: told("a", "b") });
+        expect(r.content.$summary).to.deep.equal({ total: 3, vote: 2, commit: 0, errors: [own.error, why, why] });
+        expect(r.asked).to.deep.equal([]);
+        expect(r.repairs).to.deep.equal([]);
+      });
+
+      it("answers as soon as they have said so", async () => {
+        E.confirmWaitMs = 5000;
+        const from = Date.now() + 60;
+        const over = { refusals: () => (Date.now() < from ? {} : told("a", "b").refusals()) };
+        const r = await submit({ me: own, a: yes, b: yes, c: yes }, [missing, missing, missing], { over });
+        expect(r.content.$summary.errors).to.deep.equal([own.error, why, why]);
+        expect(r.ms).to.be.within(50, 1000);
+      });
+
+      it("stops looking once it has answered", async () => {
+        let looked = 0;
+        const over = { refusals: () => (looked++, {}) };
+        notConfirmed(await submit({ me: own, a: yes, b: yes, c: yes }, [missing, missing, missing], { over }));
+        const then = looked;
+        expect(then).to.be.greaterThan(2);
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        expect(looked).to.equal(then);
+      });
+
+      it("needs more than that the rest are not consensus: two that have it are enough for the others to take it", async () => {
+        notConfirmed(await submit({ me: own, a: yes, b: yes, c: yes }, [missing, missing, missing], { over: told("a") }));
+      });
+
+      it("counts a certain vote of no, and what is in the votes themselves (the ring)", async () => {
+        const r = await submit({ me: no("IBL01"), a: { ...yes, refused: why }, c: yes }, [missing, missing, missing], { over: told("b") });
+        expect(r.content.$summary.errors).to.deep.equal(["IBL01", why]);
+      });
+
+      it("on the ring counts what the nodes say of themselves, and not a vote of no: that node can still reconcile", async () => {
+        const body = { $territoriality: "me" };
+        const refused = { ...yes, refused: why };
+        const r = await submit({ me: own, a: refused, b: refused, c: yes }, [missing, missing, missing], { body });
+        expect(r.content.$summary.errors).to.deep.equal([own.error]);
+        expect(r.asked).to.deep.equal([]);
+        notConfirmed(await submit({ me: own, a: refused, b: no('Vote Failure - "no"'), c: yes }, [missing, missing, missing], { body }));
+      });
+
+      it("gives the reason of a node once", async () => {
+        const r = await submit({ me: own, a: no(why), b: no(why) }, [missing, missing, missing], { over: told("a", "b") });
+        expect(r.content.$summary.errors).to.have.members([own.error, why, why]).and.to.have.length(3);
+      });
+
+      it("does not count a node outside the neighbourhood", async () => {
+        notConfirmed(await submit({ me: own, a: yes, x: { ...yes, refused: why } }, [missing, missing, missing], { over: told("a", "y") }));
+      });
+
+      it("is no reason to send it again", async () => {
+        const r = await submit({ me: own, a: yes, b: yes, c: no("IBL01") }, [at, at, at], { over: told("a", "b") });
+        expect(r.sent).to.have.length(1);
+        expect(r.content.$summary.errors).to.include("IBL01").and.to.include(why);
+      });
+    });
+
     describe("answers at once with the votes", () => {
       const atOnce = async (nodes: any, more: any = {}) => {
         const r = await submit(nodes, [at, at, at], more);
@@ -396,6 +462,8 @@ describe("Endpoints - before a transaction is sent again (Activenetwork)", () =>
         for (const error of ["Init Contract Error - Contract not found", "Self signed signature not found", "Contract data is read by the contract's id: use <contract id>:data"]) {
           await atOnce({ me: no(error) });
         }
+        // On the ring, before this node's vote
+        await atOnce({ me: no('Verify Failure - "no"') }, { body: { $territoriality: "me" } });
         // Not when another node has answered, or for what a contract says
         notConfirmed(await submit({ me: no("Self signed signature not found"), a: yes }, [missing, missing, missing]));
         notConfirmed(await submit({ me: no('Verify Failure - "Self signed "') }, [missing, missing, missing]));
@@ -458,6 +526,40 @@ describe("Endpoints - before a transaction is sent again (Activenetwork)", () =>
       it("names the id it was sent again under when that one is not confirmed", async () => {
         const over = { resentAs: async (id: string) => (id === again ? undefined : again) };
         notConfirmed(await submit(refused, [missing, missing, missing], { reply, over }), again);
+      });
+
+      it("answers with the votes and the refusals once enough refused it and it is not sent again", async () => {
+        const over = { refusals: () => ({ a: "why", b: "why" }) };
+        const r = await submit({ me: { ...no("Failed Commit Transaction"), refused: "x" }, a: yes, b: yes, c: yes }, [missing, missing, missing], { reply, over });
+        expect(r.content.$summary.errors).to.deep.equal(["Failed Commit Transaction", "why", "why"]);
+      });
+
+      describe("sent again already, and then enough refused the first id", () => {
+        const first = { me: no("Failed Commit Transaction"), a: yes, b: yes, c: yes };
+        const from = () => {
+          const start = Date.now();
+          return {
+            over: {
+              resentAs: async (id: string) => (id === again ? undefined : again),
+              refusals: () => (Date.now() < start + 30 ? {} : { me: "x", a: "x", b: "x", c: "x" }),
+            },
+            later: ((id) => (Date.now() < start + 80 ? missing(id) : underAgain(id))) as Node,
+          };
+        };
+
+        it("goes on looking at the id it was sent again under", async () => {
+          E.confirmWaitMs = 1500;
+          E.confirmPollMs = 10;
+          const { over, later } = from();
+          const r = await submit(first, [later, later, later], { reply, over });
+          expect(r.content.$umid).to.equal(again);
+          expect(r.content.$summary.commit).to.equal(3);
+        });
+
+        it("and names that id when it is not confirmed", async () => {
+          const { over } = from();
+          notConfirmed(await submit(first, [missing, missing, missing], { reply, over }), again);
+        });
       });
 
       it("looks up the id once in a round", async () => {

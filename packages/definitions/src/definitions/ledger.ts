@@ -109,6 +109,12 @@ export interface INodeResponse {
   error?: string;
   return?: unknown;
   early?: boolean;
+  /**
+   * Why this node ended the transaction without writing anything. It will not
+   * write it. The vote stays what it was: a node can vote yes and refuse in
+   * its commit step
+   */
+  refused?: string;
   /** Signature over H(umid | vote | $revs) with the node key, from build 40300 */
   sig?: string;
 }
@@ -399,6 +405,17 @@ export function transactionProblem(tx: any): string | undefined {
     }
   }
   return undefined;
+}
+
+/**
+ * Have so many nodes refused a transaction (INodeResponse.refused) that the
+ * network does not hold it? A node that lacks a revision takes it once
+ * `reached` percent of the nodes, itself counted as one, agree on it. So
+ * those that have not refused must be fewer than that, not only fewer than
+ * consensus.
+ */
+export function refusalsSettle(nodes: number, refused: number, reached: number): boolean {
+  return nodes - refused < Math.max(1, Math.ceil((reached / 100) * nodes - 1));
 }
 
 /**

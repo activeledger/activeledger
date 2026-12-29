@@ -97,6 +97,12 @@ export class StreamUpdater {
       : id?.indexOf(":data") > -1;
   }
 
+  /** Called just before a refusal is raised, with nothing written */
+  public refusing?: () => void;
+
+  /** Called when the streams are about to be written: a failure from then on is not a refusal */
+  public writing?: () => void;
+
   /**
    * Holds the docs
    *
@@ -203,6 +209,7 @@ export class StreamUpdater {
 
     // Should we store the umid still?
     // Nothing to store which is _no longer_ strange contract may not make changes!
+    this.writing?.();
     // Were we first?
     if (!this.entry.$territoriality) {
       this.entry.$territoriality = this.reference;
@@ -251,6 +258,12 @@ export class StreamUpdater {
     }
   }
 
+  /** Refuses the transaction before anything is written */
+  private refuse(...raise: Parameters<Shared["raiseLedgerError"]>): Promise<void> {
+    this.refusing?.();
+    return this.shared.raiseLedgerError(...raise);
+  }
+
   private async processStreams() {
     this.docs = [];
 
@@ -270,7 +283,7 @@ export class StreamUpdater {
       const meta = this.streams[i].meta;
       if (!meta) continue;
       if (!ActiveDefinitions.hasNonExpiringAuthority(meta.authorities)) {
-        return this.shared.raiseLedgerError(
+        return this.refuse(
           1236,
           new Error(
             `Stream ${this.streams[i].state._id} would have no permanent authority`
@@ -291,7 +304,7 @@ export class StreamUpdater {
     ) {
       for (const stream of this.streams) {
         if (stream.meta && !stream.meta._rev && typeof stream.meta.name === "string" && stream.meta.name.indexOf("activeledger.default.") !== -1) {
-          return this.shared.raiseLedgerError(
+          return this.refuse(
             1237,
             new Error(`Stream names under "activeledger.default." are reserved for the default namespace`)
           );
@@ -315,7 +328,7 @@ export class StreamUpdater {
         if (!meta) continue;
         if (!meta._rev) {
           if (meta.ns !== undefined && meta.ns !== this.entry.$tx?.$namespace) {
-            return this.shared.raiseLedgerError(
+            return this.refuse(
               1238,
               new Error("A stream can only be created for the namespace of its contract")
             );
@@ -332,7 +345,7 @@ export class StreamUpdater {
             this.shared.filterPrefix(String(stateId)) !==
               this.shared.filterPrefix(metaId)
           ) {
-            return this.shared.raiseLedgerError(
+            return this.refuse(
               1238,
               new Error("A stream's state and meta must name the same stream")
             );
@@ -343,14 +356,14 @@ export class StreamUpdater {
           // ($i / $o). One that is not in the snapshot has had its ids
           // rewritten to point somewhere the permission checks never looked.
           if (loaded && !before) {
-            return this.shared.raiseLedgerError(
+            return this.refuse(
               1238,
               new Error(`Stream ${id} was not loaded by this transaction`)
             );
           }
           const changed = before ? ReadLock.changed(before, meta) : [];
           if (changed.length) {
-            return this.shared.raiseLedgerError(
+            return this.refuse(
               1238,
               new Error(`Stream ${id} lock cannot be changed (${changed.join(", ")})`)
             );
@@ -378,7 +391,7 @@ export class StreamUpdater {
             // Computed afresh: the cache maps an id to its prefixed form too
             this.shared.filterPrefix(stateId, true) !== this.shared.filterPrefix(metaId, true)
           ) {
-            return this.shared.raiseLedgerError(
+            return this.refuse(
               1239,
               new Error("A stream's state and meta must name the same stream")
             );
@@ -400,7 +413,7 @@ export class StreamUpdater {
             !!(stream.state as any)?._rev ||
             (stream.state !== undefined && !stream.meta);
           if (existed && !before) {
-            return this.shared.raiseLedgerError(
+            return this.refuse(
               1239,
               new Error(`Stream ${metaId || stateId || "(no id)"} existed before this transaction and was not loaded by it`)
             );
@@ -413,7 +426,7 @@ export class StreamUpdater {
                 (field) => (stream.state as any)?.[field] !== undefined
               );
           if (changed.length) {
-            return this.shared.raiseLedgerError(
+            return this.refuse(
               1239,
               new Error(`Stream ${id ?? "(new)"} owner fields can only be changed by the default namespace (${changed.join(", ")})`)
             );
@@ -430,7 +443,7 @@ export class StreamUpdater {
       for (const stream of this.streams) {
         if (!this.isContractData(stream)) continue;
         if (this.dataByLabel) {
-          return this.shared.raiseLedgerError(
+          return this.refuse(
             1242,
             new Error(StreamUpdater.LABEL_CONTRACT_DATA)
           );
@@ -446,7 +459,7 @@ export class StreamUpdater {
         const $contract = this.entry.$tx?.$contract;
         const named = typeof $contract === "string" ? `${$contract.substring(0, 64)}:data` : undefined;
         if (written !== `${this.contractId}:data` && id !== named) {
-          return this.shared.raiseLedgerError(
+          return this.refuse(
             1240,
             new Error("A contract can only write its own data document")
           );
@@ -457,7 +470,7 @@ export class StreamUpdater {
           ? this.dataDeclared
           : ActiveDefinitions.declaresContractData(this.entry.$tx);
         if (!declared) {
-          return this.shared.raiseLedgerError(
+          return this.refuse(
             1241,
             new Error("Contract data written by a transaction that did not declare it ($tx.$data)")
           );
@@ -850,6 +863,7 @@ export class StreamUpdater {
   private async append() {
     try {
       ActiveTiming.mark(this.entry.$umid, "db.writeBegin");
+      this.writing?.();
       await this.reconcileVolatile();
       const revs = await this.saveDocs();
       ActiveTiming.mark(this.entry.$umid, "db.writeEnd");
@@ -968,7 +982,7 @@ export class StreamUpdater {
 
           // Update commit
           this.nodeResponse.commit = false;
-          this.shared.raiseLedgerError(
+          this.refuse(
             1530,
             new Error("Deterministic Stream Name Exists"),
             false,

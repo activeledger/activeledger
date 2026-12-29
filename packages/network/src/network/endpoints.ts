@@ -4311,6 +4311,8 @@ export class Endpoints {
   public static confirmWaitMs = 3000;
   public static confirmPollMs = 250;
   public static confirmMax = 50;
+  /** How often it looks, meanwhile, whether enough nodes have said that they refused */
+  public static refusalPollMs = 10;
   private static confirming = 0;
 
   /** Are this many votes of the neighbourhood consensus? As Process.canCommit counts them */
@@ -4333,22 +4335,65 @@ export class Endpoints {
   public static cannotCommit(host: Host, tx: ActiveDefinitions.LedgerEntry): boolean {
     // Each node may commit on its own leader vote
     if (tx.$leaderOk) return false;
-    const nodes = tx.$nodes || {};
-    const no = Object.keys(nodes).filter((ref) => {
-      const { vote, commit, error } = nodes[ref];
-      return (
-        (ref === Home.reference || host.neighbourhood.isMember(ref)) &&
-        !vote &&
-        !commit &&
-        typeof error === "string" &&
-        Endpoints.VOTED_NO.test(error) &&
-        // It holds this very transaction
-        error !== `Transaction Exists : ${tx.$umid}` &&
-        // The entry node, this one, does not vote again
-        !(tx.$unanimous && ref !== Home.reference && Endpoints.VOTES_AGAIN.test(error))
-      );
-    }).length;
+    const no = Object.keys(tx.$nodes || {}).filter(
+      (ref) => (ref === Home.reference || host.neighbourhood.isMember(ref)) && Endpoints.votedNo(tx, ref)
+    ).length;
     return !Endpoints.isConsensus(host, host.neighbourhood.count() - no, !!tx.$unanimous);
+  }
+
+  /** Has this node voted no on the transaction, or ended it before it voted, for certain? */
+  private static votedNo(tx: ActiveDefinitions.LedgerEntry, ref: string): boolean {
+    const { vote, commit, error } = tx.$nodes?.[ref] ?? ({} as Partial<ActiveDefinitions.INodeResponse>);
+    return (
+      !vote &&
+      !commit &&
+      typeof error === "string" &&
+      Endpoints.VOTED_NO.test(error) &&
+      // It holds this very transaction
+      error !== `Transaction Exists : ${tx.$umid}` &&
+      // The entry node, this one, does not vote again
+      !(tx.$unanimous && ref !== Home.reference && Endpoints.VOTES_AGAIN.test(error))
+    );
+  }
+
+  /**
+   * Have so many nodes refused it that the network does not hold it? Counts
+   * the ones that said so (INodeResponse.refused) and the certain votes of no,
+   * except on the ring, where a node that voted no can write it all the same
+   * once the others have consensus (the contract's reconcile).
+   * One that has not refused may have written it alone, so this answers the
+   * client, and is no reason to send the transaction again (see cannotCommit).
+   *
+   * @private
+   * @static
+   */
+  private static refusedByNetwork(host: Host, tx: ActiveDefinitions.LedgerEntry): boolean {
+    const nodes = tx.$nodes || {};
+    const told = host.refusals(tx.$umid);
+    const refused = [...new Set([...Object.keys(nodes), ...Object.keys(told)])].filter(
+      (ref) =>
+        (ref === Home.reference || host.neighbourhood.isMember(ref)) &&
+        (told[ref] || nodes[ref]?.refused || (tx.$broadcast && Endpoints.votedNo(tx, ref)))
+    ).length;
+    return (
+      !!refused &&
+      ActiveDefinitions.refusalsSettle(
+        host.neighbourhood.count(),
+        refused,
+        ActiveOptions.get<any>("consensus", {})?.reached
+      )
+    );
+  }
+
+  /** The summary with the reason of each node that refused and has given no error */
+  private static withRefusals(
+    host: Host,
+    tx: ActiveDefinitions.LedgerEntry,
+    summary: ActiveDefinitions.ISummary
+  ): ActiveDefinitions.ISummary {
+    const told = host.refusals(tx.$umid);
+    const more = Object.keys(told).filter((ref) => !tx.$nodes?.[ref]?.error).map((ref) => told[ref]);
+    return more.length ? { ...summary, errors: [...(summary.errors ?? []), ...more] } : summary;
   }
 
   /**
@@ -4367,6 +4412,8 @@ export class Endpoints {
     if (typeof error !== "string" || Object.keys(nodes).length > 1) return false;
     return (
       Endpoints.NOT_SENT.test(error) ||
+      // On the ring it is passed on with this node's vote
+      (!tx.$broadcast && /^(VM Init|Verify) Failure - /.test(error)) ||
       // A leader transaction is sent once this node has voted yes, except that
       // the others are told of one it did not get the locks for
       (!!tx.$leaderOk && Endpoints.VOTED_NO.test(error) && !/^(IBL01|Busy Locks|Transaction )/.test(error))
@@ -4375,11 +4422,11 @@ export class Endpoints {
 
   /**
    * What to tell the client about a transaction that failed on this node. The
-   * votes as they are when they are the answer: it cannot commit, no other node
-   * had it, the client asked for this node's yes alone ($instant), or this node
-   * holds the transaction already and says so. Otherwise the network is asked,
-   * and the answer is that it is committed, or that the result is not confirmed
-   * and which id to check.
+   * votes as they are when they are the answer: it cannot commit, enough nodes
+   * refused it, no other node had it, the client asked for this node's yes
+   * alone ($instant), or this node holds the transaction already and says so.
+   * Otherwise the network is asked, and the answer is that it is committed, or
+   * that the result is not confirmed and which id to check.
    *
    * @private
    * @static
@@ -4399,19 +4446,23 @@ export class Endpoints {
     const asItIs = { tx, summary };
     const errors = summary.errors ?? [];
     const own = tx.$nodes?.[Home.reference];
+    // The request that sent it is about to send it again, so what becomes of
+    // this id is not the answer
+    const again = follow && errors.some((e) => Endpoints.SENT_AGAIN.test(e));
+    const settled = () => !again && Endpoints.refusedByNetwork(host, tx);
     if (
       (tx.$instant && own?.vote && !(own as any).early) ||
       own?.error?.startsWith("Transaction Exists : ") ||
       Endpoints.onlyHere(host, tx) ||
-      // Final, unless the request that sent it is about to send it again
-      (refused && !(follow && errors.some((e) => Endpoints.SENT_AGAIN.test(e))))
+      (refused && !again)
     ) {
       return asItIs;
     }
+    if (settled()) return { tx, summary: Endpoints.withRefusals(host, tx, summary) };
 
     // First, so that what this node lacks of it is here to be counted
     if (!follow) host.repairAfterGivingUp(tx, "without committing it");
-    const { umid, held } = await Endpoints.committedByNetwork(host, tx, follow);
+    const { umid, held } = await Endpoints.committedByNetwork(host, tx, follow, settled);
     if (held) {
       ActiveLogger.warn(`${umid}: committed by the network, the streams of ${held.nodes} node(s) are at it`);
       return {
@@ -4422,6 +4473,10 @@ export class Endpoints {
           commit: held.nodes,
         },
       };
+    }
+    // The others have said so since
+    if (umid === tx.$umid && settled()) {
+      return { tx, summary: Endpoints.withRefusals(host, tx, summary) };
     }
     // Not sent again after all
     if (refused && umid === tx.$umid) return asItIs;
@@ -4454,7 +4509,8 @@ export class Endpoints {
   private static async committedByNetwork(
     host: Host,
     tx: ActiveDefinitions.LedgerEntry,
-    follow: boolean
+    follow: boolean,
+    refused: () => boolean
   ): Promise<{ umid: string; held?: { nodes: number; streams: IStreams } }> {
     let umid = tx.$umid;
     if (Endpoints.confirming >= Endpoints.confirmMax) return { umid };
@@ -4512,10 +4568,15 @@ export class Endpoints {
       }
     };
     const timer = setTimeout(() => found(), Endpoints.confirmWaitMs);
+    // What the others say of themselves comes in on its own, nothing is asked for it
+    const listen = setInterval(() => {
+      if (umid === tx.$umid && refused()) found();
+    }, Endpoints.refusalPollMs);
     rounds().catch((error) => ActiveLogger.error(error, `${umid}: could not ask the network`));
     const held = await settled;
     done = true;
     clearTimeout(timer);
+    clearInterval(listen);
     Endpoints.confirming--;
     return { umid, held };
   }

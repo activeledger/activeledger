@@ -283,6 +283,22 @@ export class Process extends EventEmitter {
   private broadcastHeld = false;
 
   /**
+   * Set where this node refuses, having written nothing: the record to tell the
+   * others with. Never earlier, as a failure from before can still be waiting
+   * for the error database and end in emitFailed at any point
+   */
+  private refusable?: ActiveDefinitions.INodeResponse;
+
+  /** Commit steps under way: a failure from before one lets another start beside it */
+  private commitsRunning = 0;
+
+  /** A commit step has begun to write the streams */
+  private wrote = false;
+
+  /** The nodes that have said they refused, see settledByRefusals */
+  private refusals = new Set<string>();
+
+  /**
    * Current Voting Round
    *
    * @private
@@ -1356,7 +1372,14 @@ export class Process extends EventEmitter {
 
   public updatedFromBroadcast(node?: any): void {
     // Nothing to merge (and node[this.reference] below would throw)
-    if (!node || this.isCommiting()) {
+    if (!node) return;
+
+    // Heard while this node commits as well
+    for (const ref of Object.keys(node)) {
+      if (ref !== this.reference && node[ref]?.refused && this.isMember(ref)) this.refusals.add(ref);
+    }
+
+    if (this.isCommiting()) {
       return;
     }
 
@@ -1374,7 +1397,7 @@ export class Process extends EventEmitter {
       // need to make sure streams exists
       const nodes = Object.keys(this.entry.$nodes);
       // Do we have any votes left if not can fast forward
-      if (!(this.hasOutstandingVotes(/*nodes.length*/)) && !this.canCommit()) {
+      if (this.settledByRefusals() || (!(this.hasOutstandingVotes(/*nodes.length*/)) && !this.canCommit())) {
         this.emitFailed(this.willEmitData);
       } else {
         // Waiting on commit confirmation for streams
@@ -1630,6 +1653,7 @@ export class Process extends EventEmitter {
     } catch (error) {
       // Contract not found / failed to start
       ActiveLogger.debug(error, "VM initialisation failed");
+      this.refusable = this.nodeResponse;
       this.shared.raiseLedgerError(
         1401,
         new Error("VM Init Failure - " + JSON.stringify(error.message || error))
@@ -1647,6 +1671,7 @@ export class Process extends EventEmitter {
       }
     } catch (error) {
       ActiveLogger.debug(error, "Verify Failure");
+      this.refusable = this.nodeResponse;
       // Verification Failure
       this.shared.raiseLedgerError(
         1310,
@@ -1863,6 +1888,10 @@ export class Process extends EventEmitter {
       this.broadcastHeld = false;
     }
 
+    // Refused before the contract is asked. Said in the vote itself, as the
+    // same error can come from the commit step
+    if (error?.code === 1242 && this.entry.$broadcast) this.nodeResponse.refused = error.reason;
+
     // Sign the vote (yes or no) so a hybrid can verify the tally
     Attestation.signVote(this.entry.$umid, this.entry.$revs, this.nodeResponse);
 
@@ -2018,8 +2047,9 @@ export class Process extends EventEmitter {
     noWait?: boolean
   ) {
     this.commiting = false;
+    this.refuse();
     // Nothing waits on votes from a network that was never told (leader mode)
-    if (this.willEmit || noWait || this.broadcastHeld) {
+    if (this.willEmit || noWait || this.broadcastHeld || this.settledByRefusals()) {
       clearTimeout(this.willEmit);
       this.emit("failed", this.willEmitData || data);
     } else {
@@ -2047,6 +2077,51 @@ export class Process extends EventEmitter {
         this.emit("failed", data); //
       }
     }
+  }
+
+  /**
+   * This node refuses after its vote. Not when another commit step is under way
+   * or one has begun to write: then it is not known that nothing is written
+   *
+   * @param record The record it voted with
+   */
+  private refusing(record: ActiveDefinitions.INodeResponse, running: number): void {
+    if (this.commitsRunning === running && !this.wrote) this.refusable = record;
+  }
+
+  /**
+   * Notes in this node's record that it refused, when that is what its failure
+   * means, and tells the others once. They are sent the record it voted with,
+   * so its vote still counts as it did.
+   */
+  private refuse(): void {
+    const record = this.refusable;
+    this.refusable = undefined;
+    if (!record || !this.entry) return;
+    const refused = String(this.shared.errorOut.reason);
+    this.nodeResponse.refused = refused;
+    if (!record.vote) {
+      // Before the vote: this is the vote, a no
+      delete this.nodeResponse.early;
+      Attestation.signVote(this.entry.$umid, this.entry.$revs, this.nodeResponse);
+    }
+    // On the ring it is in this node's answer
+    if (this.localOnly || this.broadcastHeld || !this.entry.$broadcast) return;
+    this.emit("refused", record.vote ? { ...record, refused } : { ...this.nodeResponse, vote: false, commit: false, error: refused });
+  }
+
+  /**
+   * Have so many nodes refused that the network does not hold the transaction?
+   * The ones that may have written it must be fewer than a node needs to agree
+   * before it takes a revision from them (as SPI and the catch-up do)
+   */
+  private settledByRefusals(): boolean {
+    const refused = this.refusals.size + (this.nodeResponse?.refused ? 1 : 0);
+    return !!refused && ActiveDefinitions.refusalsSettle(
+      Process.networkNodeLength,
+      refused,
+      ActiveOptions.get<any>("consensus", {})?.reached
+    );
   }
 
   /**
@@ -2195,6 +2270,8 @@ export class Process extends EventEmitter {
     earlyCommit?: Function
   ): Promise<void> {
     //ActiveLogger.info(`Entering commit() for ${this.entry.$umid}, nodeResponse.commit: ${this.nodeResponse.commit}, isCommiting: ${this.isCommiting()}`);
+    // It tells, or has told, the others that it will not write this
+    if ((this.refusable || this.nodeResponse.refused) && this.nodeResponse.vote) return;
     // If we haven't commited process as normal
     if (!this.nodeResponse.commit && !this.isCommiting()) {
       // check we can commit still
@@ -2206,6 +2283,9 @@ export class Process extends EventEmitter {
         // Consensus reached commit phase
         ActiveTiming.mark(this.entry.$umid, "proto.commitBegin");
         this.commiting = true;
+        this.commitsRunning++;
+        const voted = { ...this.nodeResponse };
+        const refusing = () => this.refusing(voted, 1);
         //ActiveLogger.info(`Commit proceeding for ${this.entry.$umid}`);
 
         // Make sure broadcast timeout is cleared
@@ -2270,6 +2350,8 @@ export class Process extends EventEmitter {
           );
 
           // TODO - manage async if it is really needed
+          streamUpdater.refusing = refusing;
+          streamUpdater.writing = () => (this.wrote = true);
           await streamUpdater.updateStreams(earlyCommit);
         } catch (error) {
           // The contract wrote contract data the transaction did not declare.
@@ -2285,7 +2367,9 @@ export class Process extends EventEmitter {
             (undeclared || String(error?.error ?? error?.message ?? error).includes(StreamUpdater.LABEL_CONTRACT_DATA));
 
           // Don't let local error stop other nodes
+          // (the answer brings this node back here, so it has not refused yet)
           if (earlyCommit && !undeclared && !byLabel) earlyCommit();
+          else refusing();
           ActiveLogger.debug(error, "VM Commit Failure");
 
           // The caller only gets a generic message outside debug mode, so the
@@ -2318,6 +2402,8 @@ export class Process extends EventEmitter {
               1301,
               new Error("Failed Commit Transaction")
             );
+        } finally {
+          this.commitsRunning--;
         }
       } else {
         // If Early commit we don't need to manage these errors
@@ -2406,6 +2492,7 @@ export class Process extends EventEmitter {
           if (!this.entry.$broadcast) {
             // Network didn't reach consensus
             ActiveLogger.debug("VM Commit Failure, NETWORK voted NO");
+            this.refusing({ ...this.nodeResponse }, 0);
             this.shared.raiseLedgerError(
               1510,
               new Error("Failed Network Voting Round - Non Broadcast")
