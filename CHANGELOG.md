@@ -3,6 +3,10 @@
 ## [Unreleased]
 
 ### Changed
+- **The wait before a transaction is sent again is now random and grows with each try**, from 50 ms (250 ms on some
+  paths) up to at most 1 second. Transactions that collide on the same streams then tend to be tried at different
+  times, so more of them commit and they finish sooner. The longest total wait is about 8.5 seconds, or 10.5 seconds
+  on the 250 ms paths.
 - **A transaction is sent again only when the votes show that it cannot commit under the id it has.** A node that did not
   answer, or that failed after its vote, counts as a possible yes.
 - **When the node a transaction was sent to did not commit it and the votes do not settle it, that node asks the others
