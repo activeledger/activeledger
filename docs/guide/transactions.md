@@ -137,14 +137,21 @@ Read the other error first: it is the reason the node you sent to refused. Allow
 
 ### A transaction passed to another node
 
-In [territorial mode](operate/nodes.md#territorial-mode) and [leader mode](operate/nodes.md#leader-mode) the node you send to may pass the transaction to another node and give you that node's reply. When it has no reply to give, the HTTP status is 500 and the body has an `error` instead of a `$summary`:
+In [territorial mode](operate/nodes.md#territorial-mode) and [leader mode](operate/nodes.md#leader-mode) the node you send to may pass the transaction to another node and give you that node's reply. When it has no reply to give, the body has an `error` instead of a `$summary`. Check for `error` whatever the HTTP status is.
 
-| `error` | What it means | What to do |
-|---|---|---|
-| `Result not confirmed, check the streams before sending this transaction again` | The other node took the transaction and did not answer within 300 seconds. The transaction may be committed, or may still commit. | Read the streams it writes. Send a new transaction only when they show that this one was not committed and its `$expire` has passed. |
-| `Request Failed` | The other node could not be reached, or the connection to it closed before it answered. | Read the streams it writes before you send it again: when the connection closed after the transaction was sent, it may be committed. |
+| `error` | What it means |
+|---|---|
+| `Result not confirmed, check the streams before sending this transaction again` | The other node took the transaction and did not answer within 280 seconds (60 when it was already marked unavailable), or the connection to it closed after a long wait. The transaction may be committed, or may still commit. |
+| `Request Failed` | The other node could not be reached, or the connection to it closed early. In the second case the transaction may be committed. |
 
-Set the client's own timeout above 300 seconds to receive the first of these.
+After either, see [Before you send it again](#before-you-send-it-again). Set the client's own timeout above 280 seconds to receive the first of these.
+
+### Before you send it again
+
+Read the streams the transaction writes first. If they show it, it is committed and there is nothing to send. If they do not, it may still be on its way:
+
+- **With `$expire`:** wait until that time has passed, and in territorial mode about 7 seconds more for each node. Read the streams again, and sign a new transaction only if they still do not show it. Before that time you can send the same signed transaction to the same node: if it is already on the ledger, the answer is `Transaction Exists`.
+- **Without `$expire`:** no time is set after which it can no longer commit. Read the streams again a few minutes later, and send only if they still do not show it. Set `$expire` on transactions you may need to send again.
 
 ## Common errors
 

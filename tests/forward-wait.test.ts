@@ -90,7 +90,7 @@ describe("The wait for a forwarded transaction (Activenetwork)", () => {
 
   const settle = () => new Promise((r) => setTimeout(r, 50));
 
-  it("allows 300 seconds for a forward and 60 for every other request", async () => {
+  it("allows 280 seconds for a forward and 60 for every other request", async () => {
     ActiveRequest.send = (async (url: string, ...rest: any[]) => {
       limits.push([url.replace(/^http:\/\/[^/]+/, ""), rest[4]]);
       return { data: { ok: 1 } };
@@ -104,7 +104,7 @@ describe("The wait for a forwarded transaction (Activenetwork)", () => {
     await settle();
     await node.knock("umid/u");
     expect(limits).to.deep.equal([
-      ["/", 300],
+      ["/", 280],
       ["/a/init", 60],
       ["/a/init", 60],
       ["/a/stream", 60],
@@ -178,13 +178,40 @@ describe("The wait for a forwarded transaction (Activenetwork)", () => {
           expect(reply).to.deep.equal({ statusCode: 500, content: { error: NOT_CONFIRMED } });
           for (let i = 0; i < 150 && node.state === "home"; i++) await settle();
           expect(node.state).to.equal("unreachable");
-          expect(limits).to.deep.equal([["/", 300], ["/a/status", 60]]);
+          expect(limits).to.deep.equal([["/", 280], ["/a/status", 60]]);
           expect(sockets.length).to.be.greaterThan(0);
         } finally {
           sockets.forEach((s) => s.destroy());
           await new Promise((r) => frozen.close(r));
         }
       });
+    });
+  }
+
+  for (const [mode, tx, over] of modes) {
+    it(`allows 60 seconds for a node already marked unavailable, and does not ask its status (${mode} mode)`, async () => {
+      unanswered(true);
+      const node = target();
+      node.setState("unreachable", "stopped answering");
+      const reply = await submit(node, tx, over);
+      await settle();
+      expect(reply).to.deep.equal({ statusCode: 500, content: { error: NOT_CONFIRMED } });
+      expect(limits).to.deep.equal([["/", 60]]);
+      expect(node.state).to.equal("unreachable");
+    });
+
+    it(`does not ask the status of a node marked unavailable during the wait (${mode} mode)`, async () => {
+      unanswered(true);
+      const node = target();
+      const send = ActiveRequest.send;
+      ActiveRequest.send = ((...args: any[]) => {
+        node.setState("unreachable", "stopped answering");
+        return (send as any)(...args);
+      }) as any;
+      const reply = await submit(node, tx, over);
+      await settle();
+      expect(reply).to.deep.equal({ statusCode: 500, content: { error: NOT_CONFIRMED } });
+      expect(limits).to.deep.equal([["/", 280]]);
     });
   }
 

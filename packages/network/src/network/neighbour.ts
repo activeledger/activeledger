@@ -36,8 +36,9 @@ import { Maintain } from "./maintain";
 const KNOCK_TIMEOUT = 60;
 
 // Seconds a neighbour has to answer a client's transaction passed to it to
-// run. Its answer is the one for the client, so it comes after every vote
-const FORWARD_TIMEOUT = 300;
+// run. Its answer is the one for the client, so it comes after every vote. Below
+// 300, the default of many clients, so they are still there for the answer
+const FORWARD_TIMEOUT = 280;
 
 // How often to re-check a neighbour that's been marked unavailable, once
 // it's known to be down. Deliberately much tighter than the old routine
@@ -677,7 +678,8 @@ export class Neighbour implements ActiveDefinitions.INeighbourBase {
       const sender = (postData: Buffer, extraHeader: string) =>
         new Promise<any>((resolve, reject) => {
           const started = Date.now();
-          const limit = external ? FORWARD_TIMEOUT : KNOCK_TIMEOUT;
+          // The longer wait is for a node that is up
+          const limit = external && this.isHome ? FORWARD_TIMEOUT : KNOCK_TIMEOUT;
           let attempt = (attempts: number) => {
             ActiveRequest.send( // This is an async operation
               url,
@@ -715,9 +717,10 @@ export class Neighbour implements ActiveDefinitions.INeighbourBase {
                 if (response?.data === null) {
                   const taken =
                     (ring || external) && Date.now() - started > (limit * 1000) / 2;
-                  if (taken) {
+                  if (taken && this.isHome) {
                     // It took the request, and its answer waits for other
-                    // nodes: only down if it does not answer for itself
+                    // nodes: only down if it does not answer for itself. One
+                    // already marked has its own recovery checks
                     this.statusRequest("status").catch(() => this.markUnavailable());
                   } else {
                     this.markUnavailable();
