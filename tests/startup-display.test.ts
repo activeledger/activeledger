@@ -57,7 +57,7 @@ describe("Start-up display", () => {
     expect(out()).to.include("\r\u001b[2K[   ]   config");
     await new Promise((r) => setTimeout(r, 90));
     expect(out()).to.include("[.  ]   config").and.to.include("[.. ]   config");
-    expect(out()).to.not.include("(");
+    expect(out().replace(/^[\s\S]*\n\n/, "")).to.not.include("(");
     t += 4500;
     await new Promise((r) => setTimeout(r, 60));
     expect(out()).to.include("[...]   config  (4s)");
@@ -187,8 +187,8 @@ describe("Start-up display", () => {
     });
   }
 
-  it("opens with the banner: the logo joined to the name in letters, the version, and a tagline", () => {
+  it("opens with the banner: the ramp beside the name, the version, and a tagline", () => {
     const { out } = make();
-    expect(out()).to.match(/^ {4}\/\\ {6}#### [^\n]*\n[^\n]*\n[^\n]*\n[^\n]*\n\/_\/ {4}\\_\\ [^\n]*\n\n {2}activeledger 5\.1\.0\n {2}.+\n\n/);
+    expect(out()).to.match(/^\\ \\ [^\n]*\n(?:[^\n]*\n){4} {5}\\ '=+  ====  ==  o\n {6}'-+  --  ----  -  \.\n\n {2}activeledger 5\.1\.0\n {2}.+\n\n/);
   });
 });

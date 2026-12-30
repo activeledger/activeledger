@@ -84,7 +84,7 @@ describe("Dashboard layout and messages", () => {
     it("replaces the placeholder square in the header, the sign-in card, the icon and the install wizard", () => {
       expect(html).to.match(/<div class="brand"><img class="logo" src="logo.png" alt=""/);
       expect(html).to.match(/class="login-mark" src="logo.png"/);
-      expect(html).to.include('<link rel="icon" type="image/png" href="logo.png">');
+      expect(html).to.include('<link rel="icon" type="image/png" href="favicon.png">');
       expect(html).to.include('<link rel="apple-touch-icon" href="logo.png">');
       expect(css).to.not.match(/\.logo \{[^}]*gradient/);
       const wizard = fs.readFileSync(path.join(__dirname, "../docs/guide/dashboard/wizard/index.html"), "utf8");

@@ -3,9 +3,7 @@ import { Banner } from "@activeledger/activeoptions";
 /** The logo and the name in letters are shared with every command line program; see packages/options/src/banner.ts */
 export const LOGO = Banner.LOGO;
 export const letters = Banner.letters;
-export const NAME = letters("ACTIVELEDGER");
-/** The rest of the name beside the logo's A */
-export const NAME_AFTER_LOGO = letters("CTIVELEDGER");
+export const NAME = letters("activeledger");
 
 /** The banner, as lines: the art, the program and its version, and a line about the command */
 export const banner = (version = "", tagline = "Contracts, namespaces and transactions from the command line"): string[] =>

@@ -4,7 +4,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { ActiveCrypto } from "@activeledger/activecrypto";
-import { banner, letters, LOGO, NAME, NAME_AFTER_LOGO, wantBanner } from "../packages/activeledger/src/project/banner";
+import { banner, letters, LOGO, NAME, wantBanner } from "../packages/activeledger/src/project/banner";
 import { COMMANDS, commandHelp, overview } from "../packages/activeledger/src/project/help";
 import {
   addToGitignore, checkKeyFile, Git, keyPathOf, ProjectError, projectsIn, readKeys, resolveProject, safeSource, validateProject, writeAtomic, writeKeys,
@@ -32,20 +32,18 @@ const fakeGit = (o: { repo?: boolean; ignored?: boolean; tracked?: boolean; miss
 describe("project: banner and help", () => {
   it("draws the name in five rows that fit a terminal, and the logo", () => {
     expect(NAME).to.have.length(5);
-    for (const row of NAME) expect(row.length).to.be.lessThan(80);
-    expect(LOGO.length).to.be.greaterThan(3);
-    expect(banner().join("\n")).to.include("#").and.to.include("/");
-    expect(() => letters("Q")).to.throw("no glyph");
+    expect(new Set(NAME.map((r) => r.length)).size).to.equal(1);
+    expect(LOGO).to.have.length(5);
+    expect(() => letters("9")).to.throw("no glyph");
     expect(letters("ti")).to.have.length(5);
   });
-  it("joins the logo's A to the rest of the name in one set of rows", () => {
+  it("draws the ramp beside the name, running into the two lines under it", () => {
     const rows = banner();
-    expect(rows.slice(0, 5)).to.have.length(5);
-    for (const r of rows.slice(0, 5)) expect(r).to.match(/[/\\_]/).and.to.match(/#/);
-    expect(rows[4]).to.include("/_/    \\_\\");
-    expect(rows.slice(0, 5).map((r) => r.length)).to.satisfy((l: number[]) => Math.max(...l) < 80);
+    LOGO.forEach((ramp, r) => expect(rows[r].startsWith(ramp.trimEnd())).to.equal(true));
+    expect(rows[5]).to.match(/=+  ====  ==  o$/);
+    expect(rows[6]).to.match(/-+  --  ----  -  \.$/);
+    for (const r of rows.slice(0, 7)) expect(r).to.match(/^[\x20-\x7e]*$/).and.have.length.lessThan(80);
     expect(rows.join("\n")).to.include("Contracts, namespaces");
-    expect(NAME_AFTER_LOGO).to.have.length(5);
   });
   it("shows the program and its version under the name", () => {
     expect(banner("5.11.0").join("\n")).to.include("  activeledger 5.11.0\n");
@@ -63,8 +61,8 @@ describe("project: banner and help", () => {
     const text = overview(false).join("\n");
     for (const name of Object.keys(COMMANDS)) expect(text).to.include(name);
     expect(text).to.include("--project").and.to.include("--dry-run").and.to.include("Start here");
-    expect(overview(true).join("\n")).to.include("#");
-    expect(overview(false).join("\n")).to.not.include("#####");
+    expect(overview(true).join("\n")).to.include(LOGO[1].trim());
+    expect(overview(false).join("\n")).to.not.include(LOGO[1].trim());
   });
   it("has help for each command and says when there is none", () => {
     for (const name of Object.keys(COMMANDS)) expect(commandHelp(name)!.join("\n")).to.include("Example").and.to.include(`activeledger project ${COMMANDS[name].usage}`);
@@ -344,10 +342,10 @@ describe("project: commands", () => {
 
   it("with no command it lists the commands, and only draws the banner for a person at a terminal", async () => {
     expect(await run([])).to.equal(0);
-    expect(logs.join("\n")).to.include("deploy").and.to.not.include("#####");
+    expect(logs.join("\n")).to.include("deploy").and.to.not.include(LOGO[1].trim());
     logs.length = 0;
     await run([], {}, { tty: true });
-    expect(logs.join("\n")).to.include("#");
+    expect(logs.join("\n")).to.include(LOGO[1].trim());
     logs.length = 0;
     expect(await run(["help", "contract"])).to.equal(0);
     expect(logs.join("\n")).to.include("contract upload");
@@ -361,12 +359,12 @@ describe("project: commands", () => {
     for (const pos of [["status"], ["tx", "list"], ["identity", "list"], ["contract", "status"]]) {
       logs.length = 0;
       await run(pos, {}, { tty: true });
-      expect(logs.join("\n"), pos.join(" ")).to.include("#####").and.to.include("activeledger ");
+      expect(logs.join("\n"), pos.join(" ")).to.include(LOGO[1].trim()).and.to.include("activeledger ");
     }
     for (const [flags, over] of [[{ json: true }, { tty: true }], [{ quiet: true }, { tty: true }], [{}, { tty: false }]] as [ProjectFlags, Partial<ProjectDeps>][]) {
       logs.length = 0;
       await run(["status"], flags, over);
-      expect(logs.join("\n")).to.not.include("#####");
+      expect(logs.join("\n")).to.not.include(LOGO[1].trim());
     }
   });
   it("init creates both files, a private key file, and ignores the key file; never overwrites", async () => {

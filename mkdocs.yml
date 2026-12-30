@@ -8,6 +8,8 @@ strict: true
 
 theme:
   name: material
+  logo: assets/activeledger-mark.png
+  favicon: assets/favicon.png
   features:
     - navigation.sections
     - navigation.top
