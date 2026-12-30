@@ -426,11 +426,8 @@ export class NetworkHarness {
   }
 
   /**
-   * Stop every node via `activeledger --stop`, not a raw SIGTERM to the
-   * child handle - a node forks a separate storage subprocess
-   * (selfhost.js) that survives a direct kill of just the main process
-   * (its own SIGTERM handler is a bare process.exit(), which doesn't cascade
-   * to children Node didn't fork itself - see cli.md's --stop gotcha).
+   * Stop every node via `activeledger --stop`, not a raw signal to the
+   * child handle.
    * `--stop` reads each instance's own .PID file (main process +
    * activestorage, written directly by datastore.ts's storePid() - plus
    * activerestore if running) and kills all of them. Also not a
