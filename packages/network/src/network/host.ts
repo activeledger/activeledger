@@ -229,6 +229,8 @@ interface process {
   dispatched?: number;
   finished: boolean;
   responded: boolean;
+  /** Another node sent it here while it waited for its streams, see holdQueued() */
+  elsewhere?: boolean;
   shutdown?: boolean;
   /** Only this node's answer is kept, see voteonly.ts */
   voteOnly?: boolean;
@@ -1086,6 +1088,11 @@ export class Host extends Home {
           this.destroy(entry.$umid, true);
           delete this.processPending[entry.$umid];
         }
+
+        // A client's transaction that waits here for its streams, and is under way at
+        // another node too. Not told by $nodes: an early broadcast has none in it
+        const waiting = internal && this.processPending[entry.$umid];
+        if (waiting && !waiting.pid) waiting.elsewhere = true;
 
         // Broadcasting or Territoriality Mode
         if (entry.$broadcast) {
@@ -3864,7 +3871,9 @@ export class Host extends Home {
   /**
    * hold() for a queued transaction. One that fails is answered and leaves the
    * queue, so the others are still looked at. So does a client's transaction once
-   * its $expire has passed: it holds no lock and no other node has been sent it.
+   * its $expire has passed: it holds no lock and this node has sent it to no other.
+   * Not when another node has sent it here (the client gave it to both): it is under
+   * way there, so it keeps its turn and this node votes on it.
    *
    * @private
    * @param {BusyLockQueue} item
@@ -3872,7 +3881,7 @@ export class Host extends Home {
    */
   private holdQueued(item: BusyLockQueue): boolean {
     try {
-      if (item.expires! <= Date.now()) {
+      if (item.expires! <= Date.now() && !this.processPending[item.entry.$umid]?.elsewhere) {
         const committed = this.committedAsOther(item.entry);
         this.processPending[item.entry.$umid]?.reject({
           status: 100,

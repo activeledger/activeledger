@@ -746,6 +746,39 @@ describe("Host lock queue, release and broadcast (Activeledger)", () => {
       });
     }
 
+    for (const [what, over, sent] of [
+      ["its vote", {}, { $nodes: { peer: { vote: true, commit: false } } }],
+      ["no vote yet", {}, { $nodes: {} }],
+      ["its vote on the ring", { $broadcast: undefined }, { $broadcast: undefined, $nodes: { peer: { vote: true, commit: false } } }],
+    ] as [string, any, any][]) {
+      it(`runs one that another node sends it meanwhile, with ${what}`, async () => {
+        const host = makeHost({
+          neighbourhood: { get: () => ({}), keys: () => ["peer"], checkFirewall: () => true, isMember: () => true },
+        });
+        const e = wants(over);
+        const calls = queue(host, e);
+        await host.pending({ ...e, $origin: "peer", $revs: { $i: {}, $o: {} }, $$noreply: true, ...sent }, "10.0.0.2", true);
+        now += 5000;
+        host.processQueue();
+        expect(calls.rejected).to.have.length(0);
+        expect(host.busyLocksQueue.external).to.have.length(1);
+        Locker.release(stream, "holder");
+        host.handOff([stream]);
+        expect(calls.rejected).to.have.length(0);
+        expect(host.robin.sent.map((m: any) => m.entry.$umid)).to.deep.equal(["b"]);
+      });
+    }
+
+    it("still goes by the date when the client sends it here again", async () => {
+      const host = makeHost();
+      const e = wants();
+      const calls = queue(host, e);
+      await host.pending({ ...e, $$noreply: true }, "me", false);
+      now += 5000;
+      host.processQueue();
+      expect(calls.rejected).to.deep.equal([expired]);
+    });
+
     it("names the id it was committed under, when this node has just committed it as another", () => {
       ActiveOptions.set("build", 51370);
       ActiveOptions.set("security", { transactionIdCheck: "enforce" });
