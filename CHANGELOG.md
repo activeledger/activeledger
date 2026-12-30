@@ -29,6 +29,30 @@
   transaction that enough of the others vote against was answered, and its streams let go, only after 10 seconds. A node
   that did not answer still counts as a possible yes, and so does one whose commit failed. A `$unanimous` transaction is
   measured against every node, so one vote of no is enough.
+- **The processes a node starts end with it, however it ends.** When only the node's main process was killed (`kill -9`,
+  the out-of-memory killer), its storage process and `activerestore` stayed. The next start then ran a second storage
+  process on the same port that could not open the database, and the node still reported ready. The storage process now
+  closes its databases and ends within about five seconds of the main process.
+- **A node starts only once its storage has opened the databases and serves them.** Before, it carried on after two
+  seconds whatever the storage was doing.
+  - If another process has one of the databases open or listens on the storage port, the node waits up to 15 seconds for
+    it, then exits 1 with `Database Not Started` and the reason. It does not stop the other process. This includes a
+    second start in the folder of a running node. Before, a node whose storage port was held by another program could run
+    over its local socket, and requests that do not use the socket went to that program. Give the node a free
+    `db.selfhost.port`.
+  - A ledger database that cannot be opened at all stops the start at once. An events or errors database that is damaged
+    is logged, with its folder, and the node carries on without it as before.
+  - If `db.selfhost.host` is not an address of the machine, the node starts as before and reaches its storage over the
+    local socket, now with a warning. It exits 1 with the reason when there is no socket (`db.selfhost.socket: false`,
+    Windows), or when the storage of another node answers on it.
+
+  See [Troubleshooting](docs/guide/operate/troubleshooting.md#starting-and-stopping).
+
+  **Before you upgrade**, check that nothing else uses the node's storage port (`db.selfhost.port`): stop the node, then
+  see whether anything still listens on it. It can be another program, or a storage process of an earlier run: a node on
+  an earlier release that was killed with `kill -9` or ran out of memory can have left one. The new release does not
+  start beside either. `activeledger stop` may not end such a storage process, as `.PID` can name the newer one. See
+  [Upgrading](docs/guide/operate/upgrading.md#after-5220-check-the-storage-port).
 
 ## [5.22.0] - 2026-12-29
 

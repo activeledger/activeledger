@@ -340,7 +340,7 @@ describe("ActiveDataStore (Activestorage)", () => {
     const url = new ActiveDataStore().launch();
     expect(url).to.equal("http://127.0.0.1:5984");
     expect(spawned).to.have.length(1);
-    expect(spawned[0].cmd).to.equal("node");
+    expect(spawned[0].cmd).to.equal(process.execPath);
     expect(path.basename(spawned[0].args[0])).to.equal("selfhost.js");
     expect(spawned[0].args.slice(1)).to.deep.equal([
       "d",
@@ -348,7 +348,8 @@ describe("ActiveDataStore (Activestorage)", () => {
       "rocksdb",
       "10.0.0.5",
     ]);
-    expect(spawned[0].opts.stdio).to.equal("inherit");
+    // The channel ends the storage process when this one is gone
+    expect(spawned[0].opts.stdio).to.deep.equal(["inherit", "inherit", "inherit", "ipc"]);
     // The storage process inherits the environment and, with nothing set in
     // the config, is not told any LevelDB sizes (it has its own defaults)
     expect(spawned[0].opts.env.ACTIVE_LEVEL_WRITE_BUFFER_MB).to.equal(process.env.ACTIVE_LEVEL_WRITE_BUFFER_MB);
@@ -444,6 +445,74 @@ describe("ActiveDataStore (Activestorage)", () => {
     // The replacement is watched too
     spawned[1].proc.emit("exit", 1, null);
     expect(spawned).to.have.length(3);
+  });
+
+  describe("whenReady", () => {
+    const outcome = (ds: ActiveDataStore) =>
+      Promise.race([
+        ds.whenReady().then(() => "ready", (e: Error) => e.message),
+        new Promise((r) => setTimeout(r, 20, "waiting")),
+      ]);
+    const launched = () => {
+      setDb({ dir: "d", port: 5984 });
+      const ds = new ActiveDataStore();
+      ds.launch();
+      return ds;
+    };
+
+    it("resolves only once the storage process says it is ready", async () => {
+      const ds = launched();
+      expect(await outcome(ds)).to.equal("waiting");
+      spawned[0].proc.emit("message", { storage: "ready" });
+      expect(await outcome(ds)).to.equal("ready");
+    });
+
+    it("rejects with the reason a first start gives, and does not try again", async () => {
+      const ds = launched();
+      spawned[0].proc.emit("message", { storage: "failed", reason: "port in use" });
+      spawned[0].proc.emit("exit", 1, null);
+      expect(await outcome(ds)).to.equal("port in use");
+      expect(spawned).to.have.length(1);
+    });
+
+    it("waits for the replacement of a first process that just died", async () => {
+      const ds = launched();
+      spawned[0].proc.emit("exit", null, "SIGSEGV");
+      expect(spawned).to.have.length(2);
+      expect(await outcome(ds)).to.equal("waiting");
+      spawned[1].proc.emit("message", { storage: "ready" });
+      expect(await outcome(ds)).to.equal("ready");
+    });
+
+    it("rejects with the reason when the process cannot be started at all", async () => {
+      const ds = launched();
+      spawned[0].proc.pid = undefined;
+      spawned[0].proc.emit("error", new Error("spawn EAGAIN"));
+      expect(await outcome(ds)).to.equal("The storage process could not be started: spawn EAGAIN");
+      expect(spawned).to.have.length(1);
+    });
+
+    it("only logs an error of a process that is running", async () => {
+      const ds = launched();
+      spawned[0].proc.emit("error", new Error("kill EPERM"));
+      expect(await outcome(ds)).to.equal("waiting");
+      expect(spawned).to.have.length(1);
+    });
+
+    it("rejects once restarts are used up", async () => {
+      const ds = launched();
+      for (let i = 0; i < 6; i++) spawned[i].proc.emit("exit", 1, null);
+      expect(await outcome(ds)).to.equal("The storage process ended (1 : No Signal)");
+    });
+
+    it("tries again when a replacement cannot start on a node that has been serving", () => {
+      launched();
+      spawned[0].proc.emit("message", { storage: "ready" });
+      spawned[0].proc.emit("exit", null, "SIGKILL");
+      spawned[1].proc.emit("message", { storage: "failed", reason: "locked" });
+      spawned[1].proc.emit("exit", 1, null);
+      expect(spawned).to.have.length(3);
+    });
   });
 
   it("does not restart after SIGTERM", () => {

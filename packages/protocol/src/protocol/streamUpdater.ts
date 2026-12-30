@@ -793,6 +793,9 @@ export class StreamUpdater {
    * Waits (up to `timeoutMs`) for the event rows still being posted. A worker
    * that is about to exit calls this first: an answered transaction must not
    * lose its event row because the node was stopped a moment after answering.
+   *
+   * When the node is gone the storage process serves for PARENT_GONE_MS more
+   * (activestorage, selfhost.ts), which has to stay longer than this default.
    */
   public static async flushEventPosts(timeoutMs = 3000): Promise<void> {
     if (!StreamUpdater.pendingEventPosts.size) return;

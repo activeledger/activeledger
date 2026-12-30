@@ -22,7 +22,7 @@
  */
 //import { ActiveLogger } from "@activeledger/activelogger";
 import { ActiveGZip, clientAddress } from "@activeledger/activeutilities";
-import { App, HttpResponse, TemplatedApp, us_listen_socket, us_listen_socket_close } from "uWebSockets.js";
+import { App, HttpResponse, TemplatedApp, us_listen_socket, us_listen_socket_close, type ListenOptions } from "uWebSockets.js";
 
 export interface IActiveHttpResponse extends HttpResponse { }
 
@@ -239,8 +239,12 @@ export class ActiveHttpd {
    *             every interface, which is the right default for a node's
    *             public transaction port and the wrong one for anything
    *             that expects to be local.
+   * @param exclusive refuse a port another process listens on, rather than
+   *             share it with that process
+   * @returns whether the server is listening. When it is not, listen() can be
+   *             called again.
    */
-  public listen(port: number, log: boolean = false, host?: string) {
+  public listen(port: number, log: boolean = false, host?: string, exclusive: boolean = false): boolean {
     this.compile();
     // Get Local Reference
     let httpd: ActiveHttpd = this;
@@ -380,15 +384,23 @@ export class ActiveHttpd {
     });
 
     // Note: uWebSockets.js uses SO_REUSEPORT by default, which allows multiple instances
-    // to bind to the same port. Instance locking is handled externally.
-    const bound = (token: us_listen_socket) => {
-      this.listenSocket = token;
+    // to bind to the same port, unless exclusive is set.
+    const bound = (token: us_listen_socket | false) => {
+      this.listenSocket = token || null;
     };
+    // LIBUS_LISTEN_EXCLUSIVE_PORT or LIBUS_LISTEN_DEFAULT: the typings give
+    // these an enum name the module does not export
+    const options: ListenOptions = exclusive ? 1 : 0;
 
     host
-      ? this.server.listen(host, port, bound)
-      : this.server.listen(port, bound);
+      ? this.server.listen(host, port, options, bound)
+      : this.server.listen(port, options, bound);
 
+    if (!this.listenSocket) {
+      this.server.close();
+      return false;
+    }
+    return true;
   }
 
 

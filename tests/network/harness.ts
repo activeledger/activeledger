@@ -678,12 +678,14 @@ export class NetworkHarness {
    * process, not the one killNode() already reaped.
    *
    * `codeDir` moves the node to another built checkout (null: this one);
-   * left out, it runs the code it ran before.
+   * left out, it runs the code it ran before. `portInUse` starts it without
+   * waiting for its storage port to be free, for a test of exactly that.
    *
    * @param {number} index
    * @param {string | null} [codeDir]
+   * @param {boolean} [portInUse]
    */
-  public async restartNode(index: number, codeDir?: string | null): Promise<void> {
+  public async restartNode(index: number, codeDir?: string | null, portInUse = false): Promise<void> {
     const node = this.nodes[index];
     if (!node) {
       throw new Error(`No node at index ${index}`);
@@ -691,7 +693,7 @@ export class NetworkHarness {
 
     // A storage process left from before would share the port with the new one
     const freeBy = Date.now() + 10000;
-    while (await isListening(node.storageUrl)) {
+    while (!portInUse && (await isListening(node.storageUrl))) {
       if (Date.now() > freeBy) throw new Error(`Node ${index} cannot be started again, ${node.storageUrl} is still in use`);
       await sleep(100);
     }

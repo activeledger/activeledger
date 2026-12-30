@@ -226,5 +226,7 @@ async function stopAndWait(): Promise<void> {
 }
 
 process.on("SIGTERM", async () => {
+  // While the node is starting, earlyShutdown exits once it has put .PID back
+  if (process.listeners("SIGTERM").includes(CLIHandler.earlyShutdown)) return;
   process.exit();
 });

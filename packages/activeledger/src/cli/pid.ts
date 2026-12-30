@@ -142,12 +142,13 @@ export class PIDHandler {
   }
 
   /**
-   * Reset the PID file, sets all PIDs to 0
+   * Reset the PID file, sets all PIDs to 0, or to the ones given
    *
+   * @param {IPID} [data]
    * @returns {Promise<void>}
    */
-  public async resetPidFile(): Promise<void> {
-    return await this.writePid();
+  public async resetPidFile(data?: IPID): Promise<void> {
+    return await this.writePid(data);
   }
 
   /**
@@ -222,7 +223,7 @@ export enum EPIDChild {
   RESTORE = "activerestore",
 }
 
-interface IPID {
+export interface IPID {
   activeledger: number;
   activestorage: number;
   /** Only in PID files written before 5.0.0, which removed ActiveCore. */
