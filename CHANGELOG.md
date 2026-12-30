@@ -6,6 +6,8 @@
 - **`SIGTERM` shuts a running node down as Ctrl+C does.** `docker stop`, systemd and `activeledger stop` send it, and the
   node exited at once. It now closes its port, gives requests in hand about a second, and ends its storage and restore
   processes. `activeledger restart` waits for the old process to end before it starts the new one.
+  `stop` and `restart` end the node first and its storage after it, and a process that has ended but was not collected by
+  its parent counts as gone.
 
 ## [5.23.0] - 2026-12-30
 

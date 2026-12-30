@@ -167,7 +167,8 @@ export class CLIHandler {
    *
    * @static
    */
-  public static async stop(isRestart?: boolean): Promise<void> {
+  public static async stop(isRestart?: boolean): Promise<boolean> {
+    let ended = true;
     try {
       await CLIHandler.pidHandler.init();
       const pids = await CLIHandler.pidHandler.getPids();
@@ -182,9 +183,16 @@ export class CLIHandler {
         }
       };
 
-      pids.activeledger && pids.activeledger !== 0
-        ? kill(pids.activeledger)
-        : ActiveLogger.warn("No PID for Activeledger process");
+      // The node goes first, and needs its storage until it has. It ends the
+      // storage and restore processes as it goes.
+      if (pids.activeledger && pids.activeledger !== 0) {
+        kill(pids.activeledger);
+        if (pids.activeledger !== process.pid) {
+          ended = await waitForExit(pids.activeledger, Number(ActiveOptions.get<number>("timeout", 30)) || 30);
+        }
+      } else {
+        ActiveLogger.warn("No PID for Activeledger process");
+      }
 
       pids.activestorage && pids.activestorage !== 0
         ? kill(pids.activestorage)
@@ -211,6 +219,8 @@ export class CLIHandler {
         // reset still in flight would overwrite them (and a failed write could not
         // be caught here at all)
         await CLIHandler.pidHandler.resetPidFile();
+        // Still there: `status` and another `stop` must go on finding it
+        if (!ended) await CLIHandler.pidHandler.addPid(EPIDChild.LEDGER, pids.activeledger);
       } catch (error) {
         ActiveLogger.error(error, "Error reseting PID file");
       }
@@ -221,6 +231,7 @@ export class CLIHandler {
     } catch (error) {
       ActiveLogger.error(error, "Error stopping activeledger");
     }
+    return ended;
   }
 
   /**
@@ -232,12 +243,9 @@ export class CLIHandler {
     // A restart is its own process, so nothing has set the version yet
     if (version) CLIHandler.version = version;
     ActiveLogger.info("Restarting");
-    await CLIHandler.pidHandler.init();
-    const running = (await CLIHandler.pidHandler.getPids()).activeledger;
-    await this.stop(true);
-    // It holds its ports until it has shut down
-    if (running && !(await waitForExit(running, Number(ActiveOptions.get<number>("timeout", 30)) || 30))) {
-      ActiveLogger.error(`Process ${running} did not exit in time, the node was not started again`);
+    // The old process holds its ports until it has ended
+    if (!(await this.stop(true))) {
+      ActiveLogger.error("The node did not exit in time, it was not started again");
       process.exit(1);
     }
     await this.start(CLIHandler.version);
@@ -724,7 +732,8 @@ export class CLIHandler {
    */
   private static terminate(
     host: ActiveNetwork.Host,
-    datastore?: ActiveDataStore
+    datastore?: ActiveDataStore,
+    force = true
   ) {
     if (!this.isShuttingDown) {
       ActiveLogger.info("Shut Down Initiated");
@@ -753,7 +762,7 @@ export class CLIHandler {
         })
         .catch(() => undefined);
       host.shutdown();
-    } else {
+    } else if (force) {
       // Pressed again: do not wait for the graceful exit
       ActiveLogger.warn("Shut down forced");
       process.exit(1);
@@ -879,7 +888,8 @@ export class CLIHandler {
         CLIHandler.terminate(host, datastore);
       });
       process.on("SIGTERM", () => {
-        CLIHandler.terminate(host, datastore);
+        // Sent by programs, some more than once: a second one is not a demand
+        CLIHandler.terminate(host, datastore, false);
       });
       process.on("SIGQUIT", () => {
         CLIHandler.terminate(host, datastore);

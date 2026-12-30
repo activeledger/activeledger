@@ -29,9 +29,16 @@ import { validateConfig } from "./configcheck";
 export const alive = (pid: number): boolean => {
   try {
     process.kill(pid, 0);
-    return true;
   } catch {
     return false;
+  }
+  // A process that has ended keeps its pid until its parent collects it, which
+  // some never do (a container's `sleep infinity`). It is not running.
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+    return stat[stat.lastIndexOf(")") + 2] !== "Z";
+  } catch {
+    return true; // No /proc on this system
   }
 };
 

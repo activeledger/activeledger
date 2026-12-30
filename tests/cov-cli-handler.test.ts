@@ -1,4 +1,5 @@
 import * as child from "child_process";
+import { waitForExit } from "../packages/activeledger/src/cli/health";
 import { expect } from "chai";
 import "mocha";
 import * as fs from "fs";
@@ -113,10 +114,56 @@ describe("CLIHandler (in-process)", () => {
   });
 
   describe("stop", () => {
+    it("counts a process that ended and was not collected as gone", async function () {
+      if (process.platform !== "linux") this.skip();
+      // The shell starts a child that ends, then becomes a sleep that never collects it
+      const parent = child.spawn("sh", ["-c", "sleep 0.2 & echo $!; exec sleep 30"]);
+      const pid = Number(await new Promise((r) => parent.stdout!.once("data", r)));
+      try {
+        await new Promise((r) => setTimeout(r, 500));
+        expect(() => process.kill(pid, 0)).to.not.throw();
+        expect(await waitForExit(pid, 1)).to.equal(true);
+      } finally {
+        parent.kill("SIGKILL");
+      }
+    });
+
+    const running = (script = "setInterval(() => {}, 1000)") => child.spawn(process.execPath, ["-e", script]);
+
+    it("ends the storage only once the node has ended", async () => {
+      const node = running();
+      const storage = running();
+      const order: string[] = [];
+      const both = Promise.all(
+        [["node", node], ["storage", storage]].map(
+          ([name, proc]: any) => new Promise((r) => proc.on("exit", () => r(order.push(name))))
+        )
+      );
+      fs.writeFileSync(".PID", JSON.stringify({ activeledger: node.pid, activestorage: storage.pid, activerestore: 0 }));
+      expect(await CLIHandler.stop(true)).to.equal(true);
+      await both;
+      expect(order).to.deep.equal(["node", "storage"]);
+    });
+
+    it("keeps naming a node that did not exit in time, and says so", async () => {
+      const node = running("process.on('SIGTERM',()=>{});console.log(1);setInterval(()=>{},1000)");
+      await new Promise((r) => node.stdout!.once("data", r));
+      setOptions({ timeout: 0.3 });
+      fs.writeFileSync(".PID", JSON.stringify({ activeledger: node.pid, activestorage: 0, activerestore: 0 }));
+      try {
+        expect(await CLIHandler.stop(true)).to.equal(false);
+        expect(readJson(".PID").activeledger).to.equal(node.pid);
+      } finally {
+        node.kill("SIGKILL");
+      }
+    });
+
     const writePids = (p: any) => fs.writeFileSync(".PID", JSON.stringify(p));
     const killRecorder = (failWith?: Record<number, string>) => {
       const killed: number[] = [];
-      patch(process, "kill", (pid: number) => {
+      patch(process, "kill", (pid: number, signal?: number) => {
+        // Asked whether it is still there: it is not
+        if (signal === 0) throw new Error("gone");
         killed.push(pid);
         if (failWith && failWith[pid]) {
           const e: any = new Error("kill");
@@ -235,32 +282,11 @@ describe("CLIHandler (in-process)", () => {
   });
 
   describe("restart", () => {
-    beforeEach(() => {
-      patch(C.pidHandler, "init", async () => undefined);
-      patch(C.pidHandler, "getPids", async () => ({ activeledger: 0 }));
-    });
-
-    it("starts only once the process it stopped has ended", async () => {
-      const old = child.spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"]);
-      let ended = false;
-      old.on("exit", () => (ended = true));
-      patch(C.pidHandler, "getPids", async () => ({ activeledger: old.pid }));
-      patch(CLIHandler, "stop", async () => {
-        setTimeout(() => old.kill("SIGKILL"), 200);
-      });
-      let endedAtStart: boolean | undefined;
-      patch(CLIHandler, "start", async () => {
-        endedAtStart = ended;
-      });
-      patch(C.statsHandler, "updateRestartCount", async () => undefined);
-      await CLIHandler.restart();
-      expect(endedAtStart).to.equal(true);
-    });
-
     it("stops (marking it a restart), starts with the version, then counts the restart", async () => {
       const calls: any[] = [];
       patch(CLIHandler, "stop", async (isRestart?: boolean) => {
         calls.push(["stop", isRestart]);
+        return true;
       });
       patch(CLIHandler, "start", async (v: string) => {
         calls.push(["start", v]);
@@ -280,7 +306,7 @@ describe("CLIHandler (in-process)", () => {
     it("keeps the version already set when none is passed", async () => {
       C.version = "1.2.3";
       const started: any[] = [];
-      patch(CLIHandler, "stop", async () => undefined);
+      patch(CLIHandler, "stop", async () => true);
       patch(CLIHandler, "start", async (v: string) => {
         started.push(v);
       });
