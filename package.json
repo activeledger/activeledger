@@ -99,7 +99,8 @@
   },
   "overrides": {
     "mocha": {
-      "minimatch": "^11.0.9"
+      "minimatch": "^11.0.31",
+      "glob": "^14.0.6"
     }
   }
 }
