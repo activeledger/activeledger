@@ -975,8 +975,7 @@ import type { IStorageStartMessage } from "./datastore";
       await untilFree(() => openDatabase(name));
     }
 
-    // Set when the port cannot be had: in use all this time, or the address
-    // itself is the problem, which waiting does not change
+    // Set when the address itself is the problem, which waiting does not change
     let notListening: string | undefined;
     const listen = () => http.listen(parseInt(PORT), false, BIND_HOST, true);
     await untilFree(async () => {
@@ -990,17 +989,16 @@ import type { IStorageStartMessage } from "./datastore";
       notListening = `Cannot listen on ${BIND_HOST}:${PORT} (db.selfhost.host and port): ${code || "the address cannot be used"}`;
       return undefined;
     }).catch((e: Error) => {
-      notListening = e.message;
+      // Not over the local socket alone: what does not go over the socket
+      // would go to that other process
+      throw new Error(`${e.message}. Give this node's storage a free port (db.selfhost.port), or stop that process`);
     });
 
     // Never take the socket of another node, which would then write to this
     // one's databases. A previous run may be about to let go of it.
-    if (notListening) {
-      const inUse = await socketInUse();
-      if (inUse) throw new Error(`${notListening}, and ${inUse}`);
-    } else {
-      await untilFree(socketInUse);
-    }
+    await untilFree(socketInUse).catch((e: Error) => {
+      throw new Error(notListening ? `${notListening}, and ${e.message}` : e.message);
+    });
 
     // Local socket for this node's own processes (db.selfhost.socket). The same
     // routes, without HTTP. The path comes from the node that launched us.
@@ -1013,7 +1011,7 @@ import type { IStorageStartMessage } from "./datastore";
       }
       ActiveLogger.warn(
         `${notListening}. The node reaches its storage over the local socket; nothing else can. ` +
-          `Give db.selfhost a port of its own and a host that is an address of this machine, such as 127.0.0.1, and restart`
+          `Set db.selfhost.host to an address of this machine, such as 127.0.0.1, and restart`
       );
     }
     await tellNode({ storage: "ready" });

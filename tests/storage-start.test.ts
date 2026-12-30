@@ -185,25 +185,35 @@ describe("Storage process start with its data or port in use (Activestorage)", f
     }
   });
 
-  it("serves over the local socket when another program keeps the port", async function () {
+  it("does not start while another program keeps the port, with a local socket either", async function () {
     if (process.platform === "win32") this.skip();
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "activeledger-start-"));
     fs.mkdirSync(path.join(dir, "data"));
-    const program = net.createServer();
+    let connections = 0;
+    const program = net.createServer((client) => {
+      connections++;
+      client.destroy();
+    });
     await new Promise<void>((r) => program.listen(0, "127.0.0.1", r));
     try {
       const socket = path.join(dir, "run", "ds.sock");
       const port = (program.address() as net.AddressInfo).port;
+      const began = Date.now();
       const store = launchStorage(dir, port, { ACTIVE_STORAGE_SOCKET: socket });
-      await sleep(5000);
-      expect(store.messages, "waits for the port first").to.deep.equal([]);
-      expect(await until(() => store.messages.length > 0, 20000), store.output()).to.equal(true);
-      expect(store.messages).to.deep.equal([{ storage: "ready" }]);
-      expect(store.output()).to.contain("the port is in use by another process").and.contain("over the local socket");
-      expect(await overSocket(socket)).to.equal(200);
+      expect(await store.exit).to.deep.equal({ code: 1, signal: null });
+      expect(Date.now() - began, "waits for the port first").to.be.greaterThan(14000);
+      expect(store.messages).to.deep.equal([
+        {
+          storage: "failed",
+          reason:
+            `Cannot listen on 127.0.0.1:${port}, the port is in use by another process. ` +
+            "Give this node's storage a free port (db.selfhost.port), or stop that process",
+        },
+      ]);
+      expect(fs.existsSync(socket)).to.equal(false);
+      expect(connections).to.equal(0);
     } finally {
       program.close();
-      for (const proc of launched.splice(0)) proc.kill("SIGKILL");
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
@@ -222,13 +232,20 @@ describe("Storage process start with its data or port in use (Activestorage)", f
       const first = launchStorage(dirs[0], port, env);
       expect(await until(() => first.messages.length > 0), first.output()).to.equal(true);
       const file = fs.lstatSync(socket).ino;
-      // Its port in use, and a free port
-      const samePort = launchStorage(dirs[1], port, env);
-      const otherPort = launchStorage(dirs[2], await freePort(), env);
-      for (const store of [samePort, otherPort]) {
+      // With a port to listen on, and with a host it cannot
+      const began = Date.now();
+      const free = await freePort();
+      const listening = launchStorage(dirs[1], free, env);
+      const elsewhere = launchStorage(dirs[2], port, env, "203.0.113.1");
+      const inUse = `another storage process answers on the local socket ${socket}`;
+      for (const store of [listening, elsewhere]) {
         expect(await store.exit).to.deep.equal({ code: 1, signal: null });
-        expect(store.messages[0].reason).to.contain(`another storage process answers on the local socket ${socket}`);
       }
+      expect(Date.now() - began, "waits for the socket first").to.be.greaterThan(14000);
+      expect(listening.messages[0].reason).to.equal(inUse);
+      expect(elsewhere.messages[0].reason).to.equal(
+        `Cannot listen on 203.0.113.1:${port} (db.selfhost.host and port): EADDRNOTAVAIL, and ${inUse}`
+      );
       expect(fs.lstatSync(socket).ino).to.equal(file);
       expect(await overSocket(socket)).to.equal(200);
     } finally {

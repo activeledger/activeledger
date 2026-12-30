@@ -11,9 +11,10 @@
  *     start, does not stop that process, and `stop` still finds it.
  *  4. A second start in the folder of a running node exits 1 and leaves the
  *     running node as it was.
- *
- *  5. With a db.selfhost.host that is not this machine's address, another
- *     program on its storage port, or a damaged events database, it starts and commits as before, and logs what is wrong.
+ *  5. With a db.selfhost.host that is not this machine's address, or a damaged
+ *     events database, it starts and commits as before, and logs what is wrong.
+ *  6. With another program on its storage port it exits 1 with the reason, and
+ *     starts once the port is free.
  *
  * Run via `npm run test:network:node-killed`.
  */
@@ -147,9 +148,9 @@ async function main(): Promise<boolean> {
     await commits(node(), "and a transaction commits through it");
 
     /** Restarts the node and returns what it logged */
-    const restarted = async (portInUse = false): Promise<string> => {
+    const restarted = async (): Promise<string> => {
       const from = fs.statSync(node().logPath).size;
-      await harness.restartNode(index, undefined, portInUse);
+      await harness.restartNode(index);
       return fs.readFileSync(node().logPath).subarray(from).toString();
     };
     report.phase("An address that is not this machine's in db.selfhost.host");
@@ -172,13 +173,17 @@ async function main(): Promise<boolean> {
       program.listen(node().storagePort, "127.0.0.1", resolve);
     });
     try {
-      const portTaken = await restarted(true);
-      check(/the port is in use by another process.*over the local socket/.test(portTaken), "the node starts and warns of it");
-      await commits(node(), "and a transaction commits through it");
-      await harness.killNode(index);
+      const from = fs.statSync(node().logPath).size;
+      const portTaken = await harness.restartNode(index, undefined, true).then(() => "", (e: Error) => e.message);
+      check(/exited early on restart \(code 1\)/.test(portTaken), `the node exits 1 rather than report ready (${portTaken || "it was ready"})`);
+      const said = fs.readFileSync(node().logPath).subarray(from).toString();
+      check(/Database Not Started - .*the port is in use by another process.*free port \(db\.selfhost\.port\)/.test(said), "and says to give it a free port");
     } finally {
-      program.close();
+      await new Promise((resolve) => program.close(resolve));
     }
+    await restarted();
+    await commits(node(), "with the port free it starts, and a transaction commits through it");
+    await harness.killNode(index);
 
     report.phase("A damaged events database");
     const folder = path.join(node().dataDir, config.db.selfhost.dir || ".ds", "activeledgerevents");
