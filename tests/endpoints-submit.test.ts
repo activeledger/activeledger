@@ -645,6 +645,17 @@ describe("Endpoints transaction submission (Activeledger)", () => {
           });
         }
 
+        it(`${mode}: answers one whose date passed while it waited for its streams, and lets go of it`, async () => {
+          const body = expiring(5000, over);
+          const error = `Transaction Expired : ${body.$tx.$expire}`;
+          const { host, pendingCalls, released, resent } = makeHost({ replies: [() => Promise.reject({ status: 100, error }), committed] }, hostOver);
+          const reply = await Endpoints.ExternalInitalise(host, body, "1.2.3.4", db());
+          expect(pendingCalls).to.have.length(1);
+          expect([...new Set(released.map((r) => r[0]))]).to.deep.equal([pendingCalls[0].entry.$umid]);
+          expect(resent).to.have.length(0);
+          expect(reply).to.deep.equal(failure(error));
+        });
+
         it(`${mode}: does not start it when the date passes while the node is checking it`, async () => {
           const { host, pendingCalls } = makeHost({ replies: [committed] }, { ...hostOver, resentAs: later(100, async () => undefined) });
           const reply = await Endpoints.ExternalInitalise(host, expiring(80, over), "1.2.3.4", db());

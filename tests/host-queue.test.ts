@@ -650,6 +650,114 @@ describe("Host lock queue, release and broadcast (Activeledger)", () => {
     });
   });
 
+  describe("$tx.$expire of a queued transaction", () => {
+    const realNow = Date.now;
+    const DATE = "2030-01-01T00:00:00.000Z";
+    let now: number;
+    beforeEach(() => {
+      now = Date.parse(DATE) - 5000;
+      Date.now = () => now;
+      claimed.push("holder", "b");
+    });
+    afterEach(() => {
+      Date.now = realNow;
+      ActiveOptions.set("build", 0);
+      ActiveOptions.set("security", {});
+    });
+
+    const stream = S("shared");
+    const wants = (over: any = {}, $expire: any = DATE) =>
+      entry("b", { $origin: "me", $broadcast: true, $tx: { $expire, $i: { [stream]: {} }, $o: {} }, ...over });
+    const queue = (host: any, e: any) => {
+      const calls = addPending(host, e);
+      Locker.hold(stream, "holder");
+      expect(host.hold(e)).to.equal(false);
+      return calls;
+    };
+    const expired = { status: 100, error: `Transaction Expired : ${DATE}` };
+
+    for (const [mode, over] of [
+      ["broadcast", {}],
+      ["territorial", { $broadcast: undefined, $territoriality: "t" }],
+      ["leader", { $leaderOk: true }],
+    ] as [string, any][]) {
+      it(`${mode}: answers it at the date without running or sending it, and lets go of it`, () => {
+        const sent: any[] = [];
+        const host = makeHost({ broadcast: (...a: any[]) => sent.push(a) });
+        const calls = queue(host, wants(over));
+        now += 5000;
+        Locker.release(stream, "holder");
+        host.processQueue();
+        expect(calls.rejected).to.deep.equal([expired]);
+        expect(host.robin.sent).to.have.length(0);
+        expect(sent).to.have.length(0);
+        expect(host.busyLocksQueue.external).to.have.length(0);
+        expect(host.queuedStreams.has(stream)).to.equal(false);
+        expect(Locker.has(stream)).to.equal(false);
+      });
+    }
+
+    it("answers it while another transaction still holds the stream, which keeps its lock", () => {
+      const host = makeHost();
+      const calls = queue(host, wants());
+      now += 5000;
+      host.processQueue();
+      expect(calls.rejected).to.deep.equal([expired]);
+      host.release("b", host.processPending.b.entry);
+      expect(Locker.holder(stream)).to.equal("holder");
+    });
+
+    it("is answered when the stream is handed to it, and the next one gets the stream", () => {
+      const immediates: (() => void)[] = [];
+      (global as any).setImmediate = (fn: () => void) => immediates.push(fn);
+      const host = makeHost();
+      claimed.push("c");
+      const calls = queue(host, wants());
+      const next = entry("c", { $origin: "me", $tx: { $i: { [stream]: {} }, $o: {} } });
+      addPending(host, next);
+      host.hold(next);
+      now += 5000;
+      Locker.release(stream, "holder");
+      host.handOff([stream]);
+      expect(calls.rejected).to.deep.equal([expired]);
+      // As the endpoint does with every submission that failed
+      host.release("b", host.processPending.b.entry);
+      immediates.forEach((fn) => fn());
+      expect(host.robin.sent.map((m: any) => m.entry.$umid)).to.deep.equal(["c"]);
+    });
+
+    for (const [what, over, $expire, after] of [
+      ["before the date", {}, DATE, 4999],
+      ["without an $expire", {}, undefined, 6000],
+      ["with an $expire in milliseconds that is ahead", {}, Date.parse(DATE) + 9000, 6000],
+      ["another node sent", { $origin: "peer", $revs: { $i: {}, $o: {} } }, DATE, 6000],
+      ["another node sent without $revs", { $origin: "peer" }, DATE, 6000],
+    ] as [string, any, any, number][]) {
+      it(`runs one ${what}`, () => {
+        const host = makeHost();
+        const e = wants(over);
+        e.$tx.$expire = $expire;
+        const calls = queue(host, e);
+        now += after;
+        Locker.release(stream, "holder");
+        host.processQueue();
+        expect(calls.rejected).to.have.length(0);
+        expect(host.robin.sent).to.have.length(1);
+      });
+    }
+
+    it("names the id it was committed under, when this node has just committed it as another", () => {
+      ActiveOptions.set("build", 51370);
+      ActiveOptions.set("security", { transactionIdCheck: "enforce" });
+      const host = makeHost();
+      const calls = queue(host, wants());
+      host.recentCommits.short.note("b", "other", Infinity);
+      now += 5000;
+      host.processQueue();
+      expect(calls.rejected).to.deep.equal([{ status: 100, error: "Transaction Exists : other" }]);
+    });
+  });
+
   describe("handOff", () => {
     const onStream = (umid: string, streams: string[], over: any = {}) =>
       entry(umid, { $tx: { $i: Object.fromEntries(streams.map((x) => [x, {}])), $o: {} }, ...over });

@@ -284,6 +284,8 @@ interface BusyLockQueue {
   retry: number;
   /** When this first failed to get its locks - see hold()'s give-up test. */
   queuedAt: number;
+  /** For a client's transaction on its entry node: its $expire (ms), after which it is not started */
+  expires?: number;
 }
 
 /**
@@ -1482,11 +1484,8 @@ export class Host extends Home {
    * @returns {boolean} true when it was answered here
    */
   private committedMeanwhile(v: ActiveDefinitions.LedgerEntry): boolean {
-    const first = v.$replaces ?? v.$umid;
-    const id = this.recentCommits.long.get(first) ?? this.recentCommits.short.get(first);
-    if (!id || id === v.$umid) return false;
-    const mode = idCheckMode(ActiveOptions.get<number>("build", 0), ActiveOptions.get<any>("security", {}));
-    if (!mode || !this.idRefusal(v, mode, `it was committed as ${id}`)) return false;
+    const id = this.committedAsOther(v);
+    if (!id) return false;
 
     const streams = v.$$labelOrKey || [];
     Locker.release(streams, v.$umid);
@@ -1505,6 +1504,15 @@ export class Host extends Home {
       void this.passOn(pending.entry, no).then((data) => pending.resolve({ status: 200, data }));
     }
     return true;
+  }
+
+  /** The other id this node has just committed a transaction under, when it is to be refused for that */
+  private committedAsOther(v: ActiveDefinitions.LedgerEntry): string | undefined {
+    const first = v.$replaces ?? v.$umid;
+    const id = this.recentCommits.long.get(first) ?? this.recentCommits.short.get(first);
+    if (!id || id === v.$umid) return undefined;
+    const mode = idCheckMode(ActiveOptions.get<number>("build", 0), ActiveOptions.get<any>("security", {}));
+    return mode && this.idRefusal(v, mode, `it was committed as ${id}`) ? id : undefined;
   }
 
   /** Peers already reported for a PROXY header that was not used */
@@ -3186,6 +3194,8 @@ export class Host extends Home {
             entry: v,
             retry: 1,
             queuedAt: Date.now(),
+            // Only the entry node goes by the date. One another node sent is under way there
+            expires: !v.$revs && v.$origin === this.reference ? Host.expireMs(v.$tx.$expire) : undefined,
           });
         } else {
           // Detect internal transaction read below for more information
@@ -3853,7 +3863,8 @@ export class Host extends Home {
 
   /**
    * hold() for a queued transaction. One that fails is answered and leaves the
-   * queue, so the others are still looked at.
+   * queue, so the others are still looked at. So does a client's transaction once
+   * its $expire has passed: it holds no lock and no other node has been sent it.
    *
    * @private
    * @param {BusyLockQueue} item
@@ -3861,6 +3872,14 @@ export class Host extends Home {
    */
   private holdQueued(item: BusyLockQueue): boolean {
     try {
+      if (item.expires! <= Date.now()) {
+        const committed = this.committedAsOther(item.entry);
+        this.processPending[item.entry.$umid]?.reject({
+          status: 100,
+          error: committed ? `Transaction Exists : ${committed}` : `Transaction Expired : ${item.entry.$tx.$expire}`,
+        });
+        return true;
+      }
       return this.hold(item.entry, item.retry++, item.queuedAt);
     } catch (error) {
       const umid = item.entry.$umid;

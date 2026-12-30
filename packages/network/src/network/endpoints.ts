@@ -822,6 +822,7 @@ export class Endpoints {
               before?: ActiveDefinitions.LedgerResponse
             ) => {
               // Every attempt, the first and each one after it, starts before $expire
+              // (and one that waits for its streams here has them before it, Host.holdQueued)
               if (initTx.$tx.$expire && new Date(initTx.$tx.$expire) <= new Date()) {
                 return resolve(this.successfulFailure(`Transaction Expired : ${initTx.$tx.$expire}`));
               }

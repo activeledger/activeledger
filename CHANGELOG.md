@@ -8,6 +8,10 @@
 - **The command line banner follows it:** the program's name in lower case, with two lines coming down to run under it.
   It is two rows taller. `--quiet`, `--json` and `NO_COLOR` (`NO_BANNER` for the
   `project` commands) leave it out as before.
+- **A transaction still waiting for a busy stream at its `$tx.$expire` is not started.** The node it was sent to answers
+  `Transaction Expired` and does not run it or send it to the other nodes. Before, it could still get the stream, and
+  commit, after the date. One that the node is already running at the date can still commit, as before. Transactions
+  without `$expire` are handled as before.
 
 ### Fixed
 - **`SIGTERM` shuts a running node down as Ctrl+C does.** `docker stop`, systemd and `activeledger stop` send it, and the
