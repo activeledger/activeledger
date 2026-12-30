@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [5.23.0] - 2026-12-30
+
 ### Added
 - **A transaction is usually answered within about 19 seconds when too few nodes are up for consensus**, not 73. Once a
   node has reached fewer nodes than consensus needs for `tooFewNodesSeconds` (15 by default), it refuses transactions
