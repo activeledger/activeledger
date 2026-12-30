@@ -1,3 +1,4 @@
+import * as child from "child_process";
 import { expect } from "chai";
 import "mocha";
 import * as fs from "fs";
@@ -234,6 +235,28 @@ describe("CLIHandler (in-process)", () => {
   });
 
   describe("restart", () => {
+    beforeEach(() => {
+      patch(C.pidHandler, "init", async () => undefined);
+      patch(C.pidHandler, "getPids", async () => ({ activeledger: 0 }));
+    });
+
+    it("starts only once the process it stopped has ended", async () => {
+      const old = child.spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"]);
+      let ended = false;
+      old.on("exit", () => (ended = true));
+      patch(C.pidHandler, "getPids", async () => ({ activeledger: old.pid }));
+      patch(CLIHandler, "stop", async () => {
+        setTimeout(() => old.kill("SIGKILL"), 200);
+      });
+      let endedAtStart: boolean | undefined;
+      patch(CLIHandler, "start", async () => {
+        endedAtStart = ended;
+      });
+      patch(C.statsHandler, "updateRestartCount", async () => undefined);
+      await CLIHandler.restart();
+      expect(endedAtStart).to.equal(true);
+    });
+
     it("stops (marking it a restart), starts with the version, then counts the restart", async () => {
       const calls: any[] = [];
       patch(CLIHandler, "stop", async (isRestart?: boolean) => {

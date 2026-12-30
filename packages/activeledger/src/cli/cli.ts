@@ -38,7 +38,7 @@ import {
 import { TestnetHandler } from "./testnet";
 import { Startup } from "./startup";
 import { PIDHandler, EPIDChild, IPID } from "./pid";
-import { alive } from "./health";
+import { alive, waitForExit } from "./health";
 import { StatsHandler } from "./stats";
 import {
   CONTRACTS_PACKAGE,
@@ -232,7 +232,14 @@ export class CLIHandler {
     // A restart is its own process, so nothing has set the version yet
     if (version) CLIHandler.version = version;
     ActiveLogger.info("Restarting");
+    await CLIHandler.pidHandler.init();
+    const running = (await CLIHandler.pidHandler.getPids()).activeledger;
     await this.stop(true);
+    // It holds its ports until it has shut down
+    if (running && !(await waitForExit(running, Number(ActiveOptions.get<number>("timeout", 30)) || 30))) {
+      ActiveLogger.error(`Process ${running} did not exit in time, the node was not started again`);
+      process.exit(1);
+    }
     await this.start(CLIHandler.version);
     await CLIHandler.statsHandler.updateRestartCount(auto);
     ActiveLogger.info("Restart complete");

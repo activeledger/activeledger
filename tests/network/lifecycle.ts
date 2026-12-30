@@ -6,7 +6,9 @@
  *  - `--merge` with one file says what it needs instead of crashing
  *  - `activerestore --full` is a job: it ends, with a failing code when it
  *    cannot do its work
- *  - Ctrl+C ends the node and the database and restore processes with it
+ *  - Ctrl+C ends the node and the database and restore processes with it, and
+ *    SIGTERM does the same
+ *  - `restart` over a running node leaves one node, ready
  *
  * Run via `npm run test:network:lifecycle`.
  */
@@ -137,6 +139,47 @@ async function main(): Promise<boolean> {
     check(workers.length > 0 && (await settle(() => workers.every((w) => !alive(w)), 30)), "and its workers with it");
     const stop = run(["stop"]);
     check(!/ESRCH/.test(stop.stdout + stop.stderr), "a stop afterwards does not report an error");
+
+    /** Starts the node in this folder and waits for it to be ready */
+    const startReady = async () => {
+      const child = spawn(process.execPath, [ledger], { cwd: dir, stdio: ["ignore", "pipe", "pipe"] });
+      const said = { text: "", code: undefined as number | string | null | undefined };
+      child.stdout.on("data", (d) => (said.text += d));
+      child.stderr.on("data", (d) => (said.text += d));
+      child.on("exit", (code, signal) => (said.code = code ?? signal));
+      const up = await settle(() => /"ready":\s*true/.test(run(["status", "--json"], 20000).stdout), 150);
+      check(up, "the node is ready");
+      return { child, said };
+    };
+
+    report.phase("SIGTERM to a running node (docker stop, systemd)");
+    {
+      const { child, said } = await startReady();
+      const kids = pids();
+      child.kill("SIGTERM");
+      check(await settle(() => said.code !== undefined, 60), "the node ends");
+      check(said.code === 0, `with exit code 0 (${said.code})`);
+      check(/Shut Down Initiated/.test(said.text) && /Stopping HTTP Server/.test(said.text), "after shutting down as on Ctrl+C");
+      check(await settle(() => !alive(kids.activestorage), 30), "and the database with it");
+      check(await settle(() => !alive(kids.activerestore), 30), "and the restore engine with it");
+    }
+
+    report.phase("restart while the node is running");
+    {
+      const { said } = await startReady();
+      const old = pids();
+      const again = spawn(process.execPath, [ledger, "restart"], { cwd: dir, stdio: "ignore" });
+      check(await settle(() => said.code !== undefined, 60), "the running node ends");
+      check(
+        await settle(() => pids().activeledger === again.pid && /"ready":\s*true/.test(run(["status", "--json"], 20000).stdout), 150),
+        "and the new one is ready"
+      );
+      check(![old.activestorage, old.activerestore].some(alive), "nothing of the old one is left");
+      const now = pids();
+      again.kill("SIGINT");
+      await settle(() => !alive(now.activeledger), 60);
+      await settle(() => !alive(now.activestorage), 30);
+    }
 
     report.phase("activerestore --full with the node's database not running");
     // A node that was set up but never started has no database running
