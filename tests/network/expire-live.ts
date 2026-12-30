@@ -1,13 +1,16 @@
 /**
  * Live check of $tx.$expire while many writers meet on one stream: a node starts
- * no attempt at a transaction after its date, so once the attempts under way at
- * the date have had their time nothing more is written, and every client has its
- * answer. For broadcast and for territorial transactions:
+ * no attempt at a transaction after its date, and one still waiting for the stream
+ * on the node it was sent to is not started either. So once the attempts the other
+ * nodes had at the date have had their time the network commits nothing more, and
+ * every client has its answer. For broadcast and for territorial transactions:
  *  - the stream has no more new revisions than there were transactions (how many
  *    commit before the date varies, and with this many writers can be none);
  *  - transactions still waiting for the stream are told `Transaction Expired`;
- *  - no revision is added to the stream later than the time allowed per node;
- *  - every node ends on the same revision;
+ *  - no node takes the stream to a new revision later than the time allowed. A node
+ *    that copies a revision others already have is not a new one;
+ *  - every node ends on the same revision, given the time a node that gave up
+ *    waiting takes to copy what the others committed;
  *  - a new transaction on the stream then commits.
  *
  *   npm run test:network:expire
@@ -16,12 +19,18 @@ import { hotTransaction, setupWorkload, sleep, timedSubmit, withNetwork } from "
 import { requestJson, storageGet } from "./http";
 
 const NODES = 4;
-// An attempt under way at the date can wait about 7 seconds for the stream: at every node at once
-// when it is broadcast, at each node in turn when it is territorial. Some to spare on top.
+// A node gives up on a stream after 7 seconds, and looks at that at least every 2 seconds
+const WAIT = 9_000;
+// The entry node can ask the others for 3 seconds before it answers. Some to spare on top.
+const ANSWER = 3_000 + 2_000;
+// The entry node has the stream when an attempt is under way at the date. The others can still wait
+// for it: all at once when it is broadcast, each in turn when it is territorial.
 const MODES = [
-  { mode: "broadcast", ttl: 10_000, copies: 4, allowed: 7_000 + 5_000 },
-  { mode: "territorial", ttl: 25_000, copies: 1, allowed: NODES * 7_000 + 5_000 },
+  { mode: "broadcast", ttl: 10_000, copies: 4, allowed: WAIT + ANSWER },
+  { mode: "territorial", ttl: 25_000, copies: 1, allowed: (NODES - 1) * WAIT + ANSWER },
 ];
+// The last time a node that gave up looks at what the others committed (GIVEN_UP_DELAYS), and some to spare
+const REPAIR = 30_000 + 5_000;
 
 withNetwork({ nodeCount: NODES, basePort: 5790, readyTimeoutMs: 60000 }, async (_h, nodes) => {
   let failures = 0;
@@ -39,7 +48,17 @@ withNetwork({ nodeCount: NODES, basePort: 5790, readyTimeoutMs: 60000 }, async (
     const mine = Array.from({ length: streams }, (_, s) => m * streams + s);
     const position = async (node: number, s: number) =>
       parseInt((await storageGet(nodes[node].storageUrl, w.identities[s].streamId))._rev, 10);
-    const total = async () => (await Promise.all(mine.map((s) => position(0, s)))).reduce((a, b) => a + b, 0);
+    // The furthest any node is on each stream
+    const total = async () =>
+      (await Promise.all(mine.map(async (s) => Math.max(...(await Promise.all(nodes.map((_, n) => position(n, s)))))))).reduce((a, b) => a + b, 0);
+    const notTheSame = async () => {
+      const apart: number[] = [];
+      for (const s of mine) {
+        const revs = await Promise.all(nodes.map(async (n) => (await storageGet(n.storageUrl, w.identities[s].streamId))._rev));
+        if (new Set(revs).size !== 1) apart.push(s);
+      }
+      return apart;
+    };
 
     const before = await total();
     const expire = Date.now() + ttl;
@@ -61,6 +80,11 @@ withNetwork({ nodeCount: NODES, basePort: 5790, readyTimeoutMs: 60000 }, async (
     const atLimit = await total();
     const replies = await answers;
     await sleep(8000);
+    let apart = await notTheSame();
+    while (apart.length && Date.now() < expire + allowed + REPAIR) {
+      await sleep(1000);
+      apart = await notTheSame();
+    }
     const final = await total();
 
     const committed = replies.filter((r) => r.$summary?.commit > 0).length;
@@ -68,13 +92,8 @@ withNetwork({ nodeCount: NODES, basePort: 5790, readyTimeoutMs: 60000 }, async (
     console.log(`  ${replies.length} sent, ${committed} told committed, ${expired} told expired, ${final - before} revisions, last answer ${((answered - expire) / 1000).toFixed(1)} s after the date`);
     check(final - before <= replies.length, "no more revisions than transactions");
     check(expired > 0, "some transactions were told they had expired");
-    check(final === atLimit, `nothing was written later than ${allowed / 1000} s after the date (${final - atLimit})`);
+    check(final === atLimit, `nothing new was committed later than ${allowed / 1000} s after the date (${final - atLimit})`);
     check(answered - expire <= allowed, "every client was answered by then");
-    const apart: number[] = [];
-    for (const s of mine) {
-      const revs = await Promise.all(nodes.map(async (n) => (await storageGet(n.storageUrl, w.identities[s].streamId))._rev));
-      if (new Set(revs).size !== 1) apart.push(s);
-    }
     check(!apart.length, `every node is on the same revision of each stream${apart.length ? ` (not ${apart})` : ""}`);
     const next = await timedSubmit(nodes[0].baseUrl, hotTransaction(w, mine[0], `${mode}-after`, false));
     check(next.committed, `a new transaction commits afterwards${next.committed ? "" : `: ${next.reason}`}`);
