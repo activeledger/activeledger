@@ -48,6 +48,8 @@ header > .brand { flex: 0 4 auto; min-width: 72px; }
 /* The name gives way before a short status does */
 @media (max-width: 900px) { header #pill { flex-shrink: 0; max-width: 30vw; } }
 /* The Activeledger mark (logo.png), as published */
+.wordmark { height: 1.15em; width: auto; flex: none; align-self: center; overflow: visible; color: var(--ink); margin-right: .35em; }
+.wordmark .wm-b { fill: var(--accent); }
 .logo { width: 26px; height: 26px; object-fit: contain; display: inline-block; flex: none; }
 .login-mark { display: block; width: 48px; height: 48px; object-fit: contain; margin: 16px 0 0; }
 .grow { flex: 1; }

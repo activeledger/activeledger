@@ -84,6 +84,7 @@ const UI_FILES: Record<string, string> = {
   "/audithead.js": "audithead.js",
   "/app.css": "app.css",
   "/logo.png": "logo.png",
+  "/favicon.png": "favicon.png",
 };
 const UI_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",

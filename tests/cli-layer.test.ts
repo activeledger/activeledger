@@ -28,6 +28,9 @@ const program: CliProgram = {
 
 const tty = { isTTY: true, noColor: false, random: () => 0.5 };
 
+// The second row of the ramp in the banner
+const RAMP = " \\ \\ ";
+
 describe("Shared CLI layer (options)", () => {
   it("defaults to start with no arguments", () => {
     expect(parseCli(program, []).command).to.equal("start");
@@ -98,7 +101,7 @@ describe("Shared CLI layer (options)", () => {
     it("opens every other command with the banner for a person at a terminal, and not start, restart or a command that draws its own", () => {
       for (const c of ["status", "stop", "check-config"]) {
         const { out } = run([c]);
-        expect(out, c).to.include("/_/    \\_\\").and.to.include("activeledger 5.1.0");
+        expect(out, c).to.include(RAMP).and.to.include("activeledger 5.1.0");
       }
       expect(run([]).out).to.equal("");
       expect(run(["start"]).out).to.equal("");
@@ -120,18 +123,17 @@ describe("Shared CLI layer (options)", () => {
   });
 
   describe("banner", () => {
-    it("draws the logo's A joined to the rest of the name, then the program and its version", () => {
+    it("draws the ramp beside the name, then the program and its version", () => {
       const out = banner(program, {}, tty);
       const lines = out.split("\n");
-      expect(lines.slice(0, 5)).to.have.length(5);
-      expect(lines[4]).to.include("/_/    \\_\\");
-      for (const l of lines.slice(0, 5)) expect(l).to.match(/#/);
+      expect(lines[1]).to.include(RAMP);
+      expect(lines[5]).to.match(/====  ==  o$/);
       expect(out).to.include(`  ${program.name} ${program.version}\n`);
     });
 
     it("draws the hybrid's and the restore's names the same way", () => {
       expect(banner({ ...program, name: "activehybrid" }, {}, tty)).to.include("activehybrid");
-      expect(banner({ ...program, name: "activerestore" }, {}, tty).split("\n")[4]).to.include("/_/");
+      expect(banner({ ...program, name: "activerestore" }, {}, tty).split("\n")[1]).to.include(RAMP);
     });
 
     it("swaps the tagline for a joke one on the rare roll", () => {

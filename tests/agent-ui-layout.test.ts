@@ -84,7 +84,7 @@ describe("Dashboard layout and messages", () => {
     it("replaces the placeholder square in the header, the sign-in card, the icon and the install wizard", () => {
       expect(html).to.match(/<div class="brand"><img class="logo" src="logo.png" alt=""/);
       expect(html).to.match(/class="login-mark" src="logo.png"/);
-      expect(html).to.include('<link rel="icon" type="image/png" href="logo.png">');
+      expect(html).to.include('<link rel="icon" type="image/png" href="favicon.png">');
       expect(html).to.include('<link rel="apple-touch-icon" href="logo.png">');
       expect(css).to.not.match(/\.logo \{[^}]*gradient/);
       const wizard = fs.readFileSync(path.join(__dirname, "../docs/guide/dashboard/wizard/index.html"), "utf8");
@@ -101,17 +101,19 @@ describe("Dashboard layout and messages", () => {
       const agent = new AgentServer({ ...AGENT_DEFAULTS, enabled: true, port: 0, nodeDir: dir, node: "http://127.0.0.1:1" }, path.join(__dirname, "../packages/agent/src"), SEPARATE_USER);
       const port = ((await agent.listen()).address() as any).port;
       try {
-        const res = await new Promise<http.IncomingMessage & { body: Buffer }>((resolve, reject) =>
-          http.get({ host: "127.0.0.1", port, path: "/logo.png", headers: { host: `127.0.0.1:${port}` } }, (r) => {
-            const chunks: Buffer[] = [];
-            r.on("data", (c) => chunks.push(c));
-            r.on("end", () => resolve(Object.assign(r, { body: Buffer.concat(chunks) })));
-          }).on("error", reject)
-        );
-        expect(res.statusCode).to.equal(200);
-        expect(res.headers["content-type"]).to.equal("image/png");
-        expect(res.body.subarray(1, 4).toString()).to.equal("PNG");
-        expect(String(res.headers["content-security-policy"])).to.include("img-src 'self' data:");
+        for (const icon of ["/logo.png", "/favicon.png"]) {
+          const res = await new Promise<http.IncomingMessage & { body: Buffer }>((resolve, reject) =>
+            http.get({ host: "127.0.0.1", port, path: icon, headers: { host: `127.0.0.1:${port}` } }, (r) => {
+              const chunks: Buffer[] = [];
+              r.on("data", (c) => chunks.push(c));
+              r.on("end", () => resolve(Object.assign(r, { body: Buffer.concat(chunks) })));
+            }).on("error", reject)
+          );
+          expect(res.statusCode).to.equal(200);
+          expect(res.headers["content-type"]).to.equal("image/png");
+          expect(res.body.subarray(1, 4).toString()).to.equal("PNG");
+          expect(String(res.headers["content-security-policy"])).to.include("img-src 'self' data:");
+        }
       } finally {
         await agent.close();
       }

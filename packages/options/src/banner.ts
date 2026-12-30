@@ -25,59 +25,95 @@
  * The logo and the name in letters, for the banner every command line program
  * shows to a person at a terminal. Plain ASCII, so any terminal draws it.
  *
- * The logo is the first A of the name: it is drawn five rows tall like the
- * letters beside it, so `activeledger` reads as the A followed by CTIVELEDGER.
+ * It follows the Activeledger logo: the name in lower case, and two lines coming
+ * down to run under it, breaking into pieces.
  */
 
-/** The A of the logo */
-export const LOGO = [
-  "    /\\",
-  "   /  \\",
-  "  / /\\ \\",
-  " / /__\\ \\",
-  "/_/    \\_\\",
-];
-const LOGO_WIDTH = 10;
+/** The ramp the two lines come down, from the top left */
+export const LOGO = Array.from({ length: 5 }, (_, row) => (" ".repeat(row) + "\\ \\").padEnd(8));
 
-// 5 rows per letter; the letters the program names need
+// The lower case letters of the FIGlet "small" font, five rows each
 const FONT: { [letter: string]: string[] } = {
-  A: [" ### ", "#   #", "#####", "#   #", "#   #"],
-  B: ["#### ", "#   #", "#### ", "#   #", "#### "],
-  C: [" ####", "#    ", "#    ", "#    ", " ####"],
-  D: ["#### ", "#   #", "#   #", "#   #", "#### "],
-  E: ["#####", "#    ", "#### ", "#    ", "#####"],
-  G: [" ####", "#    ", "#  ##", "#   #", " ####"],
-  H: ["#   #", "#   #", "#####", "#   #", "#   #"],
-  I: ["###", " # ", " # ", " # ", "###"],
-  L: ["#    ", "#    ", "#    ", "#    ", "#####"],
-  O: [" ### ", "#   #", "#   #", "#   #", " ### "],
-  R: ["#### ", "#   #", "#### ", "#  # ", "#   #"],
-  S: [" ####", "#    ", " ### ", "    #", "#### "],
-  T: ["#####", "  #  ", "  #  ", "  #  ", "  #  "],
-  V: ["#   #", "#   #", "#   #", " # # ", "  #  "],
-  Y: ["#   #", " # # ", "  #  ", "  #  ", "  #  "],
+  a: ["       ", "  __ _ ", " / _` |", " \\__,_|", "       "],
+  b: ["  _    ", " | |__ ", " | '_ \\", " |_.__/", "       "],
+  c: ["     ", "  __ ", " / _|", " \\__|", "     "],
+  d: ["     _ ", "  __| |", " / _` |", " \\__,_|", "       "],
+  e: ["      ", "  ___ ", " / -_)", " \\___|", "      "],
+  f: ["   __ ", "  / _|", " |  _|", " |_|  ", "      "],
+  g: ["       ", "  __ _ ", " / _` |", " \\__, |", " |___/ "],
+  h: ["  _    ", " | |_  ", " | ' \\ ", " |_||_|", "       "],
+  i: ["  _ ", " (_)", " | |", " |_|", "    "],
+  j: ["    _ ", "   (_)", "   | |", "  _/ |", " |__/ "],
+  k: ["  _   ", " | |__", " | / /", " |_\\_\\", "      "],
+  l: ["  _ ", " | |", " | |", " |_|", "    "],
+  m: ["        ", "  _ __  ", " | '  \\ ", " |_|_|_|", "        "],
+  n: ["       ", "  _ _  ", " | ' \\ ", " |_||_|", "       "],
+  o: ["      ", "  ___ ", " / _ \\", " \\___/", "      "],
+  p: ["       ", "  _ __ ", " | '_ \\", " | .__/", " |_|   "],
+  q: ["       ", "  __ _ ", " / _` |", " \\__, |", "    |_|"],
+  r: ["      ", "  _ _ ", " | '_|", " |_|  ", "      "],
+  s: ["     ", "  ___", " (_-<", " /__/", "     "],
+  t: ["  _   ", " | |_ ", " |  _|", "  \\__|", "      "],
+  u: ["       ", "  _  _ ", " | || |", "  \\_,_|", "       "],
+  v: ["      ", " __ __", " \\ V /", "  \\_/ ", "      "],
+  w: ["         ", " __ __ __", " \\ V  V /", "  \\_/\\_/ ", "         "],
+  x: ["      ", " __ __", " \\ \\ /", " /_\\_\\", "      "],
+  y: ["       ", "  _  _ ", " | || |", "  \\_, |", "  |__/ "],
+  z: ["     ", "  ___", " |_ /", " /__|", "     "],
 };
 
-/** `text` (letters of the font only) as five rows of block letters */
-export const letters = (text: string): string[] => {
-  const rows = ["", "", "", "", ""];
-  for (const ch of text.toUpperCase()) {
-    const glyph = FONT[ch];
-    if (!glyph) throw new Error(`no glyph for ${ch}`);
-    for (let r = 0; r < 5; r++) rows[r] += (rows[r] ? " " : "") + glyph[r];
-  }
-  return rows;
+/** One character where two letters touch, or nothing when they cannot share the column */
+const smush = (l: string, r: string): string | undefined => {
+  if (l === " ") return r;
+  if (r === " " || l === r) return l;
+  const ranks = ["|", "/\\", "[]", "{}", "()", "<>"];
+  const rank = (c: string) => ranks.findIndex((set) => set.includes(c));
+  if (l === "_" && rank(r) >= 0) return r;
+  if (r === "_" && rank(l) >= 0) return l;
+  if (rank(l) >= 0 && rank(r) >= 0 && rank(l) !== rank(r)) return rank(l) > rank(r) ? l : r;
+  return undefined;
 };
 
-/**
- * The program's name as five rows: the logo's A, then the rest of the name in
- * letters. A name that does not start with an a is drawn in letters alone.
- */
+/** `right` placed after `left`, sharing as many columns as their shapes allow */
+const join = (left: string[], right: string[]): string[] => {
+  // In each row the letters may close up the space between them, plus one column where their ink can be shared
+  const room = left.map((row, r) => {
+    const before = row.trimEnd();
+    const after = right[r].trimStart();
+    const gap = row.length - before.length + (right[r].length - after.length);
+    const shared = before && after && smush(before[before.length - 1], after[0]) !== undefined;
+    return gap + (shared ? 1 : 0);
+  });
+  const overlap = Math.min(left[0].length, right[0].length, ...room);
+  return left.map((row, r) => {
+    let shared = "";
+    for (let i = 0; i < overlap; i++) shared += smush(row[row.length - overlap + i], right[r][i]);
+    return row.slice(0, row.length - overlap) + shared + right[r].slice(overlap);
+  });
+};
+
+/** `text` (letters a to z) as five rows of lower case letters */
+export const letters = (text: string): string[] =>
+  Array.from(text.toLowerCase()).reduce<string[]>(
+    (rows, ch) => {
+      const glyph = FONT[ch];
+      if (!glyph) throw new Error(`no glyph for ${ch}`);
+      return rows[0].length ? join(rows, glyph) : [...glyph];
+    },
+    ["", "", "", "", ""]
+  );
+
+/** The two lines from the ramp: each runs under the name and ends in shorter and shorter pieces */
+const trails = (width: number): string[] => {
+  const line = (start: string, stroke: string, pieces: string) => start + stroke.repeat(Math.max(0, width - start.length - pieces.length)) + pieces;
+  return [line("     \\ '", "=", "  ====  ==  o"), line("      '", "-", "  --  ----  -  .")];
+};
+
+/** The program's name beside the ramp, over the two lines */
 export const nameArt = (name: string): string[] => {
-  const lower = name.toLowerCase();
-  if (!lower.startsWith("a")) return letters(lower);
-  const rest = letters(lower.slice(1));
-  return LOGO.map((row, r) => row.padEnd(LOGO_WIDTH) + " " + rest[r]);
+  const word = letters(name);
+  const rows = LOGO.map((row, r) => `${row} ${word[r]}`.trimEnd());
+  return [...rows, ...trails(LOGO[0].length + 1 + word[0].length)];
 };
 
 /** The art, then the program and its version, then a line of text (a tagline), as lines to print */
