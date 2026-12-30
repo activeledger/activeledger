@@ -29,7 +29,7 @@ import { ActiveOptions, Cli } from "@activeledger/activeoptions";
 import { ActiveCrypto } from "@activeledger/activecrypto";
 import { CLIHandler } from "./cli/cli";
 import { supernodeProgram } from "./cli/program";
-import { checkConfigFile, labelDataNotes, status, waitForExit } from "./cli/health";
+import { checkConfigFile, labelDataNotes, status } from "./cli/health";
 import { hybridCommand } from "./cli/hybrid";
 import { reloadCommand } from "./cli/reload";
 import { configCommand } from "./cli/config";
@@ -218,8 +218,7 @@ async function stopAndWait(): Promise<void> {
   const handler = new PIDHandler();
   await handler.init();
   const pid = (await handler.getPids()).activeledger;
-  await CLIHandler.stop();
-  if (pid && !(await waitForExit(pid, Number(cli.flags.timeout) || 30))) {
+  if (!(await CLIHandler.stop())) {
     ActiveLogger.error(`Process ${pid} did not exit in time`);
     process.exitCode = 1;
   }
