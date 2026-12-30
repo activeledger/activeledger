@@ -78,7 +78,7 @@ Every Activeledger program uses the same three.
 
 A mistyped command or flag exits 1 and suggests the nearest name, for example `Unknown command "stauts". Did you mean "status"?`.
 
-Every command except `version` opens with the banner when you run it at a terminal: the logo's A joined to the rest of the name, then `activeledger` and its version, then a line of text. It is left out with `--json`, `--quiet` and `NO_COLOR`, and whenever the output is not a terminal, so a script never sees it.
+Every command except `version` opens with the banner when you run it at a terminal: the name over two lines that come down from the top left, then `activeledger` and its version, then a line of text. It is left out with `--json`, `--quiet` and `NO_COLOR`, and whenever the output is not a terminal, so a script never sees it.
 
 ## Start a node
 
@@ -89,13 +89,15 @@ activeledger
 The first run in an empty directory creates `.identity` (the node's key pair) and `config.json`, then starts. On a terminal you see the banner, then one live line that is redrawn in place as the node starts:
 
 ```
-    /\      #### ##### ### #   # ##### #     ##### ####   #### ##### ####
-   /  \    #       #    #  #   # #     #     #     #   # #     #     #   #
-  / /\ \   #       #    #  #   # ####  #     ####  #   # #  ## ####  ####
- / /__\ \  #       #    #   # #  #     #     #     #   # #   # #     #  #
-/_/    \_\  ####   #   ###   #   ##### ##### ##### ####   #### ##### #   #
+\ \                _   _         _        _
+ \ \       __ _ __| |_(_)_ _____| |___ __| |__ _ ___ _ _
+  \ \     / _` / _|  _| \ V / -_) / -_) _` / _` / -_) '_|
+   \ \    \__,_\__|\__|_|\_/\___|_\___\__,_\__, \___|_|
+    \ \                                    |___/
+     \ '====================================  ====  ==  o
+      '----------------------------------  --  ----  -  .
 
-  activeledger 5.16.0
+  activeledger 5.23.0
   Every link holds.
 
 [###]==[###]==[...]   consensus  (4s)

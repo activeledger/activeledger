@@ -6,7 +6,8 @@
 - **A new logo**, on the READMEs, the documentation site, the node dashboard, the install wizard and the database
   explorer. The files are in `assets/brand`.
 - **The command line banner follows it:** the program's name in lower case, with two lines coming down to run under it.
-  It is two rows taller. `NO_BANNER`, `--quiet` and `--json` leave it out as before.
+  It is two rows taller. `--quiet`, `--json` and `NO_COLOR` (`NO_BANNER` for the
+  `project` commands) leave it out as before.
 
 ### Fixed
 - **`SIGTERM` shuts a running node down as Ctrl+C does.** `docker stop`, systemd and `activeledger stop` send it, and the

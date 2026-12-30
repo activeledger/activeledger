@@ -101,17 +101,19 @@ describe("Dashboard layout and messages", () => {
       const agent = new AgentServer({ ...AGENT_DEFAULTS, enabled: true, port: 0, nodeDir: dir, node: "http://127.0.0.1:1" }, path.join(__dirname, "../packages/agent/src"), SEPARATE_USER);
       const port = ((await agent.listen()).address() as any).port;
       try {
-        const res = await new Promise<http.IncomingMessage & { body: Buffer }>((resolve, reject) =>
-          http.get({ host: "127.0.0.1", port, path: "/logo.png", headers: { host: `127.0.0.1:${port}` } }, (r) => {
-            const chunks: Buffer[] = [];
-            r.on("data", (c) => chunks.push(c));
-            r.on("end", () => resolve(Object.assign(r, { body: Buffer.concat(chunks) })));
-          }).on("error", reject)
-        );
-        expect(res.statusCode).to.equal(200);
-        expect(res.headers["content-type"]).to.equal("image/png");
-        expect(res.body.subarray(1, 4).toString()).to.equal("PNG");
-        expect(String(res.headers["content-security-policy"])).to.include("img-src 'self' data:");
+        for (const icon of ["/logo.png", "/favicon.png"]) {
+          const res = await new Promise<http.IncomingMessage & { body: Buffer }>((resolve, reject) =>
+            http.get({ host: "127.0.0.1", port, path: icon, headers: { host: `127.0.0.1:${port}` } }, (r) => {
+              const chunks: Buffer[] = [];
+              r.on("data", (c) => chunks.push(c));
+              r.on("end", () => resolve(Object.assign(r, { body: Buffer.concat(chunks) })));
+            }).on("error", reject)
+          );
+          expect(res.statusCode).to.equal(200);
+          expect(res.headers["content-type"]).to.equal("image/png");
+          expect(res.body.subarray(1, 4).toString()).to.equal("PNG");
+          expect(String(res.headers["content-security-policy"])).to.include("img-src 'self' data:");
+        }
       } finally {
         await agent.close();
       }
