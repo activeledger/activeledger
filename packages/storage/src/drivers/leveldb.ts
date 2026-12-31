@@ -133,8 +133,8 @@ export class LevelDBDriver implements IStorageDriver {
   // classic-level's values()/keys() return a modern async-iterable, not a
   // classic Node Readable stream - levelme.ts's backup() needs .on("data"),
   // so wrap it the same way createReadStream() wraps the kv iterator.
-  public createValueStream(): any {
-    const iterator = this.db.values();
+  public createValueStream(options: any = {}): any {
+    const iterator = this.db.values(options);
 
     return new Readable({
       objectMode: true,

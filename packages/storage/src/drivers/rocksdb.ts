@@ -89,8 +89,8 @@ export class RocksDBDriver implements IStorageDriver {
     });
   }
 
-  public createValueStream(): any {
-    return this.db.values();
+  public createValueStream(options: any = {}): any {
+    return this.db.values(options);
   }
 
   public isOpen(): boolean {

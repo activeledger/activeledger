@@ -24,4 +24,9 @@ describe("Endpoints.all - paging the ledger for a restore (Activerestore)", () =
     const out: any = await Endpoints.all(dbOf([], rows("X", "X:stream", "X:volatile", "U:umid")));
     expect(out.content.map((r: any) => r.id)).to.deep.equal(["X", "X:stream", "U:umid"]);
   });
+
+  it("leaves out a row that has no id", async () => {
+    const out: any = await Endpoints.all(dbOf([], { rows: [{ value: {} }, ...rows("X").rows] }));
+    expect(out.content.map((r: any) => r.id)).to.deep.equal(["X"]);
+  });
 });

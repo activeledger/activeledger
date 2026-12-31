@@ -4065,14 +4065,14 @@ export class Endpoints {
   }
 
   /**
-   * Filter out the volatile streams
+   * Filter out the volatile streams, and a row that has no id
    *
    * @private
    * @static
    * @param {*} row
    */
   private static allFilter(row: any) {
-    return !(row.id.indexOf(":volatile") !== -1);
+    return !!row.id && row.id.indexOf(":volatile") === -1;
   }
 
   /**
