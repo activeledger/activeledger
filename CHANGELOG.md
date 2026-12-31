@@ -44,6 +44,9 @@
   logged and taken again on the next pass, and the others go on.
 - **A row saved again with the same content is not sent to event subscribers again.**
 - **`activehybrid` logs local writes and removals its store did not confirm.**
+- **`activeledger --backup` and `--restore` report failures.** They exit with 1 when the job fails or the database gives
+  no answer, and wait up to 24 hours for it instead of 5 minutes. A restore logs the id and the reason of each document
+  it could not write, restores the rest, and then reports how many there were. Its `.status` file is kept in that case.
 
 ### Changed
 - **Dependencies:** `undici`, the HTTP client between nodes, is 7.30.5. The development tools were updated too.

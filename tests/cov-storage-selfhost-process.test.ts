@@ -468,6 +468,15 @@ describe("Storage process lifecycle (selfhost)", function () {
       expect(r.status).to.equal(500);
     });
 
+    it("answers a restore that could not write every document with a 500 and the count, and keeps its status file", async () => {
+      fs.writeFileSync(path.join(s.dir, "_backups", "part.alb"), `not json\n${JSON.stringify({ _id: "good", v: 1 })}\n`);
+      const r = await s.req("POST", "/activeledgerpart/_restore", { filename: "part.alb" });
+      expect(r.status).to.equal(500);
+      expect(r.json.error).to.match(/^Restore failed: 1 of 2 documents not written/);
+      expect(exists("part.alb.status")).to.equal(true);
+      expect((await s.req("GET", "/activeledgerpart/good")).json.v).to.equal(1);
+    });
+
     it("answers a missing restore file with a 404 JSON error and stays alive", async () => {
       const r = await s.req("POST", "/activeledgerrefused/_restore", { filename: "absent.alb" });
       expect(r.status).to.equal(404);

@@ -27,6 +27,9 @@ import { ActiveOptions } from "./options";
 
 const REMOVE_CACHE_TIMER = 5 * 60 * 1000;
 
+/** Seconds a backup or restore may take: the store answers when it is done */
+const FILE_JOB_TIMEOUT_S = 24 * 60 * 60;
+
 /**
  * Sends HTTP requests to the data store
  *
@@ -435,7 +438,7 @@ export class ActiveDSConnect implements ActiveDefinitions.IActiveDSConnect {
     if (ActiveOptions.get<any>("db", {}).selfhost) {
       return await ActiveRequest.send(`${this.location}/_backup`, "POST", [], {
         filename,
-      });
+      }, false, FILE_JOB_TIMEOUT_S);
     } else {
       // Not supported, Fail quietly.
     }
@@ -450,7 +453,7 @@ export class ActiveDSConnect implements ActiveDefinitions.IActiveDSConnect {
     if (ActiveOptions.get<any>("db", {}).selfhost) {
       return await ActiveRequest.send(`${this.location}/_restore`, "POST", [], {
         filename,
-      });
+      }, false, FILE_JOB_TIMEOUT_S);
     } else {
       // Not supported, Fail quietly.
     }

@@ -321,7 +321,9 @@ export class LevelMe {
   }
 
   /**
-   * Restore (overwriting) to this database
+   * Restore (overwriting) to this database. A document that is not written is
+   * logged and the rest go on; then it rejects with how many there were, and
+   * the status file stays.
    *
    * @param {string} filename
    */
@@ -340,21 +342,27 @@ export class LevelMe {
       // Writes run one after another so the restore has finished when this
       // resolves, not merely when the file has been read
       let queue: Promise<void> = Promise.resolve();
+      let total = 0;
+      let failed = 0;
       const reader = source.createReadStream();
       // pipe() does not forward a source's errors (a missing file)
       reader.on("error", reject);
       reader
         .pipe(newLineTransform())
         .on("data", (data: Buffer) => {
+          const line = ++total;
           queue = queue.then(async () => {
+            let id: string | undefined;
             try {
               const doc = JSON.parse(data.toString());
-              ActiveLogger.info(`Restoring ${doc._id}`);
+              id = doc._id;
+              ActiveLogger.info(`Restoring ${id}`);
               if (!(await this.bulkDocs([doc], { new_edits: true }))) {
                 throw new Error("write failed");
               }
-            } catch {
-              ActiveLogger.warn(`Restoring FAILED`);
+            } catch (error) {
+              failed++;
+              ActiveLogger.error(`Restoring ${id ?? `line ${line}`} FAILED: ${(error as Error)?.message ?? error}`);
             }
           });
         })
@@ -362,6 +370,11 @@ export class LevelMe {
         .on("end", async () => {
           try {
             await queue;
+            if (failed) {
+              throw new Error(
+                `${failed} of ${total} documents not written, see the storage log. Remove ${filename}.status to restore this file again`
+              );
+            }
             await fs.promises.unlink(`${filename}.status`);
             resolve(undefined);
           } catch (err) {

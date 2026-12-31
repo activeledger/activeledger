@@ -346,8 +346,9 @@ export class CLIHandler {
    * Create file backup
    *
    * @static
+   * @returns {Promise<boolean>} Whether it was made
    */
-  public static async startBackup(filename?: string): Promise<void> {
+  public static async startBackup(filename?: string): Promise<boolean> {
     this.checkConfig();
 
     // Now we can parse configuration
@@ -365,21 +366,27 @@ export class CLIHandler {
         // "--backup" alone parses as true and "--backup 2026" as a number
         const name = typeof filename === "string" || typeof filename === "number" ? String(filename) : undefined;
         const reply: any = await compactDb.backup(name);
-        if (reply?.data?.error) throw new Error(reply.data.error);
+        // A connection that failed or was dropped has no data
+        if (!reply?.data) throw new Error("No answer from the database");
+        if (reply.data.error) throw new Error(reply.data.error);
+        ActiveLogger.info("Backup Finished");
+        return true;
       } catch (e) {
-        ActiveLogger.error(e, "Backup Failed");
+        ActiveLogger.error(`Backup Failed: ${(e as Error)?.message ?? e}`);
       }
     } else {
       ActiveLogger.fatal("Backup only works using self hosted database");
     }
+    return false;
   }
 
   /**
    * Restore
    *
    * @static
+   * @returns {Promise<boolean>} Whether every document was restored
    */
-  public static async startRestore(filename: string): Promise<void> {
+  public static async startRestore(filename: string): Promise<boolean> {
     this.checkConfig();
 
     // Now we can parse configuration
@@ -395,13 +402,18 @@ export class CLIHandler {
       try {
         ActiveLogger.info("Starting Restore Process");
         const reply: any = await compactDb.restore(String(filename));
-        if (reply?.data?.error) throw new Error(reply.data.error);
+        // A connection that failed or was dropped has no data
+        if (!reply?.data) throw new Error("No answer from the database");
+        if (reply.data.error) throw new Error(reply.data.error);
+        ActiveLogger.info("Restore Finished");
+        return true;
       } catch (e) {
-        ActiveLogger.error(e, "Restore Failed");
+        ActiveLogger.error(`Restore Failed: ${(e as Error)?.message ?? e}`);
       }
     } else {
       ActiveLogger.fatal("Restore only works using self hosted database");
     }
+    return false;
   }
 
   // #region Startup handling
