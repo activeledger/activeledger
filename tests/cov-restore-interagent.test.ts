@@ -240,7 +240,7 @@ describe("Restore Interagent (cov)", () => {
     });
 
     it("fetches a missing umid from the neighbours, inserts it and archives the error", async () => {
-      const good = umidDoc("u4", { events: [{ _id: "ev1" }] });
+      const good = umidDoc("u4", { events: [{ _id: "event:1-1,u4" }] });
       knockResult = [good, JSON.parse(JSON.stringify(good))];
       const ia = build();
       const doc = { _id: "e4", code: ErrorCodes.StreamNotFound, umid: "u4" };
@@ -249,7 +249,7 @@ describe("Restore Interagent (cov)", () => {
       expect(bulk).to.deep.equal([{ docs: [good], opts: { new_edits: false } }]);
       expect(posted.length).to.equal(2);
       expect(posted[0]._id).to.match(/^umid:\d+,u4$/);
-      expect(posted[1]).to.deep.equal({ _id: "ev1" });
+      expect(posted[1]).to.deep.equal({ _id: "event:1-1,u4" });
       expect(putArchive).to.deep.equal([doc]);
     });
 
@@ -503,7 +503,7 @@ describe("Restore Interagent (cov)", () => {
         };
         return sent;
       };
-      const added = () => ({ _id: "x:umid", umid: { $umid: "x" }, events: [{ _id: "ev" }] });
+      const added = () => ({ _id: "x:umid", umid: { $umid: "x" }, events: [{ _id: "event:1-1,x" }] });
 
       it(`posts the index row again under the same id when the store answers ${name}`, async () => {
         const sent = withRowAnswers(2);
@@ -517,7 +517,7 @@ describe("Restore Interagent (cov)", () => {
         await build().insertUmid(added());
         expect(logs.some((l) => l.level === "error" && /index row umid:\d+,x not written/.test(String(l.msg)))).to.equal(true);
         expect(logs.some((l) => /UMID Added/.test(String(l.msg)))).to.equal(false);
-        expect(posted).to.deep.equal([{ _id: "ev" }]);
+        expect(posted).to.deep.equal([{ _id: "event:1-1,x" }]);
       });
     }
   });

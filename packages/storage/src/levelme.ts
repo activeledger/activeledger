@@ -32,6 +32,7 @@ interface allDocOptions {
   limit?: number;
   skip?: number;
   keys?: string[];
+  /** With `keys` the documents are returned unless this is false, then only the ids held */
   include_docs?: boolean;
   /** Newest first (the range is still startkey to endkey) */
   descending?: boolean;
@@ -390,6 +391,18 @@ export class LevelMe {
 
         // Cache rows to be returned
         let rows: any[] = [];
+
+        if (options.keys && options.include_docs === false) {
+          // Only which of them are held. The driver leaves out the ones that
+          // are not, so nothing is decoded when it answers for every key
+          const stored = await this.driver.getMany(options.keys.map((key) => LevelMe.DOC_PREFIX + key));
+          const ids =
+            stored.length === options.keys.length
+              ? options.keys
+              : (await this.getMany(options.keys)).map((doc) => doc._id);
+          const rows = ids.map((id) => ({ _id: id, id, key: id }));
+          return resolve({ total_rows: rows.length, offset, rows });
+        }
 
         if (options.keys) {
           const docs = await this.getMany(options.keys);

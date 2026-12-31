@@ -1,6 +1,6 @@
 import * as path from "path";
 import { NetworkHarness } from "./harness";
-import { requestJson, storageGet } from "./http";
+import { requestJson, storageDelete, storageGet } from "./http";
 import { onboard, registerNamespace, deployContract, runContract, Identity } from "./actions";
 
 const ok = (m: string) => console.log("  ✔ " + m);
@@ -96,6 +96,38 @@ const committed = (res: any) => !res?.$summary?.errors && res?.$summary?.commit 
       await sleep(3000);
     }
     check(left === 0, left ? `${left} of ${second.length} streams still behind after the second crash` : "every stream converged after a crash during catch-up");
+
+    console.log("== A transaction missed while in sync, with later ones committed, is found after a restart ==");
+    const quiet = await onboard(origin.baseUrl);
+    const busy = await onboard(origin.baseUrl);
+    await sleep(3000);
+    const missed: any = await run(quiet, "missed");
+    check(committed(missed), "a transaction committed on a stream nothing touches again");
+    await sleep(3000);
+    // As if node 3 never ran it: no umid, no index row, no streams
+    const umid = missed.$umid;
+    const from = Date.now() - 60000;
+    const list = await requestJson(`${away.storageUrl}/activeledgerevents/_all_docs?startkey=umid:${from}&endkey=umid;`, "GET");
+    const row = list.rows.map((r: any) => r.id).find((id: string) => id.endsWith(`,${umid}`));
+    check(!!row, "node 3 had listed it");
+    await storageDelete(away.storageUrl, row, "activeledgerevents");
+    for (const id of [`${umid}:umid`, quiet.streamId, `${quiet.streamId}:stream`]) await storageDelete(away.storageUrl, id);
+    // Later than the 30 s a check looks back from its start
+    await sleep(40000);
+    check(committed(await run(busy, "later")), "a later one committed on another stream");
+    await sleep(3000);
+    await harness.killNode(3);
+    await harness.restartNode(3);
+    const deadline3 = Date.now() + 60000;
+    let found = false;
+    while (!found && Date.now() < deadline3) {
+      await sleep(3000);
+      const doc = await storageGet(away.storageUrl, `${umid}:umid`).catch(() => undefined);
+      found = !!doc?._id && new Set(await revisions(quiet.streamId)).size === 1;
+    }
+    check(found, "node 3 holds the transaction and its stream again");
+    const marker = await storageGet(away.storageUrl, "catchup:since", "activeledgerevents").catch(() => undefined);
+    check(marker?.since > 0 && marker.since < Date.now(), "it keeps where the next check starts");
   } finally {
     await harness.stop();
   }

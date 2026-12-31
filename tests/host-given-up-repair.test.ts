@@ -28,8 +28,10 @@ describe("Host give-up repair (Activenetwork)", () => {
 
   /** Deps that record which umids were looked for, and never answer (the network has not decided) */
   const recordingDeps = (adopted: string[]): CatchupDeps => ({
+    neighbours: () => [],
     umidsSince: async () => null,
-    holds: async () => false,
+    held: async () => new Set<string>(),
+    absent: async () => false,
     adopt: async (umid) => {
       adopted.push(umid);
       return null;

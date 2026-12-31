@@ -290,16 +290,16 @@ describe("a store that does not answer (Activesync)", function () {
       (ActiveLogger as any).warn = (m: string) => warns.push(m);
       const replay = (events: string[]) =>
         replaySpiEvents(
-          { events: { post: async (e: any) => (e._id === "bad" ? answer : { ok: true }) } } as any,
+          { events: { post: async (e: any) => (e._id === "event:1-2,U" ? answer : { ok: true }) } } as any,
           { umid: { $umid: "U" }, events: events.map((_id) => ({ _id })) }
         );
       try {
-        await replay(["a", "bad", "c"]);
-        await replay(["bad"]);
+        await replay(["event:1-1,U", "event:1-2,U", "event:1-3,U"]);
+        await replay(["event:1-2,U"]);
       } finally {
         Object.assign(ActiveLogger, real);
       }
-      expect(errors).to.deep.equal(Array(2).fill("SPI UMID U - failed to replay event bad"));
+      expect(errors).to.deep.equal(Array(2).fill("SPI UMID U - failed to replay event event:1-2,U"));
       expect(warns).to.deep.equal(["SPI UMID U - replayed 2 event(s)"]);
     });
   }

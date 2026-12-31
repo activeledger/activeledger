@@ -1,5 +1,6 @@
 import { expect } from "chai";
 import "mocha";
+import { ActiveLogger } from "@activeledger/activelogger";
 import { Catchup, CatchupDeps, CatchupOptions, catchupLockKeys, repairGivenUp, umidDocStreams } from "../packages/network/src/network/catchup";
 import { ActiveDefinitions } from "@activeledger/activedefinitions";
 
@@ -9,7 +10,7 @@ import { ActiveDefinitions } from "@activeledger/activedefinitions";
  * stream is not held by a transaction.
  */
 describe("Catchup (a node finds the commits it missed)", () => {
-  const options: CatchupOptions = { margin: 1000, cap: 50, pageSize: 3, concurrency: 2 };
+  const options: CatchupOptions = { margin: 1000, cap: 50, owedCap: 20, owedTries: 3, pageSize: 3, maxPages: 100, listMs: 60000, concurrency: 2 };
 
   /** The network's index (what the one neighbour lists) and the streams it holds */
   let index: { umid: string; at: number }[];
@@ -19,6 +20,7 @@ describe("Catchup (a node finds the commits it missed)", () => {
   let local: { [id: string]: any };
   let rewrites: any[];
   let history: string[];
+  let stored: string[];
   let locked: Set<string>;
   let asked: { from: number; limit: number }[];
   let nodes: number; // neighbours answering the stream request
@@ -26,7 +28,8 @@ describe("Catchup (a node finds the commits it missed)", () => {
   let failWrite: boolean;
 
   const deps = (): CatchupDeps => ({
-    umidsSince: async (from, limit) => {
+    neighbours: () => ["a"],
+    umidsSince: async (_neighbour, from, limit) => {
       asked.push({ from, limit });
       if (!answerList) return null;
       const rows = index.filter((r) => r.at >= from).sort((a, b) => a.at - b.at);
@@ -35,7 +38,8 @@ describe("Catchup (a node finds the commits it missed)", () => {
         more: rows.length > limit,
       };
     },
-    holds: async (umid) => held.has(umid),
+    held: async (umids) => new Set(umids.filter((umid) => held.has(umid))),
+    absent: async () => false,
     adopt: async (umid) => {
       if (!umidStreams[umid]) return null;
       held.add(umid);
@@ -56,7 +60,10 @@ describe("Catchup (a node finds the commits it missed)", () => {
       return true;
     },
     unlock: () => undefined,
-    repairHistory: async (id) => void history.push(id),
+    repairHistory: async (id, justStored) => {
+      history.push(id);
+      stored.push(...(justStored || []));
+    },
     sleep: async () => undefined,
   });
 
@@ -73,6 +80,7 @@ describe("Catchup (a node finds the commits it missed)", () => {
     local = {};
     rewrites = [];
     history = [];
+    stored = [];
     locked = new Set();
     asked = [];
     nodes = 3;
@@ -113,7 +121,7 @@ describe("Catchup (a node finds the commits it missed)", () => {
     const result = (await new Catchup(deps(), options).run(20000))!;
     expect(asked[0].from).to.equal(19000);
     expect(asked.length).to.be.greaterThan(2);
-    expect(result.scanned).to.equal(7);
+    expect(result.missing).to.equal(7);
     expect(result.rewritten).to.equal(7);
   });
 
@@ -188,10 +196,11 @@ describe("Catchup (a node finds the commits it missed)", () => {
     const result = (await new Catchup(deps(), options).run(10000))!;
     expect(rewrites).to.have.length(0);
     expect(result.settled).to.equal(false);
-    // the next run, when it is free
+    expect(result.owed).to.deep.equal([{ umid: "u1", tries: 0 }]);
+    // the next run, when it is free: the umid is held now, and still owed
     locked.clear();
-    held.delete("u1");
-    const again = (await new Catchup(deps(), options).run(10000))!;
+    const again = (await new Catchup(deps(), options).run(20000, result.owed))!;
+    expect(again.owed).to.deep.equal([]);
     expect(again.rewritten).to.equal(1);
     expect(again.settled).to.equal(true);
   });
@@ -205,8 +214,7 @@ describe("Catchup (a node finds the commits it missed)", () => {
     const first = (await new Catchup(deps(), options).run(10000))!;
     expect(first.settled).to.equal(false);
     failWrite = false;
-    held.delete("u1");
-    const second = (await new Catchup(deps(), options).run(10000))!;
+    const second = (await new Catchup(deps(), options).run(20000, first.owed))!;
     expect(second.settled).to.equal(true);
     expect(local["s1"]._rev).to.equal("4-x");
   });
@@ -218,16 +226,20 @@ describe("Catchup (a node finds the commits it missed)", () => {
     expect(result.settled).to.equal(false);
   });
 
-  it("stops at the cap and says so, without settling", async () => {
+  it("stops at the cap, and goes on from the same point when only one neighbour has that many", async () => {
     for (let i = 0; i < 10; i++) {
       missed(`u${i}`, 10000 + i, [`s${i}`]);
       stream(`s${i}`, "2-x");
     }
-    const result = (await new Catchup(deps(), { ...options, cap: 4 })).run(10000);
-    const r = (await result)!;
-    expect(r.capped).to.equal(true);
+    const c = new Catchup(deps(), { ...options, cap: 4 });
+    const r = (await c.run(10000))!;
     expect(r.missing).to.equal(4);
-    expect(r.settled).to.equal(false);
+    expect(r.capped).to.equal(false);
+    expect(r.listed).to.equal(false);
+    await c.run(10000);
+    const last = (await c.run(10000))!;
+    expect(last.settled).to.equal(true);
+    expect(held.size).to.equal(10);
   });
 
   it("does nothing when no neighbour can list its umids", async () => {
@@ -236,6 +248,364 @@ describe("Catchup (a node finds the commits it missed)", () => {
     expect(result.unavailable).to.equal(true);
     expect(result.settled).to.equal(false);
     expect(rewrites).to.have.length(0);
+  });
+
+  it("does not settle when a later page could not be listed", async () => {
+    for (let i = 0; i < 7; i++) {
+      missed(`u${i}`, 10000 + i, [`s${i}`]);
+      stream(`s${i}`, "2-x");
+    }
+    const d = deps();
+    let pages = 0;
+    const run = (await new Catchup(
+      { ...d, umidsSince: async (n, from, limit) => (++pages > 1 ? null : d.umidsSince(n, from, limit)) },
+      options
+    ).run(10000))!;
+    expect(run.scanned).to.equal(3);
+    expect(run.unavailable).to.equal(false);
+    expect(run.settled).to.equal(false);
+  });
+
+  it("tells the history walk which umids this run stored itself", async () => {
+    stream("s1", "4-aaa");
+    missed("u2", 10000, ["s1"]);
+    missed("u3", 10100, ["s1"]);
+    held.add("u3");
+    await new Catchup(deps(), options).run(10000);
+    expect(history).to.deep.equal(["s1"]);
+    expect(stored).to.deep.equal(["u2"]);
+  });
+
+  it("keeps a umid owed until every stream it touched is settled", async () => {
+    stream("s1", "2-x");
+    stream("s2", "2-x");
+    missed("u1", 10000, ["s1", "s2"]);
+    missed("u2", 10001, ["s1"]);
+    locked.add("s2");
+    const result = (await new Catchup(deps(), options).run(10000))!;
+    expect(result.rewritten).to.equal(1);
+    expect(result.listed).to.equal(true);
+    expect(result.owed).to.deep.equal([{ umid: "u1", tries: 0 }]);
+  });
+
+  it("keeps one owed umid for each stream that is not settled", async () => {
+    for (const id of ["s1", "s2"]) {
+      stream(id, "5-x");
+      locked.add(id);
+    }
+    for (let i = 0; i < 6; i++) missed(`u${i}`, 10000 + i, [i % 2 ? "s2" : "s1"]);
+    const c = new Catchup(deps(), options);
+    const result = (await c.run(10000))!;
+    expect(result.owed.map((o) => o.umid)).to.deep.equal(["u0", "u1"]);
+    locked.clear();
+    const again = (await c.run(20000, result.owed))!;
+    expect(again.rewritten).to.equal(2);
+    expect(again.owed).to.deep.equal([]);
+  });
+
+  it("stops waiting for a stream no node has after a number of tries, with a line in the log", async () => {
+    const lines: string[] = [];
+    const warn = ActiveLogger.warn;
+    (ActiveLogger as any).warn = (line: string) => lines.push(line);
+    try {
+      stream("s1", "2-x");
+      missed("u1", 10000, ["s1", "c:data"]);
+      const c = new Catchup(deps(), options);
+      nodes = 1; // too few answer: not a try
+      let owed = (await c.run(10000))!.owed;
+      expect(owed).to.deep.equal([{ umid: "u1", tries: 0 }]);
+      nodes = 3;
+      owed = (await c.run(20000, owed))!.owed;
+      expect(owed).to.deep.equal([{ umid: "u1", tries: 1 }]);
+      expect(local["s1"]._rev).to.equal("2-x");
+      // A stream that is only busy is waited for, whatever else is missing
+      stream("s1", "3-x");
+      locked.add("s1");
+      owed = (await c.run(20000, owed))!.owed;
+      expect(owed).to.deep.equal([{ umid: "u1", tries: 1 }]);
+      locked.clear();
+      owed = (await c.run(20000, owed))!.owed;
+      expect(lines).to.have.length(0);
+      const last = (await c.run(20000, owed))!;
+      expect(last.owed).to.deep.equal([]);
+      expect(lines).to.have.length(1);
+      expect(lines[0]).to.contain("u1");
+    } finally {
+      ActiveLogger.warn = warn;
+    }
+  });
+
+  it("goes on waiting for a stream this node has and the others do not name", async () => {
+    local["s1"] = { _id: "s1", _rev: "1-x" };
+    local["s1:stream"] = { _id: "s1:stream", _rev: "1-x" };
+    missed("u1", 10000, ["s1"]);
+    const result = (await new Catchup(deps(), options).run(10000))!;
+    expect(result.owed).to.deep.equal([{ umid: "u1", tries: 0 }]);
+  });
+
+  it("does not look again for a umid it stopped looking for, while it is still listed", async () => {
+    index.push({ umid: "ghost", at: 10000 });
+    const d = deps();
+    let looked = 0;
+    const c = new Catchup({ ...d, absent: async () => true, adopt: async (u) => (looked++, d.adopt(u)) }, options);
+    let owed: any[] = [];
+    for (let i = 0; i < 3; i++) owed = (await c.run(10000, owed))!.owed;
+    expect(owed).to.deep.equal([]);
+    expect(looked).to.equal(3);
+    const after = (await c.run(10000, owed))!;
+    expect(looked).to.equal(3);
+    expect(after.owed).to.deep.equal([]);
+    expect(after.settled).to.equal(true);
+  });
+
+  it("says what is owed before it adopts any of it", async () => {
+    stream("s1", "2-x");
+    missed("u1", 10000, ["s1"]);
+    missed("u2", 10001, ["s1"]);
+    const kept: any[] = [];
+    await new Catchup(deps(), options).run(10000, [], async (owed) => {
+      kept.push(owed.map((o) => o.umid));
+      expect(held.size).to.equal(0);
+    });
+    expect(kept).to.deep.equal([["u1", "u2"]]);
+  });
+
+  it("stops looking for a umid the network does not have after a number of tries, with a line in the log", async () => {
+    const lines: string[] = [];
+    const warn = ActiveLogger.warn;
+    (ActiveLogger as any).warn = (line: string) => lines.push(line);
+    try {
+      let absent = false;
+      const c = new Catchup({ ...deps(), absent: async () => absent }, options);
+      let owed = [{ umid: "ghost", tries: 0 }];
+      // Too few answered: not a try
+      for (let i = 0; i < 5; i++) owed = (await c.run(10000, owed))!.owed;
+      expect(owed).to.deep.equal([{ umid: "ghost", tries: 0 }]);
+      absent = true;
+      owed = (await c.run(10000, owed))!.owed;
+      owed = (await c.run(10000, owed))!.owed;
+      expect(owed).to.deep.equal([{ umid: "ghost", tries: 2 }]);
+      expect(lines).to.have.length(0);
+      const last = (await c.run(10000, owed))!;
+      expect(last.owed).to.deep.equal([]);
+      expect(lines).to.have.length(1);
+      expect(lines[0]).to.contain("ghost");
+    } finally {
+      ActiveLogger.warn = warn;
+    }
+  });
+
+  it("keeps a limited number of owed umids and says so", async () => {
+    for (let i = 0; i < 30; i++) index.push({ umid: `g${i}`, at: 10000 + i });
+    const result = (await new Catchup(deps(), options).run(10000))!;
+    expect(result.owed).to.have.length(20);
+    expect(result.dropped).to.equal(true);
+  });
+
+  it("keeps an adopted umid before one the network does not have, which can be left out", async () => {
+    for (let i = 0; i < 25; i++) index.push({ umid: `g${i}`, at: 10000 + i });
+    stream("s1", "2-x");
+    locked.add("s1");
+    missed("u1", 10100, ["s1"]);
+    const result = (await new Catchup({ ...deps(), absent: async () => true }, options).run(10000))!;
+    expect(result.owed).to.have.length(20);
+    expect(result.owed[0].umid).to.equal("u1");
+    expect(result.dropped).to.equal(false);
+  });
+
+  it("goes on past a umid whose fetch fails", async () => {
+    missed("u1", 10000, []);
+    missed("u2", 10001, []);
+    const d = deps();
+    const result = (await new Catchup(
+      { ...d, adopt: async (umid) => (umid === "u1" ? Promise.reject(new Error("no")) : d.adopt(umid)) },
+      options
+    ).run(10000))!;
+    expect(held.has("u2")).to.equal(true);
+    expect(result.owed.map((o) => o.umid)).to.deep.equal(["u1"]);
+  });
+
+  it("does not settle, and does not say it listed everything, when what is held could not be checked", async () => {
+    missed("u1", 10000, []);
+    const d = { ...deps(), held: async () => Promise.reject(new Error("no answer")) };
+    const result = (await new Catchup(d, options).run(10000))!;
+    expect(result.missing).to.equal(0);
+    expect(result.listed).to.equal(false);
+    expect(result.settled).to.equal(false);
+  });
+
+  it("does not settle on a full page of one time, and still lists what is later", async () => {
+    for (let i = 0; i < 5; i++) missed(`u${i}`, 10000, []);
+    missed("later", 10500, []);
+    const result = (await new Catchup(deps(), options).run(11000))!;
+    expect(held.has("later")).to.equal(true);
+    expect(result.listed).to.equal(false);
+    expect(result.settled).to.equal(false);
+  });
+
+  describe("two neighbours' lists", () => {
+    let lists: { [neighbour: string]: { umid: string; at: number }[] | null };
+    const several = (): CatchupDeps => ({
+      ...deps(),
+      neighbours: () => Object.keys(lists),
+      umidsSince: async (neighbour, from, limit) => {
+        order.push(neighbour);
+        const list = lists[neighbour];
+        if (!list) return null;
+        const rows = list.filter((r) => r.at >= from).sort((a, b) => a.at - b.at);
+        return {
+          rows: rows.slice(0, limit).map((r) => ({ umid: r.umid, timestamp: String(r.at) })),
+          more: rows.length > limit,
+        };
+      },
+    });
+    let order: string[];
+    beforeEach(() => {
+      order = [];
+      umidStreams = { u1: [], u2: [], u3: [] };
+    });
+
+    it("adopts what either of them lists, and reaches as far as the lower one", async () => {
+      lists = { a: [{ umid: "u1", at: 10000 }, { umid: "u2", at: 10900 }], b: [{ umid: "u1", at: 10001 }, { umid: "u3", at: 10500 }] };
+      const result = (await new Catchup(several(), options).run(10000))!;
+      expect([...held].sort()).to.deep.equal(["u1", "u2", "u3"]);
+      expect(result.missing).to.equal(3);
+      expect(result.reached).to.equal(10500);
+      expect(result.settled).to.equal(true);
+    });
+
+    it("asks another pair each run", async () => {
+      const list = [{ umid: "u1", at: 10000 }];
+      lists = { a: list, b: list, c: list };
+      const c = new Catchup(several(), options);
+      for (let i = 0; i < 3; i++) await c.run(10000);
+      expect(order.join("")).to.equal("abbcca");
+    });
+
+    it("asks the next one for one with no rows, which does not say how far the others reach", async () => {
+      lists = { a: [], b: [{ umid: "u1", at: 10000 }], c: [{ umid: "u2", at: 10200 }] };
+      const three = (await new Catchup(several(), options).run(10000))!;
+      expect(order.join("")).to.equal("abc");
+      expect(three.reached).to.equal(10000);
+      lists = { a: [], b: [{ umid: "u1", at: 10000 }] };
+      const two = (await new Catchup(several(), options).run(10000))!;
+      expect(two.reached).to.equal(10000);
+      lists = { a: [], b: [] };
+      const none = (await new Catchup(several(), options).run(10000))!;
+      expect(none.settled).to.equal(true);
+      expect(none.reached).to.equal(0);
+    });
+
+    it("leaves out a row without a time, and counts it as one of the page", async () => {
+      const answers = [
+        { rows: [{ umid: "u1", timestamp: "10000" }, { umid: "u3", timestamp: "x1" }, { umid: "u3", timestamp: "" }], more: true },
+        { rows: [{ umid: "u2", timestamp: "10001" }], more: false },
+      ];
+      lists = { a: [] };
+      const result = (await new Catchup({ ...several(), umidsSince: async () => answers.shift()! }, options).run(10000))!;
+      expect([...held].sort()).to.deep.equal(["u1", "u2"]);
+      expect(result.reached).to.equal(10001);
+      expect(result.settled).to.equal(true);
+    });
+
+    it("takes the next one for one that does not answer", async () => {
+      lists = { a: null, b: [{ umid: "u1", at: 10000 }], c: [{ umid: "u2", at: 10000 }] };
+      const result = (await new Catchup(several(), options).run(10000))!;
+      expect(order.join("")).to.equal("abc");
+      expect([...held].sort()).to.deep.equal(["u1", "u2"]);
+      expect(result.settled).to.equal(true);
+    });
+
+    const many = (prefix: string, count: number) =>
+      Array.from({ length: count }, (_, i) => {
+        umidStreams[`${prefix}${i}`] = [];
+        return { umid: `${prefix}${i}`, at: 10000 + i };
+      });
+
+    it("counts the cap for each list, and is over it only when two are", async () => {
+      lists = { a: many("a", 10), b: [{ umid: "u1", at: 10500 }], c: [] };
+      const one = (await new Catchup(several(), { ...options, cap: 4 }).run(10000))!;
+      expect(one.capped).to.equal(false);
+      expect(one.settled).to.equal(true);
+      expect(order.at(-1)).to.equal("c");
+
+      held.clear();
+      lists = { a: many("a", 10), b: many("b", 10), c: [] };
+      const two = (await new Catchup(several(), { ...options, cap: 4 }).run(10000))!;
+      expect(two.capped).to.equal(true);
+      expect(two.listed).to.equal(false);
+    });
+
+    it("does not count umids that could not be had towards the cap", async () => {
+      const ghosts = (p: string) => Array.from({ length: 10 }, (_, i) => ({ umid: `${p}${i}`, at: 10000 + i }));
+      lists = { a: ghosts("x"), b: ghosts("y") };
+      const result = (await new Catchup(several(), { ...options, cap: 4 }).run(10000))!;
+      expect(result.missing).to.equal(8);
+      expect(result.capped).to.equal(false);
+      expect(result.listed).to.equal(false);
+    });
+
+    it("reads a limited number of pages of one list", async () => {
+      lists = { a: many("a", 30), b: [{ umid: "u1", at: 10000 }] };
+      const limited = { ...options, maxPages: 3 };
+      const result = (await new Catchup(several(), limited).run(10000))!;
+      expect(order.join("")).to.equal("aaab");
+      expect(result.reached).to.equal(10000);
+      // Two such lists: as far as both were read
+      lists = { a: many("a", 30), b: many("b", 40) };
+      const both = (await new Catchup(several(), limited).run(10000))!;
+      expect(both.listed).to.equal(true);
+      expect(both.reached).to.equal(10006);
+      // and no other is asked
+      lists.c = many("c", 30);
+      order = [];
+      await new Catchup(several(), limited).run(10000);
+      expect(order.join("")).to.equal("aaabbb");
+      lists = { a: many("a", 30) };
+      expect((await new Catchup(several(), limited).run(10000))!.listed).to.equal(false);
+      order = [];
+      await new Catchup(several(), { ...options, listMs: -1 }).run(10000);
+      expect(order).to.have.length(0);
+    });
+
+    it("takes an answer that is not a page of what was asked for as no answer", async () => {
+      const row = (at: number, umid = "u2") => ({ umid, timestamp: String(at) });
+      const answers: { [what: string]: any } = {
+        "too many rows": { rows: [1, 2, 3, 4].map((i) => row(10000 + i)), more: false },
+        "a row before the start": { rows: [row(8999)], more: false },
+        "more after a page that is not full": { rows: [row(10000)], more: true },
+        "a row that is not one": { rows: [null], more: false },
+      };
+      for (const [what, answer] of Object.entries(answers)) {
+        lists = { a: [], b: [{ umid: "u1", at: 10000 }] };
+        held.clear();
+        const d = several();
+        const result = (await new Catchup(
+          { ...d, umidsSince: async (n, from, limit) => (n === "a" ? answer : d.umidsSince(n, from, limit)) },
+          options
+        ).run(10000))!;
+        expect([...held], what).to.deep.equal(["u1"]);
+        expect(result.settled, what).to.equal(true);
+      }
+    });
+
+    it("goes on with the next one when one fails", async () => {
+      lists = { a: [], b: [{ umid: "u1", at: 10000 }] };
+      const d = several();
+      const result = (await new Catchup(
+        { ...d, umidsSince: async (n, f, l) => (n === "a" ? Promise.reject(new Error("away")) : d.umidsSince(n, f, l)) },
+        options
+      ).run(10000))!;
+      expect(result.settled).to.equal(true);
+    });
+
+    it("is content with one when no other answers", async () => {
+      lists = { a: null, b: [{ umid: "u1", at: 10000 }], c: null };
+      const result = (await new Catchup(several(), options).run(10000))!;
+      expect(result.reached).to.equal(10000);
+      expect(result.settled).to.equal(true);
+      expect(result.unavailable).to.equal(false);
+    });
   });
 
   it("repairs several streams, a few at a time", async () => {

@@ -12,6 +12,18 @@
 ### Fixed
 - **`committed` in the node's status counts only transactions this node committed.** Refused ones were counted in it too.
   The updater's `health.requireCommitted` reads it, so a refused transaction no longer meets that check.
+- **The check for missed transactions also finds one missed while the node was in sync.** The check every 10 minutes, and
+  the one at a start, began at the node's newest transaction, so one missed before that was not looked at again. Each now
+  begins where the last one ended, which the node keeps in its events database, and asks two neighbours, a different pair
+  each time. The first start after the upgrade looks back one hour from the node's newest transaction. Older ones need a
+  restore.
+- **A transaction this check finds missing is tried again when it could not be fetched, or when one of its streams was
+  busy**, also after a restart. After 10 tries in which no node had the transaction, or the stream, the node logs a line
+  and stops. It also logs a line when a gap is too large and needs a full restore.
+- **A check that could not read the whole of a neighbour's list is done again**, not counted as complete.
+- **A stream's earlier missed transactions are fetched when its newest one was stored by the same repair.** The search
+  stopped at that one.
+- **The events copied with a missed or restored transaction are only those with an event id of that transaction.**
 - **A committed transaction could be missing from the node's transaction list** (`umids` and `transactions`) when the
   write of its list entry failed. The transaction itself was stored. The node now checks that the entry was written and
   tries up to three more times, over about a second and a half when the store answers with an error. A try that gets no

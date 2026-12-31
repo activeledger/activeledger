@@ -108,31 +108,38 @@ describe("Restore replayEvents (cov)", () => {
     (ActiveLogger as any).error = (...a: any[]) => errs.push(a);
     (Provider as any).eventDatabase = {
       post: async (e: any) => {
-        if (e._id === "bad") throw new Error("boom");
+        if (e._id === "event:1-2,U") throw new Error("boom");
         posted.push(e);
         return { ok: true };
       },
     };
-    await Helper.replayEvents({ umid: { $umid: "U" }, events: [{ _id: "a" }, { _id: "bad" }, { _id: "c" }] });
-    expect(posted.map((e) => e._id).sort()).to.deep.equal(["a", "c"]);
+    await Helper.replayEvents({ umid: { $umid: "U" }, events: [{ _id: "event:1-1,U" }, { _id: "event:1-2,U" }, { _id: "event:1-3,U" }] });
+    expect(posted.map((e) => e._id).sort()).to.deep.equal(["event:1-1,U", "event:1-3,U"]);
     expect(errs.length).to.equal(1);
-    expect(errs[0][1]).to.contain("bad").and.to.contain("U");
+    expect(errs[0][1]).to.contain("event:1-2,U").and.to.contain("U");
+  });
+  it("writes only rows under an event id of the transaction", async () => {
+    const posted: any[] = [];
+    (Provider as any).eventDatabase = { post: async (e: any) => posted.push(e._id) };
+    const events = ["event:1-1,U", "event:1-1,V", "umid:1,U", "catchup:since", undefined].map((_id) => ({ _id }));
+    await Helper.replayEvents({ umid: { $umid: "U" }, events: [...events, null] });
+    expect(posted).to.deep.equal(["event:1-1,U"]);
   });
   for (const [name, answer] of [["null", null], ["a store error", { ok: false, error: "disk" }]] as const) {
     it(`logs and counts an event the store answers ${name} to`, async () => {
       const errs: any[] = [];
       (ActiveLogger as any).error = (...a: any[]) => errs.push(a);
-      (Provider as any).eventDatabase = { post: async (e: any) => (e._id === "bad" ? answer : { ok: true }) };
-      expect(await Helper.replayEvents({ umid: { $umid: "U" }, events: [{ _id: "a" }, { _id: "bad" }] })).to.equal(1);
+      (Provider as any).eventDatabase = { post: async (e: any) => (e._id === "event:1-2,U" ? answer : { ok: true }) };
+      expect(await Helper.replayEvents({ umid: { $umid: "U" }, events: [{ _id: "event:1-1,U" }, { _id: "event:1-2,U" }] })).to.equal(1);
       expect(errs).to.have.length(1);
-      expect(errs[0][1]).to.contain("bad").and.to.contain("U");
+      expect(errs[0][1]).to.contain("event:1-2,U").and.to.contain("U");
     });
   }
   it("names the document id when the umid is absent", async () => {
     const errs: any[] = [];
     (ActiveLogger as any).error = (...a: any[]) => errs.push(a);
     (Provider as any).eventDatabase = { post: async () => { throw new Error("x"); } };
-    await Helper.replayEvents({ _id: "doc1", events: [{ _id: "e" }] });
+    await Helper.replayEvents({ _id: "doc1", events: [{ _id: "event:1-1,doc1" }] });
     expect(errs[0][1]).to.contain("doc1");
   });
 });
