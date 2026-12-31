@@ -3,6 +3,15 @@
 ## [Unreleased]
 
 ### Added
+- **`activerestore --umid-list` adds to the node's transaction list (`umids` and `transactions`) every transaction the
+  node holds and does not list.** It reads the node's own databases, asks no other node and changes nothing else, and it
+  can run beside the node. `--dry-run` counts them and writes nothing. Entries are dated when they are added.
+  Transactions dated before the oldest entry are left out unless `--include-older` is given, as
+  `activeledger prune --include-umids` may have removed theirs; a node rebuilt with `--full` needs it. It exits with 1 when an entry
+  could not be written or read, or a database is missing or could not be read, and adds nothing on a node that has no
+  recent record of its catch-up: let the node catch up first.
+- **`activerestore` shows the Activeledger banner** when it is started at a terminal.
+
 - **The node records a transaction it did not save while other nodes committed it.** It logs one warning with the
   transaction id, the reason on this node, how many other nodes had been heard to vote yes and to save it, and how many
   votes consensus needs. `/a/status` counts these as `missed` in `transactions`. A transaction that no other node had been
