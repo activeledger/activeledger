@@ -904,10 +904,10 @@ export class CLIHandler {
         poll.unref();
       };
 
-      // Slightly more graceful shutdown, now the host exists to do it
-      for (const signal of CLIHandler.earlySignals) {
-        process.off(signal, CLIHandler.earlyShutdown);
-      }
+      // Slightly more graceful shutdown, now the host exists to do it. Added
+      // before the early handlers are removed: a signal that arrived while the
+      // code above ran is still waiting to be delivered, and Node drops it
+      // when the last handler for it goes.
       process.on("SIGINT", () => {
         CLIHandler.terminate(host, datastore);
       });
@@ -918,6 +918,9 @@ export class CLIHandler {
       process.on("SIGQUIT", () => {
         CLIHandler.terminate(host, datastore);
       });
+      for (const signal of CLIHandler.earlySignals) {
+        process.off(signal, CLIHandler.earlyShutdown);
+      }
 
       //#region Auto starting Activeledger Services
       // Say something when the restore engine is switched off.
