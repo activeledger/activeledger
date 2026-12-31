@@ -3068,6 +3068,7 @@ export class Host extends Home {
       // No longer in memory. Create a new error document outside protocol
       // We could have comitted but no idea we may have needed a rebroadcast back.
       const doc = {
+        _id: `${umid}:${Date.now()}`,
         code: 1610,
         processed: false,
         umid: umid,
@@ -3080,12 +3081,10 @@ export class Host extends Home {
         reason: "Failed to rebroadcast while in memory",
       };
 
-      // Fire and forget, but post() can now reject on a real write failure
-      // (see levelme.ts) - this call site has nothing awaiting it, so an
-      // unhandled rejection would otherwise result.
-      this.dbErrorConnection.post(doc).catch((error) => {
-        ActiveLogger.error(error, "Failed to write rebroadcast-failure error document");
-      });
+      // Nothing waits for it. The id is made here, so a retry is the same document
+      confirmWrite(() => this.dbErrorConnection.post(doc, WRITE_TIMEOUT_S), { what: `Error document ${doc._id}` }).catch(
+        (error: Error) => ActiveLogger.error(`Rebroadcast failure not recorded: ${error.message}`)
+      );
     }
   }
 

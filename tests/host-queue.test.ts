@@ -1362,7 +1362,7 @@ describe("Host lock queue, release and broadcast (Activeledger)", () => {
       const posted: any[] = [];
       const host = makeHost({
         dbErrorConnection: {
-          post: (doc: any) => (posted.push(doc), Promise.resolve()),
+          post: (doc: any) => (posted.push(doc), Promise.resolve({ ok: true })),
         },
       });
 

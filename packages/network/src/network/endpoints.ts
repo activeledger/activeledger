@@ -1146,11 +1146,7 @@ export class Endpoints {
                                       // way. Taking the repair on trust meant the node carried on
                                       // believing it had caught up while still holding the old
                                       // revision, and said nothing.
-                                      const written = await host.dbConnection.bulkDocs([winningDoc], {
-                                        new_edits: true,
-                                        force_rev: winningDoc._rev,
-                                      });
-                                      if (Endpoints.bulkWriteFailed(written)) {
+                                      if (!(await Endpoints.writeWinner(host, winningDoc, dblCheck))) {
                                         ActiveLogger.error(
                                           `SPI REWRITE FAILED #1 ${winningDoc._id} @ ${winningDoc._rev} : ${tx.$umid} - this node is still out of date`
                                         );
@@ -1831,6 +1827,29 @@ export class Endpoints {
   /** How long SPI waits for the fresh answers while it holds a stream's lock to move it back */
   public static SPI_BACK_ASK_MS = 3000;
 
+  /**
+   * Writes the document the network agreed on at its revision. One this node
+   * does not hold is created (new_edits false): force_rev only sets the
+   * revision of a document that is there.
+   *
+   * @param {*} held What the store answered for it
+   * @returns {Promise<boolean>} Whether the store confirmed it
+   */
+  private static async writeWinner(host: Host, doc: any, held: any): Promise<boolean> {
+    if (held._rev) {
+      return !Endpoints.bulkWriteFailed(
+        await host.dbConnection.bulkDocs([doc], { new_edits: true, force_rev: doc._rev })
+      );
+    }
+    try {
+      await Sync.writeMissing(host.dbConnection, doc);
+      return true;
+    } catch (error) {
+      ActiveLogger.error(`SPI 404 - Failed to create ${doc._id}: ${(error as Error).message}`);
+      return false;
+    }
+  }
+
   /** Releases the locks spiMayRewrite took for one SPI pass */
   public static spiReleaseGates(gates: Map<string, { ok: boolean; release: () => void }>): void {
     for (const gate of gates.values()) gate.release();
@@ -2469,21 +2488,8 @@ export class Endpoints {
                             );
 
                             // See SPI #1 above - a false return is a failed write, not a
-                            // completed repair. A document not held is created with
-                            // new_edits false: force_rev only sets the revision of one that is.
-                            const written = dblCheck._rev
-                              ? await host.dbConnection.bulkDocs([winningDoc], {
-                                  new_edits: true,
-                                  force_rev: winningDoc._rev,
-                                })
-                              : await Sync.writeMissing(host.dbConnection, winningDoc).then(
-                                  () => ({ ok: true }),
-                                  (error: Error) => {
-                                    ActiveLogger.error(`SPI 404 - Failed to create ${winningDoc._id}: ${error.message}`);
-                                    return { ok: false };
-                                  }
-                                );
-                            if (Endpoints.bulkWriteFailed(written)) {
+                            // completed repair.
+                            if (!(await Endpoints.writeWinner(host, winningDoc, dblCheck))) {
                               ActiveLogger.error(
                                 `SPI REWRITE FAILED #2 ${winningDoc._id} @ ${winningDoc._rev} : ${tx.$umid} - this node is still out of date`
                               );

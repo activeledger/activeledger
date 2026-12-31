@@ -14,7 +14,7 @@ import { VirtualMachine } from "../packages/protocol/src/protocol/vm";
 import { EventEngine } from "../packages/query/src";
 import { Interagent } from "../packages/restore/src/modules/interagent/interagent";
 import { Provider } from "../packages/restore/src/modules/provider/provider";
-import { bootstrapNode } from "../packages/hybrid/src/bootstrap";
+import { bootstrapNode, saveCursor } from "../packages/hybrid/src/bootstrap";
 import { Processor } from "../packages/hybrid/src/processor";
 
 /**
@@ -232,6 +232,8 @@ describe("Writes the store has to confirm", function () {
       }
     });
 
+    pins("1610", async (write) => Object.assign(Object.create(Host.prototype), { processPending: {}, dbErrorConnection: { post: write } }).broadcastResolver(UMID), /Rebroadcast failure not recorded/);
+
     const walk = { complete: false, stoppedAt: "could not recover x", frontier: UMID };
     pins("950 of a walk", (write) => E.recordIncompleteWalk({ dbErrorConnection: { post: write } }, "s", walk, "f", "#1"), /950 not written/);
   });
@@ -431,6 +433,8 @@ describe("Writes the store has to confirm", function () {
         expect(errors().filter((e) => /Volatile of .* not written/.test(e))).to.have.length(1);
       });
     }
+    pins("cursor", (put) => saveCursor({ events: { get: async () => ({ notFound: true }), put } } as any, "umid:5,e"), /Cursor umid:5,e not confirmed/);
+
     it("logs a setup stream that was not written at bootstrap, and goes on", async () => {
       const setup = {
         _id: "setup", _rev: "3-s", consensus: { reached: 60 },

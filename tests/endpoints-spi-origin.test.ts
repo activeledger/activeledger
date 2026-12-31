@@ -133,6 +133,24 @@ describe("Endpoints.ExternalInitalise - origin SPI repair (Activeledger)", () =>
     expect(reply.content.$summary.commit).to.equal(1);
   });
 
+  for (const [what, first, writes] of [["in one write", { ok: true }, 1], ["trying again when it is not confirmed", null, 2]] as [string, any, number][]) {
+    it(`creates a stream it does not hold at the network's revision, ${what}`, async () => {
+      let id = "";
+      const winner = () => ({ _id: id, _rev: "2-winner" });
+      const f = fixture("", async () => [[winner()], [winner()], [winner()]]);
+      id = f.streamId;
+      const answers = [first, { ok: true }];
+      f.host.dbConnection = {
+        get: async () => ({ notFound: true }),
+        bulkDocs: async (docs: any[], opts: any) => (f.written.push({ docs, opts }), answers.shift()),
+      };
+      const reply = await submit(f.host);
+      expect(f.written).to.deep.equal(Array(writes).fill({ docs: [winner()], opts: { new_edits: false } }));
+      expect(repaired).to.deep.equal([id]);
+      expect(reply.content.$umid).to.equal("second");
+    });
+  }
+
   it("waits as long as resendDelay says before it resubmits after a repair", async () => {
     const E = Endpoints as any;
     const real = E.resendDelay;
