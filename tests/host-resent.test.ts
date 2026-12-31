@@ -117,6 +117,12 @@ describe("Host - a transaction resent under a new umid (Activenetwork)", () => {
       const { host } = makeHost({ postFails: true });
       host.rememberResent(UMID, NEW, new Date(Date.now() + 5000).toISOString());
       await settle();
+      // The pauses before the tries that follow the first
+      for (let tried = 0; tried < 3; tried++) {
+        timers[tried].fn();
+        await settle();
+      }
+      expect(timers.map((t) => t.ms).slice(0, 3)).to.deep.equal([100, 400, 1000]);
       expect(host.resentInFlight.get(UMID)).to.equal(NEW);
       const drop = timers[timers.length - 1];
       expect(drop.ms).to.be.greaterThan(0).and.at.most(5000);

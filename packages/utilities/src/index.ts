@@ -25,6 +25,7 @@ import { ActiveRequest } from "./request";
 import { ActiveGZip } from "./gzip";
 import { ActiveClone } from "./clone";
 export { ActiveRequest, ActiveGZip, ActiveClone, ActiveFrame, StorageSocket, ContractScope, StorageAccessError, TlsRequiredError, IContractScope, IContractDestination, IContractTlsRule };
+export { confirmWrite, ConfirmWriteOptions, WRITE_TIMEOUT_S } from "./confirmwrite";
 export { clientAddress, normaliseAddress } from "./address";
 export { StoreViewAuth, fillPage, PageRead, PAGE_FILL_MAX_READ, liveRowVolatile, LIVE_ROW_TEXT } from "./storeview";
 import { ContractScope, StorageAccessError, TlsRequiredError, IContractScope, IContractDestination, IContractTlsRule } from "./contractscope";

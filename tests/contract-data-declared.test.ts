@@ -113,7 +113,7 @@ describe("A contract and the submitted transaction, build 51350 (Activeprotocol)
       exists: async (id: string) => !!stored[id],
       bulkDocs: async (docs: any[]) => (writes.push(...structuredClone(docs)), { ok: true, revs: {} }),
     };
-    const dbe: any = { post: async (doc: any) => (errors.push(doc), { id: "error-id" }) };
+    const dbe: any = { post: async (doc: any) => (errors.push(doc), { ok: true, id: "error-id" }) };
     const dbev: any = { post: async () => ({ ok: true }) };
     const entry: any = {
       $umid: `declared-${contract}-${++n}`,

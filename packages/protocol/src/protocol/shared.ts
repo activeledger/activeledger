@@ -31,6 +31,7 @@ import {
 } from "@activeledger/activeoptions";
 import { ActiveCrypto } from "@activeledger/activecrypto";
 import { ActiveLogger } from "@activeledger/activelogger";
+import { WRITE_TIMEOUT_S, confirmWrite } from "@activeledger/activeutilities";
 import { Process } from "./process";
 
 /**
@@ -299,7 +300,7 @@ export class Shared {
       if (!stop && still()) {
         // Append database error id for easier reference
         let error = this._errorOut.reason;
-        if (dbDoc.id) {
+        if (dbDoc?.id) {
           error += " - Error " + dbDoc.id;
         }
         this.emitter.emitFailed(
@@ -385,7 +386,15 @@ export class Shared {
         "TX Error Logged umid : " + this.entry.$umid
       );
       ActiveLogger.debug(doc, "TX Error Logged document");
-      return this.dbe.post(doc);
+      // Tried again once only: the client is waiting for the reason, and gets
+      // it (without the document's id) when the document is not written
+      return confirmWrite(() => this.dbe.post(doc, WRITE_TIMEOUT_S), {
+        what: `Error document ${doc._id}`,
+        retries: 1,
+      }).catch((error: Error) => {
+        ActiveLogger.fatal({ umid: doc.umid, error: error.message }, "Database Error Log Issues");
+        return {};
+      });
     } else {
       return Promise.resolve(this._storedSingleErrorDoc);
     }

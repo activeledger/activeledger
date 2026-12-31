@@ -31,6 +31,7 @@ import { ActiveLogger } from "@activeledger/activelogger";
 import { ErrorCodes } from "./error-codes.enum";
 import { ActiveCrypto } from "@activeledger/activecrypto";
 import { ActiveOptions } from "@activeledger/activeoptions";
+import { WRITE_TIMEOUT_S, confirmWrite } from "@activeledger/activeutilities";
 import { answersForId, idCheckMode, postIndexRow, readHeld, writeMissing } from "@activeledger/activesync";
 
 const REMOVE_CACHE_TIMER = 5 * 60 * 1000;
@@ -121,14 +122,19 @@ export class Interagent {
       // Provider.errorFeed.pause();
       for (let i = docs.rows.length; i--; ) {
         const doc = docs.rows[i];
-        // If doc has been processed just move
-        if (doc.processed) {
-          await this.archive(doc);
-        } else if (doc.nextAttemptAt > Date.now()) {
-          // Waiting out a back-off after nobody could supply its umid
-          continue;
-        } else {
-          await this.processDocument(doc);
+        try {
+          // If doc has been processed just move
+          if (doc.processed) {
+            await this.archive(doc);
+          } else if (doc.nextAttemptAt > Date.now()) {
+            // Waiting out a back-off after nobody could supply its umid
+            continue;
+          } else {
+            await this.processDocument(doc);
+          }
+        } catch (error) {
+          // Still there, so the next pass takes it again. The others go on
+          ActiveLogger.error(`Error Document ${doc._id} not finished: ${(error as Error)?.message ?? error}`);
         }
       }
       // Provider.errorFeed.resume();
@@ -268,7 +274,9 @@ export class Interagent {
           return await this.retryLater(changeDoc);
         }
       } else {
+        // Also how a document whose copy failed after its umid was stored comes back
         ActiveLogger.info(`UMID ${changeDoc.umid} already exists`);
+        return await this.setProcessed(changeDoc, true);
       }
     }
     return await this.setProcessed(changeDoc, false);
@@ -330,7 +338,7 @@ export class Interagent {
    * again after a longer wait each time, so a umid the neighbours only get a
    * little later is still picked up, without hammering the network. After
    * RETRY_MAX_ATTEMPTS the document is archived as failed so it stays visible
-   * and stops being tried.
+   * and stops being tried. If it cannot be archived it is kept, and waits too.
    *
    * @private
    * @param {*} changeDoc
@@ -338,25 +346,34 @@ export class Interagent {
    */
   private async retryLater(changeDoc: any): Promise<void> {
     const attempts = (Number(changeDoc.attempts) || 0) + 1;
-    if (attempts >= RETRY_MAX_ATTEMPTS) {
-      ActiveLogger.error(
-        `UMID ${changeDoc.umid} could not be restored after ${attempts} attempts, archived as failed`
-      );
-      changeDoc.attempts = attempts;
-      return await this.setProcessed(changeDoc, true);
-    }
     const wait = RETRY_WAIT_MS[Math.min(attempts - 1, RETRY_WAIT_MS.length - 1)];
     changeDoc.attempts = attempts;
+    if (attempts >= RETRY_MAX_ATTEMPTS) {
+      try {
+        await this.setProcessed(changeDoc, true);
+        ActiveLogger.error(
+          `UMID ${changeDoc.umid} could not be restored after ${attempts} attempts, archived as failed`
+        );
+        return;
+      } catch (error) {
+        ActiveLogger.error(
+          `UMID ${changeDoc.umid} could not be restored after ${attempts} attempts and is not archived: ${(error as Error)?.message ?? error}`
+        );
+        // Kept with the flag, it would be removed without a copy
+        delete changeDoc.processed;
+        delete changeDoc.processedAt;
+      }
+    }
     changeDoc.nextAttemptAt = Date.now() + wait;
     try {
-      await Provider.errorDatabase.put(changeDoc);
+      await confirmWrite(() => Provider.errorDatabase.put(changeDoc, WRITE_TIMEOUT_S), { what: `Retry of ${changeDoc._id}` });
       ActiveLogger.info(
         `UMID ${changeDoc.umid} not restored yet, attempt ${attempts} of ${RETRY_MAX_ATTEMPTS}, next in ${wait / 1000}s`
       );
     } catch (error) {
       // Could not record the attempt: the document is still there, so it is
       // simply tried again on the next pass
-      ActiveLogger.error(error, `Could not record retry for ${changeDoc._id}`);
+      ActiveLogger.error(`Could not record retry for ${changeDoc._id}: ${(error as Error)?.message ?? error}`);
     }
   }
 
@@ -400,9 +417,6 @@ export class Interagent {
     document: IChangeDocument,
     storeArchive?: boolean
   ): Promise<void> {
-    await Provider.errorDatabase.purge(document);
-    ActiveLogger.info(`Document Removed ${document._id}`);
-
     // Store only data changing in archive
     if (storeArchive) {
       // Sometimes there is similair auto id with revision collisions
@@ -410,9 +424,17 @@ export class Interagent {
       // timestamped document everytime so we can track all errors which have processed.
       //document._id = document._id + ":" + Date.now();
       //document._id = Date.now() + ":" + document._id;
-      await Provider.errorArchive.purge(document);
-      await Provider.errorArchive.put(document);
+      await Provider.errorArchive.purge(document, WRITE_TIMEOUT_S);
+      await confirmWrite(() => Provider.errorArchive.put(document, WRITE_TIMEOUT_S), { what: `Archive of ${document._id}` });
       ActiveLogger.info(`Document Archived ${document._id}`);
     }
+
+    // Only once the copy is held, so the document is always in one of them
+    await confirmWrite(() => Provider.errorDatabase.purge(document, WRITE_TIMEOUT_S), {
+      what: `Removal of ${document._id}`,
+      // The self hosted store's answer, or CouchDB's
+      ok: (answer) => answer?.success === "ok" || !!answer?.purged,
+    });
+    ActiveLogger.info(`Document Removed ${document._id}`);
   }
 }

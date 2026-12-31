@@ -688,14 +688,17 @@ describe("CLIHandler (in-process)", () => {
       writeIdentity();
       patch(ActiveDSConnect.prototype, "backup", async function (this: any, f?: string) {
         calls.push(["backup", this.location, f]);
+        return { data: { status: "started" }, status: 200 };
       });
       patch(ActiveDSConnect.prototype, "restore", async function (this: any, f: string) {
         calls.push(["restore", this.location, f]);
+        return { data: { status: "started" }, status: 200 };
       });
     });
 
     it("backs up through the self hosted database", async () => {
-      await CLIHandler.startBackup("snap");
+      expect(await CLIHandler.startBackup("snap")).to.equal(true);
+      expect(messages("error")).to.deep.equal([]);
       expect(calls).to.deep.equal([
         ["backup", "http://127.0.0.1:5259/activeledger", "snap"],
       ]);
@@ -703,7 +706,8 @@ describe("CLIHandler (in-process)", () => {
     });
 
     it("restores through the self hosted database", async () => {
-      await CLIHandler.startRestore("snap");
+      expect(await CLIHandler.startRestore("snap")).to.equal(true);
+      expect(messages("error")).to.deep.equal([]);
       expect(calls).to.deep.equal([
         ["restore", "http://127.0.0.1:5259/activeledger", "snap"],
       ]);
@@ -722,10 +726,44 @@ describe("CLIHandler (in-process)", () => {
     it("logs a backup and a restore the store refused", async () => {
       patch(ActiveDSConnect.prototype, "backup", async () => ({ data: { error: "Backup failed: EEXIST" }, status: 409 }));
       patch(ActiveDSConnect.prototype, "restore", async () => ({ data: { error: "Restore failed: ENOENT" }, status: 404 }));
-      await CLIHandler.startBackup("f");
-      await CLIHandler.startRestore("f");
-      expect(messages("error")).to.deep.equal(["Backup Failed", "Restore Failed"]);
+      expect(await CLIHandler.startBackup("f")).to.equal(false);
+      expect(await CLIHandler.startRestore("f")).to.equal(false);
+      expect(messages("error")).to.deep.equal(["Backup Failed: Backup failed: EEXIST", "Restore Failed: Restore failed: ENOENT"]);
     });
+
+    it("takes an answer without data for a failure", async () => {
+      for (const answer of [{ data: null }, undefined]) {
+        patch(ActiveDSConnect.prototype, "backup", async () => answer);
+        patch(ActiveDSConnect.prototype, "restore", async () => answer);
+        expect(await CLIHandler.startBackup("f")).to.equal(false);
+        expect(await CLIHandler.startRestore("f")).to.equal(false);
+      }
+      expect(messages("error")).to.deep.equal([
+        "Backup Failed: No answer from the database",
+        "Restore Failed: No answer from the database",
+        "Backup Failed: No answer from the database",
+        "Restore Failed: No answer from the database",
+      ]);
+    });
+
+    for (const [what, answer, reason] of [
+      ["an empty body", { data: {}, status: 500 }, "HTTP status 500"],
+      ["an empty body and no status", { data: {} }, "unexpected answer"],
+      ["an error code", { data: { code: "EEXIST", syscall: "mkdir" }, status: 500 }, "EEXIST"],
+      ["an error", { data: { error: "Invalid backup filename", code: "X" }, status: 400 }, "Invalid backup filename"],
+      ["an error that is not text", { data: { error: { code: "EIO" } }, status: 500 }, '{"code":"EIO"}'],
+      ["a page of text", { data: "<html>", status: 502 }, "HTTP status 502"],
+      ["another status", { data: { status: "queued" }, status: 200 }, "HTTP status 200"],
+    ] as [string, any, string][]) {
+      it(`takes ${what} for a failure and shows ${reason}`, async () => {
+        patch(ActiveDSConnect.prototype, "backup", async () => answer);
+        patch(ActiveDSConnect.prototype, "restore", async () => answer);
+        expect(await CLIHandler.startBackup("f")).to.equal(false);
+        expect(await CLIHandler.startRestore("f")).to.equal(false);
+        expect(messages("error")).to.deep.equal([`Backup Failed: ${reason}`, `Restore Failed: ${reason}`]);
+        expect(messages("info").filter((m: any) => /Finished/.test(m))).to.deep.equal([]);
+      });
+    }
 
     it("logs a failed backup and a failed restore", async () => {
       patch(ActiveDSConnect.prototype, "backup", async () => {
@@ -736,7 +774,7 @@ describe("CLIHandler (in-process)", () => {
       });
       await CLIHandler.startBackup();
       await CLIHandler.startRestore("f");
-      expect(messages("error")).to.deep.equal(["Backup Failed", "Restore Failed"]);
+      expect(messages("error")).to.deep.equal(["Backup Failed: boom", "Restore Failed: boom"]);
     });
 
     it("refuses both when the database is not self hosted", async () => {

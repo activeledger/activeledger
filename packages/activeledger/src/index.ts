@@ -193,19 +193,19 @@ if (ActiveOptions.get<boolean>("testnet", false)) {
   CLIHandler.getStats(version);
 } else if (ActiveOptions.get<boolean>("backup", false)) {
   CLIHandler.startBackup(ActiveOptions.get<string>("backup", null))
-    .then(() => {
-      process.exit();
+    .then((done) => {
+      process.exit(done ? 0 : 1);
     })
     .catch(() => {
-      process.exit();
+      process.exit(1);
     });
 } else if (ActiveOptions.get<string>("restore", false)) {
   CLIHandler.startRestore(ActiveOptions.get<string>("restore", false))
-    .then(() => {
-      process.exit();
+    .then((done) => {
+      process.exit(done ? 0 : 1);
     })
     .catch(() => {
-      process.exit();
+      process.exit(1);
     });
 } else {
   CLIHandler.start(version);

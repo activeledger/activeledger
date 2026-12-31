@@ -1184,7 +1184,7 @@ describe("Transaction id worked out from the transaction (build 51370)", () => {
       set(BUILD);
       const host = noting();
       const writes: (() => void)[] = [];
-      host.dbEventConnection.post = () => new Promise<void>((done) => writes.push(done));
+      host.dbEventConnection.post = () => new Promise((done) => writes.push(() => done({ ok: true })));
       const expire = new Date(Date.now() + 60_000).toISOString();
       host.rememberResent(F, A, expire);
       host.rememberResent(F, B, expire, true);
@@ -1243,7 +1243,7 @@ describe("Transaction id worked out from the transaction (build 51370)", () => {
     const compact = (entry: any) => (StreamUpdater.prototype as any).compactTxEntry.call({ entry });
     const failed = async (entry: any, build: number) => {
       const posted: any[] = [];
-      await recordFailed({ post: async (d) => posted.push(d) }, { exists: async () => false }, { ...entry, $nodes: { a: { vote: true } } }, build);
+      await recordFailed({ post: async (d) => (posted.push(d), { ok: true }) }, { exists: async () => false }, { ...entry, $nodes: { a: { vote: true } } }, build);
       return posted[0].tx;
     };
 

@@ -137,6 +137,20 @@ for (const cacheOn of [false, true]) describe(`LevelMe read/write and cache beha
         expect(seen).to.have.length(0);
       });
 
+      it("posted again with the same content keeps its revision and is not announced again", async () => {
+        const seen: any[] = [];
+        const listener = (change: any) => seen.push(change.id);
+        db.changes().on("change", listener);
+        const first = await db.post({ _id: "row", n: 1 } as any);
+        const again = await db.post({ _id: "row", n: 1 } as any);
+        await db.post({ _id: "row", n: 2 } as any);
+        db.changes().off("change", listener);
+
+        expect(again).to.deep.equal(first);
+        expect(seen).to.deep.equal(["row", "row"]);
+        expect((await db.get("row")).n).to.equal(2);
+      });
+
       it("is refused from any older revision than the one it started at", async () => {
         // Same content, but written from two revisions back - that is not
         // a lost answer, it is a transaction working on a stale stream

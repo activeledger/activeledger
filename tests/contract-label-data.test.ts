@@ -87,7 +87,7 @@ describe("Contract data and calls by label, build 51360 (Activeprotocol)", () =>
       exists: async (id: string) => (asked.push(id), !!stored[id]),
       bulkDocs: async (docs: any[]) => (writes.push(...structuredClone(docs)), { ok: true, revs: {} }),
     };
-    const dbe: any = { post: async (doc: any) => (errors.push(doc), { id: "error-id" }) };
+    const dbe: any = { post: async (doc: any) => (errors.push(doc), { ok: true, id: "error-id" }) };
     const entry: any = {
       $umid: `label-${++n}`, $datetime: "2026-12-25T10:00:00.000Z", $origin: "self", $broadcast: false,
       $tx: { $namespace: NS, $contract: name, ...(opts.read ? {} : { $i: {}, $o: { [S]: {} } }), ...(opts.$data ? { $data: true } : {}), ...opts.tx },

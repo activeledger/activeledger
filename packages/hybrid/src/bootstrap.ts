@@ -22,6 +22,7 @@
  */
 
 import { ActiveLogger } from "@activeledger/activelogger";
+import { confirmWrite } from "@activeledger/activeutilities";
 import { applyExecutionOptions, ContractBuilder, isContractStream } from "./contracts";
 import { readDoc, writeAtRev } from "./lookup";
 import { HybridStore, StreamLookup } from "./types";
@@ -119,7 +120,9 @@ export async function bootstrapNode(deps: BootstrapDeps): Promise<BootstrapResul
       continue;
     }
 
-    await writeAtRev(deps.store.data, setup);
+    if (!(await writeAtRev(deps.store.data, setup))) {
+      ActiveLogger.error(`Bootstrap: the setup stream ${network} was not written to the store`);
+    }
     applyExecutionOptions(setup);
     const minVersion = bootstrap.minVersion;
     const outdated = isOutdated(deps.version, minVersion);
@@ -180,12 +183,20 @@ export async function resumeCursor(
 
 export const CURSOR_DOC = "hybrid:cursor";
 
-/** Persist the cursor after an item is applied */
+/**
+ * Persist the cursor after an item is applied. One that could not be written is
+ * logged and the feed goes on: the next item writes a later one.
+ */
 export async function saveCursor(
   store: Pick<HybridStore, "events">,
   cursor: string
 ): Promise<void> {
   const existing = await readDoc(store.events, CURSOR_DOC);
-  await store.events.put({ _id: CURSOR_DOC, ...(existing?._rev ? { _rev: existing._rev } : {}), cursor } as { _id: string; _rev?: string });
+  const doc = { _id: CURSOR_DOC, ...(existing?._rev ? { _rev: existing._rev } : {}), cursor };
+  try {
+    await confirmWrite(() => store.events.put(doc), { what: `Cursor ${cursor}` });
+  } catch (error) {
+    ActiveLogger.error((error as Error).message);
+  }
 }
 

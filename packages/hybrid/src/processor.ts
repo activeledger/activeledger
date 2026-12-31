@@ -25,7 +25,7 @@ import { ActiveCrypto } from "@activeledger/activecrypto";
 import { ActiveDefinitions } from "@activeledger/activedefinitions";
 import { ActiveLogger } from "@activeledger/activelogger";
 import { ActiveProtocol } from "@activeledger/activeprotocol";
-import { revPosition, spiConsensus } from "@activeledger/activesync";
+import { bulkWriteFailed, revPosition, spiConsensus } from "@activeledger/activesync";
 import type { NetworkBuild } from "./build";
 import { ContractBuilder, applyExecutionOptions, isContractStream } from "./contracts";
 import { writeDivergence } from "./divergence";
@@ -443,7 +443,8 @@ export class Processor implements ItemProcessor {
     await this.writeUmidDoc(item);
     if (result && result.volatile && Object.keys(result.volatile).length) {
       // Per-node by design; never attested
-      await this.data.bulkDocs(Object.values(clone(result.volatile)), { new_edits: true });
+      const written = await this.data.bulkDocs(Object.values(clone(result.volatile)), { new_edits: true });
+      if (bulkWriteFailed(written)) ActiveLogger.error(written ?? "no answer", `Volatile of ${item.umid} not written`);
     }
     if (this.contracts) {
       const docs: any[] = [];
@@ -725,8 +726,12 @@ export class Processor implements ItemProcessor {
         // was written over it
         const held = await readDoc(this.data, id);
         if (held && revPosition(held._rev) > (before[id] ? revPosition(before[id]._rev) : 0) + 1) continue;
-        if (before[id]) await writeAtRev(this.data, before[id]);
-        else if (held) await this.data.purge({ _id: id });
+        if (before[id]) {
+          if (!(await writeAtRev(this.data, before[id]))) throw new Error("write not confirmed by the store");
+        } else if (held) {
+          const purged = await this.data.purge({ _id: id });
+          if (purged?.success !== "ok") throw new Error("removal not confirmed by the store");
+        }
       } catch (e) {
         ActiveLogger.error(e, `Rollback of ${id} failed`);
       }

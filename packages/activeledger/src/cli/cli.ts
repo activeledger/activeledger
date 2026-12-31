@@ -343,11 +343,28 @@ export class CLIHandler {
   }
 
   /**
+   * Throws unless the store answered that a backup or restore was done
+   *
+   * @private
+   * @static
+   */
+  private static confirmFileJob(reply: any): void {
+    const data = reply?.data;
+    // A connection that failed or was dropped has no data
+    if (!data) throw new Error("No answer from the database");
+    // Sent when the job is done
+    if (data.status === "started" && !data.error) return;
+    const reason = data.error ?? data.code ?? (reply.status ? `HTTP status ${reply.status}` : "unexpected answer");
+    throw new Error(typeof reason === "string" ? reason : JSON.stringify(reason));
+  }
+
+  /**
    * Create file backup
    *
    * @static
+   * @returns {Promise<boolean>} Whether it was made
    */
-  public static async startBackup(filename?: string): Promise<void> {
+  public static async startBackup(filename?: string): Promise<boolean> {
     this.checkConfig();
 
     // Now we can parse configuration
@@ -365,21 +382,25 @@ export class CLIHandler {
         // "--backup" alone parses as true and "--backup 2026" as a number
         const name = typeof filename === "string" || typeof filename === "number" ? String(filename) : undefined;
         const reply: any = await compactDb.backup(name);
-        if (reply?.data?.error) throw new Error(reply.data.error);
+        this.confirmFileJob(reply);
+        ActiveLogger.info("Backup Finished");
+        return true;
       } catch (e) {
-        ActiveLogger.error(e, "Backup Failed");
+        ActiveLogger.error(`Backup Failed: ${(e as Error)?.message ?? e}`);
       }
     } else {
       ActiveLogger.fatal("Backup only works using self hosted database");
     }
+    return false;
   }
 
   /**
    * Restore
    *
    * @static
+   * @returns {Promise<boolean>} Whether every document was restored
    */
-  public static async startRestore(filename: string): Promise<void> {
+  public static async startRestore(filename: string): Promise<boolean> {
     this.checkConfig();
 
     // Now we can parse configuration
@@ -395,13 +416,16 @@ export class CLIHandler {
       try {
         ActiveLogger.info("Starting Restore Process");
         const reply: any = await compactDb.restore(String(filename));
-        if (reply?.data?.error) throw new Error(reply.data.error);
+        this.confirmFileJob(reply);
+        ActiveLogger.info("Restore Finished");
+        return true;
       } catch (e) {
-        ActiveLogger.error(e, "Restore Failed");
+        ActiveLogger.error(`Restore Failed: ${(e as Error)?.message ?? e}`);
       }
     } else {
       ActiveLogger.fatal("Restore only works using self hosted database");
     }
+    return false;
   }
 
   // #region Startup handling

@@ -25,6 +25,7 @@ import { ActiveCrypto } from "@activeledger/activecrypto";
 import { ActiveDefinitions } from "@activeledger/activedefinitions";
 import { ActiveLogger } from "@activeledger/activelogger";
 import { ActiveOptions } from "@activeledger/activeoptions";
+import { WRITE_TIMEOUT_S, confirmWrite } from "@activeledger/activeutilities";
 
 /** What the registry stream of one hybrid holds, as the API needs it */
 export interface RegisteredHybrid {
@@ -594,7 +595,7 @@ export class HybridApi {
  * Idempotent, and never throws: the client already has its answer.
  */
 export async function recordFailed(
-  events: { post(doc: any): Promise<any> },
+  events: { post(doc: any, timeout?: number): Promise<any> },
   db: { exists(id: string): Promise<Boolean> },
   entry: ActiveDefinitions.LedgerEntry,
   build: number
@@ -615,7 +616,7 @@ export async function recordFailed(
     if (await db.exists(`${entry.$umid}:umid`)) return false;
 
     const ms = new Date(entry.$datetime).getTime();
-    await events.post({
+    const record = {
       _id: `failed:${entry.$umid}`,
       tx: {
         $umid: entry.$umid,
@@ -632,15 +633,18 @@ export async function recordFailed(
       },
       $revs: entry.$revs,
       nodes,
-    });
-    await events.post({ _id: `fail:${ms},${entry.$umid}` });
+    };
+    const row = { _id: `fail:${ms},${entry.$umid}` };
+    // The row is what the feed reads, so it follows the record it points to
+    await confirmWrite(() => events.post(record, WRITE_TIMEOUT_S), { what: record._id });
+    await confirmWrite(() => events.post(row, WRITE_TIMEOUT_S), { what: row._id });
     return true;
   } catch (error) {
     // Already recorded (same id) is normal and quiet. Anything else, such as
     // the events database being unavailable, means a failed transaction is
     // missing from the hybrid feed, so say so.
     if (!/Revision Mismatch/.test(String((error as Error)?.message ?? error))) {
-      ActiveLogger.error({ umid: entry.$umid, error }, "Failed transaction record not written");
+      ActiveLogger.error({ umid: entry.$umid, error: (error as Error)?.message ?? error }, "Failed transaction record not written");
     }
     return false;
   }

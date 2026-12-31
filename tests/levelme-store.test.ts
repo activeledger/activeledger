@@ -1,6 +1,7 @@
 import { LevelMe } from "../packages/storage/src/levelme";
 import { ActiveClone } from "../packages/utilities/src/clone";
 import { ActiveCacheManager } from "../packages/options/src/cache";
+import { ActiveLogger } from "@activeledger/activelogger";
 import { expect } from "chai";
 import "mocha";
 import * as fs from "fs";
@@ -648,12 +649,30 @@ for (const cacheOn of [false, true]) describe(`LevelMe store behaviour (Activest
       }
     });
 
-    it("restore() skips a line it cannot parse and carries on", async () => {
+    it("restore() carries on past what it cannot write, logs each, and says how many", async () => {
       fs.writeFileSync(
         file,
-        "not json\n" + JSON.stringify({ _id: "ok", n: 3 }) + "\n"
+        ["not json", JSON.stringify({ _id: "bad" }), JSON.stringify({ _id: "worse" }), JSON.stringify({ _id: "ok", n: 3 })].join("\n") + "\n"
       );
-      await db.restore(file);
+      const bulkDocs = db.bulkDocs.bind(db);
+      db.bulkDocs = async (docs: any[], options: any) => {
+        if (docs[0]._id === "bad") return false;
+        if (docs[0]._id === "worse") throw new Error("disk full");
+        return bulkDocs(docs, options);
+      };
+      const logged: string[] = [];
+      const realError = ActiveLogger.error;
+      (ActiveLogger as any).error = (text: string) => logged.push(text);
+      let failure: any;
+      try {
+        await db.restore(file).catch((e) => (failure = e));
+      } finally {
+        (ActiveLogger as any).error = realError;
+      }
+      expect(failure?.message).to.match(/^3 of 4 documents not written/);
+      expect(logged[0]).to.match(/^Restoring line 1 FAILED: /);
+      expect(logged.slice(1)).to.deep.equal(["Restoring bad FAILED: write failed", "Restoring worse FAILED: disk full"]);
+      expect(fs.existsSync(`${file}.status`)).to.equal(true);
       expect((await db.getMany(["ok"]))[0].n).to.equal(3);
     });
 
