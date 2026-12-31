@@ -229,6 +229,8 @@ interface process {
   dispatched?: number;
   finished: boolean;
   responded: boolean;
+  /** Its client was answered before it ended ($instant), so its locks are let go when it does */
+  answeredEarly?: boolean;
   /** Another node sent it here while it waited for its streams, see holdQueued() */
   elsewhere?: boolean;
   shutdown?: boolean;
@@ -1205,12 +1207,26 @@ export class Host extends Home {
           // Add to pending (Using Promises instead of http request)
           this.processPending[entry.$umid] = {
             entry,
-            resolve: (response: any) => {
+            resolve: (response: any, early = false) => {
               //this.release(entry);
+
+              // The client's answer ($instant) and no more: the votes are still
+              // passed on, and the locks held, until the transaction has ended
+              if (early) {
+                const held = this.processPending[entry.$umid];
+                if (held && !held.responded) {
+                  held.responded = held.answeredEarly = true;
+                  resolve({ ...response, dontRelease: true, early });
+                }
+                return;
+              }
 
               // Internal transaction if well replies early so need to release
               // if it has SPI error it should return via here anyway
-              if (internal && this.processPending[entry.$umid]?.responded) {
+              if (
+                (internal || this.processPending[entry.$umid]?.answeredEarly) &&
+                this.processPending[entry.$umid]?.responded
+              ) {
                 this.release(entry.$umid);
               }
 
@@ -1229,7 +1245,10 @@ export class Host extends Home {
             },
             reject: (response: any) => {
               //setTimeout(() => {
-              //this.release(entry);
+              // The caller has its answer already, so nobody else lets go of the locks
+              if (this.processPending[entry.$umid]?.answeredEarly) {
+                this.release(entry.$umid);
+              }
               if (this.processPending[entry.$umid]) {
                 this.processPending[entry.$umid].finished = true;
               }
@@ -2462,6 +2481,9 @@ export class Host extends Home {
           );
 
           break;
+        case "answered":
+          pending?.resolve({ status: 200, data: { ...pending.entry } }, true);
+          break;
         case "commited":
           // The worker sends the broadcast of its own commit in this message
           // when it can, rather than as a message of its own. First, as before.
@@ -2472,7 +2494,7 @@ export class Host extends Home {
           this.noteStored(pending.entry.$umid, pending.entry.$tx?.$expire);
           // Only a commit of its own: "commited" is also how a no is reported
           const own = pending.entry.$nodes?.[this.reference];
-          // Once, by the first result. The first answer to an $instant transaction is not one yet
+          // Once, by the first result: a commit of its own, or an error
           if (!pending.counted && (own?.error || own?.commit === true)) {
             pending.counted = true;
             this.txCounters.note(own.error ? "refused" : "committed");
@@ -2807,6 +2829,9 @@ export class Host extends Home {
           // If early we don't need a response
           data.$$noreply = true;
         }
+        // Only this node answers the client early. A neighbour on an earlier
+        // release that is told of it stops counting votes once it has voted
+        const outgoing = data.$instant ? { ...data, $instant: false } : data;
         // Every peer gets the same data, so serialise it once (on the first
         // peer that takes the P2P path; HTTP peers never ask) and share the
         // buffer rather than encoding it per peer.
@@ -2830,7 +2855,7 @@ export class Host extends Home {
             : undefined;
         let serialised: Promise<Buffer> | undefined;
         const serialiseOnce = () =>
-          serialised || (serialised = Neighbour.serialiseParams(slim ?? data));
+          serialised || (serialised = Neighbour.serialiseParams(slim ?? outgoing));
 
         // What this node's own response looks like now, to tell later whether a
         // neighbour already has it
@@ -2854,7 +2879,7 @@ export class Host extends Home {
           ) {
             // Need to detect if we have already sent and got response for nodes for performance
             promises.push(
-              node.knock("init", data, false, 0, true, serialiseOnce).then((answer: any) => {
+              node.knock("init", outgoing, false, 0, true, serialiseOnce).then((answer: any) => {
                 if (ourSignature !== undefined) {
                   const held = this.processPending[umid];
                   if (held) (held.sentVote ||= {})[node.reference] = ourSignature;
@@ -2880,7 +2905,7 @@ export class Host extends Home {
             if (!sent.has(node.reference)) {
               sent.add(node.reference);
               ActiveLogger.warn(`${umid} leader transaction also sent to ${node.reference}, which is not marked home`);
-              node.knock("init", data, false, 0, true, serialiseOnce).catch(() => undefined);
+              node.knock("init", outgoing, false, 0, true, serialiseOnce).catch(() => undefined);
             }
           }
         }

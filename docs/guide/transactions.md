@@ -123,6 +123,13 @@ The HTTP status is 200 whether the transaction succeeded or failed; look at `$su
 
 `commit` greater than zero means the transaction is on the ledger. `commit` of zero means it is not, and `errors` says why, unless one of them starts with `Result not confirmed`: then it may be, and you have to look. A transaction sent with `$instant` is answered before it commits, so there `0` says nothing either way.
 
+`"$instant": true` goes beside `$tx`, not in it. The node that runs the transaction answers as soon as it has voted yes itself, and the network then votes on it and commits it as any other transaction. Before you use it:
+
+- Look the `$umid` up to see whether it committed. If the votes do not agree, the node does not send it again, and you are not told.
+- The node that answers is the one that runs it. A territorial or `$leader` transaction can be passed to another node, and that node gives the answer. A `$leader` transaction the contract accepts is answered after that node has committed it.
+- Send transactions on one stream to the same node. A later one waits there until the one before it has ended.
+- When votes are missing, the stream can stay held until the voting timeout (about 70 seconds). A later transaction on it then gets `Busy Locks`.
+
 When the node you sent the transaction to did not commit it, and the votes do not show that it cannot commit, that node asks the others for up to 3 seconds before it replies. It reports the transaction as committed only when it finds the streams of enough nodes for consensus at the revision this transaction gave them. In that reply `commit` is the number of nodes whose streams were found there, whether they ran the transaction or copied its result, so it can be more than `vote`, and `$responses` can be missing values the contract returned while it committed. In every other case, such as a stream that a later transaction has already changed, the reply has `Result not confirmed`.
 
 A node that refuses a transaction in `verify` or in its `commit` step, before it writes anything, says so to the others: the contract's own refusal, `VM Init Failure`, `Deterministic Stream Name Exists` or a contract-data refusal. When enough nodes have refused, the reply comes at once with their errors and without `Result not confirmed`. Enough is more than what rules out consensus, because nodes take a result they lack from the others: three of four nodes, or all of three, when consensus is 60%. The network then does not hold the transaction. One node that did not say it refused may still have written it on its own; the others do not take it from there.

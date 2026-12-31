@@ -12,6 +12,12 @@
 ### Fixed
 - **`committed` in the node's status counts only transactions this node committed.** Refused ones were counted in it too.
   The updater's `health.requireCommitted` reads it, so a refused transaction no longer meets that check.
+- **A transaction sent with `$instant` is committed as any other transaction once it is answered.** The node that runs it
+  still answers as soon as it has voted yes. It then goes on counting the votes that come in, and holds the streams until
+  the transaction has ended. The other nodes are sent it as a transaction without `$instant`, so nodes on an earlier
+  release vote on it and commit it too. The node that answers has to be on this release: the one it was sent to, or the
+  one a territorial or `$leader` transaction is passed to. With every node upgraded that is always so. Transactions
+  without `$instant` are handled as before.
 
 ### Changed
 - **Dependencies:** `undici`, the HTTP client between nodes, is 7.30.5. The development tools were updated too.

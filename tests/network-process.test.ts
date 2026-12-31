@@ -764,6 +764,15 @@ describe("Network worker Processor (process.ts)", () => {
         expect(sent.filter((m) => m.type === "broadcast")).to.have.length(0);
       });
 
+      it("tells the host the client can be answered, and keeps the transaction", () => {
+        const p = tx(entryFor("a1", { $nodes: { n: { vote: true } } }));
+        p.emit("answered");
+        expect(sent).to.deep.equal([{ type: "answered", data: { umid: "a1", nodes: { n: { vote: true } } } }]);
+        expect(timers).to.deep.equal([]);
+        handler({ type: "broadcast", data: { umid: "a1", nodes: { b: { vote: true } } } });
+        expect(broadcasts).to.deep.equal([{ b: { vote: true } }]);
+      });
+
       describe("the broadcast of its own commit", () => {
         const savedRef = Home.reference;
         beforeEach(() => (Home.reference = "me"));
