@@ -18,6 +18,11 @@
   release vote on it and commit it too. The node that answers has to be on this release: the one it was sent to, or the
   one a territorial or `$leader` transaction is passed to. With every node upgraded that is always so. Transactions
   without `$instant` are handled as before.
+- **Requests that reach a database while it is opening wait for it.** The storage process opens a database on first use,
+  and writes sent together to one not opened yet could be refused with `LEVEL_DATABASE_NOT_OPEN`, all but the first.
+  The node's own three databases are opened before it starts, so this concerned other databases on the same storage.
+  A backup or a compaction of a database not opened yet now opens it, and deleting one that is still opening waits for
+  the open to end.
 
 ### Changed
 - **Dependencies:** `undici`, the HTTP client between nodes, is 7.30.5. The development tools were updated too.

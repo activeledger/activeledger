@@ -6,7 +6,8 @@ const { RocksLevel } = require("@nxtedition/rocksdb");
 
 export class RocksDBDriver implements IStorageDriver {
   private db: any = null;
-  private opening: boolean = false;
+  /** The open that is running, which every caller waits for */
+  private opening: Promise<void> | null = null;
 
   constructor(private location: string, provider: string) {
     // A new database folder is the node's user's only; any missing parent
@@ -56,9 +57,7 @@ export class RocksDBDriver implements IStorageDriver {
   }
 
   public async batch(): Promise<LevelUpChain<any, any>> {
-    if (!this.db || this.db.status !== 'open') {
-        await this.open();
-    }
+    await this.open();
     return this.db.batch();
   }
 
@@ -98,24 +97,33 @@ export class RocksDBDriver implements IStorageDriver {
     return this.db?.status === 'open';
   }
 
-  public async open(): Promise<void> {
-    if (this.db?.status !== 'open' && !this.opening) {
-      this.opening = true;
-      try {
-        this.db = new RocksLevel(this.location, { valueEncoding: 'binary' });
-        await this.db.open();
-      } catch (e) {
-        // If opening fails, ensure the DB instance is cleared so it doesn't hold resources/locks
-        this.db = null;
-        throw e;
-      } finally {
-        this.opening = false;
-      }
+  public open(): Promise<void> {
+    if (this.isOpen()) return Promise.resolve();
+    if (!this.opening) {
+      // Cleared however it ends, so the next caller can try a failed open again
+      this.opening = this.openDatabase().finally(() => {
+        this.opening = null;
+      });
+    }
+    return this.opening;
+  }
+
+  private async openDatabase(): Promise<void> {
+    try {
+      this.db = new RocksLevel(this.location, { valueEncoding: 'binary' });
+      await this.db.open();
+    } catch (e) {
+      // If opening fails, ensure the DB instance is cleared so it doesn't hold resources/locks
+      this.db = null;
+      throw e;
     }
   }
 
   public async close(): Promise<void> {
-    await this.db.close();
+    // An open that is running ends first, or it would leave the database open
+    while (this.opening) await this.opening.catch(() => undefined);
+    // Nothing to close when it was never opened, or did not open
+    await this.db?.close();
   }
 
   public async compactRange(start: string, end: string): Promise<void> {

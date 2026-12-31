@@ -973,6 +973,8 @@ import type { IStorageStartMessage } from "./datastore";
     const databases = (process.env.ACTIVE_STORAGE_DATABASES || "").split(",").filter(isValidDbName);
     for (const name of databases) {
       await untilFree(() => openDatabase(name));
+      // Told to stop while it was opening: it is being closed again
+      if (isShuttingDown) return;
     }
 
     // Set when the address itself is the problem, which waiting does not change

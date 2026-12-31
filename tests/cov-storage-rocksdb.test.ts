@@ -162,9 +162,20 @@ describe("RocksDBDriver (Activestorage)", () => {
     it("concurrent opens share one open in flight", async () => {
       FakeRocksLevel.openDelay = 50;
       const { d } = await make(false);
-      await Promise.all([d.open(), d.open(), d.open()]);
+      const seen = await Promise.all([1, 2, 3].map(() => d.open().then(() => d.isOpen())));
+      expect(seen).to.deep.equal([true, true, true]);
       expect(FakeRocksLevel.instances).to.have.length(1);
-      expect(d.isOpen()).to.equal(true);
+    });
+
+    it("close waits for an open in flight, and does nothing when never opened", async () => {
+      FakeRocksLevel.openDelay = 50;
+      const { d, db } = await make(false);
+      await d.close();
+      const opening = d.open();
+      await d.close();
+      await opening;
+      expect(db().closedCount).to.equal(1);
+      expect(d.isOpen()).to.equal(false);
     });
 
     it("a failed open rethrows, leaves it closed, and can be retried", async () => {
