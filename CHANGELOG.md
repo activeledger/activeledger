@@ -13,6 +13,9 @@
 - **`committed` in the node's status counts only transactions this node committed.** Refused ones were counted in it too.
   The updater's `health.requireCommitted` reads it, so a refused transaction no longer meets that check.
 
+### Changed
+- **Dependencies:** `undici`, the HTTP client between nodes, is 7.30.5. The development tools were updated too.
+
 ## [5.23.1] - 2026-12-31
 
 ### Changed
