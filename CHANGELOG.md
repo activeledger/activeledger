@@ -23,6 +23,8 @@
   The node's own three databases are opened before it starts, so this concerned other databases on the same storage.
   A backup or a compaction of a database not opened yet now opens it, and deleting one that is still opening waits for
   the open to end.
+- **`POST /<db>/_compact` answers `{ "ok": true }` when it is done**, where it answered 404. It and `_backup` answer 404
+  for a database that does not exist, and create nothing.
 
 ### Changed
 - **Dependencies:** `undici`, the HTTP client between nodes, is 7.30.5. The development tools were updated too.

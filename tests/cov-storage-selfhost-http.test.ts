@@ -773,21 +773,9 @@ describe("Storage process HTTP API (selfhost)", function () {
     });
 
     it("_compact is accepted and leaves the data readable", async () => {
-      // The compaction route never gets a response body back (the driver
-      // resolves undefined), so the request is abandoned after being sent.
-      const http = require("http");
-      await new Promise<void>((resolve) => {
-        const req = http.request(
-          { host: "127.0.0.1", port: legacy.port, path: "/activeledger/_compact", method: "POST", agent: false },
-          () => resolve()
-        );
-        req.end();
-        req.on("error", () => resolve());
-        setTimeout(() => {
-          req.destroy();
-          resolve();
-        }, 500);
-      });
+      const c = await legacy.req("POST", "/activeledger/_compact");
+      expect(c.status).to.equal(200);
+      expect(c.json).to.deep.equal({ ok: true });
       const r = await legacy.req("GET", "/activeledger/legacy1");
       expect(r.json.v).to.equal("two");
     });

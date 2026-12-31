@@ -129,6 +129,16 @@ describe("A database that is still opening (Activestorage)", () => {
       expect((await s.req("GET", "/activeledgerfresh/_all_docs")).json.rows).to.have.length(5);
     });
 
+    for (const route of ["_backup", "_compact"]) {
+      it(`${route} of a database that does not exist is a 404 and creates nothing`, async () => {
+        const r = await s.req("POST", `/activeledgernone/${route}`, { filename: "none.alb" });
+        expect(r.status).to.equal(404);
+        expect(r.json).to.include({ error: "not_found", reason: "Database does not exist." });
+        expect(fs.existsSync(path.join(s.dir, "data", "activeledgernone"))).to.equal(false);
+        expect(fs.existsSync(path.join(s.dir, "_backups"))).to.equal(false);
+      });
+    }
+
     it("deletes a database that is still opening, and can create it again", async () => {
       const write = s.req("POST", "/activeledgergone", { _id: "a" });
       const gone = s.req("DELETE", "/activeledgergone");
