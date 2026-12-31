@@ -24,6 +24,21 @@
     });
   });
 
+  // The header menu, as in the dashboard. Escape or a click outside closes it
+  var menuOpen = function (open, focusButton) {
+    $("menu").hidden = !open;
+    $("menu-btn").setAttribute("aria-expanded", String(open));
+    if (open) { var first = document.querySelectorAll("[data-theme-choice]")[0]; if (first) first.focus(); }
+    else if (focusButton) $("menu-btn").focus();
+  };
+  $("menu-btn").addEventListener("click", function () { menuOpen($("menu").hidden); });
+  document.addEventListener("click", function (e) {
+    if (!$("menu").hidden && !e.target.closest(".menu-wrap")) menuOpen(false);
+  });
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape" && !$("menu").hidden) menuOpen(false, true);
+  });
+
   var zone = "UTC";
   try { zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"; } catch (e) { /* keep UTC */ }
   var answers = W.defaults(zone);

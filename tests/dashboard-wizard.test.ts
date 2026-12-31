@@ -846,6 +846,19 @@ describe("Install wizard: the page", () => {
     for (const e of p.all.filter((x) => "data-f" in x.attrs && p.$("e-" + x.attrs["data-f"]))) expect(e.attrs["aria-describedby"]).to.equal("e-" + e.attrs["data-f"]);
   });
 
+  it("keeps the theme choice in a header menu, as the dashboard does", () => {
+    const html = fs.readFileSync(path.join(path.dirname(WIZARD), "index.html"), "utf8");
+    const header = html.slice(html.indexOf("<header>"), html.indexOf("</header>"));
+    expect(header.indexOf('id="menu" hidden')).to.be.greaterThan(-1).and.lessThan(header.indexOf('aria-label="Theme"'));
+    const p = page();
+    p.$("menu").hidden = true;
+    p.$("menu-btn").handlers.click();
+    expect(p.$("menu").hidden).to.equal(false);
+    expect(p.$("menu-btn").attrs["aria-expanded"]).to.equal("true");
+    p.$("menu-btn").handlers.click();
+    expect(p.$("menu").hidden).to.equal(true);
+  });
+
   it("holds an error back while a button is pressed, so the button does not move away", () => {
     const p = page();
     p.press();
