@@ -153,6 +153,22 @@ describe("LevelMe restore() keeps the revisions in the backup", () => {
     expect((await all(target)).map((d) => d._id)).to.deep.equal(["n"]);
   });
 
+  it("a document with fields named as in the old revision-tree format is a document", async () => {
+    const db = open();
+    const named = { winningRev: "1-x", rev_map: { "1-x": 1 }, rev_tree: [1], seq: 1 };
+    await db.bulkDocs([{ _id: "c", ...named }, { _id: "d", ...named, rev_map: {} }], edit);
+    await db.bulkDocs([{ ...(await db.get("c", true)), v: 2 }], edit);
+    const before = await all(db);
+    expect(await db.get("c")).to.deep.equal(before[0]);
+    expect(before[0]).to.deep.include({ ...named, v: 2 });
+    const saved = file();
+    await db.backup(saved);
+    const target = open();
+    await target.restore(saved);
+    expect(await all(target)).to.deep.equal(before);
+    expect(await target.get("d")).to.deep.equal(before[1]);
+  });
+
   describe("from a database of the old revision-tree format", () => {
     const root = (id: string, revs: string[], seqs: number[]) => ({
       _id: id,
@@ -200,6 +216,14 @@ describe("LevelMe restore() keeps the revisions in the backup", () => {
       await db.backup(saved);
       const lines = fs.readFileSync(saved, "utf8").trim().split("\n").map((l) => JSON.parse(l));
       expect(lines).to.deep.equal(current);
+
+      // One whose data is gone, is another's or cannot be looked up is written as it is
+      const broken = [root("x1", ["1-a"], [99]), root("x2", ["1-a"], [1]), { ...root("x3", ["1-a"], [1]), rev_map: { "9-z": 1 } }];
+      for (const doc of broken) await put(DOC_PREFIX + doc._id, doc);
+      const second = file();
+      await db.backup(second);
+      const again = fs.readFileSync(second, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+      expect(again).to.deep.equal([...current, ...broken]);
 
       // Restoring over the old format replaces it
       await db.restore(saved);

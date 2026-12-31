@@ -220,7 +220,6 @@ for (const cacheOn of [false, true]) describe(`LevelMe store behaviour (Activest
   describe("legacy rev-tree root documents", () => {
     const legacyRoot = (id: string, seqRef: number) => ({
       _id: id,
-      _rev: "3-abc",
       winningRev: "3-abc",
       rev_map: { "3-abc": seqRef },
       rev_tree: [{ pos: 1, ids: ["abc"] }],

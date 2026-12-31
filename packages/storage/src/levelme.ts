@@ -178,14 +178,15 @@ export class LevelMe {
 
   /**
    * Whether this is a root document of the old rev-tree format, which holds
-   * where the data is and not the data
+   * where the data is and not the data. A root has no _rev of its own; every
+   * document written since has one, whatever its other fields are called.
    *
    * @private
    * @param {schema} doc
    * @returns {boolean}
    */
   private isRevTreeRoot(doc: schema): boolean {
-    return !!(doc.winningRev && doc.rev_map && doc.rev_tree && doc.seq);
+    return !!(!doc._rev && doc.winningRev && doc.rev_map && doc.rev_tree && doc.seq);
   }
 
   /**
@@ -201,8 +202,8 @@ export class LevelMe {
    */
   private async seqDocFromRoot(doc: schema): Promise<document> {
     if (this.isRevTreeRoot(doc)) {
-      const twig = this.findCachedBranchEnd(doc);
       try {
+        const twig = this.findCachedBranchEnd(doc);
         await this.open();
         return (await ActiveClone.deserialize(
           await this.driver.get(LevelMe.SEQ_PREFIX + twig)
@@ -291,8 +292,10 @@ export class LevelMe {
           queue = queue.then(async () => {
             const root = (await ActiveClone.deserialize(data)) as schema;
             const doc = await this.seqDocFromRoot(root);
-            // A root whose data is gone is written as it is, and a restore reports it
-            writer.write(JSON.stringify(doc._id ? doc : root) + "\n");
+            // A root whose data is gone, or is not its own, is written as it
+            // is, and a restore reports it
+            const found = doc._id === root._id && doc._rev === (root._rev || root.winningRev);
+            writer.write(JSON.stringify(found ? doc : root) + "\n");
           });
           // Reported by the end handler
           queue.catch(() => { });
@@ -317,9 +320,9 @@ export class LevelMe {
 
   /**
    * Restore (overwriting) to this database, each document at the revision it
-   * has in the file. Documents that are not in the file stay. A document that is not written is
-   * logged and the rest go on; then it rejects with how many there were, and
-   * the status file stays.
+   * has in the file. Documents that are not in the file stay. A document that
+   * is not written is logged and the rest go on; then it rejects with how many
+   * there were, and the status file stays.
    *
    * @param {string} filename
    */
