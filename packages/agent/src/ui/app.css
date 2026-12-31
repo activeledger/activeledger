@@ -3,6 +3,7 @@
   color-scheme: light; accent-color: var(--accent);
   --bg: #f6f7f9; --panel: #ffffff; --ink: #14181f; --muted: #5d6679; --line: #e4e7ec;
   --accent: #3b5bfd; --accent-ink: #ffffff; --soft: #eef1ff; --ok: #12805c; --warn: #b54708; --bad: #b42318;
+  --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #6a4ce2;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 }
 @media (prefers-color-scheme: dark) {
@@ -10,12 +11,14 @@
     color-scheme: dark;
     --bg: #0e1116; --panel: #161b22; --ink: #e6e9ef; --muted: #8b94a5; --line: #262d38;
     --accent: #7c93ff; --accent-ink: #0e1116; --soft: #1c2440; --ok: #3ccf9b; --warn: #f1a54b; --bad: #f97066;
+    --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #9887ef;
   }
 }
 :root[data-theme="dark"] {
   color-scheme: dark;
   --bg: #0e1116; --panel: #161b22; --ink: #e6e9ef; --muted: #8b94a5; --line: #262d38;
   --accent: #7c93ff; --accent-ink: #0e1116; --soft: #1c2440; --ok: #3ccf9b; --warn: #f1a54b; --bad: #f97066;
+  --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #9887ef;
 }
 * { box-sizing: border-box; }
 /* Over any display a class sets */
@@ -165,6 +168,7 @@ table.early td { white-space: normal; }
   .tabs button { padding: 0 10px; min-width: 44px; }
   .tabs .ico { display: none; }
 }
+@media (min-width: 901px) and (max-width: 1000px) { .tabs button { padding: 0 7px; } }
 /* How many approvals wait, on the Status tab */
 .badge { min-width: 20px; padding: 0 6px; border-radius: 99px; background: var(--accent); color: var(--accent-ink); font-size: 12px; line-height: 20px; font-weight: 650; text-align: center; }
 .badge[hidden] { display: none; }
@@ -215,7 +219,7 @@ dialog::backdrop { background: #0007; }
   html { scroll-padding-bottom: 80px; }
   header { gap: 8px; }
   .tabs { position: fixed; top: auto; bottom: 0; left: 0; right: 0; margin: 0; gap: 0; background: var(--panel); border-top: 1px solid var(--line); justify-content: space-around; padding: 4px 4px calc(4px + env(safe-area-inset-bottom)); z-index: 6; }
-  .tabs button { flex-direction: column; gap: 0; font-size: 12px; min-width: 0; flex: 1; padding: 4px 0; }
+  .tabs button { flex-direction: column; gap: 0; font-size: 12px; min-width: 0; flex: 1 1 auto; padding: 4px 0; }
   .tabs .ico { font-size: 18px; }
   .tabs button { position: relative; }
   .badge { position: absolute; top: 2px; left: calc(50% + 8px); }
@@ -311,3 +315,34 @@ tr.differs td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
 .set strong { font-weight: 550; }
 .set > .mono { display: block; overflow-wrap: anywhere; }
 #cv-rows td, #cv-local-rows td { white-space: normal; }
+
+/* Graphs: the series colours are --s1 to --s4 */
+.graphs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-bottom: 16px; }
+.graphs .card { margin: 0; }
+.graphs .wide { grid-column: 1 / -1; }
+.sec, .bar .sec { font-size: 13px; color: var(--muted); font-weight: 600; margin: 4px 0 8px; }
+#status-graphs-card .bar { margin: 0; }
+#graphs-link { display: inline-flex; align-items: center; min-height: 44px; }
+.graph h3 { font-size: 16px; margin: 14px 0 0; letter-spacing: -.01em; }
+.now { margin: 0 0 4px; }
+.now strong { font-size: 24px; letter-spacing: -.02em; margin-right: 4px; }
+.legend { margin: 0 0 4px; font-size: 13px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 0 14px; }
+.legend i, .tip i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; background: currentColor; }
+.s1 { color: var(--s1); } .s2 { color: var(--s2); } .s3 { color: var(--s3); } .s4 { color: var(--s4); }
+.legend .gap { background: var(--muted); opacity: .35; }
+.plot { position: relative; touch-action: pan-y; user-select: none; -webkit-user-select: none; }
+.plot svg { display: block; max-width: 100%; }
+.plot text { font: 11px system-ui, -apple-system, "Segoe UI", sans-serif; fill: var(--muted); font-variant-numeric: tabular-nums; }
+.plot .fill { fill: currentColor; }
+.plot .stroke { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; }
+.plot .rule { stroke: var(--line); }
+.plot .limit { stroke: var(--muted); stroke-dasharray: 4 4; }
+.plot .cross { stroke: var(--muted); }
+.plot .gap { fill: var(--muted); opacity: .16; }
+.tip { position: absolute; top: 4px; pointer-events: none; white-space: nowrap; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; font-size: 13px; line-height: 1.4; box-shadow: 0 4px 14px #0004; }
+#graphs-table summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; color: var(--accent); }
+#graphs-rows td, #graphs-rows th { font-variant-numeric: tabular-nums; white-space: nowrap; }
+@media (max-width: 350px) { .tabs button { font-size: 11px; } }
+@media (max-width: 900px) {
+  .graphs { grid-template-columns: minmax(0, 1fr); }
+}

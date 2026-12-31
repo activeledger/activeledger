@@ -39,6 +39,7 @@ import { ConfigChanges } from "./configchanges";
 import { readConfigView } from "./configview";
 import { AuditBudget, AuditEntry, AuditInput, AuditLog, ChainCheck, auditSegments, ownersFromLog } from "./audit";
 import { Cached, Collectors } from "./collect";
+import { History } from "./history";
 import { HUB_LIMITS, HubLimits, LIVE_POLLING_NOTE, LiveHub, UpstreamOpener, Viewer, storageUpstream, viewUpstream } from "./live";
 import { PROXY_PREFIX, filterProxied, proxyTarget, storeGet, storeList, withoutVolatile } from "./proxy";
 import { NODE_MODE_HINT, nodeErrorText, storeErrorText } from "./storage";
@@ -81,6 +82,7 @@ const UI_FILES: Record<string, string> = {
   "/updates.js": "updates.js",
   "/owners.js": "owners.js",
   "/neighbours.js": "neighbours.js",
+  "/graphs.js": "graphs.js",
   "/audithead.js": "audithead.js",
   "/app.css": "app.css",
   "/logo.png": "logo.png",
@@ -161,6 +163,8 @@ export const POST_ROUTES = new Set([
 
 /** Name of the file holding the agent id, in the audit log's folder */
 export const AGENT_ID_FILE = "agent-id";
+/** The file holding the readings for the graphs, in the audit log's folder */
+export const HISTORY_FILE = "history.json";
 const AGENT_ID = /^[0-9a-f]{32,128}$/;
 
 /**
@@ -214,6 +218,8 @@ export class AgentServer {
   public readonly auth: OwnerAuth;
   public readonly audit: AuditLog;
   public readonly collect: Collectors;
+  /** A reading a minute for the Graphs tab */
+  public readonly history: History;
   private server?: http.Server | https.Server;
   /** The certificate served when tls is on: never the key outside the TLS context */
   public tlsMaterial?: TlsMaterial;
@@ -302,6 +308,7 @@ export class AgentServer {
     });
     this.audit = new AuditLog(nodePath(config, config.audit), { lockTimeoutMs: 0 });
     this.collect = new Collectors(config);
+    this.history = new History(path.join(path.dirname(nodePath(config, config.audit)), HISTORY_FILE), this.collect);
     this.live = new LiveHub(options.liveUpstream ?? this.storeEvents(), () => this.volatileForLive(), options.hubLimits ?? HUB_LIMITS);
     if (this.config.storage?.mode === "node") this.live.note = LIVE_POLLING_NOTE;
     this.auditBudget = new AuditBudget(this.audit, options.now ?? Date.now);
@@ -606,6 +613,7 @@ export class AgentServer {
         this.listenExposed(addr.address);
         // A store the agent cannot read is written to its output at start, not only once a page asks
         if (this.collect.storeAddress().mode === "direct") this.collect.store.get().catch(() => {});
+        this.history.start();
         resolve(server);
       };
       if (fd === undefined) return void server.listen(this.config.port, this.config.host, listening);
@@ -948,6 +956,7 @@ export class AgentServer {
     if (this.tlsTimer) clearInterval(this.tlsTimer);
     if (this.verifyTimer) clearInterval(this.verifyTimer);
     if (this.ownersTimer) clearInterval(this.ownersTimer);
+    this.history.stop();
     this.live.shutdown();
     return new Promise((resolve) => (this.server ? this.server.close(() => resolve()) : resolve()));
   }
@@ -1859,6 +1868,9 @@ const ROUTES: Record<string, Route> = {
   },
 
   "/o/resources": async (agent) => agent.collect.resources(),
+
+  /** The readings for the graphs: numbers any owner sees on Status, the store as one total */
+  "/o/history": async (agent, q) => agent.history.view(q.get("hours") === "24" ? 24 : 1),
 
   "/o/transactions": async (agent) => {
     const s = await agent.collect.node.get();

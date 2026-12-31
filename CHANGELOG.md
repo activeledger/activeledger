@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Added
+- **The dashboard has graphs.** A new **Graphs** tab shows the last hour or 24 hours of transactions committed, refused
+  and missed, transactions in flight, nodes home against the number consensus needs, database size, CPU load, memory and
+  free disk. **Status** shows transactions, CPU load and memory for the last hour. The agent takes a reading every minute,
+  whether or not anyone is signed in, and keeps 24 hours in `agent/history.json`. Time without a reading is shown as a
+  gap, not as 0. Every owner can see the graphs; nothing in the node changes.
+
 ### Changed
 - **The owner who claims a node from the dashboard also gets the Config role**, so the Network tab shows Nodes, Changes
   and Settings from the start. The roles of owners there already do not change. A config change still needs the owner's

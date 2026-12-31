@@ -13,6 +13,7 @@ It is for **node owners**: the people or organisations that run one node of a ne
 | Tab | What it is for |
 |---|---|
 | **Status** | Changes waiting for approval, whether the node is well, the other nodes, store sizes, memory and disk, and a summary of the log |
+| **Graphs** | The last hour or 24 hours of transactions, nodes home, database size, CPU load, memory and free disk. *From the release after 5.25.0* |
 | **Live** | A feed of what the node writes as it happens, grouped by transaction |
 | **Explorer** | A read-only view of the node's own databases |
 | **Network** | The node's config, with a code to [compare it with another node](using.md#compare-the-config-with-another-node), and a copy of its own neighbourhood entry for adding it to another node. For owners with the `config` role: the other nodes with their addresses, a few settings, and the changes proposed to them |

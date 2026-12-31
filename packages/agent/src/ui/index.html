@@ -16,6 +16,7 @@
 <script src="updates.js" defer></script>
 <script src="owners.js" defer></script>
 <script src="neighbours.js" defer></script>
+<script src="graphs.js" defer></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -26,6 +27,7 @@
   <span id="pill" class="tag" role="status">Not signed in</span>
   <nav class="tabs" id="tabs" aria-label="Views" hidden>
     <button type="button" data-view="status" aria-current="page"><span aria-hidden="true" class="ico">◉</span>Status<span class="badge" id="approvals-count" hidden></span></button>
+    <button type="button" data-view="graphs"><span aria-hidden="true" class="ico">⌁</span>Graphs</button>
     <button type="button" data-view="live"><span aria-hidden="true" class="ico">≋</span>Live</button>
     <button type="button" data-view="explorer"><span aria-hidden="true" class="ico">▤</span>Explorer</button>
     <button type="button" data-view="network"><span aria-hidden="true" class="ico">⚭</span>Network</button>
@@ -117,6 +119,11 @@
 
     <ul class="tiles" id="tiles"></ul>
 
+    <section id="status-graphs-card" hidden aria-labelledby="sg-h">
+      <div class="bar"><h2 class="sec" id="sg-h">Last hour</h2><div class="grow"></div><a href="#graphs" id="graphs-link">All graphs</a></div>
+      <div class="graphs" id="status-graphs"></div>
+    </section>
+
     <div class="grid2">
       <section class="card a-conn" aria-labelledby="conn-h">
         <h2 id="conn-h">Connections</h2>
@@ -139,6 +146,20 @@
     </div>
 
     <p class="muted small hash tls-fp" hidden>This node's certificate fingerprint (SHA-256): <span class="mono"></span></p>
+  </section>
+
+  <section id="graphs" hidden aria-label="Graphs">
+    <div class="bar"><div class="seg" id="graphs-range" role="group" aria-label="Time shown"><button type="button" data-hours="1" aria-pressed="true">1 hour</button><button type="button" data-hours="24" aria-pressed="false">24 hours</button></div></div>
+    <p class="muted small" id="graphs-note">One reading a minute.</p>
+    <p class="strip warn" id="graphs-msg" role="status" hidden></p>
+    <h2 class="sec">Activeledger</h2>
+    <div class="graphs" id="graphs-ledger"></div>
+    <h2 class="sec">This machine</h2>
+    <div class="graphs" id="graphs-host"></div>
+    <details class="card pad" id="graphs-table">
+      <summary>The readings as a table</summary>
+      <div class="scroll"><table><thead><tr><th scope="col">Time</th><th scope="col">Committed</th><th scope="col">Refused</th><th scope="col">Missed</th><th scope="col">In flight</th><th scope="col">Nodes home</th><th scope="col">Databases</th><th scope="col">CPU load</th><th scope="col">Node memory</th><th scope="col">Store memory</th><th scope="col">Restore memory</th><th scope="col">Disk free</th></tr></thead><tbody id="graphs-rows"></tbody></table></div>
+    </details>
   </section>
 
   <section id="live" hidden aria-labelledby="live-h">

@@ -143,7 +143,7 @@ Volatile data is what a stream keeps outside the ledger's consensus, in `<stream
 | Explorer: the list of databases, and each database's size | Only the node's three databases. Sizes are totals that include volatile documents, as bare numbers |
 | Live | In node mode, a row that names volatile data anywhere (its id, an event's name, contract or phase, a resend target, a stream a commit wrote) is not sent by the node, and not counted. This is decided on the whole text before anything is cut; a commit with a stream name too long to keep, or a row too large to read (over 64 KiB), is kept back too. In direct mode the agent blocks the same rows by the same check: nothing is shown in their place and they are not counted. Event data is never sent in either mode |
 | The audit log, and `/o/audit` | A refused request is logged with each part of its path that names volatile data replaced by `[blocked]`. No values are ever logged |
-| Status, locks, sync, logs, config, connections, transactions, owners, updates, entry | Counts and settings only. None of them carries a document, an id from the store, or a log line |
+| Status, graphs, locks, sync, logs, config, connections, transactions, owners, updates, entry | Counts and settings only. None of them carries a document, an id from the store, or a log line |
 | Error messages | They name the setting or the reason, never an id or a value from the store |
 
 Nothing on the dashboard downloads or exports documents (a [config report](using.md#compare-the-config-with-another-node) has settings only), and there is no history or diff view, so there is nothing else to block.

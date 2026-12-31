@@ -165,10 +165,10 @@ The audit finds `eval`, hard-coded secrets, time and randomness inside a vote (w
 ![The node dashboard's Status page, with test data](docs/guide/assets/dashboard/status-desktop-dark.png)
 
 A web page for the owner of a node, served by a small program next to it, `activeagent` (`@activeledger/activeagent`).
-It shows whether the node is up, its version and build, role, neighbours, store sizes, memory and disk, a log summary,
-a live feed of transactions and a read-only browser of the node's own databases. It works on a desktop, a tablet or a
-phone. A second program, `activeupdate` (`@activeledger/activeupdate`), installs engine and agent updates that the
-owners approve in the page.
+It shows whether the node is up, its version and build, role, neighbours, store sizes, memory and disk, graphs of the
+last 24 hours, a log summary, a live feed of transactions and a read-only browser of the node's own databases. It works
+on a desktop, a tablet or a phone. A second program, `activeupdate` (`@activeledger/activeupdate`), installs engine and
+agent updates that the owners approve in the page.
 
 - **Off by default.** Nothing runs until you set `dashboard.enabled` in the node's config and start the agent.
 - **Owner-signed.** Owners sign in with a passkey (face, fingerprint or device code), or a key kept in the browser.
