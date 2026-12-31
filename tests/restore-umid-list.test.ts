@@ -293,13 +293,4 @@ describe("activerestore --umid-list", () => {
       expect(said(message, "error")).to.equal(true);
     });
   }
-
-  it("takes a store's not_found answer as no marker, not as no answer", async () => {
-    list(umid(1), START);
-    hold(umid(2), START + 1);
-    (Provider as any).eventDatabase.get = async () => ({ error: "not_found", reason: "missing" });
-    expect(await run()).to.equal(false);
-    expect(posts).to.equal(0);
-    expect(said("let it catch up", "error")).to.equal(true);
-  });
 });

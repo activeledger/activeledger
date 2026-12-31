@@ -117,12 +117,7 @@ export class UmidList {
   /** Whether the node, if it is behind, would start its catch-up from its newest row */
   private async catchUpFromNewest(): Promise<boolean> {
     if (ActiveOptions.get<boolean>("catchUp", true) === false || !(Provider.neighbourCount > 1)) return false;
-    // Stores differ in how they say a document is not there
-    const get = async (id: string, options?: any, timeout?: number) => {
-      const answer = await Provider.eventDatabase.get(id, options, timeout);
-      return answer?.error === "not_found" ? { notFound: true } : answer;
-    };
-    const marker = await readHeld({ get }, "catchup:since");
+    const marker = await readHeld(Provider.eventDatabase, "catchup:since");
     const now = Date.now();
     return !(marker?.since <= now && marker.written <= now && now - marker.written <= MARKER_MAX_AGE_MS);
   }
