@@ -39,6 +39,8 @@ export interface UmidRow {
 export interface CatchupDeps {
   /** A page of one neighbour's umid index after `from` (ms), or null when none can answer */
   umidsSince(from: number, limit: number): Promise<{ rows: UmidRow[]; more: boolean } | null>;
+  /** The umids in this node's own index from `from` up to and including `to` (ms), at most `limit` */
+  indexed(from: number, to: number, limit: number): Promise<Set<string>>;
   /** Whether this node holds the umid document */
   holds(umid: string): Promise<boolean>;
   /**
@@ -57,8 +59,11 @@ export interface CatchupDeps {
   /** Hold the streams against live transactions. False when any is busy (nothing is held then) */
   lock(streams: string[], owner: string): boolean;
   unlock(streams: string[], owner: string): void;
-  /** Fill in the umids behind the stream's current one (stops at one already held) */
-  repairHistory(streamId: string): Promise<void>;
+  /**
+   * Fill in the umids behind the stream's current one. Stops at one already
+   * held, other than those in `justStored`, which this run stored itself.
+   */
+  repairHistory(streamId: string, justStored: Set<string>): Promise<void>;
   sleep(ms: number): Promise<void>;
 }
 
@@ -83,6 +88,8 @@ export const CATCHUP_DEFAULTS: CatchupOptions = {
 export interface CatchupResult {
   /** Rows looked at */
   scanned: number;
+  /** Time (ms) of the newest row listed; 0 when there was none */
+  reached: number;
   /** Umids this node did not hold */
   missing: number;
   /** Streams those umids touched */
@@ -132,14 +139,17 @@ export class Catchup {
   /**
    * Catch up from a point.
    *
-   * @param {number} since Milliseconds: the newest umid row this node wrote while it was in sync
+   * @param {number} since Milliseconds: where the last settled run reached
+   * @param {number} [verifyFrom] Rows older than this (less the margin) that this node's own index
+   * has too are taken as held, a page at a time; every other row costs a read of its umid document
    * @returns {Promise<CatchupResult | null>} Null when a run was already going
    */
-  public async run(since: number): Promise<CatchupResult | null> {
+  public async run(since: number, verifyFrom = 0): Promise<CatchupResult | null> {
     if (this.running) return null;
     this.running = true;
     const result: CatchupResult = {
       scanned: 0,
+      reached: 0,
       missing: 0,
       streams: 0,
       rewritten: 0,
@@ -155,19 +165,28 @@ export class Catchup {
       const touched = new Map<string, string>(); // stream -> a umid that touched it
       let from = Math.max(0, since - this.options.margin);
       let seen = new Set<string>();
+      const justStored = new Set<string>();
+      const verify = verifyFrom - this.options.margin;
+      let listed = true;
       for (;;) {
         const page = await this.deps.umidsSince(from, this.options.pageSize);
         if (!page) {
           result.unavailable = result.scanned === 0;
+          listed = false;
           break;
         }
-        let newest = from;
+        const times = page.rows.map((row) => parseInt(row.timestamp, 10)).filter(Number.isFinite);
+        const newest = Math.max(from, ...times);
+        if (times.length) result.reached = newest;
+        const own =
+          page.rows.length && from < verify
+            ? await this.deps.indexed(from, newest, this.options.pageSize * 2)
+            : new Set<string>();
         for (const row of page.rows) {
-          const at = parseInt(row.timestamp, 10);
-          if (Number.isFinite(at)) newest = Math.max(newest, at);
           if (seen.has(row.umid)) continue;
           seen.add(row.umid);
           result.scanned++;
+          if (own.has(row.umid) && parseInt(row.timestamp, 10) < verify) continue;
           if (await this.deps.holds(row.umid)) continue;
           if (result.missing >= this.options.cap) {
             result.capped = true;
@@ -180,6 +199,7 @@ export class Catchup {
             result.undecided++;
             continue;
           }
+          justStored.add(row.umid);
           for (const stream of streams) if (!touched.has(stream)) touched.set(stream, row.umid);
         }
         if (result.capped || !page.more || newest <= from) break;
@@ -203,13 +223,13 @@ export class Catchup {
           for (;;) {
             const next = queue.shift();
             if (!next) return;
-            await this.stream(next[0], next[1], result);
+            await this.stream(next[0], next[1], result, justStored);
           }
         }
       );
       await Promise.all(workers);
 
-      result.settled = !result.capped && !result.unavailable && result.undecided === 0;
+      result.settled = !result.capped && listed && result.undecided === 0;
       return result;
     } finally {
       this.running = false;
@@ -220,7 +240,12 @@ export class Catchup {
    * Bring one stream (its state and its :stream meta) to the network's
    * revision, if it is behind.
    */
-  private async stream(streamId: string, umid: string, result: CatchupResult): Promise<void> {
+  private async stream(
+    streamId: string,
+    umid: string,
+    result: CatchupResult,
+    justStored: Set<string>
+  ): Promise<void> {
     // A contract data document (`<contract id>:data`) has no :stream meta
     const data = streamId.endsWith(":data");
     const ids = data ? [streamId] : [streamId, `${streamId}:stream`];
@@ -287,7 +312,7 @@ export class Catchup {
         this.deps.unlock([streamId], owner);
       }
       result.rewritten++;
-      if (!data) await this.deps.repairHistory(streamId);
+      if (!data) await this.deps.repairHistory(streamId, justStored);
       await this.deps.sleep(0);
     } catch (error) {
       ActiveLogger.error(error, `Catch-up ${streamId} failed`);
@@ -377,24 +402,23 @@ export async function repairGivenUp(
   return null;
 }
 
-/** What the driver leaves in the events database while a catch-up is needed */
+/** What the driver keeps in the events database: where the next run starts */
 export interface CatchupMarker {
-  /** Where the catch-up starts (ms): the newest row this node wrote while in sync */
+  /** Everything a neighbour listed before this (ms) has been looked at and settled */
   since: number;
   chain: unknown;
   network: string;
+  /** When `since` last moved (ms) */
   written: number;
 }
 
 export interface CatchupDriverDeps {
-  run(since: number): Promise<CatchupResult | null>;
+  /** See Catchup.run */
+  run(since: number, verifyFrom: number): Promise<CatchupResult | null>;
   readMarker(): Promise<CatchupMarker | undefined>;
   writeMarker(marker: CatchupMarker): Promise<void>;
-  clearMarker(): Promise<void>;
   /** Time (ms) of the newest umid row older than `before`; 0 when there is none */
   newestRowBefore(before: number): Promise<number>;
-  /** Time (ms) of the newest umid row; 0 when there is none */
-  newestRow(): Promise<number>;
   /** Neighbours other than this node that are configured */
   peers(): number;
   quorumReached(): boolean;
@@ -411,6 +435,14 @@ export interface CatchupDriverOptions {
   retryMax: number;
   /** Quiet check while in sync (ms) */
   backstop: number;
+  /** With no marker to start from, how far before this node's newest row to start (ms) */
+  lookBack: number;
+  /**
+   * How long a row can take to appear (ms). Its time is when the entry node
+   * received the transaction, and the votes can take a minute or more after
+   * that, so the marker is never moved closer to now than this.
+   */
+  lateRows: number;
 }
 
 export const CATCHUP_DRIVER_DEFAULTS: CatchupDriverOptions = {
@@ -418,6 +450,8 @@ export const CATCHUP_DRIVER_DEFAULTS: CatchupDriverOptions = {
   retryFirst: 30000,
   retryMax: 5 * 60000,
   backstop: 10 * 60000,
+  lookBack: 3600 * 1000,
+  lateRows: 2 * 60000,
 };
 
 /**
@@ -429,9 +463,11 @@ export const CATCHUP_DRIVER_DEFAULTS: CatchupDriverOptions = {
  * - again, with waits growing, while a run has not settled;
  * - a quiet check now and then while in sync.
  *
- * It writes nothing while in sync. A marker (the starting point) exists only
- * while a catch-up is needed, so a node that crashes during one starts from
- * the same point and not from rows its own repair wrote.
+ * Every run starts at the marker and only a settled one moves it on, to the
+ * newest row the neighbour listed. This node's own newest row says nothing
+ * about the ones before it: a transaction can be missed while in sync and
+ * later ones committed. The marker is written at most once a run, and not when
+ * there was nothing new, so a restart goes on from the last settled run.
  */
 export class CatchupDriver {
   /** When this node last went out of sync: start, or the quorum last lost */
@@ -490,35 +526,12 @@ export class CatchupDriver {
       this.pending = false;
       return;
     }
-    const identity = this.deps.identity();
-    let marker = await this.deps.readMarker();
-    if (
-      marker &&
-      (this.deps.now() - marker.written > this.options.markerMaxAge ||
-        marker.network !== identity.network ||
-        JSON.stringify(marker.chain) !== JSON.stringify(identity.chain))
-    ) {
-      await this.deps.clearMarker();
-      marker = undefined;
-    }
-    let since: number;
-    if (marker) {
-      since = marker.since;
-    } else {
-      since = await this.deps.newestRowBefore(this.outSince);
-      // Before the first adopted row, so a crash from here resumes at this point
-      await this.deps.writeMarker({
-        since,
-        chain: identity.chain,
-        network: identity.network,
-        written: this.deps.now(),
-      });
-    }
-    const result = await this.deps.run(since);
+    const newest = await this.deps.newestRowBefore(this.outSince);
+    // The newest rows are checked against the documents: a hard stop of the
+    // machine can keep an index row and lose the document it names
+    const result = await this.look(await this.start(newest), newest);
     if (!result) return;
     if (result.settled || result.capped) {
-      // Settled: done. Capped: a full restore is the right tool, so the marker goes too
-      await this.deps.clearMarker();
       this.pending = false;
       this.retryStep = this.options.retryFirst;
       this.nextBackstop = this.deps.now() + this.options.backstop;
@@ -528,17 +541,57 @@ export class CatchupDriver {
     }
   }
 
-  /** In sync: look at the last stretch only, and run properly if anything is missing */
+  /** In sync: look at what was listed since the last settled run, and run properly if anything is left */
   private async quiet(): Promise<void> {
     this.nextBackstop = this.deps.now() + this.options.backstop;
     if (this.deps.peers() === 0) return;
-    const since = await this.deps.newestRow();
-    const result = await this.deps.run(since);
+    const since = await this.start(await this.deps.newestRowBefore(this.deps.now()));
+    const result = await this.look(since, Infinity);
     if (result && !result.settled && !result.capped && !result.unavailable) {
       // Something was missing and is not fully repaired: treat it as out of sync
-      this.outSince = this.deps.now() - this.options.backstop;
+      this.outSince = this.deps.now();
       this.pending = true;
       this.retryAt = this.deps.now() + this.retryStep;
     }
+  }
+
+  /**
+   * Where to start: the marker, or without one that can be used (the first
+   * start, or it is too old or another network's) a bounded look back from
+   * this node's newest row. That point is written before the run, so a stop
+   * during it does not start from rows its own repair wrote.
+   */
+  private async start(newest: number): Promise<number> {
+    const { chain, network } = this.deps.identity();
+    const marker = await this.deps.readMarker();
+    if (
+      marker &&
+      this.deps.now() - marker.written <= this.options.markerMaxAge &&
+      marker.network === network &&
+      JSON.stringify(marker.chain) === JSON.stringify(chain)
+    ) {
+      return marker.since;
+    }
+    const since = Math.max(0, newest - this.options.lookBack);
+    await this.mark(since);
+    return since;
+  }
+
+  private mark(since: number): Promise<void> {
+    return this.deps.writeMarker({ since, ...this.deps.identity(), written: this.deps.now() });
+  }
+
+  /** One run from `since`, moving the marker on when it settled */
+  private async look(since: number, verifyFrom: number): Promise<CatchupResult | null> {
+    const started = this.deps.now();
+    const result = await this.deps.run(since, verifyFrom);
+    if (result?.capped) {
+      // A full restore is the right tool for this gap: go on from here
+      await this.mark(await this.deps.newestRowBefore(this.deps.now()));
+    } else if (result?.settled) {
+      const reached = Math.min(result.reached, started - this.options.lateRows);
+      if (reached > since) await this.mark(reached);
+    }
+    return result;
   }
 }

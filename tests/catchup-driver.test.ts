@@ -1,6 +1,7 @@
 import { expect } from "chai";
 import "mocha";
 import {
+  Catchup,
   CatchupDriver,
   CatchupDriverDeps,
   CatchupMarker,
@@ -10,24 +11,24 @@ import {
 
 /**
  * When the catch-up runs and where it starts, with a fake clock and a fake
- * events database. It writes nothing while in sync; a marker exists only while
- * a catch-up is needed.
+ * events database. Every run starts at the marker, and only a settled one moves
+ * it on.
  */
 describe("CatchupDriver (when, and from where)", () => {
   let now: number;
   let reached: boolean;
   let peers: number;
   let marker: CatchupMarker | undefined;
-  let writes: string[];
+  let writes: number[];
   let runs: number[];
   let outcome: Partial<CatchupResult>;
   let rowsBefore: number;
-  let newest: number;
+  const { lookBack, lateRows, backstop } = CATCHUP_DRIVER_DEFAULTS;
   let beforeAsked: number[];
   let identity: { chain: unknown; network: string };
 
   const result = (over: Partial<CatchupResult> = {}): CatchupResult => ({
-    scanned: 0, missing: 0, streams: 0, rewritten: 0, current: 0, undecided: 0, forks: 0,
+    scanned: 0, reached: 0, missing: 0, streams: 0, rewritten: 0, current: 0, undecided: 0, forks: 0,
     capped: false, unavailable: false, settled: true, ...over,
   });
 
@@ -38,18 +39,13 @@ describe("CatchupDriver (when, and from where)", () => {
     },
     readMarker: async () => marker,
     writeMarker: async (m) => {
-      writes.push("write");
+      writes.push(m.since);
       marker = m;
-    },
-    clearMarker: async () => {
-      writes.push("clear");
-      marker = undefined;
     },
     newestRowBefore: async (t) => {
       beforeAsked.push(t);
       return rowsBefore;
     },
-    newestRow: async () => newest,
     peers: () => peers,
     quorumReached: () => reached,
     now: () => now,
@@ -57,15 +53,14 @@ describe("CatchupDriver (when, and from where)", () => {
   });
 
   beforeEach(() => {
-    now = 1_000_000;
+    now = 10_000_000;
     reached = true;
     peers = 3;
     marker = undefined;
     writes = [];
     runs = [];
     outcome = {};
-    rowsBefore = 900_000;
-    newest = 990_000;
+    rowsBefore = 9_900_000;
     beforeAsked = [];
     identity = { chain: { id: 1 }, network: "net" };
   });
@@ -78,13 +73,12 @@ describe("CatchupDriver (when, and from where)", () => {
     expect(d.wanted).to.equal(true);
   });
 
-  it("runs once at start from the newest row before the process started, and clears its marker", async () => {
+  it("without a marker, looks a bounded way back from the newest row before the process started", async () => {
     const d = new CatchupDriver(deps());
     await d.tick();
-    expect(beforeAsked).to.deep.equal([1_000_000]);
-    expect(runs).to.deep.equal([900_000]);
-    expect(writes).to.deep.equal(["write", "clear"]);
-    expect(marker).to.equal(undefined);
+    expect(beforeAsked).to.deep.equal([10_000_000]);
+    expect(runs).to.deep.equal([9_900_000 - lookBack]);
+    expect(writes).to.deep.equal([9_900_000 - lookBack]);
     expect(d.wanted).to.equal(false);
     await d.tick();
     expect(runs).to.have.length(1);
@@ -95,14 +89,13 @@ describe("CatchupDriver (when, and from where)", () => {
     const base = deps();
     const d = new CatchupDriver({ ...base, run: async (s) => { seenDuring = marker; throw new Error("crash"); } });
     await d.tick().catch(() => undefined);
-    expect(seenDuring?.since).to.equal(900_000);
-    expect(marker?.since).to.equal(900_000);
+    expect(seenDuring?.since).to.equal(9_900_000 - lookBack);
+    expect(marker?.since).to.equal(9_900_000 - lookBack);
     // The next process finds the marker and starts from it, not from rows its own repair wrote
-    rowsBefore = 999_999;
+    rowsBefore = 9_999_999;
     const second = new CatchupDriver(deps());
     await second.tick();
-    expect(runs).to.deep.equal([900_000]);
-    expect(beforeAsked).to.have.length(1); // not asked again
+    expect(runs).to.deep.equal([9_900_000 - lookBack]);
   });
 
   it("does nothing on a node with no neighbours", async () => {
@@ -119,14 +112,14 @@ describe("CatchupDriver (when, and from where)", () => {
     const d = new CatchupDriver(deps());
     await d.tick();
     expect(runs).to.have.length(1);
-    expect(marker?.since).to.equal(900_000);
+    expect(marker?.since).to.equal(runs[0]);
     now += CATCHUP_DRIVER_DEFAULTS.retryFirst - 1;
     await d.tick();
     expect(runs).to.have.length(1);
     now += 1;
     await d.tick();
     expect(runs).to.have.length(2);
-    expect(runs[1]).to.equal(900_000); // same point, from the marker
+    expect(runs[1]).to.equal(runs[0]); // same point, from the marker
     // the wait doubles
     now += CATCHUP_DRIVER_DEFAULTS.retryFirst * 2 - 1;
     await d.tick();
@@ -134,22 +127,23 @@ describe("CatchupDriver (when, and from where)", () => {
     now += 1;
     await d.tick();
     expect(runs).to.have.length(3);
-    outcome = {};
+    outcome = { reached: 9_950_000 };
     now += CATCHUP_DRIVER_DEFAULTS.retryMax;
     await d.tick();
-    expect(marker).to.equal(undefined);
+    expect(marker?.since).to.equal(9_950_000);
     expect(d.wanted).to.equal(false);
   });
 
-  it("drops the marker and stops when the gap is over the cap (a restore's job)", async () => {
+  it("goes on from this node's newest row when the gap is over the cap (a restore's job)", async () => {
     outcome = { capped: true, settled: false };
     const d = new CatchupDriver(deps());
     await d.tick();
-    expect(marker).to.equal(undefined);
+    expect(marker?.since).to.equal(9_900_000);
     expect(d.wanted).to.equal(false);
   });
 
-  it("runs again when the quorum is regained, from the newest row before it was lost", async () => {
+  it("runs again when the quorum is regained, from where the last settled run reached", async () => {
+    outcome = { reached: 9_800_000 };
     const d = new CatchupDriver(deps());
     await d.tick();
     now += 60_000;
@@ -159,41 +153,63 @@ describe("CatchupDriver (when, and from where)", () => {
     const lostAt = now;
     now += 120_000;
     reached = true;
-    rowsBefore = 1_050_000;
+    rowsBefore = 10_050_000;
     await d.tick();
     expect(beforeAsked[1]).to.equal(lostAt);
-    expect(runs[1]).to.equal(1_050_000);
+    expect(runs[1]).to.equal(9_800_000);
   });
 
   it("ignores a marker that is too old, or written for another chain or network", async () => {
     marker = { since: 1, chain: { id: 1 }, network: "net", written: now - CATCHUP_DRIVER_DEFAULTS.markerMaxAge - 1 };
     await new CatchupDriver(deps()).tick();
-    expect(runs[0]).to.equal(900_000);
+    expect(runs[0]).to.equal(9_900_000 - lookBack);
 
     marker = { since: 5, chain: { id: 2 }, network: "net", written: now };
     runs = [];
     await new CatchupDriver(deps()).tick();
-    expect(runs[0]).to.equal(900_000);
+    expect(runs[0]).to.equal(9_900_000 - lookBack);
 
     marker = { since: 5, chain: { id: 1 }, network: "other", written: now };
     runs = [];
     await new CatchupDriver(deps()).tick();
-    expect(runs[0]).to.equal(900_000);
+    expect(runs[0]).to.equal(9_900_000 - lookBack);
   });
 
-  it("does a quiet check now and then while in sync, writing nothing", async () => {
+  it("does a quiet check now and then while in sync, from the last one, and writes nothing when nothing is new", async () => {
+    outcome = { reached: 9_800_000 };
     const d = new CatchupDriver(deps());
     await d.tick();
     writes = [];
     runs = [];
-    now += CATCHUP_DRIVER_DEFAULTS.backstop - 1;
+    now += backstop - 1;
     await d.tick();
     expect(runs).to.have.length(0);
     now += 1;
     await d.tick();
-    expect(runs).to.deep.equal([990_000]);
+    expect(runs).to.deep.equal([9_800_000]);
     expect(writes).to.have.length(0);
     expect(d.wanted).to.equal(false);
+  });
+
+  it("never moves the marker closer to now than a row can take to appear", async () => {
+    outcome = { reached: 99_000_000 }; // a neighbour's clock far ahead
+    await new CatchupDriver(deps()).tick();
+    expect(marker?.since).to.equal(now - lateRows);
+  });
+
+  it("does not move the marker when a quiet check did not settle", async () => {
+    outcome = { reached: 9_800_000 };
+    const d = new CatchupDriver(deps());
+    await d.tick();
+    outcome = { reached: 10_400_000, settled: false, undecided: 1 };
+    now += backstop;
+    await d.tick();
+    expect(marker?.since).to.equal(9_800_000);
+    outcome = { reached: 10_400_000, unavailable: true, settled: false };
+    now += backstop;
+    await d.tick();
+    expect(runs[2]).to.equal(9_800_000);
+    expect(marker?.since).to.equal(9_800_000);
   });
 
   it("treats a quiet check that finds an unfinished gap as out of sync", async () => {
@@ -216,5 +232,136 @@ describe("CatchupDriver (when, and from where)", () => {
     expect(runs).to.have.length(1);
     release();
     await first;
+  });
+
+  describe("with the real Catchup and a neighbour's index", () => {
+    let network: { umid: string; at: number }[];
+    let own: Map<string, number>;
+    let documentReads: number;
+    let listed: number[];
+    let adopted: string[];
+
+    const node = () => {
+      const catchup = new Catchup({
+        umidsSince: async (from, limit) => {
+          listed.push(from);
+          const rows = network.filter((r) => r.at >= from).sort((a, b) => a.at - b.at);
+          return {
+            rows: rows.slice(0, limit).map((r) => ({ umid: r.umid, timestamp: String(r.at) })),
+            more: rows.length > limit,
+          };
+        },
+        indexed: async (from, to) =>
+          new Set([...own].filter(([, at]) => at >= from && at <= to).map(([umid]) => umid)),
+        holds: async (umid) => {
+          documentReads++;
+          return own.has(umid);
+        },
+        adopt: async (umid) => {
+          adopted.push(umid);
+          own.set(umid, now);
+          return [];
+        },
+        networkStreams: async () => [],
+        consensusNeeded: () => 1,
+        local: async () => undefined,
+        rewrite: async () => true,
+        lock: () => true,
+        unlock: () => undefined,
+        repairHistory: async () => undefined,
+        sleep: async () => undefined,
+      });
+      return new CatchupDriver({
+        ...deps(),
+        run: (since, verifyFrom) => catchup.run(since, verifyFrom),
+        newestRowBefore: async (before) => Math.max(0, ...[...own.values()].filter((at) => at < before)),
+      });
+    };
+    const commit = (umid: string, missed = false) => {
+      network.push({ umid, at: now });
+      if (!missed) own.set(umid, now);
+    };
+
+    beforeEach(() => {
+      network = [];
+      own = new Map();
+      documentReads = 0;
+      listed = [];
+      adopted = [];
+    });
+
+    it("finds a transaction missed while in sync and followed by later ones, at the next check", async () => {
+      commit("before");
+      now += 1000;
+      const d = node();
+      await d.tick();
+      now += 60_000;
+      commit("missed", true);
+      now += 400_000;
+      commit("later");
+      now += backstop;
+      await d.tick();
+      expect(adopted).to.deep.equal(["missed"]);
+    });
+
+    it("finds it after a restart too", async () => {
+      commit("before");
+      now += 1000;
+      await node().tick();
+      now += 60_000;
+      commit("missed", true);
+      now += 400_000;
+      commit("later");
+      now += 1000;
+      await node().tick();
+      expect(adopted).to.deep.equal(["missed"]);
+    });
+
+    it("finds one whose row appeared after the check that passed its time", async () => {
+      commit("before");
+      now += 200_000;
+      const received = now - 60_000; // the votes took a minute
+      commit("later");
+      const d = node();
+      await d.tick();
+      network.push({ umid: "slow", at: received });
+      now += backstop;
+      await d.tick();
+      expect(adopted).to.deep.equal(["slow"]);
+    });
+
+    it("the first start after an upgrade looks back an hour, not through the whole history", async () => {
+      const start = now;
+      commit("ancient", true);
+      now = start + 2 * lookBack;
+      commit("recent", true);
+      now += 1000;
+      commit("later");
+      now += 1000;
+      await node().tick();
+      expect(adopted).to.deep.equal(["recent"]);
+      expect(Math.min(...listed)).to.be.greaterThan(start);
+    });
+
+    it("a check of a busy interval reads the index by the page and no document", async () => {
+      commit("before");
+      now += 1000;
+      const d = node();
+      await d.tick();
+      listed = [];
+      documentReads = 0;
+      for (let i = 0; i < 6000; i++) {
+        now += 100;
+        commit(`u${i}`);
+      }
+      await d.tick();
+      expect(listed.length).to.be.within(12, 14); // 6000 rows, 500 a page
+      expect(documentReads).to.equal(0);
+      // and the next check does not read them again
+      listed = [];
+      now += backstop;
+      await d.tick();
+      expect(listed.length).to.be.at.most(4);
+    });
   });
 });

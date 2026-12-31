@@ -477,9 +477,10 @@ describe("Endpoints.repairHistoryInBackground (cov)", () => {
     let walkedFrom: any[] = [];
     E.currentUmidFor = async () => "adopted-umid";
     E.walkUmidHistory = async (...a: any[]) => ((walkedFrom = a), walk);
-    E.repairHistoryInBackground(host, "stream-1", "#2");
+    const justStored = new Set(["u0"]);
+    E.repairHistoryInBackground(host, "stream-1", "#2", justStored);
     await settle();
-    expect(walkedFrom).to.deep.equal([host, "stream-1", "adopted-umid"]);
+    expect(walkedFrom).to.deep.equal([host, "stream-1", "adopted-umid", justStored]);
     expect(warns).to.deep.equal(["SPI WALK #2 stream-1 recovered 2 umid(s), stopped: no peer had it"]);
     expect(recorded).to.deep.equal([[host, "stream-1", walk, "adopted-umid", "#2"]]);
   });

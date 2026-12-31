@@ -693,6 +693,15 @@ export class Host extends Home {
         }
         return null;
       },
+      indexed: async (from, to, limit) => {
+        try {
+          const response = await events.allDocs({ startkey: `umid:${from}`, endkey: `umid:${to + 1}`, limit });
+          return new Set<string>((response?.rows || []).map((row: any) => String(row.id ?? row._id ?? "").split(",")[1]));
+        } catch {
+          // Each umid is looked up instead
+          return new Set<string>();
+        }
+      },
       holds: async (umid) => !!(await this.dbConnection.exists(`${umid}:umid`)),
       adopt: async (umid) => {
         if (!(await Endpoints.backfillUmid(this, umid))) return null;
@@ -740,15 +749,16 @@ export class Host extends Home {
       },
       lock: (streams, owner) => Locker.hold(catchupLockKeys(streams), owner),
       unlock: (streams, owner) => void Locker.release(catchupLockKeys(streams), owner),
-      repairHistory: (streamId) => Endpoints.repairHistoryNow(this, streamId, "catch-up"),
+      repairHistory: (streamId, justStored) =>
+        Endpoints.repairHistoryNow(this, streamId, "catch-up", justStored),
       sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     };
     this.catchupDeps = catchupDeps;
     const catchup = new Catchup(catchupDeps);
 
     const deps: CatchupDriverDeps = {
-      run: async (since) => {
-        const result = await catchup.run(since);
+      run: async (since, verifyFrom) => {
+        const result = await catchup.run(since, verifyFrom);
         if (result && (result.missing || result.rewritten || result.undecided)) {
           ActiveLogger.info(
             `Catch-up: ${result.missing} umid(s) missing, ${result.streams} stream(s): ${result.rewritten} rewritten, ${result.current} current, ${result.undecided} undecided, ${result.forks} fork(s)${result.settled ? ", settled" : ""}`
@@ -772,16 +782,7 @@ export class Host extends Home {
           ActiveLogger.warn(error, "Catch-up marker not written");
         }
       },
-      clearMarker: async () => {
-        try {
-          const existing: any = await events.get(markerId);
-          if (existing?._id && existing._rev) await events.purge({ _id: existing._id, _rev: existing._rev });
-        } catch {
-          // Nothing to clear
-        }
-      },
       newestRowBefore: (before) => newestRowIn({ startkey: "umid:", endkey: `umid:${before}` }),
-      newestRow: () => newestRowIn({ startkey: "umid:", endkey: "umid;" }),
       peers: () => others().length,
       quorumReached: () => this.quorum().reached,
       now: () => Date.now(),

@@ -19,6 +19,8 @@ describe("Catchup (a node finds the commits it missed)", () => {
   let local: { [id: string]: any };
   let rewrites: any[];
   let history: string[];
+  let stored: string[];
+  let indexed: Set<string>;
   let locked: Set<string>;
   let asked: { from: number; limit: number }[];
   let nodes: number; // neighbours answering the stream request
@@ -35,6 +37,7 @@ describe("Catchup (a node finds the commits it missed)", () => {
         more: rows.length > limit,
       };
     },
+    indexed: async () => indexed,
     holds: async (umid) => held.has(umid),
     adopt: async (umid) => {
       if (!umidStreams[umid]) return null;
@@ -56,7 +59,10 @@ describe("Catchup (a node finds the commits it missed)", () => {
       return true;
     },
     unlock: () => undefined,
-    repairHistory: async (id) => void history.push(id),
+    repairHistory: async (id, justStored) => {
+      history.push(id);
+      stored.push(...(justStored || []));
+    },
     sleep: async () => undefined,
   });
 
@@ -73,6 +79,8 @@ describe("Catchup (a node finds the commits it missed)", () => {
     local = {};
     rewrites = [];
     history = [];
+    stored = [];
+    indexed = new Set();
     locked = new Set();
     asked = [];
     nodes = 3;
@@ -236,6 +244,44 @@ describe("Catchup (a node finds the commits it missed)", () => {
     expect(result.unavailable).to.equal(true);
     expect(result.settled).to.equal(false);
     expect(rewrites).to.have.length(0);
+  });
+
+  it("does not settle when a later page could not be listed", async () => {
+    for (let i = 0; i < 7; i++) {
+      missed(`u${i}`, 10000 + i, [`s${i}`]);
+      stream(`s${i}`, "2-x");
+    }
+    const d = deps();
+    let pages = 0;
+    const run = (await new Catchup(
+      { ...d, umidsSince: async (from, limit) => (++pages > 1 ? null : d.umidsSince(from, limit)) },
+      options
+    ).run(10000))!;
+    expect(run.scanned).to.equal(3);
+    expect(run.unavailable).to.equal(false);
+    expect(run.settled).to.equal(false);
+  });
+
+  it("tells the history walk which umids this run stored itself", async () => {
+    stream("s1", "4-aaa");
+    missed("u2", 10000, ["s1"]);
+    missed("u3", 10100, ["s1"]);
+    held.add("u3");
+    await new Catchup(deps(), options).run(10000);
+    expect(history).to.deep.equal(["s1"]);
+    expect(stored).to.deep.equal(["u2"]);
+  });
+
+  it("takes an indexed umid as held only for rows older than the point it is given", async () => {
+    // Both in this node's index, neither document held
+    missed("old", 10000, []);
+    missed("new", 20000, []);
+    indexed = new Set(["old", "new"]);
+    const result = (await new Catchup(deps(), options).run(10000, 20000))!;
+    expect(result.scanned).to.equal(2);
+    expect(result.missing).to.equal(1);
+    expect(held.has("new")).to.equal(true);
+    expect(held.has("old")).to.equal(false);
   });
 
   it("repairs several streams, a few at a time", async () => {

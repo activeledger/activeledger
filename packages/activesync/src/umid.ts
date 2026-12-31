@@ -57,6 +57,11 @@ export interface SyncContext {
    */
   continuePastHeld?: boolean;
   /**
+   * Umids the same repair stored before the walk. Holding one of these says
+   * nothing about the umids before it, so the walk goes on through it.
+   */
+  justStored?: Set<string>;
+  /**
    * How many nodes must give the identical document before it is adopted.
    * Default 1, which is what SPI has always done. A restore looks for the
    * umids a majority no longer holds, so it cannot ask for a majority, but it
@@ -424,7 +429,7 @@ export async function walkUmidHistory(
       held = false;
     }
 
-    if (held && ctx.continuePastHeld) {
+    if (held && (ctx.continuePastHeld || ctx.justStored?.has(cursor))) {
       let local: any;
       try {
         local = await ctx.store.get(`${cursor}:umid`);
