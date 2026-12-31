@@ -306,6 +306,24 @@ async function indexAdoptedUmid(ctx: SyncContext, umid: string): Promise<void> {
 }
 
 /**
+ * The events of a umid document that are its transaction's own: EventEngine
+ * gives every event the id `event:<ms>-<n>,<umid>`. A row under any other id
+ * is not an event of this transaction and is not written.
+ */
+export function eventsOf(umidDoc: any): any[] {
+  const events = umidDoc?.events;
+  if (!Array.isArray(events) || !events.length) return [];
+  const umid = umidDoc.umid?.$umid ?? String(umidDoc._id ?? "").replace(/:umid$/, "");
+  const own = events.filter(
+    (event) => typeof event?._id === "string" && event._id.startsWith("event:") && umid && event._id.endsWith(`,${umid}`)
+  );
+  if (own.length < events.length) {
+    ActiveLogger.warn(`UMID ${umid} - ${events.length - own.length} row(s) without an event id of it not written`);
+  }
+  return own;
+}
+
+/**
  * Replay the events a backfilled umid carried.
  *
  * Reuses each event's original _id rather than minting a new one, so a
@@ -324,8 +342,8 @@ export async function replaySpiEvents(
   ctx: SyncContext,
   umidDoc: any
 ): Promise<void> {
-  const events = umidDoc?.events;
-  if (!Array.isArray(events) || !events.length) {
+  const events = eventsOf(umidDoc);
+  if (!events.length) {
     return;
   }
 

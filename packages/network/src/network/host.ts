@@ -60,7 +60,7 @@ import { Neighbour } from "./neighbour";
 import { ActiveInterfaces } from "./utils";
 import { Endpoints, Maintain } from "./index";
 import { Locker } from "./locker";
-import { Catchup, CatchupDeps, CatchupDriver, CatchupDriverDeps, CatchupMarker, catchupLockKeys, repairGivenUp, umidDocStreams } from "./catchup";
+import { CATCHUP_DRIVER_DEFAULTS, Catchup, CatchupDeps, CatchupDriver, CatchupDriverDeps, CatchupMarker, catchupLockKeys, repairGivenUp, umidDocStreams } from "./catchup";
 import { withJsonFallback } from "./ipc";
 import { PhysicalCores } from "./cpus";
 import { DEFAULT_WORKER_COUNT, workerCount } from "./workercount";
@@ -668,41 +668,44 @@ export class Host extends Home {
         (n) => n.reference !== this.reference && !n.graceStop
       );
 
-    const newestRowIn = async (options: any): Promise<number> => {
-      try {
-        const response = await events.allDocs({ ...options, descending: true, limit: 1 });
-        const id: string = response?.rows?.[0]?.id ?? response?.rows?.[0]?._id ?? "";
-        const at = parseInt(id.replace("umid:", "").split(",")[0], 10);
-        return Number.isFinite(at) ? at : 0;
-      } catch {
-        return 0;
-      }
+    const newestRowBefore = async (before: number): Promise<number> => {
+      const response = await events.allDocs({ startkey: "umid:", endkey: `umid:${before}`, descending: true, limit: 1 });
+      if (!Array.isArray(response?.rows)) throw new Error("the umid index could not be read");
+      const id: string = response.rows[0]?.id ?? response.rows[0]?._id ?? "";
+      const at = parseInt(id.replace("umid:", "").split(",")[0], 10);
+      return Number.isFinite(at) ? at : 0;
     };
 
+    const consensusNeeded = () =>
+      Math.max(
+        1,
+        Math.ceil((ActiveOptions.get<any>("consensus", {}).reached / 100) * this.neighbourhood.count() - 1)
+      );
+
     const catchupDeps: CatchupDeps = {
-      umidsSince: async (from, limit) => {
-        for (const neighbour of others()) {
-          if (!neighbour.isHome) continue;
-          try {
-            const answer = await neighbour.knock(`umids/${from}?limit=${limit}`);
-            const body = answer?.data;
-            if (body && Array.isArray(body.rows)) return { rows: body.rows, more: !!body.more };
-          } catch {
-            // An older node, or one that did not answer: the next
-          }
-        }
-        return null;
-      },
-      indexed: async (from, to, limit) => {
+      neighbours: () =>
+        others()
+          .filter((neighbour) => neighbour.isHome)
+          .map((neighbour) => neighbour.reference),
+      umidsSince: async (reference, from, limit) => {
         try {
-          const response = await events.allDocs({ startkey: `umid:${from}`, endkey: `umid:${to + 1}`, limit });
-          return new Set<string>((response?.rows || []).map((row: any) => String(row.id ?? row._id ?? "").split(",")[1]));
+          const answer = await this.neighbourhood.get(reference)?.knock(`umids/${from}?limit=${limit}`);
+          const body = answer?.data;
+          return body && Array.isArray(body.rows) ? { rows: body.rows, more: !!body.more } : null;
         } catch {
-          // Each umid is looked up instead
-          return new Set<string>();
+          // An older node, or one that did not answer
+          return null;
         }
       },
-      holds: async (umid) => !!(await this.dbConnection.exists(`${umid}:umid`)),
+      held: async (umids) => {
+        const response = await this.dbConnection.allDocs({ keys: umids.map((umid) => `${umid}:umid`), include_docs: false });
+        if (!Array.isArray(response?.rows)) throw new Error("the umid documents held could not be read");
+        return new Set<string>(response.rows.map((row: any) => String(row.id ?? "").replace(/:umid$/, "")));
+      },
+      absent: async (umid) => {
+        const answers: any[] = await this.neighbourhood.knockAll(`umid/${umid}`, null, true);
+        return !answers.some((answer) => answer?._id) && answers.filter(isMissing).length >= consensusNeeded();
+      },
       adopt: async (umid) => {
         if (!(await Endpoints.backfillUmid(this, umid))) return null;
         const doc: any = await this.dbConnection.get(`${umid}:umid`).catch(() => undefined);
@@ -710,13 +713,7 @@ export class Host extends Home {
       },
       networkStreams: (streams, umid) =>
         this.neighbourhood.knockAll("stream", { $streams: streams, $umid: umid }),
-      consensusNeeded: () =>
-        Math.max(
-          1,
-          Math.ceil(
-            (ActiveOptions.get<any>("consensus", {}).reached / 100) * this.neighbourhood.count() - 1
-          )
-        ),
+      consensusNeeded,
       local: async (id) => {
         try {
           const doc = await this.dbConnection.get(id);
@@ -757,39 +754,41 @@ export class Host extends Home {
     const catchup = new Catchup(catchupDeps);
 
     const deps: CatchupDriverDeps = {
-      run: async (since, verifyFrom) => {
-        const result = await catchup.run(since, verifyFrom);
+      run: async (since, owed, keep) => {
+        const result = await catchup.run(since, owed, keep);
         if (result && (result.missing || result.rewritten || result.undecided)) {
           ActiveLogger.info(
-            `Catch-up: ${result.missing} umid(s) missing, ${result.streams} stream(s): ${result.rewritten} rewritten, ${result.current} current, ${result.undecided} undecided, ${result.forks} fork(s)${result.settled ? ", settled" : ""}`
+            `Catch-up: ${result.missing} umid(s) missing, ${result.streams} stream(s): ${result.rewritten} rewritten, ${result.current} current, ${result.undecided} undecided, ${result.forks} fork(s), ${result.owed.length} owed${result.settled ? ", settled" : ""}`
           );
         }
         return result;
       },
       readMarker: async () => {
-        try {
-          const doc: any = await events.get(markerId);
-          return doc && doc._id ? (doc as CatchupMarker) : undefined;
-        } catch {
-          return undefined;
-        }
+        const doc: any = await events.get(markerId);
+        if (doc?._id) return doc as CatchupMarker;
+        if (isMissing(doc)) return undefined;
+        throw new Error("the catch-up marker could not be read");
       },
       writeMarker: async (marker) => {
         try {
           const existing: any = await events.get(markerId).catch(() => undefined);
-          await events.put({ ...marker, _id: markerId, ...(existing?._rev ? { _rev: existing._rev } : {}) } as any);
+          const answer: any = await events.put({ ...marker, _id: markerId, ...(existing?._rev ? { _rev: existing._rev } : {}) } as any);
+          if (!answer?.ok) throw new Error(answer?.error || "no answer from the store");
         } catch (error) {
           ActiveLogger.warn(error, "Catch-up marker not written");
         }
       },
-      newestRowBefore: (before) => newestRowIn({ startkey: "umid:", endkey: `umid:${before}` }),
+      newestRowBefore,
       peers: () => others().length,
       quorumReached: () => this.quorum().reached,
       now: () => Date.now(),
       identity: () => ({ chain: ActiveOptions.get<any>("chain", null), network: network() }),
     };
 
-    this.catchupDriver = new CatchupDriver(deps);
+    this.catchupDriver = new CatchupDriver(deps, {
+      ...CATCHUP_DRIVER_DEFAULTS,
+      lateRows: Host.CLOCK_DRIFT_MS + CATCHUP_DRIVER_DEFAULTS.lateRows,
+    });
     const timer = setInterval(() => {
       this.catchupDriver?.tick().catch((error) => ActiveLogger.error(error, "Catch-up tick failed"));
     }, 5000);

@@ -37,17 +37,20 @@ export interface UmidRow {
  * passes fakes and moves time by hand.
  */
 export interface CatchupDeps {
-  /** A page of one neighbour's umid index after `from` (ms), or null when none can answer */
-  umidsSince(from: number, limit: number): Promise<{ rows: UmidRow[]; more: boolean } | null>;
-  /** The umids in this node's own index from `from` up to and including `to` (ms), at most `limit` */
-  indexed(from: number, to: number, limit: number): Promise<Set<string>>;
-  /** Whether this node holds the umid document */
-  holds(umid: string): Promise<boolean>;
+  /** The neighbours that are home, in a steady order */
+  neighbours(): string[];
+  /** A page of one neighbour's umid index from `from` (ms), or null when it did not answer */
+  umidsSince(neighbour: string, from: number, limit: number): Promise<{ rows: UmidRow[]; more: boolean } | null>;
+  /** Which of these umid documents this node holds. Rejects when the store could not say */
+  held(umids: string[]): Promise<Set<string>>;
   /**
-   * Fetch the umid document from the network and keep it (with its events), and
-   * say which streams it created or updated. Null when it could not be had.
+   * Fetch the umid document from the network and keep it (with its events),
+   * unless it is held already, and say which streams it created or updated.
+   * Null when it could not be had.
    */
   adopt(umid: string): Promise<string[] | null>;
+  /** True when enough nodes for a majority answered that they do not have the umid, and none has it */
+  absent(umid: string): Promise<boolean>;
   /** Every reachable node's copy of the streams (the shape of knockAll("stream")) */
   networkStreams(streams: string[], umid: string): Promise<any[]>;
   /** How many matching copies the majority needs */
@@ -72,6 +75,10 @@ export interface CatchupOptions {
   margin: number;
   /** Most missing umids one run will take on; past this a full restore is the right tool */
   cap: number;
+  /** Most umids still owed after a run that are kept for the next */
+  owedCap: number;
+  /** A umid the network does not have is no longer looked for after this many tries */
+  owedTries: number;
   /** Rows asked for per page */
   pageSize: number;
   /** Streams repaired at once */
@@ -81,15 +88,30 @@ export interface CatchupOptions {
 export const CATCHUP_DEFAULTS: CatchupOptions = {
   margin: 30000,
   cap: 5000,
+  owedCap: 1000,
+  owedTries: 10,
   pageSize: 500,
   concurrency: 4,
 };
 
+/** A umid whose document, or one of its streams, is not settled yet */
+export interface OwedUmid {
+  umid: string;
+  /** Tries in which enough nodes answered and none had it */
+  tries: number;
+}
+
 export interface CatchupResult {
-  /** Rows looked at */
+  /** Rows listed, by every neighbour asked and with those at the edge of a page twice */
   scanned: number;
-  /** Time (ms) of the newest row listed; 0 when there was none */
+  /** Everything a neighbour has before this time (ms) was listed; the lower of two neighbours, 0 when one had no row */
   reached: number;
+  /** At least one neighbour's list was read to its end */
+  listed: boolean;
+  /** What the next run has to try again */
+  owed: OwedUmid[];
+  /** More was owed than is kept */
+  dropped: boolean;
   /** Umids this node did not hold */
   missing: number;
   /** Streams those umids touched */
@@ -112,17 +134,22 @@ export interface CatchupResult {
 
 /**
  * The catch-up: a node that missed commits (it was down, frozen, or started
- * late) asks a neighbour what it committed after a point, and for each stream
- * those commits touched adopts the network's current revision once (as SPI
- * does) and then fills in the umids behind it. See
+ * late) asks two neighbours what they committed after a point, and for each
+ * stream those commits touched adopts the network's current revision once (as
+ * SPI does) and then fills in the umids behind it. See
  * docs/design/2026-11-20-catch-up.md.
  *
- * Idempotent: a umid already held and a stream already at the tip are
- * skipped, so a run can stop anywhere and be run again from the same point.
+ * A umid it adopts is owed until every stream it touched is settled: from then
+ * on the umid is held, so listing it again would not lead to its streams.
+ *
+ * Idempotent: a stream already at the tip is skipped, so a run can stop
+ * anywhere and be run again from the same point with what it owed.
  */
 export class Catchup {
   private running = false;
   private owner = 0;
+  /** Which neighbour the next run asks first */
+  private turn = 0;
 
   constructor(
     private deps: CatchupDeps,
@@ -139,17 +166,25 @@ export class Catchup {
   /**
    * Catch up from a point.
    *
-   * @param {number} since Milliseconds: where the last settled run reached
-   * @param {number} [verifyFrom] Rows older than this (less the margin) that this node's own index
-   * has too are taken as held, a page at a time; every other row costs a read of its umid document
+   * @param {number} since Milliseconds: where the last run reached
+   * @param {OwedUmid[]} [before] What that run left owed, tried first
+   * @param {Function} [keep] Told what is owed before any of it is adopted, so
+   * a node that stops during the run knows what to finish
    * @returns {Promise<CatchupResult | null>} Null when a run was already going
    */
-  public async run(since: number, verifyFrom = 0): Promise<CatchupResult | null> {
+  public async run(
+    since: number,
+    before: OwedUmid[] = [],
+    keep: (owed: OwedUmid[]) => Promise<void> = async () => undefined
+  ): Promise<CatchupResult | null> {
     if (this.running) return null;
     this.running = true;
     const result: CatchupResult = {
       scanned: 0,
       reached: 0,
+      listed: false,
+      owed: [],
+      dropped: false,
       missing: 0,
       streams: 0,
       rewritten: 0,
@@ -162,51 +197,14 @@ export class Catchup {
     };
     try {
       // 1. Which umids this node does not hold, and which streams they touched
+      const owed = new Map(before.map(({ umid, tries }) => [umid, tries]));
+      const adopted = new Map<string, string[]>(); // umid -> the streams it touched
+      for (const umid of [...owed.keys()]) await this.adopt(umid, owed, adopted, result);
+      await this.list(Math.max(0, since - this.options.margin), owed, adopted, keep, result);
+
       const touched = new Map<string, string>(); // stream -> a umid that touched it
-      let from = Math.max(0, since - this.options.margin);
-      let seen = new Set<string>();
-      const justStored = new Set<string>();
-      const verify = verifyFrom - this.options.margin;
-      let listed = true;
-      for (;;) {
-        const page = await this.deps.umidsSince(from, this.options.pageSize);
-        if (!page) {
-          result.unavailable = result.scanned === 0;
-          listed = false;
-          break;
-        }
-        const times = page.rows.map((row) => parseInt(row.timestamp, 10)).filter(Number.isFinite);
-        const newest = Math.max(from, ...times);
-        if (times.length) result.reached = newest;
-        const own =
-          page.rows.length && from < verify
-            ? await this.deps.indexed(from, newest, this.options.pageSize * 2)
-            : new Set<string>();
-        for (const row of page.rows) {
-          if (seen.has(row.umid)) continue;
-          seen.add(row.umid);
-          result.scanned++;
-          if (own.has(row.umid) && parseInt(row.timestamp, 10) < verify) continue;
-          if (await this.deps.holds(row.umid)) continue;
-          if (result.missing >= this.options.cap) {
-            result.capped = true;
-            break;
-          }
-          result.missing++;
-          const streams = await this.deps.adopt(row.umid);
-          if (!streams) {
-            // Could not be had now; the window is not settled
-            result.undecided++;
-            continue;
-          }
-          justStored.add(row.umid);
-          for (const stream of streams) if (!touched.has(stream)) touched.set(stream, row.umid);
-        }
-        if (result.capped || !page.more || newest <= from) break;
-        // The next page starts at the newest time seen (rows at that time come
-        // again and are skipped by `seen`)
-        from = newest;
-        if (seen.size > this.options.cap * 4) seen = new Set();
+      for (const [umid, streams] of adopted) {
+        for (const stream of streams) if (!touched.has(stream)) touched.set(stream, umid);
       }
       result.streams = touched.size;
       if (result.capped) {
@@ -216,6 +214,8 @@ export class Catchup {
       }
 
       // 2. Each stream once, a few at a time
+      const justStored = new Set(adopted.keys());
+      const unsettled = new Set<string>();
       const queue = [...touched.entries()];
       const workers = Array.from(
         { length: Math.max(1, Math.min(this.options.concurrency, queue.length)) },
@@ -223,29 +223,138 @@ export class Catchup {
           for (;;) {
             const next = queue.shift();
             if (!next) return;
-            await this.stream(next[0], next[1], result, justStored);
+            if (!(await this.stream(next[0], next[1], result, justStored))) unsettled.add(next[0]);
           }
         }
       );
       await Promise.all(workers);
 
-      result.settled = !result.capped && listed && result.undecided === 0;
+      for (const [umid, streams] of adopted) {
+        if (!streams.some((stream) => unsettled.has(stream))) owed.delete(umid);
+      }
+      result.owed = [...owed].map(([umid, tries]) => ({ umid, tries }));
+      if (result.owed.length > this.options.owedCap) {
+        ActiveLogger.warn(
+          `Catch-up owes ${result.owed.length} umids and keeps ${this.options.owedCap}, a full restore is the right tool for the rest`
+        );
+        result.owed.length = this.options.owedCap;
+        result.dropped = true;
+      }
+      result.settled = result.listed && !result.capped && result.undecided === 0;
       return result;
     } finally {
       this.running = false;
     }
   }
 
+  /** Adopt one owed umid, or count a try at one the network does not have */
+  private async adopt(
+    umid: string,
+    owed: Map<string, number>,
+    adopted: Map<string, string[]>,
+    result: CatchupResult
+  ): Promise<void> {
+    const streams = await this.deps.adopt(umid);
+    if (streams) {
+      adopted.set(umid, streams);
+      return;
+    }
+    if (await this.deps.absent(umid)) {
+      const tries = (owed.get(umid) ?? 0) + 1;
+      if (tries >= this.options.owedTries) {
+        ActiveLogger.warn(`Catch-up no longer looks for ${umid}: no node had it in ${tries} tries`);
+        owed.delete(umid);
+        return;
+      }
+      owed.set(umid, tries);
+    }
+    // Could not be had now
+    result.undecided++;
+  }
+
+  /**
+   * Adopt what two neighbours list from a point and this node does not hold. A
+   * different pair each run: one neighbour can have missed a transaction too.
+   * One that does not answer, or not to the end, is replaced by the next, and
+   * one full list is enough.
+   */
+  private async list(
+    start: number,
+    owed: Map<string, number>,
+    adopted: Map<string, string[]>,
+    keep: (owed: OwedUmid[]) => Promise<void>,
+    result: CatchupResult
+  ): Promise<void> {
+    const all = this.deps.neighbours();
+    const first = all.length ? this.turn++ % all.length : 0;
+    let answered = false;
+    const reached: number[] = [];
+    for (const neighbour of [...all.slice(first), ...all.slice(0, first)]) {
+      let from = start;
+      let whole = true;
+      let newest = 0;
+      for (;;) {
+        const page = await this.deps.umidsSince(neighbour, from, this.options.pageSize);
+        if (!page) {
+          whole = false;
+          break;
+        }
+        answered = true;
+        const times = page.rows.map((row) => parseInt(row.timestamp, 10)).filter(Number.isFinite);
+        newest = Math.max(newest, ...times);
+        result.scanned += page.rows.length;
+
+        const umids = [...new Set(page.rows.map((row) => row.umid))].filter((umid) => !owed.has(umid));
+        let held = new Set<string>();
+        try {
+          if (umids.length) held = await this.deps.held(umids);
+        } catch (error) {
+          ActiveLogger.warn(error, "Catch-up could not check a page");
+          whole = false;
+          break;
+        }
+        let missing = umids.filter((umid) => !held.has(umid));
+        if (result.missing + missing.length > this.options.cap) {
+          missing = missing.slice(0, this.options.cap - result.missing);
+          result.capped = true;
+        }
+        if (missing.length) {
+          result.missing += missing.length;
+          for (const umid of missing) owed.set(umid, 0);
+          await keep([...owed].map(([umid, tries]) => ({ umid, tries })));
+          for (const umid of missing) await this.adopt(umid, owed, adopted, result);
+        }
+        if (result.capped) return;
+        if (!page.more) break;
+        if (newest > from) {
+          // The next page starts at the newest time seen: rows at that time come again
+          from = newest;
+        } else {
+          // A page of one time only: what else has that time cannot be asked for
+          whole = false;
+          if (!times.length) break;
+          from++;
+        }
+      }
+      if (whole && reached.push(newest) === 2) break;
+    }
+    result.listed = reached.length > 0;
+    result.unavailable = !answered;
+    if (result.listed) result.reached = Math.min(...reached);
+  }
+
   /**
    * Bring one stream (its state and its :stream meta) to the network's
    * revision, if it is behind.
+   *
+   * @returns {Promise<boolean>} False when it is still to be decided
    */
   private async stream(
     streamId: string,
     umid: string,
     result: CatchupResult,
     justStored: Set<string>
-  ): Promise<void> {
+  ): Promise<boolean> {
     // A contract data document (`<contract id>:data`) has no :stream meta
     const data = streamId.endsWith(":data");
     const ids = data ? [streamId] : [streamId, `${streamId}:stream`];
@@ -254,17 +363,17 @@ export class Catchup {
       const needed = this.deps.consensusNeeded();
       if (network.filter((n) => n && !n.error).length < needed) {
         result.undecided++;
-        return;
+        return false;
       }
       const agreed = Sync.spiConsensus(network, needed);
       if (ids.some((id) => agreed.forks[id])) {
         ActiveLogger.warn(`Catch-up ${streamId}: the network disagrees on it, left alone`);
         result.forks++;
-        return;
+        return true;
       }
       if (ids.some((id) => agreed.abstained[id]) || !ids.every((id) => agreed.winners[id])) {
         result.undecided++;
-        return;
+        return false;
       }
 
       // Only a stream that is behind is touched; never backwards, never over a different revision at the same position
@@ -279,20 +388,20 @@ export class Catchup {
         if (mineAt === winnerAt && mine?._rev) {
           ActiveLogger.warn(`Catch-up ${id}: same position, different revision, left alone`);
           result.forks++;
-          return;
+          return true;
         }
         behind.push(winner);
       }
       if (!behind.length) {
         result.current++;
-        return;
+        return true;
       }
 
       const owner = `${this.ownerPrefix}:${++this.owner}`;
       if (!this.deps.lock([streamId], owner)) {
         // A transaction holds it; the next run
         result.undecided++;
-        return;
+        return false;
       }
       try {
         // The state first, then the meta that names its umid
@@ -305,7 +414,7 @@ export class Catchup {
           if (now?._rev && Sync.revPosition(now._rev) >= Sync.revPosition(doc._rev)) continue;
           if (!(await this.deps.rewrite(doc))) {
             result.undecided++;
-            return;
+            return false;
           }
         }
       } finally {
@@ -314,9 +423,11 @@ export class Catchup {
       result.rewritten++;
       if (!data) await this.deps.repairHistory(streamId, justStored);
       await this.deps.sleep(0);
+      return true;
     } catch (error) {
       ActiveLogger.error(error, `Catch-up ${streamId} failed`);
       result.undecided++;
+      return false;
     }
   }
 }
@@ -377,9 +488,11 @@ export async function repairGivenUp(
     const one = new Catchup(
       {
         ...deps,
+        neighbours: () => [""],
         umidsSince: async () => ({ rows: [{ umid, timestamp: "0" }], more: false }),
         // Adopted on an earlier look: only its streams are left to settle
-        holds: async () => false,
+        held: async () => new Set(),
+        absent: async () => false,
         adopt: async (id) => {
           if (!streams) {
             const adopted = await deps.adopt(id);
@@ -404,20 +517,29 @@ export async function repairGivenUp(
 
 /** What the driver keeps in the events database: where the next run starts */
 export interface CatchupMarker {
-  /** Everything a neighbour listed before this (ms) has been looked at and settled */
+  /** Everything the neighbours asked listed before this (ms) is settled or owed */
   since: number;
   chain: unknown;
   network: string;
-  /** When `since` last moved (ms) */
+  /** When `since` was last set (ms) */
   written: number;
+  /** Tried again by every run until settled */
+  owed?: OwedUmid[];
+  /** The catch-up left something out from this time (ms) on, noticed at `at`: only a full restore brings it */
+  restoreNeeded?: { from: number; at: number };
 }
 
 export interface CatchupDriverDeps {
   /** See Catchup.run */
-  run(since: number, verifyFrom: number): Promise<CatchupResult | null>;
+  run(
+    since: number,
+    owed: OwedUmid[],
+    keep: (owed: OwedUmid[]) => Promise<void>
+  ): Promise<CatchupResult | null>;
+  /** Undefined only when the store says there is none. Rejects when it could not say */
   readMarker(): Promise<CatchupMarker | undefined>;
   writeMarker(marker: CatchupMarker): Promise<void>;
-  /** Time (ms) of the newest umid row older than `before`; 0 when there is none */
+  /** Time (ms) of the newest umid row older than `before`; 0 when there is none. Rejects when it could not be read */
   newestRowBefore(before: number): Promise<number>;
   /** Neighbours other than this node that are configured */
   peers(): number;
@@ -438,9 +560,10 @@ export interface CatchupDriverOptions {
   /** With no marker to start from, how far before this node's newest row to start (ms) */
   lookBack: number;
   /**
-   * How long a row can take to appear (ms). Its time is when the entry node
-   * received the transaction, and the votes can take a minute or more after
-   * that, so the marker is never moved closer to now than this.
+   * How far behind now a row can appear (ms). Its time is the entry node's
+   * clock when it received the transaction, and the votes can take a minute or
+   * more after that, so the marker is never moved closer to now than this.
+   * Host adds how far clocks may differ.
    */
   lateRows: number;
 }
@@ -463,11 +586,11 @@ export const CATCHUP_DRIVER_DEFAULTS: CatchupDriverOptions = {
  * - again, with waits growing, while a run has not settled;
  * - a quiet check now and then while in sync.
  *
- * Every run starts at the marker and only a settled one moves it on, to the
- * newest row the neighbour listed. This node's own newest row says nothing
+ * Every run starts at the marker, with what is owed, and moves it on to what
+ * two neighbours listed to the end. This node's own newest row says nothing
  * about the ones before it: a transaction can be missed while in sync and
- * later ones committed. The marker is written at most once a run, and not when
- * there was nothing new, so a restart goes on from the last settled run.
+ * later ones committed. The marker is not written when nothing changed, and a
+ * restart goes on from it.
  */
 export class CatchupDriver {
   /** When this node last went out of sync: start, or the quorum last lost */
@@ -526,12 +649,9 @@ export class CatchupDriver {
       this.pending = false;
       return;
     }
-    const newest = await this.deps.newestRowBefore(this.outSince);
-    // The newest rows are checked against the documents: a hard stop of the
-    // machine can keep an index row and lose the document it names
-    const result = await this.look(await this.start(newest), newest);
+    const result = await this.look(this.outSince);
     if (!result) return;
-    if (result.settled || result.capped) {
+    if (!result.owed.length && (result.listed || result.capped)) {
       this.pending = false;
       this.retryStep = this.options.retryFirst;
       this.nextBackstop = this.deps.now() + this.options.backstop;
@@ -541,14 +661,16 @@ export class CatchupDriver {
     }
   }
 
-  /** In sync: look at what was listed since the last settled run, and run properly if anything is left */
+  /** In sync: look at what was listed since the last run, and again soon if anything is left */
   private async quiet(): Promise<void> {
+    if (this.deps.peers() === 0) {
+      this.nextBackstop = this.deps.now() + this.options.backstop;
+      return;
+    }
+    const result = await this.look(this.deps.now());
+    if (!result) return;
     this.nextBackstop = this.deps.now() + this.options.backstop;
-    if (this.deps.peers() === 0) return;
-    const since = await this.start(await this.deps.newestRowBefore(this.deps.now()));
-    const result = await this.look(since, Infinity);
-    if (result && !result.settled && !result.capped && !result.unavailable) {
-      // Something was missing and is not fully repaired: treat it as out of sync
+    if (result.owed.length || !(result.listed || result.capped || result.unavailable)) {
       this.outSince = this.deps.now();
       this.pending = true;
       this.retryAt = this.deps.now() + this.retryStep;
@@ -556,42 +678,64 @@ export class CatchupDriver {
   }
 
   /**
-   * Where to start: the marker, or without one that can be used (the first
-   * start, or it is too old or another network's) a bounded look back from
-   * this node's newest row. That point is written before the run, so a stop
-   * during it does not start from rows its own repair wrote.
+   * The marker to start from. Without a time that can be used (the first
+   * start, or it is too old, another network's, or later than this node's
+   * clock) it is a bounded look back from this node's newest row before
+   * `before`, and is written before the run, so a stop during it does not
+   * start from rows its own repair wrote.
    */
-  private async start(newest: number): Promise<number> {
-    const { chain, network } = this.deps.identity();
-    const marker = await this.deps.readMarker();
+  private async start(before: number): Promise<CatchupMarker> {
+    const identity = this.deps.identity();
+    const now = this.deps.now();
+    let marker = await this.deps.readMarker();
     if (
       marker &&
-      this.deps.now() - marker.written <= this.options.markerMaxAge &&
-      marker.network === network &&
-      JSON.stringify(marker.chain) === JSON.stringify(chain)
+      (marker.network !== identity.network || JSON.stringify(marker.chain) !== JSON.stringify(identity.chain))
     ) {
-      return marker.since;
+      marker = undefined;
     }
-    const since = Math.max(0, newest - this.options.lookBack);
-    await this.mark(since);
-    return since;
+    const past = (time: unknown) => Number.isFinite(time) && (time as number) <= now;
+    if (marker && past(marker.since) && past(marker.written) && now - marker.written <= this.options.markerMaxAge) {
+      return marker;
+    }
+    const since = Math.max(0, (await this.deps.newestRowBefore(before)) - this.options.lookBack);
+    const fresh = { ...marker, ...identity, since, written: now };
+    await this.deps.writeMarker(fresh);
+    return fresh;
   }
 
-  private mark(since: number): Promise<void> {
-    return this.deps.writeMarker({ since, ...this.deps.identity(), written: this.deps.now() });
-  }
-
-  /** One run from `since`, moving the marker on when it settled */
-  private async look(since: number, verifyFrom: number): Promise<CatchupResult | null> {
+  /** One run from the marker, and the marker written when the run changed it */
+  private async look(before: number): Promise<CatchupResult | null> {
+    let stored: CatchupMarker;
+    try {
+      stored = await this.start(before);
+    } catch (error) {
+      // Starting anywhere else could leave rows out: the next tick
+      ActiveLogger.warn(error, "Catch-up could not read where to start");
+      return null;
+    }
+    const save = async (change: Partial<CatchupMarker>) => {
+      const next = { ...stored, ...change };
+      if (JSON.stringify(next) === JSON.stringify(stored)) return;
+      await this.deps.writeMarker(next);
+      stored = next;
+    };
     const started = this.deps.now();
-    const result = await this.deps.run(since, verifyFrom);
-    if (result?.capped) {
-      // A full restore is the right tool for this gap: go on from here
-      await this.mark(await this.deps.newestRowBefore(this.deps.now()));
-    } else if (result?.settled) {
-      const reached = Math.min(result.reached, started - this.options.lateRows);
-      if (reached > since) await this.mark(reached);
+    const { since, owed = [], restoreNeeded } = stored;
+    const result = await this.deps.run(since, owed, (now) => save({ owed: now }));
+    if (!result) return null;
+
+    const change: Partial<CatchupMarker> = result.owed.length || stored.owed ? { owed: result.owed } : {};
+    if (result.capped || result.dropped) {
+      const from = Math.min(since, restoreNeeded?.from ?? since);
+      change.restoreNeeded = { from, at: started };
+      ActiveLogger.warn(`Catch-up left transactions out, from ${new Date(from).toISOString()}: run a full restore`);
     }
+    // Over the cap the rest of the gap is the restore's: go on from this node's newest row
+    const reached = result.capped ? await this.deps.newestRowBefore(started) : result.listed ? result.reached : 0;
+    const next = Math.min(reached, started - this.options.lateRows);
+    if (next > since) Object.assign(change, { since: next, written: started });
+    await save(change);
     return result;
   }
 }

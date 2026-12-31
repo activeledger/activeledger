@@ -22,7 +22,7 @@
  */
 
 import { ActiveLogger } from "@activeledger/activelogger";
-import { spiConsensus } from "@activeledger/activesync";
+import { eventsOf, spiConsensus } from "@activeledger/activesync";
 import { Provider } from "../provider/provider";
 import {
   IConsensusData,
@@ -143,8 +143,8 @@ export class Helper {
    * @returns {Promise<void>}
    */
   public static async replayEvents(umidDoc: any): Promise<void> {
-    const events = umidDoc?.events;
-    if (!Array.isArray(events) || !events.length) {
+    const events = eventsOf(umidDoc);
+    if (!events.length) {
       return;
     }
 

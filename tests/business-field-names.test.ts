@@ -65,8 +65,10 @@ describe("Stream data may use any field name (SPI and catch-up)", () => {
         };
         const rewrites: any[] = [];
         const deps: CatchupDeps = {
+          neighbours: () => ["a"],
           umidsSince: async () => ({ rows: [{ umid: "u1", timestamp: "10000" }], more: false }),
-          holds: async () => false,
+          held: async () => new Set<string>(),
+          absent: async () => false,
           adopt: async () => ["s1"],
           networkStreams: async (ids) =>
             Array.from({ length: 3 }, () => ids.map((id) => networkDocs[id]).filter(Boolean).map((d) => ({ ...d }))),
@@ -78,7 +80,7 @@ describe("Stream data may use any field name (SPI and catch-up)", () => {
           repairHistory: async () => undefined,
           sleep: async () => undefined,
         };
-        const result = (await new Catchup(deps, { margin: 1000, cap: 50, pageSize: 3, concurrency: 2 }).run(10000))!;
+        const result = (await new Catchup(deps, { margin: 1000, cap: 50, owedCap: 50, owedTries: 3, pageSize: 3, concurrency: 2 }).run(10000))!;
         expect(result.rewritten).to.equal(1);
         expect(rewrites.map((d) => d._id)).to.deep.equal(["s1", "s1:stream"]);
         expect(rewrites[0][name]).to.equal(26400000);

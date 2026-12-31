@@ -254,6 +254,15 @@ for (const cacheOn of [false, true]) describe(`LevelMe store behaviour (Activest
     });
   });
 
+  describe("allDocs() with keys and include_docs false", () => {
+    it("answers with the ids that are held and no document", async () => {
+      await db.bulkDocs([{ _id: "k1:umid", v: 1 }, { _id: "k2:umid", v: 2 }] as any, { new_edits: true });
+      const r: any = await db.allDocs({ keys: ["k1:umid", "none:umid", "k2:umid"], include_docs: false });
+      expect(r.rows).to.deep.equal(["k1:umid", "k2:umid"].map((id) => ({ _id: id, id, key: id })));
+      expect(((await db.allDocs({ keys: ["k1:umid"] })) as any).rows[0].doc.v).to.equal(1);
+    });
+  });
+
   describe("allDocs()", () => {
     beforeEach(async () => {
       await db.bulkDocs(

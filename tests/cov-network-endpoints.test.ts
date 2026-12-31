@@ -257,7 +257,7 @@ describe("Endpoints small helpers (cov)", () => {
         dbConnection: {},
         dbEventConnection: {
           post: async (e: any) => {
-            if (e._id === "bad") throw new Error("nope");
+            if (e._id === "event:1-2,u") throw new Error("nope");
             posted.push(e);
           },
         },
@@ -267,12 +267,12 @@ describe("Endpoints small helpers (cov)", () => {
       (ActiveLogger as any).error = () => undefined;
       (ActiveLogger as any).warn = () => undefined;
       try {
-        await E.replaySpiEvents(host, { umid: { $umid: "u" }, events: [{ _id: "e1" }, { _id: "bad" }, { _id: "e2" }] });
+        await E.replaySpiEvents(host, { umid: { $umid: "u" }, events: [{ _id: "event:1-1,u" }, { _id: "event:1-2,u" }, { _id: "event:1-3,u" }, { _id: "umid:1,u" }, { _id: "event:1-1,v" }] });
       } finally {
         (ActiveLogger as any).error = realError;
         (ActiveLogger as any).warn = realWarn;
       }
-      expect(posted.map((e) => e._id).sort()).to.deep.equal(["e1", "e2"]);
+      expect(posted.map((e) => e._id).sort()).to.deep.equal(["event:1-1,u", "event:1-3,u"]);
     });
 
     it("does nothing for a umid with no events", async () => {
