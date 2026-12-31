@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [5.25.0] - 2026-12-31
+
 ### Added
 - **`activerestore --umid-list` adds to the node's transaction list (`umids` and `transactions`) every transaction the
   node holds and does not list.** It reads the node's own databases, asks no other node and changes nothing else, and it
