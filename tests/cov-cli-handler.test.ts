@@ -131,18 +131,23 @@ describe("CLIHandler (in-process)", () => {
     const running = (script = "setInterval(() => {}, 1000)") => child.spawn(process.execPath, ["-e", script]);
 
     it("ends the storage only once the node has ended", async () => {
-      const node = running();
+      // A node that takes a moment to end
+      const node = running("process.on('SIGTERM',()=>setTimeout(()=>process.exit(),300));console.log(1);setInterval(()=>{},1000)");
+      await new Promise((r) => node.stdout!.once("data", r));
       const storage = running();
-      const order: string[] = [];
-      const both = Promise.all(
-        [["node", node], ["storage", storage]].map(
-          ([name, proc]: any) => new Promise((r) => proc.on("exit", () => r(order.push(name))))
-        )
-      );
+      const ended = Promise.all([node, storage].map((proc) => new Promise((r) => proc.on("exit", r))));
+      // Looked at when the storage is told to stop: the order in which this
+      // process hears of two exits says nothing about the order they happened in
+      let nodeGone: Promise<boolean> | undefined;
+      const kill = process.kill;
+      patch(process, "kill", (pid: number, signal?: string | number) => {
+        if (pid === storage.pid && signal !== 0) nodeGone ??= waitForExit(node.pid!, 0);
+        return kill.call(process, pid, signal);
+      });
       fs.writeFileSync(".PID", JSON.stringify({ activeledger: node.pid, activestorage: storage.pid, activerestore: 0 }));
       expect(await CLIHandler.stop(true)).to.equal(true);
-      await both;
-      expect(order).to.deep.equal(["node", "storage"]);
+      await ended;
+      expect(await nodeGone).to.equal(true);
     });
 
     it("keeps naming a node that did not exit in time, and says so", async () => {
