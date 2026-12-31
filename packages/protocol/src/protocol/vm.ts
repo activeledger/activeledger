@@ -27,7 +27,7 @@ import { ActiveDefinitions } from "@activeledger/activedefinitions";
 import { Activity, PostProcessEvent } from "@activeledger/activecontracts";
 import { EventEngine } from "@activeledger/activequery";
 import { ActiveLogger, JsonLog } from "@activeledger/activelogger";
-import { ContractScope, IContractTlsRule } from "@activeledger/activeutilities";
+import { ContractScope, IContractTlsRule, WRITE_TIMEOUT_S, confirmWrite } from "@activeledger/activeutilities";
 import { setTimeout } from "timers";
 import * as fs from "fs";
 import { EventEmitter } from "events";
@@ -217,7 +217,12 @@ export class VirtualMachine
    * @private
    */
   private readonly nodeEvents = {
-    post: (doc: any): Promise<any> => runAsNode(() => this.dbev.post(doc)),
+    post: (doc: any): Promise<any> =>
+      runAsNode(() =>
+        StreamUpdater.untilPosted(
+          confirmWrite(() => this.dbev.post(doc, WRITE_TIMEOUT_S), { what: `Event row ${doc._id}` })
+        )
+      ),
   };
 
   /**
@@ -817,7 +822,7 @@ export class VirtualMachine
       payload.umid,
       this.eventStamp(payload),
       (id, error) =>
-        ActiveLogger.error({ umid: payload.umid, id, error }, "Event row not written")
+        ActiveLogger.error({ umid: payload.umid, id, error: (error as Error)?.message ?? error }, "Event row not written")
     );
 
     // The listeners this contract adds to the shared emitter, removed when it is destroyed

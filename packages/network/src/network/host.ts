@@ -31,8 +31,8 @@ import {
   ActiveGZip,
   ActiveClone,
 } from "@activeledger/activeoptions";
-import { clientAddress, normaliseAddress } from "@activeledger/activeutilities";
-import { IdCheckMode, idCheckMode } from "@activeledger/activesync";
+import { WRITE_TIMEOUT_S, clientAddress, confirmWrite, normaliseAddress } from "@activeledger/activeutilities";
+import { IdCheckMode, idCheckMode, writeMissing } from "@activeledger/activesync";
 import { ActiveProtocol } from "@activeledger/activeprotocol";
 import { ActiveCrypto } from "@activeledger/activecrypto";
 import { ActiveLogger, ActiveTiming } from "@activeledger/activelogger";
@@ -724,11 +724,9 @@ export class Host extends Home {
           const current = await this.dbConnection.get(doc._id);
           if (!current) return false;
           if (!current._rev) {
-            try {
-              await this.dbConnection.put(doc);
-            } catch {
-              // Created by the write below, or already there
-            }
+            // Not held: created at the network's revision
+            await writeMissing(this.dbConnection, doc);
+            return true;
           }
           const written = await this.dbConnection.bulkDocs([doc], {
             new_edits: true,
@@ -3451,11 +3449,11 @@ export class Host extends Home {
   private writeStoredMarker(minute: number): void {
     if (this.storedMarkerWritten.has(minute)) return;
     this.storedMarkerWritten.add(minute);
-    this.dbEventConnection
-      .post({ _id: `storedfar:${minute}`, minute, until: (minute + 1) * 60000 })
+    const row = { _id: `storedfar:${minute}`, minute, until: (minute + 1) * 60000 };
+    confirmWrite(() => this.dbEventConnection.post(row, WRITE_TIMEOUT_S), { what: row._id })
       .catch((error: unknown) => {
         this.storedMarkerWritten.delete(minute);
-        ActiveLogger.error({ error }, "Could not record a far-off $expire commit; a restart would forget it");
+        ActiveLogger.error({ error: (error as Error)?.message ?? error }, "Could not record a far-off $expire commit; a restart would forget it");
       });
   }
 
@@ -3587,23 +3585,31 @@ export class Host extends Home {
     };
     const _id = `resent:${replaced}`;
     const conflict = (error: any) => error?.status === 409 || error?.error === "conflict";
-    this.dbEventConnection
-      .post({ _id, to: replacement, until })
-      .catch(async (error: unknown) => {
-        if (!settles || !conflict(error)) throw error;
-        const row = await this.dbEventConnection.get(_id);
-        if (row?.to !== replacement) await this.dbEventConnection.post({ _id, _rev: row?._rev, to: replacement, until });
-      })
-      .then(
-        written,
-        (error: unknown) => {
-          // Already there (the entry node notes it when it resends, and again when it commits)
-          if (!settles && conflict(error)) return written();
-          // The row did not get written, so memory is all there is: keep it until the transaction expires
-          ActiveLogger.error({ replaced, error }, "Could not record a resent transaction; refusing a repost from memory only");
-          setTimeout(written, Math.max(0, until - Date.now())).unref();
-        }
-      );
+    const write = async () => {
+      // Another replacement was noted while this waited to try again: its row is the one to keep
+      if (this.resentInFlight.get(replaced) !== replacement) return { ok: true };
+      const answer = await this.dbEventConnection
+        .post({ _id, to: replacement, until }, WRITE_TIMEOUT_S)
+        .catch((error: unknown) => {
+          if (!conflict(error)) throw error;
+          return error;
+        });
+      if (!conflict(answer)) return answer;
+      // Already there (the entry node notes it when it resends, and again when it commits)
+      if (!settles) return { ok: true };
+      const row = await this.dbEventConnection.get(_id);
+      if (row?.to === replacement) return { ok: true };
+      return this.dbEventConnection.post({ _id, _rev: row?._rev, to: replacement, until }, WRITE_TIMEOUT_S);
+    };
+    // A timer cannot be set for longer than this many ms; one that is fires at once
+    const longest = 2 ** 31 - 1;
+    const forgetIn = (ms: number): void =>
+      void setTimeout(ms > longest ? () => forgetIn(ms - longest) : written, Math.min(ms, longest)).unref();
+    confirmWrite(write, { what: _id }).then(written, (error: unknown) => {
+      // The row did not get written, so memory is all there is: keep it until the transaction expires
+      ActiveLogger.error({ replaced, error: (error as Error)?.message ?? error }, "Could not record a resent transaction; refusing a repost from memory only");
+      forgetIn(Math.max(0, until - Date.now()));
+    });
     this.startResentHousekeeping();
   }
 

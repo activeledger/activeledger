@@ -486,7 +486,7 @@ describe("Too few nodes for consensus", () => {
       });
       const waiting = async (nodes: any = { me: { vote: true, commit: false } }) => {
         const tx: any = { $umid: "u", $origin: "me", $broadcast: true, $nodes: nodes, $sigs: {}, $revs: { $i: {}, $o: {} }, $tx: { $namespace: "n", $contract: "c".repeat(64), $i: { s: {} }, $o: {} } };
-        const proc: any = new Process(tx, "h", "me", { reference: "a" } as any, {} as any, { post: async () => ({ id: "e" }) } as any, {} as any);
+        const proc: any = new Process(tx, "h", "me", { reference: "a" } as any, {} as any, { post: async () => ({ ok: true, id: "e" }) } as any, {} as any);
         made.push(proc);
         (Process as any).networkNodeLength = 4;
         const failed: string[] = [];
@@ -504,7 +504,8 @@ describe("Too few nodes for consensus", () => {
         proc.endVoteWait(["me", "a"]);
         await tick();
         proc.endVoteWait(["me", "a"]);
-        expect(failed).to.deep.equal([FEW]);
+        // The second gives its answer while the first is still being stored
+        expect(failed).to.deep.equal([FEW.replace("Error e", "Error Default Error Id")]);
       });
 
       it("counts the votes that are in from nodes that have gone, and waits for the ones that can still come", async () => {

@@ -49,6 +49,7 @@
     "@activeledger/activeoptions": "5.23.1",
     "@activeledger/activequery": "5.23.1",
     "@activeledger/activetoolkits": "5.23.1",
+    "@activeledger/activeutilities": "5.23.1",
     "@types/node": "24.19.5",
     "typescript": "7.0.2"
   }

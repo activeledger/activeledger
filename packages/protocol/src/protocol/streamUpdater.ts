@@ -775,14 +775,9 @@ export class StreamUpdater {
   private recordAfterCommit(facts?: ActiveDefinitions.IAttestFacts): void {
     const umid = this.entry.$umid;
     const id = `umid:${new Date(this.entry.$datetime).getTime()},${umid}`;
-    const posted: Promise<unknown> = this.postEventRow({ _id: id, ...(facts ?? {}) })
-      .catch((error: unknown) => {
-        ActiveLogger.error({ umid, error }, "Event record failed after commit (streams are written)");
-      })
-      .then(() => {
-        StreamUpdater.pendingEventPosts.delete(posted);
-      });
-    StreamUpdater.pendingEventPosts.add(posted);
+    StreamUpdater.untilPosted(this.postEventRow({ _id: id, ...(facts ?? {}) })).catch((error: unknown) => {
+      ActiveLogger.error({ umid, error }, "Event record failed after commit (streams are written)");
+    });
   }
 
   /**
@@ -811,8 +806,16 @@ export class StreamUpdater {
     }
   }
 
-  /** Event rows posted after their commit was answered and not yet confirmed by storage. */
+  /** Event rows being posted and not yet confirmed by storage. */
   private static pendingEventPosts = new Set<Promise<unknown>>();
+
+  /** Has flushEventPosts wait for this event row, and hands the promise back */
+  public static untilPosted<T>(posting: Promise<T>): Promise<T> {
+    const done = () => void StreamUpdater.pendingEventPosts.delete(settled);
+    const settled: Promise<unknown> = posting.then(done, done);
+    StreamUpdater.pendingEventPosts.add(settled);
+    return posting;
+  }
 
   /**
    * Waits (up to `timeoutMs`) for the event rows still being posted. A worker

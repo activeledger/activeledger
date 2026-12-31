@@ -74,7 +74,7 @@ describe("Endpoints - non-origin SPI repair, edges the tests did not pin (Active
         put: async () => ({ ok: true }),
         bulkDocs: async (docs: any[]) => (written.push(...docs), { ok: true }),
       },
-      dbErrorConnection: { post: async (d: any) => posted.push(d) },
+      dbErrorConnection: { post: async (d: any) => (posted.push(d), { ok: true }) },
     };
     Endpoints.InternalInitalise(host, { $umid: umid, $tx: { $contract: "c".repeat(64), $i: { [state]: {} }, $o: {} } } as any, "9.9.9.9");
     await new Promise((r) => setTimeout(r, 900));

@@ -30,7 +30,7 @@ import {
 } from "@activeledger/activeoptions";
 import * as fs from "fs";
 import * as path from "path";
-import { ActiveClone } from "@activeledger/activeutilities";
+import { ActiveClone, WRITE_TIMEOUT_S, confirmWrite } from "@activeledger/activeutilities";
 import { ActiveLogger, ActiveTiming } from "@activeledger/activelogger";
 import { ActiveDefinitions } from "@activeledger/activedefinitions";
 import { ActiveCrypto } from "@activeledger/activecrypto";
@@ -2468,22 +2468,21 @@ export class Endpoints {
                               `SPI REWRITING #2 ${winningDoc._id} @ ${winningDoc._rev} NOT ${dblCheck._rev} : ${tx.$umid} CACHE : ${rewrote.get(winningDoc._id)}`
                             );
 
-                            // if spi404Error, bulkdocs doesn't set the rev, create it first and allow it to fail
-                            if (!dblCheck._rev) {
-                              try {
-                                await host.dbConnection.put(winningDoc);
-                                ActiveLogger.warn(`SPI 404 - Create Base for ${winningDoc._id}`);
-                              } catch {
-                                ActiveLogger.error(`SPI 404 - Failed to create ${winningDoc._id}`);
-                              }
-                            }
-
                             // See SPI #1 above - a false return is a failed write, not a
-                            // completed repair.
-                            const written = await host.dbConnection.bulkDocs([winningDoc], {
-                              new_edits: true,
-                              force_rev: winningDoc._rev,
-                            });
+                            // completed repair. A document not held is created with
+                            // new_edits false: force_rev only sets the revision of one that is.
+                            const written = dblCheck._rev
+                              ? await host.dbConnection.bulkDocs([winningDoc], {
+                                  new_edits: true,
+                                  force_rev: winningDoc._rev,
+                                })
+                              : await Sync.writeMissing(host.dbConnection, winningDoc).then(
+                                  () => ({ ok: true }),
+                                  (error: Error) => {
+                                    ActiveLogger.error(`SPI 404 - Failed to create ${winningDoc._id}: ${error.message}`);
+                                    return { ok: false };
+                                  }
+                                );
                             if (Endpoints.bulkWriteFailed(written)) {
                               ActiveLogger.error(
                                 `SPI REWRITE FAILED #2 ${winningDoc._id} @ ${winningDoc._rev} : ${tx.$umid} - this node is still out of date`
@@ -2527,19 +2526,8 @@ export class Endpoints {
                           }
 
                           ActiveLogger.warn(tx.$umid, `SPI Adding 950 Checker`);
-                          // No need to await but help with catching errors flow
-                          await host.dbErrorConnection.post({
-                            _id: `${tx.$umid}:${Date.now()}`,
-                            code: 950,
-                            processed: false,
-                            umid: tx.$umid,
-                            transaction: {
-                              $broadcast: true,
-                              $tx: {},
-                              $revs: {},
-                            },
-                            reason: 'Vote Failure - "SPI#2 UMID not found',
-                          });
+                          // Not awaited: the streams are released below whether or not it is written
+                          void Endpoints.recordMissingUmid(host, tx.$umid, 'Vote Failure - "SPI#2 UMID not found');
                         }
                         // No more changes can release
                         // If running here DNR wouldn't of made it
@@ -3847,18 +3835,34 @@ export class Endpoints {
       `SPI WALK ${label} ${streamId} left history behind - stopped: ${walk.stoppedAt}`
     );
     ActiveLogger.warn(stuckOn, `SPI Adding 950 Checker ${label}`);
-    await host.dbErrorConnection.post({
-      _id: `${stuckOn}:${Date.now()}`,
+    await Endpoints.recordMissingUmid(host, stuckOn, `Vote Failure - "SPI${label} UMID not found`);
+  }
+
+  /**
+   * Writes the 950 error document that has the restore agent fetch a umid.
+   * One that could not be written is logged. Never rejects.
+   *
+   * @private
+   * @static
+   */
+  private static async recordMissingUmid(host: Host, umid: string, reason: string): Promise<void> {
+    const row = {
+      _id: `${umid}:${Date.now()}`,
       code: 950,
       processed: false,
-      umid: stuckOn,
+      umid,
       transaction: {
         $broadcast: true,
         $tx: {},
         $revs: {},
       },
-      reason: `Vote Failure - "SPI${label} UMID not found`,
-    });
+      reason,
+    };
+    try {
+      await confirmWrite(() => host.dbErrorConnection.post(row, WRITE_TIMEOUT_S), { what: `Error document ${row._id}` });
+    } catch (error) {
+      ActiveLogger.error(`SPI 950 not written, ${umid} is not left for restore: ${(error as Error).message}`);
+    }
   }
 
   /**

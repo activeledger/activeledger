@@ -54,7 +54,8 @@
     "@activeledger/activelogger": "5.23.1",
     "@activeledger/activenetwork": "5.23.1",
     "@activeledger/activeoptions": "5.23.1",
-    "@activeledger/activesync": "5.23.1"
+    "@activeledger/activesync": "5.23.1",
+    "@activeledger/activeutilities": "5.23.1"
   },
   "gitHead": "0e3737c01cf21565ceee635a5b912af3020a5fd6"
 }

@@ -33,6 +33,17 @@
   release vote on it and commit it too. The node that answers has to be on this release: the one it was sent to, or the
   one a territorial or `$leader` transaction is passed to. With every node upgraded that is always so. Transactions
   without `$instant` are handled as before.
+- **Writes to the node's own databases are checked.** Contract event rows, error documents, records of failed
+  transactions kept for hybrids and other node records are now written again when the store does not confirm them, up to
+  three more times over about a second and a half, and logged as errors if they still fail. The error document of a failed
+  transaction is tried once more only, as the client's answer follows it.
+- **The client is given the reason a transaction failed** also when its error document could not be saved. The answer
+  then has no error document id.
+- **A document a node was missing is saved with the network's revision** when the node repairs a stream or catches up.
+- **`activerestore` removes an error document only once its archived copy is confirmed.** If one cannot be archived it is
+  logged and taken again on the next pass, and the others go on.
+- **A row saved again with the same content is not sent to event subscribers again.**
+- **`activehybrid` logs local writes and removals its store did not confirm.**
 
 ### Changed
 - **Dependencies:** `undici`, the HTTP client between nodes, is 7.30.5. The development tools were updated too.

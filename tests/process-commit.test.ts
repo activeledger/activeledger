@@ -168,7 +168,7 @@ describe("Process.commit - the outcome of a vote (Activeprotocol)", () => {
       it("stores a restorable error when it could not reconcile", async () => {
         const posted: any[] = [];
         const f = make("nyyy", { vote: false, error: "contract said no" }, { $broadcast: false }, 4, {
-          post: (doc: any) => (posted.push(doc), Promise.resolve({ id: `stored-${posted.length}` })),
+          post: (doc: any) => (posted.push(doc), Promise.resolve({ ok: true, id: `stored-${posted.length}` })),
         });
         // The real Shared this time, so the error really is stored
         delete f.proc.shared.raiseLedgerError;

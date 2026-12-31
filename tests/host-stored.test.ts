@@ -24,7 +24,7 @@ describe("Host - committed umids held until their $expire (Activenetwork)", () =
       storedSwept: 0,
       storedMarkerLoaded: true,
       storedMarkerWritten: new Set(),
-      dbEventConnection: { post: async (d: any) => (posted.push(d), {}) },
+      dbEventConnection: { post: async (d: any) => (posted.push(d), { ok: true }) },
       ...over,
     });
     return host as Host & any;

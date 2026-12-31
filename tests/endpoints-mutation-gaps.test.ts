@@ -186,7 +186,7 @@ describe("Endpoints - edges the tests did not pin (Activeprotocol)", () => {
   describe("recording a walk that stopped early", () => {
     it("leaves a 950 record that asks the network, naming the umid it got stuck on", async () => {
       const posted: any[] = [];
-      const host: any = { dbErrorConnection: { post: async (d: any) => posted.push(d) } };
+      const host: any = { dbErrorConnection: { post: async (d: any) => (posted.push(d), { ok: true }) } };
       await E.recordIncompleteWalk(host, "s", { complete: false, frontier: "F1", stoppedAt: "no node could supply it" }, "start", "#t");
       expect(posted).to.have.length(1);
       expect(posted[0].code).to.equal(950);

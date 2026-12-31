@@ -22,6 +22,7 @@ const fakeData = (over: any = {}) => {
     purge: async (d: any) => {
       purged.push(d._id);
       docs.delete(d._id);
+      return { success: "ok" };
     },
     ...over,
   };

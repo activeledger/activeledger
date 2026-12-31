@@ -608,7 +608,7 @@ describe("Endpoints.InternalInitalise - non-origin SPI repair (Activeledger)", (
         put: async (doc: any) => puts.push(doc),
         bulkDocs: async (docs: any[], o: any) => (bulk.push({ docs, o }), { ok: true }),
       },
-      dbErrorConnection: { post: async (doc: any) => errorDocs.push(doc) },
+      dbErrorConnection: { post: async (doc: any) => (errorDocs.push(doc), { ok: true }) },
     };
     const reply = await Endpoints.InternalInitalise(host, entry, "10.0.0.2");
     // The repair runs a moment after the neighbour has been answered
@@ -733,10 +733,10 @@ describe("Endpoints.InternalInitalise - non-origin SPI repair (Activeledger)", (
     }
   });
 
-  it("creates the stream first when this node had never seen it", async () => {
+  it("creates the stream at the network's revision when this node had never seen it", async () => {
     const r = await run({ stale: "", knownRev: false });
 
-    expect(r.puts).to.deep.equal([{ _id: r.id, _rev: "5-winner" }]);
-    expect(r.bulk).to.have.length(1);
+    expect(r.puts).to.deep.equal([]);
+    expect(r.bulk).to.deep.equal([{ docs: [{ _id: r.id, _rev: "5-winner" }], o: { new_edits: false } }]);
   });
 });

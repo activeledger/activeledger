@@ -422,7 +422,7 @@ describe("recordFailed", () => {
     const posts: any[] = [];
     return {
       posts,
-      events: { post: async (d: any) => (posts.push(d), events.put(d), {}) },
+      events: { post: async (d: any) => (posts.push(d), events.put(d), { ok: true }) },
       db: { exists: async () => committed },
     };
   };

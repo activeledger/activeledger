@@ -51,7 +51,7 @@ describe("Refusals the other nodes are told of", () => {
     });
 
     /** `nodes` is what this node holds of them; `db` has what is stored */
-    const make = (nodes: any, { entry = {}, db = {}, options = {}, post = async () => ({ id: "e" }) }: any = {}) => {
+    const make = (nodes: any, { entry = {}, db = {}, options = {}, post = async () => ({ ok: true, id: "e" }) }: any = {}) => {
       const tx: any = {
         $umid: "u", $origin: "me", $broadcast: true, $nodes: nodes, $sigs: {}, $revs: { $i: {}, $o: {} }, $datetime: new Date().toISOString(),
         $tx: { $namespace: "n", $contract: "c".repeat(64), $i: { s: {} }, $o: {} }, ...entry,
@@ -145,7 +145,7 @@ describe("Refusals the other nodes are told of", () => {
         f.proc.updatedFromBroadcast({ b: late });
         await tick();
         expect(f.proc.isCommiting()).to.equal(true);
-        logged.go({ id: "e" });
+        logged.go({ ok: true, id: "e" });
         await tick();
         expect(f.proc.shared.errorOut.reason).to.contain("Voters Timed Out");
         return f;
@@ -403,7 +403,8 @@ describe("Refusals the other nodes are told of", () => {
         f.proc.voting = false;
         for (const ref of ["a", "b", "c"]) f.proc.updatedFromBroadcast(votedNo(ref));
         await tick();
-        expect(f.failed).to.deep.equal(["Failed Network Voting Round - No More Voters - Error e"]);
+        // The second gives its answer while the first is still being stored
+        expect(f.failed).to.deep.equal(["Failed Network Voting Round - No More Voters - Error Default Error Id"]);
       });
 
       it("when votes arrive after it was given", async () => {
@@ -423,7 +424,7 @@ describe("Refusals the other nodes are told of", () => {
       await f.proc.shared.raiseLedgerError(1, "first");
       await f.proc.shared.raiseLedgerError(2, "second");
       f.proc.emitFailed({ status: 3, error: "third" }, true);
-      expect(f.failed.map(String)).to.deep.equal(["Error: no database"]);
+      expect(f.failed.map(String)).to.deep.equal(["first"]);
     });
 
     it("does not run the commit again once it has refused", async () => {

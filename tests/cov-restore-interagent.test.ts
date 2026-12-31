@@ -85,9 +85,11 @@ describe("Restore Interagent (cov)", () => {
       },
       purge: async (d: any) => {
         purged.push(d);
+        return { success: "ok" };
       },
       put: async (d: any) => {
         kept.push(JSON.parse(JSON.stringify(d)));
+        return { ok: true };
       },
     };
     (Provider as any).errorArchive = {
@@ -96,6 +98,7 @@ describe("Restore Interagent (cov)", () => {
       },
       put: async (d: any) => {
         putArchive.push(d);
+        return { ok: true };
       },
     };
     (Provider as any).eventDatabase = {
@@ -530,12 +533,12 @@ describe("Restore Interagent (cov)", () => {
       } catch (e) {
         err = e;
       }
-      expect(err.message).to.equal("nope");
+      expect(err.message).to.equal("Removal of z not confirmed by the store: nope");
     });
     it("replaces any earlier archive copy before storing", async () => {
       const order: string[] = [];
       (Provider as any).errorArchive.purge = async () => order.push("purge");
-      (Provider as any).errorArchive.put = async () => order.push("put");
+      (Provider as any).errorArchive.put = async () => (order.push("put"), { ok: true });
       await build().archive({ _id: "z" }, true);
       expect(order).to.deep.equal(["purge", "put"]);
     });

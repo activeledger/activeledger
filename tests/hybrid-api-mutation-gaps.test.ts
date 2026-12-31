@@ -193,11 +193,12 @@ describe("HybridApi - edges the tests did not pin (Activenetwork)", () => {
     });
     const run = async (e: any, build = 40300, exists = false) => {
       const posted: any[] = [];
-      const done = await recordFailed({ post: async (d: any) => (posted.push(d), {}) }, { exists: async () => exists }, e, build);
+      const done = await recordFailed({ post: async (d: any) => (posted.push(d), { ok: true }) }, { exists: async () => exists }, e, build);
       return { done, posted };
     };
 
-    it("logs a write that fails, and stays quiet when the row is already there", async () => {
+    it("logs a write that fails, and stays quiet when the row is already there", async function () {
+      this.timeout(6000);
       const { ActiveLogger } = await import("@activeledger/activelogger");
       const original = ActiveLogger.error;
       const logged: any[] = [];

@@ -109,7 +109,6 @@ describe("Non-origin SPI repair paths (cov)", () => {
     meError?: string | null;
     nodes?: any;
     tx?: any;
-    putFails?: boolean;
     bulk?: () => any;
     knock?: (id: string) => any[];
     known?: boolean;
@@ -154,24 +153,23 @@ describe("Non-origin SPI repair paths (cov)", () => {
       dbConnection: {
         get: async () => (o.known ? { _id: id, _rev: "4-old" } : {}),
         put: async (doc: any) => {
-          if (o.putFails) throw new Error("put failed");
           puts.push(doc);
         },
         bulkDocs: async (docs: any[], opts: any) => (bulk.push({ docs, opts }), o.bulk ? o.bulk() : { ok: true }),
       },
-      dbErrorConnection: { post: async (doc: any) => errorDocs.push(doc) },
+      dbErrorConnection: { post: async (doc: any) => (errorDocs.push(doc), { ok: true }) },
     };
     return { host, entry, id, puts, bulk, errorDocs, released, pendingCalls };
   };
   const settle = (ms = 700) => new Promise((r) => setTimeout(r, ms));
 
   describe("repair", () => {
-    it("still rewrites the stream when creating its base document failed", async () => {
-      const s = setup({ putFails: true });
+    it("creates a stream it does not hold at the network's revision, in one write", async () => {
+      const s = setup();
       await Endpoints.InternalInitalise(s.host, s.entry, "10.0.0.2");
       expect(s.puts).to.deep.equal([]);
       expect(s.bulk).to.have.length(1);
-      expect(s.bulk[0].docs).to.deep.equal([{ _id: s.id, _rev: "5-winner" }]);
+      expect(s.bulk[0]).to.deep.equal({ docs: [{ _id: s.id, _rev: "5-winner" }], opts: { new_edits: false } });
     });
 
     it("repairs the streams of a transaction it holds under another of its ids, not of one it holds under the same", async () => {

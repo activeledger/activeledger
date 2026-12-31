@@ -119,7 +119,9 @@ export async function bootstrapNode(deps: BootstrapDeps): Promise<BootstrapResul
       continue;
     }
 
-    await writeAtRev(deps.store.data, setup);
+    if (!(await writeAtRev(deps.store.data, setup))) {
+      ActiveLogger.error(`Bootstrap: the setup stream ${network} was not written to the store`);
+    }
     applyExecutionOptions(setup);
     const minVersion = bootstrap.minVersion;
     const outdated = isOutdated(deps.version, minVersion);

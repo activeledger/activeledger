@@ -37,7 +37,7 @@ describe("Shared error handling and stream helpers (cov)", () => {
     const dbe: any = {
       post: (doc: any) => {
         posts.push(doc);
-        return opts.post ? opts.post(doc) : Promise.resolve({ id: "doc-" + posts.length });
+        return opts.post ? opts.post(doc) : Promise.resolve({ ok: true, id: "doc-" + posts.length });
       },
     };
     const emitter: any = {
@@ -93,7 +93,7 @@ describe("Shared error handling and stream helpers (cov)", () => {
       const { shared, posts, entry } = build();
       const before = Date.now();
       const result = await shared.storeError(1300, "bad thing");
-      expect(result).to.deep.equal({ id: "doc-1" });
+      expect(result).to.deep.equal({ ok: true, id: "doc-1" });
       expect(posts).to.have.length(1);
       const doc = posts[0];
       expect(doc._id).to.match(/^umid1:\d+$/);
@@ -127,7 +127,7 @@ describe("Shared error handling and stream helpers (cov)", () => {
       const second = await shared.storeError(2, "two");
       expect(posts).to.have.length(1);
       expect(second).to.equal((shared as any)._storedSingleErrorDoc);
-      expect(first).to.deep.equal({ id: "doc-1" });
+      expect(first).to.deep.equal({ ok: true, id: "doc-1" });
     });
 
     it("with single error storage on it never posts and returns the default document", async () => {
@@ -173,12 +173,11 @@ describe("Shared error handling and stream helpers (cov)", () => {
       expect(emitted).to.deep.equal([]);
     });
 
-    it("still fails the transaction when the error cannot be stored", async () => {
-      const dbError = new Error("database down");
-      const { shared, emitted } = build({ post: () => Promise.reject(dbError) });
+    it("still fails the transaction, with its own reason, when the error cannot be stored", async () => {
+      const { shared, emitted } = build({ post: () => Promise.reject(new Error("database down")) });
       await shared.raiseLedgerError(1600, "lost", false, 0, true);
       expect(emitted).to.deep.equal([
-        { event: "giveFailure", args: [{ status: 1600, error: dbError }] },
+        { event: "emitFailed", args: [{ status: 1600, error: "lost" }, true] },
       ]);
       expect(logged.find((l) => l.level === "fatal")!.args[1]).to.equal(
         "Database Error Log Issues"

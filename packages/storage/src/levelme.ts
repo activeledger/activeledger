@@ -620,7 +620,7 @@ export class LevelMe {
     const writer = await this.prepareForWrite(doc, await this.driver.batch());
     try {
       await writer.chain.write();
-      if (this.cache) {
+      if (this.cache && !writer.unchanged) {
         // Raw root doc shares its cache key with get(key, true) - the write
         // just committed exactly this shape, safe to reuse directly.
         this.cache.set(`raw:${writer.changes.id}`, writer.changes.doc);
@@ -646,7 +646,9 @@ export class LevelMe {
     // exception by default though, so this is its own try/catch too -
     // otherwise a listener throwing would propagate straight out and
     // reject this call, the same class of bug being fixed here.
-    this.emitChange(writer.changes);
+    // Not for content it already held, as bulkDocs(): a row sent again because
+    // the first answer was lost was announced then
+    if (!writer.unchanged) this.emitChange(writer.changes);
 
     return {
       ok: true,
@@ -1132,10 +1134,12 @@ export class LevelMe {
     }
 
     // Content the store already held writes nothing and keeps its revision
+    const unchanged = !newRev;
     newRev = newRev || currentDocRoot?._rev || "";
     return {
       chain,
       rev: newRev,
+      unchanged,
       changes: {
         id: doc._id,
         changes: [{ rev: newRev }],
