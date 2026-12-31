@@ -253,8 +253,8 @@ export class EmbeddedDSConnect implements IDSConnect {
   }
 
   /**
-   * Close the underlying LevelDB. It must have been opened (any read or
-   * write, or info(), opens it).
+   * Close the underlying LevelDB. Waits for an open that is running, and does
+   * nothing when it was never opened.
    */
   public close(): Promise<void> {
     return this.level.close();

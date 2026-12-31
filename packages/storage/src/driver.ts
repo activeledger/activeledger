@@ -14,7 +14,9 @@ export interface IStorageDriver {
   createReadStream(options: any): any;
   createValueStream(): any;
   isOpen(): boolean;
+  /** Resolves once the database is open. Calls made while it is opening wait for that open; a failed one can be tried again. */
   open(): Promise<void>;
+  /** Waits for an open that is running. Does nothing when the database is not open. */
   close(): Promise<void>;
   compactRange?(start: string, end: string): Promise<void>;
 }
