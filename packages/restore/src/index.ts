@@ -27,6 +27,8 @@ import { Helper } from "./modules/helper/helper";
 import { Provider } from "./modules/provider/provider";
 import { Interagent } from "./modules/interagent/interagent";
 import { QuickRestore } from "./modules/quick-restore/quick-restore";
+import { UmidList } from "./modules/umid-list/umid-list";
+import { ActiveOptions } from "@activeledger/activeoptions";
 
 class ActiveRestore {
   private verbose = false;
@@ -47,6 +49,12 @@ class ActiveRestore {
     };
 
     await Provider.initialise();
+    if (ActiveOptions.get<boolean>("umid-list", false)) {
+      const ok = await new UmidList().run();
+      // A moment is left for the last log line to be written
+      setTimeout(() => process.exit(ok ? 0 : 1), 200);
+      return;
+    }
     !Provider.isQuickFullRestore ? normalRestore() : new QuickRestore();
   }
 }

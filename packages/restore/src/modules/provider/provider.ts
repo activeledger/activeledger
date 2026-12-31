@@ -83,6 +83,8 @@ export class Provider {
         resolve();
       } catch (error) {
         ActiveLogger.error(error);
+        // Nothing runs after this. --umid-list ends, with a failing code
+        if (ActiveOptions.get<boolean>("umid-list", false)) setTimeout(() => process.exit(1), 200);
       }
     });
   }

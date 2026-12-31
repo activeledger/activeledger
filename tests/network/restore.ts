@@ -174,6 +174,44 @@ async function main(): Promise<boolean> {
     const errorDocs = await requestJson(`${lost.storageUrl}/activeledgererrors/_all_docs`, "GET").catch(() => ({ rows: [] }));
     const strays = (errorDocs?.rows || []).map((r: any) => r.id as string).filter((id: string) => id.startsWith("umid:"));
     check(strays.length === 0, strays.length ? `index rows were written into the error database: ${strays.slice(0, 3).join(", ")}` : "no index rows were written into the error database");
+
+    // ---- 5: the transaction list ------------------------------------------------------
+    report.phase("--umid-list: transactions the node holds and does not list");
+    const listRun = async (...flags: string[]): Promise<{ code: number | null; out: string }> => {
+      const entry = path.join(__dirname, "..", "..", "packages", "restore", "lib", "index.js");
+      const child = spawn(process.execPath, [entry, "--umid-list", ...flags], { cwd: lost.dataDir, stdio: ["ignore", "pipe", "pipe"] });
+      let out = "";
+      child.stdout.on("data", (chunk) => (out += chunk));
+      child.stderr.on("data", (chunk) => (out += chunk));
+      const code = await new Promise<number | null>((resolve) => child.on("close", resolve));
+      return { code, out };
+    };
+    const heldUmids = async () => [...(await ledger(lost.storageUrl)).keys()].filter((id) => /^[0-9a-f]{64}:umid$/.test(id)).map((id) => id.slice(0, 64));
+    const unlisted = async () => {
+      const listed = new Set((await rowsOf(lost)).map((r) => r.umid));
+      return (await heldUmids()).filter((umid) => !listed.has(umid));
+    };
+    // Every row but the oldest one goes
+    const sorted = (await rowsOf(lost)).sort((a, b) => Number(a.timestamp) - Number(b.timestamp));
+    for (const row of sorted.slice(1)) {
+      await storageDelete(lost.storageUrl, `umid:${row.timestamp},${row.umid}`, "activeledgerevents").catch(() => undefined);
+    }
+    const ledgerBefore = await ledger(lost.storageUrl);
+    const gap = (await unlisted()).length;
+    check(gap > 0, `${gap} transaction(s) are held and not listed`);
+    const dry = await listRun("--include-older", "--dry-run");
+    check(dry.code === 0 && dry.out.includes(`${gap} would be added`) && (await unlisted()).length === gap, "--dry-run counts them and adds none");
+    const real = await listRun("--include-older");
+    check(real.code === 0 && real.out.includes(`${gap} added`) && (await unlisted()).length === 0, "the run lists them all and exits 0");
+    const rowCount = (await rowsOf(lost)).length;
+    const again = await listRun("--include-older");
+    check(again.code === 0 && again.out.includes("0 added") && (await rowsOf(lost)).length === rowCount, "a second run adds nothing");
+    check(rowCount === (await heldUmids()).length, "each transaction has one entry");
+    const ledgerAfter = await ledger(lost.storageUrl);
+    check(
+      ledgerAfter.size === ledgerBefore.size && [...ledgerBefore].every(([id, rev]) => ledgerAfter.get(id) === rev),
+      "the ledger database is as it was"
+    );
   } finally {
     await harness.stop();
     harness.cleanup();

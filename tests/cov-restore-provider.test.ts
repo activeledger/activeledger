@@ -285,4 +285,20 @@ describe("Restore Provider (cov)", () => {
       expect(errors[0][0]).to.equal(extendFails);
     });
   });
+
+  it("ends the process with 1 when --umid-list cannot start", async () => {
+    opts["umid-list"] = true;
+    opts.config = path.join(tmp, "none.json");
+    const exit = process.exit;
+    try {
+      const code = await new Promise((resolve) => {
+        (process as any).exit = resolve;
+        void Provider.initialise();
+      });
+      expect(code).to.equal(1);
+      expect(fatals.length).to.equal(1);
+    } finally {
+      process.exit = exit;
+    }
+  });
 });

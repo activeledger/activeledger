@@ -84,4 +84,21 @@ describe("Restore entry point (cov)", () => {
     exit.fn();
     expect(exits).to.deep.equal([1]);
   });
+
+  it("--umid-list runs that alone and ends the process with its result", async () => {
+    // With --full it is refused, so it ends straight away
+    opts["umid-list"] = true;
+    opts.full = true;
+    (Provider as any).initialise = async () => {
+      Provider.isQuickFullRestore = true;
+    };
+    await import("../packages/restore/src/index.ts?umidlist");
+    await tick();
+    await tick();
+    await tick();
+    expect(logs).to.not.include("Interagent Started");
+    expect(logs).to.not.include("Starting Quick Full Restore");
+    timers.find((t) => t.ms === 200)!.fn();
+    expect(exits).to.deep.equal([1]);
+  });
 });

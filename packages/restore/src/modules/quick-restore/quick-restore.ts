@@ -210,7 +210,7 @@ export class QuickRestore {
   private allRecorded(): boolean {
     if (this.rowsMissing) {
       ActiveLogger.error(
-        `${this.rowsMissing} restored transaction(s) are missing from the node's transaction list (umids): the events database did not take their rows. Running the restore again does not add them`
+        `${this.rowsMissing} restored transaction(s) are missing from the node's transaction list (umids): the events database did not take their rows. Run activerestore --umid-list to add them`
       );
     }
     if (this.eventsMissing) {
