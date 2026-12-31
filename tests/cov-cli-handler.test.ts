@@ -131,7 +131,9 @@ describe("CLIHandler (in-process)", () => {
     const running = (script = "setInterval(() => {}, 1000)") => child.spawn(process.execPath, ["-e", script]);
 
     it("ends the storage only once the node has ended", async () => {
-      const node = running();
+      // A node that takes a moment to end
+      const node = running("process.on('SIGTERM',()=>setTimeout(()=>process.exit(),300));console.log(1);setInterval(()=>{},1000)");
+      await new Promise((r) => node.stdout!.once("data", r));
       const storage = running();
       const ended = Promise.all([node, storage].map((proc) => new Promise((r) => proc.on("exit", r))));
       // Looked at when the storage is told to stop: the order in which this
