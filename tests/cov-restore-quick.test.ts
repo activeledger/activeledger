@@ -367,13 +367,13 @@ describe("QuickRestore (cov)", () => {
 
     it("walks a stream's chain back and fetches what is missing", async () => {
       store.set("U1:umid", umidDoc("U1"));
-      umidAnswers.U2 = [umidDoc("U2", "U1", { events: [{ _id: "ev" }] }), umidDoc("U2", "U1", { events: [{ _id: "ev" }] })];
+      umidAnswers.U2 = [umidDoc("U2", "U1", { events: [{ _id: "event:1-1,U2" }] }), umidDoc("U2", "U1", { events: [{ _id: "event:1-1,U2" }] })];
       opts.restore = { history: { hopDelayMs: 0 } };
       await history();
       expect(store.has("U2:umid")).to.equal(true);
       // The replayed event, and the umid's index row (write time), so the
       // restored node lists it in its umids as a node that committed it would
-      expect(events.filter((e: any) => !String(e._id).startsWith("umid:"))).to.deep.equal([{ _id: "ev" }]);
+      expect(events.filter((e: any) => !String(e._id).startsWith("umid:"))).to.deep.equal([{ _id: "event:1-1,U2" }]);
       expect(events.filter((e: any) => /^umid:\d+,U2$/.test(String(e._id)))).to.have.length(1);
       expect(has(/History pass: 1 stream\(s\)/)).to.equal(true);
       expect(has(/1 umid\(s\) recovered/)).to.equal(true);
@@ -702,7 +702,7 @@ describe("QuickRestore (cov)", () => {
       opts["skip-history"] = true;
       const list = Array.from({ length: count }, (_, i): [string, string] => [umidId(i), "1-a"]);
       neighbours = { b: node("b", list, 50), c: node("c", list, 50) };
-      streamAnswers = (b) => two(doc(b.$stream, b.$rev, { events: [{ _id: "ev-" + b.$stream }] }));
+      streamAnswers = (b) => two(doc(b.$stream, b.$rev, { events: [{ _id: `event:1-1,${b.$stream.replace(":umid", "")}` }] }));
     };
     const rowPosts = (answer: (n: number) => any) => {
       const sent: string[] = [];
@@ -757,16 +757,16 @@ describe("QuickRestore (cov)", () => {
     for (const [name, answer] of [["null", null], ["a store error", { ok: false, error: "disk" }]] as const) {
       it(`contract events answered ${name} are counted at the end too, and the restore ends with a failure`, async () => {
         setup(3);
-        (Provider as any).eventDatabase.post = async (e: any) => (e._id === `ev-${umidId(1)}` ? answer : { ok: true });
+        (Provider as any).eventDatabase.post = async (e: any) => (e._id === "event:1-1,T1" ? answer : { ok: true });
         expect(await make().runQuickFullRestore()).to.equal(false);
         expect(has(/^1 contract event\(s\) .* were not saved/, "error")).to.equal(true);
         expect(has(/transaction\(s\) are missing/)).to.equal(false);
       });
       it(`contract events answered ${name} in the history pass are counted`, async () => {
         noWaits();
-        (Provider as any).eventDatabase.post = async (e: any) => (e._id === "ev" ? answer : { ok: true });
+        (Provider as any).eventDatabase.post = async (e: any) => (e._id === "event:1-1,H1" ? answer : { ok: true });
         store.set("h1:stream", { _id: "h1:stream", umid: "H1" });
-        umidAnswers.H1 = two({ _id: "H1:umid", umid: { $umid: "H1" }, events: [{ _id: "ev" }], streams: { updated: [] } });
+        umidAnswers.H1 = two({ _id: "H1:umid", umid: { $umid: "H1" }, events: [{ _id: "event:1-1,H1" }], streams: { updated: [] } });
         const restore = make();
         await restore.restoreHistory([{ stream: "h1", revision: "1" }]);
         expect(restore.eventsMissing).to.equal(1);
@@ -820,8 +820,8 @@ describe("QuickRestore (cov)", () => {
       const order: string[] = [];
       (Provider as any).eventDatabase.post = async (e: any) => (order.push("event:" + String(e._id).replace(/^umid:\d+/, "umid:<ms>")), { ok: true });
       (Provider as any).database.bulkDocs = async (d: any[]) => (order.push("write:" + d[0]._id), { ok: true });
-      await make().uploadData({ documents: [{ _id: "U:umid", events: [{ _id: "e1" }] }], contracts: [] });
-      expect(order).to.deep.equal(["event:e1", "write:U:umid", "event:umid:<ms>,U"]);
+      await make().uploadData({ documents: [{ _id: "U:umid", events: [{ _id: "event:1-1,U" }] }], contracts: [] });
+      expect(order).to.deep.equal(["event:event:1-1,U", "write:U:umid", "event:umid:<ms>,U"]);
     });
     it("writes one index row, keyed by write time, for each umid document it adds", async () => {
       const before = Date.now();

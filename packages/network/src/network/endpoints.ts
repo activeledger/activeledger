@@ -2528,7 +2528,7 @@ export class Endpoints {
                           // while the umid and its events never arrived.
                           // Same reasoning as the origin path - not awaited.
                           for (const streamId of Array.from(repairedStreamsNonOrigin)) {
-                            Endpoints.repairHistoryInBackground(host, streamId, "#2");
+                            Endpoints.repairHistoryInBackground(host, streamId, "#2", new Set([tx.$umid]));
                           }
 
                           ActiveLogger.warn(tx.$umid, `SPI Adding 950 Checker`);
@@ -3545,15 +3545,17 @@ export class Endpoints {
    * @param {Host} host
    * @param {string} streamId the stream being repaired
    * @param {string} fromUmid the network's current umid for that stream
+   * @param {Set<string>} [justStored] See SyncContext.justStored
    * @returns {Promise<{ recovered: string[]; stoppedAt: string }>}
    */
   public static async walkUmidHistory(
     host: Host,
     streamId: string,
-    fromUmid: string
+    fromUmid: string,
+    justStored?: Set<string>
   ) {
     return Sync.walkUmidHistory(
-      Endpoints.syncContext(host),
+      { ...Endpoints.syncContext(host), justStored },
       streamId,
       fromUmid
     );
@@ -3571,7 +3573,7 @@ export class Endpoints {
       store: host.dbConnection,
       events: host.dbEventConnection,
       peers: {
-        umid: (umid) => host.neighbourhood.knockAll(`umid/${umid}`, null, true),
+        umid: (umid) => host.neighbourhood.knockAll(`umid/${encodeURIComponent(umid)}`, null, true),
       },
       walkLimit: Endpoints.UMID_WALK_LIMIT,
       hopDelayMs: Endpoints.UMID_WALK_HOP_DELAY_MS,
@@ -3725,7 +3727,7 @@ export class Endpoints {
         // A peer that was up has the right pointer, so take it from the
         // majority copy. Same source of truth the walk itself uses.
         const responses = await host.neighbourhood.knockAll(
-          `umid/${umid}`,
+          `umid/${encodeURIComponent(umid)}`,
           null,
           true
         );
@@ -3923,9 +3925,10 @@ export class Endpoints {
   private static repairHistoryInBackground(
     host: Host,
     streamId: string,
-    label: string
+    label: string,
+    justStored?: Set<string>
   ): void {
-    void Endpoints.repairHistoryNow(host, streamId, label);
+    void Endpoints.repairHistoryNow(host, streamId, label, justStored);
   }
 
   /**
@@ -3936,11 +3939,13 @@ export class Endpoints {
    * @param {Host} host
    * @param {string} streamId
    * @param {string} label Where it came from, for the log
+   * @param {Set<string>} [justStored] See SyncContext.justStored
    */
   public static async repairHistoryNow(
     host: Host,
     streamId: string,
-    label: string
+    label: string,
+    justStored?: Set<string>
   ): Promise<void> {
     {
       try {
@@ -3949,7 +3954,7 @@ export class Endpoints {
           return;
         }
 
-        const walk = await Endpoints.walkUmidHistory(host, streamId, adopted);
+        const walk = await Endpoints.walkUmidHistory(host, streamId, adopted, justStored);
 
         if (walk.recovered.length) {
           ActiveLogger.warn(

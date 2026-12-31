@@ -257,7 +257,7 @@ describe("Endpoints small helpers (cov)", () => {
         dbConnection: {},
         dbEventConnection: {
           post: async (e: any) => {
-            if (e._id === "bad") throw new Error("nope");
+            if (e._id === "event:1-2,u") throw new Error("nope");
             posted.push(e);
             return { ok: true };
           },
@@ -268,12 +268,12 @@ describe("Endpoints small helpers (cov)", () => {
       (ActiveLogger as any).error = () => undefined;
       (ActiveLogger as any).warn = () => undefined;
       try {
-        await E.replaySpiEvents(host, { umid: { $umid: "u" }, events: [{ _id: "e1" }, { _id: "bad" }, { _id: "e2" }] });
+        await E.replaySpiEvents(host, { umid: { $umid: "u" }, events: [{ _id: "event:1-1,u" }, { _id: "event:1-2,u" }, { _id: "event:1-3,u" }, { _id: "umid:1,u" }, { _id: "event:1-1,v" }] });
       } finally {
         (ActiveLogger as any).error = realError;
         (ActiveLogger as any).warn = realWarn;
       }
-      expect(posted.map((e) => e._id).sort()).to.deep.equal(["e1", "e2"]);
+      expect(posted.map((e) => e._id).sort()).to.deep.equal(["event:1-1,u", "event:1-3,u"]);
     });
 
     it("does nothing for a umid with no events", async () => {
@@ -478,9 +478,10 @@ describe("Endpoints.repairHistoryInBackground (cov)", () => {
     let walkedFrom: any[] = [];
     E.currentUmidFor = async () => "adopted-umid";
     E.walkUmidHistory = async (...a: any[]) => ((walkedFrom = a), walk);
-    E.repairHistoryInBackground(host, "stream-1", "#2");
+    const justStored = new Set(["u0"]);
+    E.repairHistoryInBackground(host, "stream-1", "#2", justStored);
     await settle();
-    expect(walkedFrom).to.deep.equal([host, "stream-1", "adopted-umid"]);
+    expect(walkedFrom).to.deep.equal([host, "stream-1", "adopted-umid", justStored]);
     expect(warns).to.deep.equal(["SPI WALK #2 stream-1 recovered 2 umid(s), stopped: no peer had it"]);
     expect(recorded).to.deep.equal([[host, "stream-1", walk, "adopted-umid", "#2"]]);
   });
