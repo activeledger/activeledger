@@ -329,7 +329,7 @@ export class LevelMe {
             });
             if (missing) {
               throw new Error(
-                `the data of ${missing} documents was not found, see the storage log. The others are in ${filename}; remove ${filename}.status to restore them`
+                `the data of ${missing} documents was not found, see the storage log. The others are in ${filename}; remove ${filename}.status to restore them, a restore will report the same documents`
               );
             }
             await fs.promises.unlink(`${filename}.status`);
@@ -569,14 +569,19 @@ export class LevelMe {
             }
 
             // Push the promise into the array to maintain order
-            const pending = ActiveClone.deserialize(data.value).then((doc: any) => {
+            const pending = ActiveClone.deserialize<schema>(data.value).then(async (root) => {
+              // The key has the id also when an old root's data is not found,
+              // so a caller that pages from the last id moves on
+              const id = data.key.slice(LevelMe.DOC_PREFIX.length);
+              const found: any = await this.seqDocFromRoot(root);
+              const doc = found === root || found._id === id ? found : { _id: id };
               if (options.include_docs) {
                 return doc;
               } else {
                 return {
-                  _id: doc._id, // Compatibility Trick
-                  id: doc._id,
-                  key: doc._id,
+                  _id: id, // Compatibility Trick
+                  id,
+                  key: id,
                   // CouchDB's row shape, which /a/all (and so activerestore)
                   // reads the revision from
                   value: { rev: doc._rev },

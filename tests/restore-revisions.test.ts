@@ -6,6 +6,7 @@ import * as path from "path";
 import { ActiveLogger } from "@activeledger/activelogger";
 import { ActiveClone } from "@activeledger/activeutilities";
 import { LevelMe } from "../packages/storage/src/levelme";
+import { Endpoints } from "../packages/network/src/network/endpoints";
 
 /**
  * A restore from a backup file puts every document back at the revision it
@@ -237,7 +238,7 @@ describe("LevelMe restore() keeps the revisions in the backup", () => {
         const db = await old(broken);
         const saved = file();
         const { message, logged } = await refused(db.backup(saved));
-        expect(message).to.match(/^the data of 3 documents was not found/);
+        expect(message).to.match(/^the data of 3 documents was not found.* a restore will report the same documents$/);
         expect(logged).to.deep.equal(["x1", "x2", "x3"].map((id) => `Backup of ${id} FAILED: its data was not found`));
         expect(fs.existsSync(`${saved}.status`)).to.equal(true);
         // The rest is in the file, and a restore of it names the same three
@@ -275,6 +276,30 @@ describe("LevelMe restore() keeps the revisions in the backup", () => {
           await db.restore(saved);
           for (const doc of current) expect(await db.get(doc._id, true)).to.deep.equal(doc);
         }
+      });
+
+      it("its documents are listed with their id, revision and data", async () => {
+        // The data of the first is gone, and of the second is another document's
+        const db = await old([root("a1", ["1-a"], [99]), root("a2", ["1-a"], [1])]);
+        expect(await all(db)).to.deep.equal([{ _id: "a1" }, { _id: "a2" }, ...current]);
+        const { rows } = (await db.allDocs({})) as any;
+        expect(rows).to.deep.equal(
+          [["a1"], ["a2"], ["fork", "1-z"], ["moved", "2-d"], ["old", "2-b"]].map(([id, rev]) => ({
+            _id: id,
+            id,
+            key: id,
+            value: { rev },
+          }))
+        );
+        // The list another node restores from, a page at a time from the last id
+        const pages: any[] = [];
+        const paged: any = { allDocs: (options: any) => db.allDocs({ ...options, limit: 2 }) };
+        for (let start: string | undefined; ; start = pages[pages.length - 1].id) {
+          const { content } = await Endpoints.all(paged, start);
+          if (!content.length) break;
+          pages.push(...content);
+        }
+        expect(pages).to.deep.equal(rows.map((r: any) => ({ id: r.id, rev: r.value.rev })));
       });
 
       it("a document of it is read with others and updated from its revision", async () => {
