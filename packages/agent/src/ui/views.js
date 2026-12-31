@@ -30,14 +30,26 @@ function signedIn() {
   $("tabs").hidden = false;
   showView(view, false);
 }
+/** Every way out of a session comes here: nothing read from the node stays in the page */
 function signedOut() {
+  if (!$("tabs").hidden) {
+    pageSession++;
+    // It may be the host's name, which is for signed-in owners; refresh shows a configured one again
+    showNodeName("");
+  }
+  if (authInfo) authInfo.session = null;
   $("tabs").hidden = true;
   for (const v of VIEWS) $(SECTION[v]).hidden = true;
   liveStop();
-  updatesClose();
+  liveClear();
+  liveWhy("");
+  exClear();
+  entryClear();
+  updatesClear();
   $("drawer").close();
   $("drawer-h").textContent = "";
   $("drawer-body").innerHTML = "";
+  approvalsClear();
   neighboursClear();
   ownersClear();
   statusClear();
@@ -56,7 +68,10 @@ function showView(next, focus = true) {
   else updatesClose();
   if (view === "network") neighboursOpen();
   else neighboursClose();
-  if (focus) $(SECTION[view]).focus?.();
+  if (focus) {
+    $(SECTION[view]).focus?.({ preventScroll: true });
+    scrollTo(0, 0);
+  }
   keepAddress(focus);
 }
 for (const v of VIEWS) $(SECTION[v]).tabIndex = -1;
@@ -150,12 +165,12 @@ async function liveStart() {
       chip("reconnecting");
       liveWhy("The stream ended (the agent, or a proxy in front of it, closed it); connecting again.");
     }
-  } catch (e) {
+  } catch {
     // Aborted, or the connection dropped: retried below unless stopped, waiting longer each time
     live.wait = Math.min(live.wait ? live.wait * 2 : 5000, 120000);
     if (!ctl.signal.aborted) {
       chip("reconnecting");
-      liveWhy(`The connection to the agent dropped (${e?.message || "network error"}); trying again in ${Math.round(live.wait / 1000)} s. Behind a proxy, check that it does not buffer or cut the stream.`);
+      liveWhy(`The connection to the agent dropped; trying again in ${Math.round(live.wait / 1000)} s. Behind a proxy, check that it does not buffer or cut the stream.`);
     }
   }
   if (live.ctl === ctl) live.ctl = null;
@@ -256,10 +271,12 @@ $("live-pause").addEventListener("click", () => {
   $("live-pause").textContent = live.paused ? "Resume" : "Pause";
   if (live.paused) { liveStop(); chip("paused"); } else liveStart();
 });
-$("live-clear").addEventListener("click", () => {
+/** Clear, and at sign-out */
+const liveClear = () => {
   live.trees.clear(); live.node = []; live.open.clear(); live.dropped = 0; live.seen = 0;
   drawLive();
-});
+};
+$("live-clear").addEventListener("click", liveClear);
 
 // ---- Explorer: read only, through the agent's allow-listed proxy
 const ex = { dbs: null, db: "", mode: "", cursor: [null], page: 0, rows: [], roles: {} };
@@ -272,15 +289,29 @@ const readError = (r) => {
   return `${what}${b.hint ? ` ${b.hint}` : ""}`;
 };
 const PAGE = 50;
+/** A signed read whose failure to reach the agent is an answer too */
+const exGet = (path) => signedGet(path).catch((e) => ({ status: 0, body: { error: String(e.message || e) } }));
+
+/** At sign-out: no row, search or database name stays in the page, and the next owner's Explorer starts afresh */
+const exClear = () => {
+  clearTimeout(exTimer);
+  Object.assign(ex, { dbs: null, db: "", mode: "", cursor: [null], page: 0, rows: [], roles: {} });
+  for (const id of ["ex-rows", "ex-note", "ex-db", "ex-modes"]) $(id).innerHTML = "";
+  $("ex-q").value = "";
+  $("ex-db").hidden = $("ex-clear").hidden = $("ex-prev").disabled = $("ex-next").disabled = true;
+};
 
 async function exOpen() {
   if (ex.dbs) return;
-  const [dbs, cfg] = await Promise.all([signedGet("/o/db/_all_dbs"), signedGet("/o/config")]);
+  const session = pageSession;
+  const [dbs, cfg] = await Promise.all([exGet("/o/db/_all_dbs"), exGet("/o/config")]);
+  if (session !== pageSession) return;
   if (dbs.status !== 200 || !Array.isArray(dbs.body)) {
     $("ex-db").hidden = true;
     $("ex-note").className = "small bad";
-    $("ex-note").textContent = `The store cannot be read. ${readError(dbs)}`;
+    $("ex-note").textContent = `${dbs.status ? "The store cannot be read. " : ""}${readError(dbs)}`;
     $("ex-rows").innerHTML = "";
+    $("ex-prev").disabled = $("ex-next").disabled = true;
     return;
   }
   $("ex-note").className = "muted small";
@@ -316,9 +347,12 @@ async function exLoad() {
   const startkey = ex.cursor[ex.page] ?? range.startkey;
   if (startkey != null) p.set("startkey", JSON.stringify(startkey));
   if (range.endkey) p.set("endkey", JSON.stringify(range.endkey));
-  const r = await signedGet(`/o/db/${encodeURIComponent(ex.db)}/_all_docs?${p}`);
+  const session = pageSession;
+  const r = await exGet(`/o/db/${encodeURIComponent(ex.db)}/_all_docs?${p}`);
+  if (session !== pageSession) return;
   if (r.status !== 200) {
     $("ex-rows").innerHTML = `<tr><td colspan="3" class="bad">${esc(readError(r))}</td></tr>`;
+    $("ex-prev").disabled = $("ex-next").disabled = true;
     return;
   }
   let rows = (r.body.rows || []).map((x) => ({ id: x._id ?? x.id, doc: x._id ? x : x.doc }));
@@ -361,9 +395,15 @@ $("ex-rows").addEventListener("click", (e) => {
 });
 
 // ---- Entry: this node's own neighbourhood entry, on a tap only
+const entryClear = () => {
+  $("entry-out").textContent = $("entry-msg").textContent = "";
+  $("entry-out").hidden = true;
+};
 $("entry-copy").addEventListener("click", async () => {
   $("entry-msg").textContent = "Reading…";
+  const session = pageSession;
   const r = await signedGet("/o/entry");
+  if (session !== pageSession) return;
   if (r.status !== 200 || !r.body.entry) {
     $("entry-out").hidden = true;
     $("entry-msg").textContent = r.body?.error || `Not available (${r.status})`;

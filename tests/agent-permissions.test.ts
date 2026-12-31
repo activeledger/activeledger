@@ -198,11 +198,9 @@ describe("Node agent owner roles and invites", () => {
       await agent.listen();
       const begin = await call("/o/auth/claim/begin", { body: { secret: SECRET, label: "root" } });
       const finish = await call("/o/auth/claim/finish", { body: { secret: SECRET, credential: root.create(begin.body.publicKey) } });
-      // The claim gives every role but config, which is granted by an approved role change
-      expect(finish.body.roles).to.deep.equal(OWNER_ROLES.filter((r) => r !== "config"));
+      // The claim gives every role
+      expect(finish.body.roles).to.deep.equal(OWNER_ROLES);
       rootCookie = cookieOf(finish);
-      // Given in the store here, as the host could
-      new PasskeyStore(storeFile()).update((d) => void (d.owners[0].roles = [...OWNER_ROLES]));
       for (const level of LEVELS) {
         const auth = newAuth();
         const { code } = await inviteCode(level, [level]);

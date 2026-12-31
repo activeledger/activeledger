@@ -29,6 +29,19 @@ const ownersMsg = (text, tone) => {
   $("owners-msg").className = `small ${tone || "muted"}`;
   owners.waiting = null;
 };
+/** Said after an owner's own action, whose button may be far from the message */
+const ownersSay = (text, tone) => {
+  ownersMsg(text, tone);
+  $("owners-msg").scrollIntoView?.({ block: "nearest" });
+};
+/** An error at the invite's name, or none */
+const inviteNameError = (text) => {
+  $("inv-label-err").hidden = !text;
+  $("inv-label-err").textContent = text;
+  if (!text) return $("inv-label").removeAttribute("aria-invalid");
+  $("inv-label").setAttribute("aria-invalid", "true");
+  $("inv-label").focus();
+};
 /** Clears what was said about an approval once it can be run, or is no longer as it was then */
 const ownersApprovals = (approvals) => {
   const w = owners.waiting;
@@ -40,7 +53,9 @@ const ownersApprovals = (approvals) => {
 const refreshOwners = async () => {
   applyRoles();
   if ($("owners-card").hidden) return;
+  const session = pageSession;
   const r = await signedGet("/o/owners");
+  if (session !== pageSession) return;
   if (r.status !== 200) return ownersMsg(r.body.error || `Not readable (${r.status})`, "err");
   if (!owners.data && r.body.inviteHours) $("inv-hours").value = String(r.body.inviteHours.default);
   owners.data = r.body;
@@ -71,7 +86,13 @@ const showInvite = (code, expiresAt) => {
   $("inv-when").textContent = expiresAt ? `It works once, until ${new Date(expiresAt).toLocaleString()}.` : "It works once.";
   $("inv-out").hidden = false;
   $("owners-card").hidden = false;
-  $("inv-out").scrollIntoView?.({ block: "nearest" });
+  inviteInView();
+};
+/** Again after the lists above it are drawn anew, which moves it */
+const inviteInView = () => {
+  if ($("inv-out").hidden) return;
+  $("inv-out").focus({ preventScroll: true });
+  $("inv-out").scrollIntoView?.({ block: "start" });
 };
 $("inv-done").addEventListener("click", () => {
   $("inv-out").hidden = true;
@@ -84,23 +105,27 @@ $("inv-done").addEventListener("click", () => {
 const applyIfReady = async (a) => {
   if (!a) return null;
   if (a.state !== "approved" || Date.parse(a.applyAfter) > Date.now()) {
-    ownersMsg(a.state === "approved" ? `Approved. You can run it under Approvals on the Status tab from ${new Date(a.applyAfter).toLocaleTimeString()}, when its cancel window ends.` : "Approved by you. Another owner with the approve role must approve it too, under Approvals on the Status tab.");
+    ownersSay(a.state === "approved" ? `Approved. You can run it under Approvals on the Status tab from ${new Date(a.applyAfter).toLocaleTimeString()}, when its cancel window ends.` : "Approved by you. Another owner with the approve role must approve it too, under Approvals on the Status tab.");
     owners.waiting = { id: a.id, state: a.state };
     return null;
   }
+  const session = pageSession;
   const r = await postJson("/o/approve/apply", { id: a.id });
+  if (session !== pageSession) return null;
   refreshApprovals().catch(() => {});
   if (r.status !== 200) {
-    ownersMsg(r.body.error || `Refused (${r.status})`, "err");
+    ownersSay(r.body.error || `Refused (${r.status})`, "err");
     return null;
   }
   return r.body;
 };
 
 roleBoxes("inv-roles", []);
+$("inv-label").addEventListener("input", () => inviteNameError(""));
 $("inv-go").addEventListener("click", async () => {
   const label = $("inv-label").value.trim();
-  if (!label) return ownersMsg("Give the new owner's device a name.", "err");
+  inviteNameError(label ? "" : "Give the new owner's device a name.");
+  if (!label) return;
   const roles = boxRoles("inv-roles");
   const hours = Number($("inv-hours").value);
   ownersMsg("");
@@ -119,7 +144,7 @@ $("inv-go").addEventListener("click", async () => {
     $("invite-new").open = false;
     showInvite(done.inviteCode, done.inviteExpiresAt);
   }
-  refreshOwners().catch(() => {});
+  refreshOwners().then(() => done?.inviteCode && inviteInView()).catch(() => {});
 });
 
 // ---- one owner's roles, or its removal
@@ -148,6 +173,10 @@ const ownersClear = () => {
   for (const id of ["owners-list", "invites", "owner-edit-keys", "owner-edit-roles"]) $(id).innerHTML = "";
   $("owners-keys").textContent = $("owner-edit-h").textContent = "";
   $("inv-done").click();
+  $("inv-when").textContent = $("inv-label").value = "";
+  inviteNameError("");
+  roleBoxes("inv-roles", []);
+  $("invite-new").open = false;
   ownersMsg("");
 };
 $("owner-edit-close").addEventListener("click", () => {
@@ -166,8 +195,8 @@ $("owner-edit-save").addEventListener("click", async () => {
     risk: "Takes effect on the owner's next request. Without the Owners role, open invites they began or ran are revoked. Taking a role away here does not unpin a passkey on the host: also remove it from update.json or config-policy.json there if it should no longer approve.",
     undo: "Change the roles again.",
   });
-  if (await applyIfReady(a)) ownersMsg("Roles changed.", "ok");
   $("owner-edit").hidden = true;
+  if (await applyIfReady(a)) ownersSay(`${o.label}: roles changed.`, "ok");
   refreshOwners().catch(() => {});
 });
 $("owner-edit-remove").addEventListener("click", async () => {
@@ -181,8 +210,8 @@ $("owner-edit-remove").addEventListener("click", async () => {
     risk: "Their passkey stops working at once, their sessions end, and open invites they began or ran are revoked. If this passkey is pinned on the host (update.json or config-policy.json), also remove it there.",
     undo: "Invite them again; they make a new passkey.",
   });
-  if (await applyIfReady(a)) ownersMsg(`${o.label} removed.`, "ok");
   $("owner-edit").hidden = true;
+  if (await applyIfReady(a)) ownersSay(`${o.label}: removed as an owner.`, "ok");
   refreshOwners().catch(() => {});
 });
 
@@ -191,7 +220,9 @@ document.addEventListener("click", async (e) => {
   if (edit) return openEditor(edit.dataset.ownerEdit);
   const revoke = e.target.closest("[data-invite-revoke]");
   if (!revoke) return;
+  const session = pageSession;
   const r = await postJson("/o/owners/invite/revoke", { id: revoke.dataset.inviteRevoke });
-  ownersMsg(r.status === 200 ? "Invite revoked: its code no longer works." : r.body.error || `Refused (${r.status})`, r.status === 200 ? "ok" : "err");
+  if (session !== pageSession) return;
+  ownersSay(r.status === 200 ? "Invite revoked: its code no longer works." : r.body.error || `Refused (${r.status})`, r.status === 200 ? "ok" : "err");
   refreshOwners().catch(() => {});
 });

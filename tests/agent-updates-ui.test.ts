@@ -11,6 +11,7 @@ const page = (href: string, answer: { status: number; body: any }) => {
   const els: Record<string, any> = {};
   const el = (id: string) => (els[id] = els[id] ?? { id, className: "", textContent: "", hidden: false, addEventListener: () => undefined });
   const ctx: any = {
+    pageSession: 0,
     URL,
     URLSearchParams,
     setTimeout,
