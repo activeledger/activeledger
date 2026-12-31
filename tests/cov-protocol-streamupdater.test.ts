@@ -334,6 +334,62 @@ describe("StreamUpdater behaviours (cov)", () => {
       expect(err!.args[0].umid).to.equal(UMID);
       expect((StreamUpdater as any).pendingEventPosts.size).to.equal(0);
     });
+
+    // ActiveRequest never rejects: a dropped connection resolves null and a
+    // store error resolves the store's own error body
+    for (const [name, answer] of [
+      ["null", null],
+      ["a store error", { status: 500, ok: false, error: "disk full" }],
+      ["an empty body", {}],
+    ] as const) {
+      it(`answered with ${name} is posted again under the same id until the store confirms it`, async () => {
+        const sent: any[] = [];
+        const { updater, raised } = build({
+          streams: [newStream()],
+          dbev: { post: async (d: any) => (sent.push(d), sent.length < 3 ? answer : { ok: true }) },
+        });
+        await updater.updateStreams();
+        await StreamUpdater.flushEventPosts(1000);
+        expect(sent).to.have.length(3);
+        expect(new Set(sent.map((d) => d._id)).size).to.equal(1);
+        expect(raised).to.deep.equal([]);
+        expect(logged.some((l) => l.level === "error")).to.equal(false);
+        expect((StreamUpdater as any).pendingEventPosts.size).to.equal(0);
+      });
+
+      it(`answered with ${name} every time is logged and does not fail the transaction`, async () => {
+        let attempts = 0;
+        const { updater, raised, nodeResponse } = build({
+          streams: [newStream()],
+          dbev: { post: async () => (attempts++, answer) },
+        });
+        await updater.updateStreams();
+        await StreamUpdater.flushEventPosts(1000);
+        expect(attempts).to.equal(4);
+        expect(raised).to.deep.equal([]);
+        expect(nodeResponse.commit).to.not.equal(false);
+        const errors = logged.filter((l) => l.level === "error");
+        expect(errors).to.have.length(1);
+        expect(errors[0].args[1]).to.equal("Event record failed after commit (streams are written)");
+        expect(errors[0].args[0]).to.deep.equal({ umid: UMID, error: answer });
+      });
+    }
+
+    it("has the save's timeout for each attempt", async () => {
+      const timeouts: any[] = [];
+      const { updater } = build({ streams: [newStream()], dbev: { post: async (_d: any, t: any) => (timeouts.push(t), timeouts.length < 2 ? null : { ok: true }) } });
+      await updater.updateStreams();
+      await StreamUpdater.flushEventPosts(1000);
+      expect(timeouts).to.deep.equal([StreamUpdater.SAVE_TIMEOUT_S, StreamUpdater.SAVE_TIMEOUT_S]);
+    });
+
+    it("being retried does not hold up the transaction", async () => {
+      StreamUpdater.SAVE_RETRY_DELAYS_MS = [60_000];
+      const { updater, emitted } = build({ streams: [newStream()], dbev: { post: async () => null } });
+      await updater.updateStreams();
+      expect(emitted).to.include("commited");
+      expect((StreamUpdater as any).pendingEventPosts.size).to.equal(1);
+    });
   });
 
   describe("saving", () => {

@@ -49,7 +49,7 @@ describe("Restore recovers what a node lost (Activerestore)", () => {
     (Provider as any).eventDatabase = {
       post: async (doc: any) => {
         events.push(doc);
-        return doc;
+        return { ok: true };
       },
     };
   });
@@ -223,7 +223,7 @@ describe("Restore recovers what a node lost (Activerestore)", () => {
           attempts++;
           if (doc._id === "event:1,tx-abc") throw new Error("event store full");
           events.push(doc);
-          return doc;
+          return { ok: true };
         },
       };
 
@@ -231,6 +231,22 @@ describe("Restore recovers what a node lost (Activerestore)", () => {
 
       expect(attempts).to.equal(2);
       expect(events.map((e) => e._id)).to.deep.equal(["event:2,tx-abc"]);
+    });
+
+    it("leaves one index row in a real store when the answer to the first write was lost", async () => {
+      let posts = 0;
+      (Provider as any).eventDatabase = {
+        post: async (doc: any) => {
+          const written = await db.post(JSON.parse(JSON.stringify(doc)));
+          return posts++ ? written : null;
+        },
+      };
+      await Object.assign(Object.create(QuickRestore.prototype), { rowsMissing: 0, rowsFailing: 0, eventsMissing: 0 }).uploadData({ documents: [{ ...umidDoc, events: [] }] });
+
+      expect(posts).to.equal(2);
+      const found: any = await db.allDocs({ startkey: "umid:", endkey: "umid;" } as any);
+      expect(found.rows.map((r: any) => r.id.replace(/^umid:\d+/, "umid:<ms>"))).to.deep.equal(["umid:<ms>,tx-abc"]);
+      expect(((await db.get(found.rows[0].id)) as any)._rev).to.match(/^1-/);
     });
 
     it("does nothing for a umid that raised no events", async () => {
