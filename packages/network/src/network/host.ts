@@ -71,6 +71,7 @@ import { NodesHome, tooFewNodesMs, tooFewNodesProblem } from "./nodeshome";
 import { releaseHoldMs, releaseStubMs, releaseTailMs } from "./releasetimes";
 import { voteOnlyRecord } from "./voteonly";
 import { RecentCommits } from "./recentcommits";
+import { UnsavedState, hearPeers, hearSent, unsavedLine, unsavedRecord } from "./unsaved";
 import * as process from "process";
 import {
   App,
@@ -153,6 +154,8 @@ const QUEUE_MAX_WAIT_MS = envNumber("AL_QUEUE_MAX_WAIT_MS", 7_000);
 // The time is longer than a connection attempt takes to fail (10 s)
 const RING_ATTEMPTS = 3;
 const RING_RETRY_WITHIN_MS = 30_000;
+/** How long a ring transaction that failed here is left to its contract's reconcile before the store is asked whether it was saved */
+const UNSAVED_RING_WAIT_MS = 500;
 
 // How long after a release before the lock queue is re-checked.
 //
@@ -245,8 +248,12 @@ interface process {
   sentVote?: { [reference: string]: string };
   /** The nodes that said they refused, and why. Kept apart from the votes, which a broadcast takes out of the entry */
   refusals?: { [reference: string]: string };
-  /** This node's result is in txCounters (a processor can report one transaction more than once) */
-  counted?: boolean;
+  /** This node's result, once it is in txCounters (a processor can report one transaction more than once) */
+  counted?: "committed" | "refused";
+  /** What the others said of it, kept only for one that ends unsaved here (see unsaved.ts) */
+  heard?: UnsavedState["heard"];
+  /** It ended here with an error, see noteUnsaved() */
+  unsaved?: UnsavedState["unsaved"];
   /** Leader transaction: nodes not marked home that it was also sent to (once each) */
   leaderExtra?: Set<string>;
 }
@@ -1158,6 +1165,11 @@ export class Host extends Home {
                 // Not found, Lets just return the umid anyway it may confirm or will timeout
               }
             } else {
+              const held = this.processPending[entry.$umid];
+              if (held.unsaved) {
+                hearPeers(held, entry.$nodes, this.reference);
+                Host.prototype.reportUnsaved.call(this, entry.$umid);
+              }
               // Add Vote information into current object!
               const pendingEntry = this.processPending[entry.$umid]?.entry;
               // A client resubmitting the same bytes also lands here (it has
@@ -1244,6 +1256,9 @@ export class Host extends Home {
                   ActiveLogger.debug("Client Response TX : " + entry.$umid);
                 } catch { }
               }
+
+              const failed = response?.data?.$nodes?.[this.reference]?.error;
+              if (failed) Host.prototype.noteUnsaved.call(this, entry.$umid, failed, response.data.$nodes);
             },
             reject: (response: any) => {
               //setTimeout(() => {
@@ -1260,6 +1275,7 @@ export class Host extends Home {
                   this.processPending[entry.$umid].responded = true;
                 } catch { }
               }
+              Host.prototype.noteUnsaved.call(this, entry.$umid, response?.error ?? response);
               //}, 10);
             },
             pid: 0,
@@ -1533,6 +1549,7 @@ export class Host extends Home {
     const pending = this.processPending[v.$umid];
     const no = { vote: false, commit: false, error: `Transaction Exists : ${id}` };
     if (v.$broadcast) {
+      hearPeers(pending, pending.entry.$nodes, this.reference);
       pending.entry.$nodes = { ...pending.entry.$nodes, [this.reference]: no };
       this.broadcast(v.$umid, false, true);
       this.spiFromOwnFailure(pending.entry);
@@ -2503,8 +2520,8 @@ export class Host extends Home {
           const own = pending.entry.$nodes?.[this.reference];
           // Once, by the first result: a commit of its own, or an error
           if (!pending.counted && (own?.error || own?.commit === true)) {
-            pending.counted = true;
-            this.txCounters.note(own.error ? "refused" : "committed");
+            pending.counted = own.error ? "refused" : "committed";
+            this.txCounters.note(pending.counted);
             if (own.error) this.live.refused(m.data.umid, m.data.code);
           }
           if (own?.commit === true && !own.error) this.noteCommitted(pending.entry);
@@ -2705,6 +2722,54 @@ export class Host extends Home {
   }
 
   /**
+   * A transaction ended here with an error. Kept on its record for as long as
+   * that is held, so that when another node is heard to have committed it, now
+   * or later, that is logged with the reason (reportUnsaved). A transaction the
+   * whole network refused leaves nothing.
+   *
+   * @private
+   * @param {string} umid
+   * @param {unknown} error This node's reason
+   * @param {*} [nodes] The votes in its answer
+   */
+  private noteUnsaved(umid: string, error: unknown, nodes?: any): void {
+    const held = this.processPending[umid];
+    // The first result stands, and one this node holds already is not missing
+    if (!held || held.unsaved || held.counted === "committed" || error === `Transaction Exists : ${umid}`) return;
+    hearPeers(held, held.entry?.$nodes, this.reference);
+    hearPeers(held, nodes, this.reference);
+    hearSent(held, held.sentNodes, this.reference);
+    held.unsaved = unsavedRecord(String((error as Error)?.message ?? error), held.entry, held.heard);
+    Host.prototype.reportUnsaved.call(this, umid);
+  }
+
+  /**
+   * Logs and counts, once, a transaction that ended unsaved here and that
+   * another node reported it committed. Where the failure does not settle that
+   * nothing was written, this node's own store is asked first.
+   *
+   * @private
+   * @param {string} umid
+   */
+  private reportUnsaved(umid: string): void {
+    const { unsaved, heard } = this.processPending[umid];
+    if (!unsaved || unsaved.done || !heard?.saved.size) return;
+    unsaved.done = true;
+    const report = () => {
+      this.txCounters.note("missed");
+      const nodes = this.neighbourhood.count();
+      const percent = unsaved.unanimous ? 100 : ActiveOptions.get<any>("consensus", {})?.reached;
+      ActiveLogger.warn(unsavedLine(umid, unsaved, heard, Endpoints.votesNeeded(nodes, percent), nodes));
+    };
+    if (unsaved.certain) return report();
+    (async () => {
+      // A contract's reconcile may be saving it
+      if (unsaved.ring) await new Promise<void>((resolve) => setTimeout(resolve, UNSAVED_RING_WAIT_MS).unref?.());
+      if (!(await this.dbConnection.exists(`${umid}:umid`).catch(() => false))) report();
+    })().catch((error) => ActiveLogger.error(error, `${umid}: could not record that it is not saved here`));
+  }
+
+  /**
    * Let go of everything about a finished transaction except this node's
    * answer (see voteonly.ts). Safe to call more than once.
    *
@@ -2722,6 +2787,8 @@ export class Host extends Home {
       );
       this.processPending[umid].token = pending.token;
       this.processPending[umid].counted = pending.counted;
+      this.processPending[umid].heard = pending.heard;
+      this.processPending[umid].unsaved = pending.unsaved;
     }
   }
 
@@ -3274,6 +3341,8 @@ export class Host extends Home {
               if (!v.$nodes) {
                 v.$nodes = {};
               }
+              // The broadcast below takes the others' votes out of it
+              hearPeers(this.processPending[v.$umid], v.$nodes, this.reference);
               v.$nodes[this.reference] = {
                 vote: false,
                 commit: false,

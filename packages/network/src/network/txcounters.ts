@@ -21,7 +21,7 @@
  * SOFTWARE.
  */
 
-type Outcome = "committed" | "failed" | "refused";
+type Outcome = "committed" | "failed" | "refused" | "missed";
 
 /**
  * Transactions per minute over the last hour, for the local status view, by
@@ -31,17 +31,21 @@ type Outcome = "committed" | "failed" | "refused";
  * at what it has always been (0: no processor reports one that way), since
  * updaters already installed undo an update when it is over their
  * `health.maxFailed`, and one refused transaction is no reason to.
+ *
+ * `missed` is one that other nodes reported they committed and this node did
+ * not save (see unsaved.ts), counted when that is known. One this node
+ * processed is in `refused` as well.
  */
 export class TxCounters {
-  private slots: Array<{ minute: number; committed: number; failed: number; refused: number }> = [];
-  private total = { committed: 0, failed: 0, refused: 0 };
+  private slots: Array<{ minute: number } & Record<Outcome, number>> = [];
+  private total = { committed: 0, failed: 0, refused: 0, missed: 0 };
 
   public note(outcome: Outcome, now: number = Date.now()): void {
     const minute = Math.floor(now / 60000);
     const i = minute % 60;
     let slot = this.slots[i];
     if (!slot || slot.minute !== minute) {
-      slot = this.slots[i] = { minute, committed: 0, failed: 0, refused: 0 };
+      slot = this.slots[i] = { minute, committed: 0, failed: 0, refused: 0, missed: 0 };
     }
     slot[outcome]++;
     this.total[outcome]++;
@@ -53,12 +57,12 @@ export class TxCounters {
     const perMinute = this.slots
       .filter((s) => s && current - s.minute < 60 && s.minute <= current)
       .sort((a, b) => a.minute - b.minute)
-      .map((s) => ({ at: s.minute * 60000, committed: s.committed, failed: s.failed, refused: s.refused }));
+      .map((s) => ({ at: s.minute * 60000, committed: s.committed, failed: s.failed, refused: s.refused, missed: s.missed }));
     return {
       perMinute,
       lastHour: perMinute.reduce(
-        (sum, s) => ({ committed: sum.committed + s.committed, failed: sum.failed + s.failed, refused: sum.refused + s.refused }),
-        { committed: 0, failed: 0, refused: 0 }
+        (sum, s) => ({ committed: sum.committed + s.committed, failed: sum.failed + s.failed, refused: sum.refused + s.refused, missed: sum.missed + s.missed }),
+        { committed: 0, failed: 0, refused: 0, missed: 0 }
       ),
       sinceStart: { ...this.total },
     };

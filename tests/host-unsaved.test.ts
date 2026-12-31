@@ -1,0 +1,243 @@
+import { expect } from "chai";
+import "mocha";
+import { ActiveLogger } from "@activeledger/activelogger";
+import { ActiveOptions } from "@activeledger/activeoptions";
+import { Host } from "../packages/network/src/network/host";
+import { Home } from "../packages/network/src/network/home";
+import { Locker } from "../packages/network/src/network/locker";
+import { TxCounters } from "../packages/network/src/network/txcounters";
+import { nodeSignature, signatureSaved } from "../packages/network/src/network/nodedelta";
+
+/**
+ * A transaction that ends on this node with an error, and that another node
+ * reports it committed, is logged and counted once, with the reason here.
+ */
+describe("Host record of a transaction not saved here (Activenetwork)", () => {
+  const realRef = Home.reference;
+  const realRight = Home.right;
+  const realWarn = ActiveLogger.warn;
+  let consensus: any;
+  let warned: string[];
+  let stored: Set<string>;
+  let asked: string[];
+
+  const yes = { vote: true, commit: false };
+  const saved = { vote: true, commit: true, streams: { new: [], updated: [{ id: "s", name: "s" }] } };
+  const no = (error: string) => ({ vote: false, commit: false, error });
+  const stream = "s".padEnd(64, "-");
+
+  const makeHost = (): any => {
+    const refs = ["me", "a", "b", "c"];
+    const hood: any = Object.fromEntries(refs.map((reference) => [reference, { reference, isHome: false }]));
+    const host = Object.create(Host.prototype);
+    Object.assign(host, {
+      reference: "me",
+      host: "127.0.0.1",
+      processPending: {},
+      busyLocksQueue: { internal: [], external: [] },
+      neighbourhood: {
+        checkFirewall: () => true,
+        isMember: (ref: string) => refs.includes(ref),
+        count: () => refs.length,
+        keys: () => refs,
+        get: (ref?: string) => (ref ? hood[ref] : hood),
+      },
+      dbConnection: { exists: async (id: string) => (asked.push(id), stored.has(id)) },
+      txCounters: new TxCounters(),
+      findProcessor: () => ({ send: () => undefined }),
+      getRobin: () => ({ pid: 7, send: () => undefined }),
+      release: () => undefined,
+      scheduleQueueRecheck: () => undefined,
+    });
+    return host;
+  };
+
+  const frame = (umid: string, nodes: any, over: any = {}): any => ({
+    $umid: umid,
+    $broadcast: true,
+    $origin: "a",
+    $revs: {},
+    $tx: { $namespace: "n", $contract: "c", $i: { [stream]: {} }, $o: {} },
+    $nodes: nodes,
+    $$noreply: true,
+    ...over,
+  });
+  const hear = (host: any, umid: string, nodes: any, over: any = {}) =>
+    host.pending(frame(umid, nodes, over), "127.0.0.1", true, false, true);
+
+  /** The worker's result, as the host's message handler gives it */
+  const end = (host: any, umid: string, own: any, others: any = {}) => {
+    const pending = host.processPending[umid];
+    pending.entry.$nodes = { ...pending.entry.$nodes, ...others, me: own };
+    pending.counted ??= own.error ? "refused" : "committed";
+    pending.resolve({ status: 200, data: pending.entry });
+  };
+
+  const lines = () => warned.filter((line) => line.includes("not saved by this node"));
+  const missed = (host: any) => host.txCounters.summary().sinceStart.missed;
+  const wait = (ms = 5) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  beforeEach(() => {
+    warned = [];
+    asked = [];
+    stored = new Set();
+    Home.reference = "me";
+    Home.right = { reference: "a" } as any;
+    consensus = ActiveOptions.get<any>("consensus", undefined);
+    ActiveOptions.set("consensus", { reached: 60 });
+    (ActiveLogger as any).warn = (...args: any[]) => void warned.push(args.filter((a) => typeof a === "string").join(" "));
+  });
+
+  afterEach(() => {
+    for (const owner of ["u", "holder"]) Locker.release([stream], owner);
+    ActiveLogger.warn = realWarn;
+    ActiveOptions.set("consensus", consensus);
+    Home.reference = realRef;
+    Home.right = realRight;
+  });
+
+  it("logs a no of this node when another node is already known to have committed it", async () => {
+    const host = makeHost();
+    await hear(host, "u", { a: yes });
+    end(host, "u", no("Vote Failure - not today\nsecond line"), { a: saved, b: yes });
+    expect(lines()).to.deep.equal([
+      "u: committed by other nodes, not saved by this node. Reason here: Vote Failure - not today second line. " +
+        "Heard so far: 2 other node(s) voted yes, 1 saved it (the first before it ended here). Consensus needs 3 of 4 votes",
+    ]);
+    expect(missed(host)).to.equal(1);
+    // A no is settled: nothing is read for it
+    expect(asked).to.deep.equal([]);
+  });
+
+  it("logs it once when the commits are heard after it ended, also when only the answer is kept by then", async () => {
+    const host = makeHost();
+    await hear(host, "u", { a: yes });
+    end(host, "u", no("Failed Network Voting Timeout - Voters Timed Out - Error 1"), { a: yes });
+    expect(lines()).to.deep.equal([]);
+    host.keepVoteOnly("u");
+    await hear(host, "u", { b: saved });
+    await hear(host, "u", { c: saved });
+    expect(lines()).to.have.length(1);
+    expect(lines()[0]).to.contain("Voters Timed Out").and.contain("2 other node(s) voted yes, 1 saved it (the first after");
+    expect(missed(host)).to.equal(1);
+    expect(asked).to.deep.equal([]);
+  });
+
+  it("logs nothing when no node reports that it saved it", async () => {
+    const host = makeHost();
+    await hear(host, "u", { a: yes });
+    end(host, "u", no("Vote Failure - no"), { a: yes, b: no("Vote Failure - no") });
+    // Votes, a commit that wrote no stream, and one that failed
+    await hear(host, "u", { b: yes });
+    await hear(host, "u", { b: { vote: true, commit: true } });
+    await hear(host, "u", { c: { ...saved, error: "Failed to save streams" } });
+    await wait();
+    expect(lines()).to.deep.equal([]);
+    expect(missed(host)).to.equal(0);
+  });
+
+  it("logs nothing for one this node committed, and keeps nothing on it", async () => {
+    const host = makeHost();
+    await hear(host, "u", { a: yes });
+    end(host, "u", saved, { a: saved });
+    await hear(host, "u", { b: saved });
+    // The first result stands
+    end(host, "u", { ...saved, error: "after the write" });
+    await wait();
+    expect(lines()).to.deep.equal([]);
+    expect(host.processPending.u.heard).to.equal(undefined);
+    expect(host.processPending.u.unsaved).to.equal(undefined);
+  });
+
+  it("logs nothing for one it holds already", async () => {
+    const host = makeHost();
+    await hear(host, "u", { a: yes });
+    end(host, "u", no("Transaction Exists : u"), { a: saved });
+    await wait();
+    expect(lines()).to.deep.equal([]);
+  });
+
+  it("counts a commit that was passed to the worker while it was committing", async () => {
+    const host = makeHost();
+    await hear(host, "u", { a: yes });
+    await hear(host, "u", { b: saved });
+    // The worker does not take it in at that point, so it is not in its result
+    end(host, "u", no("Failed to save streams - Error 1"), { a: yes });
+    await wait();
+    expect(asked).to.deep.equal(["u:umid"]);
+    expect(lines()).to.have.length(1);
+    expect(lines()[0]).to.contain("Failed to save streams");
+  });
+
+  it("asks its own store when the failure does not settle it, and logs nothing when it was saved", async () => {
+    const host = makeHost();
+    stored.add("u:umid");
+    await hear(host, "u", { a: yes });
+    end(host, "u", no("Failed to save streams"), { a: saved });
+    await wait();
+    expect(asked).to.deep.equal(["u:umid"]);
+    expect(lines()).to.deep.equal([]);
+    expect(missed(host)).to.equal(0);
+  });
+
+  it("logs one given up while it waited for its streams, with what was heard meanwhile", async () => {
+    const host = makeHost();
+    Locker.hold([stream], "holder");
+    await hear(host, "u", { a: yes });
+    expect(host.processPending.u.pid).to.equal(0);
+    await hear(host, "u", { b: saved });
+    expect(lines()).to.deep.equal([]);
+    expect(host.hold(host.processPending.u.entry, 3, Date.now() - 60_000)).to.equal(true);
+    expect(lines()).to.have.length(1);
+    // Telling the others takes their votes out of the entry
+    expect(host.processPending.u.entry.$nodes).to.have.all.keys("me");
+    expect(lines()[0]).to.contain("Reason here: IBL01.").and.contain("2 other node(s) voted yes, 1 saved it (the first before");
+  });
+
+  it("logs a client's transaction given up here that another node was sent too", async () => {
+    const host = makeHost();
+    Locker.hold([stream], "holder");
+    const refused = host
+      .pending(frame("u", undefined, { $origin: "me", $revs: undefined }), "127.0.0.1")
+      .catch((error: any) => error);
+    await wait();
+    await hear(host, "u", { b: saved });
+    host.hold(host.processPending.u.entry, 3, Date.now() - 60_000);
+    expect((await refused).error).to.equal("Busy Locks");
+    expect(lines()).to.have.length(1);
+    expect(lines()[0]).to.contain("Reason here: Busy Locks.");
+  });
+
+  it("on the ring, takes the commits from the answer and leaves the contract time to reconcile", async () => {
+    const host = makeHost();
+    for (const umid of ["u", "r"]) {
+      const answer = host.pending(frame(umid, { a: yes }, { $broadcast: false, $tx: { $namespace: "n", $contract: "c", $i: {}, $o: {} } }), "127.0.0.1", true);
+      end(host, umid, no("Vote Failure - no"), { b: saved });
+      await answer;
+    }
+    expect(lines()).to.deep.equal([]);
+    // Its reconcile saved this one
+    stored.add("r:umid");
+    await wait(600);
+    expect(lines()).to.have.length(1);
+    expect(lines()[0]).to.match(/^u: /);
+  });
+
+  it("changes nothing in the answer", async () => {
+    const host = makeHost();
+    const answer = host.pending(frame("u", undefined, { $origin: "me" }), "127.0.0.1");
+    await wait();
+    const nodes = { a: saved, b: yes, me: no("Vote Failure - no") };
+    end(host, "u", nodes.me, { a: saved, b: yes });
+    const { data } = await answer;
+    expect(data.$nodes).to.deep.equal(nodes);
+    expect(data).to.not.have.any.keys("heard", "unsaved");
+  });
+
+  it("reads a save from the signature of a response", () => {
+    expect(signatureSaved(nodeSignature(saved))).to.equal(true);
+    for (const other of [yes, { vote: true, commit: true }, { vote: true, commit: true, return: "x" }, no("x"), undefined]) {
+      expect(signatureSaved(nodeSignature(other))).to.equal(false);
+    }
+  });
+});

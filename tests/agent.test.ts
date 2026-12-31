@@ -1166,14 +1166,15 @@ describe("Node agent (activeagent)", () => {
       c.note("committed", t0 + 1000);
       c.note("failed", t0 + 60_000);
       c.note("refused", t0 + 60_000);
+      c.note("missed", t0 + 60_000);
       c.note("committed", t0 + 30 * 60_000);
       const s = c.summary(t0 + 30 * 60_000);
-      expect(s.lastHour).to.deep.equal({ committed: 3, failed: 1, refused: 1 });
+      expect(s.lastHour).to.deep.equal({ committed: 3, failed: 1, refused: 1, missed: 1 });
       expect(s.perMinute.map((m) => m.committed)).to.deep.equal([2, 0, 1]);
       expect(s.perMinute.map((m) => m.refused)).to.deep.equal([0, 1, 0]);
       const later = c.summary(t0 + 61 * 60_000);
-      expect(later.lastHour).to.deep.equal({ committed: 1, failed: 0, refused: 0 });
-      expect(later.sinceStart).to.deep.equal({ committed: 3, failed: 1, refused: 1 });
+      expect(later.lastHour).to.deep.equal({ committed: 1, failed: 0, refused: 0, missed: 0 });
+      expect(later.sinceStart).to.deep.equal({ committed: 3, failed: 1, refused: 1, missed: 1 });
     });
   });
 

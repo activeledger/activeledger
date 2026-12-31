@@ -27,6 +27,11 @@ export function nodeSignature(node: any): string {
   return head;
 }
 
+/** Is this the signature of a node that committed and reported the streams it wrote? */
+export function signatureSaved(signature: string): boolean {
+  return signature.startsWith("true|true|") && /\|\[\{"(new|updated)":/.test(signature);
+}
+
 /**
  * The responses in `nodes` that differ from what `sent` records as already
  * forwarded, or undefined if none do. Updates `sent` to match.

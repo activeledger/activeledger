@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Added
+- **The node records a transaction it did not save while other nodes committed it.** It logs one warning with the
+  transaction id, the reason on this node, how many other nodes voted yes and saved it, and how many votes consensus
+  needs. `/a/status` counts these as `missed` in `transactions`. A transaction that no other node reported as committed is
+  not logged. Nothing is sent or stored for this, and votes, answers and commits are as before.
+
 ### Changed
 - **The setup wizard's theme choice is in a ⋮ menu in its header**, as on the node dashboard.
 
