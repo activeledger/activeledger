@@ -301,4 +301,72 @@ describe("Restore Provider (cov)", () => {
       process.exit = exit;
     }
   });
+
+  describe("missingDatabases", () => {
+    const info = ActiveDSConnect.prototype.info;
+    let names: any;
+    let rows: Record<string, any>;
+    let asked: string[];
+
+    beforeEach(() => {
+      asked = [];
+      rows = {};
+      const store = path.join(tmp, "store");
+      fs.mkdirSync(store);
+      // Kept elsewhere, and a link to it in the store's folder
+      fs.mkdirSync(path.join(tmp, "elsewhere"));
+      fs.writeFileSync(path.join(tmp, "elsewhere", "CURRENT"), "");
+      fs.symlinkSync(path.join(tmp, "elsewhere"), path.join(store, "ledger"));
+      opts.db = { url: "http://127.0.0.1:1", database: "ledger", event: "events", selfhost: { dir: store } };
+      ActiveDSConnect.prototype.info = async () => names;
+      const database = (name: string) => ({
+        allDocs: async (o: any) => {
+          expect(o).to.deep.equal({ limit: 1 });
+          asked.push(name);
+          return rows[name];
+        },
+      });
+      P.database = database("ledger");
+      P.eventDatabase = database("events");
+    });
+    afterEach(() => {
+      ActiveDSConnect.prototype.info = info;
+    });
+
+    it("reads nothing when the store lists both", async () => {
+      names = ["ledger", "events"];
+      expect(await Provider.missingDatabases()).to.deep.equal([]);
+      expect(asked).to.deep.equal([]);
+    });
+
+    it("accepts one that is a symbolic link and gives a row", async () => {
+      names = ["events"];
+      rows.ledger = { rows: [{ id: "a" }] };
+      expect(await Provider.missingDatabases()).to.deep.equal([]);
+      expect(asked).to.deep.equal(["ledger"]);
+    });
+
+    it("does not read one without a folder, which would create it", async () => {
+      names = ["ledger"];
+      rows.events = { rows: [{ id: "a" }] };
+      expect(await Provider.missingDatabases()).to.deep.equal(["events"]);
+      expect(asked).to.deep.equal([]);
+    });
+
+    it("reports one that gives no row", async () => {
+      names = ["events"];
+      rows.ledger = { rows: [] };
+      expect(await Provider.missingDatabases()).to.deep.equal(["ledger"]);
+    });
+
+    it("asks each for a row when the store cannot list them, and rejects when one gives none", async () => {
+      names = { error: "failed" };
+      delete opts.db.selfhost;
+      rows = { ledger: { rows: [{ id: "a" }] }, events: { rows: [{ id: "b" }] } };
+      expect(await Provider.missingDatabases()).to.deep.equal([]);
+      rows.events = null;
+      const error = await Provider.missingDatabases().then(() => undefined, (e) => e);
+      expect(error?.message).to.contain("did not answer");
+    });
+  });
 });

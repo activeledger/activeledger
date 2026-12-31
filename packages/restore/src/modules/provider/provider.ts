@@ -27,6 +27,7 @@ import {
   ActiveDSConnect,
 } from "@activeledger/activeoptions";
 import * as fs from "fs";
+import * as path from "path";
 import { ActiveLogger } from "@activeledger/activelogger";
 import { ActiveNetwork } from "@activeledger/activenetwork";
 
@@ -91,7 +92,10 @@ export class Provider {
 
   /**
    * Which of the ledger and events databases the store does not have. Asked by
-   * listing them: reading one of the node's own databases creates it.
+   * listing them: reading one of the node's own databases creates it. The list
+   * leaves out a folder that is a symbolic link, so one it does not name counts
+   * as there when it gives a row. That is asked only when its folder has files,
+   * or the store is not the node's own (such a read creates nothing).
    *
    * @static
    * @returns {Promise<string[]>}
@@ -99,8 +103,32 @@ export class Provider {
   public static async missingDatabases(): Promise<string[]> {
     const db = ActiveOptions.get<any>("db", {});
     const names = await new ActiveDSConnect(`${db.url}/_all_dbs`).info();
-    if (!Array.isArray(names)) throw new Error("the store did not answer with its databases");
-    return [db.database, db.event || "activeledgerevents"].filter((name) => !names.includes(name));
+    const listed = Array.isArray(names);
+    const missing: string[] = [];
+    for (const [name, database] of [
+      [db.database, this.database],
+      [db.event || "activeledgerevents", this.eventDatabase],
+    ] as [string, ActiveDSConnect][]) {
+      if (listed && names.includes(name)) continue;
+      if (!db.selfhost || this.hasFolder(db.selfhost.dir || "./.ds", name)) {
+        const answer = await database.allDocs({ limit: 1 });
+        if (answer?.rows?.length) continue;
+      }
+      if (!listed) throw new Error("the store did not answer with its databases");
+      missing.push(name);
+    }
+    return missing;
+  }
+
+  /** Whether a database has files in the store's folder, or where 5.12 and earlier kept an absolute one: under the working folder */
+  private static hasFolder(dir: string, name: string): boolean {
+    return [path.resolve(dir, name), path.join(process.cwd(), dir, name)].some((folder) => {
+      try {
+        return fs.readdirSync(folder).length > 0;
+      } catch {
+        return false;
+      }
+    });
   }
 
   /**
