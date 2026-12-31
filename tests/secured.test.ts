@@ -492,7 +492,9 @@ describe("Secured: work per request", () => {
     expect(err.message).to.contain("at most 256 bytes");
   });
 
-  it("accepts recipient keys of 1024 to 8192 bits with a usual exponent and refuses other keys", async () => {
+  it("accepts recipient keys of 1024 to 8192 bits with a usual exponent and refuses other keys", async function () {
+    // It generates RSA keys, which on a slow machine can take longer than mocha allows by default
+    this.timeout(30000);
     const data = () => ({ v: { $ADAR: "a", n: 1 } });
     for (const bits of [1024, 3072, 4096]) {
       const g = new KeyPair("rsa").generate(bits);
