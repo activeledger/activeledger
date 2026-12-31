@@ -11,7 +11,6 @@
   could not be written or read, or a database is missing or could not be read, and adds nothing on a node that has no
   recent record of its catch-up: let the node catch up first.
 - **`activerestore` shows the Activeledger banner** when it is started at a terminal.
-
 - **The node records a transaction it did not save while other nodes committed it.** It logs one warning with the
   transaction id, the reason on this node, how many other nodes had been heard to vote yes and to save it, and how many
   votes consensus needs. `/a/status` counts these as `missed` in `transactions`. A transaction that no other node had been
