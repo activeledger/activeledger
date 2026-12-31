@@ -110,6 +110,7 @@ describe("Restore replayEvents (cov)", () => {
       post: async (e: any) => {
         if (e._id === "bad") throw new Error("boom");
         posted.push(e);
+        return { ok: true };
       },
     };
     await Helper.replayEvents({ umid: { $umid: "U" }, events: [{ _id: "a" }, { _id: "bad" }, { _id: "c" }] });
@@ -117,6 +118,16 @@ describe("Restore replayEvents (cov)", () => {
     expect(errs.length).to.equal(1);
     expect(errs[0][1]).to.contain("bad").and.to.contain("U");
   });
+  for (const [name, answer] of [["null", null], ["a store error", { ok: false, error: "disk" }]] as const) {
+    it(`logs and counts an event the store answers ${name} to`, async () => {
+      const errs: any[] = [];
+      (ActiveLogger as any).error = (...a: any[]) => errs.push(a);
+      (Provider as any).eventDatabase = { post: async (e: any) => (e._id === "bad" ? answer : { ok: true }) };
+      expect(await Helper.replayEvents({ umid: { $umid: "U" }, events: [{ _id: "a" }, { _id: "bad" }] })).to.equal(1);
+      expect(errs).to.have.length(1);
+      expect(errs[0][1]).to.contain("bad").and.to.contain("U");
+    });
+  }
   it("names the document id when the umid is absent", async () => {
     const errs: any[] = [];
     (ActiveLogger as any).error = (...a: any[]) => errs.push(a);

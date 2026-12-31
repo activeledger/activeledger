@@ -769,14 +769,13 @@ export class StreamUpdater {
 
   /**
    * The event row, only ever after a successful bulk write, off the response
-   * path. A failure here cannot undo a write that landed, so it is logged
-   * loudly rather than failing the transaction.
+   * path. A failure here cannot undo a write that landed, so it is retried
+   * and then logged loudly rather than failing the transaction.
    */
   private recordAfterCommit(facts?: ActiveDefinitions.IAttestFacts): void {
     const umid = this.entry.$umid;
     const id = `umid:${new Date(this.entry.$datetime).getTime()},${umid}`;
-    const posted: Promise<unknown> = this.dbev
-      .post({ _id: id, ...(facts ?? {}) })
+    const posted: Promise<unknown> = this.postEventRow({ _id: id, ...(facts ?? {}) })
       .catch((error: unknown) => {
         ActiveLogger.error({ umid, error }, "Event record failed after commit (streams are written)");
       })
@@ -784,6 +783,32 @@ export class StreamUpdater {
         StreamUpdater.pendingEventPosts.delete(posted);
       });
     StreamUpdater.pendingEventPosts.add(posted);
+  }
+
+  /**
+   * Posts the event row, retrying as saveDocs does and for the same reason:
+   * only { ok: true } is a write, a dropped connection arrives as null and a
+   * store error as its body. The row keeps its id and content, so one that
+   * landed but whose answer was lost is confirmed by the resend, not doubled.
+   * Each attempt has SAVE_TIMEOUT_S, so a store that never answers does not
+   * hold the row for undici's 300 seconds.
+   *
+   * @returns {Promise<void>} Rejects with the last failure once every attempt has failed
+   */
+  private async postEventRow(row: { _id: string }): Promise<void> {
+    const delays = StreamUpdater.SAVE_RETRY_DELAYS_MS;
+
+    for (let attempt = 0; ; attempt++) {
+      let failure: unknown;
+      try {
+        failure = await this.dbev.post({ ...row }, StreamUpdater.SAVE_TIMEOUT_S);
+        if ((failure as any)?.ok === true) return;
+      } catch (error) {
+        failure = error;
+      }
+      if (attempt >= delays.length) throw failure;
+      await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
+    }
   }
 
   /** Event rows posted after their commit was answered and not yet confirmed by storage. */

@@ -39,7 +39,7 @@ If the node logs `autostart.restore is false - this node will not run activerest
 activerestore
 ```
 
-Every five seconds it reads the node's error records. For a transaction the node could not run because it never received it (error code 950, stream not found), it asks every neighbour for that transaction, takes the version most of them hold, writes it in and replays the events it raised. If no neighbour has the transaction yet, the record is kept and tried again after 5 seconds, 15 seconds, 1 minute, 5 minutes and then every 15 minutes; after 10 tries it is archived as failed. Once it is done, each record is removed, and the ones that changed something are kept in an archive. It logs `Processing Error Document ...`, `UMID Added ...` and `Document Removed ...` as it goes.
+Every five seconds it reads the node's error records. For a transaction the node could not run because it never received it (error code 950, stream not found), it asks every neighbour for that transaction, takes the version most of them hold, writes it in and replays the events it raised. If no neighbour has the transaction yet, or the node's database did not take it, the record is kept and tried again after 5 seconds, 15 seconds, 1 minute, 5 minutes and then every 15 minutes; after 10 tries it is archived as failed. Once it is done, each record is removed, and the ones that changed something are kept in an archive. It logs `Processing Error Document ...`, `UMID Added ...` and `Document Removed ...` as it goes.
 
 ## Rebuild a node from the network
 
@@ -49,7 +49,7 @@ The node's database must be running, because restore writes to it. Leave the nod
 activerestore --full
 ```
 
-A full restore is a job: it ends when it has finished (exit 0), or with exit 1 if it could not do its work. It first checks it can reach the node's database; if it cannot, it says `The node's database cannot be reached. Start the node (or its database with activeledger --db-only) and run the restore again` and exits 1.
+A full restore is a job: it ends when it has finished (exit 0), or with exit 1 if it could not do its work. It first checks it can reach the node's database; if it cannot, it says `The node's database cannot be reached. Start the node (or its database with activeledger --db-only) and run the restore again` and exits 1. It also exits 1 when it could not add restored transactions to the node's transaction list (`umids`) or could not save their contract events, and says how many are missing. After three failures in a row to add to the list it stops trying to write either and restores the rest.
 
 The passes, in order:
 

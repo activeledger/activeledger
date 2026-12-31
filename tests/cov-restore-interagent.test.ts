@@ -75,6 +75,7 @@ describe("Restore Interagent (cov)", () => {
       },
       bulkDocs: async (docs: any[], opts: any) => {
         bulk.push({ docs, opts });
+        return { ok: true };
       },
     };
     (Provider as any).errorDatabase = {
@@ -100,6 +101,7 @@ describe("Restore Interagent (cov)", () => {
     (Provider as any).eventDatabase = {
       post: async (d: any) => {
         posted.push(d);
+        return { ok: true };
       },
     };
     (Provider as any).network = {
@@ -354,19 +356,42 @@ describe("Restore Interagent (cov)", () => {
       expect(bulk.length).to.equal(1);
     });
 
-    it("propagates an insert failure and keeps the error document", async () => {
+    for (const [name, answer] of [["null", null], ["a store error", { ok: false, error: "disk" }]] as const) {
+      it(`tries again later, and lists nothing, when the store answers ${name} to the umid document`, async function () {
+        this.timeout(5000);
+        knockResult = [umidDoc("u20"), umidDoc("u20")];
+        (Provider as any).database.bulkDocs = async () => answer;
+        await build().processDocument({ _id: "e20", code: ErrorCodes.StreamNotFound, umid: "u20" });
+        expect(posted).to.deep.equal([]);
+        expect(purged).to.deep.equal([]);
+        expect(putArchive).to.deep.equal([]);
+        expect(kept).to.have.length(1);
+        expect(kept[0]).to.include({ _id: "e20", attempts: 1 });
+        expect(kept[0].nextAttemptAt).to.be.greaterThan(Date.now());
+      });
+      it(`tries again later, asking nobody, when the store answers ${name} to whether it holds the umid`, async function () {
+        this.timeout(5000);
+        knockResult = [umidDoc("u21"), umidDoc("u21")];
+        (Provider as any).database.exists = async () => false;
+        (Provider as any).database.get = async () => answer;
+        await build().processDocument({ _id: "e21", code: ErrorCodes.StreamNotFound, umid: "u21" });
+        expect(knockCalls).to.deep.equal([]);
+        expect(bulk).to.deep.equal([]);
+        expect(kept).to.have.length(1);
+        expect(putArchive).to.deep.equal([]);
+      });
+    }
+
+    it("tries again later when the insert throws, and keeps the error document", async function () {
+      this.timeout(5000);
       knockResult = [umidDoc("u8"), umidDoc("u8")];
       (Provider as any).database.bulkDocs = async () => {
         throw new Error("disk");
       };
       const ia = build();
-      let err: any;
-      try {
-        await ia.processDocument({ _id: "e8", code: ErrorCodes.StreamNotFound, umid: "u8" });
-      } catch (e) {
-        err = e;
-      }
-      expect(err.message).to.equal("disk");
+      await ia.processDocument({ _id: "e8", code: ErrorCodes.StreamNotFound, umid: "u8" });
+      expect(kept).to.have.length(1);
+      expect(putArchive).to.deep.equal([]);
       expect(purged).to.deep.equal([]);
       expect(logs.some((l) => /Adding UMID failed/.test(String(l.msg)))).to.equal(true);
     });
@@ -448,7 +473,7 @@ describe("Restore Interagent (cov)", () => {
       expect(await build().verifyUmidNotFound("x")).to.equal(true);
     });
     it("is false when it exists and can be read", async () => {
-      live["x:umid"] = {};
+      live["x:umid"] = { _id: "x:umid" };
       expect(await build().verifyUmidNotFound("x")).to.equal(false);
     });
     it("is true when exists lies and the read fails", async () => {
@@ -463,6 +488,35 @@ describe("Restore Interagent (cov)", () => {
       expect(bulk).to.deep.equal([]);
       expect(posted).to.deep.equal([]);
     });
+    // The request helper never rejects: a dropped connection resolves null
+    // and a store error resolves its body
+    for (const [name, answer] of [["null", null], ["a store error", { ok: false, error: "disk" }]] as const) {
+      const withRowAnswers = (failures: number) => {
+        const sent: string[] = [];
+        (Provider as any).eventDatabase.post = async (d: any) => {
+          if (!String(d._id).startsWith("umid:")) return posted.push(d), { ok: true };
+          sent.push(d._id);
+          return sent.length <= failures ? answer : { ok: true };
+        };
+        return sent;
+      };
+      const added = () => ({ _id: "x:umid", umid: { $umid: "x" }, events: [{ _id: "ev" }] });
+
+      it(`posts the index row again under the same id when the store answers ${name}`, async () => {
+        const sent = withRowAnswers(2);
+        await build().insertUmid(added());
+        expect(sent).to.have.length(3);
+        expect(new Set(sent).size).to.equal(1);
+      });
+      it(`logs an index row the store always answers ${name} for, and still replays the events`, async function () {
+        this.timeout(5000);
+        withRowAnswers(Infinity);
+        await build().insertUmid(added());
+        expect(logs.some((l) => l.level === "error" && /index row umid:\d+,x not written/.test(String(l.msg)))).to.equal(true);
+        expect(logs.some((l) => /UMID Added/.test(String(l.msg)))).to.equal(false);
+        expect(posted).to.deep.equal([{ _id: "ev" }]);
+      });
+    }
   });
 
   describe("setProcessed / archive", () => {
