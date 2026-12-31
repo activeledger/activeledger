@@ -110,6 +110,7 @@ describe("Restore replayEvents (cov)", () => {
       post: async (e: any) => {
         if (e._id === "event:1-2,U") throw new Error("boom");
         posted.push(e);
+        return { ok: true };
       },
     };
     await Helper.replayEvents({ umid: { $umid: "U" }, events: [{ _id: "event:1-1,U" }, { _id: "event:1-2,U" }, { _id: "event:1-3,U" }] });
@@ -124,6 +125,16 @@ describe("Restore replayEvents (cov)", () => {
     await Helper.replayEvents({ umid: { $umid: "U" }, events: [...events, null] });
     expect(posted).to.deep.equal(["event:1-1,U"]);
   });
+  for (const [name, answer] of [["null", null], ["a store error", { ok: false, error: "disk" }]] as const) {
+    it(`logs and counts an event the store answers ${name} to`, async () => {
+      const errs: any[] = [];
+      (ActiveLogger as any).error = (...a: any[]) => errs.push(a);
+      (Provider as any).eventDatabase = { post: async (e: any) => (e._id === "event:1-2,U" ? answer : { ok: true }) };
+      expect(await Helper.replayEvents({ umid: { $umid: "U" }, events: [{ _id: "event:1-1,U" }, { _id: "event:1-2,U" }] })).to.equal(1);
+      expect(errs).to.have.length(1);
+      expect(errs[0][1]).to.contain("event:1-2,U").and.to.contain("U");
+    });
+  }
   it("names the document id when the umid is absent", async () => {
     const errs: any[] = [];
     (ActiveLogger as any).error = (...a: any[]) => errs.push(a);

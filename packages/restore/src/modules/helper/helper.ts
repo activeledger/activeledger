@@ -22,7 +22,7 @@
  */
 
 import { ActiveLogger } from "@activeledger/activelogger";
-import { eventsOf, spiConsensus } from "@activeledger/activesync";
+import { bulkWriteFailed, eventsOf, spiConsensus, STORE_TIMEOUT_S } from "@activeledger/activesync";
 import { Provider } from "../provider/provider";
 import {
   IConsensusData,
@@ -140,29 +140,35 @@ export class Helper {
    *
    * @static
    * @param {*} umidDoc
-   * @returns {Promise<void>}
+   * @returns {Promise<number>} how many events were not saved
    */
-  public static async replayEvents(umidDoc: any): Promise<void> {
+  public static async replayEvents(umidDoc: any): Promise<number> {
     const events = eventsOf(umidDoc);
     if (!events.length) {
-      return;
+      return 0;
     }
 
+    let failed = 0;
     // Each event has its own unique _id and no ordering dependency on the
     // others, so these can run concurrently instead of serially - same
     // catch-and-continue-on-failure behavior per event, just not one at a
     // time.
     await Promise.all(
       events.map(async (event) => {
+        let failure: unknown;
         try {
-          await Provider.eventDatabase.post(event);
+          failure = await Provider.eventDatabase.post(event, STORE_TIMEOUT_S);
+          if (!bulkWriteFailed(failure)) return;
         } catch (error) {
-          ActiveLogger.error(
-            error,
-            `Failed to replay event ${event?._id} for restored UMID ${umidDoc?.umid?.$umid || umidDoc?._id}`
-          );
+          failure = error;
         }
+        failed++;
+        ActiveLogger.error(
+          failure ?? "no answer",
+          `Failed to replay event ${event?._id} for restored UMID ${umidDoc?.umid?.$umid || umidDoc?._id}`
+        );
       })
     );
+    return failed;
   }
 }

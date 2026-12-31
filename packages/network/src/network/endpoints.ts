@@ -842,8 +842,11 @@ export class Endpoints {
                 const errors = [...(before.$summary.errors ?? []), Endpoints.TOO_FEW_NODES_AGAIN];
                 return resolve({ statusCode: 200, content: { ...before, $summary: { ...before.$summary, errors } } });
               }
+              // Answered while it is still under way ($instant): its locks are not ours to let go
+              let early = false;
               Endpoints.DirectInternalInitalise(host, initTx, leaderOwner)
                 .then(async (response: any) => {
+                  early = !!response.early;
                   // A transaction forwarded to another node (territorial, or the
                   // owner of a leader stream) comes back as that node's reply to
                   // the client: the summary, responses and $leader it built.
@@ -976,7 +979,9 @@ export class Endpoints {
                         !summary.commit &&
                         summary.total > 1 &&
                         summary.errors &&
-                        counter <= MAX_COUNTERS
+                        counter <= MAX_COUNTERS &&
+                        // Still under way, so not to be sent again
+                        !early
                       ) {
                         ActiveLogger.warn(
                           summary,
@@ -1316,7 +1321,7 @@ export class Endpoints {
                 .catch((error) => {
                   // Safe to release right now (dnr shouldn't be here to check)
                   // Only if the pending entry is ours, not an original we replayed
-                  Endpoints.tidyUp(host, initTx);
+                  if (!early) Endpoints.tidyUp(host, initTx);
                   if (error?.status == 100 && error.error) {
                     if (
                       counter <= MAX_COUNTERS &&
@@ -3574,7 +3579,7 @@ export class Endpoints {
       store: host.dbConnection,
       events: host.dbEventConnection,
       peers: {
-        umid: (umid) => host.neighbourhood.knockAll(`umid/${umid}`, null, true),
+        umid: (umid) => host.neighbourhood.knockAll(`umid/${encodeURIComponent(umid)}`, null, true),
       },
       walkLimit: Endpoints.UMID_WALK_LIMIT,
       hopDelayMs: Endpoints.UMID_WALK_HOP_DELAY_MS,
@@ -3728,7 +3733,7 @@ export class Endpoints {
         // A peer that was up has the right pointer, so take it from the
         // majority copy. Same source of truth the walk itself uses.
         const responses = await host.neighbourhood.knockAll(
-          `umid/${umid}`,
+          `umid/${encodeURIComponent(umid)}`,
           null,
           true
         );

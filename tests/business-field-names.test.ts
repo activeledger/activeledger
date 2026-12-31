@@ -80,7 +80,7 @@ describe("Stream data may use any field name (SPI and catch-up)", () => {
           repairHistory: async () => undefined,
           sleep: async () => undefined,
         };
-        const result = (await new Catchup(deps, { margin: 1000, cap: 50, owedCap: 50, owedTries: 3, pageSize: 3, concurrency: 2 }).run(10000))!;
+        const result = (await new Catchup(deps, { margin: 1000, cap: 50, owedCap: 50, owedTries: 3, pageSize: 3, maxPages: 10, listMs: 60000, concurrency: 2 }).run(10000))!;
         expect(result.rewritten).to.equal(1);
         expect(rewrites.map((d) => d._id)).to.deep.equal(["s1", "s1:stream"]);
         expect(rewrites[0][name]).to.equal(26400000);

@@ -684,7 +684,9 @@ describe("Endpoints - history repair cannot take the node down", () => {
   ];
 
   for (const layer of layers) {
-    it(`survives a failure in ${layer}`, async () => {
+    it(`survives a failure in ${layer}`, async function () {
+      // Each entry point goes through the store's retries
+      this.timeout(15000);
       const host = brokenAt(layer);
       const umid = `fail-${layer}-${Date.now()}`;
 

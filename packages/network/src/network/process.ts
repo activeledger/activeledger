@@ -267,6 +267,11 @@ class Processor {
               this.committed(m.entry, response);
             });
 
+            // Event: The client can be answered, the transaction carries on ($instant)
+            this.protocols[m.entry.$umid].on("answered", () => {
+              this.send("answered", { umid: m.entry.$umid, nodes: m.entry.$nodes });
+            });
+
             // Event: Manage Failed
             this.protocols[m.entry.$umid].on("failed", (error: any) => {
               // Clear contract data cache, This should fixed with SPI

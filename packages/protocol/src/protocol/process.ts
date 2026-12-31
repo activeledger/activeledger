@@ -1898,9 +1898,10 @@ export class Process extends EventEmitter {
     // Sign the vote (yes or no) so a hybrid can verify the tally
     Attestation.signVote(this.entry.$umid, this.entry.$revs, this.nodeResponse);
 
-    // Instant Transaction Return right away
+    // Instant Transaction Return right away. Only the entry node has a client to
+    // answer, and nothing has ended: the votes still have to come in
     if (!error && this.entry.$instant) {
-      this.emit("commited", { instant: true });
+      if (this.entry.$origin === this.reference) this.emit("answered");
       // Rewrite trasnaction to no longer be instant for standard background consensus
       this.entry.$instant = false;
     }

@@ -248,6 +248,14 @@ describe("CatchupDriver (when, and from where)", () => {
     expect(d.wanted).to.equal(false);
   });
 
+  it("does not move the marker when some of what is owed was left out", async () => {
+    outcome = { reached: 9_800_000, dropped: true, owed: [{ umid: "u1", tries: 0 }], settled: false };
+    await new CatchupDriver(deps()).tick();
+    expect(marker?.since).to.equal(9_900_000 - lookBack);
+    expect(marker?.owed).to.have.length(1);
+    expect(marker?.restoreNeeded).to.equal(undefined);
+  });
+
   it("keeps what is owed as the run finds it, so a restart finishes it", async () => {
     const owed = [{ umid: "u1", tries: 0 }];
     const d = new CatchupDriver({
@@ -277,6 +285,46 @@ describe("CatchupDriver (when, and from where)", () => {
     runs = [];
     await new CatchupDriver(deps()).tick();
     expect(runs).to.deep.equal([5_000]);
+  });
+
+  it("goes on at the next tick when the marker could not be written, before, during or after the run", async () => {
+    const owed = [{ umid: "u1", tries: 0 }];
+    let failing = 1;
+    const base = deps();
+    const d = new CatchupDriver({
+      ...base,
+      run: async (since, before, keep) => {
+        await keep(owed);
+        return base.run(since, before, keep);
+      },
+      writeMarker: async (m) => {
+        if (failing-- === 1) throw new Error("not written");
+        await base.writeMarker(m);
+      },
+    });
+    outcome = { reached: 9_500_000 };
+    await d.tick(); // the start point
+    expect(marker).to.equal(undefined);
+    failing = 2;
+    await d.tick(); // what is owed
+    expect(runs).to.have.length(0);
+    expect(marker?.owed).to.equal(undefined);
+    failing = 2;
+    await d.tick(); // where it reached
+    expect(runs).to.have.length(1);
+    expect(marker?.owed).to.deep.equal(owed);
+    expect(d.wanted).to.equal(true);
+    await d.tick();
+    expect(marker?.since).to.equal(9_500_000);
+    expect(d.wanted).to.equal(false);
+    // and in sync
+    outcome = { reached: 9_600_000 };
+    failing = 2;
+    now += backstop;
+    await d.tick();
+    expect(marker?.since).to.equal(9_500_000);
+    await d.tick();
+    expect(marker?.since).to.equal(9_600_000);
   });
 
   it("does nothing while the marker, or the newest row, cannot be read, and looks again at the next tick", async () => {

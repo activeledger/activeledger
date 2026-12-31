@@ -31,7 +31,7 @@ import { ActiveLogger } from "@activeledger/activelogger";
 import { ErrorCodes } from "./error-codes.enum";
 import { ActiveCrypto } from "@activeledger/activecrypto";
 import { ActiveOptions } from "@activeledger/activeoptions";
-import { answersForId, idCheckMode } from "@activeledger/activesync";
+import { answersForId, idCheckMode, postIndexRow, readHeld, writeMissing } from "@activeledger/activesync";
 
 const REMOVE_CACHE_TIMER = 5 * 60 * 1000;
 
@@ -183,7 +183,14 @@ export class Interagent {
       );
       // Make sure we don't have it
 
-      if (await this.verifyUmidNotFound(changeDoc.umid)) {
+      let missing: boolean;
+      try {
+        missing = await this.verifyUmidNotFound(changeDoc.umid);
+      } catch (error) {
+        ActiveLogger.error(error, `UMID ${changeDoc.umid} could not be looked up`);
+        return await this.retryLater(changeDoc);
+      }
+      if (missing) {
         ActiveLogger.info(`UMID ${changeDoc.umid} not found lets fetch it`);
 
         // Only want to create umids here
@@ -245,7 +252,12 @@ export class Interagent {
           const umidDoc = umids[umidKeys[0]].doc;
 
           if (umidDoc.umid?.$umid) {
-            await this.insertUmid(umidDoc);
+            try {
+              await this.insertUmid(umidDoc);
+            } catch {
+              // Logged there. Not written, so not done
+              return await this.retryLater(changeDoc);
+            }
             return await this.setProcessed(changeDoc, true);
           } else {
             ActiveLogger.error(`UMID ${changeDoc.umid} not found`);
@@ -263,27 +275,14 @@ export class Interagent {
   }
 
   /**
-   * Verify UMID exists
+   * True when the store says it does not hold the umid. Rejects when it gives
+   * no answer: fetching one that is held would list it twice.
    *
    * @private
-   * @param {*} umidDoc
+   * @param {*} umid
    */
   private async verifyUmidNotFound(umid: any): Promise<boolean> {
-    //umidDoc.umid?.$umid
-    // if (umidDoc.umid?.$umid) {
-    if (await Provider.database.exists(umid + ":umid")) {
-      // Sometimes exists returns true so lets fetch as a backup
-      try {
-        await Provider.database.get(umid + ":umid");
-        return false;
-      } catch {
-        return true;
-      }
-    } else {
-      return true;
-    }
-    //}
-    //return false;
+    return !(await readHeld(Provider.database, umid + ":umid"));
   }
 
   /**
@@ -295,20 +294,16 @@ export class Interagent {
   private insertUmid(umidDoc: any): Promise<void> {
     return new Promise(async (resolve, reject) => {
       if (umidDoc) {
-        // This method will have the umid "out of order" however a parser will not miss it
-        const _id = `umid:${new Date().getTime()},${umidDoc.umid.$umid}`;
-
         try {
-          // Create event id for umid
-          // This one will match all nodes so it could be "missed" by a parser
-          //const _id = `umid:${new Date(umidDoc.umid.$datetime).getTime()},${umidDoc.umid.$umid}`
-
           // Save umids to database
-          await Provider.database.bulkDocs([umidDoc], { new_edits: false });
-          await Provider.eventDatabase.post({
-            _id,
-          }),
-            ActiveLogger.info(`UMID Added ${_id}`);
+          await writeMissing(Provider.database, umidDoc);
+          // Keyed by write time, so the umid is "out of order" but normally
+          // ahead of a parser reading on from its last row. A row that cannot
+          // be written is logged there: the umid document is held by now, so
+          // failing here would only lose its events too.
+          if (await postIndexRow(Provider.eventDatabase, umidDoc.umid.$umid)) {
+            ActiveLogger.info(`UMID Added ${umidDoc._id}`);
+          }
 
           // This node never ran this transaction's own commit() itself
           // (that's why it needed restoring), so its own events database
@@ -320,7 +315,7 @@ export class Interagent {
         } catch (error) {
           ActiveLogger.info(
             error || umidDoc,
-            `Adding UMID failed ${_id} / ${umidDoc._id}`
+            `Adding UMID failed ${umidDoc._id}`
           );
           reject(error);
         }
@@ -331,7 +326,7 @@ export class Interagent {
   }
 
   /**
-   * Nobody could supply the umid this time. Keep the error document and try
+   * Nobody could supply the umid this time, or the store did not take it. Keep the error document and try
    * again after a longer wait each time, so a umid the neighbours only get a
    * little later is still picked up, without hammering the network. After
    * RETRY_MAX_ATTEMPTS the document is archived as failed so it stays visible
@@ -345,7 +340,7 @@ export class Interagent {
     const attempts = (Number(changeDoc.attempts) || 0) + 1;
     if (attempts >= RETRY_MAX_ATTEMPTS) {
       ActiveLogger.error(
-        `UMID ${changeDoc.umid} could not be fetched after ${attempts} attempts, archived as failed`
+        `UMID ${changeDoc.umid} could not be restored after ${attempts} attempts, archived as failed`
       );
       changeDoc.attempts = attempts;
       return await this.setProcessed(changeDoc, true);
@@ -356,7 +351,7 @@ export class Interagent {
     try {
       await Provider.errorDatabase.put(changeDoc);
       ActiveLogger.info(
-        `UMID ${changeDoc.umid} not available yet, attempt ${attempts} of ${RETRY_MAX_ATTEMPTS}, next in ${wait / 1000}s`
+        `UMID ${changeDoc.umid} not restored yet, attempt ${attempts} of ${RETRY_MAX_ATTEMPTS}, next in ${wait / 1000}s`
       );
     } catch (error) {
       // Could not record the attempt: the document is still there, so it is

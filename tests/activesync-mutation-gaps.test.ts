@@ -95,7 +95,7 @@ function sync(opts: {
         return { ok: true };
       },
     },
-    events: { post: async (d: any) => (posted.push(d._id), {}) },
+    events: { post: async (d: any) => (posted.push(d._id), { ok: true }) },
     peers: {
       umid: async (u: string) => (opts.peers ? opts.peers(u) : u in chain ? [docFor(u, chain[u]), docFor(u, chain[u])] : []),
     },
@@ -149,10 +149,10 @@ describe("backfillUmid - what it refuses and how it writes", () => {
   });
 
   it("does not treat a stored document with no _id as held", async () => {
-    // A store answering {} for a umid it does not really have
+    // What the store answers for a umid it does not have
     const { ctx, bulkCalls } = sync({
       chain: { U1: undefined },
-      getReturns: (_id, written) => (written.has("U1:umid") ? docFor("U1") : {}),
+      getReturns: (_id, written) => (written.has("U1:umid") ? docFor("U1") : { notFound: true }),
     });
     expect(await backfillUmid(ctx, "U1")).to.equal(true);
     expect(bulkCalls, "it was fetched and written").to.have.length(1);
@@ -171,7 +171,7 @@ describe("walkUmidHistory - saying when it did not finish", () => {
   it("does not take a document with no _id for a held umid, so it still walks it", async () => {
     const { ctx } = sync({
       chain: { U1: undefined },
-      getReturns: (id, written) => (written.has(id) ? docFor("U1") : {}),
+      getReturns: (id, written) => (written.has(id) ? docFor("U1") : { notFound: true }),
     });
     const result = await walkUmidHistory(ctx, STREAM, "U1");
     expect(result.recovered).to.deep.equal(["U1"]);

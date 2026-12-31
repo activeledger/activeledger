@@ -36,14 +36,14 @@ export interface PeerSource {
 
 /** The local copy of the ledger, as much of ActiveDSConnect as sync needs */
 export interface SyncStore {
-  get(id: string): Promise<any>;
-  bulkDocs(docs: any[], options?: { new_edits: boolean; force_rev?: string }): Promise<any>;
+  get(id: string, options?: any, timeout?: number): Promise<any>;
+  bulkDocs(docs: any[], options?: { new_edits: boolean; force_rev?: string }, timeout?: number): Promise<any>;
 }
 
 export interface SyncContext {
   store: SyncStore;
   /** The events database */
-  events: { post(doc: any): Promise<any> };
+  events: { post(doc: any, timeout?: number): Promise<any> };
   peers: PeerSource;
   /** How far back one walk goes. Default 100 */
   walkLimit?: number;
@@ -70,6 +70,13 @@ export interface SyncContext {
   minAgree?: number;
   /** How documents are held to their id, see idCheckMode. Unset: not at all */
   idCheck?: IdCheckMode;
+  /**
+   * Writes an adopted umid's index row, and is waited for. For a restore,
+   * which counts them and ends its process when it is done. Unset, the row is
+   * posted (postIndexRow) without waiting: a node's repair can be holding
+   * streams while it adopts.
+   */
+  indexRow?: (umid: string) => Promise<unknown>;
   /** Called with each umid document this node has just written, so the host can remember it */
   onAdopted?: (umid: string, doc: any) => void;
 }
@@ -192,13 +199,15 @@ async function adoptUmid(ctx: SyncContext, umid: string): Promise<boolean> {
   // idempotent by construction. That is also what makes running both this
   // and restore over the same 950 harmless.
   try {
-    const local = await ctx.store.get(`${umid}:umid`);
-    if (local && local._id) {
+    const local = await readHeld(ctx.store, `${umid}:umid`);
+    if (local) {
       await replaySpiEvents(ctx, local);
       return true;
     }
-  } catch {
-    // Not found is the normal path here
+  } catch (error) {
+    // It may be held, and adopting it again would list it twice
+    ActiveLogger.error(error, `SPI UMID ${umid} - left for restore`);
+    return false;
   }
 
   let responses: any[];
@@ -253,17 +262,9 @@ async function adoptUmid(ctx: SyncContext, umid: string): Promise<boolean> {
   }
 
   try {
-    // new_edits:false only ever ADDS a document we do not have, keeping
-    // the network's revision. It cannot overwrite anything.
-    const written = await ctx.store.bulkDocs([winner], {
-      new_edits: false,
-    });
-    if (bulkWriteFailed(written)) {
-      ActiveLogger.error(`SPI UMID ${umid} - write failed, left for restore`);
-      return false;
-    }
+    await writeMissing(ctx.store, winner);
   } catch (error) {
-    ActiveLogger.error(error, `SPI UMID ${umid} - write threw, left for restore`);
+    ActiveLogger.error(error, `SPI UMID ${umid} - write failed, left for restore`);
     return false;
   }
 
@@ -273,9 +274,80 @@ async function adoptUmid(ctx: SyncContext, umid: string): Promise<boolean> {
   } catch {
     // Telling the host must never undo an adoption
   }
-  await indexAdoptedUmid(ctx, umid);
+  if (ctx.indexRow) await ctx.indexRow(umid);
+  else void postIndexRow(ctx.events, umid);
   await replaySpiEvents(ctx, winner);
   return true;
+}
+
+/** Pause before each retry of a read or write here; it is attempted length + 1 times */
+const STORE_RETRY_DELAYS_MS = [100, 400, 1000];
+
+/** Seconds one read or write may take before it counts as failed, as StreamUpdater.SAVE_TIMEOUT_S */
+export const STORE_TIMEOUT_S = 30;
+
+/**
+ * A document this node holds, or undefined when the store says it has none.
+ *
+ * The store answers a missing document with { notFound: true }. A dropped
+ * connection arrives as null and a store error as its body, and neither says
+ * the document is missing: the read is tried again, and rejects when it still
+ * has no answer. A store that throws is taken to mean missing.
+ */
+export async function readHeld(store: Pick<SyncStore, "get">, id: string): Promise<any> {
+  for (let attempt = 0; ; attempt++) {
+    let answer: any;
+    try {
+      answer = await store.get(id, undefined, STORE_TIMEOUT_S);
+    } catch {
+      return undefined;
+    }
+    if (answer?._id) return answer;
+    if (answer?.notFound) return undefined;
+    if (attempt >= STORE_RETRY_DELAYS_MS.length) {
+      throw new Error(`${id} could not be read from the store`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, STORE_RETRY_DELAYS_MS[attempt]));
+  }
+}
+
+/**
+ * Adds a document this node does not have, keeping the network's revision
+ * (new_edits false). Resolves once it is held, rejects when every attempt
+ * failed.
+ *
+ * A write whose answer was lost may have landed, so the document is read back
+ * before the write is sent again. Sending it again unread could give the held
+ * document a new revision: LevelMe makes one when the content's md5 is not the
+ * one in the network's revision.
+ */
+export async function writeMissing(store: SyncStore, doc: any): Promise<void> {
+  let send = true;
+  let failure: unknown;
+  for (let attempt = 0; ; attempt++) {
+    if (send) {
+      try {
+        failure = await store.bulkDocs([doc], { new_edits: false }, STORE_TIMEOUT_S);
+        if (!bulkWriteFailed(failure)) return;
+      } catch (error) {
+        failure = error;
+      }
+    }
+    let held: any;
+    try {
+      held = await store.get(doc._id, undefined, STORE_TIMEOUT_S);
+    } catch {
+      held = { notFound: true };
+    }
+    if (held?._id && held._rev === doc._rev) return;
+    // Another revision is not ours to replace
+    if (held?._id || attempt >= STORE_RETRY_DELAYS_MS.length) {
+      if (failure instanceof Error) throw failure;
+      throw new Error(`Write of ${doc._id} was not confirmed by the store`);
+    }
+    send = !!held?.notFound;
+    await new Promise((resolve) => setTimeout(resolve, STORE_RETRY_DELAYS_MS[attempt]));
+  }
 }
 
 /**
@@ -286,22 +358,40 @@ async function adoptUmid(ctx: SyncContext, umid: string): Promise<boolean> {
  * adopted the umid never did, so the umid was held but missing from the
  * listing, and restore skips a umid that is already held. Keyed by WRITE
  * time, as restore keys the row it writes for a umid it fetches: the events
- * database is node-local and outside consensus, the umid document carries the
- * transaction's own `$datetime`, and a write-time key is the one a consumer's
- * cursor at the last ms cannot have already passed.
+ * database is node-local and outside consensus, and the umid document carries
+ * the transaction's own `$datetime`. A consumer reading on from a recent row
+ * normally finds a write-time key ahead of its cursor, where a `$datetime` key
+ * would be behind it. That is not certain: the key is the time of the first
+ * attempt and is kept for the retries, so a row that needed them can land
+ * behind a cursor that has moved on meanwhile.
  *
  * Only called after the umid document landed, and only for a umid that was
- * not held, so a repeat pass adds no second row. A failure is logged and does
- * not undo the adoption: a missing row is recoverable, a lost umid is not.
+ * not held, so a repeat pass adds no second row. Only { ok: true } is a write
+ * (see bulkWriteFailed), anything else is retried under the same id, so a row
+ * that landed but whose answer was lost is not doubled. A row that still fails
+ * is logged and does not undo the adoption.
  *
- * @private
- * @static
+ * On a node nothing waits for this, at shutdown either: a row still being
+ * retried when the process ends is lost (StreamUpdater.flushEventPosts waits
+ * only for the rows of commits).
+ *
+ * @returns {Promise<boolean>} true once the store confirmed the row. Never rejects
  */
-async function indexAdoptedUmid(ctx: SyncContext, umid: string): Promise<void> {
-  try {
-    await ctx.events.post({ _id: `umid:${Date.now()},${umid}` });
-  } catch (error) {
-    ActiveLogger.error(error, `SPI UMID ${umid} - index row not written`);
+export async function postIndexRow(events: SyncContext["events"], umid: string): Promise<boolean> {
+  const _id = `umid:${Date.now()},${umid}`;
+  for (let attempt = 0; ; attempt++) {
+    let failure: unknown;
+    try {
+      failure = await events.post({ _id }, STORE_TIMEOUT_S);
+      if (!bulkWriteFailed(failure)) return true;
+    } catch (error) {
+      failure = error;
+    }
+    if (attempt >= STORE_RETRY_DELAYS_MS.length) {
+      ActiveLogger.error({ umid, failure }, `index row ${_id} not written`);
+      return false;
+    }
+    await new Promise((resolve) => setTimeout(resolve, STORE_RETRY_DELAYS_MS[attempt]));
   }
 }
 
@@ -333,7 +423,7 @@ export function eventsOf(umidDoc: any): any[] {
  *
  * One event failing must not cost the others or the umid - the umid is
  * already written by this point, and a missing event is recoverable
- * where a lost umid is not.
+ * where a lost umid is not. Only { ok: true } is a write (bulkWriteFailed).
  *
  * @private
  * @static
@@ -347,21 +437,30 @@ export async function replaySpiEvents(
     return;
   }
 
+  let replayed = 0;
   await Promise.all(
     events.map(async (event: any) => {
+      let failure: unknown;
       try {
-        await ctx.events.post(event);
+        failure = await ctx.events.post(event);
+        if (!bulkWriteFailed(failure)) {
+          replayed++;
+          return;
+        }
       } catch (error) {
-        ActiveLogger.error(
-          error,
-          `SPI UMID ${umidDoc?.umid?.$umid} - failed to replay event ${event?._id}`
-        );
+        failure = error;
       }
+      ActiveLogger.error(
+        failure ?? "no answer",
+        `SPI UMID ${umidDoc?.umid?.$umid} - failed to replay event ${event?._id}`
+      );
     })
   );
-  ActiveLogger.warn(
-    `SPI UMID ${umidDoc?.umid?.$umid} - replayed ${events.length} event(s)`
-  );
+  if (replayed) {
+    ActiveLogger.warn(
+      `SPI UMID ${umidDoc?.umid?.$umid} - replayed ${replayed} event(s)`
+    );
+  }
 }
 
 /**
@@ -450,7 +549,8 @@ export async function walkUmidHistory(
     if (held && (ctx.continuePastHeld || ctx.justStored?.has(cursor))) {
       let local: any;
       try {
-        local = await ctx.store.get(`${cursor}:umid`);
+        local = await readHeld(ctx.store, `${cursor}:umid`);
+        if (!local) throw new Error("gone");
       } catch {
         return { recovered, stoppedAt: "held umid could not be read", complete: false, frontier: cursor };
       }
@@ -478,7 +578,8 @@ export async function walkUmidHistory(
     // Read the hop we just adopted to find the one before it.
     let doc: any;
     try {
-      doc = await ctx.store.get(`${cursor}:umid`);
+      doc = await readHeld(ctx.store, `${cursor}:umid`);
+      if (!doc) throw new Error("gone");
     } catch {
       return { recovered, stoppedAt: "adopted umid could not be read back", complete: false, frontier: cursor };
     }

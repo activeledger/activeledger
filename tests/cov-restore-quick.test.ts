@@ -104,6 +104,7 @@ describe("QuickRestore (cov)", () => {
     (Provider as any).eventDatabase = {
       post: async (e: any) => {
         events.push(e);
+        return { ok: true };
       },
     };
     (Provider as any).network = {
@@ -366,13 +367,13 @@ describe("QuickRestore (cov)", () => {
 
     it("walks a stream's chain back and fetches what is missing", async () => {
       store.set("U1:umid", umidDoc("U1"));
-      umidAnswers.U2 = [umidDoc("U2", "U1", { events: [{ _id: "ev" }] }), umidDoc("U2", "U1", { events: [{ _id: "ev" }] })];
+      umidAnswers.U2 = [umidDoc("U2", "U1", { events: [{ _id: "event:1-1,U2" }] }), umidDoc("U2", "U1", { events: [{ _id: "event:1-1,U2" }] })];
       opts.restore = { history: { hopDelayMs: 0 } };
       await history();
       expect(store.has("U2:umid")).to.equal(true);
       // The replayed event, and the umid's index row (write time), so the
       // restored node lists it in its umids as a node that committed it would
-      expect(events.filter((e: any) => !String(e._id).startsWith("umid:"))).to.deep.equal([{ _id: "ev" }]);
+      expect(events.filter((e: any) => !String(e._id).startsWith("umid:"))).to.deep.equal([{ _id: "event:1-1,U2" }]);
       expect(events.filter((e: any) => /^umid:\d+,U2$/.test(String(e._id)))).to.have.length(1);
       expect(has(/History pass: 1 stream\(s\)/)).to.equal(true);
       expect(has(/1 umid\(s\) recovered/)).to.equal(true);
@@ -487,7 +488,7 @@ describe("QuickRestore (cov)", () => {
     });
 
     it("lists at most three incomplete streams in the warning", async () => {
-      for (const n of ["a", "b", "c", "d"]) store.set(`${n}:stream`, { umid: "U" + n });
+      for (const n of ["a", "b", "c", "d"]) store.set(`${n}:stream`, { _id: `${n}:stream`, umid: "U" + n });
       await history(["a", "b", "c", "d"].map((n) => ({ stream: n, revision: "1" })));
       const w = logs.find((x) => /have a chain that could not be completed/.test(x.m))!;
       expect(w.m).to.match(/^4 stream\(s\)/);
@@ -691,14 +692,173 @@ describe("QuickRestore (cov)", () => {
     });
   });
 
+  describe("index rows the events database does not take", function () {
+    this.timeout(10000);
+    const umidId = (i: number) => `T${i}:umid`;
+    // Every retry wait is cut to nothing, whoever asks for it
+    const noWaits = () => ((global as any).setTimeout = (fn: Function, _ms?: number, ...a: any[]) => realSetTimeout(fn as any, 0, ...a));
+    const setup = (count: number) => {
+      noWaits();
+      opts["skip-history"] = true;
+      const list = Array.from({ length: count }, (_, i): [string, string] => [umidId(i), "1-a"]);
+      neighbours = { b: node("b", list, 50), c: node("c", list, 50) };
+      streamAnswers = (b) => two(doc(b.$stream, b.$rev, { events: [{ _id: `event:1-1,${b.$stream.replace(":umid", "")}` }] }));
+    };
+    const rowPosts = (answer: (n: number) => any) => {
+      const sent: string[] = [];
+      let n = 0;
+      (Provider as any).eventDatabase.post = async (e: any) => {
+        if (!String(e._id).startsWith("umid:")) return events.push(e), { ok: true };
+        sent.push(e._id);
+        return answer(++n);
+      };
+      return sent;
+    };
+
+    it("are counted at the end, and the restore ends with a failure", async () => {
+      setup(3);
+      // One row fails all four of its attempts
+      rowPosts((n) => (n <= 4 ? null : { ok: true }));
+      expect(await make().runQuickFullRestore()).to.equal(false);
+      expect(has(/^1 restored transaction\(s\) are missing from the node's transaction list/, "error")).to.equal(true);
+      expect(has(/stops writing to it/)).to.equal(false);
+      for (let i = 0; i < 3; i++) expect(store.has(umidId(i))).to.equal(true);
+    });
+
+    it("stop being tried after three in a row, while the ledger is still restored", async () => {
+      setup(8);
+      const sent = rowPosts(() => ({ ok: false, error: "disk" }));
+      expect(await make().runQuickFullRestore()).to.equal(false);
+      expect(new Set(sent.map((id) => id.split(",")[1])).size).to.equal(3);
+      expect(sent).to.have.length(12);
+      expect(events, "nothing more is written to that database").to.have.length(3);
+      expect(has(/^8 restored transaction\(s\) are missing/, "error")).to.equal(true);
+      // The first three were replayed; the other five were not tried
+      expect(has(/^5 contract event\(s\) .* were not saved/, "error")).to.equal(true);
+      for (let i = 0; i < 8; i++) expect(store.has(umidId(i))).to.equal(true);
+    });
+
+    it("carry on being tried when they do not fail in a row", async () => {
+      setup(8);
+      // Rows alternate: four failed attempts, then one that is taken
+      const sent = rowPosts((n) => (n % 5 ? null : { ok: true }));
+      expect(await make().runQuickFullRestore()).to.equal(false);
+      expect(new Set(sent.map((id) => id.split(",")[1])).size).to.equal(8);
+      expect(has(/^4 restored transaction\(s\) are missing/, "error")).to.equal(true);
+    });
+
+    it("are not reported when every row was written", async () => {
+      setup(3);
+      rowPosts(() => ({ ok: true }));
+      expect(await make().runQuickFullRestore()).to.equal(true);
+      expect(has(/are missing from/)).to.equal(false);
+    });
+
+    for (const [name, answer] of [["null", null], ["a store error", { ok: false, error: "disk" }]] as const) {
+      it(`contract events answered ${name} are counted at the end too, and the restore ends with a failure`, async () => {
+        setup(3);
+        (Provider as any).eventDatabase.post = async (e: any) => (e._id === "event:1-1,T1" ? answer : { ok: true });
+        expect(await make().runQuickFullRestore()).to.equal(false);
+        expect(has(/^1 contract event\(s\) .* were not saved/, "error")).to.equal(true);
+        expect(has(/transaction\(s\) are missing/)).to.equal(false);
+      });
+      it(`contract events answered ${name} in the history pass are counted`, async () => {
+        noWaits();
+        (Provider as any).eventDatabase.post = async (e: any) => (e._id === "event:1-1,H1" ? answer : { ok: true });
+        store.set("h1:stream", { _id: "h1:stream", umid: "H1" });
+        umidAnswers.H1 = two({ _id: "H1:umid", umid: { $umid: "H1" }, events: [{ _id: "event:1-1,H1" }], streams: { updated: [] } });
+        const restore = make();
+        await restore.restoreHistory([{ stream: "h1", revision: "1" }]);
+        expect(restore.eventsMissing).to.equal(1);
+        expect(restore.rowsMissing).to.equal(0);
+      });
+    }
+
+    it("are counted in the history pass too", async () => {
+      noWaits();
+      rowPosts(() => null);
+      store.set("h1:stream", { _id: "h1:stream", umid: "H1" });
+      umidAnswers.H1 = two({ _id: "H1:umid", umid: { $umid: "H1" }, streams: { updated: [] } });
+      const restore = make();
+      await restore.restoreHistory([{ stream: "h1", revision: "1" }]);
+      expect(restore.rowsMissing).to.equal(1);
+    });
+  });
+
+  describe("a store that does not answer", function () {
+    this.timeout(10000);
+    for (const [name, answer] of [["null", null], ["a store error", { ok: false, error: "disk" }]] as const) {
+      it(`a write answered ${name} that landed gets its index row and is not sent again`, async () => {
+        (Provider as any).database.bulkDocs = async (docs: any[], o: any) => (writes.push({ docs, opts: o }), store.set(docs[0]._id, docs[0]), answer);
+        await make().uploadData({ documents: [doc("A:umid", "1-a")], contracts: [] });
+        expect(writes).to.have.length(1);
+        expect(events.map((e: any) => String(e._id).split(",")[1])).to.deep.equal(["A"]);
+      });
+      it(`a held document whose first read is answered ${name} is not taken for missing`, async () => {
+        let reads = 0;
+        (Provider as any).database.get = async () => (++reads === 1 ? answer : doc("A:umid", "1-a"));
+        await make().uploadData({ documents: [doc("A:umid", "1-a")], contracts: [] });
+        expect(writes).to.deep.equal([]);
+        expect(events).to.deep.equal([]);
+      });
+      it(`a document whose every read is answered ${name} fails the restore, writing nothing`, async () => {
+        (Provider as any).database.get = async () => answer;
+        const err = await make().uploadData({ documents: [doc("A:umid", "1-a")], contracts: [] }).then(() => undefined, (e: any) => e);
+        expect(err.message).to.match(/A:umid could not be read/);
+        expect(writes).to.deep.equal([]);
+      });
+      it(`a stream whose meta is answered ${name} is reported by the history pass`, async () => {
+        (Provider as any).database.get = async () => answer;
+        await make().restoreHistory([{ stream: "h1", revision: "1" }]);
+        expect(has(/1 stream\(s\) have a chain that could not be completed, e.g. h1 /, "warn")).to.equal(true);
+      });
+    }
+  });
+
   describe("uploadData", () => {
     it("replays a umid's events before writing the umid document", async () => {
       const order: string[] = [];
-      (Provider as any).eventDatabase.post = async (e: any) => order.push("event:" + e._id);
+      (Provider as any).eventDatabase.post = async (e: any) => (order.push("event:" + String(e._id).replace(/^umid:\d+/, "umid:<ms>")), { ok: true });
       (Provider as any).database.bulkDocs = async (d: any[]) => (order.push("write:" + d[0]._id), { ok: true });
-      await make().uploadData({ documents: [{ _id: "U:umid", events: [{ _id: "e1" }] }], contracts: [] });
-      expect(order).to.deep.equal(["event:e1", "write:U:umid"]);
+      await make().uploadData({ documents: [{ _id: "U:umid", events: [{ _id: "event:1-1,U" }] }], contracts: [] });
+      expect(order).to.deep.equal(["event:event:1-1,U", "write:U:umid", "event:umid:<ms>,U"]);
     });
+    it("writes one index row, keyed by write time, for each umid document it adds", async () => {
+      const before = Date.now();
+      await make().uploadData({ documents: [doc("A:umid", "1-a"), doc("s", "1-s"), doc("s:stream", "1-m"), doc("B:umid", "1-b")], contracts: [] });
+      const ids = events.map((e: any) => String(e._id));
+      expect(ids.map((id) => id.split(",")[1]).sort()).to.deep.equal(["A", "B"]);
+      for (const id of ids) expect(Number(/^umid:(\d+),/.exec(id)![1])).to.be.within(before, Date.now());
+    });
+    it("writes no index row for a umid document it already holds, at the same revision or another", async () => {
+      store.set("A:umid", doc("A:umid", "1-a"));
+      store.set("B:umid", doc("B:umid", "1-old"));
+      await make().uploadData({ documents: [doc("A:umid", "1-a"), doc("B:umid", "1-b")], contracts: [] });
+      expect(events).to.deep.equal([]);
+    });
+    it("writes no index row when the umid document could not be written", async () => {
+      (Provider as any).database.bulkDocs = async () => ({ ok: false });
+      await make().uploadData({ documents: [doc("A:umid", "1-a")], contracts: [] }).catch(() => undefined);
+      expect(events).to.deep.equal([]);
+    });
+    for (const [name, answer] of [["null", null], ["a store error", { ok: false, error: "disk" }]] as const) {
+      it(`posts the index row again under the same id when the store answers ${name}`, async () => {
+        const sent: string[] = [];
+        (Provider as any).eventDatabase.post = async (e: any) => (sent.push(e._id), sent.length < 2 ? answer : { ok: true });
+        await make().uploadData({ documents: [doc("A:umid", "1-a")], contracts: [] });
+        expect(sent).to.have.length(2);
+        expect(sent[0]).to.equal(sent[1]);
+      });
+      it(`the history pass waits for an index row the store answered ${name} for`, async () => {
+        const sent: string[] = [];
+        (Provider as any).eventDatabase.post = async (e: any) => (sent.push(e._id), sent.length < 2 ? answer : { ok: true });
+        store.set("h1:stream", { _id: "h1:stream", umid: "H1" });
+        umidAnswers.H1 = two({ _id: "H1:umid", umid: { $umid: "H1" }, streams: { updated: [] } });
+        await make().restoreHistory([{ stream: "h1", revision: "1" }]);
+        expect(sent).to.have.length(2);
+        expect(sent[0]).to.equal(sent[1]);
+      });
+    }
     it("does not replay events for documents that are not umids", async () => {
       await make().uploadData({ documents: [{ _id: "s", events: [{ _id: "e1" }] }], contracts: [] });
       expect(events).to.deep.equal([]);

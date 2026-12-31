@@ -11,7 +11,7 @@ describe("Restore Helper - replayEvents (Activerestore)", () => {
     (Provider as any).eventDatabase = {
       post: async (doc: any) => {
         posted.push(doc);
-        return doc;
+        return { ok: true };
       },
     };
   });
@@ -59,7 +59,7 @@ describe("Restore Helper - replayEvents (Activerestore)", () => {
         if (doc._id === "event:2,abc123") {
           throw new Error("simulated write failure");
         }
-        return doc;
+        return { ok: true };
       },
     };
 

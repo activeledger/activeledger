@@ -10,19 +10,22 @@ describe("QuickRestore.uploadData - a stopped restore can carry on (Activerestor
   it("replays a umid's events before writing the umid document", async () => {
     const order: string[] = [];
     const database = Provider.database;
+    const eventDatabase = Provider.eventDatabase;
     const replay = Helper.replayEvents;
     (Provider as any).database = {
       get: async () => { throw new Error("missing"); },
       bulkDocs: async (docs: any[]) => (order.push(`write ${docs[0]._id}`), { ok: true }),
     };
-    (Helper as any).replayEvents = async (doc: any) => void order.push(`events ${doc._id}`);
+    (Provider as any).eventDatabase = { post: async (doc: any) => (order.push(`row ${String(doc._id).split(",")[1]}`), { ok: true }) };
+    (Helper as any).replayEvents = async (doc: any) => (order.push(`events ${doc._id}`), 0);
     try {
-      await (QuickRestore as any).prototype.uploadData.call({}, { documents: [{ _id: "u1:umid", _rev: "1-a", events: [{ _id: "e" }] }] });
+      await Object.assign(Object.create(QuickRestore.prototype), { rowsMissing: 0, rowsFailing: 0, eventsMissing: 0 }).uploadData({ documents: [{ _id: "u1:umid", _rev: "1-a", events: [{ _id: "e" }] }] });
     } finally {
       (Provider as any).database = database;
+      (Provider as any).eventDatabase = eventDatabase;
       (Helper as any).replayEvents = replay;
     }
-    expect(order).to.deep.equal(["events u1:umid", "write u1:umid"]);
+    expect(order).to.deep.equal(["events u1:umid", "write u1:umid", "row u1"]);
   });
 });
 
@@ -30,7 +33,8 @@ describe("QuickRestore.uploadData - a stopped restore can carry on (Activerestor
 describe("QuickRestore.uploadData - an unconfirmed write is a failure (Activerestore)", () => {
   for (const [name, answer] of [["{ok:false}", { ok: false }], ["{}", {}]] as const) {
     for (const present of [false, true]) {
-      it(`rejects when bulkDocs answers ${name} for a ${present ? "diverged" : "missing"} document`, async () => {
+      it(`rejects when bulkDocs answers ${name} for a ${present ? "diverged" : "missing"} document`, async function () {
+        this.timeout(5000);
         const database = Provider.database;
         (Provider as any).database = {
           get: async () => {

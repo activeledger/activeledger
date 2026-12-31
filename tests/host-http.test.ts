@@ -1318,7 +1318,7 @@ describe("Host HTTP listener (Activeledger)", () => {
         expect(counted("m-c3", { me: { vote: true, commit: false, error: "Failed Commit Transaction" } })).to.deep.equal([0, 1, 0]);
         // Another node's error is not this node's result
         expect(counted("m-c4", { me: { vote: true, commit: true }, other: { vote: false, commit: false, error: "x" } })).to.deep.equal([1, 0, 0]);
-        // The first answer to an $instant transaction: voted, not committed yet
+        // Voted, with no result yet
         expect(counted("m-c5", { me: { vote: true, commit: false } })).to.deep.equal([0, 0, 0]);
       } finally {
         host.reference = realReference;
@@ -1348,7 +1348,7 @@ describe("Host HTTP listener (Activeledger)", () => {
         expect(counted("m-t2", committed, committed)).to.deep.equal([1, 0]);
         // The first result stands
         expect(counted("m-t3", committed, { ...committed, error: "after the write" })).to.deep.equal([1, 0]);
-        // The first answer to an $instant transaction is not a result
+        // A vote alone is not a result
         expect(counted("m-t4", { vote: true, commit: false }, committed)).to.deep.equal([1, 0]);
         expect(counted("m-t5", { vote: true, commit: false }, refused)).to.deep.equal([0, 1]);
         // Also when only this node's answer is kept by then

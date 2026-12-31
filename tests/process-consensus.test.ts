@@ -200,11 +200,23 @@ describe("Process - consensus bookkeeping (Activeprotocol)", () => {
     });
 
     it("answers an instant transaction right away and then continues as a normal one", () => {
-      const { f, vm } = voted({}, { $instant: true, $broadcast: true });
+      const { f, vm, commits } = voted({}, { $instant: true, $broadcast: true });
+      f.entry.$origin = f.proc.reference;
 
       f.proc.postVote(vm);
 
-      expect(f.events[0]).to.deep.equal({ event: "commited", payload: { instant: true } });
+      expect(f.events.map((e) => e.event)).to.deep.equal(["answered", "broadcast"]);
+      expect(commits).to.have.length(1);
+      expect(f.entry.$instant).to.equal(false);
+    });
+
+    it("answers an instant transaction on its entry node only", () => {
+      const { f, vm, commits } = voted({}, { $instant: true, $broadcast: true, $origin: "another" });
+
+      f.proc.postVote(vm);
+
+      expect(f.events.map((e) => e.event)).to.deep.equal(["broadcast"]);
+      expect(commits).to.have.length(1);
       expect(f.entry.$instant).to.equal(false);
     });
 
@@ -213,7 +225,7 @@ describe("Process - consensus bookkeeping (Activeprotocol)", () => {
 
       f.proc.postVote(vm, { code: 1000, reason: "no" });
 
-      expect(f.events.some((e) => e.event === "commited")).to.equal(false);
+      expect(f.events.some((e) => e.event === "commited" || e.event === "answered")).to.equal(false);
       expect(f.entry.$instant).to.equal(true);
     });
 
