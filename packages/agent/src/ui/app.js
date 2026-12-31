@@ -90,6 +90,10 @@ document.addEventListener("click", (e) => {
   if (b) copyText(b.dataset.copy, b);
 });
 
+/** What a request says when nothing answers at all, in place of the browser's own words */
+const UNREACHABLE = "The dashboard agent cannot be reached. Check that this device is online, that activeagent is running on the node's machine, and that any SSH tunnel or VPN you use is open.";
+const agentFetch = (path, init) => fetch(path, init).catch((e) => { throw e?.name === "TypeError" ? new Error(UNREACHABLE) : e; });
+
 // ---- the key, in IndexedDB
 const db = () => new Promise((resolve, reject) => {
   const r = indexedDB.open("activeagent", 1);
@@ -117,7 +121,7 @@ let agentId = "";
 let agentWarning = "";
 let pendingAgentId = "";
 const hello = async () => {
-  const res = await fetch("/o/hello", { cache: "no-store" });
+  const res = await agentFetch("/o/hello", { cache: "no-store" });
   const id = res.headers.get("x-agent-id") || "";
   if (!/^[0-9a-f]{32,128}$/.test(id)) throw new Error("The agent did not give its id.");
   const last = await idb("readonly", (s) => s.get("lastAgentId")).catch(() => undefined);
@@ -171,14 +175,14 @@ const activityHeaders = () => {
 };
 // The response itself, so a caller can read a stream (EventSource cannot send these headers)
 const signedFetch = async (path, signal, retry = true) => {
-  if (sessionMode) return fetch(path, { cache: "no-store", credentials: "same-origin", signal, headers: activityHeaders() });
+  if (sessionMode) return agentFetch(path, { cache: "no-store", credentials: "same-origin", signal, headers: activityHeaders() });
   // One timestamp per request: the agent accepts each key:timestamp once
   const ts = Math.max(Date.now() + skew, lastTs + 1);
   lastTs = ts;
   const fields = [owner.hash, String(ts), "GET", location.host.toLowerCase(), path, await sha256hex(""), agentId];
   const text = ["bound-request-v2", ...fields.map((f) => `${enc.encode(f).length}:${f}`)].join("\n");
   const sig = b64(await crypto.subtle.sign({ name: "Ed25519" }, owner.privateKey, enc.encode(text)));
-  const res = await fetch(path, {
+  const res = await agentFetch(path, {
     headers: {
       "x-owner-key": owner.hash,
       "x-owner-timestamp": String(ts),
@@ -217,22 +221,24 @@ const kv = (rows) => rows.map(([k, v, tone]) => `<dt>${esc(k)}</dt><dd${tone ? `
 const fieldText = (v) => {
   if (v === null || v === undefined) return "–";
   if (Array.isArray(v)) return v.length ? v.join(", ") : "none";
-  if (typeof v === "object") return Object.entries(v).map(([k, x]) => `${k}: ${x}`).join(", ");
+  if (typeof v === "object") return Object.entries(v).map(([k, x]) => `${k}: ${x}`).join(", ") || "none";
   return String(v);
 };
 
 /** When the node's status was last read, and what it said */
 let statusAt = 0;
 let statusText = "";
-/** The status line and the header's tag, on every tab. Green only when the node is stable and has enough nodes home */
+/** The status line and the header's tag, on every tab. Green only when the node is stable, has enough nodes home, and is connected to those */
 const renderHeader = (s) => {
   if (typeof s?.up !== "boolean") return showStale();
   statusAt = Date.now();
   statusText = s.sentence || "No status.";
   $("sentence").textContent = statusText;
-  $("sentence").className = `strip ${!s.up ? "bad" : s.quorum?.reached === false ? "warn" : ""}`;
+  // Marked home, with no P2P connection: the count of nodes home may be too high
+  const sure = s.quorum?.reached !== false && !s.homeUnconnected;
+  $("sentence").className = `strip ${!s.up ? "bad" : sure ? "" : "warn"}`;
   $("pill").textContent = s.up ? `Up · ${s.statusName}` : "Down";
-  $("pill").className = `tag ${s.up ? (s.status === 4 && s.quorum?.reached !== false ? "ok" : "warn") : "bad"}`;
+  $("pill").className = `tag ${s.up ? (s.status === 4 && sure ? "ok" : "warn") : "bad"}`;
 };
 /** The status could not be read: says how old the one shown is */
 const showStale = () => {
@@ -259,7 +265,7 @@ const render = (d) => {
 
   // What says whether the node is well; the rest is in the list under them. Coloured only when it needs attention
   $("tiles").innerHTML = [
-    tile("Nodes home", q.configured ? `${q.home} of ${q.configured}` : "–", q.needed ? `${q.needed} needed for consensus` : "", q.reached === false ? "bad" : q.home < q.configured ? "warn" : ""),
+    tile("Nodes home", q.configured ? `${q.home} of ${q.configured}` : "–", [s.homeUnconnected && `${s.homeUnconnected} without a P2P connection`, q.needed && `${q.needed} needed for consensus`].filter(Boolean).join("; "), q.reached === false ? "bad" : q.home < q.configured || s.homeUnconnected ? "warn" : ""),
     tile("Last hour", c ? `${c.lastHour.committed} ok` : "–", c ? `${c.lastHour.failed ? `${c.lastHour.failed} failed, ` : ""}${c.lastHour.refused === undefined ? "Refused ones are not counted by this node's version" : `${c.lastHour.refused} refused by this node`}` : "No counters from the node", c && c.lastHour.failed ? "warn" : ""),
     tile("Disk free", r.disk ? bytes(r.disk.freeBytes) : "–", r.disk ? `of ${bytes(r.disk.totalBytes)}` : "", diskFree !== null && diskFree < 0.1 ? "bad" : ""),
     tile("Log errors", logs.source === "file" ? err : "–", logs.source === "file" ? `${logs.byLevel?.WARN || 0} warnings` : "No log file set", err ? "bad" : ""),
@@ -279,7 +285,7 @@ const render = (d) => {
 
   const conn = [...(d.connections?.neighbours || [])].sort((a, b) => !!b.self - !!a.self);
   $("conn").innerHTML = conn.length
-    ? conn.map((n) => `<tr>${td("Node", nodeText(n))}${td("State", `<span class="${n.isHome ? "ok" : "bad"}">${n.isHome ? "Home" : esc(n.state || "Away")}</span>${n.reason ? ` <span class="muted">(${esc(n.reason)})</span>` : ""}`)}${td("Version", `${esc(n.version || "–")}${n.build ? ` <span class="muted">${esc(n.build)}</span>` : ""}`)}${td("P2P", esc(n.p2p || "–"))}</tr>`).join("")
+    ? conn.map((n) => `<tr>${td("Node", nodeText(n))}${td("State", `<span class="${n.isHome ? "ok" : "bad"}">${n.isHome ? "Home" : esc(n.state || "Away")}</span>${n.reason ? ` <span class="muted">(${esc(n.reason)})</span>` : ""}`)}${td("Version", `${esc(n.version || "–")}${n.build ? ` <span class="muted">${esc(n.build)}</span>` : ""}`)}${td("P2P", esc(n.p2p || "–"), n.isHome && !n.self && n.p2p === "disconnected" ? "warn" : "")}</tr>`).join("")
     : `<tr><td colspan="4" class="muted">No neighbours reported.</td></tr>`;
 
   const st = d.store || {};
@@ -584,7 +590,7 @@ $("make-key").addEventListener("click", async () => {
   try {
     $("key-err").hidden = true;
     await makeKey();
-    showKey();
+    showSetup();
   } catch (e) {
     $("key-err").hidden = false;
     $("key-err").textContent = `This browser cannot make an Ed25519 key (${e.message || e}). Use a current browser over https or on this machine.`;
@@ -600,8 +606,16 @@ document.addEventListener("click", (e) => {
   }, 0);
 });
 $("copy-pem").addEventListener("click", () => copyText(owner.pem, $("copy-pem")));
-const refreshFailed = (e) => ($("tabs").hidden ? ($("sentence").textContent = String(e.message || e)) : showStale());
-$("refresh").addEventListener("click", () => refresh().catch(refreshFailed));
+const refreshFailed = (e) => {
+  if (!$("tabs").hidden) return showStale();
+  $("sentence").textContent = String(e.message || e);
+  $("sentence").className = "strip bad";
+};
+$("refresh").addEventListener("click", () => {
+  refresh().catch(refreshFailed);
+  // The page of rows open now; without one yet, the refresh opens the Explorer
+  if (view === "explorer" && !$("tabs").hidden && ex.dbs) exLoad();
+});
 
 // After every page script has run (login.js and views.js follow this one)
 document.addEventListener("DOMContentLoaded", () => refresh().catch(refreshFailed));

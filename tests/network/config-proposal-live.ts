@@ -269,20 +269,14 @@ async function main(): Promise<boolean> {
     if (!check(await until(async () => (await call("/o/neighbours")).status === 401, 20000), "activeagent start is up, and refuses who is not signed in")) throw new Error(fs.readFileSync(path.join(harness.root, "agent.log"), "utf8"));
 
     await enrol("ann", "claim", { secret }, "Ann");
-    check((await call("/o/neighbours", "ann")).status === 403, "the owner who claimed the node has no config role yet");
     const invite = await approve("ann", { action: "owner.invite", target: "Raj", params: { roles: ["config", "approve"] } });
     const { inviteCode } = (await ask("/o/approve/apply", "ann", { id: invite.id })).body;
     await enrol("raj", "invite", { code: inviteCode });
     const confirmed = activeagent("owner-confirm", "Raj", "--config", agentConfig);
     if (!check(confirmed.code === 0, "activeagent owner-confirm: Raj counts as his own person")) report.info(confirmed.text);
 
-    const roles = (await ask("/o/owners", "ann")).body.owners.find((o: any) => o.keyHash === people.ann.keyHash).roles;
-    const grant = await approve("ann", { action: "owner.roles", target: "Ann", params: { keyHash: people.ann.keyHash, roles: [...roles, "config"] } });
-    report.info(`owner.roles can be run from ${grant.applyAfter}`);
-    await sleep(Math.max(0, Date.parse(grant.applyAfter) - Date.now()) + 500);
-    await ask("/o/approve/apply", "ann", { id: grant.id });
     const seen = (await ask("/o/neighbours", "ann")).body;
-    check(seen.neighbours.length === 3 && seen.quorum.needed === 2, "Ann has the config role, and sees three nodes, two votes needed");
+    check(seen.neighbours.length === 3 && seen.quorum.needed === 2, "the owner who claimed the node has the config role, and sees three nodes, two votes needed");
 
     report.phase("Who may approve is pinned on the host");
     const unpinned = onHost(["pending"]);

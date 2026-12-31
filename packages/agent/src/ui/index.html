@@ -67,7 +67,7 @@
     <div id="claim-box" hidden>
       <p>This node has no owner yet. Enter the claim code from the install step and a name for this device, then create a passkey. The code works once; after it, new owners are added by an owner's approval.</p>
       <label class="field" for="claim-secret">Claim code</label>
-      <input id="claim-secret" class="input full" type="password" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <input id="claim-secret" class="input full" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX">
       <label class="field" for="claim-label">Name for this device</label>
       <input id="claim-label" class="input full" type="text" autocomplete="off" placeholder="for example: my iPad" maxlength="64">
       <div class="row"><button type="button" class="btn wide" id="claim-go">Create passkey and claim this node</button></div>
@@ -170,7 +170,7 @@
     </div>
     <p class="muted small" id="ex-note" role="status"></p>
     <div class="card"><div class="scroll"><table class="stack"><thead><tr><th scope="col">Id</th><th scope="col">Revision</th><th scope="col">Fields</th></tr></thead><tbody id="ex-rows"></tbody></table></div></div>
-    <div class="row"><button type="button" class="btn ghost" id="ex-prev">Previous</button><button type="button" class="btn ghost" id="ex-next">Next</button></div>
+    <div class="row"><button type="button" class="btn ghost" id="ex-prev" disabled>Previous</button><button type="button" class="btn ghost" id="ex-next" disabled>Next</button></div>
   </section>
 
   <section id="updates" hidden aria-labelledby="up-h">
@@ -235,6 +235,7 @@
       <p class="muted small">Changed in the same way, and used after the node restarts.</p>
       <div id="nb-settings"></div>
       <div class="row"><button type="button" class="btn ghost" id="nb-settings-go">Propose and approve</button></div>
+      <p id="nb-settings-msg" role="status" class="muted"></p>
     </section>
     </div>
     <section class="card pad" id="entry-card" aria-labelledby="entry-h">
@@ -300,7 +301,7 @@
       </div>
       <h3>Invites</h3>
       <ul class="apprs" id="invites" aria-live="polite"></ul>
-      <div class="sub" id="inv-out" hidden role="status">
+      <div class="sub" id="inv-out" hidden role="status" tabindex="-1">
         <h3>Invite code</h3>
         <p class="small">Shown once: copy it now and give it to the new owner by a channel you trust. <span id="inv-when"></span></p>
         <p class="field">Link</p>
@@ -312,7 +313,8 @@
       <details class="more" id="invite-new">
         <summary>Invite an owner</summary>
         <label class="field" for="inv-label">Name for the new owner's device</label>
-        <input id="inv-label" class="input full" type="text" autocomplete="off" maxlength="64" placeholder="for example: Sam's phone">
+        <input id="inv-label" class="input full" type="text" autocomplete="off" maxlength="64" aria-describedby="inv-label-err" placeholder="for example: Sam's phone">
+        <p id="inv-label-err" class="err small" role="alert" hidden></p>
         <fieldset class="roles"><legend class="field">Roles (View is always given)</legend><div id="inv-roles"></div></fieldset>
         <label class="field" for="inv-hours">Valid for</label>
         <select id="inv-hours" class="input"><option value="1">1 hour</option><option value="4">4 hours</option><option value="8" selected>8 hours</option><option value="24">24 hours</option></select>
@@ -331,12 +333,16 @@
 <dialog class="modal" id="approve" aria-labelledby="approve-h">
   <p class="sr copy-msg" role="status"></p>
   <h2 id="approve-h">Approve</h2>
-  <dl class="kv" id="approve-what"></dl>
-  <div class="diff" id="approve-diff" hidden></div>
-  <dl class="kv" id="approve-notes"></dl>
-  <p class="muted small">Your passkey confirms this one action, on this node, with this target and hash. The approval works once and expires in <span id="approve-life">5 minutes</span>.</p>
-  <p id="approve-msg" role="status" class="muted"></p>
-  <div class="row end"><button type="button" class="btn ghost" id="approve-cancel">Cancel</button><button type="button" class="btn ghost" id="approve-leave" hidden>Leave for another owner</button><button type="button" class="btn" id="approve-go">Approve with passkey</button></div>
+  <div class="modal-body">
+    <dl class="kv" id="approve-what"></dl>
+    <div class="diff" id="approve-diff" hidden></div>
+    <dl class="kv" id="approve-notes"></dl>
+    <p class="muted small">Your passkey confirms this one action, on this node, with this target and hash. The approval works once and expires in <span id="approve-life">5 minutes</span>.</p>
+  </div>
+  <div class="modal-foot">
+    <p id="approve-msg" role="status" class="muted"></p>
+    <div class="row end"><button type="button" class="btn ghost" id="approve-cancel">Cancel</button><button type="button" class="btn ghost" id="approve-leave" hidden>Leave for another owner</button><button type="button" class="btn" id="approve-go">Approve with passkey</button></div>
+  </div>
 </dialog>
 <dialog class="drawer" id="drawer" aria-labelledby="drawer-h">
   <p class="sr copy-msg" role="status"></p>

@@ -135,7 +135,11 @@ function updatesSchedule(ms) {
   up.timer = setTimeout(() => updatesRefresh().catch(() => updatesSchedule(10000)), ms);
 }
 function updatesOpen() {
-  updatesRefresh().catch((e) => ($("up-msg").textContent = String(e.message || e)));
+  updatesRefresh().catch((e) => {
+    $("up-log-card").hidden = $("up-intro").hidden = true;
+    $("up-list").innerHTML = `<p class="err">${esc(e.message || e)}</p>`;
+    updatesSchedule(10000);
+  });
   // Opened from a release link: check its checksum before anything is approved, once
   if (!up.linkTried && linkHash(location.href)) {
     up.linkTried = true;

@@ -60,6 +60,23 @@ describe("Dashboard layout and messages", () => {
     expect(css).to.match(/\.tabs button \{[^}]*min-height: 44px/);
   });
 
+  it("keeps the status and the buttons of the Approve dialog outside the part that scrolls", () => {
+    const dialog = html.slice(html.indexOf('id="approve"'), html.indexOf("</dialog>"));
+    const body = dialog.slice(dialog.indexOf('class="modal-body"'), dialog.indexOf('class="modal-foot"'));
+    expect(body).to.include('id="approve-what"').and.include('id="approve-notes"').and.not.include('id="approve-msg"');
+    expect(dialog.slice(dialog.indexOf('class="modal-foot"'))).to.include('id="approve-msg"').and.include('id="approve-cancel"');
+    expect(css).to.match(/\.modal-body \{[^}]*overflow-y: auto/).and.match(/\.modal-foot \{ flex: none/);
+  });
+
+  it("hides what is marked hidden, keeps scrolled-to parts clear of the header, and follows the theme in form controls", () => {
+    expect(css).to.include("[hidden] { display: none !important; }").and.match(/html \{ scroll-padding: 76px/);
+    const wizard = fs.readFileSync(path.join(__dirname, "../docs/guide/dashboard/wizard/index.html"), "utf8");
+    for (const page of [css, wizard]) {
+      expect(page).to.match(/:root \{\s*color-scheme: light; accent-color: var\(--accent\)/);
+      expect(page.match(/color-scheme: dark;/g)).to.have.length(2);
+    }
+  });
+
   it("on a phone keeps a node's buttons on one line, and the approve button's text", () => {
     const phone = css.slice(css.lastIndexOf("@media (max-width: 700px)"));
     expect(phone).to.match(/#nb-rows td:last-child \{ display: block; \}/).and.match(/#approve-cancel, #approve-go \{ flex: 1 0 auto; \}/);
@@ -224,6 +241,26 @@ describe("Dashboard layout and messages", () => {
       expect(ctx.$("pill").textContent).to.equal("Up · stable");
     });
 
+    it("is amber when a node marked home has no P2P connection, on the tile and in Connections too", async () => {
+      const status = { ...up, homeUnconnected: 2, quorum: { home: 4, configured: 4, needed: 3, reached: true } };
+      const { ctx } = app(() => ({ status: 200, body: status }));
+      await ctx.poll();
+      expect([ctx.$("pill").className, ctx.$("sentence").className]).to.deep.equal(["tag warn", "strip warn"]);
+      ctx.render({ status, connections: { neighbours: [{ reference: "a", isHome: true, p2p: "disconnected" }] }, logs: { source: "file", byLevel: {}, byCode: {}, patterns: { stuck: 0 } } });
+      expect(ctx.$("tiles").innerHTML).to.include('class="tile warn"').and.include("2 without a P2P connection; 3 needed for consensus");
+      expect(ctx.$("logs").innerHTML).to.include("<dt>Watched messages</dt><dd>none</dd>");
+    });
+
+    it("says what to check when the agent cannot be reached at the first load", async () => {
+      const { ctx } = app(() => { throw new TypeError("Failed to fetch"); });
+      ctx.$("tabs").hidden = true;
+      Object.assign(ctx, { authState: async () => { throw new Error("x"); }, idb: async () => undefined });
+      vm.runInContext("sessionMode = false", ctx);
+      let said = "";
+      await ctx.refresh().catch((e: any) => (said = e.message));
+      expect(said).to.match(/^The dashboard agent cannot be reached\. Check /);
+    });
+
     it("is amber without a quorum, and says how old the status is when it cannot be read", async () => {
       let status = 200;
       const { ctx } = app(() => ({ status, body: status === 200 ? { ...up, quorum: { reached: false } } : { error: "x" } }));
@@ -269,7 +306,7 @@ describe("Dashboard layout and messages", () => {
       const urls: string[] = [];
       const history = { pushState: (_a: any, _b: any, u: string) => urls.push(`push ${u}`), replaceState: (_a: any, _b: any, u: string) => urls.push(`replace ${u}`) };
       const views = (hash: string, link: string | null = null) => {
-        const { ctx } = run("views.js", { history, linkHash: () => link, up: {}, location: { href: "", hash, pathname: "/", search: "" }, view: undefined, neighboursOpen: () => undefined, neighboursClose: () => undefined });
+        const { ctx } = run("views.js", { scrollTo: () => undefined, history, linkHash: () => link, up: {}, location: { href: "", hash, pathname: "/", search: "" }, view: undefined, neighboursOpen: () => undefined, neighboursClose: () => undefined });
         return (code: string) => vm.runInContext(code, ctx);
       };
       const at = views("#updates");
@@ -500,6 +537,25 @@ describe("Dashboard layout and messages", () => {
       await vm.runInContext("exOpen()", ctx);
       expect(els["ex-db"].hidden).to.equal(true);
       expect(els["ex-note"].textContent).to.equal(`The store cannot be read. The store at 127.0.0.1:5259 refused the agent's connection (ECONNREFUSED). set "storage": { "mode": "node" }`);
+    });
+
+    it("says in the Explorer and on Updates that the agent cannot be reached, with nothing left to press", async () => {
+      const signedGet = async () => { throw new Error("The dashboard agent cannot be reached. Check this."); };
+      const { ctx, els } = views({ view: "explorer", signedGet });
+      await vm.runInContext("exOpen()", ctx);
+      expect(els["ex-note"].textContent).to.equal("The dashboard agent cannot be reached. Check this.");
+      expect([els["ex-prev"].disabled, els["ex-next"].disabled]).to.deep.equal([true, true]);
+      els["ex-prev"].disabled = els["ex-next"].disabled = false;
+      await vm.runInContext('ex.db = "activeledger"; exLoad()', ctx);
+      expect(els["ex-rows"].innerHTML).to.include("cannot be reached");
+      expect([els["ex-prev"].disabled, els["ex-next"].disabled]).to.deep.equal([true, true]);
+      const updates = run("updates.js", { signedGet, linkHash: () => null });
+      updates.els.tabs = { hidden: false };
+      vm.runInContext("up.linkTried = true; updatesOpen()", updates.ctx);
+      await new Promise((r) => setTimeout(r, 5));
+      expect(updates.els["up-list"].innerHTML).to.include("cannot be reached");
+      expect(updates.els["up-log-card"].hidden).to.equal(true);
+      expect(updates.timers).to.deep.equal([10000]);
     });
   });
 });

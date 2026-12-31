@@ -24,16 +24,18 @@ const roleNames = (roles) => (roles || []).map((r) => (ROLE_TEXT[r] || [r])[0]).
 /** The actions in words */
 const ACTION_TEXT = { "owner.invite": "Invite owner", "owner.remove": "Remove owner", "owner.roles": "Change roles", update: "Update", rollback: "Return to the previous release", "config.change": "Change neighbours or settings", "test-noop": "Test approval" };
 const actionText = (action) => ACTION_TEXT[action] || action;
+/** What running an approved action did */
+const doneText = (action, target) => ({ "owner.roles": `${target}: roles changed.`, "owner.remove": `${target}: removed as an owner.`, "test-noop": "Test approval run: nothing was changed." })[action] || `${actionText(action)}: done.`;
 const actionRole = (action) => ACTION_ROLE[action] || "approve";
 
 const postJson = async (path, body, signal) => {
-  const res = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body || {}), credentials: "same-origin", cache: "no-store", signal });
+  const res = await agentFetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body || {}), credentials: "same-origin", cache: "no-store", signal });
   return { status: res.status, body: await res.json().catch(() => ({})) };
 };
 
 /** The agent's sign-in state: passkeys on, claim open, signed in (and as whom) */
 const authState = async () => {
-  const res = await fetch("/o/auth/state", { cache: "no-store", credentials: "same-origin", headers: activityHeaders() });
+  const res = await agentFetch("/o/auth/state", { cache: "no-store", credentials: "same-origin", headers: activityHeaders() });
   if (!res.ok) return null;
   authInfo = await res.json();
   return authInfo;
@@ -67,7 +69,8 @@ const waiting = (on, text) => {
 };
 
 const loginMsg = (text, bad) => {
-  $("pk-msg").textContent = text || "";
+  // The agent's errors are phrases: shown as a sentence
+  $("pk-msg").textContent = text ? `${text[0].toUpperCase()}${text.slice(1)}${/[.!?]$/.test(text) ? "" : "."}` : "";
   $("pk-msg").className = bad ? "err" : "muted";
 };
 
@@ -347,7 +350,7 @@ const refreshApprovals = async () => {
         const ready = canRun(a);
         const buttons = !sessionMode ? "" : [
           a.state === "pending" && !mine && hasRole("approve") && (a.action !== "config.change" || hasRole("config")) ? `<button type="button" class="btn small" data-approve-id="${esc(a.id)}">Approve</button>` : "",
-          ready && a.action !== "config.change" && hasRole(actionRole(a.action)) ? `<button type="button" class="btn small" data-apply-id="${esc(a.id)}" data-apply-action="${esc(a.action)}">Run now</button>` : "",
+          ready && a.action !== "config.change" && hasRole(actionRole(a.action)) ? `<button type="button" class="btn small" data-apply-id="${esc(a.id)}" data-apply-action="${esc(a.action)}" data-apply-target="${esc(a.target)}">Run now</button>` : "",
           hasRole("approve") || hasRole(actionRole(a.action)) ? `<button type="button" class="btn ghost small" data-cancel-id="${esc(a.id)}">Cancel</button>` : "",
         ].join("");
         const from = new Date(a.applyAfter);
@@ -386,9 +389,9 @@ document.addEventListener("click", async (e) => {
       showView("owners");
       showInvite(r.body.inviteCode, r.body.inviteExpiresAt);
     }
-    $("approvals-msg").textContent = ok ? (r.body.inviteCode ? "Invite made: its code is on the Owners tab, shown once." : viaUpdater ? "Started: see the Updates tab." : apply ? "Done." : cancelled) : r.body.error;
+    $("approvals-msg").textContent = ok ? (r.body.inviteCode ? "Invite made: its code is on the Owners tab, shown once." : viaUpdater ? "Started: see the Updates tab." : apply ? doneText(apply.dataset.applyAction, apply.dataset.applyTarget) : cancelled) : r.body.error;
     approvalsSaid = true;
-    if (ok && apply) refreshOwners().catch(() => {});
+    if (ok && apply) refreshOwners().then(() => r.body.inviteCode && inviteInView()).catch(() => {});
   }
   refreshApprovals().catch(() => {});
 });

@@ -31,7 +31,7 @@ const page = (data: any, answers: Record<string, any> = {}) => {
   };
   vm.createContext(ctx);
   const app = fs.readFileSync(path.join(UI, "app.js"), "utf8");
-  vm.runInContext(["const esc", "const short", "const td"].map((n) => app.split("\n").find((l) => l.startsWith(n))).join("\n") + "\nglobalThis.esc = esc; globalThis.short = short; globalThis.td = td;", ctx);
+  vm.runInContext(["const esc", "const short", "const td", "const UNREACHABLE", "const agentFetch"].map((n) => app.split("\n").find((l) => l.startsWith(n))).join("\n") + "\nglobalThis.esc = esc; globalThis.short = short; globalThis.td = td; globalThis.agentFetch = agentFetch;", ctx);
   vm.runInContext(fs.readFileSync(path.join(UI, "login.js"), "utf8") + "\n" + fs.readFileSync(path.join(UI, "neighbours.js"), "utf8").replace('"use strict";', "") +
     `\nglobalThis.t = { nbRefresh, readEntry, formOps, applyCommand, neighboursClear, approveChange, refreshApprovals, proposeOps, openForm, set: (o) => { if (o.info) authInfo = o.info; } };`, ctx);
   ctx.t.set({ info: { session: { keyHash: "me", roles: ["read", "config", "approve"] } } });

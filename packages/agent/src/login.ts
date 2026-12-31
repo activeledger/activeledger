@@ -834,10 +834,15 @@ export class OwnerLogin {
     };
   }
 
-  /** The claim secret matches the configured hash and the claim is still open */
+  /**
+   * The claim secret matches the configured hash and the claim is still open. The install wizard's code (six groups of
+   * four from its alphabet) may be typed in lower case, or without its dashes: the hash is of the code as it was shown
+   */
   private claimMatches(secret: unknown): boolean {
     if (typeof secret !== "string" || secret.length < 16 || secret.length > 256 || !this.claimOpen()) return false;
-    return timingSafeEqual(Buffer.from(sha256hex(secret)), Buffer.from(this.config.claimHash));
+    const code = secret.replace(/[\s-]/g, "").toUpperCase();
+    const shown = /^[0-9A-HJKMNP-TV-Z]{24}$/.test(code) ? code.match(/.{4}/g)!.join("-") : secret;
+    return [secret, shown].some((s) => timingSafeEqual(Buffer.from(sha256hex(s)), Buffer.from(this.config.claimHash)));
   }
 
   private inviteFor(code: unknown): { hash: string; invite: Invite } | undefined {
@@ -898,8 +903,7 @@ export class OwnerLogin {
       body,
       address,
       issued,
-      // Not `config`: an owner gets that by an approved role change
-      OWNER_ROLES.filter((r) => r !== "config"),
+      [...OWNER_ROLES],
       null,
       "claim",
       () => {

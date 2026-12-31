@@ -56,7 +56,10 @@ function showView(next, focus = true) {
   else updatesClose();
   if (view === "network") neighboursOpen();
   else neighboursClose();
-  if (focus) $(SECTION[view]).focus?.();
+  if (focus) {
+    $(SECTION[view]).focus?.({ preventScroll: true });
+    scrollTo(0, 0);
+  }
   keepAddress(focus);
 }
 for (const v of VIEWS) $(SECTION[v]).tabIndex = -1;
@@ -150,12 +153,12 @@ async function liveStart() {
       chip("reconnecting");
       liveWhy("The stream ended (the agent, or a proxy in front of it, closed it); connecting again.");
     }
-  } catch (e) {
+  } catch {
     // Aborted, or the connection dropped: retried below unless stopped, waiting longer each time
     live.wait = Math.min(live.wait ? live.wait * 2 : 5000, 120000);
     if (!ctl.signal.aborted) {
       chip("reconnecting");
-      liveWhy(`The connection to the agent dropped (${e?.message || "network error"}); trying again in ${Math.round(live.wait / 1000)} s. Behind a proxy, check that it does not buffer or cut the stream.`);
+      liveWhy(`The connection to the agent dropped; trying again in ${Math.round(live.wait / 1000)} s. Behind a proxy, check that it does not buffer or cut the stream.`);
     }
   }
   if (live.ctl === ctl) live.ctl = null;
@@ -272,15 +275,18 @@ const readError = (r) => {
   return `${what}${b.hint ? ` ${b.hint}` : ""}`;
 };
 const PAGE = 50;
+/** A signed read whose failure to reach the agent is an answer too */
+const exGet = (path) => signedGet(path).catch((e) => ({ status: 0, body: { error: String(e.message || e) } }));
 
 async function exOpen() {
   if (ex.dbs) return;
-  const [dbs, cfg] = await Promise.all([signedGet("/o/db/_all_dbs"), signedGet("/o/config")]);
+  const [dbs, cfg] = await Promise.all([exGet("/o/db/_all_dbs"), exGet("/o/config")]);
   if (dbs.status !== 200 || !Array.isArray(dbs.body)) {
     $("ex-db").hidden = true;
     $("ex-note").className = "small bad";
-    $("ex-note").textContent = `The store cannot be read. ${readError(dbs)}`;
+    $("ex-note").textContent = `${dbs.status ? "The store cannot be read. " : ""}${readError(dbs)}`;
     $("ex-rows").innerHTML = "";
+    $("ex-prev").disabled = $("ex-next").disabled = true;
     return;
   }
   $("ex-note").className = "muted small";
@@ -316,9 +322,10 @@ async function exLoad() {
   const startkey = ex.cursor[ex.page] ?? range.startkey;
   if (startkey != null) p.set("startkey", JSON.stringify(startkey));
   if (range.endkey) p.set("endkey", JSON.stringify(range.endkey));
-  const r = await signedGet(`/o/db/${encodeURIComponent(ex.db)}/_all_docs?${p}`);
+  const r = await exGet(`/o/db/${encodeURIComponent(ex.db)}/_all_docs?${p}`);
   if (r.status !== 200) {
     $("ex-rows").innerHTML = `<tr><td colspan="3" class="bad">${esc(readError(r))}</td></tr>`;
+    $("ex-prev").disabled = $("ex-next").disabled = true;
     return;
   }
   let rows = (r.body.rows || []).map((x) => ({ id: x._id ?? x.id, doc: x._id ? x : x.doc }));

@@ -27,7 +27,7 @@ const page = (hash = "") => {
   };
   vm.createContext(ctx);
   const app = fs.readFileSync(path.join(UI, "app.js"), "utf8");
-  vm.runInContext(["const esc", "const short"].map((name) => app.split("\n").find((l) => l.startsWith(name))).join("\n") + "\nglobalThis.esc = esc; globalThis.short = short;", ctx);
+  vm.runInContext(["const esc", "const short", "const UNREACHABLE", "const agentFetch"].map((name) => app.split("\n").find((l) => l.startsWith(name))).join("\n") + "\nglobalThis.esc = esc; globalThis.short = short; globalThis.agentFetch = agentFetch;", ctx);
   vm.runInContext(fs.readFileSync(path.join(UI, "login.js"), "utf8") + "\nObject.assign(globalThis, { renderApprove, approveDialog, showLogin, refreshApprovals, set: (o) => { if (o.info) authInfo = o.info; } });", ctx);
   return { els, ctx, replaced, clicks };
 };
@@ -39,14 +39,15 @@ describe("Node agent sign-in page script", () => {
     const { els, ctx, clicks } = page();
     const seen: any[] = [];
     let body: any = { inviteCode: "code-1", inviteExpiresAt: "2030-01-01T00:00:00Z" };
-    Object.assign(ctx, { showView: (v: string) => seen.push(v), showInvite: (...a: string[]) => seen.push(a), refreshOwners: async () => undefined, fetch: async () => ({ status: 200, json: async () => body }), refresh: async () => undefined, ownersApprovals: () => undefined, signedGet: async () => ({ status: 200, body: { actions: [], approvals: [] } }) });
-    const press = () => Promise.all(clicks.map((f) => f({ target: { closest: (s: string) => (s === "[data-apply-id]" ? { dataset: { applyId: "x", applyAction: "owner.invite" } } : null) } })));
+    Object.assign(ctx, { showView: (v: string) => seen.push(v), showInvite: (...a: string[]) => seen.push(a), inviteInView: () => seen.push("in view"), refreshOwners: async () => undefined, fetch: async () => ({ status: 200, json: async () => body }), refresh: async () => undefined, ownersApprovals: () => undefined, signedGet: async () => ({ status: 200, body: { actions: [], approvals: [] } }) });
+    const press = () => Promise.all(clicks.map((f) => f({ target: { closest: (s: string) => (s === "[data-apply-id]" ? { dataset: { applyId: "x", applyTarget: "Ann", applyAction: body.inviteCode ? "owner.invite" : "owner.roles" } } : null) } })));
     await press();
-    expect(seen).to.deep.equal(["owners", ["code-1", "2030-01-01T00:00:00Z"]]);
+    expect(seen).to.deep.equal(["owners", ["code-1", "2030-01-01T00:00:00Z"], "in view"]);
     expect(els["approvals-msg"].textContent).to.include("on the Owners tab");
     body = {};
     await press();
-    expect(seen).to.have.length(2);
+    expect(seen).to.have.length(3);
+    expect(els["approvals-msg"].textContent).to.equal("Ann: roles changed.");
   });
 
   it("shows a joining approver the owner change the node holds, escaped", () => {
@@ -95,6 +96,17 @@ describe("Node agent sign-in page script", () => {
       expect(did).to.deep.equal(["signed out", 'name ""', "refresh"]);
       expect(ctx.sessionMode).to.equal(false);
     }
+  });
+
+  it("shows the agent's errors at a claim as sentences, and says what to check when it cannot be reached", async () => {
+    const { els, ctx } = page();
+    ctx.$("claim-secret").value = "x";
+    ctx.fetch = async () => ({ status: 403, json: async () => ({ error: "the claim code is not valid, or this node is already claimed" }) });
+    await els["claim-go"].handlers.click();
+    expect(els["pk-msg"].textContent).to.equal("The claim code is not valid, or this node is already claimed.");
+    ctx.fetch = async () => { throw new TypeError("Failed to fetch"); };
+    await els["claim-go"].handlers.click();
+    expect(els["pk-msg"].textContent).to.match(/^The dashboard agent cannot be reached\. Check .*\.$/);
   });
 
   it("takes an invite link from the address, and a malformed one as it is", () => {

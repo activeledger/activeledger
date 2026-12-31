@@ -48,6 +48,16 @@ const nbMsg = (text, tone) => {
   $("nb-msg").className = tone || "muted";
   nb.said = null;
 };
+/** Said after an owner's own action, whose button may be far from the message */
+const nbSay = (text, tone) => {
+  nbMsg(text, tone);
+  if (text) $("nb-msg").scrollIntoView?.({ block: "nearest" });
+};
+/** Beside the button of Settings */
+const settingsMsg = (text, tone) => {
+  $("nb-settings-msg").textContent = text || "";
+  $("nb-settings-msg").className = tone || "muted";
+};
 /** What is wrong with the form, beside its buttons, or under the field it is about */
 const formMsg = (text, tone, field) => {
   for (const id of ["nb-host", "nb-port", "nb-entry"]) {
@@ -62,7 +72,7 @@ const formMsg = (text, tone, field) => {
 };
 
 const nbRow = (n, asserted) => {
-  const state = n.self ? "This node" : n.pending ? "Key needed: not in use yet" : n.home === null ? "Not known" : n.home ? "Home" : `Not home${n.connection ? ` (${n.connection})` : ""}`;
+  const state = n.self ? "This node" : n.pending ? "Key needed: not in use yet" : n.home === null ? "Not known" : n.home ? (n.p2p === "disconnected" ? "Home, no P2P connection" : "Home") : `Not home${n.connection ? ` (${n.connection})` : ""}`;
   const buttons = n.self || asserted ? "" : `<button type="button" class="btn ghost small" data-nb-key="${esc(nbAt(n))}">${n.pending ? "Add key" : "Change key"}</button><button type="button" class="btn ghost small" data-nb-edit="${esc(nbAt(n))}">Edit</button><button type="button" class="btn ghost small" data-nb-remove="${esc(nbAt(n))}">Remove</button>`;
   const key = n.key ? `<span class="mono" title="${esc(n.key.hash)}">${esc(short(n.key.hash))}</span> <button type="button" class="btn ghost small" data-copy="${esc(n.key.hash)}" aria-label="Copy the key hash of ${esc(n.name || nbAt(n))}">Copy</button>` : "–";
   return `<tr>${td("Node", `<strong>${esc(n.name || nbAt(n))}</strong>${n.name ? `<div class="muted small mono">${esc(nbAt(n))}</div>` : ""}`)}${td("Key hash", key)}${td("State", esc(state))}${td("", `<span class="row">${buttons}</span>`)}</tr>`;
@@ -163,6 +173,7 @@ function neighboursClear() {
   for (const id of ["nb-rows", "nb-changes", "nb-settings", "approve-what", "approve-notes"]) $(id).innerHTML = "";
   for (const id of ["nb-form-h", "nb-votes", "nb-why"]) $(id).textContent = "";
   nbMsg("");
+  settingsMsg("");
   formMsg("");
 }
 
@@ -170,9 +181,9 @@ function neighboursClear() {
  * Asks for the passkey approval of a change that is proposed, or another
  * owner's (`approvalId`), with its operations shown. A change this page just
  * drafted (`draft`) is taken back when the dialog is cancelled. Resolves
- * with whether the change stays.
+ * with whether the change stays. `say` shows that it did not, beside the control used.
  */
-const approveChange = async (id, approvalId, draft) => {
+const approveChange = async (id, approvalId, draft, say = nbSay) => {
   if (!nb.data?.changes.some((x) => x.id === id)) await nbRefresh();
   const c = nb.data?.changes.find((x) => x.id === id);
   if (!c) return false;
@@ -194,21 +205,22 @@ const approveChange = async (id, approvalId, draft) => {
     if (session !== nb.session) return false;
     // Not there any more (dropped after its time, or at a restart) is what Cancel asks for
     const done = r.status === 200 || (!a && r.status === 404);
-    if (!done) nbMsg(r.body.error || `Refused (${r.status})`, "err");
-    else nbMsg(a ? "Left for another owner: it is under Changes for 24 hours." : "Cancelled: nothing was proposed.", a ? "ok" : "");
+    if (!done) say(r.body.error || `Refused (${r.status})`, "err");
+    else if (a) nbSay("Left for another owner: it is under Changes for 24 hours.", "ok");
+    else say("Cancelled: nothing was proposed.");
     await nbRefresh();
     return !!a && done;
   }
   if (a) {
     const wait = Date.parse(a.applyAfter) > Date.now();
-    nbMsg(a.state !== "approved" ? "Approved by you. Another owner with the approve role must approve it too." : wait ? `Approved. The command to run on the host is shown below after ${new Date(a.applyAfter).toLocaleTimeString()}, when the cancel window ends.` : "Approved. See the change below for the command to run on the host.", "ok");
+    nbSay(a.state !== "approved" ? "Approved by you. Another owner with the approve role must approve it too." : wait ? `Approved. The command to run on the host is shown below after ${new Date(a.applyAfter).toLocaleTimeString()}, when the cancel window ends.` : "Approved. See the change below for the command to run on the host.", "ok");
   }
   await nbRefresh();
   if (a?.state) nb.said = { id, stage: nb.data?.changes.find((x) => x.id === id)?.stage };
   return !!a;
 };
 /** Drafts a change and asks for its approval; `say` shows what is wrong with it. Resolves with whether it stays */
-const proposeOps = async (ops, say = nbMsg) => {
+const proposeOps = async (ops, say = nbSay) => {
   say("Checking the change…");
   const session = nb.session;
   const r = await postJson("/o/config/propose", { base: nb.data?.base, ops, draft: true });
@@ -220,7 +232,7 @@ const proposeOps = async (ops, say = nbMsg) => {
   }
   say("");
   await nbRefresh();
-  return approveChange(r.body.id, undefined, true);
+  return approveChange(r.body.id, undefined, true, say);
 };
 
 /**
@@ -311,8 +323,8 @@ $("nb-settings-go").addEventListener("click", async () => {
   const ops = [...document.querySelectorAll("[data-nb-setting]")]
     .filter((s) => s.value !== "" && (s.value === "true") !== nb.data?.settings[s.dataset.nbSetting])
     .map((s) => ({ op: "set", key: s.dataset.nbSetting, value: s.value === "true" }));
-  if (!ops.length) return nbMsg("No setting is different.", "err");
-  await proposeOps(ops).catch((e) => nbMsg(String(e.message || e), "err"));
+  if (!ops.length) return settingsMsg("No setting is different.", "err");
+  await proposeOps(ops, settingsMsg).catch((e) => settingsMsg(String(e.message || e), "err"));
 });
 document.addEventListener("click", async (e) => {
   const of = (name) => e.target.closest(`[data-nb-${name}]`)?.getAttribute(`data-nb-${name}`);
@@ -325,10 +337,10 @@ document.addEventListener("click", async (e) => {
     else if (of("cancel")) {
       const r = await postJson("/o/config/cancel", { id: of("cancel") });
       refreshApprovals().catch(() => {});
-      nbMsg(r.status === 200 ? "Cancelled." : r.body.error || `Refused (${r.status})`, r.status === 200 ? "ok" : "err");
+      nbSay(r.status === 200 ? "Cancelled." : r.body.error || `Refused (${r.status})`, r.status === 200 ? "ok" : "err");
       await nbRefresh();
     }
   } catch (x) {
-    nbMsg(String(x.message || x), "err");
+    nbSay(String(x.message || x), "err");
   }
 });
