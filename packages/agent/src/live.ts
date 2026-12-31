@@ -34,9 +34,10 @@ import { hostPort, storeErrorText } from "./storage";
  *   commit, with the attestation facts when the node keeps them), or one it
  *   adopted later by SPI or restore (written with no facts). A second row for
  *   one umid is shown as "indexed again".
- * - `fail:<ms>,<umid>`: a failed transaction recorded for the hybrid feed
- *   (build 40300 and up, only when some node voted yes). The row carries no
- *   error code.
+ * - `fail:<ms>,<umid>`: a transaction this node refused. Node mode only: the
+ *   node adds it from memory while Live is watched, with the error code when
+ *   there is one. The events database holds none at present, so direct mode
+ *   shows none.
  * - `<ms>-<seq>,<umid>` (an `event:` row, sent without its prefix): an event a
  *   contract emitted; name, phase and contract are kept, its data never.
  * - `resent:<umid>`: a transaction given up and sent again as `to`.
@@ -62,6 +63,8 @@ export interface LiveItem {
   streams?: string[];
   /** Node votes in the attestation facts */
   votes?: { yes: number; no: number };
+  /** For `failed`: the engine's error code, a number and never its text */
+  code?: number;
   /** For `resent`: the umid it was sent again as */
   to?: string;
 }
@@ -104,6 +107,7 @@ export const reduceRow = (rawId: string, doc: any, volatile: boolean, now = Date
       umid: text(umid, MAX_ID) ?? null,
       id: text(id, MAX_ID) ?? "",
     };
+    if (prefix === "fail" && Number.isInteger(doc?.code) && doc.code > 0 && doc.code < 100000) item.code = doc.code;
     if (prefix === "umid" && doc && typeof doc === "object") {
       const revs = doc.revsOut && typeof doc.revsOut === "object" ? Object.keys(doc.revsOut) : [];
       if (revs.length) item.streams = revs.slice(0, MAX_STREAMS).map((s) => text(s)!).filter(Boolean);

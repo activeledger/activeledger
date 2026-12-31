@@ -118,6 +118,8 @@ curl -s http://127.0.0.1:5260/a/status
 
 `status` is a number: 0 unrecognised, 1 pairing, 2 recognised, 3 unstable, 4 stable. A node ready to take transactions is at 4. `left` and `right` are the nodes either side of this one in the network's ordering. The `activeledger status` command reads this endpoint for you; see [The activeledger command](cli/activeledger.md).
 
+A caller on the node's own machine also gets `transactions`: `sinceStart`, `lastHour` and `perMinute`, each with `committed`, `refused` and `failed`, by this node's own result. `refused` is the transactions it processed and did not commit ([what counts](dashboard/using.md#what-counts-as-refused)). The node reports 0 in `failed`. Up to 5.23.1 there was no `refused`, and those transactions were counted as `committed`.
+
 ## Events: `GET /activeledgerevents/events`
 
 Contracts can raise events (see [Writing a contract](contracts/write.md)). Every node records them, and its storage service streams them as server-sent events: a long-lived HTTP response that delivers each event as it happens, which a browser's `EventSource` or `curl` can read.

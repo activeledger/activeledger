@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Added
+- **The node's status counts the transactions it refused**, as `refused` beside `committed` and `failed` in `transactions`
+  of `/a/status`. The dashboard's **Last hour** shows it. The updater's `health.maxFailed` reads `failed`: the
+  node reports 0 there, and refused transactions are counted separately in `refused`, which the updater does not read.
+- **The dashboard's Live tab shows failed transactions in node mode**: the id, the time and the error code. The node keeps
+  them in memory while Live is watched, and writes nothing to the store. Direct mode does not show them.
+
+### Fixed
+- **`committed` in the node's status counts only transactions this node committed.** Refused ones were counted in it too.
+  The updater's `health.requireCommitted` reads it, so a refused transaction no longer meets that check.
+
 ### Changed
 - **Dependencies:** `undici`, the HTTP client between nodes, is 7.30.5. The development tools were updated too.
 

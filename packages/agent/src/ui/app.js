@@ -260,7 +260,7 @@ const render = (d) => {
   // What says whether the node is well; the rest is in the list under them. Coloured only when it needs attention
   $("tiles").innerHTML = [
     tile("Nodes home", q.configured ? `${q.home} of ${q.configured}` : "–", q.needed ? `${q.needed} needed for consensus` : "", q.reached === false ? "bad" : q.home < q.configured ? "warn" : ""),
-    tile("Last hour", c ? `${c.lastHour.committed} ok` : "–", c ? `${c.lastHour.failed} failed, as seen by this node` : "No counters from the node", c && c.lastHour.failed ? "warn" : ""),
+    tile("Last hour", c ? `${c.lastHour.committed} ok` : "–", c ? `${c.lastHour.failed ? `${c.lastHour.failed} failed, ` : ""}${c.lastHour.refused === undefined ? "Refused ones are not counted by this node's version" : `${c.lastHour.refused} refused by this node`}` : "No counters from the node", c && c.lastHour.failed ? "warn" : ""),
     tile("Disk free", r.disk ? bytes(r.disk.freeBytes) : "–", r.disk ? `of ${bytes(r.disk.totalBytes)}` : "", diskFree !== null && diskFree < 0.1 ? "bad" : ""),
     tile("Log errors", logs.source === "file" ? err : "–", logs.source === "file" ? `${logs.byLevel?.WARN || 0} warnings` : "No log file set", err ? "bad" : ""),
     ...(s.exposedWithoutAllowFrom ? [tile("Access", "Exposed without allowFrom", "Set allowFrom, or a firewall or front proxy", "warn")] : []),

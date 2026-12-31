@@ -1301,6 +1301,87 @@ describe("Host HTTP listener (Activeledger)", () => {
       expect(noted).to.deep.equal(["m-n1"]);
     });
 
+    it("counts a transaction as committed or refused by this node's own result, one not decided yet as neither, and none as failed", () => {
+      const realReference = host.reference;
+      host.reference = "me";
+      const counted = (umid: string, nodes: any): any => {
+        const before = host.txCounters.summary().sinceStart;
+        addPending(umid, { $origin: "elsewhere" });
+        message(children[0], { type: "commited", data: { umid, nodes, entry: {} } });
+        const after = host.txCounters.summary().sinceStart;
+        return [after.committed - before.committed, after.refused - before.refused, after.failed - before.failed];
+      };
+      try {
+        expect(counted("m-c1", { me: { vote: true, commit: true } })).to.deep.equal([1, 0, 0]);
+        // How a processor reports a transaction this node refused. Updaters already installed roll back on `failed`
+        expect(counted("m-c2", { me: { vote: false, commit: false, error: "Vote Failure" } })).to.deep.equal([0, 1, 0]);
+        expect(counted("m-c3", { me: { vote: true, commit: false, error: "Failed Commit Transaction" } })).to.deep.equal([0, 1, 0]);
+        // Another node's error is not this node's result
+        expect(counted("m-c4", { me: { vote: true, commit: true }, other: { vote: false, commit: false, error: "x" } })).to.deep.equal([1, 0, 0]);
+        // The first answer to an $instant transaction: voted, not committed yet
+        expect(counted("m-c5", { me: { vote: true, commit: false } })).to.deep.equal([0, 0, 0]);
+      } finally {
+        host.reference = realReference;
+      }
+    });
+
+    it("counts a transaction once, and gives it to Live once, when its processor reports it twice", () => {
+      const realReference = host.reference;
+      const realLive = host.live;
+      const given: string[] = [];
+      host.reference = "me";
+      host.live = { refused: (umid: string) => given.push(umid) };
+      const refused = { vote: false, commit: false, error: "Input Stream Position Incorrect" };
+      const committed = { vote: true, commit: true };
+      const say = (umid: string, me: any) => message(children[0], { type: "commited", data: { umid, nodes: { me } } });
+      const counted = (umid: string, first: any, second: any, between = () => {}): any => {
+        const before = host.txCounters.summary().sinceStart;
+        addPending(umid, { $origin: "elsewhere" });
+        say(umid, first);
+        between();
+        say(umid, second);
+        const after = host.txCounters.summary().sinceStart;
+        return [after.committed - before.committed, after.refused - before.refused];
+      };
+      try {
+        expect(counted("m-t1", refused, refused)).to.deep.equal([0, 1]);
+        expect(counted("m-t2", committed, committed)).to.deep.equal([1, 0]);
+        // The first result stands
+        expect(counted("m-t3", committed, { ...committed, error: "after the write" })).to.deep.equal([1, 0]);
+        // The first answer to an $instant transaction is not a result
+        expect(counted("m-t4", { vote: true, commit: false }, committed)).to.deep.equal([1, 0]);
+        expect(counted("m-t5", { vote: true, commit: false }, refused)).to.deep.equal([0, 1]);
+        // Also when only this node's answer is kept by then
+        expect(counted("m-t6", refused, refused, () => host.keepVoteOnly("m-t6"))).to.deep.equal([0, 1]);
+      } finally {
+        host.live = realLive;
+        host.reference = realReference;
+      }
+      expect(given).to.deep.equal(["m-t1", "m-t5", "m-t6"]);
+    });
+
+    it("gives Live a transaction this node refused, by its id and error code alone, and no other", () => {
+      const realReference = host.reference;
+      const realLive = host.live;
+      const given: any[] = [];
+      host.reference = "me";
+      host.live = { refused: (...a: any[]) => given.push(a) };
+      const end = (umid: string, me: any, code?: number) => {
+        addPending(umid, { $origin: "elsewhere" });
+        message(children[0], { type: "commited", data: { umid, nodes: { me }, ...(code ? { code } : {}) } });
+      };
+      try {
+        end("m-l1", { vote: true, commit: true });
+        end("m-l2", { vote: false, commit: false, error: "Vote Failure - text-not-for-output" }, 1505);
+        end("m-l3", { vote: false, commit: false, error: "Init Contract Error" });
+        end("m-l4", { vote: true, commit: false });
+      } finally {
+        host.live = realLive;
+        host.reference = realReference;
+      }
+      expect(given).to.deep.equal([["m-l2", 1505], ["m-l3", undefined]]);
+    });
+
     it("notes a first id only when it is in the right form, this node committed the transaction, and (at the build that makes it the hash of $tx) it is that hash", () => {
       const noted: any[] = [];
       const real = host.rememberResent;

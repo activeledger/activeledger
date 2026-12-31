@@ -1145,6 +1145,13 @@ describe("Network worker Processor (process.ts)", () => {
       expect(end("refused-3", { vote: false, commit: false, error: "x", refused: "x" })).to.deep.include({ refused: "x" });
     });
 
+    it("goes to the host with the engine's error code when there is one", () => {
+      tx(entryFor("code-1")).emit("failed", { status: 1505, error: new Error("why") });
+      expect(lastSent("commited")!.data.code).to.equal(1505);
+      tx(entryFor("code-2")).emit("failed", { error: new Error("why") });
+      expect(lastSent("commited")!.data).to.not.have.property("code");
+    });
+
     it("is handed to the host for the other nodes", () => {
       const record = { vote: true, commit: false, refused: "why" };
       tx(entryFor("refused-4", { $broadcast: true })).emit("refused", record);

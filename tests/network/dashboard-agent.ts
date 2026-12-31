@@ -16,6 +16,7 @@ import * as crypto from "crypto";
 import { StoreViewAuth } from "@activeledger/activeutilities";
 import { AGENT_DEFAULTS, AgentServer, AuditLog, HostAccess, addOwner } from "@activeledger/activeagent";
 import { onboard } from "./actions";
+import { submit } from "./http";
 import { withNetwork } from "../stress/lib/workload";
 
 let failures = 0;
@@ -173,16 +174,26 @@ async function main(): Promise<number> {
         const status = await signedRaw(`/a/storeview/${encodeURIComponent(dbs[1])}/${id}`);
         check(status === 400 && Date.now() - started < 2000, `the node's view refuses the store route ${id} at once (${status})`);
       }
+      // Counted by each node that refused it, and shown by Live from the node's memory
+      const refusedBefore = (await get(viaNode, "/o/transactions")).body.counters?.sinceStart;
       // Live in node mode: the agent polls the rows the node holds from its store's event stream
       const watched = await watchLive(viaNode, 6000, async () => {
         await sleep(3000); // the node opens its store's stream on the agent's first ask
         for (let i = 0; i < 2; i++) await onboard(nodes[1].baseUrl);
+        const other = new ActiveCrypto.KeyPair("ed25519");
+        const $tx = { $namespace: "default", $contract: "onboard", $i: { identity: { type: "ed25519", publicKey: other.generate().pub.pkcs8pem } }, $o: {} };
+        await submit(nodes[1].baseUrl, { $tx, $selfsign: true, $sigs: { identity: pair.sign($tx) } });
       });
       const liveState = watched.messages.find((m) => m.type === "state" && m.state === "live");
       check(watched.status === 200 && !!liveState && /polling in node mode/.test(String(liveState.note)), `Live is live in node mode and says it polls (${watched.status}, ${JSON.stringify(watched.messages.filter((m) => m.type === "state"))})`);
       const committed = watched.messages.filter((m) => m.type === "tree" && m.tree.outcome === "committed");
       const umidsSeen = new Set(committed.map((m) => m.tree.umid));
       check(umidsSeen.size >= 2, `Live in node mode shows the transactions sent (${umidsSeen.size} committed)`);
+      const failed = watched.messages.filter((m) => m.type === "tree" && m.tree.outcome === "failed").flatMap((m) => m.tree.children);
+      check(failed.length === 1 && failed[0].code > 0 && !/Signature/.test(JSON.stringify(watched.messages)), `Live in node mode shows the refused transaction with its error code alone (${JSON.stringify(failed)})`);
+      await sleep(5500);
+      const refusedAfter = (await get(viaNode, "/o/transactions")).body.counters?.sinceStart;
+      check(refusedAfter?.refused - refusedBefore?.refused === 1 && refusedAfter?.failed === 0, `the refused transaction is counted as refused (${JSON.stringify(refusedBefore)} -> ${JSON.stringify(refusedAfter)})`);
       check(committed.every((m) => m.tree.children.every((c: any) => !("data" in c))) && !JSON.stringify(watched.messages).includes('"sig"'), "Live in node mode sends no event data or signatures");
 
       const file = path.join(nodes[0].dataDir, "agent", "audit.jsonl");

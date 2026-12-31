@@ -282,7 +282,7 @@ class Processor {
                 });
               }
 
-              this.failed(m.entry, error.error);
+              this.failed(m.entry, error.error, error.status);
             });
 
             // Event: Manage broadcast
@@ -461,8 +461,9 @@ class Processor {
    * @private
    * @param {*} entry
    * @param {Error} error
+   * @param {number} [code] The engine's error code, when it has one
    */
-  private failed(entry: any, error: Error): void {
+  private failed(entry: any, error: Error, code?: number): void {
     ActiveLogger.debug(error, "TX Failed");
     // Store error
     //entry.$nodes[Home.reference].error = error?.toString();
@@ -489,6 +490,7 @@ class Processor {
     this.send("commited", {
       umid: entry.$umid,
       nodes: entry.$nodes,
+      ...(code ? { code } : {}),
     });
 
     if (!entry.$broadcast) {
