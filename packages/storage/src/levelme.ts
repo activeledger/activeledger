@@ -142,8 +142,6 @@ export class LevelMe {
    */
   private cache?: ActiveCache;
 
-  private openingPromise: Promise<void> | null = null;
-
   /**
    * @param location Data directory prefix
    * @param name Database name
@@ -205,27 +203,12 @@ export class LevelMe {
   }
 
   /**
-   * Opens the database and caches the metadata
+   * Opens the database, or waits for the open that is running
    *
    * @private
    */
   private async open(): Promise<void> {
-    if (this.openingPromise) {
-      return this.openingPromise;
-    }
-
-    if (!this.driver.isOpen()) {
-      this.openingPromise = (async () => {
-        try {
-          await this.driver.open();
-        } catch (e) {
-          throw e;
-        } finally {
-          this.openingPromise = null;
-        }
-      })();
-      return this.openingPromise;
-    }
+    await this.driver.open();
   }
 
   /**
@@ -254,10 +237,6 @@ export class LevelMe {
    *
    */
   public async close() {
-    // A database nothing ever opened has nothing to close
-    if (!this.driver.isOpen()) {
-      return;
-    }
     await this.driver.close();
   }
 
@@ -267,6 +246,7 @@ export class LevelMe {
    * @param {string} [filename]
    */
   public async backup(filename?: string) {
+    await this.open();
     if (!filename) {
       filename = `${Date.now()}.alb`;
     }
@@ -559,6 +539,7 @@ export class LevelMe {
       return keys.map((key) => cache.get(key, 30000));
     }
 
+    await this.open();
     const prefixed = keys.map((key) => LevelMe.DOC_PREFIX + key);
     const result = await this.driver.getMany(prefixed);
 
@@ -594,6 +575,7 @@ export class LevelMe {
    * @returns
    */
   public async getSeq(seq: string) {
+    await this.open();
     return this.driver.get(LevelMe.SEQ_PREFIX + seq);
   }
 
@@ -604,7 +586,8 @@ export class LevelMe {
    *
    * @returns
    */
-  public compact(): Promise<unknown> {
+  public async compact(): Promise<unknown> {
+    await this.open();
     return new Promise((resolve, reject) => {
       // No definition as of yet, So lets check it exists
       //@ts-ignore

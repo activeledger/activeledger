@@ -47,6 +47,13 @@
 - **`activeledger --backup` and `--restore` report failures.** They exit with 1 when the job fails or the database gives
   no answer, and wait up to 24 hours for it instead of 5 minutes. A restore logs the id and the reason of each document
   it could not write, restores the rest, and then reports how many there were. Its `.status` file is kept in that case.
+- **Requests that reach a database while it is opening wait for it.** The storage process opens a database on first use,
+  and writes sent together to one not opened yet could be refused with `LEVEL_DATABASE_NOT_OPEN`, all but the first.
+  The node's own three databases are opened before it starts, so this concerned other databases on the same storage.
+  A backup or a compaction of a database not opened yet now opens it, and deleting one that is still opening waits for
+  the open to end.
+- **`POST /<db>/_compact` answers `{ "ok": true }` when it is done**, where it answered 404. It and `_backup` answer 404
+  for a database that does not exist, and create nothing.
 
 ### Changed
 - **Dependencies:** `undici`, the HTTP client between nodes, is 7.30.5. The development tools were updated too.
