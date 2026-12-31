@@ -27,9 +27,10 @@ export function nodeSignature(node: any): string {
   return head;
 }
 
-/** Is this the signature of a node that committed and reported the streams it wrote? */
+/** Is this the signature of a node that committed, with no error, and reported the streams it wrote? */
 export function signatureSaved(signature: string): boolean {
-  return signature.startsWith("true|true|") && /\|\[\{"(new|updated)":/.test(signature);
+  // vote, commit, early, leader and an empty error (see nodeSignature)
+  return /^true\|true\|[^|]*\|[^|]*\|\|/.test(signature) && /\|\[\{"(new|updated)":/.test(signature);
 }
 
 /**

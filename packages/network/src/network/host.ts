@@ -71,7 +71,7 @@ import { NodesHome, tooFewNodesMs, tooFewNodesProblem } from "./nodeshome";
 import { releaseHoldMs, releaseStubMs, releaseTailMs } from "./releasetimes";
 import { voteOnlyRecord } from "./voteonly";
 import { RecentCommits } from "./recentcommits";
-import { UnsavedState, hearPeers, hearSent, unsavedLine, unsavedRecord } from "./unsaved";
+import { UnsavedState, hearPeers, hearSent, unsavedLine, unsavedReason, unsavedRecord } from "./unsaved";
 import * as process from "process";
 import {
   App,
@@ -1166,10 +1166,7 @@ export class Host extends Home {
               }
             } else {
               const held = this.processPending[entry.$umid];
-              if (held.unsaved) {
-                hearPeers(held, entry.$nodes, this.reference);
-                Host.prototype.reportUnsaved.call(this, entry.$umid);
-              }
+              if (held.unsaved) Host.prototype.reportUnsaved.call(this, entry.$umid, entry.$nodes);
               // Add Vote information into current object!
               const pendingEntry = this.processPending[entry.$umid]?.entry;
               // A client resubmitting the same bytes also lands here (it has
@@ -2725,7 +2722,7 @@ export class Host extends Home {
    * A transaction ended here with an error. Kept on its record for as long as
    * that is held, so that when another node is heard to have committed it, now
    * or later, that is logged with the reason (reportUnsaved). A transaction the
-   * whole network refused leaves nothing.
+   * whole network refused leaves nothing. Never throws: the caller is answering.
    *
    * @private
    * @param {string} umid
@@ -2733,40 +2730,58 @@ export class Host extends Home {
    * @param {*} [nodes] The votes in its answer
    */
   private noteUnsaved(umid: string, error: unknown, nodes?: any): void {
-    const held = this.processPending[umid];
-    // The first result stands, and one this node holds already is not missing
-    if (!held || held.unsaved || held.counted === "committed" || error === `Transaction Exists : ${umid}`) return;
-    hearPeers(held, held.entry?.$nodes, this.reference);
-    hearPeers(held, nodes, this.reference);
-    hearSent(held, held.sentNodes, this.reference);
-    held.unsaved = unsavedRecord(String((error as Error)?.message ?? error), held.entry, held.heard);
-    Host.prototype.reportUnsaved.call(this, umid);
+    try {
+      const held = this.processPending[umid];
+      // The first result stands, and one this node holds already is not missing
+      if (!held || held.unsaved || held.counted === "committed" || error === `Transaction Exists : ${umid}`) return;
+      hearPeers(held, held.entry?.$nodes, this.reference);
+      hearPeers(held, nodes, this.reference);
+      hearSent(held, held.sentNodes, this.reference);
+      held.unsaved = unsavedRecord(String((error as Error)?.message ?? error), held.entry, held.heard);
+      Host.prototype.reportUnsaved.call(this, umid);
+    } catch (problem) {
+      ActiveLogger.error(problem as any, `${umid}: could not record why it is not saved here`);
+    }
   }
 
   /**
    * Logs and counts, once, a transaction that ended unsaved here and that
-   * another node reported it committed. Where the failure does not settle that
-   * nothing was written, this node's own store is asked first.
+   * another node reported it committed. This node's own store is asked first,
+   * except where the failure settles that nothing was written and the save was
+   * known by then: later on, a repair can have stored it. Never throws.
    *
    * @private
    * @param {string} umid
+   * @param {*} [nodes] What another node has just said of it
    */
-  private reportUnsaved(umid: string): void {
-    const { unsaved, heard } = this.processPending[umid];
-    if (!unsaved || unsaved.done || !heard?.saved.size) return;
-    unsaved.done = true;
-    const report = () => {
-      this.txCounters.note("missed");
-      const nodes = this.neighbourhood.count();
-      const percent = unsaved.unanimous ? 100 : ActiveOptions.get<any>("consensus", {})?.reached;
-      ActiveLogger.warn(unsavedLine(umid, unsaved, heard, Endpoints.votesNeeded(nodes, percent), nodes));
-    };
-    if (unsaved.certain) return report();
-    (async () => {
-      // A contract's reconcile may be saving it
-      if (unsaved.ring) await new Promise<void>((resolve) => setTimeout(resolve, UNSAVED_RING_WAIT_MS).unref?.());
-      if (!(await this.dbConnection.exists(`${umid}:umid`).catch(() => false))) report();
-    })().catch((error) => ActiveLogger.error(error, `${umid}: could not record that it is not saved here`));
+  private reportUnsaved(umid: string, nodes?: any): void {
+    const failed = (problem: unknown) =>
+      ActiveLogger.error(problem as any, `${umid}: could not record that it is not saved here`);
+    try {
+      const held = this.processPending[umid];
+      hearPeers(held, nodes, this.reference);
+      const { unsaved, heard } = held;
+      if (!unsaved || unsaved.done || !heard?.saved.size) return;
+      unsaved.done = true;
+      const report = () => {
+        const count = this.neighbourhood.count();
+        const percent = unsaved.unanimous ? 100 : ActiveOptions.get<any>("consensus", {})?.reached;
+        ActiveLogger.warn(unsavedLine(umid, unsaved, heard, Endpoints.votesNeeded(count, percent), count));
+        this.txCounters.note("missed");
+      };
+      if (unsaved.certain && unsaved.before) return report();
+      (async () => {
+        // A contract's reconcile may be saving it
+        if (unsaved.ring) await new Promise<void>((resolve) => setTimeout(resolve, UNSAVED_RING_WAIT_MS).unref?.());
+        const stored = await Host.isStored(this.dbConnection, umid).catch((): undefined => undefined);
+        if (stored === false) report();
+        else if (stored === undefined) {
+          ActiveLogger.warn(`${umid}: committed by other nodes, could not read whether this node saved it. ${unsavedReason(unsaved)}`);
+        }
+      })().catch(failed);
+    } catch (problem) {
+      failed(problem);
+    }
   }
 
   /**
@@ -3279,6 +3294,7 @@ export class Host extends Home {
       if (v.$nolock) {
         if (v.$broadcast) {
           // Other nodes will hang, posibly just defautl to vote no
+          hearPeers(this.processPending[v.$umid], v.$nodes, this.reference);
           this.processPending[v.$umid].entry.$nodes = {
             [this.reference]: {
               vote: false,

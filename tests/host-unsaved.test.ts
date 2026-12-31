@@ -20,6 +20,7 @@ describe("Host record of a transaction not saved here (Activenetwork)", () => {
   let warned: string[];
   let stored: Set<string>;
   let asked: string[];
+  let unreadable: boolean;
 
   const yes = { vote: true, commit: false };
   const saved = { vote: true, commit: true, streams: { new: [], updated: [{ id: "s", name: "s" }] } };
@@ -42,7 +43,12 @@ describe("Host record of a transaction not saved here (Activenetwork)", () => {
         keys: () => refs,
         get: (ref?: string) => (ref ? hood[ref] : hood),
       },
-      dbConnection: { exists: async (id: string) => (asked.push(id), stored.has(id)) },
+      dbConnection: { get: async (id: string) => {
+          asked.push(id);
+          if (unreadable) return null;
+          return stored.has(id) ? { _id: id } : { error: "not_found" };
+        },
+      },
       txCounters: new TxCounters(),
       findProcessor: () => ({ send: () => undefined }),
       getRobin: () => ({ pid: 7, send: () => undefined }),
@@ -80,6 +86,7 @@ describe("Host record of a transaction not saved here (Activenetwork)", () => {
   beforeEach(() => {
     warned = [];
     asked = [];
+    unreadable = false;
     stored = new Set();
     Home.reference = "me";
     Home.right = { reference: "a" } as any;
@@ -117,10 +124,69 @@ describe("Host record of a transaction not saved here (Activenetwork)", () => {
     host.keepVoteOnly("u");
     await hear(host, "u", { b: saved });
     await hear(host, "u", { c: saved });
+    await wait();
     expect(lines()).to.have.length(1);
-    expect(lines()[0]).to.contain("Voters Timed Out").and.contain("2 other node(s) voted yes, 1 saved it (the first after");
+    expect(lines()[0]).to.contain("Voters Timed Out").and.contain("3 other node(s) voted yes, 2 saved it (the first after");
     expect(missed(host)).to.equal(1);
-    expect(asked).to.deep.equal([]);
+    // By then a repair can have stored it, so the store is asked
+    expect(asked).to.deep.equal(["u:umid"]);
+  });
+
+  it("logs nothing when a repair stored it before the commit was heard", async () => {
+    const host = makeHost();
+    await hear(host, "u", { a: yes });
+    end(host, "u", no("Vote Failure - no"), { a: yes });
+    stored.add("u:umid");
+    await hear(host, "u", { b: saved });
+    await wait();
+    expect(asked).to.deep.equal(["u:umid"]);
+    expect(lines()).to.deep.equal([]);
+    expect(missed(host)).to.equal(0);
+  });
+
+  it("says so when its store cannot be read, and does not count it", async () => {
+    const host = makeHost();
+    unreadable = true;
+    await hear(host, "u", { a: yes });
+    end(host, "u", no("Failed to save streams"), { a: saved });
+    await wait();
+    expect(lines()).to.deep.equal([]);
+    expect(warned.filter((line) => line.includes("could not read whether this node saved it. Reason here: Failed to save"))).to.have.length(1);
+    expect(missed(host)).to.equal(0);
+  });
+
+  it("still answers, and takes in other nodes' votes, when it cannot be recorded", async () => {
+    const host = makeHost();
+    const realError = ActiveLogger.error;
+    const errors: string[] = [];
+    (ActiveLogger as any).error = (_: any, text: string) => void errors.push(text);
+    const broken = () => {
+      throw new Error("broken");
+    };
+    host.neighbourhood.count = broken;
+    try {
+      const answer = host.pending(frame("u", undefined, { $origin: "me" }), "127.0.0.1");
+      await wait();
+      end(host, "u", no("Vote Failure - no"), { a: saved });
+      expect((await answer).status).to.equal(200);
+      await hear(host, "v", { a: yes });
+      end(host, "v", no("Vote Failure - no"), { a: yes });
+      expect((await hear(host, "v", { b: saved })).status).to.equal(200);
+      expect(host.processPending.v.entry.$nodes.b).to.equal(saved);
+      await wait();
+    } finally {
+      ActiveLogger.error = realError;
+    }
+    expect(errors).to.deep.equal(["u: could not record that it is not saved here", "v: could not record that it is not saved here"]);
+  });
+
+  it("logs a transaction that does not wait for busy streams, with what was heard before", async () => {
+    const host = makeHost();
+    Locker.hold([stream], "holder");
+    const refused = host.pending(frame("u", { a: saved }, { $nolock: true }), "127.0.0.1", true);
+    await refused.catch((): undefined => undefined);
+    expect(lines()).to.have.length(1);
+    expect(lines()[0]).to.contain("Reason here: Busy Locks.").and.contain("(the first before");
   });
 
   it("logs nothing when no node reports that it saved it", async () => {
@@ -236,7 +302,7 @@ describe("Host record of a transaction not saved here (Activenetwork)", () => {
 
   it("reads a save from the signature of a response", () => {
     expect(signatureSaved(nodeSignature(saved))).to.equal(true);
-    for (const other of [yes, { vote: true, commit: true }, { vote: true, commit: true, return: "x" }, no("x"), undefined]) {
+    for (const other of [yes, { vote: true, commit: true }, { vote: true, commit: true, return: "x" }, { ...saved, error: "x" }, no("x"), undefined]) {
       expect(signatureSaved(nodeSignature(other))).to.equal(false);
     }
   });

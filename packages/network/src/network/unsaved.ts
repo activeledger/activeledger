@@ -36,7 +36,7 @@ export interface HeardPeers {
 export interface UnsavedRecord {
   /** Why, as in this node's own answer */
   error: string;
-  /** A failure from before anything is written: the store need not be asked */
+  /** A failure from before anything is written */
   certain: boolean;
   /** Ring (territorial) mode, where a contract's own reconcile can still save it */
   ring: boolean;
@@ -94,11 +94,15 @@ export function unsavedRecord(
   };
 }
 
+/** The reason on this node, short and on one line */
+export function unsavedReason(unsaved: UnsavedRecord): string {
+  return `Reason here: ${unsaved.error.slice(0, 300).replace(/[^\x20-\x7e]/g, " ")}`;
+}
+
 /** The log line for a transaction the others committed and this node did not save */
 export function unsavedLine(umid: string, unsaved: UnsavedRecord, heard: HeardPeers, needed: number, nodes: number): string {
-  const reason = unsaved.error.replace(/[^\x20-\x7e]/g, " ").slice(0, 300);
   return (
-    `${umid}: committed by other nodes, not saved by this node. Reason here: ${reason}. ` +
+    `${umid}: committed by other nodes, not saved by this node. ${unsavedReason(unsaved)}. ` +
     `Heard so far: ${heard.yes.size} other node(s) voted yes, ${heard.saved.size} saved it ` +
     `(the first ${unsaved.before ? "before" : "after"} it ended here). ` +
     `Consensus needs ${needed} of ${nodes} votes`
