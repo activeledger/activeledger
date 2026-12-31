@@ -449,7 +449,8 @@ describe("Storage process lifecycle (selfhost)", function () {
     ] as Array<[string, unknown]>) {
       it(`refuses to back up to ${label}`, async () => {
         const r = await s.req("POST", "/activeledger/_backup", { filename });
-        expect(r.status).to.equal(500);
+        expect(r.status).to.equal(400);
+        expect(r.json).to.deep.equal({ status: 400, error: "Invalid backup filename" });
         expect(fs.existsSync(path.join(s.dir, "..", "escape.alb"))).to.equal(false);
         expect(exists("sub")).to.equal(false);
         expect(fs.existsSync("/tmp/escape.alb")).to.equal(false);
@@ -459,13 +460,15 @@ describe("Storage process lifecycle (selfhost)", function () {
 
       it(`refuses to restore from ${label}`, async () => {
         const r = await s.req("POST", "/activeledgerrefused/_restore", { filename });
-        expect(r.status).to.equal(500);
+        expect(r.status).to.equal(400);
+        expect(r.json).to.deep.equal({ status: 400, error: "Invalid restore filename" });
       });
     }
 
     it("refuses to restore when no filename is given", async () => {
       const r = await s.req("POST", "/activeledgerrefused/_restore", {});
-      expect(r.status).to.equal(500);
+      expect(r.status).to.equal(400);
+      expect(r.json).to.deep.equal({ status: 400, error: "Invalid restore filename" });
     });
 
     it("answers a restore that could not write every document with a 500 and the count, and keeps its status file", async () => {
@@ -535,6 +538,22 @@ describe("Storage process lifecycle (selfhost)", function () {
       }
       expect(s.exited()).to.equal(false);
       expect((await s.req("GET", "/activeledger/bk1")).status).to.equal(200);
+    });
+
+    it("says why when the _backups folder cannot be made", async () => {
+      const dir = path.join(s.dir, "_backups");
+      fs.renameSync(dir, dir + "-aside");
+      fs.writeFileSync(dir, "a file");
+      try {
+        const b = await s.req("POST", "/activeledger/_backup", { filename: "a.alb" });
+        expect(b.status).to.equal(409);
+        expect(b.json.error).to.match(/^Backup failed: EEXIST/);
+        const r = await s.req("POST", "/activeledgerrefused/_restore", { filename: "a.alb" });
+        expect(r.json.error).to.match(/^Restore failed: EEXIST/);
+      } finally {
+        fs.rmSync(dir);
+        fs.renameSync(dir + "-aside", dir);
+      }
     });
 
     it("a refused restore does not change the database", async () => {

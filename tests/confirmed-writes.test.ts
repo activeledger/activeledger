@@ -408,6 +408,18 @@ describe("Writes the store has to confirm", function () {
       expect(removed).to.include("good");
       expect(errors().some((e) => /Error Document bad not finished/.test(e))).to.equal(true);
     });
+    it("gives every write and removal the write timeout", async () => {
+      const waits: any[] = [];
+      const store = () => ({
+        put: async (_: any, t: any) => (waits.push(["put", t]), { ok: true }),
+        purge: async (_: any, t: any) => (waits.push(["purge", t]), { success: "ok" }),
+      });
+      const a = agent(null);
+      Object.assign(Provider, { errorArchive: store(), errorDatabase: store() });
+      await a.archive({ _id: "d" }, true);
+      await a.retryLater({ _id: "d", umid: UMID });
+      expect(waits).to.deep.equal([["purge", 30], ["put", 30], ["purge", 30], ["put", 30]]);
+    });
     pins("retry count", (write) => agent(write).retryLater({ _id: "d", umid: UMID }), /Could not record retry/);
   });
 

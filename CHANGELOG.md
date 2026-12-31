@@ -53,12 +53,14 @@
   then has no error document id.
 - **A document a node was missing is saved with the network's revision** when the node repairs a stream or catches up.
 - **`activerestore` removes an error document only once its archived copy is confirmed.** If one cannot be archived it is
-  logged and taken again on the next pass, and the others go on.
+  logged and taken again later, and the others go on. An error document whose transaction the node already holds is
+  archived too, where it was only removed.
 - **A row saved again with the same content is not sent to event subscribers again.**
 - **`activehybrid` logs local writes and removals its store did not confirm.**
-- **`activeledger --backup` and `--restore` report failures.** They exit with 1 when the job fails or the database gives
-  no answer, and wait up to 24 hours for it instead of 5 minutes. A restore logs the id and the reason of each document
+- **`activeledger --backup` and `--restore` report failures.** They exit with 1 and show the reason unless the database
+  confirms the job, and wait up to 24 hours for it instead of 5 minutes. A restore logs the id and the reason of each document
   it could not write, restores the rest, and then reports how many there were. Its `.status` file is kept in that case.
+  The storage answers a file name it does not accept with 400 and the reason, where it answered 500.
 - **Requests that reach a database while it is opening wait for it.** The storage process opens a database on first use,
   and writes sent together to one not opened yet could be refused with `LEVEL_DATABASE_NOT_OPEN`, all but the first.
   The node's own three databases are opened before it starts, so this concerned other databases on the same storage.

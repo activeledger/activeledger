@@ -746,6 +746,25 @@ describe("CLIHandler (in-process)", () => {
       ]);
     });
 
+    for (const [what, answer, reason] of [
+      ["an empty body", { data: {}, status: 500 }, "HTTP status 500"],
+      ["an empty body and no status", { data: {} }, "unexpected answer"],
+      ["an error code", { data: { code: "EEXIST", syscall: "mkdir" }, status: 500 }, "EEXIST"],
+      ["an error", { data: { error: "Invalid backup filename", code: "X" }, status: 400 }, "Invalid backup filename"],
+      ["an error that is not text", { data: { error: { code: "EIO" } }, status: 500 }, '{"code":"EIO"}'],
+      ["a page of text", { data: "<html>", status: 502 }, "HTTP status 502"],
+      ["another status", { data: { status: "queued" }, status: 200 }, "HTTP status 200"],
+    ] as [string, any, string][]) {
+      it(`takes ${what} for a failure and shows ${reason}`, async () => {
+        patch(ActiveDSConnect.prototype, "backup", async () => answer);
+        patch(ActiveDSConnect.prototype, "restore", async () => answer);
+        expect(await CLIHandler.startBackup("f")).to.equal(false);
+        expect(await CLIHandler.startRestore("f")).to.equal(false);
+        expect(messages("error")).to.deep.equal([`Backup Failed: ${reason}`, `Restore Failed: ${reason}`]);
+        expect(messages("info").filter((m: any) => /Finished/.test(m))).to.deep.equal([]);
+      });
+    }
+
     it("logs a failed backup and a failed restore", async () => {
       patch(ActiveDSConnect.prototype, "backup", async () => {
         throw new Error("boom");

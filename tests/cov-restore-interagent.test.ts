@@ -228,15 +228,34 @@ describe("Restore Interagent (cov)", () => {
       expect(bulk).to.deep.equal([]);
     });
 
-    it("leaves a missing-stream error alone when the umid is already held", async () => {
+    it("archives a missing-stream error, fetching nothing, when the umid is already held", async () => {
       live["u3:umid"] = umidDoc("u3");
       const ia = build();
       const doc = { _id: "e3", code: ErrorCodes.StreamNotFound, umid: "u3" };
       await ia.processDocument(doc);
       expect(knockCalls).to.deep.equal([]);
       expect(bulk).to.deep.equal([]);
-      expect(putArchive).to.deep.equal([]);
+      expect(putArchive).to.deep.equal([doc]);
       expect(purged).to.deep.equal([doc]);
+    });
+
+    it("archives on the next pass a document whose copy failed after its umid was stored", async () => {
+      knockResult = [umidDoc("u3"), umidDoc("u3")];
+      const stored = { _id: "e3", code: ErrorCodes.StreamNotFound, umid: "u3" };
+      (Provider as any).errorDatabase.allDocs = async () => ({ rows: purged.length ? [] : [{ ...stored }] });
+      const put = (Provider as any).errorArchive.put;
+      (Provider as any).errorArchive.put = async () => ({ status: 500 });
+      const ia = build();
+      await ia.skippedChecker();
+      expect(bulk).to.have.length(1);
+      expect(purged).to.deep.equal([]);
+
+      live["u3:umid"] = umidDoc("u3");
+      (Provider as any).errorArchive.put = put;
+      await ia.skippedChecker();
+      expect(bulk).to.have.length(1);
+      expect(putArchive.map((d) => d._id)).to.deep.equal(["e3"]);
+      expect(purged.map((d) => d._id)).to.deep.equal(["e3"]);
     });
 
     it("fetches a missing umid from the neighbours, inserts it and archives the error", async () => {
@@ -433,6 +452,29 @@ describe("Restore Interagent (cov)", () => {
       expect(putArchive).to.deep.equal([doc]);
       expect(doc.attempts).to.equal(10);
       expect(logs.some((l) => l.level === "error" && /archived as failed/.test(String(l.msg)))).to.equal(true);
+    });
+
+    it("waits the last wait, not marked processed, when it cannot be archived after the last attempt", async () => {
+      const put = (Provider as any).errorArchive.put;
+      (Provider as any).errorArchive.put = async () => null;
+      const before = Date.now();
+      await build().processDocument(missing({ attempts: 9 }));
+      expect(purged).to.deep.equal([]);
+      expect(kept).to.have.length(1);
+      expect(kept[0].attempts).to.equal(10);
+      expect(kept[0].nextAttemptAt).to.be.within(before + 900000, Date.now() + 900000);
+      expect(kept[0]).to.not.have.any.keys("processed", "processedAt");
+      expect(logs.some((l) => l.level === "error" && /late.*not archived.*not confirmed by the store/.test(String(l.msg)))).to.equal(true);
+
+      // Then archived, and not before
+      (Provider as any).errorArchive.put = put;
+      rows = [kept[0]];
+      await build().skippedChecker();
+      expect(putArchive).to.deep.equal([]);
+      rows = [{ ...kept[0], nextAttemptAt: Date.now() - 1 }];
+      await build().skippedChecker();
+      expect(putArchive).to.have.length(1);
+      expect(purged).to.have.length(1);
     });
 
     it("leaves a document alone until its wait is over", async () => {
