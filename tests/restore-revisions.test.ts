@@ -169,65 +169,131 @@ describe("LevelMe restore() keeps the revisions in the backup", () => {
     expect(await target.get("d")).to.deep.equal(before[1]);
   });
 
-  describe("from a database of the old revision-tree format", () => {
-    const root = (id: string, revs: string[], seqs: number[]) => ({
-      _id: id,
-      rev_tree: [{ pos: 1, ids: [revs[0], { status: "available" }, []] }],
-      rev_map: Object.fromEntries(revs.map((rev, i) => [rev, seqs[i]])),
-      winningRev: revs[revs.length - 1],
-      deleted: false,
-      seq: seqs[seqs.length - 1],
-    });
-    // In key order: the sequence rows, the documents, then the counters
-    const sequence: any[] = [
-      { _id: "old", _rev: "1-a", v: 1 },
-      { _id: "old", _rev: "2-b", v: 2 },
-      { _id: "moved", _rev: "1-c", v: 1 },
-    ];
-    const documents: any[] = [
-      { _id: "moved", _rev: "2-d", v: 2 },
-      root("old", ["1-a", "2-b"], [1, 2]),
-    ];
-    const current = [documents[0], sequence[1]];
-
-    it("an older backup file, which lists the sequence rows and counters too", async () => {
-      const target = open();
-      await target.restore(write([...sequence, ...documents, 2, 3]));
-      expect(await all(target)).to.deep.equal(current);
-      expect(await target.get("old")).to.deep.equal(sequence[1]);
-    });
-
-    it("says so when an older file does not hold the document's data", async () => {
-      const target = open();
-      const { message, logged } = await refused(target.restore(write([sequence[0], ...documents])));
-      expect(message).to.match(/^1 of 3 documents not written/);
-      expect(logged).to.deep.equal(["Restoring old FAILED: its data at 2-b is not in the file"]);
-    });
-
-    it("a new backup holds each document once, at its current revision", async () => {
-      const db = open();
-      await db.open();
-      const { SEQ_PREFIX, DOC_PREFIX, META_PREFIX } = LevelMe as any;
-      const put = async (key: string, value: unknown) => db.driver.put(key, await ActiveClone.serialize(value));
-      for (const [i, doc] of sequence.entries()) await put(SEQ_PREFIX + String(i + 1).padStart(16, "0"), doc);
-      for (const doc of documents) await put(DOC_PREFIX + doc._id, doc);
-      await put(META_PREFIX + "_local_doc_count", 2);
-      const saved = file();
-      await db.backup(saved);
-      const lines = fs.readFileSync(saved, "utf8").trim().split("\n").map((l) => JSON.parse(l));
-      expect(lines).to.deep.equal(current);
-
-      // One whose data is gone, is another's or cannot be looked up is written as it is
-      const broken = [root("x1", ["1-a"], [99]), root("x2", ["1-a"], [1]), { ...root("x3", ["1-a"], [1]), rev_map: { "9-z": 1 } }];
-      for (const doc of broken) await put(DOC_PREFIX + doc._id, doc);
-      const second = file();
-      await db.backup(second);
-      const again = fs.readFileSync(second, "utf8").trim().split("\n").map((l) => JSON.parse(l));
-      expect(again).to.deep.equal([...current, ...broken]);
-
-      // Restoring over the old format replaces it
-      await db.restore(saved);
-      expect(await db.get("old", true)).to.deep.equal(sequence[1]);
-    });
+  it("says what is wrong with a line that is not an object", async () => {
+    const target = open();
+    const { message, logged } = await refused(target.restore(write([null, [1], true, { _id: "n", v: 1 }])));
+    expect(message).to.match(/^3 of 4 documents not written/);
+    expect(logged).to.deep.equal([1, 2, 3].map((line) => `Restoring line ${line} FAILED: not a document`));
   });
+
+  // PouchDB wrote the document id as `id`, later versions of this store as `_id`
+  for (const key of ["id", "_id"]) {
+    describe(`from a database of the old revision-tree format (roots with ${key})`, () => {
+      const { SEQ_PREFIX, DOC_PREFIX, META_PREFIX } = LevelMe as any;
+      const root = (id: string, revs: string[], seqs: number[]): any => ({
+        [key]: id,
+        rev_tree: [{ pos: 1, ids: [revs[0], { status: "available" }, []] }],
+        rev_map: Object.fromEntries(revs.map((rev, i) => [rev, seqs[i]])),
+        winningRev: revs[revs.length - 1],
+        deleted: false,
+        seq: seqs[seqs.length - 1],
+      });
+      // In key order: the sequence rows, the documents, then the counters.
+      // The last row of "fork" is not the revision that won.
+      const sequence: any[] = [
+        { _id: "old", _rev: "1-a", v: 1 },
+        { _id: "old", _rev: "2-b", v: 2 },
+        { _id: "moved", _rev: "1-c", v: 1 },
+        { _id: "fork", _rev: "1-z", v: "won" },
+        { _id: "fork", _rev: "1-y", v: "lost" },
+      ];
+      const documents: any[] = [
+        { ...root("fork", ["1-y", "1-z"], [5, 4]) },
+        { _id: "moved", _rev: "2-d", v: 2 },
+        root("old", ["1-a", "2-b"], [1, 2]),
+      ];
+      const counters = [5, 3, "D3A1B2C4-uuid"];
+      const current = [sequence[3], documents[1], sequence[1]];
+
+      /** The store as the old version left it: JSON text values */
+      const old = async (extra: any[] = []) => {
+        const db = open();
+        await db.open();
+        const put = (at: string, value: unknown) => db.driver.put(at, Buffer.from(JSON.stringify(value)));
+        for (const [i, doc] of sequence.entries()) await put(SEQ_PREFIX + String(i + 1).padStart(16, "0"), doc);
+        for (const doc of [...documents, ...extra]) await put(DOC_PREFIX + (doc._id ?? doc.id), doc);
+        for (const [i, value] of counters.entries()) await put(META_PREFIX + i, value);
+        return db;
+      };
+      const linesOf = (name: string) =>
+        fs.readFileSync(name, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+
+      it("a new backup holds each document once, at its current revision", async () => {
+        const saved = file();
+        await (await old()).backup(saved);
+        expect(linesOf(saved)).to.deep.equal(current);
+        const target = open();
+        await target.restore(saved);
+        expect(await all(target)).to.deep.equal(current);
+      });
+
+      it("a backup fails, and says which, when the data of a document cannot be found", async () => {
+        const broken = [
+          root("x1", ["1-a"], [99]),
+          // Another document's data
+          root("x2", ["1-a"], [1]),
+          { ...root("x3", ["1-a"], [1]), rev_map: { "9-z": 1 } },
+        ];
+        const db = await old(broken);
+        const saved = file();
+        const { message, logged } = await refused(db.backup(saved));
+        expect(message).to.match(/^the data of 3 documents was not found/);
+        expect(logged).to.deep.equal(["x1", "x2", "x3"].map((id) => `Backup of ${id} FAILED: its data was not found`));
+        expect(fs.existsSync(`${saved}.status`)).to.equal(true);
+        // The rest is in the file, and a restore of it names the same three
+        expect(linesOf(saved)).to.deep.equal([...current, ...broken]);
+        fs.unlinkSync(`${saved}.status`);
+        const target = open();
+        expect((await refused(target.restore(saved))).message).to.match(/^3 of 6 documents not written/);
+        expect(await all(target)).to.deep.equal(current);
+      });
+
+      it("an older backup file, which lists the sequence rows and counters too", async () => {
+        const target = open();
+        const changed: string[] = [];
+        target.changes().on("change", (c: any) => changed.push(`${c.id} ${c.changes[0].rev}`));
+        await target.restore(write([...sequence, ...documents, ...counters]));
+        expect(await all(target)).to.deep.equal(current);
+        expect(await target.get("old")).to.deep.equal(sequence[1]);
+        // Not the earlier revisions of a document whose current one is known
+        expect(changed).to.deep.equal(["old 2-b", "moved 1-c", "fork 1-z", "moved 2-d"]);
+      });
+
+      it("says so when an older file does not hold the document's data", async () => {
+        const target = open();
+        const lines = [sequence[0], sequence[3], ...documents, ...counters];
+        const { message, logged } = await refused(target.restore(write(lines)));
+        expect(message).to.match(/^1 of 3 documents not written/);
+        expect(logged).to.deep.equal(["Restoring old FAILED: its data at 2-b is not in the file"]);
+      });
+
+      it("over the old database itself, from a new and from an older file", async () => {
+        for (const older of [false, true]) {
+          const db = await old();
+          const saved = older ? write([...sequence, ...documents, ...counters]) : file();
+          if (!older) await db.backup(saved);
+          await db.restore(saved);
+          for (const doc of current) expect(await db.get(doc._id, true)).to.deep.equal(doc);
+        }
+      });
+
+      it("a document of it is read with others and updated from its revision", async () => {
+        const db = await old();
+        expect(await db.getMany(["old", "moved", "gone"])).to.deep.equal([sequence[1], documents[1]]);
+        const next = { _id: "old", _rev: "2-b", v: 3 };
+        for (const docs of [[{ ...next, _rev: "1-a" }], [{ ...next, _rev: "1-a" }, { _id: "n1" }]]) {
+          const error = await db.bulkDocs(docs, { new_edits: false }).catch((e: Error) => e);
+          expect(error.message).to.equal("Revision Mismatch: old @ 1-a !== 2-b");
+        }
+        // Alone and in a batch, which read the stored documents differently
+        const { revs } = await db.bulkDocsRevs([{ ...next }], { new_edits: false });
+        expect(revs.old).to.match(/^3-[0-9a-f]{32}$/);
+        expect(await db.get("old", true)).to.deep.equal({ ...next, _rev: revs.old });
+        const batch = await db.bulkDocsRevs([{ _id: "fork", _rev: "1-z", v: 2 }, { _id: "n2" }], { new_edits: false });
+        expect(batch.revs.fork).to.match(/^2-/);
+        expect((await db.getMany(["fork"]))[0].v).to.equal(2);
+        expect((await (await old()).post({ _id: "old", v: 4 })).rev).to.match(/^3-/);
+      });
+    });
+  }
 });

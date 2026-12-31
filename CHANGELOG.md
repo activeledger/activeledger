@@ -61,10 +61,12 @@
   it could not write, restores the rest, and then reports how many there were. Its `.status` file is kept in that case.
 - **`activeledger --restore` keeps the revision of every document in the backup.** A document restored into an empty
   database started again at revision 1, and one restored over an existing copy got a new revision, so the node did not
-  agree with the others. Backup files made by earlier versions hold the revisions and can be restored again. A document
-  that is already as in the backup is not written.
+  agree with the others. Backup files made by earlier versions hold the revisions and can be restored again, except
+  those made by 4.1.0 to 5.1.5, which cannot be read. A document that is already as in the backup is not written.
 - **A backup of a database that still holds documents from before 2.10** lists each document once, at its current
-  revision. Restoring such a backup left those documents without their data. Older files of this kind can be restored too.
+  revision. Restoring such a backup left those documents without their data. Older files of this kind can be restored
+  too. If the data of such a document cannot be found, the backup names it, saves the others and then fails.
+- **A document from before 2.10 can be updated**, and is returned with its data when several documents are read together.
 - **Requests that reach a database while it is opening wait for it.** The storage process opens a database on first use,
   and writes sent together to one not opened yet could be refused with `LEVEL_DATABASE_NOT_OPEN`, all but the first.
   The node's own three databases are opened before it starts, so this concerned other databases on the same storage.

@@ -190,6 +190,17 @@ export class LevelMe {
   }
 
   /**
+   * The id of a stored document. PouchDB wrote it as `id` in its roots.
+   *
+   * @private
+   * @param {schema} doc
+   * @returns {string | undefined}
+   */
+  private storedId(doc: schema): string | undefined {
+    return doc._id ?? (this.isRevTreeRoot(doc) ? doc.id : undefined);
+  }
+
+  /**
    * Gets the latest sequence data document, resolving old rev-tree-format
    * root documents (winningRev/rev_map/rev_tree/seq) down to their actual
    * data document. New-format documents are already the data document, so
@@ -255,7 +266,9 @@ export class LevelMe {
   }
 
   /**
-   * Backup this database: every document once, at its current revision
+   * Backup this database: every document once, at its current revision. One
+   * whose data cannot be found is logged and the rest go on; then it rejects
+   * with how many there were, and the status file stays.
    *
    * @param {string} [filename]
    */
@@ -285,6 +298,7 @@ export class LevelMe {
       // written as the JSON of its document, one per line - what restore()
       // reads back. Kept in stream order.
       let queue: Promise<void> = Promise.resolve();
+      let missing = 0;
       writer.on("error", fail);
       this.driver
         .createValueStream({ gte: LevelMe.DOC_PREFIX, lt: LevelMe.META_PREFIX })
@@ -293,8 +307,12 @@ export class LevelMe {
             const root = (await ActiveClone.deserialize(data)) as schema;
             const doc = await this.seqDocFromRoot(root);
             // A root whose data is gone, or is not its own, is written as it
-            // is, and a restore reports it
-            const found = doc._id === root._id && doc._rev === (root._rev || root.winningRev);
+            // is, and a restore reports it too
+            const found = doc === root || (doc._id === this.storedId(root) && doc._rev === root.winningRev);
+            if (!found) {
+              missing++;
+              ActiveLogger.error(`Backup of ${this.storedId(root)} FAILED: its data was not found`);
+            }
             writer.write(JSON.stringify(found ? doc : root) + "\n");
           });
           // Reported by the end handler
@@ -309,6 +327,11 @@ export class LevelMe {
               writer.on("error", failed);
               writer.end(done);
             });
+            if (missing) {
+              throw new Error(
+                `the data of ${missing} documents was not found, see the storage log. The others are in ${filename}; remove ${filename}.status to restore them`
+              );
+            }
             await fs.promises.unlink(`${filename}.status`);
             resolve(undefined);
           } catch (err) {
@@ -337,32 +360,63 @@ export class LevelMe {
       throw err;
     }
 
+    let winners: Map<string, string>;
+    try {
+      winners = await this.revTreeWinners(source);
+    } catch (err) {
+      await source.close();
+      throw err;
+    }
+    // Those of them whose data has been read
+    const read = new Set<string>();
+
     return new Promise((resolve, reject) => {
       // Writes run one after another so the restore has finished when this
       // resolves, not merely when the file has been read
       let queue: Promise<void> = Promise.resolve();
+      let line = 0;
       let total = 0;
       let failed = 0;
-      const reader = source.createReadStream();
+      const reader = source.createReadStream({ start: 0 });
       // pipe() does not forward a source's errors (a missing file)
       reader.on("error", reject);
       reader
         .pipe(newLineTransform())
         .on("data", (data: Buffer) => {
-          const line = ++total;
+          const at = ++line;
           queue = queue.then(async () => {
             let id: string | undefined;
+            total++;
             try {
               const doc = JSON.parse(data.toString());
-              // Older backups of an old format database end with its counters
-              if (typeof doc !== "object") return;
-              id = doc._id;
+              // Older backups of an old format database hold its counters and
+              // its uuid, and every revision of a document before its root.
+              // None of those is a document of its own.
+              if (typeof doc === "number" || typeof doc === "string") {
+                total--;
+                return;
+              }
+              if (!doc || typeof doc !== "object" || Array.isArray(doc)) throw new Error("not a document");
+              id = this.storedId(doc);
               if (!id) throw new Error("no document id");
+              const winner = winners.get(id);
+              if (winner && this.isRevTreeRoot(doc)) {
+                if (!read.has(id)) throw new Error(`its data at ${winner} is not in the file`);
+                total--;
+                return;
+              }
+              if (winner) {
+                if (doc._rev !== winner) {
+                  total--;
+                  return;
+                }
+                read.add(id);
+              }
               ActiveLogger.info(`Restoring ${id}`);
               await this.restoreDoc(doc);
             } catch (error) {
               failed++;
-              ActiveLogger.error(`Restoring ${id ?? `line ${line}`} FAILED: ${(error as Error)?.message ?? error}`);
+              ActiveLogger.error(`Restoring ${id ?? `line ${at}`} FAILED: ${(error as Error)?.message ?? error}`);
             }
           });
         })
@@ -385,6 +439,37 @@ export class LevelMe {
   }
 
   /**
+   * The current revision of each document a backup has only the old rev-tree
+   * root of. Its data is on another line, among its earlier revisions.
+   *
+   * @private
+   * @param {fs.promises.FileHandle} source
+   * @returns {Promise<Map<string, string>>}
+   */
+  private revTreeWinners(source: fs.promises.FileHandle): Promise<Map<string, string>> {
+    const winners = new Map<string, string>();
+    return new Promise((resolve, reject) => {
+      const reader = source.createReadStream({ start: 0, autoClose: false });
+      reader.on("error", reject);
+      reader
+        .pipe(newLineTransform())
+        .on("data", (data: Buffer) => {
+          // Current backups have none, so do not parse every line twice
+          if (!data.includes('"rev_tree"')) return;
+          try {
+            const doc = JSON.parse(data.toString());
+            const id = this.storedId(doc);
+            if (id && this.isRevTreeRoot(doc)) winners.set(id, doc.winningRev);
+          } catch {
+            // The restore itself reports a line that cannot be read
+          }
+        })
+        .on("error", reject)
+        .on("end", () => resolve(winners));
+    });
+  }
+
+  /**
    * Writes one document of a backup at its revision
    *
    * @private
@@ -393,12 +478,6 @@ export class LevelMe {
   private async restoreDoc(doc: schema): Promise<void> {
     await this.open();
     const held = (await this.currentRoots([doc])).get(doc._id);
-
-    if (this.isRevTreeRoot(doc)) {
-      // Older backups list the data of these first, revision by revision
-      if (held?._rev === doc.winningRev) return;
-      throw new Error(`its data at ${doc.winningRev} is not in the file`);
-    }
 
     // Already as in the backup: not written, so not announced as a change
     if (held && JSON.stringify(held) === JSON.stringify(doc)) return;
@@ -612,7 +691,7 @@ export class LevelMe {
         // SPI asks about streams a node may legitimately not have.
         raw === undefined || raw === null
           ? undefined
-          : (ActiveClone.deserialize(raw) as Promise<any>)
+          : ActiveClone.deserialize<schema>(raw).then((doc) => this.seqDocFromRoot(doc))
       )
     );
     const docs: any[] = [];
@@ -1061,7 +1140,8 @@ export class LevelMe {
       )
     );
     for (const root of decoded) {
-      if (root?._id) roots.set(root._id, root);
+      const id = root && this.storedId(root);
+      if (id) roots.set(id, root);
     }
     return roots;
   }
@@ -1127,9 +1207,11 @@ export class LevelMe {
     }
 
     if (currentDocRoot) {
-      // Document exists, handle update
+      // Document exists, handle update. An old rev-tree root has its revision
+      // as winningRev.
+      const currentRev = currentDocRoot._rev || (currentDocRoot.winningRev as string);
 
-      if (doc._rev !== currentDocRoot._rev && !options.new_edits) {
+      if (doc._rev !== currentRev && !options.new_edits) {
         // Already holding exactly this content means this write already
         // landed - a resend after its answer was lost (streamUpdater
         // retries a save it could not confirm). Writing it again would
@@ -1140,29 +1222,29 @@ export class LevelMe {
         // behind the stored one (or none, for a document it created), so a
         // second transaction working from the same older revision is still
         // refused even when it happens to produce the same content.
-        const [storedPos, storedMd5] = currentDocRoot._rev.split("-");
+        const [storedPos, storedMd5] = currentRev.split("-");
         const fromPos = doc._rev ? parseInt(doc._rev.split("-")[0]) : 0;
         if (storedMd5 === md5 && parseInt(storedPos) === fromPos + 1) {
           return {
             chain,
-            rev: currentDocRoot._rev,
+            rev: currentRev,
             unchanged: true,
             changes: {
               id: doc._id,
-              changes: [{ rev: currentDocRoot._rev }],
+              changes: [{ rev: currentRev }],
               doc: currentDocRoot as document,
               seq: Date.now(),
             },
           };
         }
-        throw new Error(`Revision Mismatch: ${doc._id} @ ${doc._rev} !== ${currentDocRoot._rev}`);
+        throw new Error(`Revision Mismatch: ${doc._id} @ ${doc._rev} !== ${currentRev}`);
       }
 
       if (options.force_rev) {
         newRev = options.force_rev;
       } else {
 
-        const [p1, curmd5] = currentDocRoot._rev.split("-");
+        const [p1, curmd5] = currentRev.split("-");
         //const pos = parseInt(p1) + 1;
         //newRev = `${pos}-${md5}`;
 
@@ -1191,7 +1273,7 @@ export class LevelMe {
 
     // Content the store already held writes nothing and keeps its revision
     const unchanged = !newRev;
-    newRev = newRev || currentDocRoot?._rev || "";
+    newRev = newRev || currentDocRoot?._rev || currentDocRoot?.winningRev || "";
     return {
       chain,
       rev: newRev,
