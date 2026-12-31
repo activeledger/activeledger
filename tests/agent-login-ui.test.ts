@@ -18,6 +18,7 @@ const page = (hash = "") => {
     document: { addEventListener: (t: string, f: any) => t === "click" && clicks.push(f), querySelectorAll: () => [] },
     window: { PublicKeyCredential: true },
     setTimeout: () => 0,
+    pageSession: 0,
     clearTimeout: () => undefined,
     AbortController, AbortSignal, atob, btoa, Uint8Array,
     addEventListener: () => undefined,

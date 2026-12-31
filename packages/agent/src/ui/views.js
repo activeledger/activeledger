@@ -30,14 +30,21 @@ function signedIn() {
   $("tabs").hidden = false;
   showView(view, false);
 }
+/** Every way out of a session comes here: nothing read from the node stays in the page */
 function signedOut() {
+  if (!$("tabs").hidden) pageSession++;
   $("tabs").hidden = true;
   for (const v of VIEWS) $(SECTION[v]).hidden = true;
   liveStop();
-  updatesClose();
+  liveClear();
+  liveWhy("");
+  exClear();
+  entryClear();
+  updatesClear();
   $("drawer").close();
   $("drawer-h").textContent = "";
   $("drawer-body").innerHTML = "";
+  approvalsClear();
   neighboursClear();
   ownersClear();
   statusClear();
@@ -259,10 +266,12 @@ $("live-pause").addEventListener("click", () => {
   $("live-pause").textContent = live.paused ? "Resume" : "Pause";
   if (live.paused) { liveStop(); chip("paused"); } else liveStart();
 });
-$("live-clear").addEventListener("click", () => {
+/** Clear, and at sign-out */
+const liveClear = () => {
   live.trees.clear(); live.node = []; live.open.clear(); live.dropped = 0; live.seen = 0;
   drawLive();
-});
+};
+$("live-clear").addEventListener("click", liveClear);
 
 // ---- Explorer: read only, through the agent's allow-listed proxy
 const ex = { dbs: null, db: "", mode: "", cursor: [null], page: 0, rows: [], roles: {} };
@@ -278,9 +287,20 @@ const PAGE = 50;
 /** A signed read whose failure to reach the agent is an answer too */
 const exGet = (path) => signedGet(path).catch((e) => ({ status: 0, body: { error: String(e.message || e) } }));
 
+/** At sign-out: no row, search or database name stays in the page, and the next owner's Explorer starts afresh */
+const exClear = () => {
+  clearTimeout(exTimer);
+  Object.assign(ex, { dbs: null, db: "", mode: "", cursor: [null], page: 0, rows: [], roles: {} });
+  for (const id of ["ex-rows", "ex-note", "ex-db", "ex-modes"]) $(id).innerHTML = "";
+  $("ex-q").value = "";
+  $("ex-db").hidden = $("ex-clear").hidden = $("ex-prev").disabled = $("ex-next").disabled = true;
+};
+
 async function exOpen() {
   if (ex.dbs) return;
+  const session = pageSession;
   const [dbs, cfg] = await Promise.all([exGet("/o/db/_all_dbs"), exGet("/o/config")]);
+  if (session !== pageSession) return;
   if (dbs.status !== 200 || !Array.isArray(dbs.body)) {
     $("ex-db").hidden = true;
     $("ex-note").className = "small bad";
@@ -322,7 +342,9 @@ async function exLoad() {
   const startkey = ex.cursor[ex.page] ?? range.startkey;
   if (startkey != null) p.set("startkey", JSON.stringify(startkey));
   if (range.endkey) p.set("endkey", JSON.stringify(range.endkey));
+  const session = pageSession;
   const r = await exGet(`/o/db/${encodeURIComponent(ex.db)}/_all_docs?${p}`);
+  if (session !== pageSession) return;
   if (r.status !== 200) {
     $("ex-rows").innerHTML = `<tr><td colspan="3" class="bad">${esc(readError(r))}</td></tr>`;
     $("ex-prev").disabled = $("ex-next").disabled = true;
@@ -368,9 +390,15 @@ $("ex-rows").addEventListener("click", (e) => {
 });
 
 // ---- Entry: this node's own neighbourhood entry, on a tap only
+const entryClear = () => {
+  $("entry-out").textContent = $("entry-msg").textContent = "";
+  $("entry-out").hidden = true;
+};
 $("entry-copy").addEventListener("click", async () => {
   $("entry-msg").textContent = "Reading…";
+  const session = pageSession;
   const r = await signedGet("/o/entry");
+  if (session !== pageSession) return;
   if (r.status !== 200 || !r.body.entry) {
     $("entry-out").hidden = true;
     $("entry-msg").textContent = r.body?.error || `Not available (${r.status})`;

@@ -53,7 +53,9 @@ const ownersApprovals = (approvals) => {
 const refreshOwners = async () => {
   applyRoles();
   if ($("owners-card").hidden) return;
+  const session = pageSession;
   const r = await signedGet("/o/owners");
+  if (session !== pageSession) return;
   if (r.status !== 200) return ownersMsg(r.body.error || `Not readable (${r.status})`, "err");
   if (!owners.data && r.body.inviteHours) $("inv-hours").value = String(r.body.inviteHours.default);
   owners.data = r.body;
@@ -107,7 +109,9 @@ const applyIfReady = async (a) => {
     owners.waiting = { id: a.id, state: a.state };
     return null;
   }
+  const session = pageSession;
   const r = await postJson("/o/approve/apply", { id: a.id });
+  if (session !== pageSession) return null;
   refreshApprovals().catch(() => {});
   if (r.status !== 200) {
     ownersSay(r.body.error || `Refused (${r.status})`, "err");
@@ -169,6 +173,10 @@ const ownersClear = () => {
   for (const id of ["owners-list", "invites", "owner-edit-keys", "owner-edit-roles"]) $(id).innerHTML = "";
   $("owners-keys").textContent = $("owner-edit-h").textContent = "";
   $("inv-done").click();
+  $("inv-when").textContent = $("inv-label").value = "";
+  inviteNameError("");
+  roleBoxes("inv-roles", []);
+  $("invite-new").open = false;
   ownersMsg("");
 };
 $("owner-edit-close").addEventListener("click", () => {

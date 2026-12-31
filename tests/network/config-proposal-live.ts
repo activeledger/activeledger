@@ -215,6 +215,7 @@ async function main(): Promise<boolean> {
           ...Wizard.defaults("UTC"),
           name: NAMES[i],
           hostnames: "node.lan",
+          listenHost: "192.168.1.10",
           nodeAddress: "127.0.0.1",
           nodePort: String(PORTS[i]),
           otherNodes: others.map(({ p, j }) => `127.0.0.1:${p} ${NAMES[j]}`).join("\n"),

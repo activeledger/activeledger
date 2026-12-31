@@ -19,6 +19,9 @@
 - **The dashboard's header fits windows from 901 to 1300 pixels wide**, with the node's name and state readable.
 - **The dashboard says when its agent cannot be reached, and what to check**, in the Explorer, on Updates and when the
   page is first opened. **Refresh** also reloads the Explorer.
+- **The dashboard's page keeps nothing it read from the node after a session ends**: the Explorer's rows and open
+  document, Live, Updates, the audit log, owners, nodes, config, approvals and status are cleared at sign-out and when the
+  session's time is over, also in a background tab or when the agent does not answer.
 - **Smaller fixes to the dashboard**: checkboxes and the file field follow the theme (in the setup wizard too), buttons
   are at least 44 pixels high on a phone, labels in lists line up there, and several messages say more.
 

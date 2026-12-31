@@ -117,7 +117,7 @@ $("claim-go").addEventListener("click", run(async () => {
   const secret = $("claim-secret").value.trim();
   if (!secret) throw new Error("Enter the claim code from the install step.");
   await register("/o/auth/claim/begin", "/o/auth/claim/finish", { secret, label: $("claim-label").value.trim() || "owner" });
-  $("claim-secret").value = "";
+  $("claim-secret").value = $("claim-label").value = "";
 }));
 $("invite-go").addEventListener("click", run(async () => {
   const code = $("invite-code").value.trim();
@@ -333,7 +333,9 @@ const countDown = () => {
   approvalsTimer = setTimeout(() => (Math.min(...waits) <= 1 ? refreshApprovals().catch(() => {}) : countDown()), 1000);
 };
 const refreshApprovals = async () => {
+  const session = pageSession;
   const r = await signedGet("/o/approve/pending");
+  if (session !== pageSession) return;
   const list = r.status === 200 ? r.body : null;
   const open = (list?.approvals || []).filter((a) => a.state === "pending" || a.state === "approved");
   const testable = sessionMode && hasRole("approve") && (list?.actions || []).some((a) => a.action === "test-noop");
@@ -366,13 +368,25 @@ const refreshApprovals = async () => {
   if (list) ownersApprovals(list.approvals || []);
   countDown();
 };
+/** At sign-out: nothing of the approvals, or of the Approve dialog, stays in the page */
+const approvalsClear = () => {
+  clearTimeout(approvalsTimer);
+  closeApprove(null);
+  for (const id of ["approvals", "approvals-msg", "approvals-count", "approve-h", "approve-what", "approve-diff", "approve-notes", "approve-msg"]) $(id).innerHTML = "";
+  $("approvals-count").title = "";
+  $("approvals-count").hidden = $("approvals-card").hidden = true;
+  approvalsShown = "";
+  approvalsSaid = false;
+};
 document.addEventListener("click", async (e) => {
   const approve = e.target.closest("[data-approve-id]");
   const apply = e.target.closest("[data-apply-id]");
   const cancel = e.target.closest("[data-cancel-id]");
   if (!approve && !apply && !cancel) return;
+  const session = pageSession;
   if (approve) {
     const list = (await signedGet("/o/approve/pending")).body?.approvals || [];
+    if (session !== pageSession) return;
     const a = list.find((x) => x.id === approve.dataset.approveId);
     // A config change is approved only with its operations in view
     if (a?.action === "config.change") await approveChange(a.target, a.id);
@@ -381,6 +395,7 @@ document.addEventListener("click", async (e) => {
     // An update or rollback is passed to the updater, which runs it
     const viaUpdater = apply && (apply.dataset.applyAction === "update" || apply.dataset.applyAction === "rollback");
     const r = await postJson(viaUpdater ? "/o/updates/start" : apply ? "/o/approve/apply" : "/o/approve/cancel", { id: (apply || cancel).dataset[apply ? "applyId" : "cancelId"] });
+    if (session !== pageSession) return;
     const ok = r.status === 200 || (viaUpdater && r.status === 202);
     const u = r.body && r.body.updater;
     const cancelled = !u || !u.used ? "Cancelled." : u.runCancelled ? `Cancelled. The updater had started run ${u.runId}; it stops before apply.` : u.runId ? `Cancelled, but the updater's run ${u.runId} has reached apply: it finishes or rolls back on its own.` : "Cancelled, but the updater had already used this approval: see the Updates tab.";

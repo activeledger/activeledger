@@ -17,6 +17,7 @@ const page = (data: any, answers: Record<string, any> = {}) => {
   const posts: { route: string; body: any }[] = [];
   const settings: any[] = [];
   const ctx: any = {
+    pageSession: 0,
     $: el,
     document: { addEventListener: (t: string, f: any) => t === "click" && clicks.push(f), querySelectorAll: () => settings, activeElement: null },
     addEventListener: () => undefined,
@@ -259,7 +260,7 @@ describe("Neighbours page script", () => {
   });
 
   it("leaves nothing of the node's neighbours in the page at sign-out, nor puts back an answer still on its way", async () => {
-    expect(fs.readFileSync(path.join(UI, "views.js"), "utf8")).to.match(/function signedOut\(\) \{[^}]*\n  \$\("drawer"\)\.close\(\);[^}]*\$\("drawer-body"\)\.innerHTML = "";\n  neighboursClear\(\);\n  ownersClear\(\);\n  statusClear\(\);\n\}/);
+    expect(fs.readFileSync(path.join(UI, "views.js"), "utf8")).to.match(/function signedOut\(\) \{[^}]*\n  \$\("drawer"\)\.close\(\);[^}]*\$\("drawer-body"\)\.innerHTML = "";\n  approvalsClear\(\);\n  neighboursClear\(\);\n  ownersClear\(\);\n  statusClear\(\);\n\}/);
     const { ctx, els } = page(state({ changes: [change({ stage: "proposed" })] }));
     await ctx.t.nbRefresh();
     void ctx.t.approveChange("cc_1");

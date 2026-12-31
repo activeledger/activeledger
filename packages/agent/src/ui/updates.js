@@ -108,7 +108,9 @@ const renderLog = (d) => {
 };
 
 const updatesRefresh = async () => {
+  const session = pageSession;
   const r = await signedGet("/o/updates");
+  if (session !== pageSession) return;
   const d = r.status === 200 ? r.body : null;
   up.data = d;
   // No updater (or none answering): one short line and the guide, and no empty log
@@ -135,7 +137,9 @@ function updatesSchedule(ms) {
   up.timer = setTimeout(() => updatesRefresh().catch(() => updatesSchedule(10000)), ms);
 }
 function updatesOpen() {
+  const session = pageSession;
   updatesRefresh().catch((e) => {
+    if (session !== pageSession) return;
     $("up-log-card").hidden = $("up-intro").hidden = true;
     $("up-list").innerHTML = `<p class="err">${esc(e.message || e)}</p>`;
     updatesSchedule(10000);
@@ -152,6 +156,14 @@ function updatesClose() {
   up.timer = null;
 }
 
+/** At sign-out: nothing the updater reported stays in the page */
+const updatesClear = () => {
+  updatesClose();
+  up.data = null;
+  for (const id of ["up-catalog", "up-list", "up-msg", "up-run-what", "up-steps", "up-run-result", "up-log", "up-log-chain"]) $(id).innerHTML = "";
+  $("up-run-card").hidden = $("up-log-chain").hidden = true;
+};
+
 /** The sha256 a release link carries (#sha256= or ?sha256=), lower-cased; null when none */
 const linkHash = (href) => {
   const u = new URL(href);
@@ -161,9 +173,11 @@ const linkHash = (href) => {
 
 /** Proposes (or checks a release link), approves with a passkey, then passes the approval to the updater */
 const updateFlow = async (component, action, link) => {
+  const session = pageSession;
   $("up-msg").className = "muted";
   $("up-msg").textContent = link ? "Checking the release link against the signed catalog…" : "Asking the updater what to approve…";
   const p = link ? await postJson("/o/updates/link", { url: link }) : await postJson("/o/updates/propose", { component, action });
+  if (session !== pageSession) return;
   if (p.status === 409 && p.body.code === "URL_CHECKSUM") {
     $("up-msg").className = "err";
     $("up-msg").textContent = "Refused: the link's checksum is not the release the signed catalog offers. Nothing was approved.";
@@ -197,6 +211,7 @@ const updateFlow = async (component, action, link) => {
     return;
   }
   const s = await postJson("/o/updates/start", { id: approval.id });
+  if (session !== pageSession) return;
   $("up-msg").className = s.status === 202 ? "ok" : "err";
   $("up-msg").textContent = s.status === 202 ? "The updater checked the approval and started." : `The updater refused: ${s.body.error || s.status}`;
   updatesRefresh().catch(() => {});
@@ -212,6 +227,7 @@ $("up-cancel").addEventListener("click", async () => {
   const run = up.data?.run;
   if (!run) return;
   const r = await postJson("/o/updates/cancel", { runId: run.id });
+  if (!up.data) return;
   $("up-msg").textContent = r.status === 200 ? "Cancel asked; the run stops before its next step." : r.body.error;
   updatesRefresh().catch(() => {});
 });

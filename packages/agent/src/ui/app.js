@@ -163,6 +163,8 @@ let skew = 0;
 let sessionMode = false;
 /** The owner chose this browser's own key (the SSH prototype) over a passkey */
 let useKey = false;
+/** Goes up at each sign-out: an answer asked for before it is not shown after it */
+let pageSession = 0;
 // The owner's own use keeps a passkey session open; refreshes alone do not. A click, key or touch
 // since the last marked request marks the next one (at most every 30 s) with x-owner-activity
 let activeAt = 0;
@@ -384,6 +386,7 @@ const auditDraw = () => {
     : `<tr><td colspan="5" class="muted">Nothing but reads in the latest entries.</td></tr>`;
 };
 $("audit-older").addEventListener("click", async () => {
+  const session = pageSession;
   const { next, reads } = auditLog;
   if (!next) return;
   $("audit-older").disabled = true;
@@ -392,7 +395,7 @@ $("audit-older").addEventListener("click", async () => {
     const r = await signedGet(auditPath(next));
     if (r.status !== 200) throw new Error(r.body.error || `Not readable (${r.status})`);
     // Asked for something else meanwhile, or signed out
-    if (reads !== auditLog.reads || next !== auditLog.next || $("tabs").hidden) return;
+    if (session !== pageSession || reads !== auditLog.reads || next !== auditLog.next || $("tabs").hidden) return;
     auditAdd(r.body, true);
     $("audit-msg").textContent = r.body.entries.length ? "" : auditLog.next ? "Only reads in that part. Press Older to look further back." : "This is the start of the log.";
   } catch (e) {
@@ -406,16 +409,25 @@ $("audit-reads").addEventListener("click", async () => {
   $("audit-reads").setAttribute("aria-pressed", String(auditLog.reads));
   $("audit-reads").textContent = auditLog.reads ? "Hide reads" : "Show reads";
   $("audit-msg").textContent = "";
+  const session = pageSession;
   const { reads } = auditLog;
   const r = await signedGet(auditPath()).catch(() => ({ body: {} }));
+  if (session !== pageSession) return;
   if (r.status !== 200) return void ($("audit-msg").textContent = r.body.error || "The log cannot be read now.");
   if (reads !== auditLog.reads || $("tabs").hidden) return;
   auditLog.rows.clear();
   auditAdd(r.body);
 });
-/** At sign-out: nothing of the log, or of what Status showed, stays in the page */
+/** At sign-out: nothing of the log, or of what Status and the header showed, stays in the page */
 const statusClear = () => {
-  for (const id of ["tiles", "conn", "node", "store", "logs"]) $(id).innerHTML = "";
+  for (const id of ["tiles", "conn", "node", "store", "logs", "store-age", "store-note", "chain", "audit-note", "who"]) $(id).innerHTML = "";
+  $("store-note").hidden = $("chain-warn").hidden = $("who").hidden = $("signout").hidden = true;
+  $("pill").textContent = "Not signed in";
+  $("pill").className = "tag";
+  $("sentence").textContent = "Not signed in. Press Refresh to sign in.";
+  $("sentence").className = "strip";
+  statusAt = 0;
+  statusText = "";
   cvClear();
   auditLog.rows.clear();
   auditLog.next = null;
@@ -509,7 +521,9 @@ const showNodeName = (name) => {
 
 const refresh = async () => {
   $("agent-ack").hidden = true;
+  const session = pageSession;
   const state = await authState().catch(() => null);
+  if (session !== pageSession) return;
   // Signed in, and the agent did not answer: not a sign-out, so the page stays, with its status marked as old
   const unread = () => {
     if (!$("tabs").hidden) throw new Error("The agent cannot be read now.");
@@ -533,6 +547,7 @@ const refresh = async () => {
     };
     if (!owner && !(await loadKey())) return noAuth();
     const who = await signedGet("/o/whoami");
+    if (session !== pageSession) return;
     if (who.status !== 200 && who.status !== 401 && who.status !== 403) unread();
     if (who.status !== 200) return noAuth();
     // Signed in with this browser's key: the state above has no session to show the host's name to
@@ -554,6 +569,7 @@ const refresh = async () => {
   const audit = await signedGet(auditPath());
   d.audit = audit.body;
   d.auditWarning = await checkAuditHead(audit.body);
+  if (session !== pageSession) return;
   render(d);
 };
 
@@ -622,13 +638,28 @@ document.addEventListener("DOMContentLoaded", () => refresh().catch(refreshFaile
 
 /** Every 30 s while the page is visible, and when it is shown again: everything on Status and Owners, and only the header's status, chain check and count of approvals on the others, with the config on Network */
 const POLL_MS = 30000;
+/** By the times the agent last gave, and the owner's use since, the passkey session has ended */
+const sessionOver = () => {
+  const s = sessionMode ? authInfo?.session : null;
+  return !!s && Date.now() > Math.min(Date.parse(s.expiresAt), Math.max(Date.parse(s.idleEndsAt), activitySent + s.idleMinutes * 60000));
+};
 const poll = async () => {
-  if (document.visibilityState !== "visible" || $("tabs").hidden) return;
+  if ($("tabs").hidden) return;
+  // Also while the page is not in view, and when the agent does not answer
+  if (sessionOver()) {
+    const session = pageSession;
+    const state = await authState().catch(() => null);
+    if (session !== pageSession) return;
+    if (!state) return signedOut();
+    if (!state.signedIn) return refresh();
+  }
+  if (document.visibilityState !== "visible") return;
   // A read that never answers leaves the old status: say how old it is
   if (Date.now() - statusAt > POLL_MS * 2) showStale();
   if (view === "status" || view === "owners" || (!sessionMode && !owner)) return refresh();
+  const session = pageSession;
   const r = await signedGet("/o/status");
-  if ($("tabs").hidden) return;
+  if (session !== pageSession) return;
   if (r.status === 401) return refresh();
   renderHeader(r.status === 200 ? r.body : null);
   if (r.status === 200) $("chain-warn").hidden = !r.body.chainBroken;
