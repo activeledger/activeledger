@@ -67,6 +67,8 @@ describe("Node agent, slice 2 views", () => {
       expect(JSON.stringify(commit)).to.not.include("not-for-output");
 
       expect(reduceRow("fail:1795000000002,umidB", {}, false)).to.include({ kind: "failed", umid: "umidB", time: 1795000000002 });
+      expect(reduceRow("fail:1795000000002,umidB", { code: 1505, reason: "text-not-for-output" }, false)).to.deep.equal({ kind: "failed", umid: "umidB", time: 1795000000002, id: "fail:1795000000002,umidB", code: 1505 });
+      for (const code of ["1505", 1.5, -1, 100000, null]) expect(reduceRow("fail:1795000000002,umidB", { code }, false)).to.not.have.property("code");
       expect(reduceRow("resent:umidC", { to: "umidD", until: 1 }, false)).to.include({ kind: "resent", umid: "umidC", to: "umidD" });
       // A volatile mark past the cut still counts: the whole row is blocked
       const late = `${"a".repeat(600)}:volatile`;

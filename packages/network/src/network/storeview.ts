@@ -340,6 +340,9 @@ const LIVE_TEXT = LIVE_ROW_TEXT;
 const LIVE_STREAMS = 64;
 const LIVE_NODES = 256;
 
+/** An engine error code as Live shows it: a whole number, never text */
+const liveCode = (v: unknown): boolean => Number.isInteger(v) && (v as number) > 0 && (v as number) < 100000;
+
 /** Opens the store's event stream, calling `row` for each row (data null when it was too large to parse) and `state` when it opens or fails */
 export type LiveOpener = (row: (id: string, data: string | null) => void, state: (s: "open" | "error", reason?: string) => void) => { close(): void };
 
@@ -383,7 +386,8 @@ export { liveRowVolatile };
  * ring of STOREVIEW_LIVE_ROWS for the agent to ask for by cursor. The stream
  * is opened when the agent first asks and closed STOREVIEW_LIVE_IDLE_MS
  * after it last asked, when the rows are dropped. A cursor names this
- * process (epoch) and the last row the agent was given (seq).
+ * process (epoch) and the last row the agent was given (seq). Transactions
+ * this node refused are added by the host itself (see refused).
  */
 export class StoreViewLive {
   private rows: Array<{ seq: number; id: string; doc: Record<string, unknown>; volatile: boolean }> = [];
@@ -448,6 +452,24 @@ export class StoreViewLive {
     return { cursor: `${this.epoch}-${last}`, rows, ...state, ...(last < this.seq ? { more: true } : {}), ...(missed ? { missed } : {}) };
   }
 
+  /**
+   * A transaction this node refused. The events database has no row for one,
+   * so it is held here alone: its id, the time and the error code, never the
+   * transaction or the error's text. Nothing is kept unless the agent is
+   * asking, and it shares the ring's bound with the store's rows.
+   */
+  public refused(umid: string, code?: number): void {
+    if (!this.streaming) return;
+    const id = `fail:${Date.now()},${umid}`;
+    if (id.length > LIVE_TEXT) return;
+    this.keep(id, liveCode(code) ? { code } : {}, false);
+  }
+
+  private keep(id: string, doc: Record<string, unknown>, volatile: boolean): void {
+    this.rows.push({ seq: ++this.seq, id, doc, volatile });
+    if (this.rows.length > STOREVIEW_LIVE_ROWS) this.rows.splice(0, this.rows.length - STOREVIEW_LIVE_ROWS);
+  }
+
   /** Closes the stream and drops the rows */
   public close(): void {
     if (this.idle) this.timers.clear(this.idle);
@@ -494,8 +516,7 @@ export class StoreViewLive {
         const volatile = data === null || liveRowVolatile(id, doc);
         // Blocked: not kept, numbered or counted (one kept while volatile data was shown is still held back when read with it off)
         if (volatile && !this.volatile()) return;
-        this.rows.push({ seq: ++this.seq, id, doc: liveDoc(doc), volatile });
-        if (this.rows.length > STOREVIEW_LIVE_ROWS) this.rows.splice(0, this.rows.length - STOREVIEW_LIVE_ROWS);
+        this.keep(id, liveDoc(doc), volatile);
       },
       (s, reason) => {
         if (this.stream !== stream) return;

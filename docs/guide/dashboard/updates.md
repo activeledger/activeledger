@@ -264,7 +264,7 @@ Every step is in the updater's own hash-chained log, and the agent copies each e
 The update passes only if, within `health.timeoutSeconds`:
 
 - the node reports the new version, **from its own process**. Before and after each status read, `/proc` must show that one socket on the status address is held by the process in `node.pidFile`, so another process cannot answer for it;
-- the status has its `transactions.sinceStart` counters, and failed transactions stay at or below `health.maxFailed` (0 by default);
+- the status has its `transactions.sinceStart` counters, and `failed` stays at or below `health.maxFailed` (0 by default). The node reports 0 here; refused transactions are counted separately in `refused`, which the updater does not read;
 - the node's log has none of the codes in `health.logFailCodes` (read as a `code` field of JSON log lines) for `health.cleanLogSeconds`. Turn on the engine's [JSON log lines](../operate/configuration.md#json-log-lines) (`"log": { "format": "json", "file": "log/activeledger.jsonl" }` in the node's config) and set `node.log` to that file and `node.logFormat` to `"json"` (required; the updater never reads a text log). The engine puts a `code` on a line when the object it logs carries one: its numeric error codes as strings (`"1610"`) and system errors (`"EADDRINUSE"`). Only lines in the engine's shape (`ts`, `level`, `pid`, `msg`) count, and never a contract's line (`vm: true`). A code is only ever one of the engine's own codes or a system error name, and never one a contract threw, so list codes of those kinds. Engine code also logs some answers from other nodes with their objects, so a code another node sent back (a peer's `1610`, say) is counted on this node too: a fault on a neighbour during the window can roll back this node's update. Many errors are logged without a code, so this check catches only the codes you list, and only on lines that have them. With the node's default text log, the check sees only JSON lines something else writes into `node.log`;
 - if configured, the stores agree on `health.storeAgreement.reads` reads, and an operator attestation arrives.
 
@@ -423,7 +423,7 @@ The keys of `/etc/activeledger/update.json`. **Required** means the updater will
 | `health.timeoutSeconds` | `120` | How long the node has to pass |
 | `health.cleanLogSeconds` | `60` | How long the log must stay free of the fail codes |
 | `health.logFailCodes` | `[]` | **Required**, at least one |
-| `health.maxFailed` | `0` | The most failed transactions the node may report since its start |
+| `health.maxFailed` | `0` | The most failed transactions the node may report since its start. The node reports 0 here; refused transactions are counted separately in `refused`, which the updater does not read |
 | `health.pollMs` | `1000` | How often it checks |
 | `health.ownerCheck` | `true` | `false` drops the check that the node's own process serves the status |
 | `health.requireCommitted` | `false` | `true` needs a transaction committed since the start |

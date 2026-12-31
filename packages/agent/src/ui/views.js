@@ -191,7 +191,7 @@ const onLive = (m) => {
 
 const childLine = (c) => {
   const [label, tone] = KIND[c.kind] || [c.kind, ""];
-  const what = c.kind === "event" ? [c.name, c.phase].filter(Boolean).join(" · ") : c.kind === "resent" ? `sent again as ${short(c.to)}` : c.kind === "committed" ? (c.votes ? `${c.votes.yes} yes, ${c.votes.no} no` : "") : c.kind === "node" ? c.name || short(c.id) : "";
+  const what = c.kind === "event" ? [c.name, c.phase].filter(Boolean).join(" · ") : c.kind === "resent" ? `sent again as ${short(c.to)}` : c.kind === "committed" ? (c.votes ? `${c.votes.yes} yes, ${c.votes.no} no` : "") : c.kind === "failed" ? (c.code ? `error ${c.code}` : "") : c.kind === "node" ? c.name || short(c.id) : "";
   return `<span class="tag ${tone}">${esc(label)}</span> <span>${esc(what)}</span>${c.note ? ` <span class="muted">${esc(c.note)}</span>` : ""}<span class="muted when">${esc(when(c.seen || c.time))}</span>`;
 };
 const details = (key) => `<button type="button" class="btn ghost small" data-detail="${esc(key)}">Details</button>`;
@@ -243,6 +243,7 @@ $("live-tree").addEventListener("click", (e) => {
     ["Contract", c.contract],
     ["Event", c.name],
     ["Phase", c.phase],
+    ["Error code", c.code],
     ["Votes", c.votes ? `${c.votes.yes} yes, ${c.votes.no} no` : ""],
     ["Streams", (c.streams || []).join(", ")],
     ["Sent again as", c.to],

@@ -317,7 +317,7 @@ describe("Dashboard layout and messages", () => {
       const show = (over: any = {}) => {
         ctx.render({
           status: { ...up, version: "5.21.0", build: 51360, quorum: { home: 4, configured: 4, needed: 3, reached: true }, ...over.status },
-          resources: { disk: { freeBytes: 50, totalBytes: 100 } }, transactions: { counters: { lastHour: { committed: 3, failed: over.failed ?? 0 } } }, logs: { source: "file", byLevel: { ERROR: over.errors ?? 0 } },
+          resources: { disk: { freeBytes: 50, totalBytes: 100 } }, transactions: { counters: { lastHour: { committed: 3, failed: over.failed ?? 0, ...("refused" in over ? { refused: over.refused } : {}) } } }, logs: { source: "file", byLevel: { ERROR: over.errors ?? 0 } },
           connections: { neighbours: [{ reference: "a".repeat(40), self: true, name: "<b>York</b>", address: "10.0.0.1:5260", isHome: true, version: "5.21.0" }, { reference: "b".repeat(40), isHome: true }] },
           config: { known: true, fingerprint: "ab12cd34", writtenAt: "2026-12-26T10:00:00Z", fields: {} },
         });
@@ -328,6 +328,10 @@ describe("Dashboard layout and messages", () => {
       expect(good).to.not.match(/class="tile (ok|warn|bad)/);
       expect(show({ status: { quorum: { home: 3, configured: 4, needed: 3, reached: true } } })).to.include('class="tile warn"');
       expect(show({ status: { quorum: { home: 1, configured: 4, needed: 3, reached: false } }, errors: 2 }).match(/class="tile bad"/g)).to.have.length(2);
+      // Refused transactions are ordinary (a client's mistake), so they do not colour the tile
+      expect(show({ refused: 2 })).to.include("2 refused by this node").and.not.match(/class="tile (ok|warn|bad)/);
+      // A node from before the count was added
+      expect(show()).to.include("Refused ones are not counted by this node's version");
       const rows = ctx.$("conn").innerHTML.split("<tr>");
       expect(rows[1]).to.include("this node").and.include("York").and.include("10.0.0.1:5260");
       expect(rows[2]).to.not.include("this node");
@@ -476,6 +480,13 @@ describe("Dashboard layout and messages", () => {
       expect(els["live-chip"].textContent).to.equal("Not available");
       expect(els["live-why"].textContent).to.equal("Live is not available with this agent's settings");
       expect(timers).to.deep.equal([]);
+    });
+
+    it("shows a failed transaction in Live with its error code, and without one when the node gave none", () => {
+      const { ctx } = run("views.js");
+      const line = vm.runInContext("childLine", ctx);
+      expect(line({ kind: "failed", umid: "u1", code: 1505, seen: 1 })).to.include("Failed").and.include("error 1505");
+      expect(line({ kind: "failed", umid: "u1", seen: 1 })).to.include("Failed").and.not.include("error");
     });
 
     it("says what failed, where, and what to set, when the store cannot be read", async () => {

@@ -1662,7 +1662,7 @@ describe("Endpoints transaction submission (Activeledger)", () => {
       const reply = await Endpoints.status(host, "NA", undefined, "127.0.0.1");
       expect(reply.statusCode).to.equal(200);
       const { node, quorum, pending, transactions, unattributedRejections, unhandledRejections, ...content } = reply.content;
-      expect(transactions.sinceStart).to.deep.equal({ committed: 1, failed: 0 });
+      expect(transactions.sinceStart).to.deep.equal({ committed: 1, failed: 0, refused: 0 });
       expect(unattributedRejections).to.equal(2);
       expect(unhandledRejections).to.equal(0);
       expect(node).to.have.all.keys("chain", "build", "version", "uptimeSeconds");

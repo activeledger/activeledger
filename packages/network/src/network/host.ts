@@ -243,6 +243,8 @@ interface process {
   sentVote?: { [reference: string]: string };
   /** The nodes that said they refused, and why. Kept apart from the votes, which a broadcast takes out of the entry */
   refusals?: { [reference: string]: string };
+  /** This node's result is in txCounters (a processor can report one transaction more than once) */
+  counted?: boolean;
   /** Leader transaction: nodes not marked home that it was also sent to (once each) */
   leaderExtra?: Set<string>;
 }
@@ -432,6 +434,20 @@ export class Host extends Home {
    */
   public dbEventConnection: ActiveDSConnect;
 
+  // Live in node mode: the store's event stream, read by the node while the agent asks for it, and what this node refused meanwhile
+  private live = new StoreViewLive(
+    storeEventStream(
+      () => ActiveOptions.get<any>("db", {})?.url ?? "",
+      () => ActiveOptions.get<any>("db", {})?.event ?? ""
+    ),
+    () => {
+      const db = ActiveOptions.get<any>("db", {});
+      return `${db?.url ?? ""}|${db?.event ?? ""}`;
+    },
+    undefined,
+    () => ActiveOptions.get<any>("dashboard", {})?.exposeVolatile === true
+  );
+
   /**
    * The dashboard agent's read-only view of this node's databases
    * (/a/storeview/, off unless dashboard.storeView is true; see storeview.ts)
@@ -452,21 +468,9 @@ export class Host extends Home {
     volatile: () => ActiveOptions.get<any>("dashboard", {})?.exposeVolatile === true,
     keyFile: () => ActiveOptions.get<any>("dashboard", {})?.storeViewKey ?? "owner/storeview.key",
     port: () => /:(\d+)$/.exec(String(ActiveOptions.get<string>("host", "")))?.[1] ?? "",
-    // Live in node mode: the store's event stream, read by the node while the agent asks for it
     live: {
       db: () => ActiveOptions.get<any>("db", {})?.event ?? "",
-      rows: new StoreViewLive(
-        storeEventStream(
-          () => ActiveOptions.get<any>("db", {})?.url ?? "",
-          () => ActiveOptions.get<any>("db", {})?.event ?? ""
-        ),
-        () => {
-          const db = ActiveOptions.get<any>("db", {});
-          return `${db?.url ?? ""}|${db?.event ?? ""}`;
-        },
-        undefined,
-        () => ActiveOptions.get<any>("dashboard", {})?.exposeVolatile === true
-      ),
+      rows: this.live,
     },
   });
 
@@ -854,7 +858,7 @@ export class Host extends Home {
     return Endpoints.quorum(this.neighbourhood.get(), this.neighbourhood.keys(), heard);
   }
 
-  /** Committed and failed per minute over the last hour (for the local status view) */
+  /** Committed and refused per minute over the last hour (for the local status view) */
   public readonly txCounters = new TxCounters();
 
   /** An $expire in ms, or NaN when there is none or it is not a string or number */
@@ -2465,10 +2469,15 @@ export class Host extends Home {
             this.broadcast(m.data.umid, false);
           }
           if (!pending) return; // Fail safe, May happen when process being closed
-          this.txCounters.note("committed");
           this.noteStored(pending.entry.$umid, pending.entry.$tx?.$expire);
           // Only a commit of its own: "commited" is also how a no is reported
           const own = pending.entry.$nodes?.[this.reference];
+          // Once, by the first result. The first answer to an $instant transaction is not one yet
+          if (!pending.counted && (own?.error || own?.commit === true)) {
+            pending.counted = true;
+            this.txCounters.note(own.error ? "refused" : "committed");
+            if (own.error) this.live.refused(m.data.umid, m.data.code);
+          }
           if (own?.commit === true && !own.error) this.noteCommitted(pending.entry);
           // Under its first id too, on every node that commits it
           if (pending.entry.$replaces && this.firstIdHolds(pending.entry)) {
@@ -2683,6 +2692,7 @@ export class Host extends Home {
         pending.pid
       );
       this.processPending[umid].token = pending.token;
+      this.processPending[umid].counted = pending.counted;
     }
   }
 

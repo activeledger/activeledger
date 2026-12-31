@@ -233,6 +233,37 @@ describe("Live in node mode (the node's store view)", () => {
       }
     });
 
+    it("holds the transactions this node refused, by id, time and code, only while an agent asks, in the same bounded ring", () => {
+      const { f, opener } = fakeStream();
+      const live = new StoreViewLive(opener);
+      try {
+        // Nobody is watching: nothing is kept or numbered
+        live.refused(UMID_A, 1505);
+        const start = live.read(undefined, false).cursor;
+        expect(start).to.equal(`${live.epoch}-0`);
+        f.state("open");
+        const before = Date.now();
+        live.refused(UMID_B, 1505);
+        live.refused(UMID_C);
+        // Never anything but a whole number the engine could use
+        live.refused(UMID_D, "text-not-for-output" as any);
+        live.refused("x".repeat(600), 1505);
+        const r = live.read(liveSince(`since=${start}`)!, false) as any;
+        expect(r.rows.map((x: any) => x.doc)).to.deep.equal([{ code: 1505 }, {}, {}]);
+        expect(r.rows.map((x: any) => x.id.split(",")[1])).to.deep.equal([UMID_B, UMID_C, UMID_D]);
+        const at = Number(/^fail:(\d+),/.exec(r.rows[0].id)![1]);
+        expect(at).to.be.within(before, Date.now());
+        for (let i = 0; i < STOREVIEW_LIVE_ROWS + 30; i++) live.refused(UMID_B, 1505);
+        expect((live as any).rows).to.have.length(STOREVIEW_LIVE_ROWS);
+        expect((live.read(liveSince(`since=${r.cursor}`)!, false) as any).missed).to.equal(30);
+        live.close();
+        live.refused(UMID_A, 1505);
+        expect((live as any).rows).to.have.length(0);
+      } finally {
+        live.close();
+      }
+    });
+
     it("says why the store's stream failed, opens it again while asked, and closes it when told", async () => {
       const { f, opener } = fakeStream();
       const live = new StoreViewLive(opener);

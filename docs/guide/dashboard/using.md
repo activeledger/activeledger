@@ -17,7 +17,7 @@ The first tab. It refreshes itself every 30 seconds while the page is visible, a
 | Part | What it shows |
 |---|---|
 | Approvals | The changes waiting for an approval or ready to run. The card is there only while there are any, and the **Status** tab shows how many on every tab |
-| Tiles | How many nodes are home, transactions committed and failed in the last hour as this node saw them, free disk, and errors in the log. A tile is coloured only when it needs attention |
+| Tiles | How many nodes are home, transactions committed and refused in the last hour by this node ([what counts](#what-counts-as-refused)), free disk, and errors in the log. A tile is coloured only when it needs attention |
 | Connections | Each node, this one marked: its state, version and whether peer-to-peer is on. A node is shown by its name when it has [one](neighbours.md#propose-a-change), and to owners with the `config` role by its address too. Otherwise it is a reference |
 | This node | State, version and build, role, uptime, pending transactions, memory, load and restarts, and the config's [matching code](#compare-the-config-with-another-node) with a link to the config |
 | Store | For each of the node's databases, its size and, when the store reports one, its document count. The embedded store does not report a count, so it shows as unknown |
@@ -30,16 +30,28 @@ How fresh a number is shows with it. Each answer carries the time it was made, a
 !!! note
     The node gives its detailed local status (version, quorum, pending, transaction counts) only to a caller on its own machine, and only with the admin token when `security.adminToken` is set. The agent does not hold that token, so on such a node it shows the reduced status.
 
+### What counts as refused
+
+**Last hour** counts a transaction on each node that processed it, by that node's own result:
+
+- **ok**: this node committed it. A [read-only transaction](../contracts/reference.md) (no `$i`) that was answered counts here too.
+- **refused**: this node processed it and did not commit it: a contract that threw, a wrong signature, a stream not found or at another position, or a commit that failed. A node outvoted by the others counts it as refused too, also when it copies the result afterwards. A client's mistake is enough, so refused transactions do not colour the tile.
+- **Not counted**: a transaction turned away before it is processed: malformed, past its `$expire` (also while waiting for a busy stream), or given up while waiting for one.
+
+A transaction is counted once, when its result on this node is known. For an `$instant` transaction that is after the answer. For one whose contract left a promise rejection unhandled it is when the contract's time runs out, some seconds after the answer, and Live shows it then too. A transaction the node sends again under a new id is counted for each attempt. The counts start at zero when the node starts. *Up to 5.23.1* a node counted refused transactions as ok and said `0 failed`; for such a node the tile says that refused ones are not counted.
+
 ## Live
 
-A feed of what the node writes while the tab is open, grouped by transaction. Each transaction is a row you can open to see its parts: the commit on each stream it wrote, events a contract raised, the node's vote counts, a failure, or a resend under a new id.
+A feed of what the node writes while the tab is open, grouped by transaction. Each transaction is a row you can open to see its parts: the commit, a failure, events a contract raised, or a resend under a new id. On a network with hybrids turned on, a commit also shows the streams it wrote and the votes this node had when it committed.
 
 ![The Live tab in node mode, dark theme, with test data](../assets/dashboard/live-node-desktop-dark.png)
 
 *Live in node mode: the line under the heading says the agent polls the node every 2 seconds. Transaction ids, contracts and streams are test data.*
 
 - **From now on only.** Nothing earlier is replayed. A viewer sees only rows that arrive after it joined.
-- **No bodies.** A row shows its kind, time, transaction id (umid), contract, event name, the streams a commit wrote and vote counts. Transaction bodies, event data and signatures are never sent.
+- **Failed transactions, in node mode only.** A transaction this node refused ([what counts](#what-counts-as-refused)) shows as **Failed** with its id, the time and the node's error code when there is one, never the error's text. The node keeps these in memory, only while Live is watched, among the last 1,000 rows it holds; nothing is written to the store. In direct mode the agent reads the store, which has no row for them, so Live does not show them: use **Last hour** and the error codes on the **Logs** card. A node from 5.23.1 or before gives none in either mode.
+- **Streams and votes need hybrids.** The node keeps the streams a commit wrote and the votes only on a network with [hybrids turned on](../hybrid/index.md). Elsewhere a commit shows its transaction id and time alone.
+- **No bodies.** A row shows its kind, time, transaction id (umid), contract, event name, and the streams and vote counts when the node keeps them. Transaction bodies, event data and signatures are never sent.
 - **Limits.** The page keeps the last 100 transactions, 50 rows each. At most 8 viewers at once per agent, and 200 rows a second; rows past the rate are counted and reported as dropped.
 - **Shared places.** Live viewer places are node-wide: 8 in all, 2 for one owner key. They are taken only by signed-in owners, so a stranger cannot fill them, but owners behind one NAT or carrier-grade NAT share the per-address limits (connections, request rate, sign-in attempts) with everyone else behind that address, and a busy shared address can slow them. For a node reachable from the internet, use `allowFrom` or a front proxy or firewall to limit who can connect.
 - **Ends with the session.** A feed opened after a passkey sign-in stops when that session ends (sign out, idle, 8 hours, or the owner removed); watching it does not keep the session alive. Any feed is ended after an hour and the page connects again.
@@ -51,7 +63,7 @@ Each viewing session writes one `live.watch` line to the audit log, not one per 
 
 ## Explorer
 
-A read-only view of the node's own databases: the ledger (streams), the transactions and failures in the events database, and the errors database. Pick a database, search by the start of an id, page through, and open a document as JSON in a drawer. An id starting `_` is refused, and so is any path that tries to climb out of the database.
+A read-only view of the node's own databases: the ledger (streams), the transactions in the events database, and the errors database. The node's restore process removes an error from the errors database once it has dealt with it, often within seconds, so most failed transactions are not there for long. Pick a database, search by the start of an id, page through, and open a document as JSON in a drawer. An id starting `_` is refused, and so is any path that tries to climb out of the database.
 
 It is not the [database explorer](../operate/explorer.md) that the store serves on the node's host. That one can edit and delete. This one cannot: no write, delete, bulk, find, raw, changes or maintenance route exists in the agent, so it cannot be made to write by a crafted request.
 
