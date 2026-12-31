@@ -22,7 +22,7 @@
  */
 
 import { ActiveLogger } from "@activeledger/activelogger";
-import { bulkWriteFailed, spiConsensus, STORE_TIMEOUT_S } from "@activeledger/activesync";
+import { bulkWriteFailed, eventsOf, spiConsensus, STORE_TIMEOUT_S } from "@activeledger/activesync";
 import { Provider } from "../provider/provider";
 import {
   IConsensusData,
@@ -143,8 +143,8 @@ export class Helper {
    * @returns {Promise<number>} how many events were not saved
    */
   public static async replayEvents(umidDoc: any): Promise<number> {
-    const events = umidDoc?.events;
-    if (!Array.isArray(events) || !events.length) {
+    const events = eventsOf(umidDoc);
+    if (!events.length) {
       return 0;
     }
 

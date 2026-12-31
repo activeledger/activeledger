@@ -138,6 +138,16 @@ describe("Endpoints.walkUmidHistory - recovering a stream's missed history", () 
     expect(result.stoppedAt).to.contain("already held");
   });
 
+  it("goes on through a umid the same repair stored just before the walk", async () => {
+    const chain = ["u4", "u3", "u2", "u1", "created"];
+    const { host, adopted } = fakeHost(chain, ["u4", "u1", "created"]);
+
+    const result = await Endpoints.walkUmidHistory(host, STREAM, "u4", new Set(["u4"]));
+
+    expect(adopted).to.deep.equal(["u3", "u2"]);
+    expect(result.complete).to.equal(true);
+  });
+
   it("does nothing at all when the node is already current", async () => {
     const chain = ["u2", "u1", "created"];
     const { host, adopted } = fakeHost(chain, ["u2", "u1", "created"]);

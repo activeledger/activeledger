@@ -57,6 +57,11 @@ export interface SyncContext {
    */
   continuePastHeld?: boolean;
   /**
+   * Umids the same repair stored before the walk. Holding one of these says
+   * nothing about the umids before it, so the walk goes on through it.
+   */
+  justStored?: Set<string>;
+  /**
    * How many nodes must give the identical document before it is adopted.
    * Default 1, which is what SPI has always done. A restore looks for the
    * umids a majority no longer holds, so it cannot ask for a majority, but it
@@ -391,6 +396,24 @@ export async function postIndexRow(events: SyncContext["events"], umid: string):
 }
 
 /**
+ * The events of a umid document that are its transaction's own: EventEngine
+ * gives every event the id `event:<ms>-<n>,<umid>`. A row under any other id
+ * is not an event of this transaction and is not written.
+ */
+export function eventsOf(umidDoc: any): any[] {
+  const events = umidDoc?.events;
+  if (!Array.isArray(events) || !events.length) return [];
+  const umid = umidDoc.umid?.$umid ?? String(umidDoc._id ?? "").replace(/:umid$/, "");
+  const own = events.filter(
+    (event) => typeof event?._id === "string" && event._id.startsWith("event:") && umid && event._id.endsWith(`,${umid}`)
+  );
+  if (own.length < events.length) {
+    ActiveLogger.warn(`UMID ${umid} - ${events.length - own.length} row(s) without an event id of it not written`);
+  }
+  return own;
+}
+
+/**
  * Replay the events a backfilled umid carried.
  *
  * Reuses each event's original _id rather than minting a new one, so a
@@ -409,8 +432,8 @@ export async function replaySpiEvents(
   ctx: SyncContext,
   umidDoc: any
 ): Promise<void> {
-  const events = umidDoc?.events;
-  if (!Array.isArray(events) || !events.length) {
+  const events = eventsOf(umidDoc);
+  if (!events.length) {
     return;
   }
 
@@ -523,7 +546,7 @@ export async function walkUmidHistory(
       held = false;
     }
 
-    if (held && ctx.continuePastHeld) {
+    if (held && (ctx.continuePastHeld || ctx.justStored?.has(cursor))) {
       let local: any;
       try {
         local = await readHeld(ctx.store, `${cursor}:umid`);
