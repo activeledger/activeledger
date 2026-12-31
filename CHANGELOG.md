@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [5.23.1] - 2026-12-31
+
 ### Changed
 - **A new logo**, on the READMEs, the documentation site, the node dashboard, the install wizard and the database
   explorer. The files are in `assets/brand`.
