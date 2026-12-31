@@ -1162,6 +1162,7 @@ describe("CLIHandler (in-process)", () => {
   describe("boot", () => {
     let seen: { ev: string; fn: Function }[];
     let offs: string[];
+    let offAfterOn: boolean[];
     let spawned: any[];
     let spawnedChild: any;
     let initialised: any[];
@@ -1173,6 +1174,7 @@ describe("CLIHandler (in-process)", () => {
       seen = [];
       offs = [];
       spawned = [];
+      offAfterOn = [];
       initialised = [];
       intervals = [];
       writeIdentity();
@@ -1194,6 +1196,7 @@ describe("CLIHandler (in-process)", () => {
       });
       patch(process, "off", (ev: string, fn: Function) => {
         offs.push(`${ev}:${fn === C.earlyShutdown}`);
+        offAfterOn.push(seen.some((s) => s.ev === ev));
         return process;
       });
       // The Host constructor forks its processors: hand it inert fakes
@@ -1268,6 +1271,9 @@ describe("CLIHandler (in-process)", () => {
       expect(initialised).to.have.length(1);
       expect(initialised[0]).to.be.instanceOf(ActiveNetwork.Host);
       expect(offs).to.deep.equal(["SIGINT:true", "SIGTERM:true", "SIGQUIT:true"]);
+      // Never without a handler: Node drops a signal it has already received
+      // when the last handler for it is removed
+      expect(offAfterOn).to.deep.equal([true, true, true]);
       const signals = seen.filter((s) => s.ev.startsWith("SIG"));
       expect(signals.map((s) => s.ev)).to.deep.equal(["SIGINT", "SIGTERM", "SIGQUIT"]);
       signals.forEach((s) => s.fn());

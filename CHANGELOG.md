@@ -77,6 +77,8 @@
   the open to end.
 - **`POST /<db>/_compact` answers `{ "ok": true }` when it is done**, where it answered 404. It and `_backup` answer 404
   for a database that does not exist, and create nothing.
+- **Ctrl+C (SIGINT) or SIGQUIT at one moment of a node's start was ignored**, and the node carried on starting. The moment
+  is a few hundredths of a second, just after its database has opened. The node now stops.
 
 ### Changed
 - **Dependencies:** `undici`, the HTTP client between nodes, is 7.30.5. The development tools were updated too.

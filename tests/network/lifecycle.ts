@@ -49,7 +49,22 @@ async function main(): Promise<boolean> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "activeledger-lifecycle-"));
   const run = (args: string[], timeout = 60000) =>
     spawnSync(process.execPath, [ledger, ...args], { cwd: dir, encoding: "utf8", timeout });
-  const pids = (): any => JSON.parse(fs.readFileSync(path.join(dir, ".PID"), "utf8"));
+  const pids = (): any => {
+    // Read while a node writes it, the file can be empty for a moment
+    for (let tries = 20; ; tries--) {
+      const text = fs.readFileSync(path.join(dir, ".PID"), "utf8");
+      try {
+        return JSON.parse(text);
+      } catch (error) {
+        if (!tries) throw error;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+      }
+    }
+  };
+
+  // A node left on this port would answer for the ones started below
+  const taken = await fetch(`http://127.0.0.1:${PORT}/a/status`).then(() => true, () => false);
+  if (taken) throw new Error(`Port ${PORT} is in use: stop what is listening on it first`);
 
   report.phase("Setting up one node");
   const setup = run(["--setup-only", "--port", String(PORT)]);
@@ -72,6 +87,8 @@ async function main(): Promise<boolean> {
   early.kill("SIGINT");
   check(await settle(() => !alive(earlyPids.activeledger), 60), "the node ends");
   check(await settle(() => !alive(earlyPids.activestorage), 30), "and its database with it");
+  // One that did not end would answer on this port for the nodes below
+  early.kill("SIGKILL");
 
   report.phase("SIGTERM while the node is waiting for its storage");
   {
