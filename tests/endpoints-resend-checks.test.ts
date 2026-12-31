@@ -522,6 +522,40 @@ describe("Endpoints - before a transaction is sent again (Activenetwork)", () =>
         notConfirmed(await submit({ me: no("IBL01"), a: yes }, [missing, missing, missing], { body: { $instant: true } }));
       });
 
+      it("when it is answered before it commits, with no repair lookup started, and nothing sent again or let go", async () => {
+        const early = { dontRelease: true, early: true };
+        for (const error of ["IBL01", POSITION]) {
+          let lookups = 0;
+          const hood = { knockAll: async () => (lookups++, []) };
+          const r = await onStream({ me: yes, a: no(error), b: no(error), c: no(error) }, [at, at, at], { body: { $instant: true }, reply: early, hood });
+          expect(lookups).to.equal(0);
+          expect(r.sent).to.have.length(1);
+          expect(r.asked).to.deep.equal([]);
+          expect(r.released).to.deep.equal([]);
+          expect(r.content.$summary.errors).to.deep.equal([error, error, error]);
+        }
+      });
+
+      it("lets nothing go when the early answer cannot be made, as the transaction is still under way", async () => {
+        const real = (Endpoints as any).buildClientResponse;
+        const released: string[] = [];
+        const failing = async (reply: any) => {
+          released.length = 0;
+          (Endpoints as any).buildClientResponse = () => {
+            throw new Error("no answer");
+          };
+          try {
+            const error = await submit({ me: yes }, [at, at, at], { body: { $instant: true }, reply, over: { release: (id: string) => released.push(id) } }).then(() => undefined, (e) => e);
+            expect(error.statusCode).to.equal(500);
+          } finally {
+            (Endpoints as any).buildClientResponse = real;
+          }
+          return released.length;
+        };
+        expect(await failing({ dontRelease: true, early: true })).to.equal(0);
+        expect(await failing({})).to.be.greaterThan(0);
+      });
+
       it("when $instant and the votes show it cannot commit, and does not send it again", async () => {
         await atOnce({ me: no("IBL01"), a: no("IBL01"), b: no("IBL01"), c: yes }, { body: { $instant: true } });
       });

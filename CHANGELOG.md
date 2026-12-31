@@ -27,6 +27,12 @@
 - **A store that does not answer is no longer taken for one that does not have the document**, when a node or
   `activerestore` fetches a missing transaction. A write whose answer was lost is checked and tried again, and the
   restore agent keeps a transaction the store did not take and tries it again later, where it used to count it as done.
+- **A transaction sent with `$instant` is committed as any other transaction once it is answered.** The node that runs it
+  still answers as soon as it has voted yes. It then goes on counting the votes that come in, and holds the streams until
+  the transaction has ended. The other nodes are sent it as a transaction without `$instant`, so nodes on an earlier
+  release vote on it and commit it too. The node that answers has to be on this release: the one it was sent to, or the
+  one a territorial or `$leader` transaction is passed to. With every node upgraded that is always so. Transactions
+  without `$instant` are handled as before.
 
 ### Changed
 - **Dependencies:** `undici`, the HTTP client between nodes, is 7.30.5. The development tools were updated too.
