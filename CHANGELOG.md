@@ -12,6 +12,21 @@
 ### Fixed
 - **`committed` in the node's status counts only transactions this node committed.** Refused ones were counted in it too.
   The updater's `health.requireCommitted` reads it, so a refused transaction no longer meets that check.
+- **A committed transaction could be missing from the node's transaction list** (`umids` and `transactions`) when the
+  write of its list entry failed. The transaction itself was stored. The node now checks that the entry was written and
+  tries up to three more times, over about a second and a half when the store answers with an error. A try that gets no
+  answer ends after 30 seconds. If it still fails the node logs an error. The client's answer does not wait for this.
+  The same applies to transactions a node fetches from the others to catch up, and to `activerestore`.
+- **`activerestore --full` adds the transactions it restores to the node's transaction list.** It stored them without
+  listing them. Entries it could not write are counted at the end, and it then exits with 1. After three failures in a
+  row it stops trying to write them, and the contract events, and restores the rest of the ledger. Transactions restored
+  by an earlier version are not added to the list.
+- **Contract events of a restored transaction that the events database did not take are now logged as errors**, by the
+  node and by `activerestore`. They were passed over, and the node logged them as replayed. `activerestore --full` counts
+  them at the end and exits with 1.
+- **A store that does not answer is no longer taken for one that does not have the document**, when a node or
+  `activerestore` fetches a missing transaction. A write whose answer was lost is checked and tried again, and the
+  restore agent keeps a transaction the store did not take and tries it again later, where it used to count it as done.
 - **A transaction sent with `$instant` is committed as any other transaction once it is answered.** The node that runs it
   still answers as soon as it has voted yes. It then goes on counting the votes that come in, and holds the streams until
   the transaction has ended. The other nodes are sent it as a transaction without `$instant`, so nodes on an earlier

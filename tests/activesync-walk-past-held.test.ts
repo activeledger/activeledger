@@ -23,7 +23,7 @@ describe("walkUmidHistory - continuePastHeld (Activesync)", () => {
         },
         bulkDocs: async (docs: any[]) => (docs.forEach((d) => held.set(d._id, d)), { ok: true }),
       },
-      events: { post: async () => ({}) },
+      events: { post: async () => ({ ok: true }) },
       peers: {
         umid: async (umid: string) => {
           asked.push(umid);
@@ -69,7 +69,7 @@ describe("backfillUmid - what it will adopt (Activesync)", () => {
     const written: any[] = [];
     const ctx: any = {
       store: { get: async () => { throw new Error("missing"); }, bulkDocs: async (d: any[]) => (written.push(...d), { ok: true }) },
-      events: { post: async () => ({}) },
+      events: { post: async () => ({ ok: true }) },
       peers: { umid: async () => answers },
       minAgree,
     };

@@ -230,11 +230,12 @@ export class ActiveDSConnect implements ActiveDefinitions.IActiveDSConnect {
    *
    * @param {string} id
    * @param {*} [options={}]
+   * @param {number} [timeout] seconds, undici's 300 when not given
    * @returns
    */
-  public get(id: string, options: any = {}): Promise<any> {
+  public get(id: string, options: any = {}, timeout?: number): Promise<any> {
     return new Promise((resolve, reject) => {
-      ActiveRequest.send(`${this.location}/${encodeURIComponent(id)}`, "GET", undefined, options)
+      ActiveRequest.send(`${this.location}/${encodeURIComponent(id)}`, "GET", undefined, options, false, timeout)
         .then((response: any) => resolve(response.data))
         .catch(reject);
     });
@@ -333,11 +334,12 @@ export class ActiveDSConnect implements ActiveDefinitions.IActiveDSConnect {
    * Create a document with auto generated id
    *
    * @param {} doc
+   * @param {number} [timeout] seconds, undici's 300 when not given
    * @returns
    */
-  public post(doc: {}): Promise<any> {
+  public post(doc: {}, timeout?: number): Promise<any> {
     return new Promise((resolve, reject) => {
-      ActiveRequest.send(this.location, "POST", undefined, doc)
+      ActiveRequest.send(this.location, "POST", undefined, doc, false, timeout)
         .then((response: any) => {
           resolve(response.data);
 

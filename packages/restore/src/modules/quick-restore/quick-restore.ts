@@ -36,7 +36,7 @@ import {
 import { Helper } from "../helper/helper";
 import { Contract } from "../contract/contract";
 import { Throttle } from "../helper/throttle";
-import { SyncContext, idCheckMode, walkUmidHistory, bulkWriteFailed } from "@activeledger/activesync";
+import { SyncContext, idCheckMode, walkUmidHistory, bulkWriteFailed, postIndexRow, readHeld, writeMissing, STORE_TIMEOUT_S } from "@activeledger/activesync";
 import { ActiveOptions } from "@activeledger/activeoptions";
 import { ActiveCrypto } from "@activeledger/activecrypto";
 
@@ -50,6 +50,8 @@ const MAX_LISTED_STREAMS = 10000000;
 /** The history pass goes the whole way back, and a pause between network hops keeps it gentle */
 const HISTORY_WALK_LIMIT = 1000000;
 const HISTORY_HOP_DELAY_MS = 50;
+/** Index rows that fail one after another before the events database is given up on */
+const ROW_GIVE_UP = 3;
 
 /**
  * Perform a full restore on a nodes database
@@ -60,6 +62,11 @@ const HISTORY_HOP_DELAY_MS = 50;
 export class QuickRestore {
   /** A neighbour's stream list was longer than restore.maxStreams */
   private listCut = false;
+  /** Restored umids with no index row, and how many of the last ones failed in a row */
+  private rowsMissing = 0;
+  private rowsFailing = 0;
+  /** Contract events of restored umids that were not saved */
+  private eventsMissing = 0;
 
   /**
    * Creates an instance of QuickRestore.
@@ -152,13 +159,14 @@ export class QuickRestore {
           : `Rebuild Complete; Duration: ${duration}ms`
       );
       await this.restoreHistory(consensusData);
+      const recorded = this.allRecorded();
       if (this.listCut) {
         ActiveLogger.error(
           "Restore incomplete: a neighbour's stream list was longer than restore.maxStreams. Raise it and run the restore again"
         );
         return false;
       }
-      return Number.isFinite(needed);
+      return recorded && Number.isFinite(needed);
     } catch (error) {
       ActiveLogger.error(
         error,
@@ -166,8 +174,51 @@ export class QuickRestore {
           (error as Error)?.message ?? JSON.stringify(error)
         }`
       );
+      this.allRecorded();
       return false;
     }
+  }
+
+  /** The events database refused ROW_GIVE_UP rows in a row: it is not written to again in this run */
+  private eventsGivenUp(): boolean {
+    return this.rowsFailing >= ROW_GIVE_UP;
+  }
+
+  /**
+   * Write the index row of a umid document this run added, counting the ones
+   * that could not be written. A failed row costs its retries, minutes when the
+   * store does not answer at all, so after ROW_GIVE_UP in a row no more are
+   * tried and the rest are only counted.
+   */
+  private async indexRow(umid: string): Promise<void> {
+    if (!this.eventsGivenUp()) {
+      if (await postIndexRow(Provider.eventDatabase, umid)) {
+        this.rowsFailing = 0;
+        return;
+      }
+      this.rowsFailing++;
+      if (this.eventsGivenUp()) {
+        ActiveLogger.error(
+          `The events database did not take ${ROW_GIVE_UP} rows in a row, so this run stops writing to it. The restore of the ledger carries on`
+        );
+      }
+    }
+    this.rowsMissing++;
+  }
+
+  /** True when the events database took every index row and contract event of this run; says how many it did not */
+  private allRecorded(): boolean {
+    if (this.rowsMissing) {
+      ActiveLogger.error(
+        `${this.rowsMissing} restored transaction(s) are missing from the node's transaction list (umids): the events database did not take their rows. Running the restore again does not add them`
+      );
+    }
+    if (this.eventsMissing) {
+      ActiveLogger.error(
+        `${this.eventsMissing} contract event(s) of restored transactions were not saved to the events database. Running the restore again does not add them`
+      );
+    }
+    return !this.rowsMissing && !this.eventsMissing;
   }
 
   /**
@@ -207,7 +258,20 @@ export class QuickRestore {
     }
     const ctx: SyncContext = {
       store: Provider.database,
-      events: Provider.eventDatabase,
+      events: {
+        // Contract events only, the rows go through indexRow
+        post: async (doc) => {
+          let answer: any = null;
+          try {
+            if (!this.eventsGivenUp()) {
+              answer = await Provider.eventDatabase.post(doc, STORE_TIMEOUT_S);
+            }
+          } finally {
+            if (bulkWriteFailed(answer)) this.eventsMissing++;
+          }
+          return answer;
+        },
+      },
       peers: {
         umid: (umid: string) =>
           Provider.network.neighbourhood.knockAll(`umid/${umid}`, null, true),
@@ -215,6 +279,7 @@ export class QuickRestore {
       walkLimit: Number.isFinite(given.walkLimit) ? given.walkLimit : HISTORY_WALK_LIMIT,
       hopDelayMs: Number.isFinite(given.hopDelayMs) ? given.hopDelayMs : HISTORY_HOP_DELAY_MS,
       continuePastHeld: true,
+      indexRow: (umid) => this.indexRow(umid),
       // The same bar SPI and the state pass use, unless the config sets one
       minAgree: Number.isFinite(given.minAgree) ? given.minAgree : Helper.votesNeeded(),
       idCheck: idCheckMode(
@@ -242,8 +307,9 @@ export class QuickRestore {
       }
       let umid: string | undefined;
       try {
-        umid = (await Provider.database.get(`${id}:stream`))?.umid;
-      } catch {
+        umid = (await readHeld(Provider.database, `${id}:stream`))?.umid;
+      } catch (error) {
+        incomplete.push(`${id} (${(error as Error).message})`);
         continue;
       }
       if (!umid) continue;
@@ -399,7 +465,7 @@ export class QuickRestore {
    * @private
    * @static
    * @param {IBaseData} doc
-   * @returns {Promise<void>}
+   * @returns {Promise<boolean>} true if the document was missing and is now added
    */
   /** A state document: not a stream meta, umid or design document */
   private static isStateDocument(id: string): boolean {
@@ -410,22 +476,16 @@ export class QuickRestore {
     );
   }
 
-  private static async adoptDocument(doc: IBaseData): Promise<void> {
-    let local: { _rev?: string } | null = null;
-
-    try {
-      local = await Provider.database.get(doc._id);
-    } catch {
-      // A missing document is a normal outcome here, not a failure
-      local = null;
-    }
+  private static async adoptDocument(doc: IBaseData): Promise<boolean> {
+    // Rejects when the store gives no answer, which is not "missing"
+    const local: { _rev?: string } | undefined = await readHeld(
+      Provider.database,
+      doc._id
+    );
 
     if (!local || !local._rev) {
-      QuickRestore.assertWritten(
-        doc,
-        await Provider.database.bulkDocs([doc], { new_edits: false })
-      );
-      return;
+      await writeMissing(Provider.database, doc);
+      return true;
     }
 
     if (local._rev !== doc._rev) {
@@ -440,6 +500,7 @@ export class QuickRestore {
         })
       );
     }
+    return false;
   }
 
   /**
@@ -491,10 +552,21 @@ export class QuickRestore {
           // so the umid document is what says "done": stopped after it, the
           // events would never be replayed. Replaying twice is harmless,
           // each event keeps its own _id.
-          if (doc._id && doc._id.indexOf(":umid") !== -1) {
-            await Helper.replayEvents(doc);
+          const isUmid = doc._id && doc._id.indexOf(":umid") !== -1;
+          if (isUmid) {
+            const raised = (doc as any).events;
+            this.eventsMissing += this.eventsGivenUp()
+              ? Array.isArray(raised) ? raised.length : 0
+              : await Helper.replayEvents(doc);
           }
-          await QuickRestore.adoptDocument(doc);
+          const added = await QuickRestore.adoptDocument(doc);
+
+          // The row the umids listing reads. After the document, and only
+          // for one this node did not hold: it is keyed by write time, so
+          // writing it again would list the transaction twice.
+          if (isUmid && added) {
+            await this.indexRow(doc._id.replace(":umid", ""));
+          }
         }
       } catch (error) {
         ActiveLogger.error(

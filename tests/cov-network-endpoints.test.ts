@@ -259,6 +259,7 @@ describe("Endpoints small helpers (cov)", () => {
           post: async (e: any) => {
             if (e._id === "bad") throw new Error("nope");
             posted.push(e);
+            return { ok: true };
           },
         },
       };

@@ -45,9 +45,10 @@ export interface IActiveDSConnect {
    *
    * @param {string} id
    * @param {*} [options]
+   * @param {number} [timeout] seconds
    * @returns {Promise<any>}
    */
-  get(id: string, options?: any): Promise<any>;
+  get(id: string, options?: any, timeout?: number): Promise<any>;
 
   /**
    * Query the data store
@@ -71,9 +72,10 @@ export interface IActiveDSConnect {
    * Create a document with auto generated id
    *
    * @param {} doc
+   * @param {number} [timeout] seconds
    * @returns {Promise<any>}
    */
-  post(doc: {}): Promise<any>;
+  post(doc: {}, timeout?: number): Promise<any>;
 
   /**
    * Create / Append a document

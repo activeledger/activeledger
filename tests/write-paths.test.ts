@@ -43,6 +43,7 @@ describe("StreamUpdater.append - a failed write must not read as a commit", () =
     (updater as any).dbev = {
       post: async (doc: any) => {
         eventsWritten.push(doc);
+        return { ok: true };
       },
     };
     (updater as any).shared = {
@@ -144,6 +145,7 @@ describe("StreamUpdater.append - a failed save is retried before 1510", () => {
     (updater as any).dbev = {
       post: async (doc: any) => {
         eventsWritten.push(doc);
+        return { ok: true };
       },
     };
     (updater as any).shared = {
