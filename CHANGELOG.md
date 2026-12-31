@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Changed
+- **Dependencies:** `undici`, the HTTP client between nodes, is 7.30.5. The development tools were updated too.
+
 ## [5.23.1] - 2026-12-31
 
 ### Changed
