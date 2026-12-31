@@ -694,8 +694,7 @@ export class Host extends Home {
           const answer = await this.neighbourhood.get(reference)?.knock(`umids/${from}?limit=${limit}`);
           const body = answer?.data;
           if (!Array.isArray(body?.rows)) return null;
-          const listed = (row: any) => Host.isUmid(row?.umid) && /^\d{1,15}$/.test(row.timestamp);
-          return body.rows.every(listed) ? { rows: body.rows, more: body.more === true } : null;
+          return body.rows.every((row: any) => Host.isUmid(row?.umid)) ? { rows: body.rows, more: body.more === true } : null;
         } catch {
           // An older node, or one that did not answer
           return null;

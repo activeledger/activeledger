@@ -77,7 +77,7 @@ export interface CatchupOptions {
   cap: number;
   /** Most umids still owed after a run that are kept for the next */
   owedCap: number;
-  /** A umid the network does not have is no longer looked for after this many tries */
+  /** A umid, or a stream of one, that the network does not have is no longer looked for after this many tries */
   owedTries: number;
   /** Rows asked for per page */
   pageSize: number;
@@ -103,7 +103,7 @@ export const CATCHUP_DEFAULTS: CatchupOptions = {
 /** A umid whose document, or one of its streams, is not settled yet */
 export interface OwedUmid {
   umid: string;
-  /** Tries in which enough nodes answered and none had it */
+  /** Tries in which enough nodes answered and none had it, or none had the streams it still waits for */
   tries: number;
 }
 
@@ -156,6 +156,8 @@ export class Catchup {
   private owner = 0;
   /** Which neighbour the next run asks first */
   private turn = 0;
+  /** Umids no longer looked for, and when that was decided (ms): lists can still name them for a while */
+  private givenUp = new Map<string, number>();
 
   constructor(
     private deps: CatchupDeps,
@@ -221,7 +223,7 @@ export class Catchup {
 
       // 2. Each stream once, a few at a time
       const justStored = new Set(adopted.keys());
-      const unsettled = new Set<string>();
+      const unsettled = new Map<string, boolean>(); // stream -> whether any node has it
       const queue = [...touched.entries()];
       const workers = Array.from(
         { length: Math.max(1, Math.min(this.options.concurrency, queue.length)) },
@@ -229,14 +231,23 @@ export class Catchup {
           for (;;) {
             const next = queue.shift();
             if (!next) return;
-            if (!(await this.stream(next[0], next[1], result, justStored))) unsettled.add(next[0]);
+            const done = await this.stream(next[0], next[1], result, justStored);
+            if (done !== true) unsettled.set(next[0], done !== "nowhere");
           }
         }
       );
       await Promise.all(workers);
 
-      for (const [umid, streams] of adopted) {
-        if (!streams.some((stream) => unsettled.has(stream))) owed.delete(umid);
+      // One umid leads to a stream as well as all that touched it
+      const waits = new Map<string, boolean>(); // umid -> whether any node has a stream it waits for
+      for (const [stream, somewhere] of unsettled) {
+        const umid = touched.get(stream)!;
+        waits.set(umid, somewhere || waits.get(umid) === true);
+      }
+      for (const umid of adopted.keys()) {
+        const somewhere = waits.get(umid);
+        if (somewhere === undefined) owed.delete(umid);
+        else if (!somewhere) this.tried(umid, owed, "no node had the streams it waits for");
       }
       // One already held comes first: no list leads to its streams again. One
       // the network does not have comes last, and can be left out for good
@@ -273,21 +284,26 @@ export class Catchup {
         adopted.set(umid, streams);
         return true;
       }
-      if (await this.deps.absent(umid)) {
-        const tries = (owed.get(umid) ?? 0) + 1;
-        if (tries >= this.options.owedTries) {
-          ActiveLogger.warn(`Catch-up no longer looks for ${umid}: no node had it in ${tries} tries`);
-          owed.delete(umid);
-          return false;
-        }
-        owed.set(umid, tries);
-      }
+      if ((await this.deps.absent(umid)) && this.tried(umid, owed, "no node had it")) return false;
     } catch (error) {
       ActiveLogger.warn(error, `Catch-up could not fetch ${umid}`);
     }
     // Could not be had now
     result.undecided++;
     return false;
+  }
+
+  /** Counts a try that found nothing. True when it was the last one */
+  private tried(umid: string, owed: Map<string, number>, why: string): boolean {
+    const tries = (owed.get(umid) ?? 0) + 1;
+    if (tries < this.options.owedTries) {
+      owed.set(umid, tries);
+      return false;
+    }
+    ActiveLogger.warn(`Catch-up no longer looks for ${umid}: ${why} in ${tries} tries`);
+    owed.delete(umid);
+    this.givenUp.set(umid, Date.now());
+    return true;
   }
 
   /**
@@ -300,9 +316,12 @@ export class Catchup {
     try {
       const page = await this.deps.umidsSince(neighbour, from, limit);
       if (!page) return null;
-      const times = page.rows.map((row) => parseInt(row.timestamp, 10));
-      if (times.length > limit || (page.more && times.length < limit) || !times.every((at) => at >= from)) return null;
-      return { umids: [...new Set(page.rows.map((row) => row.umid))], rows: times.length, newest: Math.max(from, ...times), more: page.more };
+      const count = page.rows.length;
+      // A row without a time in its key says nothing about when, and is left out
+      const rows = page.rows.filter((row) => /^\d{1,15}$/.test(row.timestamp));
+      const times = rows.map((row) => parseInt(row.timestamp, 10));
+      if (count > limit || (page.more && count < limit) || times.some((at) => at < from)) return null;
+      return { umids: [...new Set(rows.map((row) => row.umid))], rows: rows.length, newest: Math.max(from, ...times), more: page.more };
     } catch (error) {
       ActiveLogger.debug(error, `Catch-up list from ${neighbour} failed`);
       return null;
@@ -312,8 +331,8 @@ export class Catchup {
   /**
    * Adopt what two neighbours list from a point and this node does not hold. A
    * different pair each run: one neighbour can have missed a transaction too.
-   * One whose list is not read to its end is replaced by the next, and one
-   * full list is enough.
+   * One whose list has no rows, or is not read to its end, is replaced by the
+   * next, and one full list is enough.
    */
   private async list(
     start: number,
@@ -324,7 +343,9 @@ export class Catchup {
   ): Promise<void> {
     const all = this.deps.neighbours();
     const first = all.length ? this.turn++ % all.length : 0;
+    for (const [umid, at] of this.givenUp) if (at < start) this.givenUp.delete(umid);
     let answered = false;
+    let empty = false; // A list without rows: nothing to adopt, and no word on how far the others reach
     let over = 0; // Lists with more transactions than the cap
     const reached: number[] = []; // Lists read to their end
     const partly: number[] = []; // Lists too long to read to their end
@@ -347,7 +368,7 @@ export class Catchup {
         if (page.rows) last = page.newest;
         result.scanned += page.rows;
 
-        const umids = page.umids.filter((umid) => !owed.has(umid));
+        const umids = page.umids.filter((umid) => !owed.has(umid) && !this.givenUp.has(umid));
         let held = new Set<string>();
         try {
           if (umids.length) held = await this.deps.held(umids);
@@ -369,7 +390,8 @@ export class Catchup {
           if (taken === this.options.cap) over++;
           break;
         }
-        if (!page.more) {
+        // Times sort before anything else, so a page without one is past the last
+        if (!page.more || !page.rows) {
           whole = !gap;
           break;
         }
@@ -382,29 +404,31 @@ export class Catchup {
           from++;
         }
       }
-      if (whole) reached.push(last);
-      if (reached.length === 2 || over === 2) break;
+      if (whole && last) reached.push(last);
+      else if (whole) empty = true;
+      if (reached.length === 2 || partly.length === 2 || over === 2) break;
     }
     // Two lists too long to read to their end still say what is before their last row
-    if (!reached.length && partly.length > 1) reached.push(...partly);
+    if (!reached.length && partly.length === 2) reached.push(...partly);
     result.capped = over === 2;
-    result.listed = !result.capped && reached.length > 0;
+    result.listed = !result.capped && (reached.length > 0 || empty);
     result.unavailable = !answered;
-    if (result.listed) result.reached = Math.min(...reached);
+    if (result.listed && reached.length) result.reached = Math.min(...reached);
   }
 
   /**
    * Bring one stream (its state and its :stream meta) to the network's
    * revision, if it is behind.
    *
-   * @returns {Promise<boolean>} False when it is still to be decided
+   * @returns {Promise<boolean | "nowhere">} False when it is still to be decided, "nowhere" when
+   * enough nodes answered and neither they nor this node have what is undecided
    */
   private async stream(
     streamId: string,
     umid: string,
     result: CatchupResult,
     justStored: Set<string>
-  ): Promise<boolean> {
+  ): Promise<boolean | "nowhere"> {
     // A contract data document (`<contract id>:data`) has no :stream meta
     const data = streamId.endsWith(":data");
     const ids = data ? [streamId] : [streamId, `${streamId}:stream`];
@@ -421,9 +445,11 @@ export class Catchup {
         result.forks++;
         return true;
       }
-      if (ids.some((id) => agreed.abstained[id]) || !ids.every((id) => agreed.winners[id])) {
+      const undecided = ids.filter((id) => !agreed.winners[id]);
+      if (undecided.length) {
         result.undecided++;
-        return false;
+        for (const id of undecided) if (agreed.abstained[id] || (await this.deps.local(id))) return false;
+        return "nowhere";
       }
 
       // Only a stream that is behind is touched; never backwards, never over a different revision at the same position

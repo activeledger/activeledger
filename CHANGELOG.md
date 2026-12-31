@@ -12,13 +12,14 @@
 ### Fixed
 - **`committed` in the node's status counts only transactions this node committed.** Refused ones were counted in it too.
   The updater's `health.requireCommitted` reads it, so a refused transaction no longer meets that check.
-- **A node finds a transaction it missed while it was in sync.** The check every 10 minutes, and the one at a start, began
-  at the node's newest transaction, so one missed before that was not looked at again. Each now begins where the last one
-  ended, which the node keeps in its events database, and asks two neighbours, a different pair each time. The first start
-  after the upgrade looks back one hour from the node's newest transaction. Older ones need a restore.
-- **A missed transaction is tried again until its streams are settled.** One that could not be fetched, or whose stream was
-  busy, is kept in a list for the next check, also after a restart. The node logs a line when it stops looking for one that
-  no node has, and when a gap is too large and needs a full restore.
+- **The check for missed transactions also finds one missed while the node was in sync.** The check every 10 minutes, and
+  the one at a start, began at the node's newest transaction, so one missed before that was not looked at again. Each now
+  begins where the last one ended, which the node keeps in its events database, and asks two neighbours, a different pair
+  each time. The first start after the upgrade looks back one hour from the node's newest transaction. Older ones need a
+  restore.
+- **A transaction this check finds missing is tried again when it could not be fetched, or when one of its streams was
+  busy**, also after a restart. After 10 tries in which no node had the transaction, or the stream, the node logs a line
+  and stops. It also logs a line when a gap is too large and needs a full restore.
 - **A check that could not read the whole of a neighbour's list is done again**, not counted as complete.
 - **A stream's earlier missed transactions are fetched when its newest one was stored by the same repair.** The search
   stopped at that one.

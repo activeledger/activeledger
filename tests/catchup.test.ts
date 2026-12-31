@@ -288,6 +288,76 @@ describe("Catchup (a node finds the commits it missed)", () => {
     expect(result.owed).to.deep.equal([{ umid: "u1", tries: 0 }]);
   });
 
+  it("keeps one owed umid for each stream that is not settled", async () => {
+    for (const id of ["s1", "s2"]) {
+      stream(id, "5-x");
+      locked.add(id);
+    }
+    for (let i = 0; i < 6; i++) missed(`u${i}`, 10000 + i, [i % 2 ? "s2" : "s1"]);
+    const c = new Catchup(deps(), options);
+    const result = (await c.run(10000))!;
+    expect(result.owed.map((o) => o.umid)).to.deep.equal(["u0", "u1"]);
+    locked.clear();
+    const again = (await c.run(20000, result.owed))!;
+    expect(again.rewritten).to.equal(2);
+    expect(again.owed).to.deep.equal([]);
+  });
+
+  it("stops waiting for a stream no node has after a number of tries, with a line in the log", async () => {
+    const lines: string[] = [];
+    const warn = ActiveLogger.warn;
+    (ActiveLogger as any).warn = (line: string) => lines.push(line);
+    try {
+      stream("s1", "2-x");
+      missed("u1", 10000, ["s1", "c:data"]);
+      const c = new Catchup(deps(), options);
+      nodes = 1; // too few answer: not a try
+      let owed = (await c.run(10000))!.owed;
+      expect(owed).to.deep.equal([{ umid: "u1", tries: 0 }]);
+      nodes = 3;
+      owed = (await c.run(20000, owed))!.owed;
+      expect(owed).to.deep.equal([{ umid: "u1", tries: 1 }]);
+      expect(local["s1"]._rev).to.equal("2-x");
+      // A stream that is only busy is waited for, whatever else is missing
+      stream("s1", "3-x");
+      locked.add("s1");
+      owed = (await c.run(20000, owed))!.owed;
+      expect(owed).to.deep.equal([{ umid: "u1", tries: 1 }]);
+      locked.clear();
+      owed = (await c.run(20000, owed))!.owed;
+      expect(lines).to.have.length(0);
+      const last = (await c.run(20000, owed))!;
+      expect(last.owed).to.deep.equal([]);
+      expect(lines).to.have.length(1);
+      expect(lines[0]).to.contain("u1");
+    } finally {
+      ActiveLogger.warn = warn;
+    }
+  });
+
+  it("goes on waiting for a stream this node has and the others do not name", async () => {
+    local["s1"] = { _id: "s1", _rev: "1-x" };
+    local["s1:stream"] = { _id: "s1:stream", _rev: "1-x" };
+    missed("u1", 10000, ["s1"]);
+    const result = (await new Catchup(deps(), options).run(10000))!;
+    expect(result.owed).to.deep.equal([{ umid: "u1", tries: 0 }]);
+  });
+
+  it("does not look again for a umid it stopped looking for, while it is still listed", async () => {
+    index.push({ umid: "ghost", at: 10000 });
+    const d = deps();
+    let looked = 0;
+    const c = new Catchup({ ...d, absent: async () => true, adopt: async (u) => (looked++, d.adopt(u)) }, options);
+    let owed: any[] = [];
+    for (let i = 0; i < 3; i++) owed = (await c.run(10000, owed))!.owed;
+    expect(owed).to.deep.equal([]);
+    expect(looked).to.equal(3);
+    const after = (await c.run(10000, owed))!;
+    expect(looked).to.equal(3);
+    expect(after.owed).to.deep.equal([]);
+    expect(after.settled).to.equal(true);
+  });
+
   it("says what is owed before it adopts any of it", async () => {
     stream("s1", "2-x");
     missed("u1", 10000, ["s1"]);
@@ -405,10 +475,37 @@ describe("Catchup (a node finds the commits it missed)", () => {
     });
 
     it("asks another pair each run", async () => {
-      lists = { a: [], b: [], c: [] };
+      const list = [{ umid: "u1", at: 10000 }];
+      lists = { a: list, b: list, c: list };
       const c = new Catchup(several(), options);
       for (let i = 0; i < 3; i++) await c.run(10000);
       expect(order.join("")).to.equal("abbcca");
+    });
+
+    it("asks the next one for one with no rows, which does not say how far the others reach", async () => {
+      lists = { a: [], b: [{ umid: "u1", at: 10000 }], c: [{ umid: "u2", at: 10200 }] };
+      const three = (await new Catchup(several(), options).run(10000))!;
+      expect(order.join("")).to.equal("abc");
+      expect(three.reached).to.equal(10000);
+      lists = { a: [], b: [{ umid: "u1", at: 10000 }] };
+      const two = (await new Catchup(several(), options).run(10000))!;
+      expect(two.reached).to.equal(10000);
+      lists = { a: [], b: [] };
+      const none = (await new Catchup(several(), options).run(10000))!;
+      expect(none.settled).to.equal(true);
+      expect(none.reached).to.equal(0);
+    });
+
+    it("leaves out a row without a time, and counts it as one of the page", async () => {
+      const answers = [
+        { rows: [{ umid: "u1", timestamp: "10000" }, { umid: "u3", timestamp: "x1" }, { umid: "u3", timestamp: "" }], more: true },
+        { rows: [{ umid: "u2", timestamp: "10001" }], more: false },
+      ];
+      lists = { a: [] };
+      const result = (await new Catchup({ ...several(), umidsSince: async () => answers.shift()! }, options).run(10000))!;
+      expect([...held].sort()).to.deep.equal(["u1", "u2"]);
+      expect(result.reached).to.equal(10001);
+      expect(result.settled).to.equal(true);
     });
 
     it("takes the next one for one that does not answer", async () => {
@@ -459,6 +556,11 @@ describe("Catchup (a node finds the commits it missed)", () => {
       const both = (await new Catchup(several(), limited).run(10000))!;
       expect(both.listed).to.equal(true);
       expect(both.reached).to.equal(10006);
+      // and no other is asked
+      lists.c = many("c", 30);
+      order = [];
+      await new Catchup(several(), limited).run(10000);
+      expect(order.join("")).to.equal("aaabbb");
       lists = { a: many("a", 30) };
       expect((await new Catchup(several(), limited).run(10000))!.listed).to.equal(false);
       order = [];
@@ -472,7 +574,6 @@ describe("Catchup (a node finds the commits it missed)", () => {
         "too many rows": { rows: [1, 2, 3, 4].map((i) => row(10000 + i)), more: false },
         "a row before the start": { rows: [row(8999)], more: false },
         "more after a page that is not full": { rows: [row(10000)], more: true },
-        "a time that is not a number": { rows: [row(NaN)], more: false },
         "a row that is not one": { rows: [null], more: false },
       };
       for (const [what, answer] of Object.entries(answers)) {

@@ -84,9 +84,9 @@ describe("Host catch-up reads", () => {
     expect(await refused(deps.newestRowBefore(10))).to.equal(true);
   });
 
-  it("takes a list with a row that is not a umid and a time as no answer", async () => {
+  it("takes a list with a row that is not of a umid as no answer", async () => {
     const good = { umid: U, timestamp: "5" };
-    for (const bad of [null, "x", {}, { ...good, umid: `${U}/` }, { ...good, umid: U.toUpperCase() }, { ...good, timestamp: "5x" }]) {
+    for (const bad of [null, "x", {}, { ...good, umid: `${U}/` }, { ...good, umid: U.toUpperCase() }, { ...good, umid: 5 }]) {
       listed = { rows: [good, bad], more: false };
       expect(await host.catchupDeps.umidsSince("a", 5, 10), JSON.stringify(bad)).to.equal(null);
     }
