@@ -220,7 +220,7 @@ function isListening(url: string): Promise<boolean> {
   });
 }
 
-function collectDescendantPids(rootPid: number): number[] {
+export function collectDescendantPids(rootPid: number): number[] {
   const descendants: number[] = [];
   const stack = [rootPid];
   while (stack.length > 0) {

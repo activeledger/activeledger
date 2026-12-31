@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+- **A node replaces a worker process, and reloads its workers' configuration, while other nodes are down.** Its workers
+  are sent plain values about its neighbours, with either value of `ipcSerialization`.
+
 ## [5.25.0] - 2026-12-31
 
 ### Added

@@ -436,6 +436,7 @@ describe("Too few nodes for consensus", () => {
       (Host.prototype as any).reload.call({
         host: "127.0.0.1", port: "5260", processors: [], standbyProcess: { send: () => did.push("workers") }, terriBuildMap: () => undefined,
         neighbourhood: { reset: () => did.push("nodes"), get: () => ({}) }, nodesHome: { restart: () => did.push("watch") },
+        networkForWorker: (Host.prototype as any).networkForWorker,
       });
       await tick();
       expect(did).to.deep.equal(["nodes", "watch", "pairing", "workers"]);
