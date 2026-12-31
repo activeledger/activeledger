@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Changed
+- **The setup wizard's theme choice is in a ⋮ menu in its header**, as on the node dashboard.
+
 ## [5.24.0] - 2026-12-31
 
 ### Added
