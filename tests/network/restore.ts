@@ -212,6 +212,10 @@ async function main(): Promise<boolean> {
       ledgerAfter.size === ledgerBefore.size && [...ledgerBefore].every(([id, rev]) => ledgerAfter.get(id) === rev),
       "the ledger database is as it was"
     );
+    const named = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+    fs.writeFileSync(path.join(lost.dataDir, "misnamed.json"), JSON.stringify({ ...named, db: { ...named.db, event: "nosuchevents" } }));
+    const misnamed = await listRun("--config", "misnamed.json");
+    check(misnamed.code === 1 && misnamed.out.includes("no database named nosuchevents"), "a config that names a database the store does not have exits 1");
   } finally {
     await harness.stop();
     harness.cleanup();

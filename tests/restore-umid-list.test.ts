@@ -13,6 +13,8 @@ describe("activerestore --umid-list", () => {
   const keep: any = {};
   const START = 1700000000000;
   let opts: Record<string, any>;
+  let argv: Record<string, any>;
+  let absent: string[];
   let logs: { level: string; text: string }[];
   let ledger: Map<string, any>;
   let events: Map<string, any>;
@@ -39,6 +41,8 @@ describe("activerestore --umid-list", () => {
 
   beforeEach(() => {
     opts = { fast: true };
+    argv = { _: [], "umid-list": true };
+    absent = [];
     logs = [];
     ledger = new Map();
     events = new Map();
@@ -51,6 +55,13 @@ describe("activerestore --umid-list", () => {
       keep[level] = (ActiveLogger as any)[level];
       (ActiveLogger as any)[level] = (...a: any[]) => logs.push({ level, text: String(a[a.length - 1]) });
     }
+    keep.fetch = (ActiveOptions as any).fetch;
+    (ActiveOptions as any).fetch = () => argv;
+    keep.missing = Provider.missingDatabases;
+    Provider.missingDatabases = async () => absent;
+    keep.neighbourCount = Provider.neighbourCount;
+    Provider.neighbourCount = 4;
+    events.set("catchup:since", { _id: "catchup:since", since: START, written: Date.now() - 1000 });
     keep.database = Provider.database;
     keep.eventDatabase = Provider.eventDatabase;
     // Only what the run may use: any other call, a write to the ledger included, throws
@@ -63,6 +74,7 @@ describe("activerestore --umid-list", () => {
     };
     (Provider as any).eventDatabase = {
       allDocs: allDocs(events),
+      get: async (id: string) => events.get(id) ?? { notFound: true },
       post: async (doc: any) => {
         posts++;
         if (refuse(doc._id)) return null;
@@ -75,6 +87,9 @@ describe("activerestore --umid-list", () => {
   afterEach(() => {
     (ActiveOptions as any).get = keep.get;
     for (const level of ["info", "warn", "error"]) (ActiveLogger as any)[level] = keep[level];
+    (ActiveOptions as any).fetch = keep.fetch;
+    Provider.missingDatabases = keep.missing;
+    Provider.neighbourCount = keep.neighbourCount;
     (Provider as any).database = keep.database;
     (Provider as any).eventDatabase = keep.eventDatabase;
   });
@@ -189,4 +204,93 @@ describe("activerestore --umid-list", () => {
     expect(await run()).to.equal(false);
     expect(said("--umid-list and --full", "error")).to.equal(true);
   });
+
+  it("a rebuilt node, whose rows are later than its transactions, needs --include-older", async () => {
+    for (let n = 1; n < 4; n++) hold(umid(n), START + n);
+    list(umid(1), START + 1000);
+    expect(await run()).to.equal(true);
+    expect(posts).to.equal(0);
+    expect(said("2 transaction(s) dated before the oldest entry", "warn")).to.equal(true);
+    opts["include-older"] = true;
+    expect(await run()).to.equal(true);
+    expect(listed().sort()).to.deep.equal([1, 2, 3].map(umid));
+  });
+
+  for (const name of ["database", "eventDatabase"] as const) {
+    it(`is false, with nothing written, when a later page of the ${name} is not answered`, async () => {
+      for (let n = 0; n < 700; n++) {
+        hold(umid(n), START + n);
+        if (n) list(umid(n), START + n);
+      }
+      const answers = (Provider as any)[name].allDocs;
+      let pages = 0;
+      (Provider as any)[name].allDocs = async (o: any) => (pages++ ? null : answers(o));
+      expect(await run()).to.equal(false);
+      expect(pages).to.equal(2);
+      expect(posts).to.equal(0);
+    });
+  }
+
+  it("is false when a database is missing, and reads nothing", async () => {
+    hold(umid(1), START);
+    absent = ["activeledgerevents"];
+    (Provider as any).database.allDocs = async () => expect.fail("read");
+    expect(await run()).to.equal(false);
+    expect(said("no database named activeledgerevents", "error")).to.equal(true);
+  });
+
+  it("is false when the ledger holds no transactions", async () => {
+    expect(await run()).to.equal(false);
+    expect(said("holds no transactions", "error")).to.equal(true);
+  });
+
+  it("counts a document that cannot be read, adds the others and is false", async () => {
+    list(umid(1), START);
+    for (let n = 1; n < 4; n++) hold(umid(n), START + n);
+    ledger.set(`${umid(2)}:umid`, {});
+    expect(await run()).to.equal(false);
+    expect(listed()).to.have.members([umid(1), umid(3)]);
+    expect(said("1 transaction(s) could not be read", "error")).to.equal(true);
+  });
+
+  const week = 7 * 24 * 3600 * 1000;
+  for (const [what, marker] of [
+    ["no catch-up marker", undefined],
+    ["a marker written over 7 days ago", { since: START, written: Date.now() - week - 60000 }],
+    ["a marker without a time", { written: Date.now() - 1000 }],
+  ] as const) {
+    it(`with ${what} it adds nothing, and --dry-run still counts`, async () => {
+      list(umid(1), START);
+      hold(umid(2), START + 1);
+      if (marker) events.set("catchup:since", { _id: "catchup:since", ...marker });
+      else events.delete("catchup:since");
+      expect(await run()).to.equal(false);
+      expect(posts).to.equal(0);
+      expect(said("let it catch up", "error")).to.equal(true);
+      opts["dry-run"] = true;
+      expect(await run()).to.equal(true);
+      expect(said("1 would be added")).to.equal(true);
+      delete opts["dry-run"];
+      // Neither catches up from others
+      Provider.neighbourCount = 1;
+      expect(await run()).to.equal(true);
+      expect(posts).to.equal(1);
+    });
+  }
+
+  for (const [given, message] of [
+    [{ "include-older": "false" }, "--include-older takes no value"],
+    [{ "umid-list": "x" }, "--umid-list takes no value"],
+    [{ dryrun: true }, "Not an option of --umid-list: --dryrun"],
+    [{ _: ["dry-run"] }, "Not an option of --umid-list: dry-run"],
+  ] as [any, string][]) {
+    it(`refuses ${JSON.stringify(given)}`, async () => {
+      Object.assign(argv, given);
+      list(umid(1), START);
+      hold(umid(2), START + 1);
+      expect(await run()).to.equal(false);
+      expect(posts).to.equal(0);
+      expect(said(message, "error")).to.equal(true);
+    });
+  }
 });

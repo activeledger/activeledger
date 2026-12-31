@@ -24,7 +24,7 @@
 
 import { ActiveLogger } from "@activeledger/activelogger";
 import { ActiveOptions } from "@activeledger/activeoptions";
-import { postIndexRow } from "@activeledger/activesync";
+import { postIndexRow, readHeld } from "@activeledger/activesync";
 import { Provider } from "../provider/provider";
 import { Throttle } from "../helper/throttle";
 
@@ -40,6 +40,11 @@ const PROGRESS_EVERY = 5000;
 const ID_BYTES = 32;
 /** A commit writes its document first and its row just after, with retries over about 1.5 s */
 const SETTLE_MS = 5000;
+/** A catch-up marker written longer ago than this is not used by the node (CatchupDriver, markerMaxAge) */
+const MARKER_MAX_AGE_MS = 7 * 24 * 3600 * 1000;
+/** The flags that are on or off, and the others this run takes */
+const SWITCHES = ["umid-list", "dry-run", "include-older", "fast", "full", "quiet", "json"];
+const OPTIONS = ["config", "path", "identity"];
 
 /**
  * `activerestore --umid-list`: adds a `umid:<ms>,<umid>` row to the events
@@ -51,6 +56,10 @@ const SETTLE_MS = 5000;
  * its row by the second. If the store takes longer than the wait to accept
  * that row, the transaction gets a second one under another time. That is
  * harmless: readers look the umid up, and find it held or applied already.
+ *
+ * A node with no usable catch-up marker starts its catch-up from its newest
+ * row, so rows dated now would have it pass over what it missed. Nothing is
+ * written until the node has kept a marker.
  *
  * `prune --include-umids` removes rows and leaves the documents. A transaction
  * dated before the oldest row may be one of those, so it is only counted
@@ -70,9 +79,14 @@ export class UmidList {
   constructor(private readonly settleMs = SETTLE_MS) {}
 
   /**
-   * @returns {Promise<boolean>} False when a database could not be read or a row could not be written
+   * @returns {Promise<boolean>} False when the run was refused, a database or document could not be read, or a row could not be written
    */
   public async run(): Promise<boolean> {
+    const refused = UmidList.badArguments();
+    if (refused) {
+      ActiveLogger.error(refused);
+      return false;
+    }
     if (ActiveOptions.get<boolean>("full", false)) {
       ActiveLogger.error("--umid-list and --full are separate runs, give one of them");
       return false;
@@ -82,18 +96,59 @@ export class UmidList {
     } catch (error) {
       ActiveLogger.error(
         error,
-        `The transaction list was not completed: ${(error as Error)?.message ?? error}. Check that the node, or its database (activeledger --db-only), is running and run it again`
+        `The transaction list was not completed: ${(error as Error)?.message ?? error}. Check that the node, or its database (activeledger --db-only), is running and run it again with the same options`
       );
       return false;
     }
+  }
+
+  /** Why the command line is not one for this run: a word it does not know, or a switch given a value */
+  private static badArguments(): string | undefined {
+    const { _: words = [], ...flags } = ActiveOptions.fetch(true) as { _?: string[]; [flag: string]: unknown };
+    const unknown = [
+      ...words,
+      ...Object.keys(flags).filter((flag) => !SWITCHES.includes(flag) && !OPTIONS.includes(flag)).map((flag) => `--${flag}`),
+    ];
+    if (unknown.length) return `Not an option of --umid-list: ${unknown.join(", ")}`;
+    const valued = SWITCHES.filter((flag) => flag in flags && typeof flags[flag] !== "boolean");
+    if (valued.length) return `${valued.map((flag) => `--${flag}`).join(", ")} takes no value: leave it out to turn it off`;
+  }
+
+  /** Whether the node, if it is behind, would start its catch-up from its newest row */
+  private async catchUpFromNewest(): Promise<boolean> {
+    if (ActiveOptions.get<boolean>("catchUp", true) === false || !(Provider.neighbourCount > 1)) return false;
+    const marker = await readHeld(Provider.eventDatabase, "catchup:since");
+    const now = Date.now();
+    return !(marker?.since <= now && marker.written <= now && now - marker.written <= MARKER_MAX_AGE_MS);
   }
 
   private async addMissing(): Promise<boolean> {
     const dryRun = ActiveOptions.get<boolean>("dry-run", false);
     const includeOlder = ActiveOptions.get<boolean>("include-older", false);
 
+    // Listing a database that is not there gives an empty list
+    const absent = await Provider.missingDatabases();
+    if (absent.length) {
+      ActiveLogger.error(`The node's store has no database named ${absent.join(" or ")}. Check the db section of the config file`);
+      return false;
+    }
+    if (await this.catchUpFromNewest()) {
+      const why =
+        "This node has no recent record of how far it has caught up with the others, and new entries could make it pass over transactions it missed. Start the node, let it catch up, then run this again with the same options";
+      if (!dryRun) {
+        ActiveLogger.error(why);
+        return false;
+      }
+      ActiveLogger.warn(why);
+    }
+
     ActiveLogger.info("Reading the transactions this node holds");
     await this.readHeld();
+    if (!this.count) {
+      // Reading the config can have created a database that was not there
+      ActiveLogger.error("The ledger database holds no transactions. Check the db section of the config file, and the store's folder");
+      return false;
+    }
     await new Promise((resolve) => setTimeout(resolve, this.settleMs));
     const { listed, oldest } = await this.readListed();
 
@@ -101,15 +156,17 @@ export class UmidList {
     let older = 0;
     let added = 0;
     let failing = 0;
+    let unread = 0;
     for (let next = 0; next < this.count; ) {
       const batch: string[] = [];
       for (; next < this.count && batch.length < BATCH; next++) {
         if (!listed[next]) batch.push(this.held.toString("hex", next * ID_BYTES, (next + 1) * ID_BYTES));
       }
       if (!batch.length) break;
-      await this.throttle.wait();
-      for (const { umid, time } of await this.dated(batch)) {
-        missing++;
+      const dated = await this.paced(() => this.dated(batch));
+      missing += batch.length;
+      unread += batch.length - dated.length;
+      for (const { umid, time } of dated) {
         // A date that cannot be read counts as older
         if (!includeOlder && !(time >= oldest)) {
           older++;
@@ -127,7 +184,7 @@ export class UmidList {
       }
     }
 
-    const wanted = missing - older;
+    const wanted = missing - older - unread;
     ActiveLogger.info(
       `Transaction list: ${this.count} held, ${missing} not listed, ${dryRun ? `${wanted} would be added (dry run)` : `${added} added`}`
     );
@@ -136,9 +193,21 @@ export class UmidList {
         `${older} transaction(s) dated before the oldest entry of the list were left out, as "activeledger prune --include-umids" may have removed their entries. Add --include-older to list them too`
       );
     }
-    if (dryRun || added === wanted) return true;
-    ActiveLogger.error(`${wanted - added} transaction(s) could not be added to the list. Run it again to add them`);
-    return false;
+    if (unread) ActiveLogger.error(`${unread} transaction(s) could not be read, and were left out`);
+    const failed = dryRun ? 0 : wanted - added;
+    if (failed) {
+      ActiveLogger.error(`${failed} transaction(s) could not be added to the list. Run it again with the same options to add them`);
+    }
+    return !unread && !failed;
+  }
+
+  /** One read of the store, after the throttle's pause, which grows while the store is slow */
+  private async paced<T>(read: () => Promise<T>): Promise<T> {
+    await this.throttle.wait();
+    const started = Date.now();
+    const answer = await read();
+    this.throttle.record(Date.now() - started);
+    return answer;
   }
 
   /** The ids of a database from `startkey`, a page at a time */
@@ -148,8 +217,9 @@ export class UmidList {
   ): AsyncGenerator<string[]> {
     let last = "";
     for (;;) {
-      await this.throttle.wait();
-      const answer = await database.allDocs({ ...range, ...(last ? { startkey: last } : {}), limit: PAGE });
+      const answer = await this.paced(() =>
+        database.allDocs({ ...range, ...(last ? { startkey: last } : {}), limit: PAGE })
+      );
       // A store that cannot be reached answers empty rather than throwing
       if (!Array.isArray(answer?.rows)) throw new Error("the store did not answer with a list");
       // A page starts with the last id of the one before
@@ -202,13 +272,13 @@ export class UmidList {
     return -1;
   }
 
-  /** The time (ms) of each transaction, from its document. One no longer held is left out */
+  /** The time (ms) of each transaction, from its document. One that cannot be read is left out */
   private async dated(umids: string[]): Promise<{ umid: string; time: number }[]> {
     const answer = await Provider.database.allDocs({ keys: umids.map((umid) => `${umid}:umid`), include_docs: true });
     if (!Array.isArray(answer?.rows)) throw new Error("the store did not answer with the transactions");
     return answer.rows
       .map((row: any) => row.doc)
-      .filter((doc: any) => doc?._id)
+      .filter((doc: any) => doc?._id && doc.umid)
       .map((doc: any) => ({
         umid: doc._id.replace(/:umid$/, ""),
         time: new Date(doc.umid?.$datetime).getTime(),

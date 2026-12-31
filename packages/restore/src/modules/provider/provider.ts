@@ -90,6 +90,20 @@ export class Provider {
   }
 
   /**
+   * Which of the ledger and events databases the store does not have. Asked by
+   * listing them: reading one of the node's own databases creates it.
+   *
+   * @static
+   * @returns {Promise<string[]>}
+   */
+  public static async missingDatabases(): Promise<string[]> {
+    const db = ActiveOptions.get<any>("db", {});
+    const names = await new ActiveDSConnect(`${db.url}/_all_dbs`).info();
+    if (!Array.isArray(names)) throw new Error("the store did not answer with its databases");
+    return [db.database, db.event || "activeledgerevents"].filter((name) => !names.includes(name));
+  }
+
+  /**
    * Set the config data
    *
    * @private

@@ -10,10 +10,10 @@ It has no `--help`. Run it from the node's directory: it reads that directory's 
 |---|---|
 | (none) | Run as a watcher: fix missed transactions as the node reports them, and keep running |
 | `--full` | Rebuild the whole database from the other nodes, then run the history pass |
-| `--fast` | With `--full`: do not pause between fetches. Only for a node that is not serving anything |
+| `--fast` | With `--full` or `--umid-list`: do not pause between fetches or pages. Only for a node that is not serving anything |
 | `--skip-history` | With `--full`: rebuild the state and stop before the history pass |
 | `--history-only` | With `--full`: skip the rebuild and run only the history pass |
-| `--umid-list` | Add the transactions this node holds and does not list to its transaction list, then end. Not with `--full` |
+| `--umid-list` | Add the transactions this node holds to its transaction list where they are missing, then end. Not with `--full` |
 | `--dry-run` | With `--umid-list`: count them and write nothing |
 | `--include-older` | With `--umid-list`: also add those dated before the oldest entry of the list |
 
@@ -101,11 +101,19 @@ activerestore --umid-list --dry-run
 activerestore --umid-list
 ```
 
-The first counts them, the second adds them. It reads the node's own two databases and asks no other node. It only adds entries: it does not change or remove anything, in either database. It logs `Transaction list: 12000 held, 37 not listed, 37 added` and exits 0. It exits 1 when an entry could not be written or a database could not be read; run it again and it adds what is still missing. It pauses between pages as a full restore does; `--fast` leaves the pauses out.
+The first counts them, the second adds them. It reads the node's own two databases and asks no other node. It only adds entries: it does not change or remove anything, in either database. It logs `Transaction list: 12000 held, 37 not listed, 37 added` and exits 0. It exits 1 when an entry could not be written or read, a database is missing or could not be read, or the ledger database holds no transactions; run it again with the same options and it adds what is still missing. It pauses between pages, and for longer while the store is slow, as a full restore does; `--fast` leaves the pauses out. It refuses an option it does not know, and a value on one that is only on or off: leave `--include-older` out to turn it off.
+
+**Let the node catch up first.** A node keeps a record of how far it has caught up with the others. Without one, or with one not written for 7 days, it starts from its newest entry, and entries added now could make it pass over transactions it missed while it was down. The run then adds nothing, says so and exits 1 (`--dry-run` still counts): start the node, let it catch up, and run it again. This does not apply to a node with no neighbours or with `"catchUp": false`.
 
 An entry has the time it was added, not the time of the transaction, so a program that reads on from its last entry comes to it. The transaction's own time is in its document.
 
-**After a prune.** `activeledger prune --include-umids` removes old entries and keeps the transactions. A transaction dated before the oldest entry in the list may be one of those, so it is left out, and the log says how many were. Add `--include-older` to list these too: on a node that was restored by a release before 5.24.0, or whose list is empty. On a node that prunes its list, leave it off: the entries would come back, and stay for another prune window.
+**After a prune.** `activeledger prune --include-umids` removes old entries and keeps the transactions. A transaction dated before the oldest entry in the list may be one of those, so it is left out, and the log says how many were. Add `--include-older` to list these too. A node rebuilt with `activerestore --full`, by any release, needs it, and so does one whose list is empty: the entries it has are dated from the restore on, later than the transactions themselves:
+
+```
+activerestore --umid-list --include-older
+```
+
+On a node that prunes its list, leave it off: the entries would come back, and stay for another prune window. Do not run it at the same time as `prune --include-umids`: what the prune removes meanwhile could be added again.
 
 **Beside a running node.** It is safe to run while the node takes transactions. It waits 5 seconds between reading the transactions and reading the list, so that one being committed has its entry by then. If the store takes longer than that to accept the entry, the transaction can be listed twice, under two times. The node, its neighbours and hybrids look each transaction up by its id, so a second entry changes nothing for them.
 
@@ -113,7 +121,8 @@ When many entries are added:
 
 - a program that follows the list, and the dashboard's Live tab, see them all as new entries;
 - a neighbour that catches up from this node reads through them, and fetches only transactions it does not hold;
-- hybrids that follow this node get new transactions up to about 2 minutes late while it runs and for 2 minutes after, and can show as behind until the next transaction after that. Run it at a quiet time if hybrids follow the node;
+- hybrids that follow this node get new transactions late. The node does not send them the added entries, but waits until one is 2 minutes old before it passes it, and passes about 1,000 each time it looks, twice a second at most. So the delay is at least 2 minutes and grows with the number of entries added;
+- those hybrids show as behind until they get the next transaction after the added entries. With `maxLagSeconds` set, a hybrid's `/health` answers 503 once it is further behind than that, and a hybrid restarted meanwhile stays at `catching up` until that transaction. Run it at a quiet time if hybrids follow the node, and send a transaction afterwards;
 - `prune --include-umids` counts their age from when they were added.
 
 For when to restore, and what to look at first, see [Restoring a node](../operate/restore.md).

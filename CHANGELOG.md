@@ -7,8 +7,10 @@
   node holds and does not list.** It reads the node's own databases, asks no other node and changes nothing else, and it
   can run beside the node. `--dry-run` counts them and writes nothing. Entries are dated when they are added.
   Transactions dated before the oldest entry are left out unless `--include-older` is given, as
-  `activeledger prune --include-umids` may have removed theirs. It exits with 1 when an entry could not be written or a
-  database could not be read.
+  `activeledger prune --include-umids` may have removed theirs; a node rebuilt with `--full` needs it. It exits with 1 when an entry
+  could not be written or read, or a database is missing or could not be read, and adds nothing on a node that has no
+  recent record of its catch-up: let the node catch up first.
+- **`activerestore` shows the Activeledger banner** when it is started at a terminal.
 
 ### Changed
 - **The setup wizard's theme choice is in a ⋮ menu in its header**, as on the node dashboard.

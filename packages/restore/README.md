@@ -19,7 +19,7 @@ npm install -g @activeledger/activerestore
 
 activerestore                 # watch, and fix what the node reports it missed
 activerestore --full          # rebuild the database from the other nodes, then the history pass
-activerestore --umid-list     # list the transactions the node holds and does not list
+activerestore --umid-list     # add the transactions the node holds to its list where they are missing
 ```
 
 `--fast`, `--skip-history` and `--history-only` adjust a full restore. `consensus.reached` must be set in `config.json`: restore keeps the copy of each stream that percentage of the neighbours agree on. `activeledger` starts it beside the node by default (`autostart.restore`).

@@ -53,7 +53,7 @@ Leave out any value to keep its default. `"throttle": false` turns it off.
 | `--history-only` | Run only the history pass, for a node restored earlier with `--skip-history`. With `--skip-history` it is refused: `--skip-history and --history-only together leave nothing to do`, exit 1. |
 | `--config <file>` | Another config file. |
 
-`--umid-list` is a separate run that asks no other node: it adds the transactions this node holds and does not list to its transaction list. See [Complete the node's transaction list](../cli/activerestore.md#complete-the-nodes-transaction-list).
+`--umid-list` is a separate run that asks no other node: it adds the transactions this node holds to its transaction list where they are missing. See [Complete the node's transaction list](../cli/activerestore.md#complete-the-nodes-transaction-list).
 
 Bring a node back quickly, then fill in history when there is time:
 
