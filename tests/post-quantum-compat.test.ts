@@ -8,7 +8,8 @@ import { falcon512 } from "@noble/post-quantum/falcon.js";
 import { ActiveCrypto } from "../packages/crypto/src";
 
 /**
- * Keys and signatures made with @noble/post-quantum 0.7.1.
+ * Keys and signatures made with @noble/post-quantum 0.7.1: the fixture holds
+ * a random seed per scheme, the keys derived from it and one signature.
  *
  * Nodes on different releases vote on the same signature, and identities
  * live for as long as the ledger does, so a library update must keep giving
@@ -36,9 +37,16 @@ describe("ActiveCrypto.KeyPair - keys and signatures from @noble/post-quantum 0.
         const pub = new ActiveCrypto.KeyPair(type, publicKey);
         expect(pub.verify(FIXTURE.tx, signature)).to.equal(true);
         expect(pub.verify({ ...FIXTURE.tx, $contract: "other" }, signature)).to.equal(false);
+
+        const bytes = Buffer.from(signature, "base64");
+        const changed = Buffer.from(bytes);
+        changed[changed.length >> 1] ^= 1;
+        expect(pub.verify(FIXTURE.tx, b64(changed))).to.equal(false);
+        // Wrong length: an answer of false, not an error
+        expect(pub.verify(FIXTURE.tx, b64(bytes.subarray(0, 100)))).to.equal(false);
       });
 
-      it("signs with the stored key", () => {
+      it("signs with the key derived from the seed", () => {
         const sig = new ActiveCrypto.KeyPair(type, b64(keygen().secretKey)).sign(FIXTURE.tx);
         expect(new ActiveCrypto.KeyPair(type, publicKey).verify(FIXTURE.tx, sig)).to.equal(true);
       });
