@@ -10,7 +10,7 @@ import { LevelMe } from "../packages/storage/src/levelme";
  * Edges a mutation pass over storage/levelme.ts found nothing checking: a
  * user document that merely has a field named like the old rev-tree model,
  * reading a key that is not there, what the store keeps compressed, how a
- * batch with the same id twice settles, a restore taking new revisions, and
+ * batch with the same id twice settles, a restore keeping revisions, and
  * a change feed that must not create a database nobody asked for.
  */
 describe("LevelMe - edges the tests did not pin (Activestorage)", () => {
@@ -86,13 +86,12 @@ describe("LevelMe - edges the tests did not pin (Activestorage)", () => {
     }
   });
 
-  it("gives a restored document a new revision, whatever the backup said", async () => {
+  it("gives a restored document the revision the backup has", async () => {
     const file = path.join(dir, "backup.json");
     fs.writeFileSync(file, JSON.stringify({ _id: "r1", _rev: "7-abc", v: 1 }) + "\n");
     const db = open();
     await db.restore(file);
-    const rev = (await db.get("r1"))._rev;
-    expect(rev).to.match(/^1-[0-9a-f]{32}$/);
+    expect((await db.get("r1"))._rev).to.equal("7-abc");
   });
 
   it("lets two reads of a database that is still opening both succeed", async () => {

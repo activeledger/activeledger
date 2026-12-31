@@ -47,6 +47,12 @@
 - **`activeledger --backup` and `--restore` report failures.** They exit with 1 when the job fails or the database gives
   no answer, and wait up to 24 hours for it instead of 5 minutes. A restore logs the id and the reason of each document
   it could not write, restores the rest, and then reports how many there were. Its `.status` file is kept in that case.
+- **`activeledger --restore` keeps the revision of every document in the backup.** A document restored into an empty
+  database started again at revision 1, and one restored over an existing copy got a new revision, so the node did not
+  agree with the others. Backup files made by earlier versions hold the revisions and can be restored again. A document
+  that is already as in the backup is not written.
+- **A backup of a database that still holds documents from before 2.10** lists each document once, at its current
+  revision. Restoring such a backup left those documents without their data. Older files of this kind can be restored too.
 - **Requests that reach a database while it is opening wait for it.** The storage process opens a database on first use,
   and writes sent together to one not opened yet could be refused with `LEVEL_DATABASE_NOT_OPEN`, all but the first.
   The node's own three databases are opened before it starts, so this concerned other databases on the same storage.

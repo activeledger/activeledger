@@ -176,6 +176,18 @@ export class LevelMe {
   }
 
   /**
+   * Whether this is a root document of the old rev-tree format, which holds
+   * where the data is and not the data
+   *
+   * @private
+   * @param {schema} doc
+   * @returns {boolean}
+   */
+  private isRevTreeRoot(doc: schema): boolean {
+    return !!(doc.winningRev && doc.rev_map && doc.rev_tree && doc.seq);
+  }
+
+  /**
    * Gets the latest sequence data document, resolving old rev-tree-format
    * root documents (winningRev/rev_map/rev_tree/seq) down to their actual
    * data document. New-format documents are already the data document, so
@@ -187,7 +199,7 @@ export class LevelMe {
    * @returns {Promise<document>}
    */
   private async seqDocFromRoot(doc: schema): Promise<document> {
-    if (doc.winningRev && doc.rev_map && doc.rev_tree && doc.seq) {
+    if (this.isRevTreeRoot(doc)) {
       const twig = this.findCachedBranchEnd(doc);
       try {
         await this.open();
@@ -241,7 +253,7 @@ export class LevelMe {
   }
 
   /**
-   * Backup this database
+   * Backup this database: every document once, at its current revision
    *
    * @param {string} [filename]
    */
@@ -273,11 +285,13 @@ export class LevelMe {
       let queue: Promise<void> = Promise.resolve();
       writer.on("error", fail);
       this.driver
-        .createValueStream()
+        .createValueStream({ gte: LevelMe.DOC_PREFIX, lt: LevelMe.META_PREFIX })
         .on("data", (data: any) => {
           queue = queue.then(async () => {
-            const doc = await ActiveClone.deserialize(data);
-            writer.write(JSON.stringify(doc) + "\n");
+            const root = (await ActiveClone.deserialize(data)) as schema;
+            const doc = await this.seqDocFromRoot(root);
+            // A root whose data is gone is written as it is, and a restore reports it
+            writer.write(JSON.stringify(doc._id ? doc : root) + "\n");
           });
           // Reported by the end handler
           queue.catch(() => { });
@@ -301,7 +315,8 @@ export class LevelMe {
   }
 
   /**
-   * Restore (overwriting) to this database. A document that is not written is
+   * Restore (overwriting) to this database, each document at the revision it
+   * has in the file. Documents that are not in the file stay. A document that is not written is
    * logged and the rest go on; then it rejects with how many there were, and
    * the status file stays.
    *
@@ -335,11 +350,12 @@ export class LevelMe {
             let id: string | undefined;
             try {
               const doc = JSON.parse(data.toString());
+              // Older backups of an old format database end with its counters
+              if (typeof doc !== "object") return;
               id = doc._id;
+              if (!id) throw new Error("no document id");
               ActiveLogger.info(`Restoring ${id}`);
-              if (!(await this.bulkDocs([doc], { new_edits: true }))) {
-                throw new Error("write failed");
-              }
+              await this.restoreDoc(doc);
             } catch (error) {
               failed++;
               ActiveLogger.error(`Restoring ${id ?? `line ${line}`} FAILED: ${(error as Error)?.message ?? error}`);
@@ -362,6 +378,34 @@ export class LevelMe {
           }
         });
     });
+  }
+
+  /**
+   * Writes one document of a backup at its revision
+   *
+   * @private
+   * @param {schema} doc
+   */
+  private async restoreDoc(doc: schema): Promise<void> {
+    await this.open();
+    const held = (await this.currentRoots([doc])).get(doc._id);
+
+    if (this.isRevTreeRoot(doc)) {
+      // Older backups list the data of these first, revision by revision
+      if (held?._rev === doc.winningRev) return;
+      throw new Error(`its data at ${doc.winningRev} is not in the file`);
+    }
+
+    // Already as in the backup: not written, so not announced as a change
+    if (held && JSON.stringify(held) === JSON.stringify(doc)) return;
+
+    // The revision is kept by force_rev only on a document that is there, and
+    // by new_edits false only on one that is not
+    const options =
+      doc._rev && held ? { new_edits: true, force_rev: doc._rev } : { new_edits: !doc._rev };
+    if (!(await this.bulkDocs([doc], options))) {
+      throw new Error("write failed");
+    }
   }
 
   // public async restore() {

@@ -12,7 +12,7 @@ export interface IStorageDriver {
   del(key: string): Promise<void>;
   batch(): Promise<LevelUpChain<any, any>>;
   createReadStream(options: any): any;
-  createValueStream(): any;
+  createValueStream(options?: any): any;
   isOpen(): boolean;
   /** Resolves once the database is open. Calls made while it is opening wait for that open; a failed one can be tried again. */
   open(): Promise<void>;

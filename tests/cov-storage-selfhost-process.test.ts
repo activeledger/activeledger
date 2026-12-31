@@ -430,6 +430,8 @@ describe("Storage process lifecycle (selfhost)", function () {
       });
       expect((await s.req("GET", "/activeledgerrestored/bk1")).json.v).to.equal("one");
       expect((await s.req("GET", "/activeledgerrestored/bk2")).json.v).to.equal("two");
+      const rev = (await s.req("GET", "/activeledger/bk1")).json._rev;
+      expect((await s.req("GET", "/activeledgerrestored/bk1")).json._rev).to.equal(rev);
     });
 
     for (const [label, filename] of [
