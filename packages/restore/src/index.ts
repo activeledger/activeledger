@@ -28,7 +28,7 @@ import { Provider } from "./modules/provider/provider";
 import { Interagent } from "./modules/interagent/interagent";
 import { QuickRestore } from "./modules/quick-restore/quick-restore";
 import { UmidList } from "./modules/umid-list/umid-list";
-import { ActiveOptions } from "@activeledger/activeoptions";
+import { ActiveOptions, Cli } from "@activeledger/activeoptions";
 
 class ActiveRestore {
   private verbose = false;
@@ -36,7 +36,22 @@ class ActiveRestore {
   constructor() {
     Helper.verbose = this.verbose;
 
+    this.showBanner();
     this.initialise();
+  }
+
+  /**
+   * The same art as the other command line programs, for a person at a
+   * terminal only: not when a node started the restore (it has a channel).
+   */
+  private showBanner(): void {
+    if (process.channel) return;
+    process.stdout.write(
+      Cli.banner(
+        { name: "activerestore", version: require("../package.json").version, defaultCommand: "", commands: [], flags: [] },
+        { quiet: process.argv.includes("--quiet"), json: process.argv.includes("--json") }
+      )
+    );
   }
 
   private async initialise(): Promise<void> {
