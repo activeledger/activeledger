@@ -1,20 +1,27 @@
 /* Same variables and themes as the explorer (packages/storage/src/explorer/index.html) */
 :root {
+  color-scheme: light; accent-color: var(--accent);
   --bg: #f6f7f9; --panel: #ffffff; --ink: #14181f; --muted: #5d6679; --line: #e4e7ec;
   --accent: #3b5bfd; --accent-ink: #ffffff; --soft: #eef1ff; --ok: #12805c; --warn: #b54708; --bad: #b42318;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
+    color-scheme: dark;
     --bg: #0e1116; --panel: #161b22; --ink: #e6e9ef; --muted: #8b94a5; --line: #262d38;
     --accent: #7c93ff; --accent-ink: #0e1116; --soft: #1c2440; --ok: #3ccf9b; --warn: #f1a54b; --bad: #f97066;
   }
 }
 :root[data-theme="dark"] {
+  color-scheme: dark;
   --bg: #0e1116; --panel: #161b22; --ink: #e6e9ef; --muted: #8b94a5; --line: #262d38;
   --accent: #7c93ff; --accent-ink: #0e1116; --soft: #1c2440; --ok: #3ccf9b; --warn: #f1a54b; --bad: #f97066;
 }
 * { box-sizing: border-box; }
+/* Over any display a class sets */
+[hidden] { display: none !important; }
+/* What is scrolled to or focused stops clear of the sticky header */
+html { scroll-padding: 76px 0 16px; }
 body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
 button { font: inherit; color: inherit; }
@@ -25,7 +32,8 @@ a { color: var(--accent); }
 /* One slim row: brand, status, the views (wide screens), Refresh and the menu */
 header { display: flex; align-items: center; gap: 10px; padding: 6px 20px; min-height: 58px; background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; }
 header > * { flex: none; }
-header #pill { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* The name gives way before the status does */
+header #pill { max-width: calc(100vw - 220px); overflow: hidden; text-overflow: ellipsis; }
 .btn.icon { min-width: 44px; padding: 0 11px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; font-size: 18px; line-height: 1; }
 .btn.icon .label { font-size: 15px; }
 .menu-wrap { position: relative; }
@@ -35,8 +43,6 @@ header #pill { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: el
 .menu .seg { display: flex; }
 .menu .seg button { flex: 1; }
 .tag:empty, .seg:empty { display: none; }
-main { scroll-padding-top: 72px; }
-:target, section:focus { scroll-margin-top: 72px; }
 .brand { font-weight: 650; letter-spacing: -.01em; display: flex; align-items: center; gap: 9px; white-space: nowrap; }
 .brand span { color: var(--accent); }
 /* The node's own name: cut short in the header, whole on the sign-in page and in the Approve dialog */
@@ -44,9 +50,9 @@ header > .brand { flex: 0 4 auto; min-width: 72px; }
 .brand-name { display: flex; min-width: 0; white-space: pre; }
 .brand-name .node-name { min-width: 0; max-width: 16em; overflow: hidden; text-overflow: ellipsis; }
 .login-node { margin: 0 0 8px; overflow-wrap: anywhere; }
-@media (max-width: 1200px) { .brand-word { display: none; } }
-/* The name gives way before a short status does */
-@media (max-width: 900px) { header #pill { flex-shrink: 0; max-width: 30vw; } }
+@media (max-width: 1300px) {
+  .brand-word, .btn.icon .label { display: none; }
+}
 /* The Activeledger mark (logo.png), as published */
 .wordmark { height: 1.15em; width: auto; flex: none; align-self: center; overflow: visible; color: var(--ink); margin-right: .35em; }
 .wordmark .wm-b { fill: var(--accent); }
@@ -117,7 +123,7 @@ pre.box { background: var(--bg); border: 1px solid var(--line); border-radius: 8
   table.stack thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
   table.stack tr { display: block; padding: 8px 0; border-bottom: 1px solid var(--line); }
   table.stack tr:last-child { border-bottom: 0; }
-  table.stack td { display: grid; grid-template-columns: 7.5em minmax(0, 1fr); gap: 10px; padding: 3px 18px; border: 0; white-space: normal; overflow-wrap: anywhere; }
+  table.stack td { display: grid; grid-template-columns: 112px minmax(0, 1fr); align-items: baseline; gap: 10px; padding: 3px 18px; border: 0; white-space: normal; overflow-wrap: anywhere; }
   table.stack td::before { content: attr(data-label); color: var(--muted); font: 13px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; font-weight: 400; }
   table.stack td[colspan]::before { content: none; }
   table.stack td[colspan] { display: block; }
@@ -142,7 +148,7 @@ table.early td { white-space: normal; }
   table.early thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
   table.early tr { display: block; padding: 8px 0; border-bottom: 1px solid var(--line); }
   table.early tr:last-child { border-bottom: 0; }
-  table.early td { display: grid; grid-template-columns: 7.5em minmax(0, 1fr); gap: 10px; padding: 3px 18px; border: 0; overflow-wrap: anywhere; }
+  table.early td { display: grid; grid-template-columns: 112px minmax(0, 1fr); align-items: baseline; gap: 10px; padding: 3px 18px; border: 0; overflow-wrap: anywhere; }
   table.early td::before { content: attr(data-label); color: var(--muted); font-size: 13px; }
 }
 /* Views: in the header row on wide screens, along the bottom below 900 px */
@@ -152,12 +158,18 @@ table.early td { white-space: normal; }
 .tabs button:hover { color: var(--ink); }
 .tabs button[aria-current="page"] { background: var(--soft); color: var(--ink); font-weight: 600; }
 .tabs .ico { font-size: 16px; line-height: 1; }
+/* The views and the menu in one row beside the name and the status */
+@media (min-width: 901px) and (max-width: 1300px) {
+  header { gap: 8px; }
+  .tabs { margin-left: 0; }
+  .tabs button { padding: 0 10px; min-width: 44px; }
+  .tabs .ico { display: none; }
+}
 /* How many approvals wait, on the Status tab */
 .badge { min-width: 20px; padding: 0 6px; border-radius: 99px; background: var(--accent); color: var(--accent-ink); font-size: 12px; line-height: 20px; font-weight: 650; text-align: center; }
 .badge[hidden] { display: none; }
 #audit-warn p { margin: 0 0 10px; }
 td .small, td .row { margin: 0; }
-#cfg-h, #cv-h { scroll-margin-top: 90px; }
 #cfg-line { margin-top: 12px; }
 #cfg-line a { display: inline-block; padding: 4px 0; }
 .pad-x { padding: 0 18px; align-items: center; }
@@ -185,7 +197,7 @@ button.link { background: none; border: 0; padding: 0; color: var(--accent); cur
 .tnode { border-bottom: 1px solid var(--line); }
 .tnode:last-child { border-bottom: 0; }
 .trow { display: flex; align-items: center; gap: 10px; padding: 4px 14px 4px 6px; min-height: 52px; }
-.thead { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.thead { flex: 1; padding: 5px 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .twist { border: 0; background: none; min-width: 44px; min-height: 44px; border-radius: 8px; cursor: pointer; color: var(--muted); font-size: 16px; }
 .when { margin-left: auto; font-size: 13px; white-space: nowrap; }
 .kids { list-style: none; margin: 0 0 8px; padding: 0 14px 0 50px; }
@@ -200,8 +212,8 @@ dialog::backdrop { background: #0007; }
 .drawer .bar h2 { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 16px; padding-top: 10px; }
 .drawer .bar .grow { display: none; }
 @media (max-width: 900px) {
+  html { scroll-padding-bottom: 80px; }
   header { gap: 8px; }
-  .btn.icon .label { display: none; }
   .tabs { position: fixed; top: auto; bottom: 0; left: 0; right: 0; margin: 0; gap: 0; background: var(--panel); border-top: 1px solid var(--line); justify-content: space-around; padding: 4px 4px calc(4px + env(safe-area-inset-bottom)); z-index: 6; }
   .tabs button { flex-direction: column; gap: 0; font-size: 12px; min-width: 0; flex: 1; padding: 4px 0; }
   .tabs .ico { font-size: 18px; }
@@ -215,6 +227,7 @@ dialog::backdrop { background: #0007; }
 .card.narrow { max-width: 560px; margin-left: auto; margin-right: auto; }
 .field { display: block; font-size: 13px; color: var(--muted); margin: 12px 0 4px; }
 .input.full { width: 100%; }
+input.input[type="file"] { padding: 8px 12px; }
 .btn.wide { width: 100%; min-height: 52px; font-size: 16px; }
 details.more { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 4px; }
 /* Opened from an invite link: the code is what the page is about */
@@ -234,8 +247,13 @@ fieldset.roles { border: 0; margin: 0; padding: 0; min-width: 0; }
 .check input { width: 20px; height: 20px; margin: 2px 0 0; flex: none; }
 .sub { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 4px; }
 .sub h3, #owners-card h3 { font-size: 15px; margin: 14px 0 6px; }
-.modal { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(560px, calc(100% - 32px)); max-height: calc(100% - 32px); overflow-y: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 6px 20px 14px; box-shadow: 0 12px 40px #0006; }
-.modal h2 { font-size: 18px; margin: 14px 0 12px; }
+.modal { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(560px, calc(100% - 32px)); max-height: calc(100% - 32px); overflow-y: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 0; box-shadow: 0 12px 40px #0006; }
+/* The title and the foot (status and buttons) stay in view; what is between them scrolls */
+.modal[open] { display: flex; flex-direction: column; }
+.modal h2 { flex: none; font-size: 18px; margin: 0; padding: 18px 20px 12px; overflow-wrap: anywhere; }
+.modal-body { flex: 1 1 auto; min-height: 6em; overflow-y: auto; padding: 0 20px; }
+.modal-foot { flex: none; padding: 10px 20px 4px; border-top: 1px solid var(--line); }
+.modal-foot p { margin: 0; }
 .modal .kv { margin-bottom: 12px; }
 .modal .kv dd { overflow-wrap: anywhere; }
 .diff { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: stretch; gap: 8px; margin: 0 0 12px; }
@@ -247,8 +265,11 @@ fieldset.roles { border: 0; margin: 0; padding: 0; min-width: 0; }
 .row.end { justify-content: flex-end; }
 @media (max-width: 700px) {
   /* A sheet from the bottom on a phone, clear of the home indicator */
-  .modal { left: 0; right: 0; top: auto; bottom: 0; transform: none; width: 100%; max-height: 92%; border-radius: 14px 14px 0 0; padding-bottom: calc(14px + env(safe-area-inset-bottom)); }
+  .modal { left: 0; right: 0; top: auto; bottom: 0; transform: none; width: 100%; max-height: 92%; border-radius: 14px 14px 0 0; padding-bottom: env(safe-area-inset-bottom); }
   .row.end .btn { flex: 1; }
+  /* Touch targets */
+  .btn.small, button.link { min-height: 44px; }
+  .search .clear { width: 44px; height: 44px; }
 }
 /* Updates tab */
 .checks { list-style: none; margin: 8px 0 12px; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 6px 16px; }

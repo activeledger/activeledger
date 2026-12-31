@@ -17,6 +17,7 @@ const page = (data: any, answers: Record<string, any> = {}) => {
   const posts: { route: string; body: any }[] = [];
   const settings: any[] = [];
   const ctx: any = {
+    pageSession: 0,
     $: el,
     document: { addEventListener: (t: string, f: any) => t === "click" && clicks.push(f), querySelectorAll: () => settings, activeElement: null },
     addEventListener: () => undefined,
@@ -31,7 +32,7 @@ const page = (data: any, answers: Record<string, any> = {}) => {
   };
   vm.createContext(ctx);
   const app = fs.readFileSync(path.join(UI, "app.js"), "utf8");
-  vm.runInContext(["const esc", "const short", "const td"].map((n) => app.split("\n").find((l) => l.startsWith(n))).join("\n") + "\nglobalThis.esc = esc; globalThis.short = short; globalThis.td = td;", ctx);
+  vm.runInContext(["const esc", "const short", "const td", "const UNREACHABLE", "const agentFetch"].map((n) => app.split("\n").find((l) => l.startsWith(n))).join("\n") + "\nglobalThis.esc = esc; globalThis.short = short; globalThis.td = td; globalThis.agentFetch = agentFetch;", ctx);
   vm.runInContext(fs.readFileSync(path.join(UI, "login.js"), "utf8") + "\n" + fs.readFileSync(path.join(UI, "neighbours.js"), "utf8").replace('"use strict";', "") +
     `\nglobalThis.t = { nbRefresh, readEntry, formOps, applyCommand, neighboursClear, approveChange, refreshApprovals, proposeOps, openForm, set: (o) => { if (o.info) authInfo = o.info; } };`, ctx);
   ctx.t.set({ info: { session: { keyHash: "me", roles: ["read", "config", "approve"] } } });
@@ -259,7 +260,7 @@ describe("Neighbours page script", () => {
   });
 
   it("leaves nothing of the node's neighbours in the page at sign-out, nor puts back an answer still on its way", async () => {
-    expect(fs.readFileSync(path.join(UI, "views.js"), "utf8")).to.match(/function signedOut\(\) \{[^}]*\n  \$\("drawer"\)\.close\(\);[^}]*\$\("drawer-body"\)\.innerHTML = "";\n  neighboursClear\(\);\n  ownersClear\(\);\n  statusClear\(\);\n\}/);
+    expect(fs.readFileSync(path.join(UI, "views.js"), "utf8")).to.match(/function signedOut\(\) \{[\s\S]*?\n  \$\("drawer"\)\.close\(\);[^}]*\$\("drawer-body"\)\.innerHTML = "";\n  approvalsClear\(\);\n  neighboursClear\(\);\n  ownersClear\(\);\n  statusClear\(\);\n\}/);
     const { ctx, els } = page(state({ changes: [change({ stage: "proposed" })] }));
     await ctx.t.nbRefresh();
     void ctx.t.approveChange("cc_1");

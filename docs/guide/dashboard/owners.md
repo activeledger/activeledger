@@ -39,7 +39,7 @@ Roles are separate: an owner may have `update` without `approve`, for example. B
 
 The page hides what an owner cannot use: **Copy our entry** without `entry`, the nodes, changes and settings without `config`, the owners and invites without `owners`, the Updates buttons without `update`, and in Approvals the buttons the owner's roles do not allow. Hiding is for clarity only; the agent's check is what counts.
 
-The `config` role is for [changing neighbours and settings](neighbours.md). No owner has it until an approved `owner.roles` gives it to them, not even the one who claimed the node, and it is the only role that shows the other nodes' addresses.
+The `config` role is for [changing neighbours and settings](neighbours.md). *From the release after 5.25.0* the owner who claims the node has it. Up to 5.25.0 no owner has it until an approved `owner.roles` gives it to them, and updating does not change the roles of owners there already. It is the only role that shows the other nodes' addresses. It does not by itself let a change be applied: that needs the owner's passkey [pinned on the host](neighbours.md#2-pin-who-may-approve-on-the-host).
 
 ### What a view-only owner sees
 

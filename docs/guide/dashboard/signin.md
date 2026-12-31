@@ -48,7 +48,9 @@ echo "Give this to the owner: $SECRET"
 printf %s "$SECRET" | sha256sum
 ```
 
-Put the 64 hex characters (without the trailing ` -`) in the agent's config as `"claimHash"` and restart it. The page then offers to claim the node. The owner enters the secret in **Claim code** and a device name, and presses **Create passkey and claim this node**. That passkey is the first owner, with every role (`read`, `entry`, `update`, `approve` and `owners`; in 5.15.0, `read` and `approve`).
+Put the 64 hex characters (without the trailing ` -`) in the agent's config as `"claimHash"` and restart it. The page then offers to claim the node. The owner enters the secret in **Claim code** and a device name, and presses **Create passkey and claim this node**. That passkey is the first owner, with every role (`read`, `entry`, `update`, `config`, `approve` and `owners`; up to 5.25.0 without `config`; in 5.15.0, `read` and `approve`).
+
+*From the release after 5.25.0* the claim code the [install wizard](install.md#the-claim-code) makes can be typed in lower case and without its dashes. A secret made as above is entered exactly as it is.
 
 The claim is open only while `claimHash` is set, no passkey owner exists, and the secret has not been used. Once used, the agent records it in `agent/claim.used` (kept apart from `passkeys.json`, so losing that file does not open the claim again) and the secret never works again. Remove `claimHash` from the config at the next edit.
 

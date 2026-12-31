@@ -24,16 +24,18 @@ const roleNames = (roles) => (roles || []).map((r) => (ROLE_TEXT[r] || [r])[0]).
 /** The actions in words */
 const ACTION_TEXT = { "owner.invite": "Invite owner", "owner.remove": "Remove owner", "owner.roles": "Change roles", update: "Update", rollback: "Return to the previous release", "config.change": "Change neighbours or settings", "test-noop": "Test approval" };
 const actionText = (action) => ACTION_TEXT[action] || action;
+/** What running an approved action did */
+const doneText = (action, target) => ({ "owner.roles": `${target}: roles changed.`, "owner.remove": `${target}: removed as an owner.`, "test-noop": "Test approval run: nothing was changed." })[action] || `${actionText(action)}: done.`;
 const actionRole = (action) => ACTION_ROLE[action] || "approve";
 
 const postJson = async (path, body, signal) => {
-  const res = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body || {}), credentials: "same-origin", cache: "no-store", signal });
+  const res = await agentFetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body || {}), credentials: "same-origin", cache: "no-store", signal });
   return { status: res.status, body: await res.json().catch(() => ({})) };
 };
 
 /** The agent's sign-in state: passkeys on, claim open, signed in (and as whom) */
 const authState = async () => {
-  const res = await fetch("/o/auth/state", { cache: "no-store", credentials: "same-origin", headers: activityHeaders() });
+  const res = await agentFetch("/o/auth/state", { cache: "no-store", credentials: "same-origin", headers: activityHeaders(), signal: AbortSignal.timeout(AUTH_MS) });
   if (!res.ok) return null;
   authInfo = await res.json();
   return authInfo;
@@ -67,7 +69,8 @@ const waiting = (on, text) => {
 };
 
 const loginMsg = (text, bad) => {
-  $("pk-msg").textContent = text || "";
+  // The agent's errors are phrases: shown as a sentence
+  $("pk-msg").textContent = text ? `${text[0].toUpperCase()}${text.slice(1)}${/[.!?]$/.test(text) ? "" : "."}` : "";
   $("pk-msg").className = bad ? "err" : "muted";
 };
 
@@ -114,7 +117,7 @@ $("claim-go").addEventListener("click", run(async () => {
   const secret = $("claim-secret").value.trim();
   if (!secret) throw new Error("Enter the claim code from the install step.");
   await register("/o/auth/claim/begin", "/o/auth/claim/finish", { secret, label: $("claim-label").value.trim() || "owner" });
-  $("claim-secret").value = "";
+  $("claim-secret").value = $("claim-label").value = "";
 }));
 $("invite-go").addEventListener("click", run(async () => {
   const code = $("invite-code").value.trim();
@@ -152,13 +155,20 @@ $("use-key").addEventListener("click", () => {
   $("login").hidden = true;
   showSetup();
 });
-$("signout").addEventListener("click", async () => {
-  await postJson("/o/auth/logout", {}).catch(() => {});
+/** Signed out here, and the agent has not yet said that the session is ended */
+let logoutOwed = false;
+const logout = async () => {
+  const r = await postJson("/o/auth/logout", {}, AbortSignal.timeout(AUTH_MS)).catch(() => null);
+  // 401: there is no session any more
+  if (r?.status !== 200 && r?.status !== 401) throw new Error("Signed out on this page, but the agent did not confirm it: the session on the node may stay open until it expires. Press Refresh to try again.");
+  logoutOwed = false;
+};
+$("signout").addEventListener("click", () => {
+  // The page first: the agent may not answer
+  logoutOwed = true;
   sessionMode = false;
   signedOut();
-  // It may be the host's name, which is for signed-in owners; refresh shows a configured one again
-  showNodeName("");
-  refresh().catch(() => {});
+  return refresh().catch(refreshFailed);
 });
 
 /** The sign-in screen: passkey sign-in, and the claim while the node has no owner */
@@ -330,7 +340,9 @@ const countDown = () => {
   approvalsTimer = setTimeout(() => (Math.min(...waits) <= 1 ? refreshApprovals().catch(() => {}) : countDown()), 1000);
 };
 const refreshApprovals = async () => {
+  const session = pageSession;
   const r = await signedGet("/o/approve/pending");
+  if (session !== pageSession) return;
   const list = r.status === 200 ? r.body : null;
   const open = (list?.approvals || []).filter((a) => a.state === "pending" || a.state === "approved");
   const testable = sessionMode && hasRole("approve") && (list?.actions || []).some((a) => a.action === "test-noop");
@@ -347,7 +359,7 @@ const refreshApprovals = async () => {
         const ready = canRun(a);
         const buttons = !sessionMode ? "" : [
           a.state === "pending" && !mine && hasRole("approve") && (a.action !== "config.change" || hasRole("config")) ? `<button type="button" class="btn small" data-approve-id="${esc(a.id)}">Approve</button>` : "",
-          ready && a.action !== "config.change" && hasRole(actionRole(a.action)) ? `<button type="button" class="btn small" data-apply-id="${esc(a.id)}" data-apply-action="${esc(a.action)}">Run now</button>` : "",
+          ready && a.action !== "config.change" && hasRole(actionRole(a.action)) ? `<button type="button" class="btn small" data-apply-id="${esc(a.id)}" data-apply-action="${esc(a.action)}" data-apply-target="${esc(a.target)}">Run now</button>` : "",
           hasRole("approve") || hasRole(actionRole(a.action)) ? `<button type="button" class="btn ghost small" data-cancel-id="${esc(a.id)}">Cancel</button>` : "",
         ].join("");
         const from = new Date(a.applyAfter);
@@ -363,13 +375,27 @@ const refreshApprovals = async () => {
   if (list) ownersApprovals(list.approvals || []);
   countDown();
 };
+/** At sign-out: nothing of the approvals, or of the Approve dialog, stays in the page */
+const approvalsClear = () => {
+  clearTimeout(approvalsTimer);
+  // An approval just given is not run after it
+  if (approveSpec) approveSpec.granted = null;
+  closeApprove(null);
+  for (const id of ["approvals", "approvals-msg", "approvals-count", "approve-h", "approve-what", "approve-diff", "approve-notes", "approve-msg"]) $(id).innerHTML = "";
+  $("approvals-count").title = "";
+  $("approvals-count").hidden = $("approvals-card").hidden = true;
+  approvalsShown = "";
+  approvalsSaid = false;
+};
 document.addEventListener("click", async (e) => {
   const approve = e.target.closest("[data-approve-id]");
   const apply = e.target.closest("[data-apply-id]");
   const cancel = e.target.closest("[data-cancel-id]");
   if (!approve && !apply && !cancel) return;
+  const session = pageSession;
   if (approve) {
     const list = (await signedGet("/o/approve/pending")).body?.approvals || [];
+    if (session !== pageSession) return;
     const a = list.find((x) => x.id === approve.dataset.approveId);
     // A config change is approved only with its operations in view
     if (a?.action === "config.change") await approveChange(a.target, a.id);
@@ -378,6 +404,7 @@ document.addEventListener("click", async (e) => {
     // An update or rollback is passed to the updater, which runs it
     const viaUpdater = apply && (apply.dataset.applyAction === "update" || apply.dataset.applyAction === "rollback");
     const r = await postJson(viaUpdater ? "/o/updates/start" : apply ? "/o/approve/apply" : "/o/approve/cancel", { id: (apply || cancel).dataset[apply ? "applyId" : "cancelId"] });
+    if (session !== pageSession) return;
     const ok = r.status === 200 || (viaUpdater && r.status === 202);
     const u = r.body && r.body.updater;
     const cancelled = !u || !u.used ? "Cancelled." : u.runCancelled ? `Cancelled. The updater had started run ${u.runId}; it stops before apply.` : u.runId ? `Cancelled, but the updater's run ${u.runId} has reached apply: it finishes or rolls back on its own.` : "Cancelled, but the updater had already used this approval: see the Updates tab.";
@@ -386,9 +413,9 @@ document.addEventListener("click", async (e) => {
       showView("owners");
       showInvite(r.body.inviteCode, r.body.inviteExpiresAt);
     }
-    $("approvals-msg").textContent = ok ? (r.body.inviteCode ? "Invite made: its code is on the Owners tab, shown once." : viaUpdater ? "Started: see the Updates tab." : apply ? "Done." : cancelled) : r.body.error;
+    $("approvals-msg").textContent = ok ? (r.body.inviteCode ? "Invite made: its code is on the Owners tab, shown once." : viaUpdater ? "Started: see the Updates tab." : apply ? doneText(apply.dataset.applyAction, apply.dataset.applyTarget) : cancelled) : r.body.error;
     approvalsSaid = true;
-    if (ok && apply) refreshOwners().catch(() => {});
+    if (ok && apply) refreshOwners().then(() => r.body.inviteCode && inviteInView()).catch(() => {});
   }
   refreshApprovals().catch(() => {});
 });

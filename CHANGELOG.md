@@ -2,6 +2,30 @@
 
 ## [Unreleased]
 
+### Changed
+- **The owner who claims a node from the dashboard also gets the Config role**, so the Network tab shows Nodes, Changes
+  and Settings from the start. The roles of owners there already do not change. A config change still needs the owner's
+  passkey pinned in `config-policy.json` on the host, and a person there to apply it.
+- **The dashboard's claim code is shown as it is typed, and can be entered in lower case and without its dashes.**
+- **The dashboard's Status says when a node is marked home but this node has no P2P connection to it.** The state in the
+  header and the **Nodes home** tile are then amber, and the sentence no longer says that there are enough nodes for
+  consensus.
+
+### Fixed
+- **The dashboard's approval dialog keeps its title, status, errors and buttons in view on a phone.** Only its details
+  scroll.
+- **The dashboard's messages appear where they are seen**: a new invite code, the results of changes to owners, nodes and
+  settings, and field errors are brought into view, clear of the header. A tab opens at its top.
+- **The dashboard's header fits windows from 901 to 1300 pixels wide**, with the node's name and state readable.
+- **The dashboard says when its agent cannot be reached, and what to check**, in the Explorer, on Updates and when the
+  page is first opened. **Refresh** also reloads the Explorer.
+- **The dashboard's page keeps nothing it read from the node after a session ends**: the Explorer's rows and open
+  document, Live, Updates, the audit log, owners, nodes, config, approvals and status are cleared at sign-out and when the
+  session's time is over, also in a background tab or when the agent does not answer. **Sign out** clears the page first,
+  and says so when the agent does not confirm that the session is ended; **Refresh** then asks again.
+- **Smaller fixes to the dashboard**: checkboxes and the file field follow the theme (in the setup wizard too), buttons
+  are at least 44 pixels high on a phone, labels in lists line up there, and several messages say more.
+
 ## [5.25.0] - 2026-12-31
 
 ### Added

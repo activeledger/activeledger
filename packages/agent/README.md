@@ -286,7 +286,7 @@ Each owner has roles; the agent checks them on every route, for a session and a 
 | `read` | every `GET /o/*` read except the three below; every owner has it |
 | `entry` | `GET /o/entry` |
 | `update` | `/o/updates/*`; beginning, running and cancelling `update` and `rollback` approvals |
-| `config` | `GET /o/neighbours`, `POST /o/config/propose` and `/o/config/cancel`; beginning and cancelling `config.change`. Given only by `owner.roles` |
+| `config` | `GET /o/neighbours`, `POST /o/config/propose` and `/o/config/cancel`; beginning and cancelling `config.change`. Given by the claim and by `owner.roles` |
 | `approve` | granting approvals (joining with `{id}`), `test-noop`; the only role counted towards a threshold, together with `config` for `config.change` |
 | `owners` | `GET /o/owners`, `POST /o/owners/invite/revoke`; beginning, running and cancelling `owner.invite`, `owner.remove` and `owner.roles` |
 
