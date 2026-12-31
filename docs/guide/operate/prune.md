@@ -41,6 +41,8 @@ The umid index is read when another node or a hybrid catches up from this node (
 - a node that was offline for longer than the window cannot learn about the older umids from this node's list. `activerestore --full` rebuilds from streams and is not affected;
 - a hybrid cannot be given an attestation for a commit older than the window. A hybrid's own `window.days` defaults to 30, the same as `prune`.
 
+`activerestore --umid-list` does not put removed rows back, unless it is given `--include-older`. Do not run the two at the same time.
+
 Choose a window longer than the longest time any node could be offline. Under 30 days, `prune` asks you to confirm (or needs `--yes` when there is no terminal to ask on).
 
 ### `--include-events`

@@ -157,7 +157,7 @@ The audit finds `eval`, hard-coded secrets, time and randomness inside a vote (w
 | Leader mode | A stream written by one client at a time can commit as soon as the node that owns it votes yes. [Guide](https://activeledger.github.io/activeledger/operate/nodes/#leader-mode) |
 | `activehybrid` | Light followers of the ledger that do not vote. [Guide](https://activeledger.github.io/activeledger/hybrid/) |
 | Node dashboard | `activeagent` serves a page for the owner of a node: status, peers, a live feed and a read-only database browser, with passkey sign-in and HTTPS from a local CA. `activeupdate` installs updates the owners approve. Off unless enabled. [Below](#node-dashboard) |
-| `activerestore` | Heals a node that fell behind or came up empty. |
+| `activerestore` | Heals a node that fell behind or came up empty. `--full` restores from the network, and `--umid-list` adds the transactions a node holds to its transaction list where they are missing (`--dry-run` only counts them, `--include-older` includes those older than the list). [Guide](https://activeledger.github.io/activeledger/operate/restore/) |
 | SDKs | [JavaScript](https://activeledger.github.io/activeledger/sdks/js/), [Python](https://activeledger.github.io/activeledger/sdks/python/), [Go](https://activeledger.github.io/activeledger/sdks/go/), [JVM](https://activeledger.github.io/activeledger/sdks/jvm/), [C#](https://activeledger.github.io/activeledger/sdks/csharp/), [Rust](https://activeledger.github.io/activeledger/sdks/rust/), [PHP](https://activeledger.github.io/activeledger/sdks/php/), [Dart](https://activeledger.github.io/activeledger/sdks/dart/), [Swift](https://activeledger.github.io/activeledger/sdks/swift/) |
 
 ## Node dashboard
