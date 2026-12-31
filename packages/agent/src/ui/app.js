@@ -93,6 +93,8 @@ document.addEventListener("click", (e) => {
 /** What a request says when nothing answers at all, in place of the browser's own words */
 const UNREACHABLE = "The dashboard agent cannot be reached. Check that this device is online, that activeagent is running on the node's machine, and that any SSH tunnel or VPN you use is open.";
 const agentFetch = (path, init) => fetch(path, init).catch((e) => { throw e?.name === "TypeError" ? new Error(UNREACHABLE) : e; });
+/** Longest wait for the answers sign-in and sign-out depend on */
+const AUTH_MS = 8000;
 
 // ---- the key, in IndexedDB
 const db = () => new Promise((resolve, reject) => {
@@ -522,28 +524,34 @@ const showNodeName = (name) => {
 const refresh = async () => {
   $("agent-ack").hidden = true;
   const session = pageSession;
+  // A sign-out the agent has not confirmed is asked for again first: its session would open the page
+  if (logoutOwed) await logout();
   const state = await authState().catch(() => null);
   if (session !== pageSession) return;
   // Signed in, and the agent did not answer: not a sign-out, so the page stays, with its status marked as old
   const unread = () => {
     if (!$("tabs").hidden) throw new Error("The agent cannot be read now.");
   };
-  if (!state) unread();
-  showFingerprint(typeof state?.certificateFingerprint === "string" ? state.certificateFingerprint : "");
-  sessionMode = !!state?.signedIn;
-  if (sessionMode) showNodeName(state.nodeName);
+  if (!state) {
+    unread();
+    throw new Error(UNREACHABLE);
+  }
+  showFingerprint(typeof state.certificateFingerprint === "string" ? state.certificateFingerprint : "");
+  sessionMode = !!state.signedIn;
   // A page opened again with a session still open: the agent id scopes this browser's saved state (the audit head)
   if (sessionMode && !agentId) {
     await hello();
     if (agentWarning) return showAgentWarning();
   }
+  if (sessionMode) showNodeName(state.nodeName);
   if (!sessionMode) {
     // Without a session: this browser's pinned key, or the sign-in screen when passkeys are on
     const noAuth = () => {
-      showNodeName(state?.nodeName);
       if (agentWarning) showAgentWarning();
-      else if (state?.passkeys && !useKey) showLogin(state);
+      else if (state.passkeys && !useKey) showLogin(state);
       else showSetup();
+      // The name set for anyone to see, after the one owners saw is gone
+      showNodeName(state.nodeName);
     };
     if (!owner && !(await loadKey())) return noAuth();
     const who = await signedGet("/o/whoami");
@@ -551,7 +559,7 @@ const refresh = async () => {
     if (who.status !== 200 && who.status !== 401 && who.status !== 403) unread();
     if (who.status !== 200) return noAuth();
     // Signed in with this browser's key: the state above has no session to show the host's name to
-    if (state) state.nodeName = who.body.nodeName;
+    state.nodeName = who.body.nodeName;
     showNodeName(who.body.nodeName);
   }
   $("setup").hidden = true;

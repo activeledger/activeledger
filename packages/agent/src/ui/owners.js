@@ -220,7 +220,9 @@ document.addEventListener("click", async (e) => {
   if (edit) return openEditor(edit.dataset.ownerEdit);
   const revoke = e.target.closest("[data-invite-revoke]");
   if (!revoke) return;
+  const session = pageSession;
   const r = await postJson("/o/owners/invite/revoke", { id: revoke.dataset.inviteRevoke });
+  if (session !== pageSession) return;
   ownersSay(r.status === 200 ? "Invite revoked: its code no longer works." : r.body.error || `Refused (${r.status})`, r.status === 200 ? "ok" : "err");
   refreshOwners().catch(() => {});
 });

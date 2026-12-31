@@ -201,7 +201,7 @@ describe("Dashboard layout and messages", () => {
 
   const app = (answer: () => any) => {
     const calls: string[] = [];
-    const ctx: any = run("audithead.js", { localStorage: { getItem: () => null }, addEventListener: () => undefined, setInterval: () => 0, TextEncoder, view: "live", cvRender: () => undefined, cvClear: () => undefined, cvRefresh: async () => undefined, authInfo: null }).ctx;
+    const ctx: any = run("audithead.js", { localStorage: { getItem: () => null }, addEventListener: () => undefined, setInterval: () => 0, TextEncoder, view: "live", cvRender: () => undefined, cvClear: () => undefined, cvRefresh: async () => undefined, authInfo: null, logoutOwed: false }).ctx;
     vm.runInContext(fs.readFileSync(path.join(UI, "app.js"), "utf8").replace("const $ =", "const unused =").replace("const esc =", "const unusedEsc =").replace("const short =", "const unusedShort =").replace("const td =", "const unusedTd =").replace("const signedGet =", "var signedGet =") + `
       ;sessionMode = true; Object.assign(globalThis, { poll, refresh, showStale, renderHeader, render, auditAdd, statusClear, refreshApprovals: async () => void approvals.n++, approvals: { n: 0 }, auditLog });`, ctx);
     ctx.fetch = async (p: string) => {
@@ -446,7 +446,11 @@ describe("Dashboard layout and messages", () => {
   describe("at sign-out", () => {
     /** Every page script together, with an element for each id of the page */
     const whole = () => {
-      const { ctx, els } = run("audithead.js", { localStorage: { getItem: () => null }, setInterval: () => 0, TextEncoder, history: { replaceState: () => undefined }, window: {}, Event });
+      const { ctx, els } = run("audithead.js", { localStorage: { getItem: () => null }, setInterval: () => 0, TextEncoder, history: { replaceState: () => undefined }, window: {}, AbortSignal });
+      const name = { textContent: "", title: "" };
+      ctx.document.title = "";
+      ctx.document.querySelectorAll = (q: string) => (q === ".node-name" ? [name] : []);
+      ctx.document.querySelector = (q: string) => (q === ".login-node" ? { hidden: false } : null);
       const known = new Set([...html.matchAll(/ id="([\w-]+)"/g)].map((m) => m[1]));
       ctx.document.getElementById = (id: string) => {
         expect(known.has(id), id).to.equal(true);
@@ -460,12 +464,13 @@ describe("Dashboard layout and messages", () => {
       };
       delete ctx.$; delete ctx.esc; delete ctx.short; delete ctx.td; delete ctx.liveStop; delete ctx.updatesClose; delete ctx.updatesOpen; delete ctx.view; delete ctx.pageSession;
       for (const f of ["app", "config", "login", "views", "updates", "owners", "neighbours"]) vm.runInContext(fs.readFileSync(path.join(UI, `${f}.js`), "utf8"), ctx);
-      return { ctx, els, js: (code: string) => vm.runInContext(code, ctx) };
+      return { ctx, els, name, js: (code: string) => vm.runInContext(code, ctx) };
     };
 
     it("leaves nothing read from the node in any element the page fills", () => {
-      const { ctx, els, js } = whole();
-      js("sessionMode = true");
+      const { ctx, els, js, name } = whole();
+      js('sessionMode = true; authInfo = { session: { label: "Ann" } }; showNodeName("from the node")');
+      expect([name.textContent, name.title, ctx.document.title]).to.deep.equal(["from the node", "from the node", "from the node · Activeledger"]);
       // Empty in the page as it comes, so filled by a script; the rest is fixed text
       const filled = [...html.matchAll(/<(\w+)[^>]*? id="([\w-]+)"[^>]*>(?=(<\/\1>)?)/g)].filter((m) => m[3] || ["input", "textarea"].includes(m[1])).map((m) => ({ id: m[2], prop: ["input", "textarea"].includes(m[1]) ? "value" : "textContent" }));
       expect(filled.map((x) => x.id)).to.include.members(["ex-rows", "ex-q", "live-tree", "audit", "owners-list", "nb-rows", "cv-rows", "approvals", "tiles", "drawer-body", "up-list", "entry-out"]);
@@ -477,7 +482,68 @@ describe("Dashboard layout and messages", () => {
       const own = ["key-pem", "key-hash", "key-err", "claim-secret", "claim-label", "invite-code", "pk-msg", "pk-wait-text"];
       const kept = filled.filter(({ id, prop }) => !own.includes(id) && els[id][prop].includes("from the node"));
       expect(kept.map((x) => x.id)).to.deep.equal([]);
+      expect([name.textContent, name.title, ctx.document.title, js("authInfo.session")]).to.deep.equal(["Node", "", "Activeledger Node", null]);
       expect(js("[ex.dbs, ex.rows.length, live.trees.size, up.data, statusText, pageSession]")).to.deep.equal([null, 0, 0, null, "", 1]);
+    });
+
+    /** A fetch that settles only when its time limit ends it */
+    const silent = (ctx: any) => {
+      const limits: number[] = [];
+      const asked: string[] = [];
+      let end: any;
+      ctx.AbortSignal = { timeout: (ms: number) => (limits.push(ms), { onend: (f: any) => (end = f) }) };
+      ctx.fetch = (p: string, init: any) => (asked.push(p), new Promise((_, reject) => init.signal?.onend(() => reject(Object.assign(new Error("timed out"), { name: "TimeoutError" })))));
+      const tick = () => new Promise((r) => setTimeout(r, 1));
+      return { limits, asked, tick, timeUp: async () => { end(); await tick(); } };
+    };
+    const signedInPage = (js: any, els: any) => {
+      js('sessionMode = true; agentId = "a"; authInfo = { signedIn: true, session: { label: "Ann", roles: ["read"] } }; showNodeName("host-1"); $("tabs").hidden = false; $("setup").hidden = $("login").hidden = true; $("tiles").innerHTML = "from the node"');
+      expect(els.tiles.innerHTML).to.equal("from the node");
+    };
+
+    it("clears the page at once on Sign out when the agent never answers, says the session may stay open, and ends it at the next refresh", async () => {
+      const { ctx, els, js, name } = whole();
+      signedInPage(js, els);
+      const { limits, asked, tick, timeUp } = silent(ctx);
+      els.signout.click();
+      expect([els.tiles.innerHTML, els.tabs.hidden, name.textContent, ctx.document.title]).to.deep.equal(["", true, "Node", "Activeledger Node"]);
+      await tick();
+      expect([asked, limits]).to.deep.equal([["/o/auth/logout"], [8000]]);
+      await timeUp();
+      expect(els.sentence.textContent).to.include("the session on the node may stay open until it expires");
+      expect([els.setup.hidden, els.login.hidden, asked.length]).to.deep.equal([true, true, 1]);
+      // Refresh does not open the page with that session: it is ended first
+      asked.length = 0;
+      let open = true;
+      ctx.fetch = async (p: string) => {
+        asked.push(p);
+        if (p === "/o/auth/logout") open = false;
+        return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ passkeys: true, signedIn: open, nodeName: "York node" }) };
+      };
+      ctx.indexedDB = { open: () => { const r: any = {}; setTimeout(() => { r.result = { transaction: () => ({ objectStore: () => ({ get: () => { const q: any = {}; setTimeout(() => q.onsuccess(), 0); return q; } }) }) }; r.onsuccess(); }, 0); return r; } };
+      await js("refresh()");
+      expect(asked).to.deep.equal(["/o/auth/logout", "/o/auth/state"]);
+      expect([els.tabs.hidden, els.login.hidden, name.textContent]).to.deep.equal([true, false, "York node"]);
+    });
+
+    it("clears the page when the session's time is over and the agent never answers, within a time limit", async () => {
+      const { ctx, els, js, name } = whole();
+      signedInPage(js, els);
+      js("Object.assign(authInfo.session, { expiresAt: new Date(Date.now() - 1000).toISOString(), idleEndsAt: new Date(Date.now() - 1000).toISOString(), idleMinutes: 15 })");
+      const { limits, asked, tick, timeUp } = silent(ctx);
+      const polled = js("poll()");
+      await tick();
+      expect([asked, limits]).to.deep.equal([["/o/auth/state"], [8000]]);
+      await timeUp();
+      await polled;
+      expect([els.tiles.innerHTML, els.tabs.hidden, name.textContent, name.title, ctx.document.title]).to.deep.equal(["", true, "Node", "", "Activeledger Node"]);
+      // Refresh says that the agent cannot be reached, and does not offer to set up a browser key
+      const again = js("refresh().catch(refreshFailed)");
+      await tick();
+      await timeUp();
+      await again;
+      expect(els.sentence.textContent).to.match(/^The dashboard agent cannot be reached\. Check /);
+      expect(els.setup.hidden).to.equal(true);
     });
 
     it("does not show an answer that was still on its way", async () => {

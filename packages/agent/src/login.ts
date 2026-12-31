@@ -903,6 +903,7 @@ export class OwnerLogin {
       body,
       address,
       issued,
+      // Every role, config included, on purpose: there is no other owner yet to give one
       [...OWNER_ROLES],
       null,
       "claim",

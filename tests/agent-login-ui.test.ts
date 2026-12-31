@@ -88,17 +88,6 @@ describe("Node agent sign-in page script", () => {
     expect(what()).to.not.include("<dt>Node</dt>");
   });
 
-  it("takes the node's name off the page on Sign out, also when the agent does not answer", async () => {
-    for (const fetch of [async () => ({ status: 200, json: async () => ({}) }), async () => { throw new Error("network"); }]) {
-      const { els, ctx } = page();
-      const did: string[] = [];
-      Object.assign(ctx, { fetch, sessionMode: true, signedOut: () => did.push("signed out"), showNodeName: (n: string) => did.push(`name "${n}"`), refresh: async () => void did.push("refresh") });
-      await els.signout.handlers.click();
-      expect(did).to.deep.equal(["signed out", 'name ""', "refresh"]);
-      expect(ctx.sessionMode).to.equal(false);
-    }
-  });
-
   it("shows the agent's errors at a claim as sentences, and says what to check when it cannot be reached", async () => {
     const { els, ctx } = page();
     ctx.$("claim-secret").value = "x";

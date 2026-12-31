@@ -335,7 +335,9 @@ document.addEventListener("click", async (e) => {
     else if (node && of("remove")) await proposeOps([{ op: "neighbour.remove", host: node.host, port: node.port }]);
     else if (of("approve")) await approveChange(of("approve"));
     else if (of("cancel")) {
+      const session = pageSession;
       const r = await postJson("/o/config/cancel", { id: of("cancel") });
+      if (session !== pageSession) return;
       refreshApprovals().catch(() => {});
       nbSay(r.status === 200 ? "Cancelled." : r.body.error || `Refused (${r.status})`, r.status === 200 ? "ok" : "err");
       await nbRefresh();

@@ -32,7 +32,8 @@ a { color: var(--accent); }
 /* One slim row: brand, status, the views (wide screens), Refresh and the menu */
 header { display: flex; align-items: center; gap: 10px; padding: 6px 20px; min-height: 58px; background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; }
 header > * { flex: none; }
-header #pill { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* The name gives way before the status does */
+header #pill { max-width: calc(100vw - 220px); overflow: hidden; text-overflow: ellipsis; }
 .btn.icon { min-width: 44px; padding: 0 11px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; font-size: 18px; line-height: 1; }
 .btn.icon .label { font-size: 15px; }
 .menu-wrap { position: relative; }
@@ -49,10 +50,8 @@ header > .brand { flex: 0 4 auto; min-width: 72px; }
 .brand-name { display: flex; min-width: 0; white-space: pre; }
 .brand-name .node-name { min-width: 0; max-width: 16em; overflow: hidden; text-overflow: ellipsis; }
 .login-node { margin: 0 0 8px; overflow-wrap: anywhere; }
-/* The name gives way before the status does */
 @media (max-width: 1300px) {
   .brand-word, .btn.icon .label { display: none; }
-  header #pill { flex-shrink: 0; max-width: calc(100vw - 220px); }
 }
 /* The Activeledger mark (logo.png), as published */
 .wordmark { height: 1.15em; width: auto; flex: none; align-self: center; overflow: visible; color: var(--ink); margin-right: .35em; }

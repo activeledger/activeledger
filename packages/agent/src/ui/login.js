@@ -35,7 +35,7 @@ const postJson = async (path, body, signal) => {
 
 /** The agent's sign-in state: passkeys on, claim open, signed in (and as whom) */
 const authState = async () => {
-  const res = await agentFetch("/o/auth/state", { cache: "no-store", credentials: "same-origin", headers: activityHeaders() });
+  const res = await agentFetch("/o/auth/state", { cache: "no-store", credentials: "same-origin", headers: activityHeaders(), signal: AbortSignal.timeout(AUTH_MS) });
   if (!res.ok) return null;
   authInfo = await res.json();
   return authInfo;
@@ -155,13 +155,20 @@ $("use-key").addEventListener("click", () => {
   $("login").hidden = true;
   showSetup();
 });
-$("signout").addEventListener("click", async () => {
-  await postJson("/o/auth/logout", {}).catch(() => {});
+/** Signed out here, and the agent has not yet said that the session is ended */
+let logoutOwed = false;
+const logout = async () => {
+  const r = await postJson("/o/auth/logout", {}, AbortSignal.timeout(AUTH_MS)).catch(() => null);
+  // 401: there is no session any more
+  if (r?.status !== 200 && r?.status !== 401) throw new Error("Signed out on this page, but the agent did not confirm it: the session on the node may stay open until it expires. Press Refresh to try again.");
+  logoutOwed = false;
+};
+$("signout").addEventListener("click", () => {
+  // The page first: the agent may not answer
+  logoutOwed = true;
   sessionMode = false;
   signedOut();
-  // It may be the host's name, which is for signed-in owners; refresh shows a configured one again
-  showNodeName("");
-  refresh().catch(() => {});
+  return refresh().catch(refreshFailed);
 });
 
 /** The sign-in screen: passkey sign-in, and the claim while the node has no owner */
@@ -371,6 +378,8 @@ const refreshApprovals = async () => {
 /** At sign-out: nothing of the approvals, or of the Approve dialog, stays in the page */
 const approvalsClear = () => {
   clearTimeout(approvalsTimer);
+  // An approval just given is not run after it
+  if (approveSpec) approveSpec.granted = null;
   closeApprove(null);
   for (const id of ["approvals", "approvals-msg", "approvals-count", "approve-h", "approve-what", "approve-diff", "approve-notes", "approve-msg"]) $(id).innerHTML = "";
   $("approvals-count").title = "";

@@ -21,7 +21,8 @@
   page is first opened. **Refresh** also reloads the Explorer.
 - **The dashboard's page keeps nothing it read from the node after a session ends**: the Explorer's rows and open
   document, Live, Updates, the audit log, owners, nodes, config, approvals and status are cleared at sign-out and when the
-  session's time is over, also in a background tab or when the agent does not answer.
+  session's time is over, also in a background tab or when the agent does not answer. **Sign out** clears the page first,
+  and says so when the agent does not confirm that the session is ended; **Refresh** then asks again.
 - **Smaller fixes to the dashboard**: checkboxes and the file field follow the theme (in the setup wizard too), buttons
   are at least 44 pixels high on a phone, labels in lists line up there, and several messages say more.
 

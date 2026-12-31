@@ -32,7 +32,12 @@ function signedIn() {
 }
 /** Every way out of a session comes here: nothing read from the node stays in the page */
 function signedOut() {
-  if (!$("tabs").hidden) pageSession++;
+  if (!$("tabs").hidden) {
+    pageSession++;
+    // It may be the host's name, which is for signed-in owners; refresh shows a configured one again
+    showNodeName("");
+  }
+  if (authInfo) authInfo.session = null;
   $("tabs").hidden = true;
   for (const v of VIEWS) $(SECTION[v]).hidden = true;
   liveStop();
