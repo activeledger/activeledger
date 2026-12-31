@@ -478,12 +478,11 @@ import type { IStorageStartMessage } from "./datastore";
   // the path they are given as it is, so the name is checked here, at the
   // boundary where it is untrusted input (see backupFilePath).
   const BACKUP_DIR = path.resolve("_backups");
-  const backupFile = async (filename: unknown, label: string): Promise<string> => {
+  const backupFile = (filename: unknown, label: string): string => {
     const file = backupFilePath(BACKUP_DIR, filename);
     if (!file) {
-      throw new Error(`Invalid ${label} filename`);
+      throw { status: 400, error: `Invalid ${label} filename` };
     }
-    await fsPromises.mkdir(BACKUP_DIR, { recursive: true, mode: 0o700 });
     return file;
   };
 
@@ -493,6 +492,7 @@ import type { IStorageStartMessage } from "./datastore";
   // is the caller's mistake (404); anything else is a server-side failure (500).
   const runFileJob = async (label: string, job: () => Promise<unknown>) => {
     try {
+      await fsPromises.mkdir(BACKUP_DIR, { recursive: true, mode: 0o700 });
       await job();
     } catch (e: any) {
       ActiveLogger.error(e, `${label} failed`);
@@ -506,13 +506,13 @@ import type { IStorageStartMessage } from "./datastore";
   http.use("*/_backup", "POST", async (incoming: IActiveHttpIncoming) => {
     await mustExist(incoming.url[0]);
     const filename = incoming.body?.filename;
-    const file = await backupFile(filename === undefined ? `${Date.now()}.alb` : filename, "backup");
+    const file = backupFile(filename === undefined ? `${Date.now()}.alb` : filename, "backup");
     await runFileJob("Backup", () => getDB(incoming.url[0]).backup(file));
     return { status: "started" };
   });
 
   http.use("*/_restore", "POST", async (incoming: IActiveHttpIncoming) => {
-    const file = await backupFile(incoming.body?.filename, "restore");
+    const file = backupFile(incoming.body?.filename, "restore");
     await runFileJob("Restore", () => getDB(incoming.url[0]).restore(file));
     return { status: "started" };
   });

@@ -343,6 +343,22 @@ export class CLIHandler {
   }
 
   /**
+   * Throws unless the store answered that a backup or restore was done
+   *
+   * @private
+   * @static
+   */
+  private static confirmFileJob(reply: any): void {
+    const data = reply?.data;
+    // A connection that failed or was dropped has no data
+    if (!data) throw new Error("No answer from the database");
+    // Sent when the job is done
+    if (data.status === "started" && !data.error) return;
+    const reason = data.error ?? data.code ?? (reply.status ? `HTTP status ${reply.status}` : "unexpected answer");
+    throw new Error(typeof reason === "string" ? reason : JSON.stringify(reason));
+  }
+
+  /**
    * Create file backup
    *
    * @static
@@ -366,9 +382,7 @@ export class CLIHandler {
         // "--backup" alone parses as true and "--backup 2026" as a number
         const name = typeof filename === "string" || typeof filename === "number" ? String(filename) : undefined;
         const reply: any = await compactDb.backup(name);
-        // A connection that failed or was dropped has no data
-        if (!reply?.data) throw new Error("No answer from the database");
-        if (reply.data.error) throw new Error(reply.data.error);
+        this.confirmFileJob(reply);
         ActiveLogger.info("Backup Finished");
         return true;
       } catch (e) {
@@ -402,9 +416,7 @@ export class CLIHandler {
       try {
         ActiveLogger.info("Starting Restore Process");
         const reply: any = await compactDb.restore(String(filename));
-        // A connection that failed or was dropped has no data
-        if (!reply?.data) throw new Error("No answer from the database");
-        if (reply.data.error) throw new Error(reply.data.error);
+        this.confirmFileJob(reply);
         ActiveLogger.info("Restore Finished");
         return true;
       } catch (e) {

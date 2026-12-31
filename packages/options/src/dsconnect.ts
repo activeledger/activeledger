@@ -376,9 +376,9 @@ export class ActiveDSConnect implements ActiveDefinitions.IActiveDSConnect {
    * @param {{ _id: string }} doc
    * @returns
    */
-  public put(doc: { _id: string; _rev?: string }): Promise<any> {
+  public put(doc: { _id: string; _rev?: string }, timeout?: number): Promise<any> {
     return new Promise((resolve, reject) => {
-      ActiveRequest.send(`${this.location}/${doc._id}`, "PUT", undefined, doc)
+      ActiveRequest.send(`${this.location}/${doc._id}`, "PUT", undefined, doc, false, timeout)
         .then((response: any) => {
           resolve(response.data);
 
@@ -408,17 +408,17 @@ export class ActiveDSConnect implements ActiveDefinitions.IActiveDSConnect {
    * @param {{}} doc
    * @returns {Promise<any>}
    */
-  public purge(doc: { _id: string; _rev?: string }): Promise<any> {
+  public purge(doc: { _id: string; _rev?: string }, timeout?: number): Promise<any> {
     return new Promise((resolve, reject) => {
       if (ActiveOptions.get<any>("db", {}).selfhost) {
-        ActiveRequest.send(`${this.location}/${doc._id}`, "DELETE")
+        ActiveRequest.send(`${this.location}/${doc._id}`, "DELETE", undefined, undefined, false, timeout)
           .then((response: any) => resolve(response.data))
           .catch(reject);
       } else {
         // Couchdb 2.3 supports purge again
         ActiveRequest.send(`${this.location}/_purge`, "POST", undefined, {
           [doc._id]: [doc._rev],
-        })
+        }, false, timeout)
           .then((response: any) => resolve(response.data))
           .catch(reject);
       }
