@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [5.24.0] - 2026-12-31
+
 ### Added
 - **The node's status counts the transactions it refused**, as `refused` beside `committed` and `failed` in `transactions`
   of `/a/status`. The dashboard's **Last hour** shows it. The updater's `health.maxFailed` reads `failed`: the
