@@ -444,8 +444,10 @@ import type { IStorageStartMessage } from "./datastore";
   // Start compacting process. POST: a GET (an image tag on any page) must
   // not start work on the store
   http.use("*/_compact", "POST", async (incoming: IActiveHttpIncoming) => {
+    await mustExist(incoming.url[0]);
     const db = getDB(incoming.url[0]);
-    return await db.compact();
+    await db.compact();
+    return { ok: true };
   });
 
   // Remove rows older than a time from a node's own stores (the events
@@ -502,6 +504,7 @@ import type { IStorageStartMessage } from "./datastore";
   };
 
   http.use("*/_backup", "POST", async (incoming: IActiveHttpIncoming) => {
+    await mustExist(incoming.url[0]);
     const filename = incoming.body?.filename;
     const file = await backupFile(filename === undefined ? `${Date.now()}.alb` : filename, "backup");
     await runFileJob("Backup", () => getDB(incoming.url[0]).backup(file));
@@ -973,6 +976,8 @@ import type { IStorageStartMessage } from "./datastore";
     const databases = (process.env.ACTIVE_STORAGE_DATABASES || "").split(",").filter(isValidDbName);
     for (const name of databases) {
       await untilFree(() => openDatabase(name));
+      // Told to stop while it was opening: it is being closed again
+      if (isShuttingDown) return;
     }
 
     // Set when the address itself is the problem, which waiting does not change

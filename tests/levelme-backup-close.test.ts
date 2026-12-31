@@ -17,6 +17,7 @@ describe("LevelMe.backup closes its file when the database read fails", () => {
     const db: any = new LevelMe(dir, "backupfail", "level");
     // A value stream that fails once the backup is under way
     db.driver = {
+      open: async () => {},
       createValueStream: () => {
         const stream = new EventEmitter();
         setImmediate(() => stream.emit("error", new Error("read failed")));
