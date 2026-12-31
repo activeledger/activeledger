@@ -5,6 +5,12 @@
 ### Fixed
 - **A node replaces a worker process, and reloads its workers' configuration, while other nodes are down.** Its workers
   are sent plain values about its neighbours, with either value of `ipcSerialization`.
+- **A node that stops is noticed on a quiet network.** The others showed it as home, and counted it for consensus, until
+  the next transaction was sent to it. When the P2P connection to a node closes, and after each reconnect that fails, it
+  is now asked for its status over HTTP, and marked unavailable if it does not answer. A node that lost only its P2P
+  connection stays home. With `p2pStream` off it is as before.
+- **The dashboard and the log no longer say that transactions wait when too few nodes are home.** Those that need
+  consensus fail or are refused.
 
 ## [5.25.0] - 2026-12-31
 

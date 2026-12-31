@@ -1,6 +1,9 @@
 /**
  * Live check of what a client is told while nodes are down, on four nodes of
  * which three are needed for consensus:
+ *  - no transaction is sent and a node stops, then another: the others see each
+ *    as away within 5 seconds, the first $instant transaction after that is
+ *    refused, and both are home again once they are restarted;
  *  - clients that write the same streams through every node: no answer has
  *    `Bad Neighbour Payload`;
  *  - one node down: ordinary transactions commit, and one the contract votes
@@ -28,6 +31,8 @@ const NODES = 4;
 const TOO_FEW_SECONDS = 4;
 /** An answer that waits for no node that is down */
 const AT_ONCE = 6_000;
+/** How soon a node that stopped is seen as away when nothing is sent to it */
+const NOTICED = 5_000;
 /** One that waits for tooFewNodesSeconds, and then up to 3 seconds to confirm */
 const AFTER_TOO_FEW = 40_000;
 /** Longer than any answer takes, so that a slow one is measured and not cut off */
@@ -85,6 +90,38 @@ withNetwork(
         await sleep(500);
       }
     };
+
+    console.log("\nan idle network");
+    const status = (node: number): Promise<any> => requestJson(nodes[node].baseUrl + "/a/status", "GET", undefined, 5_000);
+    const references = await Promise.all(nodes.map(async (n) => (await status(n.index)).reference));
+    /** Waits until each of these nodes sees this one as home, or as away, and says how long that took and which do not */
+    const seen = async (node: number, home: boolean, by: number[], limit: number) => {
+      const at = Date.now();
+      for (;;) {
+        const views = await Promise.all(by.map((n) => status(n).then((s) => s.neighbourhood.neighbours[references[node]].isHome, () => undefined)));
+        const not = by.filter((_, i) => views[i] !== home);
+        if (!not.length || Date.now() - at > limit) return { not, ms: Date.now() - at };
+        await sleep(100);
+      }
+    };
+    await sleep(3_000);
+    for (const [node, how, by] of [[3, "stopped", [0, 1, 2]], [2, "killed", [0, 1]]] as [number, string, number[]][]) {
+      await (how === "stopped" ? harness.killNode(node) : harness.crashNode(node));
+      const { not, ms } = await seen(node, false, by, NOTICED);
+      check(!not.length, `node ${node} is ${how}: the others see it as away within ${seconds(NOTICED)} (${not.length ? `not nodes ${not}` : seconds(ms)})`);
+    }
+    await sleep((TOO_FEW_SECONDS + 1) * 1000);
+    for (const node of [0, 1]) {
+      const r = await send(OWN[node], node, { $instant: true });
+      check(!r.committed && r.why.includes("the transaction was not sent") && r.ms < AT_ONCE, `with two down the first $instant transaction sent to node ${node} is refused (${seconds(r.ms)}, ${r.why})`);
+    }
+    for (const node of [2, 3]) await harness.restartNode(node);
+    for (const node of [2, 3]) {
+      const { not, ms } = await seen(node, true, [0, 1], 30_000);
+      check(!not.length, `node ${node} is restarted: it is home again${not.length ? `, but not for nodes ${not}` : ` (${seconds(ms)})`}`);
+    }
+    const back = await Promise.all(OWN.map((s) => commits(s, s % NODES)));
+    check(back.every((a) => a.committed), `and ${back.filter((a) => a.committed).length} of ${back.length} streams take a transaction`);
 
     console.log(`\nconflict: ${WRITERS} clients on ${SHARED.length} streams for ${seconds(CONFLICT_MS)}`);
     const end = Date.now() + CONFLICT_MS;

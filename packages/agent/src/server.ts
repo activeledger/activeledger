@@ -1715,7 +1715,7 @@ export class AgentServer {
         ? "The node is up. Details need the node to allow local status reads."
         : quorum?.reached
           ? `The node is up and ${quorum.home} of ${quorum.configured} nodes are home, enough for consensus.`
-          : `The node is up but only ${quorum?.home ?? 0} of ${quorum?.configured ?? 0} nodes are home; ${quorum?.needed ?? "?"} are needed. Transactions wait until more are found.`,
+          : `The node is up but only ${quorum?.home ?? 0} of ${quorum?.configured ?? 0} nodes are home; ${quorum?.needed ?? "?"} are needed. Until more are, transactions that need consensus fail or are refused.`,
     };
   }
 }

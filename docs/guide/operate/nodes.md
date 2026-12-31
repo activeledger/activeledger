@@ -27,7 +27,7 @@ The one that is let through, never an `$instant` one, shows whether transactions
 
 When nodes come back before that time, the transactions under way are sent to them and can commit. The node takes transactions again as soon as enough nodes are back. It writes a line to its log when it begins to refuse, and when it stops and why.
 
-This is each node's own view, by its own setting: it counts the nodes it has marked available and those it hears from as above; `quorum` in `GET /a/status`, for a request from the node's own machine, has only the first. A node that stops is noticed when the next transaction is sent to it. One that hangs, or is cut off without its connections closing, still counts as available until they close: transactions wait for its vote for 60 seconds, as they do with the setting off.
+This is each node's own view, by its own setting: it counts the nodes it has marked available and those it hears from as above; `quorum` in `GET /a/status`, for a request from the node's own machine, has only the first. A node that stops is noticed within a few seconds, when its P2P connection closes and it does not answer over HTTP; without that connection (`p2pStream` off), when the next transaction is sent to it. One that hangs, or is cut off without its connections closing, still counts as available until they close: transactions wait for its vote for 60 seconds, as they do with the setting off.
 
 It does not apply to:
 

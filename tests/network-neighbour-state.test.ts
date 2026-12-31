@@ -8,6 +8,7 @@ import { Neighbour } from "../packages/network/src/network/neighbour";
 import { Home } from "../packages/network/src/network/home";
 import { Maintain } from "../packages/network/src/network/maintain";
 import { Host } from "../packages/network/src/network/host";
+import { P2PClient } from "../packages/network/src/network/p2pClient";
 import { endP2PClient } from "./helpers/end-p2p-client";
 
 describe("Neighbour state and reason", () => {
@@ -324,5 +325,162 @@ describe("A neighbour's P2P socket connecting", () => {
     } finally {
       endP2PClient(n.p2pClient);
     }
+  });
+});
+
+describe("A neighbour's P2P connection closing", () => {
+  const saved: any = {};
+  let http: import("http").Server;
+  let port: number;
+  let asked: number;
+  let paired: number;
+  let answer: (res: import("http").ServerResponse) => void;
+  let made: Neighbour[];
+
+  beforeEach(async () => {
+    saved.p2p = ActiveOptions.get("p2pStream", undefined);
+    saved.pairNow = Maintain.pairNow;
+    saved.onClosed = Neighbour.onClosed;
+    saved.reference = Home.reference;
+    Home.reference = "this node";
+    asked = paired = 0;
+    made = [];
+    Maintain.pairNow = () => void paired++;
+    answer = (res) => res.end("{}");
+    http = (await import("http")).createServer((req, res) => {
+      if (req.url === "/a/status") asked++;
+      answer(res);
+    });
+    await new Promise<void>((r) => http.listen(0, "127.0.0.1", r));
+    port = (http.address() as any).port;
+  });
+  afterEach(async () => {
+    for (const n of made) {
+      endP2PClient(n.p2pClient);
+      // Ends its recovery checks
+      n.graceStop = true;
+    }
+    Maintain.pairNow = saved.pairNow;
+    Neighbour.onClosed = saved.onClosed;
+    Home.reference = saved.reference;
+    ActiveOptions.set("p2pStream", saved.p2p);
+    http.closeAllConnections();
+    await new Promise<void>((r) => http.close(() => r()));
+  });
+
+  /** A home neighbour of a host, whose P2P port nothing listens on */
+  const neighbour = () => {
+    ActiveOptions.set("p2pStream", true);
+    const n = new Neighbour("127.0.0.1", port);
+    endP2PClient(n.p2pClient);
+    n.setState("home");
+    made.push(n);
+    const host: any = { reference: Home.reference, neighbourhood: { get: () => n } };
+    Neighbour.onClosed = (closed) => (Host.prototype as any).peerClosed.call(host, closed);
+    return n;
+  };
+  const close = (n: Neighbour) => n.p2pClient.emit("closed");
+  const settle = () => new Promise((r) => setTimeout(r, 150));
+
+  it("marks it unavailable when it does not answer over HTTP either", async () => {
+    const n = neighbour();
+    answer = (res) => res.destroy();
+    close(n);
+    await settle();
+    expect(n.isHome).to.equal(false);
+    expect(n.state).to.equal("unreachable");
+    expect(n.reason).to.equal("stopped answering");
+    expect(paired).to.equal(1);
+  });
+
+  it("leaves it home when it answers over HTTP, and asks again at the next close", async () => {
+    const n = neighbour();
+    close(n);
+    await settle();
+    expect(n.isHome).to.equal(true);
+    expect(asked).to.equal(1);
+    answer = (res) => res.destroy();
+    close(n);
+    await settle();
+    expect(n.isHome).to.equal(false);
+  });
+
+  it("waits for a neighbour that is slow to answer, with one request however often it closes", async () => {
+    const n = neighbour();
+    let reply = () => {};
+    answer = (res) => (reply = () => res.end("{}"));
+    for (let i = 0; i < 5; i++) close(n);
+    await settle();
+    close(n);
+    await settle();
+    expect(asked).to.equal(1);
+    expect(n.isHome).to.equal(true);
+    reply();
+    await settle();
+    expect(n.isHome).to.equal(true);
+    expect(paired).to.equal(0);
+  });
+
+  it("does nothing for one that is leaving or not home", async () => {
+    const leaving = neighbour();
+    leaving.graceStop = true;
+    close(leaving);
+    const away = neighbour();
+    away.setState("unreachable", "no answer yet");
+    close(away);
+    await settle();
+    expect(asked).to.equal(0);
+    expect(leaving.isHome).to.equal(true);
+    expect(away.reason).to.equal("no answer yet");
+  });
+
+  it("is noticed on a real connection: home while HTTP answers, away once it does not", async () => {
+    const sockets: import("net").Socket[] = [];
+    const p2p = (await import("net")).createServer((socket) => sockets.push(socket.on("error", () => undefined)));
+    await new Promise<void>((r) => p2p.listen(0, "127.0.0.1", r));
+    const n = neighbour();
+    const client: any = new P2PClient("127.0.0.1", (p2p.address() as any).port);
+    client.on("closed", () => n.p2pClient.emit("closed"));
+    try {
+      client.connect();
+      await settle();
+      expect(client.ready).to.equal(true);
+      p2p.close();
+      sockets.forEach((socket) => socket.destroy());
+      await settle();
+      expect(asked).to.equal(1);
+      expect(n.isHome).to.equal(true);
+      // The reconnect 2 seconds later fails, and so does the status request
+      answer = (res) => res.destroy();
+      await new Promise((r) => setTimeout(r, 2200));
+      expect(n.isHome).to.equal(false);
+    } finally {
+      endP2PClient(client);
+      p2p.close();
+    }
+  }).timeout(6000);
+
+  it("does nothing in a worker process, where no host listens", async () => {
+    const n = neighbour();
+    Neighbour.onClosed = undefined;
+    answer = (res) => res.destroy();
+    close(n);
+    await settle();
+    expect(asked).to.equal(0);
+    expect(n.isHome).to.equal(true);
+    expect(paired).to.equal(0);
+  });
+
+  it("does nothing for this node itself, or a copy that is not in the neighbourhood", async () => {
+    const n = neighbour();
+    const get = { get: () => n };
+    const closed = (host: any, which: Neighbour) => (Host.prototype as any).peerClosed.call(host, which);
+    ActiveOptions.set("p2pStream", false);
+    const copy = new Neighbour("127.0.0.1", port);
+    copy.setState("home");
+    closed({ reference: n.reference, neighbourhood: get }, n);
+    closed({ reference: "me", neighbourhood: get }, copy);
+    await settle();
+    expect(asked).to.equal(0);
   });
 });

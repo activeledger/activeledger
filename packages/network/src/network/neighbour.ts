@@ -237,7 +237,16 @@ export class Neighbour implements ActiveDefinitions.INeighbourBase {
     this.p2pClient?.on("connected", () => {
       if (!this.isHome && !this.graceStop) Maintain.checkNeighbour(this);
     });
+
+    // Its P2P socket closed, or could not be opened again: it may be down
+    this.p2pClient?.on("closed", () => Neighbour.onClosed?.(this));
   }
+
+  /**
+   * Told which neighbour's P2P connection closed (set by the host). A worker
+   * process has neighbours too, but does not look after who is home.
+   */
+  public static onClosed?: (neighbour: Neighbour) => void;
 
   /** Told which neighbour lost a frame after accepting it (set by the host) */
   public static onDropped?: (reference: string) => void;
@@ -866,9 +875,25 @@ export class Neighbour implements ActiveDefinitions.INeighbourBase {
     }
   }
 
+  /** True while checkStillHome() waits for an answer */
+  private checkingHome: boolean = false;
+
+  /**
+   * Its P2P connection closed: it is down only if it does not answer over HTTP
+   * either. Without this a node that stops stays home until something is sent to it.
+   */
+  public checkStillHome(): void {
+    if (!this.isHome || this.graceStop || this.checkingHome) return;
+    this.checkingHome = true;
+    this.statusRequest("status")
+      .catch(() => this.markUnavailable())
+      .finally(() => (this.checkingHome = false));
+  }
+
   /**
    * Marks this neighbour as unavailable (it was previously home, a real
-   * knock to it just failed) and starts monitoring it for recovery. A
+   * knock to it just failed, or its P2P connection closed and it does not
+   * answer) and starts monitoring it for recovery. A
    * no-op if it's already known down or is intentionally leaving the
    * network (graceStop).
    *
