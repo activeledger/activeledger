@@ -128,6 +128,7 @@
     <div class="grid2">
       <section class="card a-conn" aria-labelledby="conn-h">
         <h2 id="conn-h">Connections</h2>
+        <p class="muted small pad-x">A node is home while this one can reach it: only nodes that are home count for consensus.</p>
         <div class="scroll"><table class="stack"><thead><tr><th scope="col">Node</th><th scope="col">State</th><th scope="col">Version</th><th scope="col">P2P</th></tr></thead><tbody id="conn"></tbody></table></div>
       </section>
       <section class="card pad a-node" aria-labelledby="node-h">
@@ -138,7 +139,7 @@
       <section class="card a-store" aria-labelledby="store-h">
         <h2 id="store-h">Store <span class="muted small-h" id="store-age"></span></h2>
         <p class="note-line" id="store-note" role="status" hidden></p>
-        <div class="scroll"><table><thead><tr><th scope="col">Database</th><th scope="col">Documents</th><th scope="col">Size</th></tr></thead><tbody id="store"></tbody></table></div>
+        <div class="scroll"><table><thead><tr><th scope="col">Database</th><th scope="col">Size</th></tr></thead><tbody id="store"></tbody></table></div>
       </section>
       <section class="card pad a-logs" aria-labelledby="log-h">
         <h2 id="log-h">Logs</h2>
@@ -191,7 +192,7 @@
       <span class="search grow"><input id="ex-q" class="input" type="search" inputmode="search" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="Type the start of an id"><button type="button" class="clear" id="ex-clear" aria-label="Clear the search" hidden><span aria-hidden="true">×</span></button></span>
     </div>
     <p class="muted small" id="ex-note" role="status"></p>
-    <div class="card"><div class="scroll"><table class="stack"><thead><tr><th scope="col">Id</th><th scope="col">Revision</th><th scope="col">Fields</th></tr></thead><tbody id="ex-rows"></tbody></table></div></div>
+    <div class="card"><div class="scroll"><table class="stack"><thead><tr id="ex-head"></tr></thead><tbody id="ex-rows"></tbody></table></div></div>
     <div class="row"><button type="button" class="btn ghost" id="ex-prev" disabled>Previous</button><button type="button" class="btn ghost" id="ex-next" disabled>Next</button></div>
   </section>
 
@@ -225,9 +226,9 @@
       <p class="note-line" id="nb-few" hidden>With fewer than 4 nodes the network may stop when one is down.</p>
       <p id="nb-ledger" hidden>This network's list is on the ledger, so it is not changed here. The network's operator adds or removes a node with a transaction: send them this node's entry, below.</p>
       <div class="scroll" id="nb-table"><table class="stack"><thead><tr><th scope="col">Node</th><th scope="col">Key hash</th><th scope="col">State</th><th scope="col"><span class="sr">Change</span></th></tr></thead><tbody id="nb-rows"></tbody></table></div>
-      <div class="row"><button type="button" class="btn ghost" id="nb-add">Add neighbour</button></div>
+      <div class="row"><button type="button" class="btn ghost" id="nb-add">Add a node</button></div>
       <div class="sub" id="nb-form" hidden>
-        <h3 id="nb-form-h">Add a neighbour</h3>
+        <h3 id="nb-form-h">Add a node</h3>
         <div id="nb-place">
           <label class="field" for="nb-host">Address (IPv4)</label>
           <input id="nb-host" class="input full" type="text" aria-describedby="nb-host-err" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="for example: 10.0.0.12">
@@ -243,7 +244,7 @@
           <textarea id="nb-entry" class="input full mono" aria-describedby="nb-entry-err" rows="5" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
           <p id="nb-entry-err" class="err small" role="alert" hidden></p>
         </div>
-        <div class="row"><button type="button" class="btn" id="nb-form-go">Propose and approve</button><button type="button" class="btn ghost" id="nb-form-close">Close</button></div>
+        <div class="row"><button type="button" class="btn" id="nb-form-go">Review and approve</button><button type="button" class="btn ghost" id="nb-form-close">Close</button></div>
         <p id="nb-form-msg" role="status" class="muted"></p>
       </div>
     </section>
@@ -256,7 +257,7 @@
       <h2 id="nb-settings-h">Settings</h2>
       <p class="muted small">Changed in the same way, and used after the node restarts.</p>
       <div id="nb-settings"></div>
-      <div class="row"><button type="button" class="btn ghost" id="nb-settings-go">Propose and approve</button></div>
+      <div class="row"><button type="button" class="btn ghost" id="nb-settings-go">Review and approve</button></div>
       <p id="nb-settings-msg" role="status" class="muted"></p>
     </section>
     </div>
@@ -290,17 +291,18 @@
       <p class="small warn" id="cv-unread" hidden>The nodes' addresses and the lists of hosts cannot be read, so they are not shown. Restart the node, or run "activeledger reload", to write them again.</p>
     </section>
     <section class="card" id="cv-match" aria-labelledby="cv-match-h" hidden>
-      <div class="bar"><h2 id="cv-match-h">Must match on every node</h2><div class="grow"></div><div class="seg" id="cv-seg" role="group" aria-label="Rows shown"></div></div>
-      <div class="scroll"><table class="stack"><thead id="cv-head"></thead><tbody id="cv-rows"></tbody></table></div>
+      <details class="fold" id="cv-match-more" open><summary><h2 id="cv-match-h">Must match on every node</h2></summary>
+      <div class="pad-x"><div class="seg" id="cv-seg" role="group" aria-label="Rows shown"></div></div>
+      <div class="scroll"><table class="stack"><thead id="cv-head"></thead><tbody id="cv-rows"></tbody></table></div></details>
     </section>
     <section class="card" id="cv-packages" aria-labelledby="cv-packages-h" hidden>
-      <h2 id="cv-packages-h">Contract packages</h2>
+      <details class="fold" open><summary><h2 id="cv-packages-h">Contract packages</h2></summary>
       <p class="muted small pad-x" id="cv-engine"></p>
-      <div class="scroll"><table class="stack"><thead><tr><th scope="col">Namespace</th><th scope="col">Package</th><th scope="col">Version</th><th scope="col">Found in</th></tr></thead><tbody id="cv-package-rows"></tbody></table></div>
+      <div class="scroll"><table class="stack"><thead><tr><th scope="col">Namespace</th><th scope="col">Package</th><th scope="col">Version</th><th scope="col">Found in</th></tr></thead><tbody id="cv-package-rows"></tbody></table></div></details>
     </section>
     <section class="card" id="cv-local" aria-labelledby="cv-local-h" hidden>
-      <h2 id="cv-local-h">This machine only <span class="muted small">may differ between nodes, not in the code</span></h2>
-      <div class="scroll"><table class="stack"><thead><tr><th scope="col">Setting</th><th scope="col">Value</th></tr></thead><tbody id="cv-local-rows"></tbody></table></div>
+      <details class="fold" open><summary><h2 id="cv-local-h">This machine only <span class="muted small-h">may differ between nodes, not in the code</span></h2></summary>
+      <div class="scroll"><table class="stack"><thead><tr><th scope="col">Setting</th><th scope="col">Value</th></tr></thead><tbody id="cv-local-rows"></tbody></table></div></details>
     </section>
     <section class="card pad" id="cfg-card" aria-labelledby="cfg-h">
       <h2 id="cfg-h">Config <span class="mono muted" id="fp"></span></h2>
@@ -309,6 +311,7 @@
   </section>
 
   <section id="owners" hidden aria-label="Owners and audit log">
+    <p class="strip" id="owners-none" hidden>The list of owners is shown to an owner with the Owners role who signed in with a passkey. Every owner can read the audit log.</p>
     <section class="card pad" id="owners-card" hidden aria-labelledby="owners-h">
       <h2 id="owners-h">Owners</h2>
       <p class="muted small">Who can open this node's page, and what each may do. Every change here needs a passkey approval, and as many owners with the approve role as the change needs.</p>
@@ -317,7 +320,7 @@
       <div class="sub" id="owner-edit" hidden>
         <h3 id="owner-edit-h">Change owner</h3>
         <fieldset class="roles"><legend class="field">Roles</legend><div id="owner-edit-roles"></div></fieldset>
-        <div class="row"><button type="button" class="btn" id="owner-edit-save">Approve new roles</button><button type="button" class="btn ghost" id="owner-edit-remove">Remove owner</button><button type="button" class="btn ghost" id="owner-edit-close">Close</button></div>
+        <div class="row"><button type="button" class="btn" id="owner-edit-save">Review and approve</button><button type="button" class="btn danger" id="owner-edit-remove">Remove owner</button><button type="button" class="btn ghost" id="owner-edit-close">Close</button></div>
         <h3>Passkeys</h3>
         <div id="owner-edit-keys"></div>
       </div>
@@ -338,9 +341,9 @@
         <input id="inv-label" class="input full" type="text" autocomplete="off" maxlength="64" aria-describedby="inv-label-err" placeholder="for example: Sam's phone">
         <p id="inv-label-err" class="err small" role="alert" hidden></p>
         <fieldset class="roles"><legend class="field">Roles (View is always given)</legend><div id="inv-roles"></div></fieldset>
-        <label class="field" for="inv-hours">Valid for</label>
-        <select id="inv-hours" class="input"><option value="1">1 hour</option><option value="4">4 hours</option><option value="8" selected>8 hours</option><option value="24">24 hours</option></select>
-        <div class="row"><button type="button" class="btn" id="inv-go">Approve and make the invite</button></div>
+        <span class="field" id="inv-hours-h">Valid for</span>
+        <div class="seg" id="inv-hours" role="group" aria-labelledby="inv-hours-h"><button type="button" data-h="1" aria-pressed="false">1 hour</button><button type="button" data-h="4" aria-pressed="false">4 hours</button><button type="button" data-h="8" aria-pressed="true">8 hours</button><button type="button" data-h="24" aria-pressed="false">24 hours</button></div>
+        <div class="row"><button type="button" class="btn" id="inv-go">Review and approve</button></div>
       </details>
       <p id="owners-msg" role="status" class="muted small"></p>
     </section>

@@ -99,13 +99,13 @@ The nodes, changes and settings are on the **Network** tab for owners with the `
 
 | Button | What it proposes |
 |---|---|
-| **Add neighbour** | A node, by IPv4 address and port, with a name if you like. Paste the entry its owner copied with **Copy our entry** to give its key as well. Without a key the node is listed but not used |
+| **Add a node** | A node, by IPv4 address and port, with a name if you like. Paste the entry its owner copied with **Copy our entry** to give its key as well. Without a key the node is listed but not used |
 | **Add key**, **Change key** | The node's key, from its entry |
 | **Edit** | Another address or name |
 | **Remove** | Takes the node off this node's list |
 | **Settings** | Debug logging, starting the restore process with the node, and fetching missed transactions at the start |
 
-This node's own entry cannot be changed. On a network whose list is [on the ledger](../operate/nodes.md) the neighbour buttons are not there; a node is added or removed with a transaction instead.
+This node's own entry cannot be changed. On a network whose list is [on the ledger](../operate/nodes.md) the buttons for nodes are not there; a node is added or removed with a transaction instead.
 
 An RSA or Ed25519 key can be given here. Another key type needs `activeledger config apply --local` on the host.
 
@@ -117,7 +117,8 @@ The dialog shows each operation with the full hash of every key. Compare the has
 - **A setting** needs the number set for `config.change`.
 - *From 5.20.2:* **Cancel** in the dialog takes the change back: nothing is proposed, and no other owner sees it. Until you approve it, only you can see it. A change whose page was closed instead is dropped after 10 minutes.
 - *From 5.20.2:* **Leave for another owner** proposes the change without your approval. It then waits under **Changes** for 24 hours.
-- An approval lives 24 hours and works once. Any owner with `config` or `approve` can cancel it until it is applied.
+- An approval lives 24 hours and works once. Any owner with `config` or `approve` can cancel it until it is applied, with **Cancel change**; the page asks first when it is already approved.
+- *From the release after 5.25.0* **Approvals** on the **Status** tab says what a waiting change does instead of its id.
 - An owner with `approve` but not `config` sees that a change is waiting, how many operations of each kind it holds and its hash, but no address, and cannot approve it.
 
 A change ends, and has to be proposed again, when an owner who approved it is removed or loses either role, and when the audit log's chain is found broken.

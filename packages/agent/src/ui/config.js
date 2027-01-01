@@ -18,23 +18,31 @@ const CV_LABEL = {
   "security.contractIsolation": "How contracts are run",
   "security.contractEgress.storage": "Contracts and the store's port",
   "security.contractEgress.verifyTls": "Verify TLS for contract requests",
-  "security.contractEgress.timeoutSeconds": "Contract request time limit (seconds)",
-  "security.contractEgress.maxResponseBytes": "Contract response limit (bytes)",
+  "security.contractEgress.timeoutSeconds": "Contract request time limit",
+  "security.contractEgress.maxResponseBytes": "Contract response limit",
   "security.deploy.enforceContractOwnership": "Only a contract's deployer may update it",
   "security.deploy.allowlist": "Identities that may deploy",
-  contractCheckTimeout: "How often a contract's time is checked (ms)",
-  contractMaxTimeout: "Longest a contract may run (minutes)",
+  contractCheckTimeout: "How often a contract's time is checked",
+  contractMaxTimeout: "Longest a contract may run",
   neighbourhood: "A node's key that cannot be read",
   debug: "Debug logging",
   "autostart.restore": "Start the restore process with the node",
   remote: "Allow activeledger reload",
   p2pStream: "Connect to other nodes over TCP",
   p2pStreamServer: "Accept other nodes over TCP",
-  tooFewNodesSeconds: "Wait when too few nodes are up (seconds, 0 for off)",
+  tooFewNodesSeconds: "Wait when too few nodes are up",
   "log.format": "Log format",
   "dashboard.exposeVolatile": "Volatile data on the dashboard",
   "dashboard.storeView": "Dashboard reads the store through the node",
 };
+/** How the number of a setting is written. Nothing is rounded away: two nodes' values are compared by eye */
+const CV_UNIT = [
+  [/axResponseBytes$/, (n) => `${bytes(n)} (${n} bytes)`],
+  [/^tooFewNodesSeconds$/, (n) => (n ? `${n} s` : "Off")],
+  [/imeoutSeconds$/, (n) => `${n} s`],
+  [/^contractCheckTimeout$/, (n) => `${n / 1000} s`],
+  [/^contractMaxTimeout$/, (n) => `${n} min`],
+];
 const CV_FOUND = { contracts: "Contracts folder", node: "Node folder", engine: "With the engine", nodejs: "Built in to Node.js", other: "Another folder" };
 /** Larger than any report, and small enough to read at once */
 const CV_MAX = 1024 * 1024;
@@ -73,6 +81,8 @@ const cvValue = (row, rows) => {
   }
   if (v === null || v === undefined) return "Not set";
   if (typeof v === "boolean") return v ? "On" : "Off";
+  const unit = typeof v === "number" && CV_UNIT.find(([id]) => id.test(row.id));
+  if (unit) return unit[1](v);
   return Array.isArray(v) ? v.join(", ") : String(v);
 };
 
@@ -141,12 +151,12 @@ const cvRender = (cfg) => {
   $("cfg-line").innerHTML = `${view ? `Config matching code <span class="mono">${esc(cvCode(view.code))}</span>. ` : cfg.known && cfg.view === undefined ? `Config fingerprint <span class="mono">${esc(cfg.fingerprint)}</span>, written ${esc(stamp(cfg.writtenAt))}. ` : ""}<a href="#network" id="cfg-link">See the config</a>`;
   if (!view) {
     // An older node: its fields and fingerprint, as before
-    $("fp").textContent = cfg.fingerprint && cfg.view !== null ? `fingerprint ${cfg.fingerprint} as of ${new Date(cfg.writtenAt).toLocaleString()}` : "";
+    $("fp").textContent = cfg.fingerprint && cfg.view !== null ? `fingerprint ${cfg.fingerprint} as of ${stamp(cfg.writtenAt)}` : "";
     $("cfg").innerHTML = !cfg.known
       ? kv([["Config", cfg.reason || "Not available"]])
       : cfg.view === null
         ? kv([["Config", "The node has not read this network's settings from the ledger yet. It writes them here once it has"]])
-        : kv([["Written", new Date(cfg.writtenAt).toLocaleString()], ["Volatile data", cfg.volatileExposed ? "Shown (node setting)" : "Hidden"], ...Object.entries({ "security.namespace": "not reported", ...cfg.fields }).map(([k, v]) => [k, fieldText(v)])]);
+        : kv([["Written", stamp(cfg.writtenAt)], ["Volatile data", cfg.volatileExposed ? "Shown (node setting)" : "Hidden"], ...Object.entries({ "security.namespace": "not reported", ...cfg.fields }).map(([k, v]) => [k, fieldText(v)])]);
     return;
   }
   const comparable = cv.other && cv.other.format === view.format;
@@ -253,9 +263,13 @@ const cvCompare = (text) => {
   }
   cv.all = false;
   cvForm(false);
+  $("cv-match-more").open = true;
   cvRender(cv.cfg);
   $("cv-result").focus();
 };
+
+// Long lists: closed at first on a phone, where they would be most of the page
+if (globalThis.matchMedia?.("(max-width: 700px)").matches) for (const more of document.querySelectorAll("details.fold")) more.open = false;
 
 $("cv-compare").addEventListener("click", () => cvForm($("cv-form").hidden));
 $("cv-close").addEventListener("click", () => {

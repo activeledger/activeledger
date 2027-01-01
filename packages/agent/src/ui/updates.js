@@ -81,14 +81,14 @@ const renderRun = (run) => {
   const back = run.steps.some((s) => s.phase === "rolling-back");
   const order = back ? [...STEPS.slice(0, STEPS.indexOf("health") + 1), "rolling-back", "rolled-back"] : STEPS;
   const seen = new Map(run.steps.map((s) => [s.phase, s]));
-  $("up-run-what").textContent = `${run.action === "rollback" ? "Return to previous" : "Update"} ${run.component}: ${run.from?.version ?? "none"} → ${run.to.version} · approved by ${run.owners.map((o) => o.label).join(", ")} · started ${new Date(run.startedAt).toLocaleTimeString()}`;
+  $("up-run-what").textContent = `${run.action === "rollback" ? "Return to previous" : "Update"} ${run.component}: ${run.from?.version ?? "none"} → ${run.to.version} · approved by ${run.owners.map((o) => o.label).join(", ")} · started ${stamp(run.startedAt)}`;
   $("up-steps").innerHTML = order
     .map((p) => {
       const s = seen.get(p);
       const current = run.outcome === "running" && run.phase === p && !s;
       const cls = s ? (s.ok ? "ok" : "bad") : current ? "now" : "todo";
       const mark = s ? (s.ok ? "✓" : "✕") : current ? "…" : "";
-      return `<li class="${cls}"${current ? ' aria-current="step"' : ""}><span class="dot" aria-hidden="true">${mark}</span><div><strong>${esc(STEP_TEXT[p] || p)}</strong>${s ? `<div class="small muted">${esc(new Date(s.at).toLocaleTimeString())} · ${esc(s.detail)}</div>` : ""}</div></li>`;
+      return `<li class="${cls}"${current ? ' aria-current="step"' : ""}><span class="dot" aria-hidden="true">${mark}</span><div><strong>${esc(STEP_TEXT[p] || p)}</strong>${s ? `<div class="small muted">${esc(stamp(s.at))} · ${esc(s.detail)}</div>` : ""}</div></li>`;
     })
     .join("");
   const [cls, text] = OUTCOME[run.outcome] || ["", run.outcome];
@@ -103,7 +103,7 @@ const renderLog = (d) => {
   $("up-log-chain").className = `tag ${d.logChain?.ok && !d.logChain?.mirrorBroken ? "ok" : "bad"}`;
   $("up-log-chain").textContent = !d.logChain ? "" : d.logChain.ok && !d.logChain.mirrorBroken ? `chain intact · ${d.logChain.count} entries` : "chain broken";
   $("up-log").innerHTML = rows.length
-    ? rows.map((e) => `<tr><td data-label="Time">${esc(new Date(e.time).toLocaleString())}</td><td data-label="Step" class="mono">${esc(e.action)}</td><td data-label="Result">${esc(e.result)}</td><td data-label="Detail">${esc(e.detail || "")}</td></tr>`).join("")
+    ? rows.map((e) => `<tr><td data-label="Time">${esc(stamp(e.time))}</td><td data-label="Step" class="mono">${esc(e.action)}</td><td data-label="Result">${esc(e.result)}</td><td data-label="Detail">${esc(e.detail || "")}</td></tr>`).join("")
     : `<tr><td colspan="4" class="muted">Nothing yet.</td></tr>`;
 };
 
@@ -196,7 +196,7 @@ const updateFlow = async (component, action, link) => {
     params: { component, version: b.version, integrity: b.integrity || undefined, sha256: b.sha256 || undefined, linkSha256: b.linkSha256 || undefined },
     title: action === "rollback" ? `Return ${component} to ${b.version}` : `Update ${component} to ${b.version}`,
     notes: b.notes,
-    verified: b.verification ? `${b.verification.signature}; catalog ${b.verification.sequence}, expires ${new Date(b.verification.expiresAt).toLocaleString()}` : "Recorded at the last install",
+    verified: b.verification ? `${b.verification.signature}; catalog ${b.verification.sequence}, expires ${stamp(b.verification.expiresAt)}` : "Recorded at the last install",
     risk: action === "rollback" ? `The node stops and starts on ${b.version}.` : `The node stops, switches to ${b.version} and starts. If the health gate fails, it switches back to ${b.from} on its own.`,
     undo: action === "rollback" ? "Approve the newer release again." : `Return to ${b.from} from this tab, with its own approval.`,
   });
@@ -207,7 +207,7 @@ const updateFlow = async (component, action, link) => {
   }
   const wait = Date.parse(approval.applyAfter) - Date.now();
   if (wait > 0) {
-    $("up-msg").textContent = `Owners with the approve role can cancel until ${new Date(approval.applyAfter).toLocaleTimeString()} (the updater may hold its own cancel window longer). Then use Run now under Approvals on the Status tab.`;
+    $("up-msg").textContent = `Owners with the approve role can cancel until ${stamp(approval.applyAfter)} (the updater may hold its own cancel window longer). Then use Run now under Approvals on the Status tab.`;
     return;
   }
   const s = await postJson("/o/updates/start", { id: approval.id });

@@ -28,7 +28,7 @@ const page = (hash = "") => {
   };
   vm.createContext(ctx);
   const app = fs.readFileSync(path.join(UI, "app.js"), "utf8");
-  vm.runInContext(["const esc", "const short", "const UNREACHABLE", "const agentFetch"].map((name) => app.split("\n").find((l) => l.startsWith(name))).join("\n") + "\nglobalThis.esc = esc; globalThis.short = short; globalThis.agentFetch = agentFetch;", ctx);
+  vm.runInContext(["const esc", "const short", "const stamp", "const UNREACHABLE", "const agentFetch"].map((name) => app.split("\n").find((l) => l.startsWith(name))).join("\n") + "\nglobalThis.esc = esc; globalThis.short = short; globalThis.agentFetch = agentFetch;", ctx);
   vm.runInContext(fs.readFileSync(path.join(UI, "login.js"), "utf8") + "\nObject.assign(globalThis, { renderApprove, approveDialog, showLogin, refreshApprovals, set: (o) => { if (o.info) authInfo = o.info; } });", ctx);
   return { els, ctx, replaced, clicks };
 };

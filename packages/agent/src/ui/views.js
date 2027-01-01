@@ -107,8 +107,6 @@ $("drawer-close").addEventListener("click", () => $("drawer").close());
 // A click beside the drawer is one on its backdrop
 $("drawer").addEventListener("click", (e) => { if (e.target === $("drawer") && e.clientX < $("drawer").getBoundingClientRect().left) $("drawer").close(); });
 
-const when = (ms) => (ms ? new Date(ms).toLocaleTimeString() : "–");
-
 // ---- Live: a signed fetch read as a stream, one JSON message a line
 const KIND = { committed: ["Committed", "ok"], failed: ["Failed", "bad"], event: ["Event", ""], resent: ["Resent", "warn"], node: ["Node", ""], seen: ["Seen", ""] };
 const MAX_TREES = 100;
@@ -209,7 +207,7 @@ const onLive = (m) => {
 const childLine = (c) => {
   const [label, tone] = KIND[c.kind] || [c.kind, ""];
   const what = c.kind === "event" ? [c.name, c.phase].filter(Boolean).join(" · ") : c.kind === "resent" ? `sent again as ${short(c.to)}` : c.kind === "committed" ? (c.votes ? `${c.votes.yes} yes, ${c.votes.no} no` : "") : c.kind === "failed" ? (c.code ? `error ${c.code}` : "") : c.kind === "node" ? c.name || short(c.id) : "";
-  return `<span class="tag ${tone}">${esc(label)}</span> <span>${esc(what)}</span>${c.note ? ` <span class="muted">${esc(c.note)}</span>` : ""}<span class="muted when">${esc(when(c.seen || c.time))}</span>`;
+  return `<span class="tag ${tone}">${esc(label)}</span> <span>${esc(what)}</span>${c.note ? ` <span class="muted">${esc(c.note)}</span>` : ""}<span class="muted when">${esc(stamp(c.seen || c.time))}</span>`;
 };
 const details = (key) => `<button type="button" class="btn ghost small" data-detail="${esc(key)}">Details</button>`;
 
@@ -222,7 +220,7 @@ const drawLive = () => {
     const head = `<span class="tag ${tone}">${esc(label)}</span> <span class="mono" title="${esc(t.umid)}">${esc(short(t.umid))}</span>${t.contract ? ` <span class="muted">${esc(short(t.contract))}</span>` : ""}`;
     const kids = t.children.map((c, i) => `<li class="child">${childLine(c)}${details(`t:${t.umid}:${i}`)}</li>`);
     if (t.streams.length) kids.push(`<li class="child"><span class="muted">Streams</span> <span class="mono">${t.streams.map((s) => esc(short(s))).join(", ")}</span></li>`);
-    items.push(treeHtml(t.umid, head, `${t.children.length}`, when(t.last), kids, true));
+    items.push(treeHtml(t.umid, head, `${t.children.length}`, stamp(t.last), kids, true));
   }
   $("live-tree").innerHTML = items.length ? items.join("") : `<li class="empty muted">Nothing yet. Rows appear here as the node writes them.</li>`;
   $("live-count").textContent = `${live.trees.size} transactions, ${live.seen} updates seen${live.dropped ? `, ${live.dropped} not shown (too many at once)` : ""}`;
@@ -253,7 +251,7 @@ $("live-tree").addEventListener("click", (e) => {
   }
   if (!c) return;
   openDrawer(KIND[c.kind]?.[0] || c.kind, [
-    ["Time", c.time ? new Date(c.time).toLocaleString() : ""],
+    ["Time", c.time ? stamp(c.time) : ""],
     ["Kind", c.kind],
     ["Transaction", c.umid],
     ["Row", c.id],
@@ -298,7 +296,7 @@ const exGet = (path) => signedGet(path).catch((e) => ({ status: 0, body: { error
 const exClear = () => {
   clearTimeout(exTimer);
   Object.assign(ex, { dbs: null, db: "", mode: "", cursor: [null], page: 0, rows: [], roles: {} });
-  for (const id of ["ex-rows", "ex-note", "ex-db", "ex-modes"]) $(id).innerHTML = "";
+  for (const id of ["ex-rows", "ex-note", "ex-db", "ex-modes", "ex-head"]) $(id).innerHTML = "";
   $("ex-q").value = "";
   $("ex-db").hidden = $("ex-clear").hidden = $("ex-prev").disabled = $("ex-next").disabled = true;
 };
@@ -330,14 +328,26 @@ async function exOpen() {
 const exSelect = () => {
   const modes = MODES[ex.roles[ex.db] || "other"];
   if (!modes.find((m) => m[0] === ex.mode)) ex.mode = modes[0][0];
+  const events = ex.roles[ex.db] === "events";
+  $("ex-head").innerHTML = ["Id", events ? "Time" : "Revision", "Fields"].map((h) => `<th scope="col">${h}</th>`).join("");
+  $("ex-q").placeholder = exTimed() ? "From a date, such as 2026-12-31 14:00" : "Type the start of an id";
   $("ex-modes").innerHTML = modes.map(([k, l]) => `<button type="button" data-mode="${k}" aria-pressed="${k === ex.mode}">${esc(l)}</button>`).join("");
   ex.cursor = [null];
   ex.page = 0;
   exLoad();
 };
+/** An event's id is its kind, its time (ms) and, for a transaction, the transaction's id */
+const eventId = (id) => {
+  const [, kind, ms, of] = /^(\w+):(\d{13})(?:-\d+)?,(.+)$/.exec(id) || [];
+  return kind ? { kind, time: Number(ms), of } : null;
+};
+/** The lists of transactions are in order of time, so they are searched by it */
+const exTimed = () => ex.mode === "umid" || ex.mode === "fail";
 const exRange = () => {
   const q = $("ex-q").value.trim();
   const prefix = ex.mode === "umid" ? "umid:" : ex.mode === "fail" ? "fail:" : "";
+  const date = prefix && /^\d{4}-\d\d-\d\d([ T]\d\d:\d\d)?$/.test(q) ? Date.parse(`${q.replace(" ", "T")}${q.length === 10 ? "T00:00" : ""}`) : NaN;
+  if (date) return { startkey: `${prefix}${date}`, endkey: `${prefix}~` };
   const start = prefix && !q.startsWith(prefix) ? prefix + q : q;
   return start ? { startkey: start, endkey: `${start}~` } : {};
 };
@@ -365,8 +375,11 @@ async function exLoad() {
   if (ex.mode === "streams") rows = rows.filter((x) => !String(x.id).includes(":"));
   ex.rows = rows;
   $("ex-rows").innerHTML = rows.length
-    ? rows.map((x, i) => `<tr>${td("Id", `<button type="button" class="link mono" data-row="${i}" title="${esc(x.id)}">${esc(short(String(x.id)))}</button>`)}${td("Revision", esc(x.doc?._rev ?? ""), "mono muted")}${td("Fields", esc(Object.keys(x.doc || {}).filter((k) => !k.startsWith("_")).slice(0, 5).join(", ")), "muted")}</tr>`).join("")
-    : `<tr><td colspan="3" class="muted">No rows.</td></tr>`;
+    ? rows.map((x, i) => {
+        const event = ex.roles[ex.db] === "events" && (eventId(String(x.id)) || {});
+        return `<tr>${td("Id", `<button type="button" class="link mono" data-row="${i}" title="${esc(x.id)}">${esc(event?.kind ? `${exTimed() ? "" : `${event.kind} `}${short(event.of)}` : short(String(x.id)))}</button>`)}${event ? td("Time", esc(stamp(event.time))) : td("Revision", esc(x.doc?._rev ?? ""), "mono muted")}${td("Fields", esc(Object.keys(x.doc || {}).filter((k) => !k.startsWith("_")).slice(0, 5).join(", ")) || "–", "muted")}</tr>`;
+      }).join("")
+    : `<tr><td colspan="3" class="muted">No rows.${exTimed() && $("ex-q").value ? " This list is searched by a date, or a date and time, such as 2026-12-31 14:00." : ""}</td></tr>`;
   $("ex-note").textContent = "";
   $("ex-prev").disabled = ex.page === 0;
   $("ex-next").disabled = !more;
@@ -393,7 +406,8 @@ $("ex-rows").addEventListener("click", (e) => {
   const b = e.target.closest("[data-row]");
   if (!b) return;
   const x = ex.rows[Number(b.dataset.row)];
-  openDrawer(String(x.id), [["Database", ex.db], ["Id", x.id], ["Revision", x.doc?._rev]], JSON.stringify(x.doc ?? null, null, 2));
+  const event = eventId(String(x.id));
+  openDrawer(String(x.id), [["Database", ex.db], ["Id", x.id], ["Time", event && stamp(event.time)], ["Revision", x.doc?._rev]], JSON.stringify(x.doc ?? null, null, 2));
 });
 
 // ---- Entry: this node's own neighbourhood entry, on a tap only

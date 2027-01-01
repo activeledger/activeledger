@@ -20,6 +20,19 @@
   and the **Nodes home** tile are then amber: that node is sent transactions over HTTP, and may not accept P2P
   connections. It is shown once the connection has been down for 10 seconds, as one closed for being idle comes back in
   a few.
+- **The dashboard says what a waiting config change does**, on Status and in the audit log, instead of its id: in full for
+  owners with the Config role, and by kind, without addresses, for the others.
+- **The Explorer shows the time and id of each transaction in the events database**, and searches those lists by a date.
+- **The dashboard uses one wording throughout.** Every button that opens an approval is **Review and approve**, buttons
+  that remove or revoke are red, and cancelling a change that is already approved asks first. The Network tab says *node*
+  where it said *neighbour*. Times are written in one way, with the date when it is not today, and sizes and time limits
+  in the config have units.
+- **The dashboard's audit log is easier to read**: requests and results are in words, and the same entry several times in
+  a row is one row with a count. The log itself, its entries and its chain are as before.
+- **The dashboard's Log errors tile gives the time its count covers**, and is coloured only when the last error was within
+  the hour. The Store card no longer has a column for document counts, which the store does not give.
+- **On a phone the lists of the config start closed**, so the Network tab is about half as long. The setup wizard and the
+  dashboard have the same sizes and spacing.
 
 ### Fixed
 - **A node replaces a worker process, and reloads its workers' configuration, while other nodes are down.** Its workers
@@ -41,6 +54,9 @@
   document, Live, Updates, the audit log, owners, nodes, config, approvals and status are cleared at sign-out and when the
   session's time is over, also in a background tab or when the agent does not answer. **Sign out** clears the page first,
   and says so when the agent does not confirm that the session is ended; **Refresh** then asks again.
+- **The dashboard's graphs keep more of what was read**: a clock far ahead when the agent starts no longer drops the last
+  24 hours, a process the agent may not look at no longer makes every memory figure unknown, and the charts of 1 hour do
+  not stay on the page when 24 hours are chosen and cannot be read.
 - **Smaller fixes to the dashboard**: checkboxes and the file field follow the theme (in the setup wizard too), buttons
   are at least 44 pixels high on a phone, labels in lists line up there, and several messages say more.
 

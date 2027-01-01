@@ -73,7 +73,7 @@ const formMsg = (text, tone, field) => {
 
 const nbRow = (n, asserted) => {
   const state = n.self ? "This node" : n.pending ? "Key needed: not in use yet" : n.home === null ? "Not known" : n.home ? (n.p2p === "disconnected" ? "Home, no P2P connection" : "Home") : `Not home${n.connection ? ` (${n.connection})` : ""}`;
-  const buttons = n.self || asserted ? "" : `<button type="button" class="btn ghost small" data-nb-key="${esc(nbAt(n))}">${n.pending ? "Add key" : "Change key"}</button><button type="button" class="btn ghost small" data-nb-edit="${esc(nbAt(n))}">Edit</button><button type="button" class="btn ghost small" data-nb-remove="${esc(nbAt(n))}">Remove</button>`;
+  const buttons = n.self || asserted ? "" : `<button type="button" class="btn ghost small" data-nb-key="${esc(nbAt(n))}">${n.pending ? "Add key" : "Change key"}</button><button type="button" class="btn ghost small" data-nb-edit="${esc(nbAt(n))}">Edit</button><button type="button" class="btn danger small" data-nb-remove="${esc(nbAt(n))}">Remove</button>`;
   const key = n.key ? `<span class="mono" title="${esc(n.key.hash)}">${esc(short(n.key.hash))}</span> <button type="button" class="btn ghost small" data-copy="${esc(n.key.hash)}" aria-label="Copy the key hash of ${esc(n.name || nbAt(n))}">Copy</button>` : "–";
   return `<tr>${td("Node", `<strong>${esc(n.name || nbAt(n))}</strong>${n.name ? `<div class="muted small mono">${esc(nbAt(n))}</div>` : ""}`)}${td("Key hash", key)}${td("State", esc(state))}${td("", `<span class="row">${buttons}</span>`)}</tr>`;
 };
@@ -85,24 +85,24 @@ const nbChange = (c) => {
   if (c.after && c.neighbours) lines.push(`Votes needed: ${nbVotes(nb.data.quorum)} now, ${nbVotes(c.after)} after.`);
   if (c.stage === "waiting for owners") lines.push(`${c.approved} of ${c.needed} owners approved${c.owners.length ? ` (${c.owners.map((o) => o.label).join(", ")})` : ""}.`);
   else if (c.owners.length) lines.push(`Approved by ${c.owners.map((o) => o.label).join(", ")}.`);
-  if (c.stage === "cancel window") lines.push(`An owner can cancel until ${new Date(c.applyAfter).toLocaleTimeString()}.`);
-  if (open) lines.push(`Expires ${new Date(c.expiresAt).toLocaleString()}.`);
+  if (c.stage === "cancel window") lines.push(`An owner can cancel until ${stamp(c.applyAfter)}.`);
+  if (open) lines.push(`Expires ${stamp(c.expiresAt)}.`);
   if (c.stage === "restart needed") lines.push("Applied. Restart the node to use it.");
   if (c.stage === "superseded") lines.push("Applied, but the config was changed again on the host before the node started.");
   if (c.outdated) lines.push("The node's config changed since this was proposed, so it cannot be applied: cancel it and propose it again.");
-  if (c.refusal) lines.push(`${c.stage === "cancelled" ? "Ended" : "The host refused it"} at ${new Date(c.refusal.at).toLocaleString()}: ${c.refusal.reason}`);
+  if (c.refusal) lines.push(`${c.stage === "cancelled" ? "Ended" : "The host refused it"} at ${stamp(c.refusal.at)}: ${c.refusal.reason}`);
   const others = c.after ? c.after.all - 1 : 0;
   const host = c.stage === "ready to apply" && !c.outdated
     ? `<p class="small">On the host, as the node's own user:</p><pre class="mono box">${esc(applyCommand(c.id))}</pre><div class="row"><button type="button" class="btn ghost small" data-copy="${esc(applyCommand(c.id))}">Copy the command</button></div>
        <p class="small muted">It checks the approvals itself and asks before it writes. ${c.neighbours ? "The first time it sees this change it may ask you to wait a minute, in which an owner can still cancel; then run it again. " : ""}Then restart the node.${c.neighbours && others > 0 ? ` Make the same change on ${others === 1 ? "the other node" : `each of the ${others} other nodes`} before the next one.` : ""}</p>`
     : "";
   const buttons = [
-    c.stage === "proposed" && !c.outdated ? `<button type="button" class="btn small" data-nb-approve="${esc(c.id)}">Approve</button>` : "",
-    c.stage === "waiting for owners" && !mine && hasRole("approve") ? `<button type="button" class="btn small" data-approve-id="${esc(c.approvalId)}">Approve</button>` : "",
-    open ? `<button type="button" class="btn ghost small" data-nb-cancel="${esc(c.id)}">Cancel</button>` : "",
+    c.stage === "proposed" && !c.outdated ? `<button type="button" class="btn small" data-nb-approve="${esc(c.id)}">Review and approve</button>` : "",
+    c.stage === "waiting for owners" && !mine && hasRole("approve") ? `<button type="button" class="btn small" data-approve-id="${esc(c.approvalId)}">Review and approve</button>` : "",
+    open ? `<button type="button" class="btn ghost small" data-nb-cancel="${esc(c.id)}"${["cancel window", "ready to apply"].includes(c.stage) ? " data-cancel-approved" : ""}>Cancel change</button>` : "",
   ].join("");
   return `<li class="appr"><div class="grow"><ul class="plain">${c.ops.map((o) => `<li class="hash">${esc(opText(o))}</li>`).join("")}</ul>
-    <div class="small muted"><span class="tag ${STAGE_TONE[c.stage] || ""}">${esc(c.stage)}</span> proposed by ${esc(c.by)}, ${esc(new Date(c.at).toLocaleString())}</div>
+    <div class="small muted"><span class="tag ${STAGE_TONE[c.stage] || ""}">${esc(c.stage)}</span> proposed by ${esc(c.by)}, ${esc(stamp(c.at))}</div>
     <p class="small hash">${esc(lines.join(" "))}</p>${host}</div><div class="row">${buttons}</div></li>`;
 };
 
@@ -194,7 +194,7 @@ const approveChange = async (id, approvalId, draft, say = nbSay) => {
     action: "config.change",
     target: id,
     params: { sha256: c.sha256 },
-    title: c.neighbours ? "Approve: change this node's neighbours" : "Approve: change this node's settings",
+    title: c.neighbours ? "Approve: change this node's list of nodes" : "Approve: change this node's settings",
     change: c.ops.map(opText).join("; "),
     risk: c.neighbours && c.after ? `Votes needed: ${nbVotes(nb.data.quorum)} now, ${nbVotes(c.after)} after.${c.ops.some((o) => o.identity || o.attest) ? " Compare each key hash with that node's owner by another channel." : ""}` : "Takes effect when the node restarts.",
     undo: "Propose the reverse change, or run activeledger config rollback on the host.",
@@ -213,7 +213,7 @@ const approveChange = async (id, approvalId, draft, say = nbSay) => {
   }
   if (a) {
     const wait = Date.parse(a.applyAfter) > Date.now();
-    nbSay(a.state !== "approved" ? "Approved by you. Another owner with the approve role must approve it too." : wait ? `Approved. The command to run on the host is shown below after ${new Date(a.applyAfter).toLocaleTimeString()}, when the cancel window ends.` : "Approved. See the change below for the command to run on the host.", "ok");
+    nbSay(a.state !== "approved" ? "Approved by you. Another owner with the approve role must approve it too." : wait ? `Approved. The command to run on the host is shown below after ${stamp(a.applyAfter)}, when the cancel window ends.` : "Approved. See the change below for the command to run on the host.", "ok");
   }
   await nbRefresh();
   if (a?.state) nb.said = { id, stage: nb.data?.changes.find((x) => x.id === id)?.stage };
@@ -291,7 +291,7 @@ const formOps = (form, v) => {
 
 const openForm = (kind, node) => {
   nb.form = { kind, node };
-  $("nb-form-h").textContent = kind === "add" ? "Add a neighbour" : kind === "key" ? `Key of ${node.name || nbAt(node)}` : `Edit ${node.name || nbAt(node)}`;
+  $("nb-form-h").textContent = kind === "add" ? "Add a node" : kind === "key" ? `Key of ${node.name || nbAt(node)}` : `Edit ${node.name || nbAt(node)}`;
   $("nb-place").hidden = kind === "key";
   $("nb-entry-row").hidden = kind === "edit";
   $("nb-host").value = node?.host || "";
@@ -334,7 +334,7 @@ document.addEventListener("click", async (e) => {
     else if (node && of("edit")) openForm("edit", node);
     else if (node && of("remove")) await proposeOps([{ op: "neighbour.remove", host: node.host, port: node.port }]);
     else if (of("approve")) await approveChange(of("approve"));
-    else if (of("cancel")) {
+    else if (of("cancel") && cancelSure("cancelApproved" in e.target.closest("[data-nb-cancel]").dataset)) {
       const session = pageSession;
       const r = await postJson("/o/config/cancel", { id: of("cancel") });
       if (session !== pageSession) return;
