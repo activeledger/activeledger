@@ -41,6 +41,27 @@ How fresh a number is shows with it. Each answer carries the time it was made, a
 
 A transaction is counted once, when its result on this node is known. For an `$instant` transaction that is after the answer. For one whose contract left a promise rejection unhandled it is when the contract's time runs out, some seconds after the answer, and Live shows it then too. A transaction the node sends again under a new id is counted for each attempt. The counts start at zero when the node starts. *Up to 5.23.1* a node counted refused transactions as ok and said `0 failed`; for such a node the tile says that refused ones are not counted.
 
+### Why a transaction was refused
+
+*From the release after 5.28.0, on the node and on the dashboard.* The node counts each refused transaction under one reason, the first one on this node. **Refused by reason** on the [Graphs](#graphs) tab shows them over time.
+
+| Reason | What it covers |
+|---|---|
+| Contract | The contract threw in `verify`, `vote` or `commit`, could not be found or started, or asked for something a contract may not do: writing a stream it did not load, creating one whose name exists, or using a stream locked to another contract or namespace |
+| Signature | A signature is missing or does not verify, or its key has expired |
+| Timeout | The contract did not finish a step in time |
+| State | A stream is not on this node, or is at another position here than in the transaction |
+| Network | This node's own checks passed, and the vote did not: too few nodes agreed, or they did not answer in time |
+| Other | Anything else, such as a store that did not take the write |
+
+A client can cause most of these: a wrong stream id counts as **State**, on every node. A node that is late to get a contract counts its transactions as **Contract**.
+
+### When the node looks behind
+
+Status and Graphs say **This node looks behind** when it goes on refusing, for **State**, transactions that other nodes commit: in at least 3 of the last 15 minutes, and at least 1 in 20 of the transactions it processed in that time. A few of these are normal when many transactions use the same stream at once, and a stream id that no node has never counts.
+
+The node copies what it lacks from the other nodes by itself, and the message goes away once such refusals have stopped for some minutes. If it stays, check that the other nodes are home and that the restore process runs, and see [activerestore](../cli/activerestore.md). A node that gets no transactions, or that is behind only on streams nobody uses, does not show as behind.
+
 ## Graphs
 
 *From the release after 5.25.0.* How the node and its machine did over the last hour, or the last 24 hours.
@@ -53,6 +74,7 @@ A transaction is counted once, when its result on this node is known. For an `$i
 |---|---|
 | Transactions committed | What this node committed, by the minute |
 | Refused and missed | Transactions this node [refused](#what-counts-as-refused), and those other nodes committed that this node did not save |
+| Refused by reason | *From the release after 5.28.0:* the refused ones by [why](#why-a-transaction-was-refused), with the total of each. All six have one scale. It is not there for a node that does not give the reasons |
 | Waiting in flight | Transactions this node was processing when the reading was taken |
 | Nodes home | How many nodes were home, with a line at the number consensus needs |
 | Database size | The node's databases together |
