@@ -33,8 +33,8 @@ const page = (data: any, answers: Record<string, any> = {}) => {
   vm.createContext(ctx);
   const app = fs.readFileSync(path.join(UI, "app.js"), "utf8");
   vm.runInContext(["const esc", "const short", "const stamp", "const td", "const UNREACHABLE", "const agentFetch"].map((n) => app.split("\n").find((l) => l.startsWith(n))).join("\n") + app.slice(app.indexOf("const controlKey"), app.indexOf("/** Copies `text`")) + "\nglobalThis.esc = esc; globalThis.short = short; globalThis.td = td; globalThis.agentFetch = agentFetch; globalThis.redraw = redraw;", ctx);
-  vm.runInContext(fs.readFileSync(path.join(UI, "login.js"), "utf8") + "\n" + fs.readFileSync(path.join(UI, "neighbours.js"), "utf8").replace('"use strict";', "") +
-    `\nglobalThis.t = { nbRefresh, readEntry, formOps, applyCommand, neighboursClear, approveChange, refreshApprovals, proposeOps, openForm, set: (o) => { if (o.info) authInfo = o.info; } };`, ctx);
+  vm.runInContext(fs.readFileSync(path.join(UI, "login.js"), "utf8").replace("const approveDialog =", "let approveDialog =") + "\n" + fs.readFileSync(path.join(UI, "neighbours.js"), "utf8").replace('"use strict";', "") +
+    `\nglobalThis.t = { nbRefresh, readEntry, formOps, applyCommand, neighboursClear, approveChange, refreshApprovals, proposeOps, openForm, dialog: (f) => { approveDialog = f; }, set: (o) => { if (o.info) authInfo = o.info; } };`, ctx);
   ctx.t.set({ info: { session: { keyHash: "me", roles: ["read", "config", "approve"] } } });
   // The dialog and the posts, after the script that defines them
   const dialogs: any[] = [];
@@ -63,6 +63,26 @@ const state = (over: any = {}) => ({
   ],
   ...over,
 });
+
+/** The page with its selects read back from what was drawn, as a browser has them */
+const openSettings = async (data: any, answers: any = {}) => {
+  const p = page(data, answers);
+  const box = p.ctx.$("nb-settings");
+  let html = "", draws = 0;
+  Object.defineProperty(box, "innerHTML", { get: () => html, set: (v: string) => {
+    html = v;
+    draws++;
+    p.settings.splice(0, Infinity, ...[...v.matchAll(/data-nb-setting="([^"]+)">(.*?)<\/select>/g)].map(([, key, options]) => ({ dataset: { nbSetting: key }, value: /value="(\w*)" selected/.exec(options)?.[1] ?? "true" })));
+  } });
+  await p.ctx.t.nbRefresh();
+  const select = (key: string) => p.settings.find((s) => s.dataset.nbSetting === key);
+  const note = (key: string) => new RegExp(`id="nb-chosen-${key}">([^<]*)<`).exec(html)![1];
+  const choose = (key: string, value: string) => {
+    select(key).value = value;
+    box.handlers.change({ target: select(key) });
+  };
+  return { ...p, select, note, choose, draws: () => draws };
+};
 
 describe("Neighbours page script", () => {
   it("says a home node has no P2P connection only once that has lasted, as on Status", async () => {
@@ -128,29 +148,9 @@ describe("Neighbours page script", () => {
   });
 
   describe("a setting chosen and not proposed yet", () => {
-    /** The page with its selects read back from what was drawn, as a browser has them */
-    const open = async (data: any, answers: any = {}) => {
-      const p = page(data, answers);
-      const box = p.ctx.$("nb-settings");
-      let html = "", draws = 0;
-      Object.defineProperty(box, "innerHTML", { get: () => html, set: (v: string) => {
-        html = v;
-        draws++;
-        p.settings.splice(0, Infinity, ...[...v.matchAll(/data-nb-setting="([^"]+)">(.*?)<\/select>/g)].map(([, key, options]) => ({ dataset: { nbSetting: key }, value: /value="(\w*)" selected/.exec(options)?.[1] ?? "true" })));
-      } });
-      await p.ctx.t.nbRefresh();
-      const select = (key: string) => p.settings.find((s) => s.dataset.nbSetting === key);
-      const note = (key: string) => new RegExp(`id="nb-chosen-${key}">([^<]*)<`).exec(html)![1];
-      const choose = (key: string, value: string) => {
-        select(key).value = value;
-        box.handlers.change({ target: select(key) });
-      };
-      return { ...p, select, note, choose, draws: () => draws };
-    };
-
     it("stays when the page reads the node again, says so, and follows the node in the others", async () => {
       const data = state();
-      const p = await open(data);
+      const p = await openSettings(data);
       p.choose("debug", "false");
       expect(p.els["nb-chosen-debug"].textContent).to.equal("Not proposed yet. The node has On");
       // Focus elsewhere, and another setting changed at the node
@@ -171,14 +171,14 @@ describe("Neighbours page script", () => {
     });
 
     it("is not drawn again when nothing changed, so an open list of choices stays open", async () => {
-      const p = await open(state());
+      const p = await openSettings(state());
       await p.ctx.t.nbRefresh();
       expect(p.draws()).to.equal(1);
     });
 
     it("stays when its approval is cancelled, goes back to the node's once proposed, and is gone at sign-out", async () => {
       const data = state({ changes: [change({ stage: "proposed", draft: true, owners: [], ops: [{ op: "set", key: "debug", value: false }] })] });
-      const p = await open(data, { "/o/config/propose": { status: 200, body: { id: "cc_1" } } });
+      const p = await openSettings(data, { "/o/config/propose": { status: 200, body: { id: "cc_1" } } });
       for (const [button, value, note] of [["approve-cancel", "false", "Not proposed yet. The node has On"], ["approve-leave", "true", ""]]) {
         p.choose("debug", "false");
         const going = p.els["nb-settings-go"].handlers.click();
@@ -193,6 +193,67 @@ describe("Neighbours page script", () => {
       await p.ctx.t.nbRefresh();
       expect([p.select("debug").value, p.note("debug")]).to.deep.equal(["true", ""]);
     });
+  });
+
+  describe("a setting chosen that a change already holds", () => {
+    const debugOff = (over: any = {}) => change({ stage: "proposed", owners: [], approvalId: null, ops: [{ op: "set", key: "debug", value: false }], ...over });
+
+    it("is said to wait under Changes, and is not proposed again", async () => {
+      for (const stage of ["proposed", "waiting for owners", "cancel window", "ready to apply", "restart needed"]) {
+        const data = state({ changes: [debugOff({ stage })] });
+        const p = await openSettings(data, { "/o/config/propose": { status: 400, body: { error: "not valid" } } });
+        p.choose("debug", "false");
+        expect(p.els["nb-chosen-debug"].textContent, stage).to.equal("Already waiting under Changes");
+        await p.ctx.t.nbRefresh();
+        expect([p.select("debug").value, p.note("debug")], stage).to.deep.equal(["false", "Already waiting under Changes"]);
+        await p.els["nb-settings-go"].handlers.click();
+        expect([p.posts.length, p.els["nb-settings-msg"].textContent], stage).to.deep.equal([0, "Already waiting under Changes: see it there to approve or cancel it."]);
+        // With another setting, only that one is proposed
+        p.choose("catchUp", "true");
+        await p.els["nb-settings-go"].handlers.click();
+        expect(p.posts.map((x) => x.body.ops), stage).to.deep.equal([[{ op: "set", key: "catchUp", value: true }]]);
+      }
+    });
+
+    it("is not proposed yet when the change ended, is outdated, or is a draft", async () => {
+      for (const over of [{ stage: "cancelled" }, { outdated: true }, { draft: true }]) {
+        const p = await openSettings(state({ changes: [debugOff(over)] }), { "/o/config/propose": { status: 400, body: { error: "not valid" } } });
+        p.choose("debug", "false");
+        expect(p.els["nb-chosen-debug"].textContent, JSON.stringify(over)).to.equal("Not proposed yet. The node has On");
+        await p.els["nb-settings-go"].handlers.click();
+        expect(p.posts.length, JSON.stringify(over)).to.equal(1);
+      }
+    });
+  });
+
+  it("keeps a granted approval as granted, and holds no choice, when the node cannot be read again after it", async () => {
+    const failures: [string, () => Promise<any>][] = [
+      ["unreachable", async () => { throw new Error("The agent cannot be reached"); }],
+      ["refused", async () => ({ status: 503, body: { error: "The node's list cannot be read now." } })],
+    ];
+    for (const [name, fail] of failures) {
+      const draft = change({ stage: "proposed", draft: true, owners: [], ops: [{ op: "set", key: "debug", value: false }] });
+      const data = state({ changes: [draft] });
+      const p = await openSettings(data, { "/o/config/propose": { status: 200, body: { id: "cc_1" } } });
+      const read = p.ctx.signedGet;
+      p.ctx.t.dialog(async () => {
+        p.ctx.signedGet = fail;
+        return { id: "ap_1", state: "approved", applyAfter: "2020-01-01T00:00:00Z" };
+      });
+      p.choose("debug", "false");
+      await p.els["nb-settings-go"].handlers.click();
+      expect([p.els["nb-settings-msg"].textContent, p.els["nb-msg"].className], name).to.deep.equal(["", "ok"]);
+      expect(p.els["nb-msg"].textContent, name).to.match(/^Approved\./);
+      // Read again: what the node has, the change beside it, and still no failure
+      p.ctx.signedGet = read;
+      data.changes = [change({ ...draft, draft: false, stage: "ready to apply" })];
+      await p.ctx.t.nbRefresh();
+      expect([p.select("debug").value, p.note("debug"), p.els["nb-msg"].textContent.slice(0, 9)], name).to.deep.equal(["true", "", "Approved."]);
+      // and gone once the change goes on
+      data.changes = [change({ ...draft, draft: false, stage: "restart needed" })];
+      await p.ctx.t.nbRefresh();
+      expect(p.els["nb-msg"].textContent, name).to.equal("");
+    }
   });
 
   it("does not say that no change is proposed when the changes cannot be read", async () => {
