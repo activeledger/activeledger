@@ -1,5 +1,7 @@
 import { expect } from "chai";
 import "mocha";
+import * as http from "http";
+import { AddressInfo } from "net";
 import { App, us_listen_socket, us_listen_socket_close, us_socket_local_port } from "uWebSockets.js";
 import { ActiveOptions } from "@activeledger/activeoptions";
 import { ActiveCrypto } from "../packages/crypto/src";
@@ -8,6 +10,7 @@ import { HybridApi } from "../packages/network/src/network/hybridApi";
 import { startHybridP2P } from "../packages/network/src/network/hybridP2P";
 import { FeedSession, registerHybridRoutes, toSse } from "../packages/network/src/network/hybridRoutes";
 import { REJECTED_BATCH, REJECTED_MAX, RejectedNotices } from "../packages/network/src/network/rejectedNotices";
+import { P2PServer } from "../packages/activep2p/src";
 import { HttpUpstream, identityFrom } from "../packages/hybrid/src/http-upstream";
 import { P2PUpstream } from "../packages/hybrid/src/p2p-upstream";
 
@@ -226,4 +229,49 @@ describe("refused transactions from a supernode to a hybrid", () => {
       await feed.end();
     });
   }
+  it("a supernode that does not know of them: the feed is as before, over HTTP and P2P", async function () {
+    this.timeout(10_000);
+    const beat = { head: "umid:1,a", time: 1 };
+    const asked: string[] = [];
+    const server = http.createServer((req, res) => {
+      // An earlier release reads `from` alone
+      asked.push(new URL(req.url as string, "http://x").searchParams.get("from") as string);
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write(`event: heartbeat\ndata: ${JSON.stringify(beat)}\n\nid: umid:1,a\ndata: {"umid":"a"}\n\n`);
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    stops.push(() => (server.closeAllConnections(), server.close()));
+    const p2p = await P2PServer.listen({
+      port: 0,
+      host: "127.0.0.1",
+      identity: { type: "rsa", publicKey: supernode.pub.pkcs8pem, privateKey: supernode.prv.pkcs8pem },
+      isKnownPeer: async () => true,
+    });
+    stops.push(() => p2p.close());
+    p2p.on("connection", (conn: any) =>
+      conn.handle("feed", async (p: any) => {
+        asked.push(p.from);
+        conn.push("feed", { type: "heartbeat", ...beat });
+        conn.push("feed", { type: "item", cursor: "umid:1,a", item: { umid: "a" } });
+        return { ok: true };
+      })
+    );
+    const overP2P = new P2PUpstream({ host: "127.0.0.1", port: p2p.port, identity, expectedPeerKey: supernode.pub.pkcs8pem });
+    stops.push(() => overP2P.close());
+    for (const up of [new HttpUpstream({ host: "127.0.0.1", port: (server.address() as AddressInfo).port, identity }), overP2P]) {
+      const abort = new AbortController();
+      const got: string[] = [];
+      const heard: any[] = [];
+      const done = up.feed("umid:0,z", async (_c, item) => void got.push(item.umid), abort.signal, (head) => got.push(head), {
+        from: "",
+        heard: (e) => heard.push(e),
+      });
+      await until(() => got.length === 2);
+      abort.abort();
+      await done;
+      expect(got).to.deep.equal(["umid:1,a", "a"]);
+      expect(heard).to.deep.equal([]);
+    }
+    expect(asked).to.deep.equal(["umid:0,z", "umid:0,z"]);
+  });
 });
