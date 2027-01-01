@@ -39,6 +39,7 @@ import { P2PUpstream } from "./p2p-upstream";
 import { Processor } from "./processor";
 import { listDivergences } from "./divergence";
 import { Pruner } from "./pruner";
+import { listRejected, Rejections } from "./rejections";
 import { Submitter } from "./submit";
 import { HybridStore, NodeState, Sources } from "./types";
 import { Upstream } from "./upstream";
@@ -86,6 +87,7 @@ export class HybridNode {
   private address?: { port: number };
   private feed?: FeedManager;
   private pruner?: Pruner;
+  private rejections?: Rejections;
   private setupDoc: any;
   private networkId = "";
   private headSeen = "";
@@ -200,6 +202,16 @@ export class HybridNode {
         ActiveProtocol.Process.dryRunHybrid(entry, store.data as any),
     });
 
+    const rejections = new Rejections({
+      store,
+      sources: () => sources,
+      context: () => this.state.verify,
+      neighbourhood: () => this.setupDoc?.neighbourhood,
+      events,
+    });
+    await rejections.load();
+    this.rejections = rejections;
+
     this.pruner = new Pruner({ store, config, publicPem: identity.publicPem });
 
     // Serve /health from the start: it answers 503 "starting" until ready
@@ -210,9 +222,15 @@ export class HybridNode {
       lookup,
       submitter,
       sources,
+      rejections: () => rejections.summary(),
       admin: {
-        divergences: async (since) =>
-          listDivergences(store, since === undefined ? undefined : isNaN(Number(since)) ? new Date(since) : Number(since)),
+        divergences: async (since, umid) => {
+          const from = since === undefined ? 0 : isNaN(Number(since)) ? Date.parse(since) : Number(since);
+          const own = (await listDivergences(store, from)).filter((d) => umid === undefined || d.umid === umid);
+          return [...own, ...(await listRejected(store, { since: from, umid }))].sort(
+            (a, b) => Date.parse(a.at) - Date.parse(b.at)
+          );
+        },
         prune: async (dryRun) => {
           if (!this.pruner) throw new Error("not started");
           return this.pruner.run({ dryRun });
@@ -279,6 +297,7 @@ export class HybridNode {
       state: this.state,
       apply: (item, from) => orderer.submit(item, from),
       saveCursor: (c) => saveCursor(store, c),
+      rejections,
       onMinVersion: (v) => this.minVersionSeen(v),
       onBuild: (v) => void build.heard(v).catch((e) => ActiveLogger.error(e, "Following the network's build failed")),
       onOutcome: (o) => {
@@ -302,6 +321,7 @@ export class HybridNode {
     }
 
     this.pruner.start();
+    rejections.start();
 
     await this.step("ready", async () => {
       if (!boot.outdated) {
@@ -356,6 +376,7 @@ export class HybridNode {
   public async stop(): Promise<void> {
     this.pruner?.stop();
     await this.feed?.stop();
+    await this.rejections?.stop();
     await this.server?.stop();
     await this.store?.close();
     this.state.ready = false;

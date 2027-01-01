@@ -24,6 +24,7 @@
 import { ActiveLogger } from "@activeledger/activelogger";
 import { ActiveDefinitions } from "@activeledger/activedefinitions";
 import { UpstreamError } from "./http-upstream";
+import { Rejections } from "./rejections";
 import { ApplyOutcome, NodeState } from "./types";
 import { Upstream } from "./upstream";
 
@@ -60,6 +61,8 @@ export interface FeedManagerOptions {
   onMinVersion?: (minVersion: string) => void;
   /** The signed `build` a heartbeat carried (undefined from an older supernode) */
   onBuild?: (build: unknown) => void;
+  /** Takes what the followed supernode refused, apart from the items */
+  rejections?: Pick<Rejections, "cursor" | "heard">;
 }
 
 const defaultSleep = (ms: number, signal: AbortSignal) =>
@@ -182,6 +185,7 @@ export class FeedManager {
     const sleep = this.options.sleep ?? defaultSleep;
     const { min, max } = this.options.backoffMs ?? { min: 1000, max: 30000 };
     let wait = min;
+    const { rejections } = this.options;
 
     while (!signal.aborted) {
       if (this.options.state.reason === "outdated") {
@@ -222,7 +226,8 @@ export class FeedManager {
               this.confirm(head);
               if (minVersion) this.options.onMinVersion?.(minVersion);
               this.options.onBuild?.(build);
-            }
+            },
+            rejections && { from: rejections.cursor(upstream.id), heard: (event) => rejections.heard(upstream, event) }
           );
           if (signal.aborted) return;
           this.mark(upstream, true);

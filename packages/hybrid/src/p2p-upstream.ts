@@ -24,7 +24,7 @@
 import { ActiveDefinitions } from "@activeledger/activedefinitions";
 import { P2PClient, P2PConnection } from "@activeledger/activep2p";
 import { HybridIdentity, UpstreamError } from "./http-upstream";
-import { IBootstrap, Upstream } from "./upstream";
+import { IBootstrap, RejectedFeed, Upstream } from "./upstream";
 import { nodeKeys } from "./verify";
 
 export interface P2PUpstreamOptions {
@@ -100,6 +100,10 @@ export class P2PUpstream implements Upstream {
     }
     const host = opts.host.includes(":") ? `[${opts.host}]` : opts.host;
     this.id = `${host}:${opts.port}:p2p`;
+  }
+
+  public get peerKey(): string | undefined {
+    return this.conn?.peerKey;
   }
 
   /** The supernode's key has been checked: pinned, or by `bootstrap()` */
@@ -275,7 +279,8 @@ export class P2PUpstream implements Upstream {
     cursor: string,
     onItem: (cursor: string, item: ActiveDefinitions.IFeedItem) => Promise<void>,
     signal: AbortSignal,
-    onHeartbeat?: (head: string, time: number, minVersion?: string, build?: unknown) => void
+    onHeartbeat?: (head: string, time: number, minVersion?: string, build?: unknown) => void,
+    rejected?: RejectedFeed
   ): Promise<void> {
     if (signal.aborted) return;
     if (!this.verified) {
@@ -338,13 +343,15 @@ export class P2PUpstream implements Upstream {
               return fail("malformed item", "protocol");
             }
             return queue(() => onItem(m.cursor, m.item));
+          case "rejected":
+            return rejected?.heard(m);
           case "error":
             return fail(String(m.error), m.error === NOT_AUTHORISED ? "refused" : "http");
           // Other types are reserved and skipped
         }
       });
 
-      this.request(c, "feed", { from: cursor }).then(
+      this.request(c, "feed", { from: cursor, ...(rejected ? { rejected: rejected.from } : {}) }).then(
         (r) => r?.ok === true || fail("malformed response", "protocol"),
         (e) => finish(e)
       );

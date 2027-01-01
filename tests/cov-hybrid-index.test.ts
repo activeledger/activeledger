@@ -131,6 +131,14 @@ describe("activehybrid command line (cov)", function () {
       await run(["status", "--json"]);
       expect(JSON.parse(out[0])).to.deep.equal({ ready: true, lagSeconds: 1, cursor: "c" });
     });
+    it("shows what the supernode refused below the state", async () => {
+      reply(200, {
+        ready: true, lagSeconds: 1, cursor: "c",
+        rejected: [{ supernode: "h:1:http", notices: 4, perHour: 2, checked: 3, unchecked: 0, waiting: 1, committed: { signature: 1 }, behind: false }],
+      });
+      expect(await run(["status"])).to.equal(0);
+      expect(out[0].split("\n")[1]).to.equal("h:1:http: refused 4 (2 an hour), checked 3; rejected but committed: signature 1 (look at these)");
+    });
     it("sends the configured token", async () => {
       writeConfig({ token: "tok" });
       await run(["status"]);
@@ -168,6 +176,12 @@ describe("activehybrid command line (cov)", function () {
       expect(await run(["divergences"])).to.equal(0);
       expect(out).to.deep.equal(["2026-01-01T00:00:00Z  state  u1\n2026-01-02T00:00:00Z  umid-doc-mismatch  u2"]);
       expect(seen[0]).to.deep.equal({ method: "GET", url: "/divergences", auth: "Bearer t" });
+    });
+    it("says which supernode refused what the network committed, and passes --umid along", async () => {
+      reply(200, [{ at: "2026-01-01T00:00:00Z", kind: "rejected-but-committed", umid: "u1", class: "contract", supernode: "h:1:http" }]);
+      await run(["divergences", "--umid", "u1"]);
+      expect(out).to.deep.equal(["2026-01-01T00:00:00Z  rejected-but-committed  u1  contract  h:1:http"]);
+      expect(seen[0].url).to.equal("/divergences?umid=u1");
     });
     it("says so when there are none, and passes --since along encoded", async () => {
       reply(200, []);
