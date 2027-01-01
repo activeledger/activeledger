@@ -59,6 +59,7 @@ import {
 } from "./interfaces/process.interface";
 import { Shared } from "./shared";
 import { ReadLock } from "./readlock";
+import { RefusalReason, refusalReason } from "./refusal";
 import { StreamUpdater } from "./streamUpdater";
 import { PermissionsChecker } from "./permissionsChecker";
 import { LedgerEntry } from "@activeledger/activedefinitions/lib/definitions";
@@ -294,6 +295,9 @@ export class Process extends EventEmitter {
 
   /** A commit step has begun to write the streams */
   private wrote = false;
+
+  /** Why this node does not commit it: the first cause, which the error that ends the transaction can replace */
+  public refusalReason?: RefusalReason;
 
   /** The nodes that have said they refused, see settledByRefusals */
   private refusals = new Set<string>();
@@ -1101,6 +1105,7 @@ export class Process extends EventEmitter {
       ActiveTiming.mark(this.entry.$umid, "proto.contractPath");
       this.dataByLabel = StreamUpdater.calledByLabel(this.entry.$tx, this.contractLocation);
     } catch (error) {
+      this.refusalReason ??= "contract";
       // Simple Error Return (Can't use postVote yet due to VM)
       this.entry.$nodes[this.reference].error = `Init Contract Error - ${error.message || error
         }`;
@@ -1759,6 +1764,7 @@ export class Process extends EventEmitter {
       } catch (error) {
         // Do something with the error
         this.nodeResponse.error = "Read Error - " + JSON.stringify(error);
+        this.refusalReason ??= refusalReason(1000, error);
         this.nodeResponse.early = false;
       }
 
@@ -1862,6 +1868,9 @@ export class Process extends EventEmitter {
       ActiveLogger.debug(`postVote entry is missing?`);
       return;
     }
+
+    // A plain text is the contract's own no (handleVoteError)
+    if (error) this.refusalReason ??= refusalReason(typeof error === "string" ? 1000 : error.code, error.reason ?? error);
 
     // Hybrid mode: this node is the whole network. A yes goes straight to
     // commit, a no fails; nothing is signed, broadcast or knocked.
@@ -2089,6 +2098,7 @@ export class Process extends EventEmitter {
     clearTimeout(this.willEmit);
     if (this.failureGiven) return;
     this.failureGiven = true;
+    this.refusalReason ??= refusalReason(data?.status, data?.error);
     this.emit("failed", data);
   }
 
@@ -2435,6 +2445,7 @@ export class Process extends EventEmitter {
           if (earlyCommit && !undeclared && !byLabel) earlyCommit();
           else refusing();
           ActiveLogger.debug(error, "VM Commit Failure");
+          this.refusalReason ??= refusalReason(1301, error);
 
           // The caller only gets a generic message outside debug mode, so the
           // reason has to be in the node log or it is lost

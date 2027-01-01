@@ -250,6 +250,8 @@ interface process {
   refusals?: { [reference: string]: string };
   /** This node's result, once it is in txCounters (a processor can report one transaction more than once) */
   counted?: "committed" | "refused";
+  /** Why it was refused, as the worker gave it. Never sent to another node */
+  reason?: ActiveProtocol.RefusalReason;
   /** What the others said of it, kept only for one that ends unsaved here (see unsaved.ts) */
   heard?: UnsavedState["heard"];
   /** It ended here with an error, see noteUnsaved() */
@@ -2527,7 +2529,10 @@ export class Host extends Home {
           if (!pending.counted && (own?.error || own?.commit === true)) {
             pending.counted = own.error ? "refused" : "committed";
             this.txCounters.note(pending.counted);
-            if (own.error) this.live.refused(m.data.umid, m.data.code);
+            if (own.error) {
+              this.txCounters.noteReason((pending.reason = m.data.reason));
+              this.live.refused(m.data.umid, m.data.code);
+            }
           }
           if (own?.commit === true && !own.error) this.noteCommitted(pending.entry);
           // Under its first id too, on every node that commits it
@@ -2767,6 +2772,7 @@ export class Host extends Home {
       const { unsaved, heard } = held;
       if (!unsaved || unsaved.done || !heard?.saved.size) return;
       unsaved.done = true;
+      if (held.reason === "state") this.txCounters.noteBehind();
       const report = () => {
         const count = this.neighbourhood.count();
         const percent = unsaved.unanimous ? 100 : ActiveOptions.get<any>("consensus", {})?.reached;
@@ -2806,6 +2812,7 @@ export class Host extends Home {
       );
       this.processPending[umid].token = pending.token;
       this.processPending[umid].counted = pending.counted;
+      this.processPending[umid].reason = pending.reason;
       this.processPending[umid].heard = pending.heard;
       this.processPending[umid].unsaved = pending.unsaved;
     }

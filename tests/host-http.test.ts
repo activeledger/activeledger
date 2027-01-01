@@ -1316,6 +1316,13 @@ describe("Host HTTP listener (Activeledger)", () => {
         // How a processor reports a transaction this node refused. Updaters already installed roll back on `failed`
         expect(counted("m-c2", { me: { vote: false, commit: false, error: "Vote Failure" } })).to.deep.equal([0, 1, 0]);
         expect(counted("m-c3", { me: { vote: true, commit: false, error: "Failed Commit Transaction" } })).to.deep.equal([0, 1, 0]);
+        // Why, when the worker says; the counts above are as without it
+        const reasons = () => host.txCounters.summary().reasons.sinceStart;
+        const { state, other } = reasons();
+        addPending("m-c6", { $origin: "elsewhere" });
+        for (let i = 0; i < 2; i++) message(children[0], { type: "commited", data: { umid: "m-c6", reason: "state", nodes: { me: { vote: false, commit: false, error: "Input Stream Position Incorrect" } } } });
+        expect(counted("m-c7", { me: { vote: false, commit: false, error: "x" } })).to.deep.equal([0, 1, 0]);
+        expect([reasons().state - state, reasons().other - other]).to.deep.equal([1, 1]);
         // Another node's error is not this node's result
         expect(counted("m-c4", { me: { vote: true, commit: true }, other: { vote: false, commit: false, error: "x" } })).to.deep.equal([1, 0, 0]);
         // Voted, with no result yet

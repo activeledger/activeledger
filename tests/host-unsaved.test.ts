@@ -132,6 +132,29 @@ describe("Host record of a transaction not saved here (Activenetwork)", () => {
     expect(asked).to.deep.equal(["u:umid"]);
   });
 
+  it("counts one refused for the state of its streams that another node committed, once, also when a repair stored it", async () => {
+    const host = makeHost();
+    const behind = () => host.txCounters.summary().reasons.sinceStart.behind;
+    for (const [umid, reason, count] of [["u", "state", 1], ["v", "state", 2], ["w", "contract", 2]] as const) {
+      await hear(host, umid, { a: yes }, { $tx: { $namespace: "n", $contract: "c", $i: {}, $o: {} } });
+      host.processPending[umid].reason = reason;
+      end(host, umid, no("Input Stream Position Incorrect"), { a: yes });
+      host.keepVoteOnly(umid);
+      if (umid === "v") stored.add("v:umid");
+      await hear(host, umid, { b: saved });
+      await hear(host, umid, { c: saved });
+      await wait();
+      expect(behind(), umid).to.equal(count);
+    }
+    expect(missed(host)).to.equal(2);
+    // One that no other node committed
+    await hear(host, "x", { a: yes }, { $tx: { $namespace: "n", $contract: "c", $i: {}, $o: {} } });
+    host.processPending.x.reason = "state";
+    end(host, "x", no("Stream(s) not found"), { a: no("Stream(s) not found") });
+    await wait();
+    expect(behind()).to.equal(2);
+  });
+
   it("logs nothing when a repair stored it before the commit was heard", async () => {
     const host = makeHost();
     await hear(host, "u", { a: yes });
