@@ -365,10 +365,12 @@ const countDown = () => {
   if (!waits.length || $("tabs").hidden) return;
   approvalsTimer = setTimeout(() => (Math.min(...waits) <= 1 ? refreshApprovals().catch(() => {}) : countDown()), 1000);
 };
+/** A count on a button; the label says what it counts */
 const showCount = (id, n, what) => {
   $(id).hidden = !n;
   $(id).textContent = n || "";
   $(id).title = n ? `${n} ${what}` : "";
+  $(id).setAttribute("aria-label", $(id).title);
 };
 const refreshApprovals = async () => {
   const session = pageSession;
@@ -386,9 +388,11 @@ const refreshApprovals = async () => {
   if (!approvalsSaid && !open.length) $("approvals-msg").textContent = "";
   $("approvals-card").hidden = !open.length && !testable && !$("approvals-msg").textContent;
   showCount("approvals-count", open.length, "waiting under Approvals");
-  showCount("menu-count", open.length, "waiting for approval or ready to run");
-  // Those Network shows too; the others are only under Approvals on Status
-  showCount("network-count", hasRole("config") ? open.filter((a) => a.action === "config.change").length : 0, "waiting under Changes");
+  // Those Network shows too, and so Menu, which holds it; the others are only under Approvals on Status
+  const changes = hasRole("config") ? open.filter((a) => a.action === "config.change").length : 0;
+  const waiting = `config ${changes === 1 ? "change" : "changes"} waiting`;
+  showCount("network-count", changes, waiting);
+  showCount("menu-count", changes, `${waiting} on Network`);
   $("approvals-test").hidden = !testable;
   redraw("approvals", open.length
     ? open.map((a) => {

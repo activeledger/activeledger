@@ -554,23 +554,31 @@ describe("Dashboard layout and messages", () => {
       expect(html.indexOf('id="audit-warn"')).to.be.lessThan(html.indexOf('<section id="login"'));
     });
 
-    it("counts the open approvals on the Status tab and on Menu, those of a config change on Network too, and shows no empty card", async () => {
+    it("counts the open approvals on the Status tab, and on Menu only what it holds: the config changes counted on Network", async () => {
       const code = fs.readFileSync(path.join(UI, "login.js"), "utf8");
       const { ctx, els } = run("audithead.js", { window: {}, location: { hash: "" }, history: {}, signedGet: async () => ({ status: 200, body: { actions: [], approvals: ctx.list } }), ownersApprovals: () => undefined, sessionMode: true, nbRefresh: async () => undefined, nb: {}, authInfo: undefined });
       vm.runInContext(code + ";Object.assign(globalThis, { refreshApprovals, setRoles: (roles) => (authInfo = { session: { roles } }) });", ctx);
+      const labels: Record<string, string> = {};
+      for (const id of ["approvals-count", "menu-count", "network-count"]) ctx.$(id).setAttribute = (k: string, v: string) => (labels[`${id} ${k}`] = v);
       const counts = () => ["approvals-count", "menu-count", "network-count"].map((id) => (els[id].hidden ? null : els[id].textContent));
       const a = (id: string, state: string) => ({ id, state, action: "owner.invite", target: "x", owners: [], needed: 1, people: 0, applyAfter: "2020-01-01T00:00:00Z", expiresAt: "2030-01-01T00:00:00Z" });
       ctx.list = [a("1", "pending"), a("2", "approved"), a("3", "used")];
       await ctx.refreshApprovals();
       expect([els["approvals-count"].hidden, els["approvals-count"].textContent, els["approvals-card"].hidden]).to.deep.equal([false, 2, false]);
-      expect(counts()).to.deep.equal([2, 2, null]);
+      expect(counts()).to.deep.equal([2, null, null]);
       ctx.list = [a("1", "pending"), { ...a("2", "approved"), action: "config.change" }];
       await ctx.refreshApprovals();
       // Without the config role Network does not show the change
-      expect(counts()).to.deep.equal([2, 2, null]);
+      expect(counts()).to.deep.equal([2, null, null]);
       ctx.setRoles(["read", "config"]);
       await ctx.refreshApprovals();
-      expect(counts()).to.deep.equal([2, 2, 1]);
+      expect(counts()).to.deep.equal([2, 1, 1]);
+      // Each says what it counts, as part of its button's name
+      expect(labels).to.include({ "approvals-count aria-label": "2 waiting under Approvals", "menu-count aria-label": "1 config change waiting on Network", "network-count aria-label": "1 config change waiting" });
+      expect(html.match(/<span class="badge" role="img" id="[\w-]+-count" hidden>/g)).to.have.length(3);
+      ctx.list = [{ ...a("1", "pending"), action: "config.change" }, { ...a("2", "approved"), action: "config.change" }];
+      await ctx.refreshApprovals();
+      expect([counts(), labels["menu-count aria-label"]]).to.deep.equal([[2, 2, 2], "2 config changes waiting on Network"]);
       ctx.list = [];
       await ctx.refreshApprovals();
       expect(counts()).to.deep.equal([null, null, null]);
