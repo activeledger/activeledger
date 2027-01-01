@@ -360,8 +360,9 @@ their age. Each new one raises a `tx.rejected` event.
 A transaction nobody committed is counted and not judged. At most 2 are checked
 each second and 2,000 wait to be; past that the oldest are not checked, and
 counted as such. One that cannot be checked because supernodes do not answer
-is asked about again later. One that some nodes committed, without enough of
-them agreeing after five tries, is counted under `no agreement`. A transaction
+is asked about again later, as long as their answers could complete a quorum.
+One that some nodes committed, without enough of them agreeing after five
+tries, is counted under `no agreement`. A transaction
 is kept and counted once for each supernode, however often the supernode names
 it. For reasons other than `contract` and `signature` the hybrid remembers that
 for 7 days; a supernode resends only what came in the seconds before a break.
@@ -424,11 +425,12 @@ Waiting transactions do not change the status code of `/health`. Check
 The hybrid asks about one transaction at a time, at most 5 each second, and
 2,000 wait to be. One that is not confirmed is asked about again after 10
 seconds, then less and less often up to every 10 minutes: 5 times when no other
-supernode has it, 12 when some have, and for about a day while supernodes do not
-answer. Each of the three is counted apart. Then `activehybrid divergences` lists it as `adopted-unresolved` with
-the reason. The attestation of the supernode itself
-does not count, as for [what it refused](#what-its-supernode-refused), so on a
-network where `consensus.reached` needs every node none can be confirmed.
+supernode has it, 12 when some have, and for about a day while supernodes whose
+answers could complete a quorum do not answer. Each of the three is counted
+apart. Then `activehybrid divergences` lists it as `adopted-unresolved` with the
+reason. The attestation of the supernode itself does not count, as for
+[what it refused](#what-its-supernode-refused), so on a network where
+`consensus.reached` needs every node none can be confirmed.
 
 The hybrid resumes where it was after a restart. The first time it follows a
 supernode it starts 10 minutes before its place in the feed.
@@ -437,14 +439,18 @@ A supernode names a transaction by the row it writes in its index, once that row
 is 10 seconds old. A row its store took longer than that to write can come after
 later ones were read, and is then not named. While its own attestations are off
 (`activeledger hybrid status` says so) it names none, as the rows of its own
-commits look the same then; it carries on from there once they are on.
+commits look the same then; it carries on from there once they are on. The
+commits made in between are then named too, and can end as
+`adopted-unresolved`, as no node attests them.
 
 A hybrid that comes back to a supernode after a long time has it read its index
 from where that hybrid was: up to 1,000 rows every half second, so about 8
 minutes for a million transactions, for each such hybrid.
 
 A supernode at 5.28.0 or earlier names none, and its feed waits about two
-minutes at each such transaction.
+minutes at each such transaction. When such a transaction is its newest, the
+hybrid does not reach the head it gives, and those still waiting from another
+supernode stay so until the next commit.
 
 ## SPI between hybrids
 
