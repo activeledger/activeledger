@@ -875,7 +875,7 @@ describe("Dashboard layout and messages", () => {
 
     /** The Explorer open on a list of transactions, where each read of rows waits until the test answers it */
     const waiting = async () => {
-      const reads: { path: string; answer: (ids: string[]) => Promise<void> }[] = [];
+      const reads: { path: string; answer: (ids: string[], status?: number) => Promise<void> }[] = [];
       const opens: any[] = [];
       let hold = false;
       const { ctx, els } = views({
@@ -883,7 +883,7 @@ describe("Dashboard layout and messages", () => {
         signedGet: (p: string) => {
           if (p === "/o/db/_all_dbs") return hold ? new Promise((r) => opens.push(r)) : Promise.resolve({ status: 200, body: ["ledger", "events"] });
           if (p === "/o/config") return Promise.resolve({ status: 200, body: { store: { databases: ["ledger"], events: "events" } } });
-          return new Promise((r) => reads.push({ path: decodeURIComponent(p), answer: async (ids) => (r({ status: 200, body: { rows: ids.map((id) => ({ id, doc: { _id: id } })) } }), void (await new Promise((done) => setTimeout(done, 0)))) }));
+          return new Promise((r) => reads.push({ path: decodeURIComponent(p), answer: async (ids, status = 200) => (r({ status, body: { rows: ids.map((id) => ({ id, doc: { _id: id } })) } }), void (await new Promise((done) => setTimeout(done, 0)))) }));
         },
       });
       const js = (code: string) => vm.runInContext(code, ctx);
@@ -924,6 +924,19 @@ describe("Dashboard layout and messages", () => {
       expect(js("ex.rowsDb")).to.equal("events");
       js("exPage(1)");
       expect(js("ex.page")).to.equal(0);
+    });
+
+    it("leaves Previous to go back with when the next page cannot be read", async () => {
+      const { js, els, reads } = await waiting();
+      const ids = Array.from({ length: 51 }, (_, i) => `umid:${1798675200000 + i},x`);
+      await reads.pop()!.answer(ids);
+      js("exPage(1)");
+      await reads.pop()!.answer([], 502);
+      expect(els["ex-rows"].innerHTML).to.include('class="bad"');
+      expect([els["ex-prev"].disabled, els["ex-next"].disabled]).to.deep.equal([false, true]);
+      js("exPage(-1)");
+      await reads.pop()!.answer(ids);
+      expect([js("ex.page"), els["ex-prev"].disabled, els["ex-next"].disabled]).to.deep.equal([0, true, false]);
     });
 
     it("keeps the database chosen when the list of databases is answered a second time", async () => {

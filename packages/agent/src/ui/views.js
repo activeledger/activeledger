@@ -378,7 +378,9 @@ async function exLoad() {
   if (session !== pageSession || asked !== ex.asked) return;
   if (r.status !== 200) {
     $("ex-rows").innerHTML = `<tr><td colspan="3" class="bad">${esc(readError(r))}</td></tr>`;
-    $("ex-prev").disabled = $("ex-next").disabled = true;
+    // Back to the page before is still there
+    $("ex-prev").disabled = ex.page === 0;
+    $("ex-next").disabled = true;
     return;
   }
   let rows = (r.body.rows || []).map((x) => ({ id: x._id ?? x.id, doc: x._id ? x : x.doc }));
