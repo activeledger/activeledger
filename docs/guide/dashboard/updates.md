@@ -26,12 +26,12 @@ The catalog is one JSON file with the releases on offer, and one Ed25519 signatu
   "sequence": 2,
   "issuedAt": "2026-12-21T09:00:00Z",
   "expiresAt": "2026-12-28T09:00:00Z",
-  "revoked": [{ "component": "engine", "version": "5.14.0" }],
+  "revoked": [{ "component": "engine", "version": "5.16.0" }],
   "entries": [
     {
       "component": "engine",
       "kind": "npm-package",
-      "version": "5.14.1",
+      "version": "5.17.0",
       "target": "linux-x64-node24",
       "integrity": "sha512-<base64 of the tarball's sha512, from npm>",
       "shrinkwrap": "<sha256 hex of the npm-shrinkwrap.json inside the tarball>",
@@ -90,8 +90,8 @@ activeupdate catalog-verify --catalog catalog.json --signers signers.json --thre
 For an npm component, get the two values for each entry from the packed release:
 
 ```bash
-npm view @activeledger/activeledger@5.14.1 dist.integrity
-tar -xzOf activeledger-5.14.1.tgz package/npm-shrinkwrap.json | sha256sum
+npm view @activeledger/activeledger@5.17.0 dist.integrity
+tar -xzOf activeledger-5.17.0.tgz package/npm-shrinkwrap.json | sha256sum
 ```
 
 ## Install the updater
@@ -138,7 +138,7 @@ Replace every value in angle brackets. Every key not listed has the default show
     "url": "https://releases.example/catalog.json",
     "signers": [{ "id": "r1", "pemFile": "signer-r1.pub" }],
     "threshold": 1,
-    "minVersions": { "engine": "5.14.0", "agent": "5.14.0" }
+    "minVersions": { "engine": "5.16.0", "agent": "5.16.0" }
   },
   "approvals": {
     "passkeys": "/var/lib/activeledger/agent-share/passkeys.json",

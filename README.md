@@ -209,7 +209,7 @@ Limits, plainly:
   there is nothing for macOS yet.
 - The local-CA install steps for iPad, iPhone, Android, macOS and Windows are written but untested; HTTPS was tested
   with OpenSSL, Node and Chromium on Linux.
-- The passkey sign-in code has had one independent review, but no outside security review. Until it has, keep the page on a private
+- The passkey sign-in code has had one independent review, but no outside security review. Until it has had one, keep the page on a private
   network or behind an SSH tunnel, with `allowFrom` set, and not on a public address.
 - A phone's passkey prompt does not show what is being approved: check the component, version and hash in the page.
 - Health checks after an update read the engine's JSON log lines, which are opt-in (`log.format` `"json"`).

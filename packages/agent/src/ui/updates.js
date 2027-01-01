@@ -207,7 +207,7 @@ const updateFlow = async (component, action, link) => {
   }
   const wait = Date.parse(approval.applyAfter) - Date.now();
   if (wait > 0) {
-    $("up-msg").textContent = `Owners with the approve role can cancel until ${stamp(approval.applyAfter)} (the updater may hold its own cancel window longer). Then use Run now under Approvals on the Status tab.`;
+    $("up-msg").textContent = `Owners with the approve or update role can cancel until ${stamp(approval.applyAfter)} (the updater may hold its own cancel window longer). Then use Run now under Approvals on the Status tab.`;
     return;
   }
   const s = await postJson("/o/updates/start", { id: approval.id });
