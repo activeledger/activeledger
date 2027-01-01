@@ -479,6 +479,38 @@ describe("Hybrid processor", function () {
       expect(events.map((e) => e.type)).to.deep.equal(["tx.failed", "divergence"]);
     });
 
+    it("leaves the streams held here in place", async () => {
+      const { signed } = committedItem(2);
+      for (const doc of Object.values(signed)) await store.data.bulkDocs([clone(doc)], { new_edits: true, force_rev: doc._rev });
+      supernodes = [new FakeUpstream("sn1", [BEFORE_STATE, BEFORE_META])];
+      const { item } = failedItem();
+      const out = await processor.apply(item, from());
+      expect(await get(S)).to.deep.equal(signed[S]);
+      expect(await get(`${S}:stream`)).to.deep.equal(signed[`${S}:stream`]);
+      expect(out.action).to.equal("dropped");
+      expect(out.retry).to.equal(true);
+      expect(executions).to.have.length(0);
+    });
+
+    it("takes a contract's data document for new only when it is not held here", async () => {
+      const revs = { $i: REVS.$i, $o: { "pay:data": "0-context:0-none" } };
+      const make = () => {
+        const { item, umid } = failedItem();
+        return { ...item, $revs: revs, nodes: votes(umid, revs, 1, 2) };
+      };
+      execute = async () => result({ vote: false, committed: false });
+      expect((await processor.apply(make(), from())).action).to.equal("recorded");
+      expect(executions).to.have.length(1);
+
+      const held = { _id: "pay:data", _rev: "2-ddd", data: { runs: 2 } };
+      await store.data.bulkDocs([clone(held)], { new_edits: false });
+      const out = await processor.apply(make(), from());
+      expect(out.action).to.equal("dropped");
+      expect(out.reasons.join()).to.contain("pay:data");
+      expect(executions).to.have.length(1);
+      expect(await get("pay:data")).to.deep.equal(held);
+    });
+
     it("writes nothing for a supernode-dependent pass", async () => {
       const { item } = failedItem();
       execute = async () => result({ supernodeDependent: true });

@@ -100,6 +100,8 @@ interface Want {
   sha256?: string;
   /** sha256 of the `:stream` meta, from the signed revsOut */
   metaSha256?: string;
+  /** A copy held here stays, unless it is at an earlier position */
+  keepHeld?: boolean;
 }
 
 /**
@@ -133,8 +135,22 @@ export class SourceLookup implements StreamLookup {
     return true;
   }
 
+  /** The copy held here stays, rather than being replaced by these revisions */
+  private async stays(w: Want, state?: string, meta?: string): Promise<boolean> {
+    // Every transaction of a contract writes its one data document, so an
+    // older revision never replaces the one held
+    if (w.id.endsWith(":data") && !w.keepHeld) return !!state && heldNewer(this.db, { _id: w.id, _rev: state });
+    if (!w.keepHeld) return false;
+    for (const [id, rev] of [[w.id, state], [`${w.id}:stream`, meta]] as const) {
+      const held = rev ? await readDoc(this.db, id) : undefined;
+      if (held && held._rev !== rev && revPosition(held._rev) >= revPosition(rev as string)) return true;
+    }
+    return false;
+  }
+
   public async ensure(
-    wanted: { id: string; rev?: string; sha256?: string; metaSha256?: string }[]
+    wanted: { id: string; rev?: string; sha256?: string; metaSha256?: string }[],
+    options: { keepHeld?: boolean } = {}
   ): Promise<{ missing: string[] }> {
     const need: Want[] = [];
     const missing: string[] = [];
@@ -142,22 +158,19 @@ export class SourceLookup implements StreamLookup {
     for (const w of wanted) {
       if (!w || typeof w.id !== "string" || seen.has(w.id)) continue;
       seen.add(w.id);
-      const want: Want = { id: w.id, ...splitRev(w.rev), sha256: w.sha256, metaSha256: w.metaSha256 };
+      const want: Want = { id: w.id, ...splitRev(w.rev), sha256: w.sha256, metaSha256: w.metaSha256, keepHeld: options.keepHeld };
       if (w.id.endsWith(":data")) {
         // A contract's data document has no meta: $revs names a fixed
         // "0-context" in its place
         want.meta = undefined;
-        // Every transaction of the contract writes this one document, so an
-        // older revision never replaces the one held
-        const local = want.state ? await readDoc(this.db, w.id) : undefined;
-        if (local && revPosition(local._rev) > revPosition(want.state as string)) {
-          missing.push(w.id);
-          continue;
-        }
+      }
+      if (await this.stays(want, want.state, want.meta)) {
+        missing.push(w.id);
+        continue;
       }
       if (!(await this.held(want))) need.push(want);
     }
-    if (!need.length) return { missing };
+    if (!need.length || (options.keepHeld && missing.length)) return { missing };
 
     const { peers, supernodes } = this.sources();
     let remaining = need;
@@ -219,7 +232,7 @@ export class SourceLookup implements StreamLookup {
         continue;
       }
       // It may have been refreshed while the source was answering
-      if (w.id.endsWith(":data") && (await heldNewer(this.db, state))) {
+      if (await this.stays(w, state._rev, meta?._rev)) {
         left.push(w);
         continue;
       }

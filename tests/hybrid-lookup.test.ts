@@ -216,6 +216,91 @@ describe("Hybrid lookup", () => {
     });
   });
 
+  describe("with keepHeld", () => {
+    const older = [{ _id: "st", _rev: "5-net", value: 5 }, { _id: "st:stream", _rev: "2-meta", umid: "u5", name: "st" }];
+    const want = [{ id: "st", rev: "2-meta:5-net" }];
+
+    it("keeps a stream held at a later revision, and asks nobody", async () => {
+      await store.data.bulkDocs([clone(state), clone(meta)], { new_edits: false });
+      const r = await lookup([], [new FakeUpstream("sn1", older, log)]).ensure(want, { keepHeld: true });
+      expect(r.missing).to.deep.equal(["st"]);
+      expect(log).to.deep.equal([]);
+      expect(await get("st")).to.deep.equal(state);
+      expect(await get("st:stream")).to.deep.equal(meta);
+    });
+
+    it("keeps a later :stream meta when the state is at the named revision", async () => {
+      await store.data.bulkDocs([clone(older[0]), clone(meta)], { new_edits: false });
+      const r = await lookup([], [new FakeUpstream("sn1", older, log)]).ensure(want, { keepHeld: true });
+      expect(r.missing).to.deep.equal(["st"]);
+      expect(await get("st:stream")).to.deep.equal(meta);
+    });
+
+    it("keeps a stream that was refreshed while an older copy was on its way", async () => {
+      const slow = new FakeUpstream("sn1", older, log);
+      const serve = slow.streams.bind(slow);
+      slow.streams = async (reqs) => {
+        await store.data.bulkDocs([clone(state), clone(meta)], { new_edits: false });
+        return serve(reqs);
+      };
+      expect((await lookup([], [slow]).ensure(want, { keepHeld: true })).missing).to.deep.equal(["st"]);
+      expect(await get("st")).to.deep.equal(state);
+      expect(await get("st:stream")).to.deep.equal(meta);
+    });
+
+    it("keeps a state at the same position with another revision", async () => {
+      const own = { ...older[0], _rev: "5-own", value: 50 };
+      await store.data.bulkDocs([clone(own), clone(older[1])], { new_edits: false });
+      const sn = new FakeUpstream("sn1", older, log);
+      expect((await lookup([], [sn]).ensure(want, { keepHeld: true })).missing).to.deep.equal(["st"]);
+      expect(await get("st")).to.deep.equal(own);
+      // Without it the named revision is taken
+      expect((await lookup([], [sn]).ensure(want)).missing).to.deep.equal([]);
+      expect(await get("st")).to.deep.equal(older[0]);
+    });
+
+    it("keeps a :stream meta at the same position with another revision", async () => {
+      const own = { ...older[1], _rev: "2-own", name: "own" };
+      await store.data.bulkDocs([clone(older[0]), clone(own)], { new_edits: false });
+      const sn = new FakeUpstream("sn1", older, log);
+      expect((await lookup([], [sn]).ensure(want, { keepHeld: true })).missing).to.deep.equal(["st"]);
+      expect(await get("st:stream")).to.deep.equal(own);
+      expect((await lookup([], [sn]).ensure(want)).missing).to.deep.equal([]);
+      expect(await get("st:stream")).to.deep.equal(older[1]);
+    });
+
+    it("keeps a contract's data document at the same position with another revision", async () => {
+      const own = { _id: "c:data", _rev: "3-own", data: { runs: 30 } };
+      const net = { _id: "c:data", _rev: "3-net", data: { runs: 3 } };
+      await store.data.bulkDocs([clone(own)], { new_edits: false });
+      const sn = new FakeUpstream("sn1", [net], log);
+      const wanted = [{ id: "c:data", rev: "0-context:3-net" }];
+      expect((await lookup([], [sn]).ensure(wanted, { keepHeld: true })).missing).to.deep.equal(["c:data"]);
+      expect(await get("c:data")).to.deep.equal(own);
+      expect((await lookup([], [sn]).ensure(wanted)).missing).to.deep.equal([]);
+      expect(await get("c:data")).to.deep.equal(net);
+    });
+
+    it("fetches nothing when one of the streams stays as it is", async () => {
+      await store.data.bulkDocs([clone(state), clone(meta)], { new_edits: false });
+      const sn = new FakeUpstream("sn1", [{ _id: "other", _rev: "1-o" }], log);
+      const r = await lookup([], [sn]).ensure([{ id: "other", rev: "1-o" }, ...want], { keepHeld: true });
+      expect(r.missing).to.deep.equal(["st"]);
+      expect(log).to.deep.equal([]);
+      expect(await get("other")).to.equal(undefined);
+    });
+
+    it("still fetches a stream that is unknown or behind", async () => {
+      const sn = new FakeUpstream("sn1", [state, meta], log);
+      expect((await lookup([], [sn]).ensure([{ id: "st", rev: "3-meta:7-net" }], { keepHeld: true })).missing).to.deep.equal([]);
+      expect(await get("st")).to.deep.equal(state);
+      const next = [{ ...state, _rev: "8-net" }, { ...meta, _rev: "4-meta" }];
+      const r = await lookup([], [new FakeUpstream("sn1", next, log)]).ensure([{ id: "st", rev: "4-meta:8-net" }], { keepHeld: true });
+      expect(r.missing).to.deep.equal([]);
+      expect((await get("st"))._rev).to.equal("8-net");
+    });
+  });
+
   it("refreshes to the tip from supernodes only and never moves a stream backwards", async () => {
     await store.data.bulkDocs([{ _id: "ahead", _rev: "9-local" }], { new_edits: false });
     const r = await lookup(
