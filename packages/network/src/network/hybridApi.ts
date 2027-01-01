@@ -25,6 +25,7 @@ import { ActiveCrypto } from "@activeledger/activecrypto";
 import { ActiveDefinitions } from "@activeledger/activedefinitions";
 import { ActiveLogger } from "@activeledger/activelogger";
 import { ActiveOptions } from "@activeledger/activeoptions";
+import { AdoptedRows } from "./adoptedRows";
 import { readOrFail } from "./readOrFail";
 import { RejectedNotices } from "./rejectedNotices";
 
@@ -143,6 +144,11 @@ export class HybridApi {
   private used = new Map<string, number>();
 
   constructor(private deps: HybridApiDeps) {}
+
+  /** What this node took from other nodes, for a feed that asks, after `from` */
+  public adopted(from: string): AdoptedRows {
+    return new AdoptedRows(this.deps.events, cursorSuffix(from), this.deps.now);
+  }
 
   /** What this node refused; undefined where notices are not kept */
   public get rejected(): RejectedNotices | undefined {

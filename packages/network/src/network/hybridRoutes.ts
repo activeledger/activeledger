@@ -26,6 +26,7 @@ import { ActiveLogger } from "@activeledger/activelogger";
 import { ActiveCrypto } from "@activeledger/activecrypto";
 import { ActiveDefinitions } from "@activeledger/activedefinitions";
 import { HybridApi } from "./hybridApi";
+import { AdoptedRows } from "./adoptedRows";
 import { RejectedReader } from "./rejectedNotices";
 
 /** How often a feed polls for new items, and how often it sends a heartbeat */
@@ -43,6 +44,7 @@ export type FeedEvent =
   | { type: "item"; cursor: string; item: any }
   | { type: "heartbeat"; head: string; time: number; minVersion?: string; build?: ActiveDefinitions.IBuildStatement }
   | { type: "rejected"; cursor: string; rejected: ActiveDefinitions.IRejectedNotice[] }
+  | { type: "adopted"; cursor: string; adopted: string[]; more?: true }
   | { type: "error"; error: string };
 
 /** Server-Sent Events text for one feed event */
@@ -53,6 +55,8 @@ export const toSse = (e: FeedEvent): string =>
     ? `event: heartbeat\ndata: ${JSON.stringify({ head: e.head, time: e.time, minVersion: e.minVersion, build: e.build })}\n\n`
     : e.type === "rejected"
     ? `event: rejected\ndata: ${JSON.stringify({ cursor: e.cursor, rejected: e.rejected })}\n\n`
+    : e.type === "adopted"
+    ? `event: adopted\ndata: ${JSON.stringify({ cursor: e.cursor, adopted: e.adopted, more: e.more })}\n\n`
     : `event: error\ndata: ${JSON.stringify({ error: e.error })}\n\n`;
 
 export interface FeedClient {
@@ -95,18 +99,22 @@ export class FeedSession {
      * Where the client got to in what this node refused ("" from the start).
      * Undefined: it did not ask, and is not sent any.
      */
-    private rejectedFrom?: string
+    private rejectedFrom?: string,
+    /** The same for what this node took from other nodes */
+    private adoptedFrom?: string
   ) {
     this.cursor = from;
   }
 
   private rejected?: RejectedReader;
+  private adopted?: AdoptedRows;
 
   /** Send the first heartbeat and begin polling */
   public async start(): Promise<void> {
     if (this.rejectedFrom !== undefined && !this.stopped) {
       this.rejected = this.api.rejected?.open(this.rejectedFrom);
     }
+    if (this.adoptedFrom !== undefined) this.adopted = this.api.adopted(this.adoptedFrom);
     await this.beat();
     // beat() stops the session (unauthorised key, failed write); a stopped
     // session must not schedule a poll timer nothing would ever clear
@@ -147,6 +155,10 @@ export class FeedSession {
         }
         if (items.length < 50) break;
       }
+      // After the items, and only while nothing waits for the client
+      const adopted = this.ready() ? await this.adopted?.next() : undefined;
+      if (this.stopped) return;
+      if (adopted && !this.write({ type: "adopted", ...adopted })) return this.stop();
       if (this.now() - this.lastBeat >= this.heartbeatMs) await this.beat();
     } catch (e) {
       ActiveLogger.error(e, "Hybrid feed failed");
@@ -385,7 +397,8 @@ export const registerHybridRoutes = (
         client.cursor = cursor;
       },
       () => pending === 0,
-      query.get("rejected") ?? undefined
+      query.get("rejected") ?? undefined,
+      query.get("adopted") ?? undefined
     );
     closers.set(client, () => session.stop());
     client.close = () => {
