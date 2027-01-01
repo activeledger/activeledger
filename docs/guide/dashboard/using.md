@@ -188,6 +188,10 @@ Each volatile read is written to the audit log as `volatile.read`. A contract's 
 
 ## On a tablet or phone
 
-The page is built for touch. Below 900 pixels wide the tab bar moves to the bottom of the screen. Tables stack their rows on a narrow screen instead of scrolling sideways. The **⋮** menu at the top right, on every screen, has the **Auto**, **Light** and **Dark** switch, who is signed in, and **Sign out**. *From the release after 5.25.0* the lists of the config on **Network** start closed on a phone: press a heading to open one.
+The page is built for touch. Below 900 pixels wide the tab bar moves to the bottom of the screen. Tables stack their rows on a narrow screen instead of scrolling sideways. The **⋮** menu at the top right has the **Auto**, **Light** and **Dark** switch, who is signed in, and **Sign out**. *From the release after 5.25.0* the lists of the config on **Network** start closed on a phone: press a heading to open one.
+
+*From the release after 5.27.0*, on a phone the bar has **Status**, **Graphs**, **Live** and **Menu**. **Menu** opens the other tabs, and what the **⋮** menu holds on a wider screen. It is marked as the open one while you are on a tab it holds, and shows how many config changes wait on **Network**, to owners with the `config` role. **Status** shows how many changes of every kind wait, as on a wider screen: they are listed there under **Approvals**. **Close**, a tap beside the menu or Escape closes it. A screen up to 700 pixels wide is a phone here, and so is one up to 960 wide and 500 high, a phone on its side.
+
+![The menu on a phone, dark theme, with test data](../assets/dashboard/menu-phone-dark.png)
 
 To use it from a tablet over an SSH tunnel (the only way in 5.14.0) you need an SSH client that can forward a port, or one of the tunnel apps for your device. The browser must be able to make an Ed25519 key, which every current browser can on `localhost` or over HTTPS. From 5.15.0 a tablet can sign in with a passkey over HTTPS instead: see [Sign-in and approvals](signin.md) and [Reaching it from another device](remote.md).

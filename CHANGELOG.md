@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Changed
+- **On a phone, the dashboard's bar has four buttons: Status, Graphs, Live and Menu.** **Menu** opens from the right with
+  Explorer, Network, Updates and Owners, the theme and **Sign out**, in place of the ⋮ menu. It shows how many
+  config changes wait on Network, to owners with the Config role; **Status** shows all that wait for approval. A tablet
+  and a desktop are as before.
+
+### Fixed
+- **The test suite leaves no folders in the temp folder**, also when one test file is run alone. What a killed run leaves
+  is removed by a run some hours later. The live network checks keep their nodes' folders only when they fail.
+
 ## [5.27.0] - 2027-01-01
 
 ### Changed

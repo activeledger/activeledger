@@ -10,7 +10,6 @@
 
 import * as path from "path";
 import * as fs from "fs";
-import * as os from "os";
 import { spawn } from "child_process";
 import { NetworkHarness } from "./harness";
 import { requestJson, storageGet, storageDelete } from "./http";
@@ -128,7 +127,7 @@ async function main(): Promise<boolean> {
     // ---- 4: a umid in the middle of a stream's history that most nodes lost ----------
     report.phase("Restore: a stream's history has a umid only one node still holds");
     const sourceV2 = fs.readFileSync(path.join(__dirname, "contracts", "returner-contract.ts"), "utf8").replace('via: "returner-contract"', 'via: "returner-contract-v2"');
-    const sourceV2Path = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "activeledger-restore-v2-")), "returner-contract.ts");
+    const sourceV2Path = path.join(harness.root, "returner-contract.ts");
     fs.writeFileSync(sourceV2Path, sourceV2);
     const deployUmid = (await storageGet(origin.storageUrl, streamId))?.contract?.["0.0.1"]?.umid;
     await updateContract(origin.baseUrl, identity, NAMESPACE, streamId, CONTRACT_NAME, sourceV2Path, "0.0.2");

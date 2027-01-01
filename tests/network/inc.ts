@@ -68,6 +68,7 @@ async function main(): Promise<boolean> {
     check(false, `scenario failed: ${(error as Error).message}`);
   } finally {
     await harness.stop().catch(() => undefined);
+    harness.cleanupIfPassed();
   }
   report.record("inter node comms" + (quiet ? " (quiet replies)" : ""), passed, 0);
   report.summary();

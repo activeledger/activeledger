@@ -87,7 +87,7 @@ From the dashboard: **Change** on the owner on the **Owners** tab, then **Remove
 | Ends at once | when its owner or passkey is removed, or on **Sign out** |
 | Agent restarts | everyone is signed out |
 
-**Sign out** is in the **⋮** menu. *From the release after 5.25.0* it clears the page first. When the agent does not confirm that the session is ended, the page says so: press **Refresh** to ask again.
+**Sign out** is in the **⋮** menu, and on a phone under **Menu** from the release after 5.27.0. *From the release after 5.25.0* it clears the page first. When the agent does not confirm that the session is ended, the page says so: press **Refresh** to ask again.
 
 Each end is written to the audit log as `session.end` with the reason. These times are fixed in 5.x; they are not settings.
 

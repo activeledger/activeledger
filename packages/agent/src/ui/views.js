@@ -22,7 +22,10 @@ addEventListener("popstate", () => {
   if (location.hash && !VIEWS.includes(namedView())) return;
   const next = addressView();
   if ($("tabs").hidden) view = next;
-  else if (next !== view) showView(next, false);
+  else if (next !== view) {
+    $("nav-drawer").close();
+    showView(next, false);
+  }
 });
 const SECTION = { status: "dash", graphs: "graphs", live: "live", explorer: "explorer", network: "network", updates: "updates", owners: "owners" };
 
@@ -47,6 +50,7 @@ function signedOut() {
   exClear();
   entryClear();
   updatesClear();
+  $("nav-drawer").close();
   $("drawer").close();
   $("drawer-h").textContent = "";
   $("drawer-body").innerHTML = "";
@@ -58,10 +62,12 @@ function signedOut() {
 function showView(next, focus = true) {
   view = next;
   for (const v of VIEWS) $(SECTION[v]).hidden = v !== view;
-  for (const b of document.querySelectorAll("#tabs [data-view]")) {
+  for (const b of document.querySelectorAll("[data-view]")) {
     if (b.dataset.view === view) b.setAttribute("aria-current", "page");
     else b.removeAttribute("aria-current");
   }
+  if (inMenu.some((b) => b.dataset.view === view)) $("nav-menu").setAttribute("aria-current", "true");
+  else $("nav-menu").removeAttribute("aria-current");
   if (view === "status" || view === "graphs") graphsOpen();
   if (view === "live") liveStart();
   else liveStop();
@@ -81,15 +87,45 @@ $("tabs").addEventListener("click", (e) => {
   const b = e.target.closest("[data-view]");
   if (b) showView(b.dataset.view);
 });
-// Left and right arrows move along the tab bar
+// Left and right arrows move along the buttons the tab bar shows
 $("tabs").addEventListener("keydown", (e) => {
   if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
-  const buttons = [...document.querySelectorAll("#tabs [data-view]")];
+  const buttons = [...document.querySelectorAll("#tabs button")].filter((b) => b.offsetWidth);
   const i = buttons.indexOf(document.activeElement);
   if (i < 0) return;
   buttons[(i + (e.key === "ArrowRight" ? 1 : buttons.length - 1)) % buttons.length].focus();
   e.preventDefault();
 });
+
+// ---- the menu of a phone: the views with no room in the bar, and what the header's menu holds.
+// They are moved into the drawer while it is open, so there is one of each
+const inMenu = [...document.querySelectorAll("#tabs .in-menu")];
+$("nav-menu").addEventListener("click", () => {
+  menuOpen(false);
+  $("nav-views").append(...inMenu);
+  $("nav-own").append(...$("menu").children);
+  $("nav-menu").setAttribute("aria-expanded", "true");
+  $("nav-drawer").showModal();
+});
+// However it was closed: Close, a press beside it, Escape, a view chosen, the end of the session
+$("nav-drawer").addEventListener("close", () => {
+  // Opened again before this was told
+  if ($("nav-drawer").open) return;
+  $("nav-menu").before(...inMenu);
+  $("menu").append(...$("nav-own").children);
+  $("nav-menu").setAttribute("aria-expanded", "false");
+  // The bar is gone when signed out or in a wider window. A browser that does not focus what is tapped has nothing to go back to
+  if (!$("nav-menu").offsetWidth) $("main").focus({ preventScroll: true });
+  else if (document.activeElement === document.body) $("nav-menu").focus();
+});
+$("nav-close").addEventListener("click", () => $("nav-drawer").close());
+$("nav-drawer").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-view]");
+  if (!b && (e.target !== $("nav-drawer") || e.clientX >= $("nav-drawer").getBoundingClientRect().left)) return;
+  $("nav-drawer").close();
+  if (b) showView(b.dataset.view);
+});
+addEventListener("resize", () => { if ($("nav-drawer").open && !$("nav-menu").offsetWidth) $("nav-drawer").close(); });
 
 // ---- drawer: the details of one row
 const openDrawer = (title, rows, pre) => {

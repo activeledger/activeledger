@@ -255,6 +255,6 @@ It checks its config before it starts, and prints the reason:
 
 ## On a phone
 
-- The views are along the bottom of the screen; **Refresh** is the round arrow at the top right, and the **⋮** menu holds the theme and **Sign out**.
+- The views are along the bottom of the screen; **Refresh** is the round arrow at the top right, and the **⋮** menu holds the theme and **Sign out**. *From the release after 5.27.0* the bar has Status, Graphs, Live and **Menu**, and **Menu** has the other views, the theme and **Sign out**; the **⋮** menu is there only before you sign in.
 - A long table (connections, owners) shows each row as a block of labelled lines. *From the release after 5.26.0* an entry of the audit log has its action and result on the first line, then the detail, then the owner and the time.
 - Passkeys need the page on `https` with a real host name (or this machine's own address). Add the page to the home screen to keep it one tap away.

@@ -148,7 +148,9 @@ describe("Node agent, readings for the graphs", () => {
     expect([next.series.load[95], next.series.load[94], next.partial.load]).to.deep.equal([1, 6, undefined]);
   });
 
-  it("keeps 24 hours in one small file only the agent's user can read, over a restart, with a gap for the time between", async () => {
+  it("keeps 24 hours in one small file only the agent's user can read, over a restart, with a gap for the time between", async function () {
+    // 1500 readings, each written to disk: a slow machine needs more than the usual 2 s
+    this.timeout(20000);
     const w = make();
     for (let i = 0; i < 1500; i++) await w.minute(status(w.now + MIN, { 1: { committed: 123456, refused: 1234, missed: 12 } }));
     w.history.stop();

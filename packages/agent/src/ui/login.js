@@ -365,6 +365,13 @@ const countDown = () => {
   if (!waits.length || $("tabs").hidden) return;
   approvalsTimer = setTimeout(() => (Math.min(...waits) <= 1 ? refreshApprovals().catch(() => {}) : countDown()), 1000);
 };
+/** A count on a button; the label says what it counts */
+const showCount = (id, n, what) => {
+  $(id).hidden = !n;
+  $(id).textContent = n || "";
+  $(id).title = n ? `${n} ${what}` : "";
+  $(id).setAttribute("aria-label", $(id).title);
+};
 const refreshApprovals = async () => {
   const session = pageSession;
   const r = await signedGet("/o/approve/pending");
@@ -380,9 +387,12 @@ const refreshApprovals = async () => {
   // Said about a change that has since left the list: kept until the next read
   if (!approvalsSaid && !open.length) $("approvals-msg").textContent = "";
   $("approvals-card").hidden = !open.length && !testable && !$("approvals-msg").textContent;
-  $("approvals-count").hidden = !open.length;
-  $("approvals-count").textContent = open.length || "";
-  $("approvals-count").title = `${open.length} waiting under Approvals`;
+  showCount("approvals-count", open.length, "waiting under Approvals");
+  // Those Network shows too, and so Menu, which holds it; the others are only under Approvals on Status
+  const changes = hasRole("config") ? open.filter((a) => a.action === "config.change").length : 0;
+  const waiting = `config ${changes === 1 ? "change" : "changes"} waiting`;
+  showCount("network-count", changes, waiting);
+  showCount("menu-count", changes, `${waiting} on Network`);
   $("approvals-test").hidden = !testable;
   redraw("approvals", open.length
     ? open.map((a) => {
@@ -411,9 +421,9 @@ const approvalsClear = () => {
   // An approval just given is not run after it
   if (approveSpec) approveSpec.granted = null;
   closeApprove(null);
-  for (const id of ["approvals", "approvals-msg", "approvals-count", "approve-h", "approve-what", "approve-diff", "approve-notes", "approve-msg"]) $(id).innerHTML = "";
-  $("approvals-count").title = "";
-  $("approvals-count").hidden = $("approvals-card").hidden = true;
+  for (const id of ["approvals", "approvals-msg", "approve-h", "approve-what", "approve-diff", "approve-notes", "approve-msg"]) $(id).innerHTML = "";
+  for (const id of ["approvals-count", "menu-count", "network-count"]) showCount(id, 0);
+  $("approvals-card").hidden = true;
   approvalsShown = "";
   approvalsSaid = false;
 };

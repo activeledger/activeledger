@@ -466,7 +466,7 @@ The node's local status details (version, quorum, pending, transaction counts) a
 
 ## Page views
 
-The page has seven tabs: Status, Graphs, Live, Explorer, Network, Updates and Owners. Below 900 px the tab bar sits along the bottom of the screen.
+The page has seven tabs: Status, Graphs, Live, Explorer, Network, Updates and Owners. Below 900 px the tab bar sits along the bottom of the screen. On a phone (up to 700 px wide, or up to 960 px wide and 500 px high) it has Status, Graphs, Live and Menu; Menu opens a drawer with the other tabs, the theme and Sign out.
 
 ### Graphs
 

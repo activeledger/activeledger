@@ -158,6 +158,7 @@ async function main(): Promise<boolean> {
     report.fail(`aborted: ${(e as Error).message}`);
   } finally {
     await harness.stop();
+    harness.cleanupIfPassed();
   }
   console.log(passed ? "\nPASSED" : "\nFAILED");
   return passed;
