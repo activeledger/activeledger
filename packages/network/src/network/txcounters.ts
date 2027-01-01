@@ -76,8 +76,8 @@ class MinuteCounts<K extends string> {
  *
  * `reasons` has the refused ones by why (see refusal.ts in the protocol
  * package); together they are `refused`. Its `behind` is apart from them:
- * those of `state` that another node reported it committed, counted when that
- * is known, also when this node has copied the result since.
+ * those that say this node is behind (see saysBehind in unsaved.ts), counted
+ * when that is known, also when this node has copied the result since.
  */
 export class TxCounters {
   private outcomes = new MinuteCounts(OUTCOMES);
@@ -92,7 +92,7 @@ export class TxCounters {
     this.reasons.note(ActiveProtocol.REFUSAL_REASONS.find((r) => r === reason) ?? "other", now);
   }
 
-  /** One refused for `state` was committed by another node */
+  /** One refused says that this node is behind */
   public noteBehind(now: number = Date.now()): void {
     this.reasons.note("behind", now);
   }

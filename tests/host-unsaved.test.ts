@@ -6,6 +6,7 @@ import { Host } from "../packages/network/src/network/host";
 import { Home } from "../packages/network/src/network/home";
 import { Locker } from "../packages/network/src/network/locker";
 import { TxCounters } from "../packages/network/src/network/txcounters";
+import { saysBehind } from "../packages/network/src/network/unsaved";
 import { nodeSignature, signatureSaved } from "../packages/network/src/network/nodedelta";
 
 /**
@@ -153,6 +154,48 @@ describe("Host record of a transaction not saved here (Activenetwork)", () => {
     end(host, "x", no("Stream(s) not found"), { a: no("Stream(s) not found") });
     await wait();
     expect(behind()).to.equal(2);
+  });
+
+  describe("a transaction that came in here, passed here, and did not pass the vote", () => {
+    const moved = no("Input Stream Position Incorrect (2-a:2-b !== 1-a:1-b - Local)");
+    const lost = no("Failed Network Voting Round - No Quorum");
+    /** Ended on this node (of 4) for this reason; then the count that says it is behind */
+    const ended = async (umid: string, over: any, reason: any, others: any, late: any[] = []) => {
+      const host = makeHost();
+      const tx = { $tx: { $namespace: "n", $contract: "c", $i: {}, $o: {} } };
+      host.pending(frame(umid, undefined, { $origin: "me", ...tx, ...over }), "127.0.0.1", over.$origin === "a").catch(() => undefined);
+      await wait();
+      host.processPending[umid].reason = reason;
+      end(host, umid, lost, others);
+      host.keepVoteOnly(umid);
+      for (const nodes of late) await hear(host, umid, nodes, { ...tx, ...over });
+      await wait();
+      expect(missed(host)).to.equal(0);
+      return host.txCounters.summary().reasons.sinceStart.behind;
+    };
+
+    it("says this node is behind when most of the others have its streams at other positions, once", async () => {
+      expect(await ended("u", {}, "network", { a: moved, b: moved })).to.equal(1);
+      expect(await ended("u", {}, "network", { a: moved, b: moved }, [{ c: moved }])).to.equal(1);
+      // Settled before enough of them were heard
+      expect(await ended("u", {}, "network", { a: moved }, [{ b: moved }, { c: moved }])).to.equal(1);
+    });
+
+    it("says nothing when only a few of them do, or they refuse for something else", async () => {
+      expect(await ended("u", {}, "network", { a: moved, b: yes, c: yes })).to.equal(0);
+      expect(await ended("u", {}, "network", { a: no("Vote Failure - no"), b: no("Vote Failure - no"), c: moved })).to.equal(0);
+      expect(await ended("u", {}, "network", { a: { ...moved, early: true }, b: moved })).to.equal(0);
+    });
+
+    it("says nothing when this node refused the client's positions as the others did, or another node sent it here", async () => {
+      expect(await ended("u", {}, "state", { a: moved, b: moved, c: moved })).to.equal(0);
+      expect(await ended("u", { $origin: "a" }, "network", { a: moved, b: moved, c: moved })).to.equal(0);
+    });
+
+    it("says nothing with one other node: either can be the one behind", () => {
+      expect(saysBehind("network", true, { yes: new Set(), saved: new Set(), position: new Set(["a"]) }, () => 1)).to.equal(false);
+      expect(saysBehind("network", true, { yes: new Set(), saved: new Set(), position: new Set(["a", "b"]) }, () => 2)).to.equal(true);
+    });
   });
 
   it("logs nothing when a repair stored it before the commit was heard", async () => {

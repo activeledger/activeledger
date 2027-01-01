@@ -71,7 +71,7 @@ import { NodesHome, tooFewNodesMs, tooFewNodesProblem } from "./nodeshome";
 import { releaseHoldMs, releaseStubMs, releaseTailMs } from "./releasetimes";
 import { voteOnlyRecord } from "./voteonly";
 import { RecentCommits } from "./recentcommits";
-import { UnsavedState, hearPeers, hearSent, unsavedLine, unsavedReason, unsavedRecord } from "./unsaved";
+import { UnsavedState, hearPeers, hearSent, saysBehind, unsavedLine, unsavedReason, unsavedRecord } from "./unsaved";
 import * as process from "process";
 import {
   App,
@@ -2747,6 +2747,7 @@ export class Host extends Home {
       hearPeers(held, nodes, this.reference);
       hearSent(held, held.sentNodes, this.reference);
       held.unsaved = unsavedRecord(String((error as Error)?.message ?? error), held.entry, held.heard);
+      held.unsaved.origin = held.entry?.$origin === this.reference;
       Host.prototype.reportUnsaved.call(this, umid);
     } catch (problem) {
       ActiveLogger.error(problem as any, `${umid}: could not record why it is not saved here`);
@@ -2770,9 +2771,12 @@ export class Host extends Home {
       const held = this.processPending[umid];
       hearPeers(held, nodes, this.reference);
       const { unsaved, heard } = held;
+      if (unsaved && !unsaved.behind && saysBehind(held.reason, !!unsaved.origin, heard, () => this.neighbourhood.count() - 1)) {
+        unsaved.behind = true;
+        this.txCounters.noteBehind();
+      }
       if (!unsaved || unsaved.done || !heard?.saved.size) return;
       unsaved.done = true;
-      if (held.reason === "state") this.txCounters.noteBehind();
       const report = () => {
         const count = this.neighbourhood.count();
         const percent = unsaved.unanimous ? 100 : ActiveOptions.get<any>("consensus", {})?.reached;

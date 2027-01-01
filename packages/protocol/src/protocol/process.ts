@@ -2007,6 +2007,8 @@ export class Process extends EventEmitter {
           } catch (error) {
             // Need to manage errors this would mean the node is unreachable
             ActiveLogger.debug(error, "Knock Failure");
+            // Whatever code the other node answered with
+            this.refusalReason ??= "network";
 
             // if debug mode forward
             // IF error has status and error this came from another node which has erroed (not unreachable)

@@ -108,6 +108,22 @@ describe("Why this node refused a transaction (Activeprotocol)", () => {
     }
   });
 
+  it("is the network's when the next node does not take it, whatever that node answers", async () => {
+    const debug = ActiveOptions.get<boolean>("debug", false);
+    ActiveOptions.set("debug", true);
+    try {
+      members(4);
+      const { p } = make(false);
+      p.right = { reference: "b" };
+      p.initRightKnock = () => Promise.reject({ status: 1200, error: "Input Stream Position Incorrect" });
+      p.postVote({});
+      await settle();
+      expect([p.shared.errorOut.code, p.refusalReason]).to.deep.equal([1200, "network"]);
+    } finally {
+      ActiveOptions.set("debug", debug);
+    }
+  });
+
   it("has one for a read that fails, and none for a transaction that did not", async () => {
     const read = make(true, { $tx: { $namespace: "n", $contract: "c" } });
     await read.p.handleVM(vm({ read: () => Promise.reject("no") }), { umid: "u" }, "c");

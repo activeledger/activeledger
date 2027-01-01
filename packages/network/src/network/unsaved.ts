@@ -30,6 +30,8 @@ export interface HeardPeers {
   yes: Set<string>;
   /** Committed it and reported the streams they wrote */
   saved: Set<string>;
+  /** Refused it as a stream is at another position there */
+  position?: Set<string>;
 }
 
 /** A transaction that ended on this node with an error, so without this node saving it */
@@ -45,6 +47,10 @@ export interface UnsavedRecord {
   before: boolean;
   /** Evidence was found, so it is not looked at again */
   done: boolean;
+  /** It came in on this node. Kept here, as the entry may be let go of */
+  origin?: boolean;
+  /** Counted as one that says this node is behind, which is done once */
+  behind?: boolean;
 }
 
 /** What a pending transaction keeps for this */
@@ -61,8 +67,12 @@ export function hearPeers(held: UnsavedState | undefined, nodes: any, self: stri
   if (!held || !nodes || typeof nodes !== "object") return;
   for (const ref of Object.keys(nodes)) {
     const node = nodes[ref];
-    if (ref === self || !node?.vote || node.early) continue;
+    if (ref === self || !node || node.early) continue;
+    const moved = typeof node.error === "string" && node.error.includes("Stream Position Incorrect");
+    if (!node.vote && !moved) continue;
     const heard = (held.heard ??= { yes: new Set(), saved: new Set() });
+    if (moved) (heard.position ??= new Set()).add(ref);
+    if (!node.vote) continue;
     heard.yes.add(ref);
     if (node.commit === true && node.streams && !node.error) heard.saved.add(ref);
   }
@@ -76,6 +86,19 @@ export function hearSent(held: UnsavedState, sent: { [reference: string]: string
     heard.yes.add(ref);
     heard.saved.add(ref);
   }
+}
+
+/**
+ * Does it say that this node is behind? Either another node saved one refused
+ * here for the state of its streams; or it came in here, passed here with the
+ * positions this node gave it, and most of the other nodes (two at least, as
+ * one against one tells nothing) have its streams at other positions. A client
+ * that sends wrong positions is refused here too, so its reason is not `network`.
+ */
+export function saysBehind(reason: string | undefined, origin: boolean, heard: HeardPeers | undefined, others: () => number): boolean {
+  if (reason === "state") return !!heard?.saved.size;
+  const moved = heard?.position?.size ?? 0;
+  return reason === "network" && origin && moved > 1 && moved * 2 > others();
 }
 
 /** The record for a transaction that has just ended with this error. Call it once the peers known by then are heard */
