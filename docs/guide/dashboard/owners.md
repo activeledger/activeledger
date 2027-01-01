@@ -56,7 +56,7 @@ An owner with `read` only cannot change anything, but sees a lot. Give `read` to
 
 They do not see the list of owners, invite codes, or the entry; they cannot begin, grant, cancel or run anything.
 
-`entry` is a convenience role, not a confidentiality boundary. What `GET /o/entry` adds to what a view-only owner sees is the node's host address as its neighbours know it and the full public keys (identity and attest). The node's port, build and role are in `GET /o/config`, and the hash of its identity key is in every approval record. Public keys are public by design, and the address is the one the node's neighbours already use; `entry` keeps the **Copy our entry** button for those who hand the entry on.
+`entry` is a convenience role, not a confidentiality boundary. What `GET /o/entry` adds to what a view-only owner sees is the node's host address as the other nodes know it and the full public keys (identity and attest). The node's port, build and role are in `GET /o/config`, and the hash of its identity key is in every approval record. Public keys are public by design, and the address is the one the other nodes already use; `entry` keeps the **Copy our entry** button for those who hand the entry on.
 
 ### Existing owners keep what they had
 
