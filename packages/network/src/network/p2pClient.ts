@@ -84,6 +84,8 @@ export class P2PClient extends EventEmitter {
       } else {
         ActiveLogger.warn(`P2P reconnection window closed for ${this.host}:${this.port}`);
       }
+      // Again after each reconnect that fails
+      if (this.hasEverConnected) this.emit("closed");
     });
 
     this.socket.on("error", (err) => {

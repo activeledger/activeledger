@@ -242,7 +242,7 @@ describe("Dashboard layout and messages", () => {
       expect(ctx.$("pill").textContent).to.equal("Up · stable");
     });
 
-    it("is amber when a node marked home has no P2P connection, on the tile and in Connections too", async () => {
+    it("is amber when a node that is home has no P2P connection, on the tile and in Connections too", async () => {
       const status = { ...up, homeUnconnected: 2, quorum: { home: 4, configured: 4, needed: 3, reached: true } };
       const { ctx } = app(() => ({ status: 200, body: status }));
       await ctx.poll();

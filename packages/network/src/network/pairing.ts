@@ -377,9 +377,9 @@ export class Pairing {
 
     // Ask only the neighbours not yet known to be home. This node is always
     // home to itself (it used to knock itself to find that out), and a
-    // neighbour already home needs no polling: if it goes quiet, the failed
-    // send or knock that notices marks it down and starts its own recovery
-    // checks (Neighbour.markUnavailable).
+    // neighbour already home needs no polling: a failed send or knock, or its
+    // P2P connection closing (Neighbour.checkStillHome), marks it down and
+    // starts its own recovery checks (Neighbour.markUnavailable).
     await Promise.all(
       this.neighbourOrder.map((neighbour: Neighbour) => {
         if (neighbour.reference === this.home.reference) {

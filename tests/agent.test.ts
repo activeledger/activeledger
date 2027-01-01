@@ -1473,7 +1473,7 @@ describe("Node agent (activeagent)", () => {
       expect([r.body.homeUnconnected, r.body.sentence]).to.deep.equal([0, "The node is up and 2 of 2 nodes are home, enough for consensus."]);
     });
 
-    it("does not say there are enough nodes when one marked home has no P2P connection", async () => {
+    it("says when a node that is home has no P2P connection", async () => {
       const node = agent.collect.node as any;
       const s = await node.get();
       const get = node.get;
@@ -1491,7 +1491,7 @@ describe("Node agent (activeagent)", () => {
       try {
         const r = await request("/o/status");
         expect(r.body.homeUnconnected).to.equal(1);
-        expect(r.body.sentence).to.include("no P2P connection to 1 of them").and.include("3 are needed").and.not.include("enough for consensus");
+        expect(r.body.sentence).to.include("no P2P connection to 1 of them").and.include("3 are needed").and.include("may not accept P2P connections").and.not.include("down");
       } finally {
         node.get = get;
       }
