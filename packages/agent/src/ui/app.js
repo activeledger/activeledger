@@ -347,7 +347,7 @@ const nodeText = (n) => {
 };
 
 // ---- the audit log: the owners' reads are left out until they are asked for
-const auditLog = { rows: new Map(), reads: false, next: null };
+const auditLog = { rows: new Map(), reads: false, next: null, opened: undefined };
 /** What each action is called on the page; one not listed is shown as it is */
 const AUDIT_TEXT = {
   read: "Read", start: "Agent started", refused: "Request refused", "refused.summary": "Refused requests, summary", "permission.denied": "Not allowed by role", recovered: "Log recovered after a stop",
@@ -400,21 +400,38 @@ const auditAdd = (page, older) => {
   for (const e of entries) auditLog.rows.set(e.seq, e);
   auditDraw();
 };
+const auditRows = () => groupAudit([...auditLog.rows.values()].sort((a, b) => a.seq - b.seq));
+/** To the button of the row that holds this entry: a newer one may have joined it, whose button it then is */
+const auditFocus = (seq) => {
+  const row = auditRows().find((r) => r.all.some((e) => String(e.seq) === seq));
+  if (row) $("audit").querySelector(`[data-audit="${row.e.seq}"]`)?.focus({ preventScroll: true });
+};
 const auditDraw = () => {
-  const rows = [...auditLog.rows.values()].sort((a, b) => a.seq - b.seq);
+  const held = document.activeElement?.closest?.("#audit [data-audit]")?.dataset.audit;
+  const rows = auditRows();
   $("audit-older").hidden = !auditLog.next;
   $("audit").innerHTML = rows.length
-    ? groupAudit(rows).map(({ e, count, first }) => {
+    ? rows.map(({ e, count, first }) => {
         const who = e.owner?.keyHash ? `${esc(e.owner?.label || "")} <span class="mono muted" title="${esc(e.owner.keyHash)}">${esc(short(e.owner.keyHash))}</span>` : e.owner?.claimed ? "key not pinned" : esc(e.owner?.label || "–");
         return `<tr class="${auditLog.reads && e.action !== "read" ? "event" : ""}">${td("Time", `${esc(stamp(e.time))}${count > 1 ? `<div class="muted small">first ${esc(stamp(first))}</div>` : ""}`)}${td("Owner", who)}${td("Action", `<button type="button" class="link" data-audit="${esc(e.seq)}" aria-haspopup="dialog">${esc(auditText(e))}</button>${count > 1 ? `<span class="count" aria-label="${count} times">×${count}</span>` : ""}`)}${td("Detail", esc(auditDetail(e)))}${td("Result", esc(auditResult(e)))}</tr>`;
       }).join("")
     : `<tr><td colspan="5" class="muted">Nothing but reads in the latest entries.</td></tr>`;
+  if (held) auditFocus(held);
 };
 // The entries of a row as they were written, for whoever needs them to the letter
 $("audit").addEventListener("click", (event) => {
   const seq = event.target.closest("[data-audit]")?.dataset.audit;
-  const row = seq && groupAudit([...auditLog.rows.values()].sort((a, b) => a.seq - b.seq)).find((r) => String(r.e.seq) === seq);
-  if (row) openDrawer(auditText(row.e), null, row.all.map((e) => JSON.stringify(e, null, 2)).join("\n"));
+  const row = seq && auditRows().find((r) => String(r.e.seq) === seq);
+  if (!row) return;
+  auditLog.opened = seq;
+  // `same` is the agent's mark for folding, not part of the entry
+  openDrawer(auditText(row.e), null, row.all.map(({ same, ...e }) => JSON.stringify(e, null, 2)).join("\n"));
+});
+// The browser goes back to the button that opened the dialog, unless the list was drawn again behind it
+$("drawer").addEventListener("close", () => {
+  const seq = auditLog.opened;
+  auditLog.opened = undefined;
+  if (seq) auditFocus(seq);
 });
 $("audit-older").addEventListener("click", async () => {
   const session = pageSession;
@@ -475,7 +492,8 @@ const storeText = (st) => {
 
 // Repeated reads of one route by one owner with one result fold into one
 // row with a count, so starts, refusals, volatile reads and owner changes stand out.
-// Anything else folds only with the same again straight after it: the same in all but its time and place in the log
+// Anything else folds only with the same again straight after it: the same in all but its time and place in the log.
+// Where the agent hides part of an address, its `same` mark keeps entries from different ones apart
 const groupAudit = (entries) => {
   const rows = [];
   const reads = new Map();

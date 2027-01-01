@@ -26,7 +26,7 @@ import * as http from "http";
 import * as os from "os";
 import * as https from "https";
 import * as path from "path";
-import { X509Certificate, createHash, randomBytes } from "crypto";
+import { X509Certificate, createHash, createHmac, randomBytes } from "crypto";
 import { ContractScope } from "@activeledger/activeutilities";
 import * as net from "net";
 import { ActiveCrypto } from "@activeledger/activecrypto";
@@ -1761,9 +1761,22 @@ const readBody = (req: http.IncomingMessage, length: number): Promise<string> =>
 
 type Route = (agent: AgentServer, query: URLSearchParams, owner: Owner, session?: Session) => Promise<any>;
 
-/** An audit entry with the client addresses it holds redacted (redactAddress), and without its hash and prev */
-export const redactEntry = (e: AuditEntry): Omit<AuditEntry, "hash" | "prev"> => {
-  const { hash: _hash, prev: _prev, ...out } = e;
+/** Keys the `same` marks; random at each start and never given out, so a mark cannot be made, or checked, elsewhere */
+const SAME_KEY = randomBytes(32);
+
+/**
+ * An audit entry with the client addresses it holds redacted (redactAddress), and without its hash and prev.
+ * `same` is equal for entries that are the same in all but their time and place, hidden parts included, so the
+ * page can fold those and no others. It covers the whole entry, not the address alone, so it does not link
+ * entries that differ in what is shown.
+ */
+export const redactEntry = (e: AuditEntry): Omit<AuditEntry, "hash" | "prev"> & { same?: string } => {
+  const { hash: _hash, prev: _prev, ...rest } = e;
+  const out: typeof rest & { same?: string } = rest;
+  if ((e.client || e.summary) && e.action !== "read") {
+    const { seq: _seq, time: _time, ...what } = rest;
+    out.same = createHmac("sha256", SAME_KEY).update(JSON.stringify(what)).digest("hex").slice(0, 16);
+  }
   if (e.client) out.client = { ...e.client, address: redactAddress(e.client.address) };
   if (e.summary) {
     const s: Record<string, any> = { ...e.summary };

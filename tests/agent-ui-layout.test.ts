@@ -539,6 +539,51 @@ describe("Dashboard layout and messages", () => {
       expect(rows[2]).to.include("403 times").and.not.include("Not allowed");
     });
 
+    it("keeps keyboard focus on the button that had it when the list is drawn again, and after the entry it opened is closed", () => {
+      const { ctx } = app(() => ({ status: 200, body: {} }));
+      vm.runInContext(fs.readFileSync(path.join(UI, "login.js"), "utf8").replace(/^takeInviteLink\(\);$/m, ""), Object.assign(ctx, { window: {}, nb: {}, openDrawer: () => undefined }));
+      const on: any = {};
+      for (const id of ["audit", "drawer"]) ctx.$(id).addEventListener = (type: string, f: any) => (on[`${id} ${type}`] = f);
+      const code = fs.readFileSync(path.join(UI, "app.js"), "utf8");
+      vm.runInContext(code.slice(code.indexOf('$("audit").addEventListener'), code.indexOf('$("audit-older").addEventListener')), ctx);
+      const body = {};
+      const button = (seq: number) => ({ dataset: { audit: String(seq) }, closest: () => button(seq) });
+      let focused: string[] = [];
+      ctx.document.body = body;
+      ctx.$("audit").querySelector = (q: string) => {
+        const seq = /data-audit="(\d+)"/.exec(q)?.[1];
+        return ctx.$("audit").innerHTML.includes(`data-audit="${seq}"`) ? { focus: () => focused.push(seq!) } : null;
+      };
+      const entry = (seq: number, action = "logout") => ({ seq, action, time: "2026-01-02T03:04:05Z", owner: { keyHash: null }, result: "ok" });
+      const draw = (active: any, ...entries: any[]) => {
+        ctx.document.activeElement = active;
+        focused = [];
+        ctx.auditAdd({ next: null, entries });
+        return focused;
+      };
+      expect(draw(body, entry(1, "start"), entry(2))).to.deep.equal([]);
+      expect(draw(button(1), entry(3, "start"))).to.deep.equal(["1"]);
+      // The same thing again joins the row, whose button is now the newer entry's
+      expect(draw(button(3), entry(4, "start"))).to.deep.equal(["4"]);
+      expect(draw({}, entry(5))).to.deep.equal([]);
+      // Opened, drawn again behind the dialog, closed: the browser has no button left to go back to
+      on["audit click"]({ target: button(4) });
+      expect(draw({}, entry(6))).to.deep.equal([]);
+      on["drawer close"]();
+      expect(focused).to.deep.equal(["4"]);
+      on["drawer close"]();
+      expect(focused).to.deep.equal(["4"]);
+    });
+
+    it("folds entries with a hidden address only when the agent says that they are the same, and does not show that mark", () => {
+      const hidden = { ...refused, client: { address: "192.0.x.x" } };
+      const { rows, press } = audit([{ ...hidden, same: "a1" }, { ...hidden, same: "a1" }, { ...hidden, same: "b2" }]);
+      expect(rows).to.have.length(2);
+      expect(rows[0]).to.not.include("×");
+      expect(rows[1]).to.include("×2");
+      expect(press("2")[2]).to.include("192.0.x.x").and.not.include("a1");
+    });
+
     it("opens the entries of a row as they were written, from a button", () => {
       const { rows, press } = audit([refused, refused, { ...refused, detail: "ab".repeat(32) }]);
       expect(rows[1]).to.match(/<button type="button" class="link" data-audit="2"/);

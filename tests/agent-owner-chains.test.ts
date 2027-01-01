@@ -380,4 +380,20 @@ describe("Node agent owner chains", () => {
     expect((redactEntry(summary).summary as any).top.map((t: any) => t.address)).to.deep.equal(["2001:db8::/32", null]);
     expect(summary.summary.recentAddresses).to.deep.equal(["198.51.100.7"]);
   });
+
+  it("says which entries with a hidden address are the same, by a mark that is no hash of the entry", () => {
+    const at = (address: string, over: any = {}) => redactEntry({ seq: 1, time: "t", prev: "p", hash: "h", owner: { label: "", keyHash: null }, action: "login.failed", result: 401, client: { address }, ...over } as any) as any;
+    const one = at("203.0.113.9");
+    expect(one.client.address).to.equal("203.0.x.x");
+    expect(one.same).to.match(/^[0-9a-f]{16}$/);
+    expect(at("203.0.113.9", { seq: 2, time: "u", prev: "q", hash: "i" }).same).to.equal(one.same);
+    expect(at("203.0.113.10").same).to.not.equal(one.same);
+    // Not a mark of the address: it says nothing about entries that differ in what is shown
+    expect(at("203.0.113.9", { action: "login.ok" }).same).to.not.equal(one.same);
+    const summary = (address: string) => at("", { client: undefined, action: "refused.summary", summary: { recentAddresses: [address] } }).same;
+    expect(summary("203.0.113.9")).to.equal(summary("203.0.113.9")).and.not.equal(summary("203.0.113.10"));
+    // Nothing hidden, or a read (folded by what was read): no mark
+    expect(at("", { client: undefined })).to.not.have.property("same");
+    expect(at("203.0.113.9", { action: "read" })).to.not.have.property("same");
+  });
 });
