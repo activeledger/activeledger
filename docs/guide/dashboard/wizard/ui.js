@@ -302,9 +302,16 @@
 
   $("copy").addEventListener("click", function () {
     var text = $("cmd").textContent;
+    // On the button, as in the dashboard; the line beside it says it to a screen reader, and shows what went wrong
     var done = function (ok) {
-      $("copied").textContent = ok ? "Copied." : "Copy did not work: select the command and copy it.";
-      $("copied").className = "small " + (ok ? "ok" : "bad");
+      $("copied").textContent = ok ? "Copied" : "Copy did not work: select the command and copy it.";
+      $("copied").className = ok ? "sr" : "small bad";
+      if (!ok) return;
+      $("copy").textContent = "Copied";
+      setTimeout(function () {
+        $("copy").textContent = "Copy";
+        if ($("copied").className === "sr") $("copied").textContent = "";
+      }, 2500);
     };
     if (navigator.clipboard && window.isSecureContext) {
       navigator.clipboard.writeText(text).then(function () { done(true); }, function () { done(fallbackCopy(text)); });

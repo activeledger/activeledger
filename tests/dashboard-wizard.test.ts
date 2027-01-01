@@ -889,6 +889,8 @@ describe("Install wizard: the page", () => {
     expect([p.$("cmdcard").hidden, p.$("copy").disabled, p.$("stale").hidden, p.$("sumcard").hidden, p.$("livecard").hidden]).to.deep.equal([false, false, true, false, true]);
     p.$("copy").handlers.click();
     expect(p.copied).to.deep.equal([command]);
+    await new Promise((r) => setTimeout(r, 1));
+    expect([p.$("copy").textContent, p.$("copied").className]).to.deep.equal(["Copied", "sr"]);
     p.type("name", "Leeds");
     expect([p.$("cmdcard").hidden, p.$("copy").disabled, p.$("stale").hidden, p.$("sumcard").hidden, p.$("livecard").hidden]).to.deep.equal([false, true, false, true, false]);
     expect(p.$("cmd").textContent).to.equal(command);

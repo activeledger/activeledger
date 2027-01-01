@@ -39,7 +39,7 @@ header > .brand { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: h
 .brand span { color: var(--accent); }
 .logo { width: 26px; height: 26px; object-fit: contain; display: inline-block; }
 .grow { flex: 1; }
-.seg { display: inline-flex; flex-wrap: wrap; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 2px; max-width: 100%; }
+.seg { display: inline-flex; flex-wrap: wrap; max-width: 100%; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 2px; }
 .seg button { border: 0; background: none; min-height: 44px; min-width: 44px; padding: 0 14px; border-radius: 8px; cursor: pointer; color: var(--muted); }
 .seg button[aria-pressed="true"] { background: var(--panel); color: var(--ink); box-shadow: 0 1px 2px #0002; font-weight: 600; }
 .btn { background: var(--accent); color: var(--accent-ink); border: 0; border-radius: 10px; min-height: 44px; min-width: 44px; padding: 0 18px; cursor: pointer; font-weight: 550; }
@@ -73,7 +73,7 @@ textarea.input { padding: 10px 12px; min-height: 96px; font-family: var(--mono);
 .err { color: var(--bad); font-size: 13px; margin: 4px 0 0; }
 .err:empty { display: none; }
 .check { display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; margin-top: 8px; }
-.check input { width: 22px; height: 22px; margin: 0; }
+.check input { width: 20px; height: 20px; margin: 0; flex: none; }
 .btn:disabled { opacity: .45; cursor: default; }
 .hint { font-size: 13px; color: var(--muted); margin: 4px 0 0; }
 .pair { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 0 12px; }
@@ -100,7 +100,7 @@ pre.cmd { background: var(--bg); border: 1px solid var(--line); border-radius: 8
 @media (max-width: 700px) {
   header { padding: 8px 12px; }
   main { padding: 14px 12px 40px; }
-  .card { padding: 4px 14px 12px; }
+  .seg button { padding: 0 10px; }
   .pair { grid-template-columns: minmax(0, 1fr); }
   .kv { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .kv dt { font-size: 13px; margin-top: 8px; }
@@ -139,7 +139,7 @@ pre.cmd { background: var(--bg); border: 1px solid var(--line); border-radius: 8
         <h2>The host</h2>
         <span class="field" id="l-os">Operating system</span>
         <div class="seg" role="group" aria-labelledby="l-os" data-seg="os">
-          <button type="button" data-v="linux">Linux with systemd</button>
+          <button type="button" data-v="linux">Linux (systemd)</button>
           <button type="button" data-v="macos">macOS</button>
           <button type="button" data-v="windows">Windows</button>
         </div>
