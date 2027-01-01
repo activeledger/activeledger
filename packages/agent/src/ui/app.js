@@ -424,8 +424,8 @@ $("audit").addEventListener("click", (event) => {
   const row = seq && auditRows().find((r) => String(r.e.seq) === seq);
   if (!row) return;
   auditLog.opened = seq;
-  // `same` is the agent's mark for folding, not part of the entry
-  openDrawer(auditText(row.e), null, row.all.map(({ same, ...e }) => JSON.stringify(e, null, 2)).join("\n"));
+  // `repeat` is what the agent says for folding, not part of the entry
+  openDrawer(auditText(row.e), null, row.all.map(({ repeat, ...e }) => JSON.stringify(e, null, 2)).join("\n"));
 });
 // The browser goes back to the button that opened the dialog, unless the list was drawn again behind it
 $("drawer").addEventListener("close", () => {
@@ -493,15 +493,15 @@ const storeText = (st) => {
 // Repeated reads of one route by one owner with one result fold into one
 // row with a count, so starts, refusals, volatile reads and owner changes stand out.
 // Anything else folds only with the same again straight after it: the same in all but its time and place in the log.
-// Where the agent hides part of an address, its `same` mark keeps entries from different ones apart
+// Where the agent hides part of an address, its `repeat` says whether an entry is the same in full as the one before it
 const groupAudit = (entries) => {
   const rows = [];
   const reads = new Map();
   let last;
   for (const e of entries.slice().reverse()) {
-    const { seq, time, prev, hash, ...rest } = e;
+    const { seq, time, prev, hash, repeat, ...rest } = e;
     const key = JSON.stringify(e.action === "read" ? [e.owner?.keyHash, e.owner?.label, String(e.request?.path || "").split("?")[0], e.result] : rest);
-    const row = e.action === "read" ? reads.get(key) : last?.key === key ? last : undefined;
+    const row = e.action === "read" ? reads.get(key) : last?.key === key && last.all.at(-1).repeat !== false ? last : undefined;
     if (row) { row.count++; row.first = e.time; row.all.push(e); continue; }
     const r = { e, key, count: 1, all: [e] };
     rows.push(r);

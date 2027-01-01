@@ -578,13 +578,22 @@ describe("Dashboard layout and messages", () => {
       expect(focused).to.deep.equal(["4"]);
     });
 
-    it("folds entries with a hidden address only when the agent says that they are the same, and does not show that mark", () => {
+    it("folds an entry with a hidden address only when the agent says that it repeats the one before it, over pages and refreshes", () => {
       const hidden = { ...refused, client: { address: "192.0.x.x" } };
-      const { rows, press } = audit([{ ...hidden, same: "a1" }, { ...hidden, same: "a1" }, { ...hidden, same: "b2" }]);
+      const { rows, press } = audit([{ ...hidden, repeat: false }, { ...hidden, repeat: true }, { ...hidden, repeat: false }, { ...hidden, repeat: true }]);
       expect(rows).to.have.length(2);
-      expect(rows[0]).to.not.include("×");
-      expect(rows[1]).to.include("×2");
-      expect(press("2")[2]).to.include("192.0.x.x").and.not.include("a1");
+      for (const row of rows) expect(row).to.include("×2");
+      expect(press("2")[2]).to.include("192.0.x.x").and.not.include("repeat");
+      const { ctx } = app(() => ({ status: 200, body: {} }));
+      vm.runInContext(fs.readFileSync(path.join(UI, "login.js"), "utf8").replace(/^takeInviteLink\(\);$/m, ""), Object.assign(ctx, { window: {}, nb: {} }));
+      const entry = (seq: number, repeat: boolean) => ({ ...hidden, seq, time: new Date(Date.parse("2026-01-02T03:00:00Z") + seq * 60000).toISOString(), repeat });
+      const shown = () => ctx.$("audit").innerHTML.split("<tr").slice(1).map((r: string) => `${/data-audit="(\d+)"/.exec(r)![1]}${/×\d+/.exec(r)?.[0] ?? ""}`);
+      ctx.auditAdd({ next: 4, entries: [entry(4, true), entry(5, true)] });
+      expect(shown()).to.deep.equal(["5×2"]);
+      ctx.auditAdd({ next: null, entries: [entry(1, false), entry(2, false), { ...entry(3, true), action: "read", repeat: undefined }] }, true);
+      expect(shown().filter((x: string) => x !== "3")).to.deep.equal(["5×3", "1"]);
+      ctx.auditAdd({ next: 5, entries: [entry(5, true), entry(6, true), entry(7, false)] });
+      expect(shown().filter((x: string) => x !== "3")).to.deep.equal(["7", "6×4", "1"]);
     });
 
     it("opens the entries of a row as they were written, from a button", () => {

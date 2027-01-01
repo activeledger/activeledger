@@ -381,19 +381,39 @@ describe("Node agent owner chains", () => {
     expect(summary.summary.recentAddresses).to.deep.equal(["198.51.100.7"]);
   });
 
-  it("says which entries with a hidden address are the same, by a mark that is no hash of the entry", () => {
-    const at = (address: string, over: any = {}) => redactEntry({ seq: 1, time: "t", prev: "p", hash: "h", owner: { label: "", keyHash: null }, action: "login.failed", result: 401, client: { address }, ...over } as any) as any;
-    const one = at("203.0.113.9");
-    expect(one.client.address).to.equal("203.0.x.x");
-    expect(one.same).to.match(/^[0-9a-f]{16}$/);
-    expect(at("203.0.113.9", { seq: 2, time: "u", prev: "q", hash: "i" }).same).to.equal(one.same);
-    expect(at("203.0.113.10").same).to.not.equal(one.same);
-    // Not a mark of the address: it says nothing about entries that differ in what is shown
-    expect(at("203.0.113.9", { action: "login.ok" }).same).to.not.equal(one.same);
-    const summary = (address: string) => at("", { client: undefined, action: "refused.summary", summary: { recentAddresses: [address] } }).same;
-    expect(summary("203.0.113.9")).to.equal(summary("203.0.113.9")).and.not.equal(summary("203.0.113.10"));
-    // Nothing hidden, or a read (folded by what was read): no mark
-    expect(at("", { client: undefined })).to.not.have.property("same");
-    expect(at("203.0.113.9", { action: "read" })).to.not.have.property("same");
+  it("says of an entry with a hidden address only whether it is the same in full as the one before it that is not a read", async function () {
+    this.timeout(20000);
+    const A = { cookie: aCookie, auth: a };
+    const R = await invite(A, "R", ["read"]);
+    const owner = { label: "", keyHash: null };
+    const add = (address: string, over: any = {}) => agent.audit.append({ owner, action: "login.failed", result: 401, client: { address }, ...over } as any).seq;
+    const read = () => agent.audit.append({ owner: { label: "A", keyHash: null }, action: "read", result: 200 } as any).seq;
+    const one = add("203.0.113.9");
+    read();
+    const same = add("203.0.113.9");
+    const other = add("203.0.113.10");
+    const apart = add("203.0.113.9");
+    const shown = async (query: string, seq: number) => (await call(`/o/audit?${query}`, { cookie: R.cookie })).body.entries.find((e: any) => e.seq === seq);
+    for (const query of ["limit=500", "limit=500&events=1", `after=${one - 1}&limit=10`]) {
+      const got = await Promise.all([one, same, other, apart].map((seq) => shown(query, seq)));
+      expect(got.map((e) => e.repeat), query).to.deep.equal([false, true, false, false]);
+      expect(got.map((e) => e.client.address)).to.deep.equal(Array(4).fill("203.0.x.x"));
+      // The first and the last came from one address and are not adjacent: nothing but their place tells them apart, or links them
+      const text = ({ seq, time, ...e }: any) => JSON.stringify(e);
+      expect(text(got[3])).to.equal(text(got[0])).and.equal(text(got[2]));
+    }
+    // The first entry of a page is compared with the one before the page, however the page is asked for
+    for (const [seq, repeat] of [[same, true], [other, false], [apart, false]] as const)
+      for (const query of [`after=${seq - 1}&limit=1`, `before=${seq + 1}&limit=1`, `before=${seq + 1}&limit=1&events=1`]) expect((await shown(query, seq)).repeat, query).to.equal(repeat);
+    // An owner who sees the addresses has them to compare
+    const full = await call("/o/audit?limit=500", { cookie: A.cookie });
+    expect(full.body.entries.some((e: any) => "repeat" in e)).to.equal(false);
+    const entry = (over: any) => ({ seq: 1, time: "t", prev: "p", hash: "h", owner, action: "refused.summary", result: "summary", ...over }) as any;
+    const summary = (address: string) => entry({ summary: { recentAddresses: [address] } });
+    expect(redactEntry(summary("203.0.113.9"), { ...summary("203.0.113.9"), seq: 0, hash: "i" }).repeat).to.equal(true);
+    expect(redactEntry(summary("203.0.113.9"), summary("203.0.113.10")).repeat).to.equal(false);
+    // Nothing hidden, or a read (folded by what was read)
+    expect(redactEntry(entry({}), entry({}))).to.not.have.property("repeat");
+    expect(redactEntry(entry({ action: "read", client: { address: "203.0.113.9" } }))).to.not.have.property("repeat");
   });
 });

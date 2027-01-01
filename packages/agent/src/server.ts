@@ -26,7 +26,7 @@ import * as http from "http";
 import * as os from "os";
 import * as https from "https";
 import * as path from "path";
-import { X509Certificate, createHash, createHmac, randomBytes } from "crypto";
+import { X509Certificate, createHash, randomBytes } from "crypto";
 import { ContractScope } from "@activeledger/activeutilities";
 import * as net from "net";
 import { ActiveCrypto } from "@activeledger/activecrypto";
@@ -1761,22 +1761,22 @@ const readBody = (req: http.IncomingMessage, length: number): Promise<string> =>
 
 type Route = (agent: AgentServer, query: URLSearchParams, owner: Owner, session?: Session) => Promise<any>;
 
-/** Keys the `same` marks; random at each start and never given out, so a mark cannot be made, or checked, elsewhere */
-const SAME_KEY = randomBytes(32);
+/** An entry with a part that may be redacted, which the page folds only with the one before it; it folds reads by what was read */
+const foldsOnHidden = (e: AuditEntry): boolean => e.action !== "read" && !!(e.client || e.summary);
+
+/** What an entry says, without its time and place in the log */
+const entryText = ({ seq: _seq, time: _time, prev: _prev, hash: _hash, ...what }: AuditEntry): string => JSON.stringify(what);
 
 /**
  * An audit entry with the client addresses it holds redacted (redactAddress), and without its hash and prev.
- * `same` is equal for entries that are the same in all but their time and place, hidden parts included, so the
- * page can fold those and no others. It covers the whole entry, not the address alone, so it does not link
- * entries that differ in what is shown.
+ * `previous` is the entry before it in the log that is not a read. `repeat` says whether the two are the same in
+ * all but their time and place, hidden parts included, so the page can fold them; false when there is no
+ * `previous` to compare with. It says nothing about any other entry.
  */
-export const redactEntry = (e: AuditEntry): Omit<AuditEntry, "hash" | "prev"> & { same?: string } => {
+export const redactEntry = (e: AuditEntry, previous?: AuditEntry): Omit<AuditEntry, "hash" | "prev"> & { repeat?: boolean } => {
   const { hash: _hash, prev: _prev, ...rest } = e;
-  const out: typeof rest & { same?: string } = rest;
-  if ((e.client || e.summary) && e.action !== "read") {
-    const { seq: _seq, time: _time, ...what } = rest;
-    out.same = createHmac("sha256", SAME_KEY).update(JSON.stringify(what)).digest("hex").slice(0, 16);
-  }
+  const out: typeof rest & { repeat?: boolean } = rest;
+  if (foldsOnHidden(e)) out.repeat = !!previous && entryText(previous) === entryText(e);
   if (e.client) out.client = { ...e.client, address: redactAddress(e.client.address) };
   if (e.summary) {
     const s: Record<string, any> = { ...e.summary };
@@ -1952,8 +1952,16 @@ const ROUTES: Record<string, Route> = {
     // covers the full address (and every entry before it), so with it the hidden part could be found by trying each
     // value. They get the agent's own chain check instead
     const chain = (c: ChainCheck) => ({ ok: c.ok, count: c.count, breaks: c.breaks });
+    // The first entry's previous one is not in the answer
+    const first = read.entries.find((e) => e.action !== "read");
+    let previous = first && foldsOnHidden(first) ? agent.audit.page(first.seq, 1, true).entries[0] : undefined;
+    const entries = read.entries.map((e) => {
+      const out = redactEntry(e, previous);
+      if (e.action !== "read") previous = e;
+      return out;
+    });
     return {
-      entries: read.entries.map(redactEntry),
+      entries,
       ...("next" in read ? { next: read.next } : {}),
       chain: chain(read.chain),
       addressesRedacted: true,
