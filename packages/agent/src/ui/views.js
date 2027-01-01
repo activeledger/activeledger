@@ -279,7 +279,8 @@ const liveClear = () => {
 $("live-clear").addEventListener("click", liveClear);
 
 // ---- Explorer: read only, through the agent's allow-listed proxy
-const ex = { dbs: null, db: "", mode: "", cursor: [null], page: 0, rows: [], roles: {} };
+// asked: the last read of rows asked for, whose answer alone is shown; rowsDb: the database the rows shown came from
+const ex = { dbs: null, db: "", mode: "", cursor: [null], page: 0, rows: [], rowsDb: "", roles: {}, asked: 0 };
 const MODES = { ledger: [["streams", "Streams"], ["docs", "All documents"]], events: [["umid", "Transactions"], ["fail", "Failed"], ["docs", "All documents"]], other: [["docs", "Documents"]] };
 
 /** A failed read as one sentence: the agent's error, the address it tried, and what to set */
@@ -295,7 +296,7 @@ const exGet = (path) => signedGet(path).catch((e) => ({ status: 0, body: { error
 /** At sign-out: no row, search or database name stays in the page, and the next owner's Explorer starts afresh */
 const exClear = () => {
   clearTimeout(exTimer);
-  Object.assign(ex, { dbs: null, db: "", mode: "", cursor: [null], page: 0, rows: [], roles: {} });
+  Object.assign(ex, { dbs: null, db: "", mode: "", cursor: [null], page: 0, rows: [], rowsDb: "", roles: {} });
   for (const id of ["ex-rows", "ex-note", "ex-db", "ex-modes", "ex-head"]) $(id).innerHTML = "";
   $("ex-q").value = "";
   $("ex-db").hidden = $("ex-clear").hidden = $("ex-prev").disabled = $("ex-next").disabled = true;
@@ -305,7 +306,8 @@ async function exOpen() {
   if (ex.dbs) return;
   const session = pageSession;
   const [dbs, cfg] = await Promise.all([exGet("/o/db/_all_dbs"), exGet("/o/config")]);
-  if (session !== pageSession) return;
+  // Opened meanwhile by another call: what was chosen since stays
+  if (session !== pageSession || ex.dbs) return;
   if (dbs.status !== 200 || !Array.isArray(dbs.body)) {
     $("ex-db").hidden = true;
     $("ex-note").className = "small bad";
@@ -358,6 +360,7 @@ const exRange = () => {
   return start ? { startkey: start, endkey: `${start}~` } : {};
 };
 async function exLoad() {
+  const asked = ++ex.asked;
   $("ex-clear").hidden = !$("ex-q").value;
   if (!ex.db) return;
   const range = exRange();
@@ -372,7 +375,7 @@ async function exLoad() {
   if (range.endkey) p.set("endkey", JSON.stringify(range.endkey));
   const session = pageSession;
   const r = await exGet(`/o/db/${encodeURIComponent(ex.db)}/_all_docs?${p}`);
-  if (session !== pageSession) return;
+  if (session !== pageSession || asked !== ex.asked) return;
   if (r.status !== 200) {
     $("ex-rows").innerHTML = `<tr><td colspan="3" class="bad">${esc(readError(r))}</td></tr>`;
     $("ex-prev").disabled = $("ex-next").disabled = true;
@@ -385,6 +388,7 @@ async function exLoad() {
   // A stream's state is the document with no ":" in its id
   if (ex.mode === "streams") rows = rows.filter((x) => !String(x.id).includes(":"));
   ex.rows = rows;
+  ex.rowsDb = ex.db;
   $("ex-rows").innerHTML = rows.length
     ? rows.map((x, i) => {
         const event = ex.roles[ex.db] === "events" && (eventId(String(x.id)) || {});
@@ -411,14 +415,21 @@ $("ex-modes").addEventListener("click", (e) => {
 });
 let exTimer;
 $("ex-q").addEventListener("input", () => { $("ex-clear").hidden = !$("ex-q").value; clearTimeout(exTimer); exTimer = setTimeout(() => { ex.cursor = [null]; ex.page = 0; exLoad(); }, 300); });
-$("ex-prev").addEventListener("click", () => { if (ex.page > 0) { ex.page--; exLoad(); } });
-$("ex-next").addEventListener("click", () => { ex.page++; exLoad(); });
+/** One page on or back. Where the next one starts is known once the page before it is read */
+const exPage = (step) => {
+  const page = ex.page + step;
+  if (page < 0 || (page && ex.cursor[page] == null)) return;
+  ex.page = page;
+  exLoad();
+};
+$("ex-prev").addEventListener("click", () => exPage(-1));
+$("ex-next").addEventListener("click", () => exPage(1));
 $("ex-rows").addEventListener("click", (e) => {
   const b = e.target.closest("[data-row]");
   if (!b) return;
   const x = ex.rows[Number(b.dataset.row)];
   const event = eventId(String(x.id));
-  openDrawer(String(x.id), [["Database", ex.db], ["Id", x.id], ["Time", event && stamp(event.time)], ["Revision", x.doc?._rev]], JSON.stringify(x.doc ?? null, null, 2));
+  openDrawer(String(x.id), [["Database", ex.rowsDb], ["Id", x.id], ["Time", event && stamp(event.time)], ["Revision", x.doc?._rev]], JSON.stringify(x.doc ?? null, null, 2));
 });
 
 // ---- Entry: this node's own neighbourhood entry, on a tap only

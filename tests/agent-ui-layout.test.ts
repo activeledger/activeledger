@@ -823,6 +823,72 @@ describe("Dashboard layout and messages", () => {
       expect(await range("2026-12-30", "docs")).to.include('startkey="2026-12-30"');
     });
 
+    /** The Explorer open on a list of transactions, where each read of rows waits until the test answers it */
+    const waiting = async () => {
+      const reads: { path: string; answer: (ids: string[]) => Promise<void> }[] = [];
+      const opens: any[] = [];
+      let hold = false;
+      const { ctx, els } = views({
+        view: "explorer",
+        signedGet: (p: string) => {
+          if (p === "/o/db/_all_dbs") return hold ? new Promise((r) => opens.push(r)) : Promise.resolve({ status: 200, body: ["ledger", "events"] });
+          if (p === "/o/config") return Promise.resolve({ status: 200, body: { store: { databases: ["ledger"], events: "events" } } });
+          return new Promise((r) => reads.push({ path: decodeURIComponent(p), answer: async (ids) => (r({ status: 200, body: { rows: ids.map((id) => ({ id, doc: { _id: id } })) } }), void (await new Promise((done) => setTimeout(done, 0)))) }));
+        },
+      });
+      const js = (code: string) => vm.runInContext(code, ctx);
+      await js("exOpen()");
+      js('ex.db = "events"; exSelect()');
+      return { js, els, reads, opens, hold: () => (hold = true) };
+    };
+
+    it("shows the rows of the last search, whichever answer comes last", async () => {
+      const { js, els, reads } = await waiting();
+      els["ex-q"].value = "2026-12-30";
+      js("exLoad()");
+      els["ex-q"].value = "2026-12-31";
+      js("exLoad()");
+      const [older, newer] = reads.slice(-2);
+      await newer.answer(["umid:1798675200000,newer"]);
+      await older.answer(Array.from({ length: 51 }, (_, i) => `umid:17985888${10000 + i},older`));
+      expect(els["ex-rows"].innerHTML).to.include("newer").and.not.include("older");
+      expect([els["ex-next"].disabled, js("ex.rows.length"), js("ex.cursor.length")]).to.deep.equal([true, 1, 1]);
+      // A date that is not one asks for nothing, and what was asked before it does not take its message away
+      js("exLoad()");
+      els["ex-q"].value = "2026-02-30";
+      js("exLoad()");
+      await reads.pop()!.answer(["umid:1798675200000,older"]);
+      expect(els["ex-rows"].innerHTML).to.include("There is no such date");
+    });
+
+    it("goes on to the next page only from one that was read, and opens a row with the database it was read from", async () => {
+      const { js, els, reads } = await waiting();
+      const ids = Array.from({ length: 51 }, (_, i) => `umid:${1798675200000 + i},x`);
+      await reads.pop()!.answer(ids);
+      const asked = reads.length;
+      js("exPage(1); exPage(1)");
+      expect([js("ex.page"), reads.length - asked]).to.deep.equal([1, 1]);
+      expect(reads.at(-1)!.path).to.include(`startkey="${ids[50]}"`);
+      await reads.pop()!.answer(ids.slice(50));
+      js('ex.db = "ledger"; exSelect()');
+      expect(js("ex.rowsDb")).to.equal("events");
+      js("exPage(1)");
+      expect(js("ex.page")).to.equal(0);
+    });
+
+    it("keeps the database chosen when the list of databases is answered a second time", async () => {
+      const { js, els, opens, hold } = await waiting();
+      hold();
+      js("exClear()");
+      const both = [js("exOpen()"), js("exOpen()")];
+      opens[0]({ status: 200, body: ["ledger", "events"] });
+      await both[0];
+      js('ex.db = "events"; exSelect()');
+      opens[1]({ status: 502, body: { error: "store not readable" } });
+      await both[1];
+      expect([js("ex.db"), els["ex-db"].hidden, els["ex-note"].textContent]).to.deep.equal(["events", false, ""]);
+    });
+
     it("says what failed, where, and what to set, when the store cannot be read", async () => {
       const { ctx, els } = views({
         view: "explorer",
