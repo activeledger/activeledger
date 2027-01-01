@@ -264,7 +264,7 @@ const renderHeader = (s) => {
 /** The status could not be read: says how old the one shown is */
 const showStale = () => {
   if ($("tabs").hidden) return;
-  $("pill").textContent = statusAt ? `Last read ${ago(statusAt)}` : "Not read";
+  $("pill").textContent = statusAt ? ago(statusAt).replace(" ago", " old") : "Not read";
   $("pill").className = "tag warn";
   $("sentence").textContent = `The status cannot be read now.${statusAt ? ` ${ago(statusAt)} it was: ${statusText}` : ""}`;
   $("sentence").className = "strip warn";

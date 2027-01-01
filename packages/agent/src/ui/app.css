@@ -67,7 +67,6 @@ header #pill { max-width: calc(100vw - 220px); overflow: hidden; text-overflow: 
 .btn.icon { min-width: 44px; padding: 0 11px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; font-size: 18px; line-height: 1; }
 .btn.icon .label { font-size: 15px; }
 .menu p { margin: 0; overflow-wrap: anywhere; }
-.tag:empty, .seg:empty { display: none; }
 .brand { font-weight: 650; letter-spacing: -.01em; display: flex; align-items: center; gap: 9px; white-space: nowrap; }
 /* The node's own name: cut short in the header, whole on the sign-in page and in the Approve dialog */
 header > .brand { flex: 0 4 auto; min-width: 72px; }
@@ -86,6 +85,10 @@ header > .brand { flex: 0 4 auto; min-width: 72px; }
 .btn.danger { background: none; color: var(--bad); border: 1px solid var(--bad); font-weight: 400; }
 .tag { font-size: 13px; padding: 3px 10px; border-radius: 99px; background: var(--bg); border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
 .tag.ok, .ok { color: var(--ok); } .tag.warn, .warn { color: var(--warn); } .tag.bad, .bad { color: var(--bad); }
+/* These can be a sentence: whole on a phone, over several lines */
+#chain, .field .tag { white-space: normal; border-radius: 12px; }
+.field .tag { display: inline-block; }
+.tag:empty, .field .tag:empty, .seg:empty { display: none; }
 main { padding: 18px 20px 40px; max-width: 1280px; margin: 0 auto; outline: 0; }
 .strip.alarm { border-width: 2px; font-weight: 600; }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; margin-bottom: 16px; }
@@ -128,6 +131,11 @@ th:last-child, td:last-child { padding-right: 18px; }
 .kv dd { margin: 0; overflow-wrap: break-word; }
 table.wrap td { white-space: normal; overflow-wrap: anywhere; }
 table.wrap td:first-child { white-space: nowrap; }
+/* Results in the log on one line, and its actions broken between words only */
+#audit td:nth-child(3) { overflow-wrap: break-word; }
+#audit td:nth-child(5), #audit .mono { white-space: nowrap; }
+/* A long name or reason leaves room for Version and P2P */
+#conn td:first-child, #conn td:nth-child(2) { white-space: normal; overflow-wrap: anywhere; }
 tr.event td { font-weight: 600; }
 tr.event td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 .note-line { padding: 0 18px; margin: 0 0 8px; }
@@ -152,22 +160,19 @@ pre.box { background: var(--bg); border: 1px solid var(--line); border-radius: 8
   table.stack td::before { content: attr(data-label); color: var(--muted); font: 13px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; font-weight: 400; }
   table.stack td[colspan]::before { content: none; }
   table.stack td[colspan] { display: block; }
-  tr.event td:first-child { box-shadow: none; }
-  tr.event { box-shadow: inset 3px 0 0 var(--accent); }
-  /* The audit log: two lines an entry (time, action, result; then owner and path) */
+  /* The updater's log: two lines an entry */
   table.compact tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; padding: 8px 18px; }
   table.compact tr::after { content: ""; flex-basis: 100%; order: 2; }
   table.compact td { display: block; padding: 0; white-space: nowrap; }
   table.compact td::before { content: none; }
   table.compact td:nth-child(1), table.compact td:nth-child(3) { order: 1; }
-  table.compact td:nth-child(5) { order: 1; margin-left: auto; }
   table.compact td:nth-child(2) { order: 3; color: var(--muted); }
   table.compact td:nth-child(4) { order: 3; white-space: normal; overflow-wrap: anywhere; min-width: 0; }
   .kv { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .kv dt { font-size: 13px; margin-top: 8px; }
   .kv dt:first-child { margin-top: 0; }
 }
-/* The Owners table has long rows: it wraps, and stacks earlier, so its button stays in view */
+/* The Owners table and the audit log have long rows: they wrap, and stack earlier, so nothing is out of view or broken inside a word */
 table.early td { white-space: normal; }
 @media (max-width: 1000px) {
   table.early thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
@@ -175,6 +180,18 @@ table.early td { white-space: normal; }
   table.early tr:last-child { border-bottom: 0; }
   table.early td { display: grid; grid-template-columns: 112px minmax(0, 1fr); align-items: baseline; gap: 10px; padding: 3px 18px; border: 0; overflow-wrap: anywhere; }
   table.early td::before { content: attr(data-label); color: var(--muted); font-size: 13px; }
+  /* The audit log: action and result, then the detail, then owner and time, each in the same place in every entry */
+  #audit tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; align-items: center; padding: 8px 18px; }
+  #audit td::before { content: none; }
+  tr.event td:first-child { box-shadow: none; }
+  tr.event { box-shadow: inset 3px 0 0 var(--accent); }
+  #audit td:nth-child(n) { display: block; padding: 0; white-space: normal; overflow-wrap: anywhere; min-width: 0; }
+  #audit td:nth-child(3) { grid-area: 1 / 1; }
+  #audit td:nth-child(5) { grid-area: 1 / 2; text-align: right; }
+  #audit td:nth-child(4) { grid-area: 2 / 1 / auto / -1; }
+  #audit td:nth-child(2) { grid-area: 3 / 1; color: var(--muted); }
+  #audit td:nth-child(1) { grid-area: 3 / 2; color: var(--muted); font-size: 13px; text-align: right; }
+  #audit td[colspan]:nth-child(n) { grid-area: 1 / 1 / auto / -1; text-align: left; font-size: inherit; }
 }
 /* Views: in the header row on wide screens, along the bottom below 900 px */
 .tabs { display: flex; gap: 2px; margin-left: 8px; }
@@ -227,22 +244,34 @@ button.link { background: none; border: 0; padding: 0; color: var(--accent); cur
 .kids { list-style: none; margin: 0 0 8px; padding: 0 14px 0 50px; }
 .child { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 0; border-top: 1px dashed var(--line); min-height: 48px; }
 .child .when { margin-left: auto; }
+/* On a phone: the transaction, its contract, then the time and the count, each on its own line */
+@media (max-width: 700px) {
+  .trow { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 0 10px; padding: 6px 14px 6px 6px; }
+  .twist { grid-row: 1 / 3; }
+  .thead { grid-column: 2 / 4; white-space: normal; padding: 0; }
+  .thead .contract { display: block; }
+  .trow .when { grid-area: 2 / 2; margin: 0; }
+}
 /* Drawer: from the right, full width on a phone */
 dialog { color: inherit; margin: 0; max-width: none; }
 dialog::backdrop { background: #0007; }
-.drawer { position: fixed; top: 0; left: auto; right: 0; bottom: 0; width: min(480px, 100%); height: auto; max-height: none; background: var(--panel); border: 0; border-left: 1px solid var(--line); padding: 14px 18px calc(18px + env(safe-area-inset-bottom)); overflow-y: auto; box-shadow: -8px 0 24px #0004; }
+.drawer { position: fixed; top: 0; left: auto; right: 0; bottom: 0; width: min(480px, 100%); height: auto; max-height: none; background: var(--panel); border: 0; border-left: 1px solid var(--line); padding: 0 18px calc(18px + env(safe-area-inset-bottom)); overflow-y: auto; box-shadow: -8px 0 24px #0004; }
 .drawer .kv dd { overflow-wrap: anywhere; }
-.drawer .bar { flex-wrap: nowrap; align-items: flex-start; }
+/* Close stays in view while the details scroll */
+.drawer .bar { flex-wrap: nowrap; align-items: flex-start; position: sticky; top: 0; z-index: 1; background: var(--panel); margin: 0; padding: calc(14px + env(safe-area-inset-top)) 0 12px; }
 .drawer .bar h2 { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 16px; padding-top: 10px; }
 .drawer .bar .grow { display: none; }
 @media (max-width: 900px) {
   html { scroll-padding-bottom: 80px; }
   header { gap: 8px; }
   .tabs { position: fixed; top: auto; bottom: 0; left: 0; right: 0; margin: 0; gap: 0; background: var(--panel); border-top: 1px solid var(--line); justify-content: space-around; padding: 4px 4px calc(4px + env(safe-area-inset-bottom)); z-index: 6; }
-  .tabs button { flex-direction: column; gap: 0; font-size: 12px; min-width: 0; flex: 1 1 auto; padding: 4px 0; }
+  .tabs button { flex-direction: column; gap: 0; font-size: 12px; min-width: 0; flex: 1 1 0; padding: 4px 0; }
+  /* Marked by its background: bold would run into the words beside it */
+  .tabs button[aria-current="page"] { font-weight: 400; }
   .tabs .ico { font-size: 18px; }
   .tabs button { position: relative; }
-  .badge { position: absolute; top: 2px; left: calc(50% + 8px); }
+  /* Beside the icon where there is room, and never over the next tab */
+  .badge { position: absolute; z-index: 1; top: 1px; right: max(1px, calc(50% - 26px)); min-width: 17px; padding: 0 4px; font-size: 11px; line-height: 17px; }
   main { padding-bottom: 96px; }
   .kids { padding-left: 18px; }
 }
@@ -290,9 +319,12 @@ fieldset.roles { border: 0; margin: 0; padding: 0; min-width: 0; }
   .modal { left: 0; right: 0; top: auto; bottom: 0; transform: none; width: 100%; max-height: 92%; border-radius: 14px 14px 0 0; padding-bottom: env(safe-area-inset-bottom); }
   .row.end .btn { flex: 1; }
   .seg button { padding: 0 10px; }
-  /* Touch targets */
+}
+/* Touch targets */
+@media (max-width: 700px), (pointer: coarse) {
   .btn.small, button.link { min-height: 44px; }
   .search .clear { width: 44px; height: 44px; }
+  #cfg-line a { display: inline-flex; align-items: center; min-height: 44px; }
 }
 /* Updates tab */
 .checks { list-style: none; margin: 8px 0 12px; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 6px 16px; }
@@ -300,7 +332,7 @@ fieldset.roles { border: 0; margin: 0; padding: 0; min-width: 0; }
 .release { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; margin: 10px 0; }
 .release h3 { margin: 0; font-size: 17px; }
 .release .bar { gap: 8px; }
-.release .notes { white-space: pre-wrap; background: var(--bg); border-radius: 8px; padding: 8px 10px; margin: 8px 0; }
+.release .notes { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg); border-radius: 8px; padding: 8px 10px; margin: 8px 0; }
 .steps { list-style: none; margin: 8px 0; padding: 0; }
 .steps li { display: flex; gap: 12px; align-items: flex-start; padding: 8px 0; border-left: 2px solid var(--line); margin-left: 13px; padding-left: 16px; position: relative; }
 .steps .dot { position: absolute; left: -14px; top: 8px; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; background: var(--panel); border: 2px solid var(--line); font-size: 13px; font-weight: 700; }
@@ -360,7 +392,13 @@ tr.differs td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
 .tip { position: absolute; top: 4px; pointer-events: none; white-space: nowrap; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; font-size: 13px; line-height: 1.4; box-shadow: 0 4px 14px #0004; }
 #graphs-table summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; color: var(--accent); }
 #graphs-rows td, #graphs-rows th { font-variant-numeric: tabular-nums; white-space: nowrap; }
-@media (max-width: 350px) { .tabs button { font-size: 11px; } }
+@media (max-width: 350px) {
+  /* Seven tabs of at least 44 px, with a little room between the words */
+  .tabs { padding-left: 2px; padding-right: 2px; }
+  .tabs button { font-size: 10.5px; flex-basis: auto; min-width: 44px; }
+  header { gap: 6px; padding: 8px 10px; }
+  header #pill { max-width: calc(100vw - 204px); }
+}
 @media (max-width: 900px) {
   .graphs { grid-template-columns: minmax(0, 1fr); }
 }

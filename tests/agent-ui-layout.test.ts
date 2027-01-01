@@ -82,6 +82,14 @@ describe("Dashboard layout and messages", () => {
     }
   });
 
+  it("gives every entry of the audit log the same places on a narrow screen, and cuts no message about the chain or address in the release notes", () => {
+    const narrow = css.slice(css.indexOf("table.early td { white-space: normal; }"), css.indexOf("/* Views: in the header row"));
+    expect(narrow).to.match(/#audit tr \{ display: grid;/);
+    for (const [cell, area] of [[3, "1 / 1"], [5, "1 / 2"], [4, "2 / 1 / auto / -1"], [2, "3 / 1"], [1, "3 / 2"]]) expect(narrow).to.include(`#audit td:nth-child(${cell}) { grid-area: ${area};`);
+    expect(html).to.match(/<table class="stack early wrap">.*<tbody id="audit">/);
+    expect(css).to.match(/#chain[^{]*\{ white-space: normal;/).and.match(/\.release \.notes \{[^}]*overflow-wrap: anywhere/).and.match(/\.drawer \.bar \{[^}]*position: sticky; top: 0;/);
+  });
+
   it("on a phone keeps a node's buttons on one line, and the approve button's text", () => {
     const phone = css.slice(css.lastIndexOf("@media (max-width: 700px)"));
     expect(phone).to.match(/#nb-rows td:last-child \{ display: block; \}/).and.match(/#approve-cancel, #approve-go \{ flex: 1 0 auto; \}/);
@@ -97,7 +105,7 @@ describe("Dashboard layout and messages", () => {
   it("does not show an empty database selector or an empty pill", () => {
     expect(html).to.match(/<select id="ex-db" class="input" hidden>/);
     expect(html).to.match(/id="up-log-chain" hidden/);
-    expect(css).to.include(".tag:empty, .seg:empty { display: none; }");
+    expect(css).to.include(".tag:empty, .field .tag:empty, .seg:empty { display: none; }");
   });
 
   describe("the Activeledger mark", () => {
@@ -333,7 +341,7 @@ describe("Dashboard layout and messages", () => {
       expect(ctx.$("pill").className).to.equal("tag warn");
       status = 500;
       await ctx.poll();
-      expect(ctx.$("pill").textContent).to.match(/^Last read \d+ s ago$/);
+      expect(ctx.$("pill").textContent).to.match(/^\d+ s old$/);
       expect(ctx.$("pill").className).to.equal("tag warn");
       expect(ctx.$("sentence").textContent).to.include("cannot be read now").and.include("The node is up.");
     });

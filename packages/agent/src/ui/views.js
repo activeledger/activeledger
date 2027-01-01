@@ -223,7 +223,7 @@ const drawLive = () => {
   if (live.node.length) items.push(treeHtml("node-events", "Node events", `${live.node.length}`, "", live.node.map((c, i) => `<li class="child">${childLine(c)}${details(`n:${i}`)}</li>`)));
   for (const t of [...live.trees.values()].reverse()) {
     const [label, tone] = KIND[t.outcome] || ["Seen", ""];
-    const head = `<span class="tag ${tone}">${esc(label)}</span> <span class="mono" title="${esc(t.umid)}">${esc(short(t.umid))}</span>${t.contract ? ` <span class="muted">${esc(short(t.contract))}</span>` : ""}`;
+    const head = `<span class="tag ${tone}">${esc(label)}</span> <span class="mono" title="${esc(t.umid)}">${esc(short(t.umid))}</span>${t.contract ? ` <span class="muted contract">${esc(short(t.contract))}</span>` : ""}`;
     const kids = t.children.map((c, i) => `<li class="child">${childLine(c)}${details(`t:${t.umid}:${i}`)}</li>`);
     if (t.streams.length) kids.push(`<li class="child"><span class="muted">Streams</span> <span class="mono">${t.streams.map((s) => esc(short(s))).join(", ")}</span></li>`);
     items.push(treeHtml(t.umid, head, `${t.children.length}`, stamp(t.last), kids, true));
