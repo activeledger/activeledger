@@ -71,7 +71,7 @@ also work.
   append-only audit log (`activeagent audit-verify` checks it).
 - Secrets are never read or shown: the node's key, the admin token, store credentials, client addresses, and volatile
   data unless the node sets `dashboard.exposeVolatile`.
-- The passkey sign-in code has not had its own outside security review yet. Until it has, keep the page on a private
+- The passkey sign-in code has had one independent review, but no outside security review yet. Until it has, keep the page on a private
   network or behind an SSH tunnel, set `allowFrom`, and do not put it on a public address.
 - A phone's passkey prompt does not show what is being approved; check the component, version and hash in the page.
 - The iPad, iPhone, Android, macOS and Windows CA install steps are written but untested.
