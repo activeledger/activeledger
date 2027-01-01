@@ -219,7 +219,8 @@ export class HybridNode {
       sources: () => sources,
       context: () => this.state.verify,
       setup: () => this.setupDoc,
-      paused: () => this.state.reason === "outdated",
+      // Behind the head, the feed can still bring earlier transactions on the same streams
+      paused: () => this.state.reason === "outdated" || !this.feed?.atHead,
       apply: (umidDoc, agreed, ask) => {
         const item = Processor.agreedItem(umidDoc, agreed);
         // The pruner keeps nothing older, and may have removed it before

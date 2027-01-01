@@ -539,6 +539,52 @@ describe("Hybrid processor", function () {
       expect(record).to.deep.include({ umid, kind: "output-hash-mismatch" });
     });
 
+    it("says when a contract's data document stays behind, and takes it while it is served", async () => {
+      const DATA = "c1:data";
+      const held = { _id: DATA, _rev: "1-ddd", n: 1 };
+      const next = stored({ _id: DATA, n: 2 }, 2);
+      await store.data.bulkDocs([clone(held)], { new_edits: false });
+      for (const served of [false, true]) {
+        const { item, signed } = committedItem(2, { quorum: true });
+        item.revsOut = { ...item.revsOut, ...revsOutOf({ [DATA]: next }) };
+        item.attestation = attest(nodes[0], item);
+        item.attestations = [attest(nodes[1], item), attest(nodes[2], item)];
+        supernodes = [new FakeUpstream("sn1", [...Object.values(signed), ...(served ? [next] : [])])];
+        const out = await apply(item);
+        expect(out.action).to.equal("adopted");
+        expect(out.reasons.some((r) => r.startsWith(`${DATA} stays at 1-ddd`))).to.equal(!served);
+        expect(await get(DATA)).to.deep.equal(served ? next : held);
+      }
+    });
+
+    it("goes before a feed item that waits for it on the same stream", async () => {
+      const first = committedItem(2, { quorum: true });
+      const umid = `u${++seq}`;
+      const after = {
+        [S]: { ...first.signed[S], balance: 3 },
+        [`${S}:stream`]: { ...first.signed[`${S}:stream`], umid },
+      };
+      const signed = { [S]: stored(after[S], 3), [`${S}:stream`]: stored(after[`${S}:stream`], 3) };
+      const revs = { $i: { [S]: `${first.signed[`${S}:stream`]._rev}:${first.signed[S]._rev}` }, $o: {} };
+      const second: any = { umid, outcome: "committed", umidDoc: umidDocFor(umid, revs), $revs: revs, revsOut: revsOutOf(signed), nodes: votes(umid, revs, 3) };
+      second.attestation = attest(nodes[0], second);
+      execute = async () => result({ documents: after });
+      supernodes = [new FakeUpstream("sn1", Object.values(first.signed))];
+      const orderer = new ItemOrderer({ processor, store: store as any, waitMs: 10000 });
+      const fed = orderer.submit(second, from());
+      const agreed = agreedOn(first.item);
+      const out = await processor.applyAgreed(agreed, {
+        ask: async () => undefined,
+        exclusive: (work) => orderer.exclusive(agreed, work),
+        record: true,
+      });
+      expect(out.action, out.reasons.join()).to.equal("adopted");
+      const fedOut = await fed;
+      expect(fedOut.action, fedOut.reasons.join()).to.equal("saved");
+      expect(await get(S)).to.deep.equal(signed[S]);
+      expect(events.filter((e) => e.type === "tx.committed").map((e) => e.umid)).to.deep.equal([first.umid, umid]);
+    });
+
     it("tries again after an error", async () => {
       const { item } = committedItem(2, { quorum: true });
       const out = await apply(item, { exclusive: async () => { throw new Error("busy"); } });

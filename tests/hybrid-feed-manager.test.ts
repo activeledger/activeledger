@@ -107,7 +107,8 @@ describe("FeedManager", () => {
         follow: (id: string, cursor: string, reopen: () => void) => ((again = reopen), places.push(`${id} ${cursor}`), `${id}-${places.length}`),
         heard: (u: any, e: any) => told.push([u.id, e.from]),
       },
-      sleep: async (ms: number) => (waits.push(ms), noSleep()),
+      retryMs: 1e9,
+      sleep: async (ms: number) => { if (ms !== 1e9) waits.push(ms); await new Promise((r) => setTimeout(r, 1)); },
     });
     m.start("umid:5,u5");
     await until(() => told.length === 1);
@@ -280,6 +281,31 @@ describe("FeedManager", () => {
     await until(() => st.headConfirmedAt === 3000);
     await m.stop();
     expect(st.headConfirmedAt).to.equal(3000);
+  });
+
+  it("is at the head only on a connection that named it, with nothing being applied", async () => {
+    const seen: boolean[] = [];
+    const up = fake("a", [async ({ onItem, onBeat }) => {
+      seen.push(m.atHead);
+      onBeat("umid:1,u1", 1);
+      seen.push(m.atHead);
+      await onItem("umid:1,u1", { umid: "u1" });
+      seen.push(m.atHead);
+      // Past the head named last, and still being applied
+      await onItem("umid:2,u2", { umid: "u2" });
+      onBeat("umid:3,u3", 2);
+      seen.push(m.atHead);
+      onBeat("umid:2,u2", 3);
+      seen.push(m.atHead);
+    }]);
+    const during: boolean[] = [];
+    const { m } = make([up], { apply: async (it: any) => (during.push(m.atHead), outcome(it.umid)) });
+    m.start("");
+    await until(() => seen.length === 5 && up.calls.length === 2);
+    expect(m.atHead).to.equal(false);
+    await m.stop();
+    expect(seen).to.deep.equal([false, false, true, false, true]);
+    expect(during).to.deep.equal([false, false]);
   });
 
   it("a quiet empty ledger reads as at the head", async () => {

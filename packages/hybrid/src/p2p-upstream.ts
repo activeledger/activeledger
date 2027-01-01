@@ -350,7 +350,8 @@ export class P2PUpstream implements Upstream {
           case "rejected":
             return rejected?.heard(m);
           case "adopted":
-            return adopted?.heard(m);
+            // In turn with the items, which can be of earlier transactions on the same streams
+            return queue(() => adopted?.heard(m));
           case "error":
             return fail(String(m.error), m.error === NOT_AUTHORISED ? "refused" : "http");
           // Other types are reserved and skipped

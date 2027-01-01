@@ -180,6 +180,56 @@ describe("Adopted", function () {
     expect(a.summary()).to.deep.include({ waiting: 1, unresolved: 0 });
   });
 
+  it("counts the asks that were not answered apart from the others", async () => {
+    network = () => "down";
+    const a = make();
+    tell(a, ["u1"]);
+    const ask = async (times: number) => {
+      for (let i = 0; i < times; i++) {
+        await a.tick();
+        now += 10 * MINUTE;
+      }
+    };
+    await ask(20);
+    network = () => false;
+    await ask(4);
+    expect(a.summary()).to.deep.include({ waiting: 1, unresolved: 0 });
+    await ask(1);
+    expect(a.summary()).to.deep.include({ waiting: 0, unresolved: 1 });
+  });
+
+  it("does not wait for one that is silent when its answer could not make a quorum", async () => {
+    network = (i) => (i === 1 ? "down" : false);
+    const a = make();
+    tell(a, ["u1"]);
+    for (let i = 0; i < 5; i++) {
+      await a.tick();
+      now += 10 * MINUTE;
+    }
+    expect(a.listUnresolved()[0].reason).to.equal("no other supernode attests it");
+    // With one that has it, the silent one could
+    network = (i) => (i === 1 ? "down" : i === 2);
+    tell(a, ["u2"]);
+    for (let i = 0; i < 13; i++) {
+      await a.tick();
+      now += 10 * MINUTE;
+    }
+    expect(a.summary()).to.deep.include({ waiting: 1, unresolved: 1 });
+  });
+
+  it("does not apply one when the feed fell behind while the others were asked", async () => {
+    let behind = false;
+    network = () => (behind = true);
+    const a = make({ paused: () => behind });
+    tell(a, ["u1"]);
+    await a.tick();
+    expect(applied).to.deep.equal([]);
+    behind = false;
+    network = () => true;
+    await a.tick();
+    expect(applied).to.deep.equal(["u1 2"]);
+  });
+
   it("tries again when it could not be applied, and gives the last reason", async () => {
     result = async (umid, ask) => {
       expect(await ask("other")).to.have.length(2);
@@ -276,13 +326,13 @@ describe("Adopted", function () {
     expect(applied).to.deep.equal(["u1 2"]);
   });
 
-  it("lists the latest given up, and counts them all", async () => {
+  it("keeps and counts the latest given up", async () => {
     network = () => false;
     const a = make();
     tell(a, Array.from({ length: UNRESOLVED_MAX + 2 }, (_, i) => `u${i}`));
-    for (const w of (a as any).waiting.values()) w.attempts = 4;
+    for (const w of (a as any).waiting.values()) w.attempts = { none: 4 };
     for (let i = 0; i < UNRESOLVED_MAX + 2; i++) await a.tick();
-    expect(a.summary().unresolved).to.equal(UNRESOLVED_MAX + 2);
+    expect(a.summary().unresolved).to.equal(UNRESOLVED_MAX);
     const listed = a.listUnresolved();
     expect(listed).to.have.length(UNRESOLVED_MAX);
     expect(listed[0].umid).to.equal("u2");

@@ -531,8 +531,9 @@ export class Processor implements ItemProcessor {
       }
       const { docs, missing } = Object.keys(want).length ? await this.fetchSigned(want) : { docs: {} as Docs, missing: [] as string[] };
 
-      // A contract's data document has no transaction of its own to ask about;
-      // the next one that uses the contract brings it
+      // A contract's data document names no transaction to ask a quorum about,
+      // so one the network has moved on from stays as it is here until the next
+      // transaction that uses it
       for (const id of new Set(missing.filter((m) => !m.endsWith(":data")).map(baseId))) {
         // Never a state without its meta
         delete docs[id];
@@ -560,7 +561,14 @@ export class Processor implements ItemProcessor {
         }
         await this.finishCommitted(item, revsOut, true, undefined, options.record);
         this.remember(`committed:${umid}`);
-        return outcome(umid, "adopted", "conditional", ["not run here: a quorum attests its outputs"]);
+        const reasons = ["not run here: a quorum attests its outputs"];
+        for (const id of missing.filter((m) => m.endsWith(":data"))) {
+          const held = await readDoc(this.data, id);
+          if (!held || revPosition(held._rev) >= revPosition(revsOut[id].rev)) continue;
+          reasons.push(`${id} stays at ${held._rev}: ${revsOut[id].rev} is not served any more`);
+          ActiveLogger.warn(`${umid}: ${reasons[reasons.length - 1]}`);
+        }
+        return outcome(umid, "adopted", "conditional", reasons);
       });
     } catch (e) {
       ActiveLogger.error(e, `Hybrid apply of adopted ${umid} failed`);

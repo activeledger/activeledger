@@ -334,6 +334,26 @@ describe("hybrid P2P upstream", function () {
       expect(seen[0]).to.match(/^beat /);
     });
 
+    it("passes on what the supernode adopted after the items sent before it", async () => {
+      addItem(1);
+      addItem(2);
+      events.put({ _id: "umid:1500,a1" });
+      const ac = new AbortController();
+      const seen: string[] = [];
+      await upstream().feed(
+        "",
+        async (_cursor, item) => {
+          await wait(150);
+          seen.push((item as any).umid);
+        },
+        ac.signal,
+        undefined,
+        undefined,
+        { from: "", heard: (e: any) => (seen.push(...e.adopted), ac.abort()) }
+      );
+      expect(seen).to.deep.equal(["u1", "u2", "a1"]);
+    });
+
     it("reads the supernode's build from the head and each heartbeat", async () => {
       const before = ActiveOptions.get<number>("build", 0);
       ActiveOptions.set("build", 51360);

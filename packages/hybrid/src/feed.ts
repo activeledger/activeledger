@@ -93,6 +93,10 @@ export class FeedManager {
   private running?: Promise<void>;
   private cursor = "";
   private headSeen = "";
+  /** A heartbeat came over this connection */
+  private beat = false;
+  /** An item is being applied */
+  private applying = false;
   private retries: { item: ActiveDefinitions.IFeedItem; from: Upstream; attempts: number }[] = [];
 
   constructor(private readonly options: FeedManagerOptions) {}
@@ -104,6 +108,11 @@ export class FeedManager {
   /** The newest head any heartbeat has named */
   public get head(): string {
     return this.headSeen;
+  }
+
+  /** Connected, with everything up to the newest head named over this connection applied */
+  public get atHead(): boolean {
+    return this.beat && !this.applying && atOrPast(this.cursor, this.headSeen);
   }
 
   public start(cursor: string): void {
@@ -132,6 +141,7 @@ export class FeedManager {
   /** Mark the head confirmed when we have applied everything up to it */
   private confirm(head: string): void {
     this.headSeen = head;
+    this.beat = true;
     if (atOrPast(this.cursor, head)) this.options.state.headConfirmedAt = this.now();
   }
 
@@ -216,7 +226,8 @@ export class FeedManager {
             async (cursor, item) => {
               // Nothing is applied once we know we are too old to judge it
               if (this.options.state.reason === "outdated") throw new FeedPaused();
-              const outcome = await this.options.apply(item, upstream);
+              this.applying = true;
+              const outcome = await this.options.apply(item, upstream).finally(() => (this.applying = false));
               this.cursor = cursor;
               this.options.state.cursor = cursor;
               progressed = true;
@@ -253,6 +264,8 @@ export class FeedManager {
               : `${upstream.id} feed ended: ${(e as Error).message}`
           );
           // Try the next upstream straight away
+        } finally {
+          this.beat = false;
         }
       }
 

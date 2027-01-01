@@ -52,12 +52,18 @@ export const UNRESOLVED_MAX = 500;
 /** The first wait after one that could not be applied; it doubles up to RETRY_MAX_MS */
 const RETRY_MS = 10_000;
 const RETRY_MAX_MS = 600_000;
-/** Asks in all when every supernode answered and none has it (minutes) */
-const NONE_ATTEMPTS = 5;
-/** When some have it, or its documents were not to be had (about an hour) */
-const PARTLY_ATTEMPTS = 12;
-/** When some supernodes did not answer (about a day) */
-const SILENT_ATTEMPTS = 150;
+/**
+ * Why one could not be applied, and how many times before it is given up. Each
+ * is counted apart, so supernodes that were away do not use up the others.
+ */
+const ATTEMPTS = {
+  /** No other supernode has it (minutes) */
+  none: 5,
+  /** Some have it, or its documents were not to be had (about an hour) */
+  partly: 12,
+  /** Supernodes that could make the quorum did not answer (about a day) */
+  silent: 150,
+};
 /** Those held here already are settled without asking anyone, so many at once */
 const HELD_PAGE = 100;
 /** A supernode followed for the first time is asked from this long before the feed's place */
@@ -75,7 +81,7 @@ interface Waiting {
   since: number;
   /** When to ask next, epoch ms */
   due: number;
-  attempts: number;
+  attempts: { [why in keyof typeof ATTEMPTS]?: number };
 }
 
 /** One that was given up */
@@ -100,7 +106,7 @@ export interface AdoptedSummary {
   applied: number;
   /** Held here already when they were named */
   held: number;
-  /** Given up: what they changed can be missing here */
+  /** Given up, the latest UNRESOLVED_MAX: what they changed can be missing here */
   unresolved: number;
 }
 
@@ -126,7 +132,7 @@ export class Adopted {
   private places: { [supernode: string]: string } = {};
   private readonly waiting = new Map<string, Waiting>();
   private readonly unresolved = new Map<string, UnresolvedRecord>();
-  private counts = { applied: 0, held: 0, unresolved: 0 };
+  private counts = { applied: 0, held: 0 };
   /** The supernode has more, or named more than there was room for */
   private more = false;
   /** Something was not taken: nothing after it is either, until the feed connects again */
@@ -210,7 +216,7 @@ export class Adopted {
     const now = this.now();
     const sender = this.agreements.senderOf(from);
     for (const umid of named) {
-      this.waiting.set(umid, { umid, from: from.id, ...(sender ? { sender } : {}), since: now, due: now, attempts: 0 });
+      this.waiting.set(umid, { umid, from: from.id, ...(sender ? { sender } : {}), since: now, due: now, attempts: {} });
     }
     if (typeof event.cursor === "string" && /^umid:\d{1,16},[A-Za-z0-9]{0,128}$/.test(event.cursor)) {
       this.places[from.id] = event.cursor;
@@ -230,7 +236,11 @@ export class Adopted {
   }
 
   private async step(): Promise<void> {
-    if (this.opts.paused?.()) return;
+    if (!this.opts.paused?.()) await this.next();
+    if (this.changed && !this.stopped && this.now() - this.savedAt >= (this.opts.saveMs ?? 10_000)) await this.save();
+  }
+
+  private async next(): Promise<void> {
     const now = this.now();
     let held = 0;
     for (const w of this.waiting.values()) {
@@ -249,7 +259,6 @@ export class Adopted {
       this.again = undefined;
       again();
     }
-    if (this.changed && now - this.savedAt >= (this.opts.saveMs ?? 10_000)) await this.save();
   }
 
   private async check(w: Waiting): Promise<void> {
@@ -260,9 +269,11 @@ export class Adopted {
       return this.later(
         w,
         answer.some ? "no quorum of the other supernodes agrees on it" : "no other supernode attests it",
-        answer.silent ? SILENT_ATTEMPTS : answer.some ? PARTLY_ATTEMPTS : NONE_ATTEMPTS
+        answer.silent ? "silent" : answer.some ? "partly" : "none"
       );
     }
+    // The feed can have got more to apply while they were asked
+    if (this.opts.paused?.()) return;
     let silent = false;
     const outcome = await this.opts.apply(answer.umidDoc, answer.agreed, async (umid) => {
       const other = await this.agreements.ask(umid, w.from, w.sender);
@@ -276,30 +287,31 @@ export class Adopted {
       return this.settled(w, "applied");
     }
     if (this.stopped) return;
-    this.later(w, outcome.reasons.join("; "), silent ? SILENT_ATTEMPTS : PARTLY_ATTEMPTS);
+    this.later(w, outcome.reasons.join("; "), silent ? "silent" : "partly");
   }
 
   private settled(w: Waiting, as: "applied" | "held"): void {
     this.counts[as]++;
     this.waiting.delete(w.umid);
     // Given up before, when another supernode named it
-    if (this.unresolved.delete(w.umid)) this.counts.unresolved--;
+    this.unresolved.delete(w.umid);
     this.changed = true;
   }
 
   /** Ask again after a while, or give up after so many times */
-  private later(w: Waiting, reason: string, attempts: number): void {
+  private later(w: Waiting, reason: string, why: keyof typeof ATTEMPTS): void {
     this.waiting.delete(w.umid);
     this.changed = true;
-    w.attempts++;
+    const attempts = (w.attempts[why] ?? 0) + 1;
+    w.attempts[why] = attempts;
     const now = this.now();
-    if (w.attempts < attempts) {
-      w.due = now + Math.min(RETRY_MS * 2 ** (w.attempts - 1), RETRY_MAX_MS);
+    if (attempts < ATTEMPTS[why]) {
+      w.due = now + Math.min(RETRY_MS * 2 ** (attempts - 1), RETRY_MAX_MS);
       this.waiting.set(w.umid, w);
       return;
     }
     ActiveLogger.warn(`${w.umid} was adopted by ${w.from} and is not applied here: ${reason}`);
-    if (!this.unresolved.delete(w.umid)) this.counts.unresolved++;
+    this.unresolved.delete(w.umid);
     this.unresolved.set(w.umid, { umid: w.umid, kind: "adopted-unresolved", supernode: w.from, at: new Date(now).toISOString(), reason });
     if (this.unresolved.size > UNRESOLVED_MAX) this.unresolved.delete(this.unresolved.keys().next().value as string);
   }
@@ -312,6 +324,7 @@ export class Adopted {
       oldestSeconds: this.waiting.size ? Math.max(0, Math.floor((this.now() - oldest) / 1000)) : null,
       more: this.more,
       ...this.counts,
+      unresolved: this.unresolved.size,
     };
   }
 

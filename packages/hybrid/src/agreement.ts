@@ -54,7 +54,7 @@ export type Agreement =
       agreed?: undefined;
       /** Some of them committed it */
       some: boolean;
-      /** Some did not answer */
+      /** Some did not answer, and with them it could be a quorum */
       silent: boolean;
       /** So many did not answer that they could make a quorum */
       open: boolean;
@@ -135,6 +135,7 @@ export class Agreements {
       // Not even with all the rest: no need to ask them
       if (!enough(attestations.length + silent + unheard)) break;
     }
-    return { some: attestations.length > 0, silent: silent > 0, open: enough(silent) };
+    const same = Math.max(0, ...attestations.map((a) => attestations.filter((b) => b.umidDocHash === a.umidDocHash).length));
+    return { some: attestations.length > 0, silent: silent > 0 && enough(same + silent - spare), open: enough(silent) };
   }
 }
