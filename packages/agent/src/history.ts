@@ -45,20 +45,21 @@ export const HISTORY_FIELDS = [
   "committed", "refused", "missed", "pending", "home", "needed", "configured", "db",
   "load", "cpus", "memory", "node", "store", "restore", "diskFree", "diskTotal",
 ] as const;
-/** The refused ones by why, and how many of `state` another node committed (TxCounters.reasons). In a list of their own in the file, so an agent from before them still reads the rest */
+/** The refused ones by why, and how many say that the node is behind (TxCounters.reasons). In a list of their own in the file, so an agent from before them still reads the rest */
 export const REASON_FIELDS = ["contract", "signature", "timeout", "state", "network", "other", "behind"] as const;
 const FIELDS = [...HISTORY_FIELDS, ...REASON_FIELDS] as const;
 export type HistoryField = (typeof FIELDS)[number];
 export type HistoryRow = Record<HistoryField, number | null>;
 
 /**
- * The node looks behind while, in the last BEHIND_MINUTES, it refused
- * transactions for the state of their streams that other nodes committed in at
- * least BEHIND_SEEN of the minutes, and they are at least one in BEHIND_SHARE
- * of those it processed. One that two transactions reached in another order,
+ * The node looks behind while, in the last BEHIND_MINUTES, it refused at
+ * least BEHIND_LEAST transactions that say so (TxCounters.reasons.behind), in
+ * at least BEHIND_SEEN of the minutes, and they are at least one in
+ * BEHIND_SHARE of those it processed. One that two transactions reached in another order,
  * or that repairs itself within a minute or two, is not that.
  */
 const BEHIND_MINUTES = 15;
+const BEHIND_LEAST = 10;
 const BEHIND_SEEN = 3;
 const BEHIND_SHARE = 20;
 
@@ -323,6 +324,6 @@ export class History {
       transactions += row.behind;
       seen++;
     }
-    return seen >= BEHIND_SEEN && transactions * BEHIND_SHARE >= processed ? { transactions, minutes: BEHIND_MINUTES } : null;
+    return transactions >= BEHIND_LEAST && seen >= BEHIND_SEEN && transactions * BEHIND_SHARE >= processed ? { transactions, minutes: BEHIND_MINUTES } : null;
   }
 }

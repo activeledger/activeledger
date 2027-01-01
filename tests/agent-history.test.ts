@@ -180,18 +180,24 @@ describe("Node agent, readings for the graphs", () => {
 
     it("is one that goes on refusing what the others commit, until that stops", async () => {
       const w = make();
-      expect(await run(w, [4, 0])).to.equal(null);
+      expect(await run(w, [8, 0])).to.equal(null);
       expect(await run(w, [1])).to.equal(null);
-      expect(await run(w, [0, 2])).to.deep.equal({ transactions: 7, minutes: 15 });
-      expect(w.day().behind).to.deep.equal({ transactions: 7, minutes: 15 });
-      expect(await run(w, new Array(10).fill(0))).to.deep.equal({ transactions: 7, minutes: 15 });
+      expect(await run(w, [0, 2])).to.deep.equal({ transactions: 11, minutes: 15 });
+      expect(w.day().behind).to.deep.equal({ transactions: 11, minutes: 15 });
+      expect(await run(w, new Array(10).fill(0))).to.deep.equal({ transactions: 11, minutes: 15 });
       expect(await run(w, [0])).to.equal(null);
     });
 
     it("is not one with many in a single minute, or a few among many it committed", async () => {
       expect(await run(make(), [500, 20])).to.equal(null);
-      expect(await run(make(), [1, 1, 1, 1], 1000)).to.equal(null);
+      expect(await run(make(), [5, 5, 5, 5], 1000)).to.equal(null);
       expect(await run(make(), [50, 60, 50, 60], 1000)).to.not.equal(null);
+    });
+
+    it("is not one with only a few in all, however large a part they are of what it processed", async () => {
+      const w = make();
+      expect(await run(w, [1, 2, 1, 2, 1, 2])).to.equal(null);
+      expect(await run(w, [1])).to.deep.equal({ transactions: 10, minutes: 15 });
     });
 
     it("is not one whose refusals for state no other node committed, or a node that does not say", async () => {
