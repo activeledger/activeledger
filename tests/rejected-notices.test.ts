@@ -98,7 +98,7 @@ describe("FeedSession and refused transactions", () => {
   const session = (a: any, out: any[], from?: string, ready = () => true, write = (_e: any) => true) =>
     new FeedSession(a, (e) => (out.push(e), write(e)), "", 60_000, 60_000, Date.now, async () => true, () => {}, () => {}, ready, from);
 
-  it("sends them after the items, each once, and only while nothing waits", async () => {
+  it("sends them before the items, each once, and only while nothing waits", async () => {
     const notices = new RejectedNotices();
     const out: any[] = [];
     let ready = true;
@@ -111,10 +111,25 @@ describe("FeedSession and refused transactions", () => {
     ready = true;
     await s.tick();
     await s.tick();
-    expect(out.map((e) => e.type)).to.deep.equal(["heartbeat", "item", "rejected"]);
+    expect(out.map((e) => e.type)).to.deep.equal(["heartbeat", "rejected", "item"]);
     s.stop();
     notices.note("u2", "contract");
     expect((notices as any).seq).to.equal(1);
+  });
+
+  it("sends them between pages of items, to a hybrid that is still catching up", async () => {
+    const notices = new RejectedNotices();
+    const out: any[] = [];
+    const page = Array.from({ length: 50 }, (_, i) => ({ cursor: `umid:1,${i}`, item: {} }));
+    // The client takes two pages, and the socket is full until the next time
+    let pages = 0;
+    const s = session({ ...api(notices), feedSince: async () => (pages++, page) }, out, "", () => pages < 2);
+    await s.start();
+    notices.note("u1", "contract");
+    await s.tick();
+    expect(out.filter((e) => e.type === "item")).to.have.length(100);
+    expect(out.filter((e) => e.type === "rejected").map((e) => e.rejected[0].umid)).to.deep.equal(["u1"]);
+    s.stop();
   });
 
   it("sends none to a hybrid that did not ask, and keeps none for it", async () => {

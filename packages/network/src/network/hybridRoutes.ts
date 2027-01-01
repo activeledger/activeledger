@@ -131,6 +131,10 @@ export class FeedSession {
     this.busy = true;
     try {
       while (this.ready()) {
+        // With every page: a client that is catching up has always more items
+        // to come, and only so many of these are held
+        const refused = this.rejected?.next();
+        if (refused && !this.write({ type: "rejected", ...refused })) return this.stop();
         const items = await this.api.feedSince(this.cursor, 50);
         for (const { cursor, item } of items) {
           // stop() may have come while this page was being read
@@ -143,9 +147,6 @@ export class FeedSession {
         }
         if (items.length < 50) break;
       }
-      // After the items, and only while nothing waits for the client
-      const refused = this.ready() ? this.rejected?.next() : undefined;
-      if (refused && !this.write({ type: "rejected", ...refused })) return this.stop();
       if (this.now() - this.lastBeat >= this.heartbeatMs) await this.beat();
     } catch (e) {
       ActiveLogger.error(e, "Hybrid feed failed");
