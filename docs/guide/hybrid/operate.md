@@ -22,7 +22,9 @@ makes it usable from a health check script.
 
 `lagSeconds` in `/health` is the time since the hybrid last confirmed it was
 at the supernodes' head. A quiet ledger does not read as lagging; a hybrid
-that cannot reach its supernodes does.
+that cannot reach its supernodes does. It is about the feed only: transactions
+the supernode took from other nodes can still wait while it is low, and are
+under `adopted`.
 
 "Diverged" is not a state. A divergence is a record of one transaction where
 the hybrid's result differed from the network's. The hybrid repairs itself
@@ -36,7 +38,7 @@ On `bind:port` (`127.0.0.1:5270` by default). When `token` is set in
 
 | Endpoint | What it does |
 |---|---|
-| `GET /health` | State, version, `minVersion`, `build` (the level the hybrid runs at), `lagSeconds`, `cursor`, and each upstream with `ok`: true for the upstream the feed is on, false for the others until the hybrid switches to them. |
+| `GET /health` | State, version, `minVersion`, `build` (the level the hybrid runs at), `lagSeconds`, `cursor`, and each upstream with `ok`: true for the upstream the feed is on, false for the others until the hybrid switches to them. `adopted` counts [what its supernode took from other nodes](#what-its-supernode-took-from-other-nodes). |
 | `GET /stream/:id` | A stream's state and its `:stream` meta, from the local copy. A stream the hybrid does not hold yet is fetched from a supernode first. 404 if nobody has it. Volatile is never served. |
 | `GET /umid/:umid` | A transaction record. One the hybrid has pruned is fetched from a supernode and checked against the supernodes' signed attestation before it is served. |
 | `GET /events` | A live event stream (server-sent events). Send `Last-Event-ID` to get everything you missed first. Filter with `?contract=<id>` (repeatable) and `?where=<field>:<value>`. |
@@ -373,6 +375,57 @@ Notices are held in the supernode's memory while a hybrid is connected, 2,000
 at most, so those from before it restarted or while no hybrid was connected are
 not sent. To turn them off, set
 `"hybridSendRejected": false` in the supernode's `config.json` and restart it.
+
+## What its supernode took from other nodes
+
+*From the release after 5.28.0, on the hybrid and on the supernode it follows.*
+A supernode that was away, or missed a transaction, takes it from the other
+nodes later: with a repair, a catch-up or a restore. It has no signed
+attestation of its own for such a transaction, so the feed has no item for it.
+It tells the hybrid the id instead, about 10 seconds after it took the
+transaction. The hybrid asks the other supernodes, and applies the transaction
+once enough of them to reach `consensus.reached` attest the same outputs. It
+does not run the contract. It keeps the record and raises the contract's events
+and `tx.committed`, unless the transaction is older than `window.days`.
+
+- A stream the hybrid holds at a later revision stays as it is.
+- When the network has moved a stream on since, the hybrid takes the present
+  state, once enough supernodes attest the transaction that made it.
+- A stream the hybrid does not hold and cannot fetch at that revision is
+  fetched when something asks for it.
+
+`adopted` in `/health` has the counts, and `activehybrid status` prints a line
+while some wait or were given up:
+
+```
+ready  lag 2s  cursor umid:...
+adopted by the supernode: 14 waiting (the oldest 32s); 1 not confirmed (see divergences)
+```
+
+| `adopted` | Meaning |
+|---|---|
+| `waiting`, `oldestSeconds` | Not applied yet, and how long the oldest has waited. What they changed can be behind here. |
+| `more` | The supernode has more to name than can wait here. It names them as there is room. |
+| `applied`, `held` | Applied this way, and already held when they were named. |
+| `unresolved` | Given up: not enough other supernodes attest them, or their documents could not be fetched. |
+
+Waiting transactions do not change the status code of `/health`. Check
+`adopted.waiting` and `adopted.more` too where that matters.
+
+The hybrid asks about one transaction at a time, at most 5 each second, and
+2,000 wait to be. One that is not confirmed is asked about again after 10
+seconds, then less and less often up to every 10 minutes: 5 times when no other
+supernode has it, 12 when some have, and for about a day while supernodes do not
+answer. Then `activehybrid divergences` lists it as `adopted-unresolved` with
+the reason; the latest 500 are kept. The attestation of the supernode itself
+does not count, as for [what it refused](#what-its-supernode-refused), so on a
+network where `consensus.reached` needs every node none can be confirmed.
+
+The hybrid resumes where it was after a restart. The first time it follows a
+supernode it starts 10 minutes before its place in the feed.
+
+A supernode at 5.28.0 or earlier names none, and its feed waits about two
+minutes at each such transaction.
 
 ## SPI between hybrids
 

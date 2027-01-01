@@ -12,12 +12,18 @@
   id, time and reason of each one it refused; the hybrid asks the other supernodes for their signed attestations.
   `activehybrid status` and `divergences` show the counts by supernode and reason, and each one kept raises `tx.rejected`.
   Both need this release. `"hybridSendRejected": false` in a supernode's config turns it off there.
+- **A hybrid applies the transactions its supernode took from other nodes**, with a repair, a catch-up or a restore. The
+  supernode sends their ids; the hybrid applies each one once a quorum of the other supernodes attests it, and keeps its
+  place over restarts. `adopted` in `/health` and a line in `activehybrid status` show how many wait, and
+  `activehybrid divergences` lists those nobody confirmed. Both need this release.
 
 ### Removed
 - **The hybrid feed no longer looks for failed transactions in the events database.** No release wrote any there.
   `prune --include-umids` still removes old `fail:` rows.
 
 ### Fixed
+- **A supernode's hybrid feed no longer stops for two minutes at each transaction the supernode took from other nodes**,
+  and the head it names is one the hybrid can reach. Hybrids at 5.28.0 get this from the supernode.
 - **A failed transaction never changes the streams a hybrid holds at the same or a later revision number.**
 - **A hybrid judges a transaction on the votes whose signature verifies.** Consensus and a valid attestation are required
   as before.
