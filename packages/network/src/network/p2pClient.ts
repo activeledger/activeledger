@@ -76,8 +76,6 @@ export class P2PClient extends EventEmitter {
     this.socket.on("close", () => {
       this.isConnected = false;
       ActiveLogger.warn(`Connection lost to ${this.host}:${this.port}, reconnecting...`);
-      // Again after each reconnect that fails
-      if (this.hasEverConnected) this.emit("closed");
       
       // Determine retry behavior based on history
       if (this.hasEverConnected || (Date.now() - this.startTime) <= (10 * 60 * 1000)) {
@@ -86,6 +84,8 @@ export class P2PClient extends EventEmitter {
       } else {
         ActiveLogger.warn(`P2P reconnection window closed for ${this.host}:${this.port}`);
       }
+      // Again after each reconnect that fails
+      if (this.hasEverConnected) this.emit("closed");
     });
 
     this.socket.on("error", (err) => {

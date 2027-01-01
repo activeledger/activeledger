@@ -885,8 +885,18 @@ export class Neighbour implements ActiveDefinitions.INeighbourBase {
   public checkStillHome(): void {
     if (!this.isHome || this.graceStop || this.checkingHome) return;
     this.checkingHome = true;
+    const since = this.since;
     this.statusRequest("status")
-      .catch(() => this.markUnavailable())
+      .catch(() => {
+        if (!this.isHome) {
+          // It answered for another chain, and is no longer home for that
+          Maintain.pairNow();
+          this.ensureMonitored();
+        } else if (this.since === since) {
+          // Otherwise it went down and came back while this waited
+          this.markUnavailable();
+        }
+      })
       .finally(() => (this.checkingHome = false));
   }
 

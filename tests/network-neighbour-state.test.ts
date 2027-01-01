@@ -434,6 +434,38 @@ describe("A neighbour's P2P connection closing", () => {
     expect(away.reason).to.equal("no answer yet");
   });
 
+  it("pairs again and keeps checking one that now answers for another chain", async () => {
+    const n = neighbour();
+    answer = (res) => res.writeHead(200, { "content-type": "application/json" }).end('{"chainMismatch":7}');
+    close(n);
+    await settle();
+    expect([n.isHome, n.state, n.reason]).to.deep.equal([false, "mismatch", "chain 7"]);
+    expect(paired).to.equal(1);
+    // Back on this node's chain
+    answer = (res) => res.end("{}");
+    await new Promise((r) => setTimeout(r, 3300));
+    expect(n.isHome).to.equal(true);
+    expect(paired).to.equal(2);
+  }).timeout(6000);
+
+  it("ignores a failed check when it went down and came back meanwhile", async () => {
+    const n = neighbour();
+    let fail = () => {};
+    answer = (res) => (fail = () => res.destroy());
+    close(n);
+    await settle();
+    expect(asked).to.equal(1);
+    n.setState("unreachable", "stopped answering");
+    n.setState("home");
+    // Certainly another time than when the check began
+    n.since++;
+    answer = (res) => res.destroy();
+    fail();
+    await settle();
+    expect(n.isHome).to.equal(true);
+    expect(paired).to.equal(0);
+  });
+
   it("is noticed on a real connection: home while HTTP answers, away once it does not", async () => {
     const sockets: import("net").Socket[] = [];
     const p2p = (await import("net")).createServer((socket) => sockets.push(socket.on("error", () => undefined)));

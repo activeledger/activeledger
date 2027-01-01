@@ -208,7 +208,11 @@ describe("P2PClient", () => {
   it("emits closed when a connection is lost, and again after each reconnect that fails", () => {
     const c = new P2PClient("peer", 5261);
     let closed = 0;
-    c.on("closed", () => closed++);
+    c.on("closed", () => {
+      closed++;
+      // The reconnect is already scheduled, whatever a listener does
+      expect(timers).to.have.length(closed);
+    });
     c.connect();
     sockets[0].emit("connect");
     sockets[0].emit("close");
