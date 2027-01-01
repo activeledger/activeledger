@@ -49,7 +49,9 @@ export class AdoptedRows {
     private readonly events: HybridDb,
     /** `<ms>,<umid>`, "" for the start */
     private at: string,
-    private readonly now: () => number = Date.now
+    private readonly now: () => number = Date.now,
+    /** While false nothing is read: a commit of this node's own has a row like these then */
+    private readonly attesting: () => boolean = () => true
   ) {
     this.placeAt = this.now();
     this.placeSent = at;
@@ -60,7 +62,7 @@ export class AdoptedRows {
    * nothing to say. `more`: this was the last over this connection.
    */
   public async next(): Promise<{ cursor: string; adopted: string[]; more?: true } | undefined> {
-    if (this.told >= ADOPTED_MAX) return undefined;
+    if (this.told >= ADOPTED_MAX || !this.attesting()) return undefined;
     const now = this.now();
     const until = `${now - ADOPTED_SETTLE_MS},`;
     if (this.at > until) return undefined;

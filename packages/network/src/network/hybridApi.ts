@@ -62,8 +62,6 @@ const FEED_SCAN_PAGES = 20;
 const FEED_REWALK_MS = 5000;
 /** The wait for a row that cannot be read begins again when nothing asked for it this long */
 const FAILING_GAP_MS = 30_000;
-/** The most rows known to have no facts kept in memory */
-const BARE_MAX = 20_000;
 
 export interface HybridApiDeps {
   db: HybridDb;
@@ -88,6 +86,8 @@ export interface HybridApiDeps {
     revs: ActiveDefinitions.LedgerRevs,
     facts: ActiveDefinitions.IAttestFacts
   ) => ActiveDefinitions.ICommitAttestation | undefined;
+  /** False while this node keeps no facts of its commits: their rows are then as those of adopted ones */
+  attesting?: () => boolean;
   /** Signs with the key this node attests commits with; undefined when it has none */
   sign?: (digest: string) => string | undefined;
   /** What this node refused, for the feeds that ask for it */
@@ -149,7 +149,7 @@ export class HybridApi {
 
   /** What this node took from other nodes, for a feed that asks, after `from` */
   public adopted(from: string): AdoptedRows {
-    return new AdoptedRows(this.deps.events, cursorSuffix(from), this.deps.now);
+    return new AdoptedRows(this.deps.events, cursorSuffix(from), this.deps.now, this.deps.attesting);
   }
 
   /** What this node refused; undefined where notices are not kept */
@@ -509,8 +509,6 @@ export class HybridApi {
   }
 
   private readonly walks = new Map<string, FeedWalk>();
-  /** Rows read and found to have no facts, which they never get */
-  private readonly bare = new Set<string>();
   /** When a row could first not be read, and when last, by key */
   private readonly failing = new Map<string, { since: number; last: number }>();
 
@@ -560,13 +558,20 @@ export class HybridApi {
         // allDocs swaps the last character for a high one, so this spans the prefix
         endkey: "umid:x",
         limit: size + 1,
+        // To see in the page itself which rows have no facts
+        include_docs: true,
       });
       // No answer is not the end
       if (!Array.isArray(r?.rows)) break;
       const keys: string[] = [];
+      const plain: string[] = [];
       for (const row of r.rows) {
         const id: string = row._id ?? row.id;
-        if (id && cursorSuffix(id) > w.at) keys.push(id);
+        if (!id || cursorSuffix(id) <= w.at) continue;
+        keys.push(id);
+        // The store answers the documents themselves, or each under `doc`
+        const doc = row.doc?._id === id ? row.doc : row;
+        if (doc._rev && !doc.revsOut) plain.push(id);
       }
       if (!keys.length) {
         reached = true;
@@ -574,9 +579,10 @@ export class HybridApi {
         break;
       }
 
+      const bare = await this.bareOf(plain);
       for (const key of keys.slice(0, size)) {
         if (items.length >= limit) break;
-        const item = await this.itemOf(key, now);
+        const item = bare.has(key) ? "none" : await this.itemOf(key, now);
         if (item === "wait") {
           waiting = true;
           break;
@@ -602,6 +608,20 @@ export class HybridApi {
       this.walks.set(start, w);
     }
     return { items, ended: reached };
+  }
+
+  /**
+   * Which of these rows, all without facts, have no item. Releases before 5.3.0
+   * kept a commit's attestation in a document of its own: one read tells for all.
+   * Without an answer to it none is known, and each is read by itself.
+   */
+  private async bareOf(keys: string[]): Promise<Set<string>> {
+    if (!keys.length) return new Set();
+    const attestId = (key: string) => `attest:${cursorSuffix(key).split(",").slice(1).join(",")}`;
+    const r = await this.deps.events.allDocs({ keys: keys.map(attestId), include_docs: false });
+    if (!Array.isArray(r?.rows)) return new Set();
+    const held = new Set(r.rows.map((row: any) => row._id ?? row.id));
+    return new Set(keys.filter((key) => !held.has(attestId(key))));
   }
 
   private get graceMs(): number {
@@ -647,15 +667,11 @@ export class HybridApi {
   private async buildItem(
     key: string
   ): Promise<ActiveDefinitions.IFeedItem | "none" | "later"> {
-    if (this.bare.has(key)) return "none";
     const umid = cursorSuffix(key).split(",").slice(1).join(",");
     const umidDoc = await readOrFail(this.deps.db, `${umid}:umid`);
     const attest = await this.attestationFor(umid, key, readOrFail);
     if (!umidDoc || !attest) {
-      if (attest || (await readOrFail(this.deps.events, key))?.revsOut) return "later";
-      if (this.bare.size >= BARE_MAX) this.bare.delete(this.bare.values().next().value as string);
-      this.bare.add(key);
-      return "none";
+      return attest || (await readOrFail(this.deps.events, key))?.revsOut ? "later" : "none";
     }
     const a = attest.attestation;
     return {

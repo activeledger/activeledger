@@ -1,6 +1,10 @@
 import { expect } from "chai";
 import "mocha";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
 import { HybridApi } from "../packages/network/src/network/hybridApi";
+import { openEmbeddedStorage } from "../packages/storage/src/embedded";
 
 /**
  * Edges a mutation pass over HybridApi.feedSince found nothing checking: how
@@ -11,7 +15,7 @@ class Mem {
   docs = new Map<string, any>();
   calls = 0;
   put(d: any) {
-    this.docs.set(d._id, d);
+    this.docs.set(d._id, { _rev: "1-a", ...d });
     return this;
   }
   async get(id: string) {
@@ -19,10 +23,11 @@ class Mem {
     return d ? { ...d } : { notFound: true };
   }
   async allDocs(o: any) {
+    if (o.keys) return { rows: o.keys.filter((k: string) => this.docs.has(k)).map((k: string) => ({ _id: k, id: k })) };
     this.calls++;
     const end = o.endkey ? o.endkey.slice(0, -1) + "香" : undefined;
     const keys = [...this.docs.keys()].sort().filter((k) => (o.startkey === undefined || k >= o.startkey) && (end === undefined || k < end));
-    return { rows: keys.slice(0, o.limit ?? keys.length).map((k) => ({ _id: k, id: k })) };
+    return { rows: keys.slice(0, o.limit ?? keys.length).map((k) => (o.include_docs ? this.docs.get(k) : { _id: k, id: k })) };
   }
 }
 
@@ -88,17 +93,51 @@ describe("HybridApi.feedSince - edges the tests did not pin (Activenetwork)", ()
       expect((await api.feedSince("", 10)).map((x) => x.item.umid)).to.deep.equal(["late", "next"]);
     });
 
-    it("is read once, however often the feed passes it", async () => {
-      const { api, events, dead } = setup();
-      dead(clock - 10, "recent");
+    it("is told from the page it came in, with one read more for the page", async () => {
+      const { api, db, events, dead } = setup();
+      for (let i = 0; i < 30; i++) dead(clock - 100 + i, `d${i}`);
       let reads = 0;
-      const get = events.get.bind(events);
-      events.get = async (id: string) => (reads++, get(id));
-      await api.feedSince("", 10);
-      const first = reads;
-      clock += 5000;
-      await api.feedSince("", 10);
-      expect(reads).to.equal(first);
+      db.get = events.get = async () => (reads++, null as any);
+      let asked = 0;
+      const allDocs = events.allDocs.bind(events);
+      events.allDocs = async (o: any) => (o.keys && asked++, allDocs(o));
+      for (let i = 0; i < 3; i++) {
+        expect(await api.feedSince("", 10)).to.deep.equal([]);
+        clock += 5000;
+      }
+      expect(reads).to.equal(0);
+      // Three pages, walked three times
+      expect(asked).to.equal(9);
+    });
+
+    it("is told apart from the rows of commits in the store itself", async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hybrid-feed-rows-"));
+      const store = await openEmbeddedStorage(dir);
+      try {
+        const { api, db } = setup({ events: store.events, attest: (umid: string, _revs: any, facts: any) => ({ node: "n", umid, outcome: "committed", ...facts, sig: "s" }) });
+        for (const umid of ["old", "facts"]) db.put({ _id: `${umid}:umid`, umid: { $umid: umid, $revs: {}, $datetime: new Date(3000).toISOString() } });
+        await store.events.post({ _id: "umid:1000,adopted" });
+        await store.events.post({ _id: "umid:2000,old" });
+        await store.events.post({ _id: "attest:old", node: "n", umid: "old", outcome: "committed", revsOut: {}, umidDocHash: "d", sig: "s" });
+        await store.events.post({ _id: "umid:3000,facts", revsOut: {}, umidDocHash: "d" });
+        const read: string[] = [];
+        const get = db.get.bind(db);
+        db.get = async (id: string) => (read.push(id), get(id));
+        expect((await api.feedSince("", 10)).map((x) => x.item.umid)).to.deep.equal(["old", "facts"]);
+        expect(read).to.not.include("adopted:umid");
+      } finally {
+        await store.close();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("is read by itself when that read has no answer", async () => {
+      const { api, events, ready, dead } = setup();
+      dead(1000, "a");
+      ready(2000, "b");
+      const allDocs = events.allDocs.bind(events);
+      events.allDocs = async (o: any) => (o.keys ? (null as any) : allDocs(o));
+      expect((await api.feedSince("", 10)).map((x) => x.item.umid)).to.deep.equal(["b"]);
     });
 
     it("gets past more recent rows than one call walks", async () => {

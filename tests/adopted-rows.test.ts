@@ -106,6 +106,26 @@ describe("AdoptedRows", () => {
     expect(await r.next()).to.equal(undefined);
   });
 
+  it("names none while this node's attestations are off, and carries on from there after", async () => {
+    adopted(now - 40_000, "a1");
+    let on = false;
+    const r = new AdoptedRows(events, "", () => now, () => on);
+    expect(await r.next()).to.equal(undefined);
+    now += 60_000;
+    expect(await r.next()).to.equal(undefined);
+    expect(events.calls).to.equal(0);
+    on = true;
+    expect((await r.next())?.adopted).to.deep.equal(["a1"]);
+  });
+
+  it("is told by the api whether they are on", async () => {
+    adopted(now - 40_000, "a1");
+    for (const on of [false, true]) {
+      const api = new HybridApi({ events, now: () => now, attesting: () => on } as any);
+      expect((await api.adopted("").next())?.adopted).to.deep.equal(on ? ["a1"] : undefined);
+    }
+  });
+
   it("stays at a row the store gives no answer for", async () => {
     adopted(now - 40_000, "a1");
     adopted(now - 30_000, "a2");
