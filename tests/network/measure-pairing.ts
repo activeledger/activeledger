@@ -70,6 +70,7 @@ const counts = async (n: any) => (await get(`${n.baseUrl}/a/status`)).neighbourh
     console.log("node 1 node:", JSON.stringify(st.node), "quorum:", JSON.stringify(st.quorum), "pending:", st.pending);
   } finally {
     await harness.stop();
+    harness.cleanup();
   }
   process.exit(0);
 })();

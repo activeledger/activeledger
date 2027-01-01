@@ -13,13 +13,39 @@ import * as path from "path";
  * os.tmpdir() reads TMPDIR each time it is called, so this covers everything
  * that asks after the first test starts. A test that names /tmp itself, or
  * asks at import time, is not covered and behaves as before.
+ *
+ * .mocharc.json loads this file for a run of one test file too. A run that was
+ * killed removes nothing, so its folder has its process id, and the next run
+ * removes the folders whose process is gone.
  */
+const PREFIX = "activeledger-test-run-";
+const gone = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (e: any) {
+    return e.code === "ESRCH";
+  }
+};
+const removeLeftRuns = (): void => {
+  for (const name of fs.readdirSync(os.tmpdir())) {
+    const pid = Number(new RegExp(`^${PREFIX}(\\d+)-`).exec(name)?.[1]);
+    if (!pid || !gone(pid)) continue;
+    try {
+      fs.rmSync(path.join(os.tmpdir(), name), { recursive: true, force: true });
+    } catch {
+      // Another user's, or still open somewhere
+    }
+  }
+};
+
 let runDir: string | undefined;
 let savedTmp: string | undefined;
 
 before(() => {
   savedTmp = process.env.TMPDIR;
-  runDir = fs.mkdtempSync(path.join(os.tmpdir(), "activeledger-test-run-"));
+  removeLeftRuns();
+  runDir = fs.mkdtempSync(path.join(os.tmpdir(), `${PREFIX}${process.pid}-`));
   process.env.TMPDIR = runDir;
 });
 

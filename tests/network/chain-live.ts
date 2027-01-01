@@ -52,6 +52,7 @@ const check = (cond: boolean, m: string) => {
     check(/is on chain 1, this node is on chain 2\. Not pairing/.test(read(n4().logPath)), "node 4 logged it too");
   } finally {
     await harness.stop();
+    harness.cleanup();
   }
   console.log(failed ? "FAILED" : "PASSED");
   process.exit(failed ? 1 : 0);

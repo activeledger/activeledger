@@ -7,6 +7,10 @@
   Explorer, Network, Updates and Owners, the theme and **Sign out**, in place of the ⋮ menu. It shows how many approvals
   wait. A tablet and a desktop are as before.
 
+### Fixed
+- **The test suite leaves no folders in the temp folder**, also when one test file is run alone. What a killed run leaves
+  is removed by the next one.
+
 ## [5.27.0] - 2027-01-01
 
 ### Changed

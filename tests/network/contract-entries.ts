@@ -251,10 +251,7 @@ async function main(): Promise<boolean> {
     const sourceV2 = source.replace('via: "returner-contract"', 'via: "returner-contract-v2"');
     if (sourceV2 === source) throw new Error("v2 source marker did not apply");
     const expectedHashV2 = sha256(sourceV2);
-    const sourceV2Path = path.join(
-      fs.mkdtempSync(path.join(os.tmpdir(), "activeledger-entry-v2-")),
-      "returner-contract.ts"
-    );
+    const sourceV2Path = path.join(harness.root, "returner-contract.ts");
     fs.writeFileSync(sourceV2Path, sourceV2);
 
     // ---- Deploy -------------------------------------------------------

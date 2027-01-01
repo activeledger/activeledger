@@ -98,6 +98,7 @@ async function main(): Promise<boolean> {
     check(false, e?.stack ?? String(e));
   } finally {
     await harness.stop();
+    harness.cleanup();
   }
   return passed;
 }

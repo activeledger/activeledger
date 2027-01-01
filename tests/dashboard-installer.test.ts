@@ -106,9 +106,13 @@ for last; do :; done
 if [ -n "\${SHIM_SWAP:-}" ] && [ "$last" = "$SHIM_SWAP" ]; then /bin/mv "$last" "$last.moved"; /bin/ln -s "$SHIM_SWAP_TO" "$last"; fi`,
 };
 
+const worlds: string[] = [];
+afterEach(() => { for (const w of worlds.splice(0)) fs.rmSync(w, { recursive: true, force: true }); });
+
 /** A scratch root with a node folder, a shim folder first on PATH and fake npm tarballs */
 const makeWorld = () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "al-dash-install-"));
+  worlds.push(tmp);
   const root = path.join(tmp, "root");
   for (const d of ["etc/systemd/system", "var/lib/activeledger/node", "var/log", "opt"]) fs.mkdirSync(path.join(root, d), { recursive: true, mode: 0o755 });
   fs.chmodSync(path.join(root, "var/lib/activeledger"), 0o755);

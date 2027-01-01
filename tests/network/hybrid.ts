@@ -321,7 +321,8 @@ async function main(build?: number): Promise<boolean> {
     }, 45000);
     report.ok("lowering it lets the hybrid resume without a restart");
 
-    const second = fs.mkdtempSync(path.join(os.tmpdir(), "activehybrid-test2-"));
+    const second = path.join(hybridDir, "second");
+    fs.mkdirSync(second);
     await run(HYBRID, ["init", "--upstream", `127.0.0.1:${nodes[0].port}`, "--port", String(HYBRID_PORT + 1)], second);
     const secondKey = JSON.parse(fs.readFileSync(path.join(second, ".identity"), "utf8")).pub.pkcs8pem;
     const secondHash = ActiveCrypto.keyHash(secondKey);
@@ -412,7 +413,11 @@ async function main(build?: number): Promise<boolean> {
   } finally {
     await run(HYBRID, ["stop"], hybridDir, 20000).catch(() => undefined);
     await harness.stop();
-    console.log(`\nhybrid dir: ${hybridDir}  nodes: ${harness.nodes.map((n) => n.dataDir).join(" ")}`);
+    // The log is for reading after a failure, or with NETWORK_KEEP=1 as for the nodes
+    if (passed && !process.env.NETWORK_KEEP) {
+      fs.rmSync(hybridDir, { recursive: true, force: true });
+      harness.cleanup();
+    } else console.log(`\nhybrid dir: ${hybridDir}  nodes: ${harness.nodes.map((n) => n.dataDir).join(" ")}`);
   }
   console.log(passed ? "\nPASSED" : "\nFAILED");
   return passed;
