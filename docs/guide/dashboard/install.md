@@ -53,7 +53,7 @@ Everything you type is inside the command, the nodes' addresses too. Share it on
 
 ## The claim code
 
-The page makes a claim code in your browser: 24 random characters (120 bits) in six groups of four. Only its sha256 goes into the command. The code itself is shown once; press **I have written it down** and it is gone from the page. **Make a new claim code** makes a new one, and you must make the command again.
+The page makes a claim code in your browser: 24 random characters (120 bits) in six groups of four. Only its sha256 goes into the command. The code itself is shown once; press **I have written it down** and it is gone from the page. **Make a new claim code** makes a new one and the command changes with it, so copy the command again.
 
 So you can hand the command to a helper who has shell access: they can run it, but without the code they cannot claim the node and become its owner. Give the code only to the person who will sign in first. See [Claim the node](signin.md#claim-the-node-the-first-owner).
 
@@ -77,25 +77,20 @@ The installer then:
 
 Until a release stamps them, the page shows "No installer release yet" and the command is a preview: its expected sha256 is all zeros and never matches, and an unstamped installer refuses a real run.
 
-## Installer release 5.17.0
+## The installer's release and hashes
 
-The wizard in these docs is stamped for 5.17.0. That release is **not signed**: there are no `.sig` files, and the commands check the installer's sha256 only, not a signature. The sha256 written in the command is the only check on the downloaded file, so compare it with the table below.
+The wizard says at the top which installer release it is stamped for, and its command has the sha256 of that release's installer. The [release's notes on GitHub](https://github.com/activeledger/activeledger/releases) list the sha256 of each file, under **Installer file hashes**:
 
-| File | sha256 |
-|---|---|
-| `activeledger-dashboard-install.sh` | `12ba597df30f4cbc11fc5f81dcfdb1aaff885772eb1fb5951ef982f008d6c214` |
-| `activeledger-dashboard-install.ps1` | `8e5a1da3248b7d6f24e4f185492f28353928397ad58aef347f1f029ad9b73ddb` |
-| `activeledger-dashboard-wizard.js` | `d2f7267afe28624a5ac56e8d8f073c4a7e7d0579b278fbd5f45af92ed2c417ec` |
-| `activeledger-dashboard-wizard.html` | `4b67e226ff43e640e2159bfb350c5a69d041c72e5e4dc1e38bf1a002fbc4b2c3` |
+- `activeledger-dashboard-install.sh`
+- `activeledger-dashboard-install.ps1`
+- `activeledger-dashboard-wizard.js`
+- `activeledger-dashboard-wizard.html`
 
-The Linux installer pins these packages, and refuses a tarball whose sha512 differs:
+5.26.0 is **not signed**: there are no `.sig` files, and the commands check the installer's sha256 only, not a signature. The sha256 written in the command is the only check on the downloaded file, so compare it with the one in the release's notes.
 
-| Package | Integrity |
-|---|---|
-| `@activeledger/activeagent@5.17.0` | `sha512-BtQiPlcvMIPvG1/Xqm++WwbYmfPoWWErWJD7dtFkkVptiX8hpsYeIafVgcCROL2Qdd6Ur1D0Y1v6Dy5WAESOVQ==` |
-| `@activeledger/activeupdate@5.17.0` | `sha512-Wlr88NeIzq4iuI0tNy98NcGjhYc46lM0MQgt2qvayLDkHDXj6PYrb65QsH0QBL9J8iA4LXULA5LO4w4kn9t/UA==` |
+The Linux installer pins `@activeledger/activeagent` and `@activeledger/activeupdate` at its own release, and refuses a tarball whose sha512 differs from the one written in it. `npm view @activeledger/activeagent@<version> dist.integrity` prints the sha512 npm has.
 
-The 5.17.0 agent tarball carries an `npm-shrinkwrap.json`, which pins the versions and integrity of the third-party packages below it. The updater tarball has none, by design: its `@activeledger/*` dependencies are exact versions, but the third-party ones below it (for example `undici` and `msgpackr`) are version ranges that npm resolves from the registry at install time, with no pinned integrity.
+The agent tarball carries an `npm-shrinkwrap.json`, which pins the versions and integrity of the third-party packages below it. The updater tarball has none, by design: its `@activeledger/*` dependencies are exact versions, but the third-party ones below it (for example `undici` and `msgpackr`) are version ranges that npm resolves from the registry at install time, with no pinned integrity.
 
 ## What the config hash does and does not protect
 

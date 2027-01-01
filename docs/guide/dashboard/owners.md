@@ -13,7 +13,7 @@ Each owner has one or more roles. The agent checks them on every request, whatev
 
 | Role | Shown as | What it allows |
 |---|---|---|
-| `read` | View | Every read: Status, Live, Explorer, the logs summary, the audit log, the approvals list, the Updates tab's state and log, the action windows. Every owner has it |
+| `read` | View | Every read: Status, Graphs, Live, Explorer, the logs summary, the audit log, the approvals list, the Updates tab's state and log, the action windows. Every owner has it |
 | `entry` | Entry | **Copy our entry**: this node's neighbourhood entry (`GET /o/entry`). A convenience, not a secret: see below |
 | `update` | Update | Propose, start and cancel updates and rollbacks (`/o/updates/*`), begin and run `update` and `rollback` approvals, and cancel them |
 | `config` | Config | See the other nodes' addresses (`GET /o/neighbours`, and in `GET /o/connections` and `GET /o/config`), propose and cancel config changes, and begin their approval. From 5.19.0 |
@@ -45,7 +45,7 @@ The `config` role is for [changing nodes and settings](neighbours.md). *From the
 
 An owner with `read` only cannot change anything, but sees a lot. Give `read` to people you would show the node's state to:
 
-- the node's status: up or down, version, build, chain id, role, quorum, the other nodes (their references, state, versions, and names when they have one, but not a name that holds an address), lock and queue counts, transaction counters, disk, memory, load, restarts;
+- the node's status: up or down, version, build, chain id, role, quorum, the other nodes (their references, state, versions, and names when they have one, but not a name that holds an address), lock and queue counts, transaction counters, disk, memory, load, restarts, and the graphs of them;
 - the public config fields the node writes for the dashboard, and its databases' names, document counts and sizes;
 - the logs **summary**: counts by level and by error code, counts of watched messages, and the times of the last warning and error. No log line is shown;
 - the Explorer's documents in the node's own databases (ledger, events, errors), with the fields the agent always redacts taken out; volatile data only when the node shows it to every owner;
@@ -93,6 +93,7 @@ Over the API, `owner.invite` takes `params.roles` (any of the roles above; `read
 
 On the **Owners** tab, **Change** on an owner opens its roles and its passkeys. **Review and approve** begins an `owner.roles` approval; **Remove owner** an `owner.remove`. Both name the owner by key hash, and both need the `owners` role to begin and run, and the threshold of owners with `approve`.
 
+- *From the release after 5.26.0:* **Cancel** in the approval goes back to the owner with the roles you ticked. When that owner's roles changed since you opened it, or the owner is gone, a line there says so: close it and choose **Change** again.
 - New roles apply from the owner's next request; their sessions stay open. Taking `owners` away also revokes the open invites they began or ran.
 - A removed owner's passkey stops working, their sessions and Live views end at once, and the open invites they began or ran are revoked. If the updater pins that passkey (`approvals.approvers`), remove it there on the host as well.
 - A change that would leave no owner with `approve`, or none with `owners`, is refused (409), at begin and again when it runs. So is one that would leave fewer different people with `approve` than the highest threshold set for `owner.invite`, `owner.remove` or `owner.roles` (unless there were fewer already), so the dashboard can still invite and change owners afterwards. To take out an approver in that case, add another first, or remove them on the host. Recover from the host if every such owner is lost: see [Lost owners](signin.md#lost-owners-and-claim-reset).

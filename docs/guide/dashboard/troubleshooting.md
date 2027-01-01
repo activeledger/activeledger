@@ -44,6 +44,9 @@ For the nodes and changes on the Network tab, and `activeledger config apply <id
 
 | What you see | Cause and fix |
 |---|---|
+| `The dashboard agent cannot be reached. ...` | Nothing answered. Check that this device is online, that `activeagent` is running on the node's machine, and that the SSH tunnel or VPN you use is open |
+| The header says *12 min old* (*Last read 12 min ago* up to 5.26.0) or *Not read*, and the sentence `The status cannot be read now.` | The page is open but its last reads failed, so what it shows is from then. The causes are the same as above. It tries again every 30 seconds |
+| `Signed out on this page, but the agent did not confirm it` | The page is cleared, but the session on the node may stay open until it expires. Press **Refresh** to try again |
 | `421 unknown host` | The page was opened with a `Host` the agent does not know. Over a tunnel to a local port other than 5265, add it: `"allowHosts": ["localhost:9443"]` |
 | The sentence says "This browser has no key yet", or "This browser's key is not pinned at the node yet" | Make a key and run `owner-add`, as in [Pin your first owner key](enable.md#6-pin-your-first-owner-key). A different host name or port is a different browser origin, so a different key |
 | `401 {"error":"unauthorised"}` | The key is not pinned, or the request is stale. A signature is valid for 60 seconds. Check the clocks of the browser's device and the node, and that the key hash the page shows is in `owner/owners.json` |
@@ -253,5 +256,5 @@ It checks its config before it starts, and prints the reason:
 ## On a phone
 
 - The views are along the bottom of the screen; **Refresh** is the round arrow at the top right, and the **⋮** menu holds the theme and **Sign out**.
-- A long table (connections, audit log) shows each row as a block of labelled lines.
+- A long table (connections, owners) shows each row as a block of labelled lines. *From the release after 5.26.0* an entry of the audit log has its action and result on the first line, then the detail, then the owner and the time.
 - Passkeys need the page on `https` with a real host name (or this machine's own address). Add the page to the home screen to keep it one tap away.

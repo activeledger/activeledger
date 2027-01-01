@@ -241,7 +241,7 @@ The updater counts **distinct pinned approvers**, not people: it does not know t
 
 ## The steps of an update
 
-An owner opens **Updates**, sees the running version and what the signed catalog offers (and why other entries are not offered), and starts an update. The page shows the exact component, version, target and hash. The owners approve that one action, with a passkey each, up to `approvals.thresholds.update`.
+An owner opens **Updates**, sees the running version and what the signed catalog offers (and why other entries are not offered), and presses **Review and approve** with the version. That needs the `update` role. The dialog shows the exact component, version, target and hash. The owners approve that one action, with a passkey each, up to `approvals.thresholds.update`. When another owner or the cancel window has to be waited for, the update waits in **Approvals** on the **Status** tab, and an owner with the `update` role starts it there with **Run now**.
 
 Then the updater runs:
 
@@ -282,8 +282,8 @@ If the agent does not answer with the new version in time, the update fails the 
 ### Rolling back
 
 - **Automatic.** A failure in apply or health switches the link back, restarts the node on the previous release and checks it. The run ends `rolled-back`.
-- **Return to previous.** The Updates tab offers it as its own approved action, `rollback`, to the release installed before. It is refused when the previous release is below `catalog.minVersions`, is revoked, or cannot run at the node's build (`refuseIfBuildIncompatible`, on by default).
-- **Cancelling.** Any owner can cancel an update that is waiting or in its cancel window. The updater refuses a cancelled approval from then on, and stops a run that has not yet reached apply.
+- **Return to previous.** The Updates tab offers it, as **Return to** and the version, as its own approved action, `rollback`, to the release installed before. It is refused when the previous release is below `catalog.minVersions`, is revoked, or cannot run at the node's build (`refuseIfBuildIncompatible`, on by default).
+- **Cancelling.** An owner with the `approve` or `update` role can cancel an update that is waiting or in its cancel window, with **Cancel change** in **Approvals** on the **Status** tab. **Cancel update** on the Updates tab, for owners with `update`, stops one that is running and has not reached apply. The updater refuses a cancelled approval from then on, and stops a run that has not yet reached apply.
 
 Going back is switching the `current/<component>` link back to the folder kept next to it, so it is quick and needs no download. `backupsKeep` (default 10) backup records and release folders are kept.
 
@@ -345,7 +345,7 @@ An **npm-shrinkwrap requirement**: every engine and agent release must ship an `
 
 What that means in practice, found by running the updater end to end on a scratch node (`npm run test:network:updater` in the repository):
 
-- **No published release can be installed by the updater yet.** None ships an `npm-shrinkwrap.json`. The release process makes one with `scripts/make-shrinkwrap.mjs` (see `docs/design/2026-12-21-release-shrinkwrap.md` in the repository); the publish workflow does not run it yet.
+- **5.15.0 and earlier cannot be installed by the updater.** They ship no `npm-shrinkwrap.json`. The engine and agent have one from 5.16.0: the publish workflow makes it with `scripts/make-shrinkwrap.mjs` (see `docs/design/2026-12-21-release-shrinkwrap.md` in the repository).
 - **The engine needs `codeload.github.com`.** Without it in `registryExtraHosts`, an engine release is refused at **stage** (`INSTALL`, `does not resolve to`). The node's host must be able to reach `codeload.github.com` over HTTPS. The agent is not affected.
 - **The node reports the version of its network package**, not of `@activeledger/activeledger`. The health gate compares that with the release's version, so every package of a release must carry the same version, as the release workflow sets them.
 - **A private registry with its own CA needs it twice.** `registryCa` is for the updater's own downloads (the catalog and the release tarball). `npm ci` reads only the `npmrc`, so that file needs `cafile=<the same CA file>` as well as `registry=`.

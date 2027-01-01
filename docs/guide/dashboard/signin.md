@@ -87,6 +87,8 @@ From the dashboard: **Change** on the owner on the **Owners** tab, then **Remove
 | Ends at once | when its owner or passkey is removed, or on **Sign out** |
 | Agent restarts | everyone is signed out |
 
+**Sign out** is in the **⋮** menu. *From the release after 5.25.0* it clears the page first. When the agent does not confirm that the session is ended, the page says so: press **Refresh** to ask again.
+
 Each end is written to the audit log as `session.end` with the reason. These times are fixed in 5.x; they are not settings.
 
 What counts as use: the page refreshes itself every 30 seconds while it is open, and those refreshes keep the numbers current but do **not** keep the session open. Only a request the page sends after a click, key press or touch (it marks one with the header `x-owner-activity: 1`, at most every 30 seconds), or any `POST` such as an approval, starts the 15 minutes again. A tablet left open on a stand is signed out 15 minutes after it was last touched, even though it kept refreshing. A Live feed does not count as use either.
@@ -104,7 +106,7 @@ An approval:
 - is written to the audit log with the passkey assertion that granted it, so it can be checked again later;
 - is refused outright while the audit log's chain is broken (HTTP 423).
 
-The dashboard shows pending approvals, and those ended in the last 10 minutes, to every owner.
+**Approvals** on the **Status** tab shows the open approvals to every owner. `GET /o/approve/pending` also gives those that ended in the last 10 minutes.
 
 ### Two owners
 
@@ -134,7 +136,7 @@ The dashboard shows pending approvals, and those ended in the last 10 minutes, t
 - `actions` is the list the windows apply to. The default is the list shown. No `actionWindows` at all means no restriction.
 - An action is checked when its approval begins and again when it is applied. Outside every window it is refused with HTTP 409 and the time the next window opens, and the refusal is logged as `approval.refused`.
 
-The page shows the windows and the next opening (`GET /o/windows`).
+The approval dialog gives the next opening when it is refused. `GET /o/windows` gives the windows too; the page does not list them.
 
 ### Break-glass
 

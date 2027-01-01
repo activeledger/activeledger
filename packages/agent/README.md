@@ -47,11 +47,11 @@ runs only in your browser, asks about your node and gives you one command for a 
 ## Signing in
 
 - **Passkeys.** The first owner claims the node with a one-time claim code (only its hash is stored) and creates a
-  passkey. More owners join by an invite link another owner approves, each with roles: view, entry, update, approve,
-  owners (see "Roles" below). Sessions end after 15 minutes idle or 8 hours.
+  passkey. More owners join by an invite link another owner approves, each with roles: view, entry, update, config,
+  approve, owners (see "Roles" below). Sessions end after 15 minutes idle or 8 hours.
 - **Browser key.** Or the page makes a key in the browser and you pin it on the host with `activeagent owner-add`.
-- **Approvals.** Every action that changes something (an invite, an update, a rollback) needs a fresh passkey
-  assertion made for that action alone. You can require two owners, and limit actions to set hours.
+- **Approvals.** Every action that changes something (an invite, a config change, an update, a rollback) needs
+  a fresh passkey assertion made for that action alone. You can require two owners, and limit actions to set hours.
 
 ![Approving an update on an iPad, with test data](https://raw.githubusercontent.com/activeledger/activeledger/master/docs/guide/assets/dashboard/approve-update-ipad-dark.png)
 
@@ -98,6 +98,7 @@ activeagent [start] [--config agent.json] [--skip-identity-check] [--skip-config
 activeagent owner-add --label <name> --pem <public key PEM file> [--type ed25519] [--node-dir <dir> | --owners <path>/owners.json]
 activeagent key-hash <public key PEM file>
 activeagent owner-confirm <label> [--key-hash <hash>] [--config agent.json]
+activeagent approver-pin --passkeys <the agent's passkey copy> --credential <credential id> [--label <name>]
 activeagent claim-reset [--config agent.json]
 activeagent audit-verify
 activeagent tls-info
