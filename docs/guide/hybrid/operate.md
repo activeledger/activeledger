@@ -61,7 +61,9 @@ A hybrid that already holds newer state than a transaction made settles it
 without running it, for example just after it joins, or when a transaction sent
 to it refreshed those streams first. It raises no contract events and no
 `tx.committed` for that transaction, and does not keep its `:umid` record:
-`GET /umid/:umid` then asks a supernode for it.
+`GET /umid/:umid` then asks a supernode for it. The same can happen when two
+transactions change one stream and the first is applied late: applying it can
+bring the stream to its present state, and the second is then settled this way.
 
 A hybrid builds a newly deployed or updated contract once enough supernodes
 attest it: as many as the network's `consensus.reached` needs. The hybrid asks
@@ -393,6 +395,13 @@ and `tx.committed`, unless the transaction is older than `window.days`.
   state, once enough supernodes attest the transaction that made it.
 - A stream the hybrid does not hold and cannot fetch at that revision is
   fetched when something asks for it.
+- A contract's data document that the supernodes no longer serve at that
+  revision stays as it is, until the next transaction that uses it. The log
+  says `<contract id>:data stays at <revision>`, and the transaction counts as
+  applied.
+
+They are applied only while the hybrid is at the head of the feed, so that they
+do not go before items still to come. While it is behind they wait.
 
 `adopted` in `/health` has the counts, and `activehybrid status` prints a line
 while some wait or were given up:
@@ -407,7 +416,7 @@ adopted by the supernode: 14 waiting (the oldest 32s); 1 not confirmed (see dive
 | `waiting`, `oldestSeconds` | Not applied yet, and how long the oldest has waited. What they changed can be behind here. |
 | `more` | The supernode has more to name than can wait here. It names them as there is room. |
 | `applied`, `held` | Applied this way, and already held when they were named. |
-| `unresolved` | Given up: not enough other supernodes attest them, or their documents could not be fetched. |
+| `unresolved` | Given up: not enough other supernodes attest them, or their documents could not be fetched. The latest 500 are kept and counted. |
 
 Waiting transactions do not change the status code of `/health`. Check
 `adopted.waiting` and `adopted.more` too where that matters.
@@ -416,13 +425,17 @@ The hybrid asks about one transaction at a time, at most 5 each second, and
 2,000 wait to be. One that is not confirmed is asked about again after 10
 seconds, then less and less often up to every 10 minutes: 5 times when no other
 supernode has it, 12 when some have, and for about a day while supernodes do not
-answer. Then `activehybrid divergences` lists it as `adopted-unresolved` with
-the reason; the latest 500 are kept. The attestation of the supernode itself
+answer. Each of the three is counted apart. Then `activehybrid divergences` lists it as `adopted-unresolved` with
+the reason. The attestation of the supernode itself
 does not count, as for [what it refused](#what-its-supernode-refused), so on a
 network where `consensus.reached` needs every node none can be confirmed.
 
 The hybrid resumes where it was after a restart. The first time it follows a
 supernode it starts 10 minutes before its place in the feed.
+
+A supernode names a transaction by the row it writes in its index, once that row
+is 10 seconds old. A row its store took longer than that to write can come after
+later ones were read, and is then not named.
 
 A supernode at 5.28.0 or earlier names none, and its feed waits about two
 minutes at each such transaction.
