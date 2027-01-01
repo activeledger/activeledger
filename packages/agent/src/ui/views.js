@@ -116,6 +116,7 @@ $("drawer").addEventListener("click", (e) => { if (e.target === $("drawer") && e
 // ---- Live: a signed fetch read as a stream, one JSON message a line
 const KIND = { committed: ["Committed", "ok"], failed: ["Failed", "bad"], event: ["Event", ""], resent: ["Resent", "warn"], node: ["Node", ""], seen: ["Seen", ""] };
 const MAX_TREES = 100;
+// node: the node's own events, each with a running number (n), its key while older ones are dropped
 const live = { ctl: null, paused: false, trees: new Map(), node: [], open: new Set(), dropped: 0, seen: 0, retry: null, drawn: false, wait: 0, detail: "" };
 
 const chip = (state, text) => {
@@ -198,7 +199,7 @@ const onLive = (m) => {
   else if (m.type === "dropped") live.dropped += m.count;
   else if (m.type === "node") {
     live.seen++;
-    live.node.push(m.item);
+    live.node.push({ ...m.item, n: live.seen });
     if (live.node.length > 50) live.node.shift();
   } else if (m.type === "tree") {
     live.seen++;
@@ -220,7 +221,7 @@ const details = (key) => `<button type="button" class="btn ghost small" data-det
 const drawLive = () => {
   live.drawn = false;
   const items = [];
-  if (live.node.length) items.push(treeHtml("node-events", "Node events", `${live.node.length}`, "", live.node.map((c, i) => `<li class="child">${childLine(c)}${details(`n:${i}`)}</li>`)));
+  if (live.node.length) items.push(treeHtml("node-events", "Node events", `${live.node.length}`, "", live.node.map((c) => `<li class="child">${childLine(c)}${details(`n:${c.n}`)}</li>`)));
   for (const t of [...live.trees.values()].reverse()) {
     const [label, tone] = KIND[t.outcome] || ["Seen", ""];
     const head = `<span class="tag ${tone}">${esc(label)}</span> <span class="mono" title="${esc(t.umid)}">${esc(short(t.umid))}</span>${t.contract ? ` <span class="muted contract">${esc(short(t.contract))}</span>` : ""}`;
@@ -250,7 +251,7 @@ $("live-tree").addEventListener("click", (e) => {
   if (!d) return;
   const key = d.dataset.detail;
   let c;
-  if (key.startsWith("n:")) c = live.node[Number(key.slice(2))];
+  if (key.startsWith("n:")) c = live.node.find((x) => x.n === Number(key.slice(2)));
   else {
     const i = key.lastIndexOf(":");
     c = live.trees.get(key.slice(2, i))?.children[Number(key.slice(i + 1))];

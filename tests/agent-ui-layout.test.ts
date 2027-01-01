@@ -824,6 +824,38 @@ describe("Dashboard layout and messages", () => {
     expect([els["owner-edit"].hidden, focused.length]).to.deep.equal([true, 2]);
   });
 
+  it("says in the open editor that the owner's roles changed, or that the owner is gone, and nothing once it is opened again", async () => {
+    let list: any[] = [{ label: "Ann", keyHash: "ab", roles: ["read", "config"], credentials: [] }];
+    const { ctx, els } = run("audithead.js", { document: { addEventListener: () => undefined, querySelectorAll: () => [] }, ROLE_TEXT: {}, roleNames: (r: string[]) => r.join(", "), authInfo: null, nb: {}, sessionMode: true, hasRole: () => true, signedGet: async () => ({ status: 200, body: { owners: list, keys: [], invites: [] } }) });
+    vm.runInContext(fs.readFileSync(path.join(UI, "owners.js"), "utf8") + ";Object.assign(globalThis, { owners, openEditor, refreshOwners, ownersClear });", ctx);
+    const note = () => els["owner-edit-note"].textContent;
+    await ctx.refreshOwners();
+    ctx.openEditor("ab");
+    els["owner-edit-roles"].innerHTML = "ticked";
+    await ctx.refreshOwners();
+    expect(note()).to.equal("");
+    list = [{ ...list[0], roles: ["read", "owners"] }];
+    await ctx.refreshOwners();
+    expect([note(), els["owner-edit-roles"].innerHTML]).to.deep.equal(["The roles of Ann changed since you opened this. They are now: read, owners. To start from them, close this and choose Change again.", "ticked"]);
+    ctx.openEditor("ab");
+    expect(note()).to.equal("");
+    list = [];
+    await ctx.refreshOwners();
+    expect(note()).to.equal("Ann is no longer an owner of this node. Close this: there is nothing to change.");
+    ctx.$("inv-done").click = () => undefined;
+    ctx.ownersClear();
+    expect(note()).to.equal("");
+  });
+
+  it("clears the nodes when the config role is lost, also after a read that failed", () => {
+    for (const [nb, cleared] of [[{ data: {}, shown: {} }, 1], [{ data: null, shown: { debug: true } }, 1], [{ data: null, shown: null }, 0]] as const) {
+      let n = 0;
+      const { ctx } = run("audithead.js", { document: { addEventListener: () => undefined, querySelectorAll: () => [] }, ROLE_TEXT: {}, nb, sessionMode: true, hasRole: () => false, neighboursClear: () => n++ });
+      vm.runInContext(fs.readFileSync(path.join(UI, "owners.js"), "utf8") + ";applyRoles();", ctx);
+      expect(n, JSON.stringify(nb)).to.equal(cleared);
+    }
+  });
+
   it("shows the owners and their passkeys to an owner without the config role, and the nodes and entry only to their own", () => {
     let roles: string[] = [];
     const { ctx, els } = run("audithead.js", { document: { addEventListener: () => undefined, querySelectorAll: () => [] }, ROLE_TEXT: {}, nb: { data: null }, sessionMode: true, hasRole: (r: string) => roles.includes(r) });
@@ -889,6 +921,26 @@ describe("Dashboard layout and messages", () => {
       expect(els["live-why"].textContent).to.include("127.0.0.1:5259 refused");
       vm.runInContext(`onLive({ type: "state", state: "live" })`, ctx);
       expect(els["live-why"].hidden).to.equal(true);
+    });
+
+    it("keeps the key of each node event when older ones are dropped, so focus and details stay with it", () => {
+      const { ctx, els } = run("audithead.js");
+      let click: any;
+      ctx.$("live-tree").addEventListener = (t: string, f: any) => t === "click" && (click = f);
+      ctx.$("drawer").showModal = () => undefined;
+      delete ctx.view;
+      vm.runInContext(fs.readFileSync(path.join(UI, "views.js"), "utf8") + ";live.open.add('node-events')", ctx);
+      const send = (i: number) => vm.runInContext(`onLive({ type: "node", item: { kind: "node", name: "event-${i}", id: "${i}" } }); drawLive()`, ctx);
+      const keyOf = (i: number) => new RegExp(`event-${i}</span>.*?data-detail="([^"]+)"`).exec(els["live-tree"].innerHTML)?.[1];
+      for (let i = 1; i <= 50; i++) send(i);
+      const key = keyOf(30);
+      expect(key).to.be.a("string");
+      for (let i = 51; i <= 60; i++) send(i);
+      expect([keyOf(30), keyOf(10)]).to.deep.equal([key, undefined]);
+      expect(new Set([...els["live-tree"].innerHTML.matchAll(/data-detail="([^"]+)"/g)].map((m) => m[1])).size).to.equal(50);
+      // The button opens the event it is beside
+      click({ target: { closest: (q: string) => (q === "[data-detail]" ? { dataset: { detail: key } } : null) } });
+      expect(els["drawer-body"].innerHTML).to.include("event-30");
     });
 
     it("says that Live polls in node mode, as a note rather than a warning", () => {

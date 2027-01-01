@@ -89,6 +89,8 @@ header > .brand { flex: 0 4 auto; min-width: 72px; }
 #chain, .field .tag { white-space: normal; border-radius: 12px; }
 .field .tag { display: inline-block; }
 .tag:empty, .field .tag:empty, .seg:empty { display: none; }
+/* Empty until something is to be said; still there for a screen reader to hear it */
+#owner-edit-note:empty { margin: 0; }
 main { padding: 18px 20px 40px; max-width: 1280px; margin: 0 auto; outline: 0; }
 .strip.alarm { border-width: 2px; font-weight: 600; }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; margin-bottom: 16px; }

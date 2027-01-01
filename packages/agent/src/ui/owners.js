@@ -13,7 +13,7 @@ const applyRoles = () => {
   $("entry-card").hidden = sessionMode && !hasRole("entry");
   // The nodes and changes are for a passkey session: a change is approved with a passkey
   $("nb").hidden = !(sessionMode && hasRole("config"));
-  if ($("nb").hidden && nb.data) neighboursClear();
+  if ($("nb").hidden && (nb.data || nb.shown)) neighboursClear();
   $("owners-card").hidden = !(sessionMode && hasRole("owners"));
   $("owners-none").hidden = !$("owners-card").hidden;
 };
@@ -65,6 +65,7 @@ const refreshOwners = async () => {
   if (r.status !== 200) return ownersMsg(r.body.error || `Not readable (${r.status})`, "err");
   if (!owners.data && r.body.inviteHours) setHours(r.body.inviteHours.default);
   owners.data = r.body;
+  editorNote();
   const me = authInfo?.session?.keyHash;
   redraw("owners-list", r.body.owners
     .map((o) => {
@@ -158,10 +159,20 @@ $("inv-go").addEventListener("click", async () => {
 });
 
 // ---- one owner's roles, or its removal
+/** Says in the open editor that its owner is not as it was when it was opened: the roles ticked are kept, and could be of the old ones */
+const editorNote = () => {
+  const was = owners.editing;
+  const now = owners.data?.owners.find((o) => o.keyHash === was?.keyHash);
+  const text = !was ? "" : !now ? `${was.label} is no longer an owner of this node. Close this: there is nothing to change.`
+    : now.roles.join() !== was.roles.join() ? `The roles of ${was.label} changed since you opened this. They are now: ${roleNames(now.roles)}. To start from them, close this and choose Change again.` : "";
+  // Written only when different, so it is read out once
+  if ($("owner-edit-note").textContent !== text) $("owner-edit-note").textContent = text;
+};
 const openEditor = (keyHash) => {
   const o = owners.data?.owners.find((x) => x.keyHash === keyHash);
   if (!o) return;
   owners.editing = o;
+  editorNote();
   $("owner-edit-h").textContent = `Change ${o.label}`;
   roleBoxes("owner-edit-roles", o.roles);
   $("owner-edit-keys").innerHTML = (o.credentials || []).map(passkeyHtml).join("");
@@ -190,7 +201,7 @@ const ownersClear = () => {
   owners.data = owners.editing = null;
   $("owner-edit").hidden = true;
   for (const id of ["owners-list", "invites", "owner-edit-keys", "owner-edit-roles"]) $(id).innerHTML = "";
-  $("owners-keys").textContent = $("owner-edit-h").textContent = "";
+  $("owners-keys").textContent = $("owner-edit-h").textContent = $("owner-edit-note").textContent = "";
   $("inv-done").click();
   $("inv-when").textContent = $("inv-label").value = "";
   inviteNameError("");
