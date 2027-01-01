@@ -289,7 +289,7 @@ const render = (d) => {
 
   const conn = [...(d.connections?.neighbours || [])].sort((a, b) => !!b.self - !!a.self);
   $("conn").innerHTML = conn.length
-    ? conn.map((n) => `<tr>${td("Node", nodeText(n))}${td("State", `<span class="${n.isHome ? "ok" : "bad"}">${n.isHome ? "Home" : esc(n.state || "Away")}</span>${n.reason ? ` <span class="muted">(${esc(n.reason)})</span>` : ""}`)}${td("Version", `${esc(n.version || "–")}${n.build ? ` <span class="muted">${esc(n.build)}</span>` : ""}`)}${td("P2P", esc(n.p2p || "–"), n.isHome && !n.self && n.p2p === "disconnected" ? "warn" : "")}</tr>`).join("")
+    ? conn.map((n) => `<tr>${td("Node", nodeText(n))}${td("State", `<span class="${n.isHome ? "ok" : "bad"}">${n.isHome ? "Home" : esc(n.state || "Away")}</span>${n.reason ? ` <span class="muted">(${esc(n.reason)})</span>` : ""}`)}${td("Version", `${esc(n.version || "–")}${n.build ? ` <span class="muted">${esc(n.build)}</span>` : ""}`)}${td("P2P", esc(n.p2p || "–"), n.isHome && !n.self && n.p2pDown ? "warn" : "")}</tr>`).join("")
     : `<tr><td colspan="4" class="muted">No neighbours reported.</td></tr>`;
 
   const st = d.store || {};

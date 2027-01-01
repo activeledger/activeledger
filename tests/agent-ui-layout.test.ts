@@ -30,7 +30,7 @@ const run = (file: string, extra: Record<string, any> = {}) => {
     $: el,
     esc: (v: any) => String(v ?? ""),
     short: (v: any) => String(v ?? ""),
-    td: (l: string, h: string) => `<td>${h}</td>`,
+    td: (l: string, h: string, c?: string) => `<td${c ? ` class="${c}"` : ""}>${h}</td>`,
     liveStop: () => undefined,
     updatesClose: () => undefined,
     updatesOpen: () => undefined,
@@ -249,8 +249,10 @@ describe("Dashboard layout and messages", () => {
       const { ctx } = app(() => ({ status: 200, body: status }));
       await ctx.poll();
       expect([ctx.$("pill").className, ctx.$("sentence").className]).to.deep.equal(["tag warn", "strip warn"]);
-      ctx.render({ status, connections: { neighbours: [{ reference: "a", isHome: true, p2p: "disconnected" }] }, logs: { source: "file", byLevel: {}, byCode: {}, patterns: { stuck: 0 } } });
+      ctx.render({ status, connections: { neighbours: [{ reference: "a", isHome: true, p2p: "disconnected", p2pDown: true }, { reference: "b", isHome: true, p2p: "disconnected", p2pDown: false }] }, logs: { source: "file", byLevel: {}, byCode: {}, patterns: { stuck: 0 } } });
       expect(ctx.$("tiles").innerHTML).to.include('class="tile warn"').and.include("2 without a P2P connection; 3 needed for consensus");
+      // A connection that is down for a moment only is not marked
+      expect(ctx.$("conn").innerHTML.match(/class="warn"/g)).to.have.length(1);
       expect(ctx.$("logs").innerHTML).to.include("<dt>Watched messages</dt><dd>none</dd>");
     });
 

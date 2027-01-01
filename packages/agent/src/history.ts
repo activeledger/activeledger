@@ -35,7 +35,7 @@ const SETTLE_MS = 15000;
 const KEEP_MINUTES = 24 * 60 + 2;
 /** The minutes the node counts transactions for (see TxCounters in the network package), besides the one running */
 const NODE_MINUTES = 59;
-/** Readings of later times than now are kept for this many more: at a start the clock may be behind until the network sets it */
+/** Nothing is dropped for its time until this many readings: at a start the clock may be wrong until the network sets it */
 const CLOCK_SETTLES = 60;
 /** The file is written every this many readings, and when the agent stops */
 const SAVE_EVERY = 5;
@@ -82,7 +82,8 @@ const emptyRow = (): HistoryRow => Object.fromEntries(HISTORY_FIELDS.map((f) => 
 /**
  * One reading a minute for the last 24 hours, taken whether or not anyone is
  * signed in, for the Graphs tab. Numbers only. Kept in memory and in one file
- * beside the agent's other state, whose size is bounded by KEEP_MINUTES.
+ * beside the agent's other state, whose size is bounded by KEEP_MINUTES and
+ * CLOCK_SETTLES.
  *
  * What was not read is null, never 0: minutes the agent or the node was down,
  * and values an older node, or this platform, does not give.
@@ -199,12 +200,14 @@ export class History {
     return row;
   }
 
-  /** Drops what is older than is kept, and, once the clock has had time to be set, what is later than now */
+  /** Once the clock has had time to be set, drops what is older than is kept and what is later than now; until then only the oldest over the bound */
   private trim(): void {
     const current = Math.floor(this.now() / MINUTE);
-    const kept = (m: number) => m > current - KEEP_MINUTES && (m <= current || this.readings < CLOCK_SETTLES);
+    const kept = (m: number) => this.readings < CLOCK_SETTLES || (m > current - KEEP_MINUTES && m <= current);
     for (const m of this.rows.keys()) if (!kept(m)) this.rows.delete(m);
     for (const m of this.taken) if (!kept(m)) this.taken.delete(m);
+    const over = this.rows.size - KEEP_MINUTES - CLOCK_SETTLES;
+    if (over > 0) for (const m of [...this.rows.keys()].sort((a, b) => a - b).slice(0, over)) this.rows.delete(m);
   }
 
   /** Removes what a write that was cut off left beside the file */

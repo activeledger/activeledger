@@ -18,7 +18,8 @@
 - **The dashboard's claim code is shown as it is typed, and can be entered in lower case and without its dashes.**
 - **The dashboard's Status says when a node is home but this node has no P2P connection to it.** The state in the header
   and the **Nodes home** tile are then amber: that node is sent transactions over HTTP, and may not accept P2P
-  connections.
+  connections. It is shown once the connection has been down for 10 seconds, as one closed for being idle comes back in
+  a few.
 
 ### Fixed
 - **A node replaces a worker process, and reloads its workers' configuration, while other nodes are down.** Its workers

@@ -3,11 +3,12 @@ import "mocha";
 import * as fs from "fs";
 import * as http from "http";
 import * as os from "os";
+import { createRequire } from "module";
 import * as path from "path";
 import { ActiveCrypto } from "../packages/crypto/src";
 import { AGENT_DEFAULTS, HostAccess } from "../packages/agent/src/config";
 import { addOwner } from "../packages/agent/src/auth";
-import { Cached, Collectors, treeMemory } from "../packages/agent/src/collect";
+import { Cached, Collectors, P2pDown, treeMemory } from "../packages/agent/src/collect";
 import { HISTORY_FIELDS, History } from "../packages/agent/src/history";
 import { AgentServer, HISTORY_FILE } from "../packages/agent/src/server";
 
@@ -180,7 +181,7 @@ describe("Node agent, readings for the graphs", () => {
     expect(w.day().series.load.filter((x) => x !== null)).to.deep.equal([1]);
     await w.minute();
     w.history.stop();
-    expect(JSON.parse(fs.readFileSync(w.file, "utf8")).rows).to.have.length(5);
+    expect(JSON.parse(fs.readFileSync(w.file, "utf8")).rows).to.have.length(6);
     // A link is not read, and is replaced, not written through
     const elsewhere = path.join(tmp(), "other");
     fs.writeFileSync(elsewhere, "kept");
@@ -210,7 +211,29 @@ describe("Node agent, readings for the graphs", () => {
     w.open();
     for (let i = 0; i < 60; i++) await w.minute();
     w.history.stop();
-    expect(JSON.parse(fs.readFileSync(w.file, "utf8")).rows).to.have.length(60);
+    // The hour just read, and the one reading of the same day from the start before
+    expect(JSON.parse(fs.readFileSync(w.file, "utf8")).rows).to.have.length(61);
+  });
+
+  it("keeps the readings when the clock is far ahead at the start, and no more rows than the file may have", async () => {
+    const w = make();
+    for (let i = 0; i < 5; i++) await w.minute();
+    w.history.stop();
+    const right = w.now;
+    w.now += 300 * 24 * 60 * MIN;
+    w.open();
+    await w.minute();
+    w.now = right + 2 * MIN;
+    await w.minute();
+    expect(w.hour().series.load.filter((x) => x !== null)).to.have.length(6);
+    w.history.stop();
+    // A clock that is wrong at every start
+    const m = Math.floor(w.now / MIN);
+    fs.writeFileSync(w.file, JSON.stringify({ version: 1, rows: Array.from({ length: 2000 }, (_, i) => [m - 5000 + i, ...HISTORY_FIELDS.map(() => 1)]) }));
+    w.open();
+    await w.minute();
+    w.history.stop();
+    expect(JSON.parse(fs.readFileSync(w.file, "utf8")).rows).to.have.length(1502);
   });
 
   it("goes on counting when the clock is set back while it runs", async () => {
@@ -295,6 +318,51 @@ describe("Node agent, readings for the graphs", () => {
       expect(treeMemory([10, 20, 30], dir)).to.deep.equal([null, null, null]);
       expect(treeMemory([10], path.join(dir, "not-there"))).to.deep.equal([null]);
     });
+  });
+
+  it("leaves out a process this user may not look at, and says nothing of one it can look at in part", function () {
+    // The module itself: the import here is a copy that cannot be changed
+    const real = createRequire(__filename)("fs");
+    const read = real.readFileSync;
+    const dir = tmp();
+    for (const [pid, parent] of [[10, 1], [11, 10], [99, 1]]) {
+      fs.mkdirSync(path.join(dir, String(pid)));
+      fs.writeFileSync(path.join(dir, String(pid), "stat"), `${pid} (a) S ${parent} 1 1`);
+      fs.writeFileSync(path.join(dir, String(pid), "status"), "VmRSS:\t 10 kB\n");
+    }
+    const denied = (file: string, code: string) => {
+      real.readFileSync = (f: any, ...rest: any[]) => {
+        if (String(f) === path.join(dir, file)) throw Object.assign(new Error(code), { code });
+        return read(f, ...rest);
+      };
+      try {
+        return treeMemory([10], dir);
+      } finally {
+        real.readFileSync = read;
+      }
+    };
+    for (const code of ["EACCES", "EPERM"]) expect(denied("99/stat", code)).to.deep.equal([20 * 1024]);
+    expect(denied("99/stat", "EIO")).to.deep.equal([null]);
+    expect(denied("11/status", "EACCES")).to.deep.equal([null]);
+  });
+
+  it("says a P2P connection is missing only after it stayed down, not for the seconds an idle one takes to come back", () => {
+    const down = new P2pDown();
+    const read = (at: number, p2p: string) => {
+      down.note({ neighbourhood: { neighbours: { a: { isHome: true, p2p }, b: { isHome: true, p2p: "connected" } } } }, at);
+      return down.long("a");
+    };
+    expect(read(1_000_000, "disconnected")).to.equal(false);
+    expect(read(1_005_000, "disconnected")).to.equal(false);
+    expect(read(1_010_000, "disconnected")).to.equal(true);
+    expect(down.long("b")).to.equal(false);
+    expect(read(1_040_000, "connected")).to.equal(false);
+    expect(read(1_070_000, "disconnected")).to.equal(false);
+    // Nothing was read for minutes: this may be another short break
+    expect(read(1_370_000, "disconnected")).to.equal(false);
+    expect(read(1_430_000, "disconnected")).to.equal(true);
+    // The clock was set back
+    expect(read(500_000, "disconnected")).to.equal(false);
   });
 
   it("counts memory only for a process that started before .PID was written", async function () {

@@ -1477,7 +1477,7 @@ describe("Node agent (activeagent)", () => {
       const node = agent.collect.node as any;
       const s = await node.get();
       const get = node.get;
-      node.get = async () => ({
+      const unconnected = {
         ...s,
         quorum: { configured: 4, home: 4, needed: 3, reached: true },
         neighbourhood: {
@@ -1487,8 +1487,15 @@ describe("Node agent (activeagent)", () => {
             "ref-c": { isHome: false, p2p: "disconnected" }, "ref-d": { isHome: true, p2p: "off" },
           },
         },
-      });
+      };
+      node.get = async () => unconnected;
       try {
+        const now = Date.now();
+        agent.collect.p2pDown.note(unconnected, now - 2000);
+        expect((await request("/o/status")).body.homeUnconnected).to.equal(0);
+        agent.collect.p2pDown.note({}, now - 30000);
+        agent.collect.p2pDown.note(unconnected, now - 20000);
+        agent.collect.p2pDown.note(unconnected, now);
         const r = await request("/o/status");
         expect(r.body.homeUnconnected).to.equal(1);
         expect(r.body.sentence).to.include("no P2P connection to 1 of them").and.include("3 are needed").and.include("may not accept P2P connections").and.not.include("down");
