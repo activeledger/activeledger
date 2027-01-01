@@ -266,7 +266,8 @@ const render = (d) => {
   const err = (logs.byLevel?.ERROR || 0) + (logs.byLevel?.FATAL || 0);
   // The node logs an error for a client's mistake too, and old ones stay in the log: only recent ones colour the tile
   const errNow = err && !(logs.lastErrorAt && Date.now() - logs.lastErrorAt > 3600000);
-  const fatalNow = logs.lastFatalAt && Date.now() - logs.lastFatalAt <= 3600000;
+  // A fatal error without a time is one the log has nothing dated after: it counts as recent
+  const fatalNow = logs.byLevel?.FATAL && (logs.lastFatalAt ? Date.now() - logs.lastFatalAt <= 3600000 : errNow);
   const diskFree = r.disk ? r.disk.freeBytes / r.disk.totalBytes : null;
   const memAvail = r.memory ? (r.memory.availableBytes ?? r.memory.freeBytes) : null;
 
@@ -277,7 +278,7 @@ const render = (d) => {
     tile("Nodes home", q.configured ? `${q.home} of ${q.configured}` : "–", [s.homeUnconnected && `${s.homeUnconnected} without a P2P connection`, q.needed && `${q.needed} needed for consensus`].filter(Boolean).join("; "), q.reached === false ? "bad" : q.home < q.configured || s.homeUnconnected ? "warn" : ""),
     tile("Last hour", c ? `${c.lastHour.committed} ok` : "–", c ? `${c.lastHour.failed ? `${c.lastHour.failed} failed, ` : ""}${c.lastHour.refused === undefined ? "Refused ones are not counted by this node's version" : `${c.lastHour.refused} refused by this node`}` : "No counters from the node", c && c.lastHour.failed ? "warn" : ""),
     tile("Disk free", r.disk ? bytes(r.disk.freeBytes) : "–", r.disk ? `of ${bytes(r.disk.totalBytes)}` : "", diskFree !== null && diskFree < 0.1 ? "bad" : ""),
-    tile("Log errors", logs.source === "file" ? err : "–", logs.source === "file" ? `${logs.firstAt ? `Since ${stamp(logs.firstAt)}. ` : ""}${logs.lastErrorAt ? `Last one ${ago(logs.lastErrorAt)}. ` : ""}${logs.byLevel?.WARN || 0} warnings` : "No log file set", fatalNow ? "bad" : errNow ? "warn" : ""),
+    tile("Log errors", logs.source === "file" ? err : "–", logs.source === "file" ? `${logs.firstAt ? `Since ${stamp(logs.firstAt)}. ` : ""}${logs.lastErrorAt ? `Last one ${ago(logs.lastErrorAt)}. ` : err ? "The last one has no time. " : ""}${logs.byLevel?.WARN || 0} warnings` : "No log file set", fatalNow ? "bad" : errNow ? "warn" : ""),
     ...(s.exposedWithoutAllowFrom ? [tile("Access", "Exposed without allowFrom", "Set allowFrom, or a firewall or front proxy", "warn")] : []),
     ...(s.undeclaredProxy ? [tile("Proxy", "Not in trustedProxies", "Clients behind it share one sign-in budget; add it to trustedProxies", "warn")] : []),
   ].join("");

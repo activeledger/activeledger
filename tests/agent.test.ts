@@ -1102,6 +1102,23 @@ describe("Node agent (activeagent)", () => {
       expect(out).to.not.include("secret-body-text");
     });
 
+    it("counts a FATAL line whose time cannot be read, and takes the time of the next line that has one", () => {
+      const fatal = ["[1766300000000] FATAL [1] first", "[Invalid Date] FATAL [1] second"];
+      const times = (...lines: string[]) => {
+        const s = summariseLog(lines.join("\n"), undefined, false, true);
+        return [s.byLevel.FATAL, s.lastFatalAt, s.lastErrorAt];
+      };
+      // Nothing after it says when it was
+      expect(times(...fatal)).to.deep.equal([2, null, null]);
+      expect(times(...fatal, "[1766300009000] INFO  [1] started")).to.deep.equal([2, 1766300009000, 1766300009000]);
+      // An error after that moves only its own time on
+      expect(times(...fatal, "[1766300009000] INFO  [1] started", "[1766300010000] ERROR [1] x")).to.deep.equal([2, 1766300009000, 1766300010000]);
+      expect(times("[0000000000000] FATAL [1] no clock")).to.deep.equal([1, null, null]);
+      expect(times(JSON.stringify({ ts: "x", level: "FATAL", pid: 1, msg: "m" }))).to.deep.equal([1, null, null]);
+      // Only a line that starts as the node's own lines do
+      expect(times("a contract said [x] FATAL y")).to.deep.equal([undefined, null, null]);
+    });
+
     it("reads JSON log lines (log.format json) by their level, ts and code fields", () => {
       const text = [
         JSON.stringify({ ts: "2025-12-21T07:33:20.000Z", level: "INFO", pid: 1, msg: "Started secret-body-text" }),

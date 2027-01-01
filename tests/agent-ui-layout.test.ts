@@ -405,6 +405,8 @@ describe("Dashboard layout and messages", () => {
       expect(show({ errors: 2, fatal: 1, errorAt: Date.now() - 60000, fatalAt: Date.now() - 60000 })).to.include('class="tile bad"').and.include(`Since ${new Date(Date.now() - 3 * 86400000).toLocaleDateString()}`).and.include("Last one 60 s ago");
       // Red is for a fatal error within the hour, not for one from before with an ordinary error since
       expect(show({ errors: 2, fatal: 1, errorAt: Date.now() - 60000, fatalAt: Date.now() - 2 * 3600000 })).to.include('class="tile warn"').and.not.include('class="tile bad"');
+      // A fatal error with no time known, and nothing dated after it: it may be the last thing the node said
+      expect(show({ fatal: 1 })).to.include('class="tile bad"').and.include("The last one has no time.");
       // Errors the log still holds from long before
       expect(show({ errors: 2, fatal: 1, errorAt: Date.now() - 2 * 3600000 })).to.include("Last one 2 h ago").and.not.match(/class="tile (ok|warn|bad)/);
       // Refused transactions are ordinary (a client's mistake), so they do not colour the tile
