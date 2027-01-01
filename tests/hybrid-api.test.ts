@@ -180,26 +180,16 @@ describe("HybridApi", () => {
       expect(first.item.$revs.$o).to.deep.equal({ s: "1-a" });
     });
 
-    it("stops at an item whose documents are not written yet", async () => {
+    it("passes a row that has no facts, and waits for one whose document cannot be read", async () => {
       const { api, db, events } = make();
       seed(events, db);
-      events.docs.delete("attest:u3");
-      expect((await api.feedSince("")).map((i) => i.item.umid)).to.deep.equal(["u1"]);
-    });
-
-    it("steps past a key that never gets its documents, once it is old enough", async () => {
-      let clock = 4000;
-      const { api, db, events } = make({}, [], () => clock);
-      seed(events, db);
-      events.docs.delete("attest:u2");
-      events.docs.delete("failed:u2");
-      events.docs.delete("attest:u3");
-      // Still inside the grace: held behind the first missing item
-      expect((await api.feedSince("")).map((i) => i.item.umid)).to.deep.equal(["u1"]);
-      clock = 3000 + 121_000;
-      expect(await api.feedSince("")).to.have.length(1);
-      events.put({ _id: "attest:u3", _rev: "1-a", node: "n1", umid: "u3", outcome: "committed", revsOut: {}, umidDocHash: "d", sig: "sg", nodes: {} });
-      expect((await api.feedSince("")).map((i) => i.item.umid)).to.deep.equal(["u1", "u3"]);
+      events.docs.delete("attest:u1");
+      expect((await api.feedSince("")).map((i) => i.item.umid)).to.deep.equal(["u3"]);
+      const get = db.get.bind(db);
+      db.get = async (id: string) => (id === "u3:umid" ? null : get(id));
+      expect(await api.feedSince("")).to.deep.equal([]);
+      db.get = get;
+      expect((await api.feedSince("")).map((i) => i.item.umid)).to.deep.equal(["u3"]);
     });
 
     it("walks past a run of unattestable keys longer than a page", async () => {

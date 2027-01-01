@@ -25,6 +25,7 @@ import { ActiveCrypto } from "@activeledger/activecrypto";
 import { ActiveDefinitions } from "@activeledger/activedefinitions";
 import { ActiveLogger } from "@activeledger/activelogger";
 import { ActiveOptions } from "@activeledger/activeoptions";
+import { readOrFail } from "./readOrFail";
 import { RejectedNotices } from "./rejectedNotices";
 
 /** What the registry stream of one hybrid holds, as the API needs it */
@@ -56,6 +57,10 @@ export interface HybridDb {
 
 /** Pages of feed keys one `feedSince` call may walk while looking for an item */
 const FEED_SCAN_PAGES = 20;
+/** After a walk reached the end, how long until the rows it passed are looked at again */
+const FEED_REWALK_MS = 5000;
+/** The most rows known to have no facts kept in memory */
+const BARE_MAX = 20_000;
 
 export interface HybridApiDeps {
   db: HybridDb;
@@ -69,7 +74,7 @@ export interface HybridApiDeps {
   banned: () => Set<string>;
   /** Seconds either side of now a signed request may be */
   authWindowSeconds?: number;
-  /** Seconds after a feed key's time before a missing attestation is final */
+  /** Seconds a feed waits for a row it cannot read, or whose item cannot be made yet */
   attestGraceSeconds?: number;
   /**
    * Signs this node's commit attestation from the facts kept at commit.
@@ -114,6 +119,16 @@ const safeGet = async (db: HybridDb, id: string): Promise<any | undefined> => {
     return undefined;
   }
 };
+
+/** How far the rows after one cursor have been walked without finding an item */
+interface FeedWalk {
+  /** Every row up to here is final: none written later is looked for */
+  settled: string;
+  /** Walked up to here */
+  at: string;
+  /** When the walk first reached the last row, epoch ms; 0 while it has not */
+  ended: number;
+}
 
 /** `umid:<ms>,<umid>` -> `<ms>,<umid>`; a hybrid can hold an older `fail:` cursor */
 export const cursorSuffix = (cursor: string): string =>
@@ -304,8 +319,15 @@ export class HybridApi {
    * allDocs only reads forward, so this widens a time window until it finds
    * a key rather than scanning the whole index: the keys start with their
    * millisecond time, so a window is just a start key.
+   *
+   * With the `cursor` of a feed, that cursor itself once nothing after it is
+   * to be sent: the newest row can be one no feed has an item for.
    */
-  public async head(now: number = Date.now()): Promise<string> {
+  public async head(now: number = Date.now(), cursor?: string): Promise<string> {
+    if (cursor !== undefined) {
+      const { items, ended } = await this.walk(cursorSuffix(cursor), 50);
+      if (ended && !items.length) return cursor;
+    }
     const windows = [3600e3, 86400e3, 30 * 86400e3, now];
     for (const span of windows) {
       let last = "";
@@ -426,7 +448,8 @@ export class HybridApi {
    */
   private async attestationFor(
     umid: string,
-    rowKey?: string
+    rowKey?: string,
+    get = safeGet
   ): Promise<{ attestation: any; nodes: any } | undefined> {
     const now = (this.deps.now ?? Date.now)();
     const kept = this.signed.get(umid);
@@ -435,14 +458,14 @@ export class HybridApi {
     }
 
     let made: { attestation: any; nodes: any } | undefined;
-    const doc = await safeGet(this.deps.events, `attest:${umid}`);
+    const doc = await get(this.deps.events, `attest:${umid}`);
     if (doc) {
       const { _id, _rev, nodes, ...attestation } = doc;
       made = { attestation, nodes: nodes ?? {} };
     } else if (this.deps.attest) {
-      const umidDoc = await safeGet(this.deps.db, `${umid}:umid`);
+      const umidDoc = await get(this.deps.db, `${umid}:umid`);
       const ms = new Date(umidDoc?.umid?.$datetime).getTime();
-      const row = await safeGet(
+      const row = await get(
         this.deps.events,
         rowKey ?? (Number.isFinite(ms) ? `umid:${ms},${umid}` : "")
       );
@@ -477,87 +500,150 @@ export class HybridApi {
       }));
   }
 
+  private readonly walks = new Map<string, FeedWalk>();
+  /** Rows read and found to have no facts, which they never get */
+  private readonly bare = new Set<string>();
+  /** When a row could first not be read, by key */
+  private readonly failing = new Map<string, number>();
+
   /**
    * Feed items after a cursor, oldest first: what this node committed, by
    * `<ms>,<umid>`.
    */
-  private readonly deadRuns = new Map<string, string>();
-
   public async feedSince(
     cursor: string,
     limit = 50
   ): Promise<{ cursor: string; item: ActiveDefinitions.IFeedItem }[]> {
-    const out: { cursor: string; item: ActiveDefinitions.IFeedItem }[] = [];
-    const start = cursorSuffix(cursor || "");
-    // A run of dead keys found from here before is not walked again
-    let after = this.deadRuns.get(start) ?? start;
-    let pages = 0;
-    // A page made only of keys that will never have an item is walked past
-    for (;;) {
-      // Bounded per call, so a long run of dead keys costs a few pages a poll
-      // and is crossed over successive polls rather than all at once
-      if (++pages > FEED_SCAN_PAGES) return this.rememberDead(start, after, out);
-      const keys: string[] = [];
+    return (await this.walk(cursorSuffix(cursor || ""), limit)).items;
+  }
+
+  /**
+   * The items after `start`, and whether the walk reached the last row.
+   *
+   * A row without facts has no item and is passed: a transaction this node
+   * took from other nodes has one. It is keyed by when it was taken, a commit by
+   * its `$datetime`, so a commit written a little later can come before it.
+   * So only old rows are passed for good (`settled`). The others are
+   * walked again every FEED_REWALK_MS, and before an item after them is sent.
+   */
+  private async walk(
+    start: string,
+    limit: number
+  ): Promise<{ items: { cursor: string; item: ActiveDefinitions.IFeedItem }[]; ended: boolean }> {
+    const now = (this.deps.now ?? Date.now)();
+    const items: { cursor: string; item: ActiveDefinitions.IFeedItem }[] = [];
+    const w: FeedWalk = { ...(this.walks.get(start) ?? { settled: start, at: start, ended: 0 }) };
+    if (w.ended && Math.abs(now - w.ended) >= FEED_REWALK_MS) {
+      w.at = w.settled;
+      w.ended = 0;
+    }
+    // Rows passed by an earlier call, which one written since can be among
+    let again = w.ended > 0 && w.at > w.settled;
+    let reached = false;
+    let waiting = false;
+
+    // Bounded per call, so a long run of rows without an item costs a few
+    // pages a poll and is crossed over successive polls rather than all at once
+    pages: for (let page = 0; page < FEED_SCAN_PAGES && items.length < limit && !waiting; page++) {
       const r = await this.deps.events.allDocs({
-        startkey: `umid:${after}`,
+        startkey: `umid:${w.at}`,
         // allDocs swaps the last character for a high one, so this spans the prefix
         endkey: "umid:x",
         limit: limit + 1,
       });
-      for (const row of r?.rows ?? []) {
+      // No answer is not the end
+      if (!Array.isArray(r?.rows)) break;
+      const keys: string[] = [];
+      for (const row of r.rows) {
         const id: string = row._id ?? row.id;
-        if (id && cursorSuffix(id) > after) keys.push(id);
+        if (id && cursorSuffix(id) > w.at) keys.push(id);
       }
-      if (!keys.length) return this.rememberDead(start, after, out);
+      if (!keys.length) {
+        reached = true;
+        w.ended ||= now;
+        break;
+      }
 
-      for (const key of keys.slice(0, limit - out.length)) {
-        const item = await this.buildItem(key);
-        if (item) {
-          out.push({ cursor: key, item });
-          after = cursorSuffix(key);
-          continue;
+      for (const key of keys.slice(0, limit - items.length)) {
+        const item = await this.itemOf(key, now);
+        if (item === "wait") {
+          waiting = true;
+          break;
         }
-        // Documents not written yet are the end of what is ready, but a key
-        // that has stayed without them (a restored umid, a commit from before
-        // attestations, a failed attestation write) never will: step past it
-        // rather than hold every hybrid behind it for good
-        if (!this.unattestable(key)) return this.rememberDead(start, after, out);
-        after = cursorSuffix(key);
+        if (item !== "none") {
+          if (again) {
+            again = false;
+            w.at = w.settled;
+            w.ended = 0;
+            continue pages;
+          }
+          items.push({ cursor: key, item });
+        }
+        w.at = cursorSuffix(key);
+        if (this.isOld(key, now)) w.settled = w.at;
       }
-      if (out.length >= limit) return out;
     }
+
+    if (!items.length && w.at > start) {
+      if (this.walks.size >= 256 && !this.walks.has(start)) {
+        this.walks.delete(this.walks.keys().next().value as string);
+      }
+      this.walks.set(start, w);
+    }
+    return { items, ended: reached };
+  }
+
+  private get graceMs(): number {
+    return (this.deps.attestGraceSeconds ?? 120) * 1000;
+  }
+
+  /** True once no row is written before this one any more */
+  private isOld(key: string, now: number): boolean {
+    const ms = Number(cursorSuffix(key).split(",")[0]);
+    return Number.isFinite(ms) && now - ms > this.graceMs;
   }
 
   /**
-   * Where a walk from `start` got to without finding an item, so the next poll
-   * from the same cursor begins there.
+   * The item of a row; "none" when it has none and never will; "wait" when it
+   * cannot be told yet. Waited for no longer than the grace, rather than
+   * hold every hybrid behind it for good.
    */
-  private rememberDead(
-    start: string,
-    after: string,
-    out: { cursor: string; item: ActiveDefinitions.IFeedItem }[]
-  ): { cursor: string; item: ActiveDefinitions.IFeedItem }[] {
-    if (!out.length && after > start) {
-      if (this.deadRuns.size >= 256) this.deadRuns.delete(this.deadRuns.keys().next().value as string);
-      this.deadRuns.set(start, after);
+  private async itemOf(key: string, now: number): Promise<ActiveDefinitions.IFeedItem | "none" | "wait"> {
+    let item: ActiveDefinitions.IFeedItem | "none" | "later";
+    try {
+      item = await this.buildItem(key);
+      this.failing.delete(key);
+    } catch (e) {
+      const since = this.failing.get(key) ?? now;
+      if (now - since <= this.graceMs) {
+        if (this.failing.size >= 256 && !this.failing.has(key)) {
+          this.failing.delete(this.failing.keys().next().value as string);
+        }
+        this.failing.set(key, since);
+        return "wait";
+      }
+      this.failing.delete(key);
+      ActiveLogger.warn(`Hybrid feed: ${key} passed, it could not be read: ${(e as Error)?.message ?? e}`);
+      return "none";
     }
-    return out;
+    if (item !== "later") return item;
+    return this.isOld(key, now) ? "none" : "wait";
   }
 
-  /** True once a feed key is old enough that its missing documents are not coming */
-  private unattestable(key: string): boolean {
-    const ms = Number(cursorSuffix(key).split(",")[0]);
-    const grace = (this.deps.attestGraceSeconds ?? 120) * 1000;
-    return Number.isFinite(ms) && (this.deps.now ?? Date.now)() - ms > grace;
-  }
-
+  /** "none": the row was read and has no facts. "later": it has, but an item cannot be made of them */
   private async buildItem(
     key: string
-  ): Promise<ActiveDefinitions.IFeedItem | undefined> {
+  ): Promise<ActiveDefinitions.IFeedItem | "none" | "later"> {
+    if (this.bare.has(key)) return "none";
     const umid = cursorSuffix(key).split(",").slice(1).join(",");
-    const umidDoc = await safeGet(this.deps.db, `${umid}:umid`);
-    const attest = await this.attestationFor(umid, key);
-    if (!umidDoc || !attest) return undefined;
+    const umidDoc = await readOrFail(this.deps.db, `${umid}:umid`);
+    const attest = await this.attestationFor(umid, key, readOrFail);
+    if (!umidDoc || !attest) {
+      if (attest || (await readOrFail(this.deps.events, key))?.revsOut) return "later";
+      if (this.bare.size >= BARE_MAX) this.bare.delete(this.bare.values().next().value as string);
+      this.bare.add(key);
+      return "none";
+    }
     const a = attest.attestation;
     return {
       umid,

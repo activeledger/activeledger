@@ -163,7 +163,7 @@ export class FeedSession {
       this.write({ type: "error", error: "not authorised" });
       return this.stop();
     }
-    const head = await this.api.head(this.now());
+    const head = await this.api.head(this.now(), this.cursor);
     if (!this.write({ type: "heartbeat", head, time: this.now(), minVersion: this.api.minVersion(), build: this.api.build() })) {
       this.stop();
     }
