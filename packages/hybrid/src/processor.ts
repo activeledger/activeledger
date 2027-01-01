@@ -41,7 +41,7 @@ import type {
   StreamLookup,
 } from "./types";
 import type { Upstream } from "./upstream";
-import { docHash, quorum, reaches, verifyFeedItem, type VerifyContext } from "./verify";
+import { claimedYes, docHash, quorum, reaches, verifyFeedItem, type VerifyContext } from "./verify";
 
 type IFeedItem = ActiveDefinitions.IFeedItem;
 type IRevOut = ActiveDefinitions.IRevOut;
@@ -493,9 +493,9 @@ export class Processor implements ItemProcessor {
       return outcome(umid, "dropped", "no", ["failed item carries no transaction"]);
     }
 
-    // A failed item whose valid yes votes reach consensus contradicts
-    // itself. Ask another upstream before trusting it.
-    if (reaches(tallied.yes, ctx.reachedPercent, ctx.networkSize)) {
+    // A failed item whose yes votes reach consensus contradicts itself. Ask
+    // another upstream before trusting it.
+    if (reaches(claimedYes(item, ctx.keys), ctx.reachedPercent, ctx.networkSize)) {
       const { supernodes, peers } = this.sources();
       let asked = false;
       for (const source of [...supernodes, ...peers]) {
