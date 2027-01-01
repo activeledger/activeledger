@@ -17,6 +17,23 @@
   to it when the entry it opened is closed.
 - **The dashboard's audit log counts entries as one row only when they are the same in full**, also for owners who see
   client addresses with their end hidden.
+- **The dashboard's audit log lines up on a phone and a tablet**: each entry has its action and result on the first line,
+  then the detail, then the owner and the time. A long owner name does not make it scroll sideways.
+- **A setting chosen on the dashboard's Network tab stays chosen until it is proposed.** It went back to the node's value
+  when the page read the node again. The page says beside it that it is not proposed yet, and what the node has now.
+- **The dashboard shows the whole message about a broken audit log chain on a phone**, and long addresses in release notes.
+- **Cancelling the approval of a role change or a removal leaves the owner's editor open** with the roles that were ticked.
+- **Keyboard focus stays on the same button when the dashboard reads the node again**, on every tab, and lists that did
+  not change are not drawn again.
+- **The Network tab shows no Changes card when the node's changes cannot be read.** It said that none were proposed.
+- **On a phone, Live shows each transaction's id, contract, time and count in full**, **Close** stays in view while an entry's
+  details scroll, the seven tabs are at least 44 pixels wide, and the count of approvals stays on its own tab.
+- **The header menu of the dashboard and the setup wizard closes when Tab leaves it or the page is scrolled by touch.** The
+  header fits a screen 320 pixels wide; when the status cannot be read, it says how old the last one is, such as *12 min old*.
+- **The setup wizard shows the whole claim code card when the command is made**, no focused field is under its header,
+  and focus goes on to **Copy** once the code is written down.
+- **Small buttons and links are 44 pixels high on every touch screen**, tablets too. An empty claim or invite code is said
+  at its field, changing an owner opens at its heading, and long node names and reasons wrap in Connections.
 
 ## [5.26.0] - 2027-01-01
 
