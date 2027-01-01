@@ -414,10 +414,9 @@ async function main(build?: number): Promise<boolean> {
     await run(HYBRID, ["stop"], hybridDir, 20000).catch(() => undefined);
     await harness.stop();
     // The log is for reading after a failure, or with NETWORK_KEEP=1 as for the nodes
-    if (passed && !process.env.NETWORK_KEEP) {
-      fs.rmSync(hybridDir, { recursive: true, force: true });
-      harness.cleanup();
-    } else console.log(`\nhybrid dir: ${hybridDir}  nodes: ${harness.nodes.map((n) => n.dataDir).join(" ")}`);
+    harness.cleanupIfPassed();
+    if (passed && !process.env.NETWORK_KEEP) fs.rmSync(hybridDir, { recursive: true, force: true });
+    else console.log(`\nhybrid dir: ${hybridDir}  nodes: ${harness.nodes.map((n) => n.dataDir).join(" ")}`);
   }
   console.log(passed ? "\nPASSED" : "\nFAILED");
   return passed;

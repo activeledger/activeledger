@@ -729,6 +729,20 @@ export class NetworkHarness {
       console.log(`Kept ${this.rootDir}`);
       return;
     }
-    fs.rmSync(this.rootDir, { recursive: true, force: true });
+    try {
+      // A process that is just ending may still write there
+      fs.rmSync(this.rootDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    } catch (e) {
+      console.log(`Could not remove ${this.rootDir}: ${(e as Error).message}`);
+    }
+  }
+
+  /**
+   * cleanup() once the check ends, if it passed: after a failure the folders
+   * (and their node.log) are kept to read. By the exit code, so that a check
+   * that threw counts as failed.
+   */
+  public cleanupIfPassed(): void {
+    process.once("exit", (code) => (code ? console.log(`Kept ${this.rootDir}`) : this.cleanup()));
   }
 }

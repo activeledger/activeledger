@@ -130,7 +130,7 @@ const committed = (res: any) => !res?.$summary?.errors && res?.$summary?.commit 
     check(marker?.since > 0 && marker.since < Date.now(), "it keeps where the next check starts");
   } finally {
     await harness.stop();
-    harness.cleanup();
+    harness.cleanupIfPassed();
   }
   console.log(failed ? "FAILED" : "PASSED");
   process.exit(failed ? 1 : 0);

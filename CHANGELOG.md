@@ -10,7 +10,7 @@
 
 ### Fixed
 - **The test suite leaves no folders in the temp folder**, also when one test file is run alone. What a killed run leaves
-  is removed by the next one.
+  is removed by a run some hours later. The live network checks keep their nodes' folders only when they fail.
 
 ## [5.27.0] - 2027-01-01
 

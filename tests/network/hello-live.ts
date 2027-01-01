@@ -112,7 +112,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
     check(seen3.length === 3 && seen3.every(([, n]) => n.isHome), "and that node has all three home too");
   } finally {
     await harness.stop();
-    harness.cleanup();
+    harness.cleanupIfPassed();
   }
   console.log(failed ? "FAILED" : "PASSED");
   process.exit(failed ? 1 : 0);
