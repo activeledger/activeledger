@@ -39,13 +39,13 @@ Roles are separate: an owner may have `update` without `approve`, for example. B
 
 The page hides what an owner cannot use: **Copy our entry** without `entry`, the nodes, changes and settings without `config`, the owners and invites without `owners`, the Updates buttons without `update`, and in Approvals the buttons the owner's roles do not allow. Hiding is for clarity only; the agent's check is what counts.
 
-The `config` role is for [changing neighbours and settings](neighbours.md). *From the release after 5.25.0* the owner who claims the node has it. Up to 5.25.0 no owner has it until an approved `owner.roles` gives it to them, and updating does not change the roles of owners there already. It is the only role that shows the other nodes' addresses. It does not by itself let a change be applied: that needs the owner's passkey [pinned on the host](neighbours.md#2-pin-who-may-approve-on-the-host).
+The `config` role is for [changing nodes and settings](neighbours.md). *From the release after 5.25.0* the owner who claims the node has it. Up to 5.25.0 no owner has it until an approved `owner.roles` gives it to them, and updating does not change the roles of owners there already. It is the only role that shows the other nodes' addresses. It does not by itself let a change be applied: that needs the owner's passkey [pinned on the host](neighbours.md#2-pin-who-may-approve-on-the-host).
 
 ### What a view-only owner sees
 
 An owner with `read` only cannot change anything, but sees a lot. Give `read` to people you would show the node's state to:
 
-- the node's status: up or down, version, build, chain id, role, quorum, neighbours (their references, state, versions, and names when they have one, but not a name that holds an address), lock and queue counts, transaction counters, disk, memory, load, restarts;
+- the node's status: up or down, version, build, chain id, role, quorum, the other nodes (their references, state, versions, and names when they have one, but not a name that holds an address), lock and queue counts, transaction counters, disk, memory, load, restarts;
 - the public config fields the node writes for the dashboard, and its databases' names, document counts and sizes;
 - the logs **summary**: counts by level and by error code, counts of watched messages, and the times of the last warning and error. No log line is shown;
 - the Explorer's documents in the node's own databases (ledger, events, errors), with the fields the agent always redacts taken out; volatile data only when the node shows it to every owner;

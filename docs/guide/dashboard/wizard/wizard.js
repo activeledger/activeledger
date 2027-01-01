@@ -899,7 +899,7 @@
       }
       if (setup && setup.waiting) next.push("Add the public key of each other node with activeledger config apply --local. The node does not start until every one is in.");
       if (setup) next.push("Start the node.");
-      if (agent && RELEASE.changes) next.push("To change neighbours and settings from the dashboard, pin who may approve in config-policy.json and give those owners the config role.");
+      if (agent && RELEASE.changes) next.push("To change nodes and settings from the dashboard, pin who may approve in config-policy.json and give those owners the config role.");
       if (!setup || !setup.dashboard) next.push("Set \"dashboard\": {\"enabled\": true, \"agentShare\": \"" + VARLIB + "/agent-share\"} in the node's config.json yourself.");
       add("Next steps", next);
       add("It will not", [

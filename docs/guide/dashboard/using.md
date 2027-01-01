@@ -109,9 +109,9 @@ Paste it into the other node's `neighbourhood` to add this one. See [Nodes, cons
 !!! note
     The node finds its own entry as the one in its neighbourhood whose `host:port` is its own `host` setting. If the page says the entry is not available, the node has no such entry, or its key is not labelled `rsa` or `ed25519`. Check `config.json`, then restart or reload the node, so it writes the public config again.
 
-### Changing the config or the neighbours
+### Changing the config or the nodes
 
-Owners with the `config` role propose a change to the neighbours or to a few settings, and owners approve it. A setting with a change that is not in use yet says so beside it. It is then applied on the host, by the command the tab shows. See [Neighbours and settings](neighbours.md). *From 5.19.0.*
+Owners with the `config` role propose a change to the nodes or to a few settings, and owners approve it. A setting with a change that is not in use yet says so beside it. It is then applied on the host, by the command the tab shows. See [Nodes and settings](neighbours.md). *From 5.19.0.*
 
 Without the dashboard, use [`activeledger config apply`](../cli/activeledger.md#change-the-config-from-a-file) with a file, on the host, as the node's user.
 

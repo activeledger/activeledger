@@ -16,7 +16,7 @@ is healthy, what it is doing and what it holds, without a shell on the host.
   memory and free disk. Status has the key ones.
 - **Live**: what the node writes as it happens, grouped by transaction.
 - **Explorer**: a read-only view of the node's own databases.
-- **Network**: the node's config, its neighbourhood entry to add it to another node, the neighbours and a few settings,
+- **Network**: the node's config, its neighbourhood entry to add it to another node, the other nodes and a few settings,
   and the changes owners propose and approve. A person on the host applies them with `activeledger config apply`; see
   "Config changes" below.
 - **Updates**: the running and offered releases and the steps of an update, when the updater
@@ -396,11 +396,11 @@ With `"updater"` set in the agent config, the Updates tab shows the running and 
 
 ## Config changes
 
-With `"configChanges": "<the folder of updaterPasskeys>/changes"` owners with the `config` role propose changes to the node's neighbours and to `debug`, `autostart.restore` and `catchUp`. Empty (the default) turns it off.
+With `"configChanges": "<the folder of updaterPasskeys>/changes"` owners with the `config` role propose changes to the node's list of nodes and to `debug`, `autostart.restore` and `catchUp`. Empty (the default) turns it off.
 
 - `POST /o/config/propose {base, ops}` answers `{id, sha256}`; `POST /o/config/cancel {id}` ends it. At most 8 changes are open at once.
 - The page proposes with `draft: true`. A draft is seen and approved by its proposer only. Their approval opens it to every owner, as does `POST /o/config/propose {id}`; a cancel, their next draft, ten minutes or a restart of the agent drops it.
-- The approval is `config.change` with the change id as its target. It counts only from owners with both `approve` and `config`, lives 24 hours, and for the neighbours needs the highest threshold configured and can be cancelled for at least 60 seconds.
+- The approval is `config.change` with the change id as its target. It counts only from owners with both `approve` and `config`, lives 24 hours, and for the nodes needs the highest threshold configured and can be cancelled for at least 60 seconds.
 - An approved change is written to the `configChanges` folder with its approval. The agent never reads or writes `config.json`. `activeledger config apply <id>`, run as the node's user, checks the approvals against `/etc/activeledger/config-policy.json` and writes the config.
 - A change ends when it is cancelled, when an owner it needs is removed or loses a role, and when the audit log's chain is broken.
 - `activeagent approver-pin --passkeys <copy> --credential <id>` prints the line that pins a passkey in the policy file.
@@ -444,8 +444,8 @@ All routes return `asOf`, the time of the answer. Routes that read through a cac
 | `/o/resources` | `os`, `/proc/meminfo`, `/proc/<pid>/stat` and `status` of the processes in `.PID` and those under them, `statfs` of the node folder, restarts from `.STATS` | per request; never touches the node |
 | `/o/history?hours=1` or `24` | the readings the agent takes each minute (below), from memory: 60 points of a minute, or 96 of 15 minutes. Numbers only, for every owner; the store as one total | one reading a minute, whoever asks |
 | `/o/config` | the public config: the config view (`view`: codes, rows, and addresses for owners with `config`), the fingerprint and the reduced fields | per request |
-| `/o/logs/summary` | the last `logTailBytes` of the log file: counts by level, error code and known message; never line text | 10 s cache |
-| `/o/audit?after=&before=&events=1&limit=` | the audit log (`before`: the entries older than that sequence number, with `next` to go on from; `events=1`: without reads), with the chain check from the last checkpoint; client addresses in full only for owners with `owners`, otherwise with their end hidden (`addressesRedacted: true`, `verifiedBy: "agent"`) and without `hash`, `prev`, `chain.head` or `chain.first`, which would let the hidden part be recovered by trying each value: the agent's chain check only | per request (new lines only) |
+| `/o/logs/summary` | the last `logTailBytes` of the log file: counts by level, error code and known message; never line text. `lastErrorAt` and `lastFatalAt` are null while the last fatal error has a time that cannot be read and no line with one follows it; then they are that line's time | 10 s cache |
+| `/o/audit?after=&before=&events=1&limit=` | the audit log (`before`: the entries older than that sequence number, with `next` to go on from; `events=1`: without reads), with the chain check from the last checkpoint; client addresses in full only for owners with `owners`, otherwise with their end hidden (`addressesRedacted: true`, `verifiedBy: "agent"`) and without `hash`, `prev`, `chain.head` or `chain.first`, which would let the hidden part be recovered by trying each value: the agent's chain check only. `same` is then equal for entries that are alike in all but their time and place, hidden parts included: a keyed mark of the whole entry, whose key is new at each start and stays in the agent | per request (new lines only) |
 | `/o/live` | store `GET /<events db>/events?also=umid,fail,resent` on its loopback port (node mode: the node's `_live` view, polled every 2 s), live only, reduced to summaries (below) | one upstream while at least one viewer watches; streamed |
 | `/o/db/...` | store reads on its loopback port, allow-listed (below); the explorer view | per request, capped |
 | `/o/entry` | the public config: this node's own neighbourhood entry (`entry` role) | on a tap; every copy is written to the audit log |

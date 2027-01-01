@@ -233,7 +233,7 @@ The agent writes the new credential into that copy when the passkey is registere
 3. Add the line to `approvals.approvers` in `/etc/activeledger/update.json`, as root.
 4. Restart the updater.
 
-This list is for updates and rollbacks. Who may approve a change to the neighbours or settings is pinned separately: see [Neighbours and settings](neighbours.md#2-pin-who-may-approve-on-the-host).
+This list is for updates and rollbacks. Who may approve a change to the nodes or settings is pinned separately: see [Nodes and settings](neighbours.md#2-pin-who-may-approve-on-the-host).
 
 An enabled config with no approvers is refused. Each credential id and public key hash may appear once.
 
@@ -437,7 +437,7 @@ The keys of `/etc/activeledger/update.json`. **Required** means the updater will
 
 ## Not built yet
 
-- A built-in handler for container images, a check of neighbours and quorum in preflight, and the delivery of a release link by QR code.
+- A built-in handler for container images, a check of the other nodes and quorum in preflight, and the delivery of a release link by QR code.
 - An owner's cancel is passed on as a plain refusal, not a signed one.
 - After a rollback only the version and the node's own process are checked, not the counters, log or store agreement.
 - On a port (not the socket) the updater authenticates the agent, but the agent does not authenticate the updater. Use the Unix socket.

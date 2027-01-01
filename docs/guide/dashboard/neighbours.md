@@ -1,6 +1,6 @@
-# Neighbours and settings
+# Nodes and settings
 
-How owners change a node's list of neighbours and a few of its settings from the dashboard, and how a person on the host then applies the change. This page is for the node's owners and its host operator.
+How owners change a node's list of nodes and a few of its settings from the dashboard, and how a person on the host then applies the change. This page is for the node's owners and its host operator.
 
 *From 5.19.0.*
 
@@ -113,7 +113,7 @@ An RSA or Ed25519 key can be given here. Another key type needs `activeledger co
 
 The dialog shows each operation with the full hash of every key. Compare the hash with that node's owner by another channel before you approve.
 
-- **A change to the neighbours** needs as many owners as your strictest action does, because the neighbours decide who votes. It can be cancelled for at least 60 seconds after the last approval, even with one owner.
+- **A change to the nodes** needs as many owners as your strictest action does, because the nodes decide who votes. It can be cancelled for at least 60 seconds after the last approval, even with one owner.
 - **A setting** needs the number set for `config.change`.
 - *From 5.20.2:* **Cancel** in the dialog takes the change back: nothing is proposed, and no other owner sees it. Until you approve it, only you can see it. A change whose page was closed instead is dropped after 10 minutes.
 - *From 5.20.2:* **Leave for another owner** proposes the change without your approval. It then waits under **Changes** for 24 hours.
@@ -131,7 +131,7 @@ When the change is ready the tab shows the command to copy. Run it as the node's
 cd /var/lib/activeledger/node && activeledger config apply cc_...
 ```
 
-- The first time the command sees a change to the neighbours it starts its own 60 seconds, by the host's clock, in which an owner can still cancel. Run it again after the time it names. `activeledger config pending` counts as a look.
+- The first time the command sees a change to the nodes it starts its own 60 seconds, by the host's clock, in which an owner can still cancel. Run it again after the time it names. `activeledger config pending` counts as a look.
 - It refuses a change when the config is not the one the change was made for. Propose it again.
 - `activeledger config show-diff cc_...` shows what differs and does not change the config. It counts as a look too.
 - Read what the command shows before you type `yes`. It comes from the signed change itself, not from the page.

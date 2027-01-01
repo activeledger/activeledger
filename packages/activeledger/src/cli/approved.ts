@@ -66,7 +66,7 @@ const WHEN_TO_REMOVE = `Remove ${USED_FILE} only when no change was approved in 
 const KEEP_USED_MS = 30 * 24 * 3600_000;
 const CLOCK_BACK_MS = 60_000;
 const HOW_TO_PIN =
-  "pin each approver in approvals.approvers of that file, as root: activeagent approver-pin prints the line for a passkey (guide: Neighbours and settings)";
+  "pin each approver in approvals.approvers of that file, as root: activeagent approver-pin prints the line for a passkey (guide: Nodes and settings)";
 
 const refuse = (message: string, code?: string): never => {
   throw new ConfigError(message, code);

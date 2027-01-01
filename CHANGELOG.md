@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+### Changed
+- **The guide page "Neighbours and settings" is now "Nodes and settings"**, as the dashboard has it. The guide, the
+  installer and the setup wizard say *node* there too. The page's address is the same.
+- **The dashboard and the setup wizard take their colours and common controls from one place** in the source. They look
+  as before, and the wizard is still one page that works offline.
+
+### Fixed
+- **The dashboard's Explorer shows the answer to the last search**, also when the answer to an earlier one comes after it.
+  The next page is asked for once the page before it is read, and a row opens with the name of the database it came from.
+- **The dashboard's Log errors tile is red for a fatal error whose time cannot be read**, until the log goes on: it then
+  counts as no later than the next line with a time, so an old one does not colour the tile.
+- **The dashboard's audit log keeps keyboard focus on the button that had it** when the list is drawn again, and returns
+  to it when the entry it opened is closed.
+- **The dashboard's audit log counts entries as one row only when they are the same in full**, also for owners who see
+  client addresses with their end hidden.
+
 ## [5.26.0] - 2027-01-01
 
 ### Added
