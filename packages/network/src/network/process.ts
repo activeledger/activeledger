@@ -53,7 +53,7 @@ interface IMakeHome {
  */
 interface ISetup extends IMakeHome {
   right: any;
-  neighbours: { [reference: string]: Neighbour };
+  neighbours: { [reference: string]: { graceStop: boolean } };
   db: any;
 }
 
@@ -105,9 +105,9 @@ class Processor {
    *
    *
    * @private
-   * @type {{ [reference: string]: Neighbour }}
+   * @type {{ [reference: string]: { graceStop: boolean } }}
    */
-  private neighbourhood: { [reference: string]: Neighbour };
+  private neighbourhood: { [reference: string]: { graceStop: boolean } };
 
   /**
    *
@@ -822,11 +822,11 @@ class Processor {
    *
    * @private
    * @param {*} right
-   * @param {{ [reference: string]: Neighbour }} [neighbours]
+   * @param {{ [reference: string]: { graceStop: boolean } }} [neighbours]
    */
   private housekeeping(
     right: any,
-    neighbours?: { [reference: string]: Neighbour }
+    neighbours?: { [reference: string]: { graceStop: boolean } }
   ) {
     // TODO if bundle we need to send it before rewriting this?
     // Create new right neighbour with identity if known
@@ -844,7 +844,7 @@ class Processor {
       this.neighbourhood = neighbours;
       // Nodes removed by a reload stay in the list with graceStop set
       ActiveProtocol.Process.setMembers(
-        Object.keys(neighbours).filter((ref) => !(neighbours[ref] as any)?.graceStop)
+        Object.keys(neighbours).filter((ref) => !neighbours[ref]?.graceStop)
       );
     }
   }
