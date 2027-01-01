@@ -60,6 +60,8 @@ export interface HybridDb {
 const FEED_SCAN_PAGES = 20;
 /** After a walk reached the end, how long until the rows it passed are looked at again */
 const FEED_REWALK_MS = 5000;
+/** The wait for a row that cannot be read begins again when nothing asked for it this long */
+const FAILING_GAP_MS = 30_000;
 /** The most rows known to have no facts kept in memory */
 const BARE_MAX = 20_000;
 
@@ -331,7 +333,7 @@ export class HybridApi {
    */
   public async head(now: number = Date.now(), cursor?: string): Promise<string> {
     if (cursor !== undefined) {
-      const { items, ended } = await this.walk(cursorSuffix(cursor), 50);
+      const { items, ended } = await this.walk(cursorSuffix(cursor), 1, 50);
       if (ended && !items.length) return cursor;
     }
     const windows = [3600e3, 86400e3, 30 * 86400e3, now];
@@ -509,8 +511,8 @@ export class HybridApi {
   private readonly walks = new Map<string, FeedWalk>();
   /** Rows read and found to have no facts, which they never get */
   private readonly bare = new Set<string>();
-  /** When a row could first not be read, by key */
-  private readonly failing = new Map<string, number>();
+  /** When a row could first not be read, and when last, by key */
+  private readonly failing = new Map<string, { since: number; last: number }>();
 
   /**
    * Feed items after a cursor, oldest first: what this node committed, by
@@ -534,7 +536,9 @@ export class HybridApi {
    */
   private async walk(
     start: string,
-    limit: number
+    limit: number,
+    /** Rows read at a time */
+    size = limit
   ): Promise<{ items: { cursor: string; item: ActiveDefinitions.IFeedItem }[]; ended: boolean }> {
     const now = (this.deps.now ?? Date.now)();
     const items: { cursor: string; item: ActiveDefinitions.IFeedItem }[] = [];
@@ -555,7 +559,7 @@ export class HybridApi {
         startkey: `umid:${w.at}`,
         // allDocs swaps the last character for a high one, so this spans the prefix
         endkey: "umid:x",
-        limit: limit + 1,
+        limit: size + 1,
       });
       // No answer is not the end
       if (!Array.isArray(r?.rows)) break;
@@ -570,7 +574,8 @@ export class HybridApi {
         break;
       }
 
-      for (const key of keys.slice(0, limit - items.length)) {
+      for (const key of keys.slice(0, size)) {
+        if (items.length >= limit) break;
         const item = await this.itemOf(key, now);
         if (item === "wait") {
           waiting = true;
@@ -620,12 +625,14 @@ export class HybridApi {
       item = await this.buildItem(key);
       this.failing.delete(key);
     } catch (e) {
-      const since = this.failing.get(key) ?? now;
+      const before = this.failing.get(key);
+      // With no feed asking in between, it is not known to have failed all along
+      const since = before && now - before.last <= FAILING_GAP_MS ? before.since : now;
       if (now - since <= this.graceMs) {
         if (this.failing.size >= 256 && !this.failing.has(key)) {
           this.failing.delete(this.failing.keys().next().value as string);
         }
-        this.failing.set(key, since);
+        this.failing.set(key, { since, last: now });
         return "wait";
       }
       this.failing.delete(key);

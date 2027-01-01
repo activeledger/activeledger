@@ -128,12 +128,26 @@ describe("HybridApi.feedSince - edges the tests did not pin (Activenetwork)", ()
         down = true;
         (api as any).signed.clear();
         expect(await api.feedSince("", 10)).to.deep.equal([]);
-        clock += 100_000;
-        expect(await api.feedSince("", 10)).to.deep.equal([]);
+        for (let i = 0; i < 10; i++) {
+          clock += 10_000;
+          expect(await api.feedSince("", 10)).to.deep.equal([]);
+        }
         clock += 1;
         expect((await api.feedSince("", 10)).map((x) => x.item.umid)).to.deep.equal(["b"]);
       });
     }
+
+    it("is waited for anew when nothing asked for it in between", async () => {
+      const { api, events, ready } = setup();
+      ready(1000, "a");
+      const get = events.get.bind(events);
+      events.get = async (id: string) => (id === "attest:a" ? (null as any) : get(id));
+      expect(await api.feedSince("", 10)).to.deep.equal([]);
+      clock += 200_000;
+      expect(await api.feedSince("", 10)).to.deep.equal([]);
+      events.get = get;
+      expect((await api.feedSince("", 10)).map((x) => x.item.umid)).to.deep.equal(["a"]);
+    });
   });
 
   it("waits for an item that cannot be made of a row's facts yet, until the row is past the grace", async () => {
@@ -156,6 +170,16 @@ describe("HybridApi.feedSince - edges the tests did not pin (Activenetwork)", ()
       expect(await api.head(clock, "fail:1000,a")).to.equal("fail:1000,a");
       expect(await api.head(clock, "")).to.equal(`umid:${clock - 10},recent`);
       expect(await setup().api.head(clock, "")).to.equal("");
+    });
+
+    it("looks no further than the first item that follows", async () => {
+      const { api, db, ready } = setup();
+      for (let i = 0; i < 5; i++) ready(1000 + i, `u${i}`);
+      const read: string[] = [];
+      const get = db.get.bind(db);
+      db.get = async (id: string) => (read.push(id), get(id));
+      expect(await api.head(clock, "")).to.equal("umid:1004,u4");
+      expect(read).to.deep.equal(["u0:umid"]);
     });
 
     it("is the newest row while an item follows, or it cannot be told", async () => {
