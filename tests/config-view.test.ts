@@ -254,6 +254,7 @@ describe("Config view: the page", () => {
       stamp: String,
       bytes: (n: number) => `${n / 1048576} MiB`,
       pageSession: 0,
+      redraw: (id: string, html: string) => (el(id).innerHTML = html),
       document: { addEventListener: () => undefined, querySelector: () => null, querySelectorAll: () => [] },
     };
     vm.createContext(ctx);

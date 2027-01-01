@@ -124,7 +124,7 @@ const updatesRefresh = async () => {
     return;
   }
   renderCatalog(d);
-  $("up-list").innerHTML = (d.components || []).map(componentCard).join("");
+  redraw("up-list", (d.components || []).map(componentCard).join(""));
   renderRun(d.run);
   renderLog(d);
   // Faster while a run is going

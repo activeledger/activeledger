@@ -14,7 +14,7 @@ const UI = path.join(__dirname, "../packages/agent/src/ui");
 const run = (file: string, extra: Record<string, any> = {}) => {
   const els: Record<string, any> = {};
   const el = (id: string) =>
-    (els[id] = els[id] ?? { id, className: "", textContent: "", innerHTML: "", hidden: false, value: "", placeholder: "", dataset: {}, addEventListener: () => undefined, setAttribute: () => undefined, removeAttribute: () => undefined, focus: () => undefined, querySelector: () => null });
+    (els[id] = els[id] ?? { id, className: "", textContent: "", innerHTML: "", hidden: false, value: "", placeholder: "", dataset: {}, addEventListener: () => undefined, setAttribute: () => undefined, removeAttribute: () => undefined, focus: () => undefined, querySelector: () => null, querySelectorAll: () => [], cloneNode: () => ({}) });
   const timers: any[] = [];
   const ctx: any = {
     URL,
@@ -30,6 +30,7 @@ const run = (file: string, extra: Record<string, any> = {}) => {
     $: el,
     esc: (v: any) => String(v ?? ""),
     stamp: (v: any) => String(v),
+    redraw: (id: string, html: string) => (el(id).innerHTML = html),
     short: (v: any) => String(v ?? ""),
     td: (l: string, h: string, c?: string) => `<td${c ? ` class="${c}"` : ""}>${h}</td>`,
     liveStop: () => undefined,
@@ -184,6 +185,30 @@ describe("Dashboard layout and messages", () => {
       expect(css).to.match(/\.brand-name \.node-name \{[^}]*text-overflow: ellipsis/);
       expect(css).to.not.match(/\.brand-name \{ display: none/);
     });
+  });
+
+  it("draws a list again only when it is different, and gives focus back to the same control", () => {
+    const code = fs.readFileSync(path.join(UI, "app.js"), "utf8");
+    let focused: string[] = [], writes = 0, html = "";
+    const controls = (text: string) => [...text.matchAll(/<button data-(\w+)="(\w+)"( data-more)?>/g)].map(([, k, v, more]) => ({ id: "", dataset: { [k]: v, ...(more ? { more: "" } : {}) }, closest: (q: string) => (q === "#list *" ? controls(text).find((x) => x.dataset[k] === v) : null), focus: () => focused.push(v) }));
+    const box = { cloneNode: () => ({}), get innerHTML() { return html; }, set innerHTML(v: string) { writes++; html = v; }, querySelectorAll: () => controls(html) };
+    const ctx: any = vm.createContext({ $: () => box, document: { activeElement: null } });
+    vm.runInContext(code.slice(code.indexOf("const controlKey"), code.indexOf("/** Copies `text`")) + ";globalThis.redraw = redraw;", ctx);
+    ctx.redraw("list", '<button data-edit="a"><button data-edit="b">');
+    expect([writes, focused]).to.deep.equal([1, []]);
+    ctx.document.activeElement = controls(html)[1];
+    ctx.redraw("list", '<button data-edit="a"><button data-edit="b">');
+    expect([writes, focused]).to.deep.equal([1, []]);
+    // Its other data may change; what it is for does not
+    ctx.redraw("list", '<button data-edit="c"><button data-edit="b" data-more>');
+    expect([writes, focused]).to.deep.equal([2, ["b"]]);
+    ctx.redraw("list", '<button data-edit="c">');
+    expect([writes, focused]).to.deep.equal([3, ["b"]]);
+    // Cleared at sign-out: the same list is drawn for the next owner
+    box.innerHTML = "";
+    ctx.document.activeElement = null;
+    ctx.redraw("list", '<button data-edit="c">');
+    expect(html).to.include('data-edit="c"');
   });
 
   it("looks like the setup wizard, which has its own copy of the styles they share", async () => {
@@ -623,7 +648,7 @@ describe("Dashboard layout and messages", () => {
         const on: Record<string, any> = {};
         let text = "";
         // One content, read and written as text or as HTML
-        const e: any = { id, className: "", hidden: false, value: "", dataset: {}, open: false, classList: { toggle: () => undefined }, addEventListener: (t: string, f: any) => (on[t] = f), click: () => on.click?.({ target: e }), setAttribute: () => undefined, removeAttribute: () => undefined, focus: () => undefined, close: () => undefined, showModal: () => undefined, contains: () => false, querySelector: () => null, closest: () => ({}) };
+        const e: any = { id, className: "", hidden: false, value: "", dataset: {}, open: false, classList: { toggle: () => undefined }, addEventListener: (t: string, f: any) => (on[t] = f), click: () => on.click?.({ target: e }), setAttribute: () => undefined, removeAttribute: () => undefined, focus: () => undefined, close: () => undefined, showModal: () => undefined, cloneNode: () => ({}), querySelector: () => null, querySelectorAll: () => [], closest: () => ({}) };
         for (const k of ["textContent", "innerHTML"]) Object.defineProperty(e, k, { get: () => text, set: (v) => (text = String(v)) });
         return (els[id] = e);
       };

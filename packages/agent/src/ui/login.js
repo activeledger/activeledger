@@ -371,7 +371,7 @@ const refreshApprovals = async () => {
   $("approvals-count").textContent = open.length || "";
   $("approvals-count").title = `${open.length} waiting under Approvals`;
   $("approvals-test").hidden = !testable;
-  $("approvals").innerHTML = open.length
+  redraw("approvals", open.length
     ? open.map((a) => {
         const mine = authInfo?.session && a.owners.some((o) => o.keyHash === authInfo.session.keyHash);
         const ready = canRun(a);
@@ -384,7 +384,7 @@ const refreshApprovals = async () => {
         const count = a.state === "approved" && !ready ? `<span aria-hidden="true" data-ready-at="${Date.parse(a.applyAfter)}"></span>` : "";
         return `<li class="appr"><div><strong>${esc(actionText(a.action))}</strong> <span class="muted hash">${esc(approvalTarget(a))}</span><div class="small muted">${esc(state)}${count} · expires ${esc(stamp(a.expiresAt))}</div></div><div class="row">${buttons}</div></li>`;
       }).join("")
-    : `<li class="muted appr">No approvals waiting.</li>`;
+    : `<li class="muted appr">No approvals waiting.</li>`);
   const shown = open.map((a) => `${a.id} ${a.state} ${canRun(a)}`).join();
   if (shown !== approvalsShown && !approvalsSaid) $("approvals-msg").textContent = "";
   approvalsShown = shown;

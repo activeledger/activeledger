@@ -6,7 +6,8 @@
 // approveDialog, hasRole, sessionMode and authInfo (login.js).
 "use strict";
 
-const nb = { timer: null, data: null, form: null, session: 0, said: null };
+// shown: the settings the selects were drawn with; a select that says another value holds the owner's own choice
+const nb = { timer: null, data: null, form: null, session: 0, said: null, shown: null };
 const SETTING_TEXT = {
   debug: "Debug logging",
   "autostart.restore": "Start the restore process with the node",
@@ -116,6 +117,21 @@ const settingNote = (key, changes) => {
   return "";
 };
 
+const settingValue = (v) => (v === null || v === undefined ? "" : String(v));
+/** What is said beside a setting whose choice here is not proposed yet: the node's own value, as it is now */
+const chosenNote = (chosen, v) => (chosen === undefined || chosen === settingValue(v) ? "" : `Not proposed yet. The node has ${v === null ? "no value" : v ? "On" : "Off"}`);
+/** Draws the settings as the node has them, with what the owner chose and has not proposed put back */
+const drawSettings = (settings, changes) => {
+  const selects = () => [...document.querySelectorAll("[data-nb-setting]")];
+  const chosen = {};
+  if (nb.shown) for (const s of selects()) if (s.value !== settingValue(nb.shown[s.dataset.nbSetting])) chosen[s.dataset.nbSetting] = s.value;
+  redraw("nb-settings", Object.entries(settings)
+    .map(([k, v]) => `<label class="field" for="nb-set-${esc(k)}">${esc(SETTING_TEXT[k] || k)}${settingNote(k, changes) ? ` <span class="tag warn">${esc(settingNote(k, changes))}</span>` : ""} <span class="tag warn" id="nb-chosen-${esc(k)}">${esc(chosenNote(chosen[k], v))}</span></label><select id="nb-set-${esc(k)}" class="input" data-nb-setting="${esc(k)}">${v === null ? `<option value="" selected>Not set (the node's default)</option>` : ""}<option value="true"${v === true ? " selected" : ""}>On</option><option value="false"${v === false ? " selected" : ""}>Off</option></select>`)
+    .join(""));
+  nb.shown = settings;
+  for (const s of selects()) if (s.dataset.nbSetting in chosen) s.value = chosen[s.dataset.nbSetting];
+};
+
 const nbRefresh = async () => {
   const session = nb.session;
   const r = await signedGet("/o/neighbours");
@@ -130,8 +146,9 @@ const nbRefresh = async () => {
   const changes = (d?.changes || []).filter((c) => !c.draft);
   $("nb-why").hidden = usable && !d.problem;
   $("nb-why").textContent = usable ? `Approved changes cannot be handed to the host: ${d.problem}` : d?.reason || r.body?.error || "The node's list cannot be read.";
-  $("nb-list-card").hidden = $("nb-settings-card").hidden = !usable;
-  $("nb-changes").innerHTML = usable && changes.length ? changes.map(nbChange).join("") : `<li class="muted appr">No changes proposed.</li>`;
+  // Not read is not the same as none: nothing is said about the changes either
+  $("nb-list-card").hidden = $("nb-settings-card").hidden = $("nb-changes-card").hidden = !usable;
+  redraw("nb-changes", !usable ? "" : changes.length ? changes.map(nbChange).join("") : `<li class="muted appr">No changes proposed.</li>`);
   if (usable) {
     $("nb-votes").hidden = !d.quorum;
     $("nb-votes").textContent = d.quorum ? `${nbVotes(d.quorum)} needed to agree` : "";
@@ -139,13 +156,8 @@ const nbRefresh = async () => {
     $("nb-table").hidden = d.asserted;
     $("nb-add").hidden = d.asserted;
     $("nb-few").hidden = !d.quorum || d.quorum.all >= 4;
-    $("nb-rows").innerHTML = d.neighbours.map((n) => nbRow(n, d.asserted)).join("");
-    // Not drawn again while an owner is choosing
-    if (!$("nb-settings").contains(document.activeElement)) {
-      $("nb-settings").innerHTML = Object.entries(d.settings)
-        .map(([k, v]) => `<label class="field" for="nb-set-${esc(k)}">${esc(SETTING_TEXT[k] || k)}${settingNote(k, changes) ? ` <span class="tag warn">${esc(settingNote(k, changes))}</span>` : ""}</label><select id="nb-set-${esc(k)}" class="input" data-nb-setting="${esc(k)}">${v === null ? `<option value="" selected>Not set (the node's default)</option>` : ""}<option value="true"${v === true ? " selected" : ""}>On</option><option value="false"${v === false ? " selected" : ""}>Off</option></select>`)
-        .join("");
-    }
+    redraw("nb-rows", d.neighbours.map((n) => nbRow(n, d.asserted)).join(""));
+    drawSettings(d.settings, changes);
   }
   nbSchedule();
 };
@@ -166,7 +178,7 @@ function neighboursClose() {
 function neighboursClear() {
   neighboursClose();
   nb.session++;
-  nb.data = null;
+  nb.data = nb.shown = null;
   closeForm();
   closeApprove(null);
   for (const id of ["nb-host", "nb-port", "nb-name", "nb-entry"]) $(id).value = "";
@@ -324,7 +336,15 @@ $("nb-settings-go").addEventListener("click", async () => {
     .filter((s) => s.value !== "" && (s.value === "true") !== nb.data?.settings[s.dataset.nbSetting])
     .map((s) => ({ op: "set", key: s.dataset.nbSetting, value: s.value === "true" }));
   if (!ops.length) return settingsMsg("No setting is different.", "err");
-  await proposeOps(ops, settingsMsg).catch((e) => settingsMsg(String(e.message || e), "err"));
+  const stays = await proposeOps(ops, settingsMsg).catch((e) => settingsMsg(String(e.message || e), "err"));
+  // Proposed: the selects say what the node has again, and the note beside each what waits
+  if (!stays || !nb.data?.settings) return;
+  for (const s of document.querySelectorAll("[data-nb-setting]")) s.value = settingValue(nb.shown[s.dataset.nbSetting]);
+  drawSettings(nb.data.settings, nb.data.changes.filter((c) => !c.draft));
+});
+$("nb-settings").addEventListener("change", (e) => {
+  const k = e.target.dataset.nbSetting;
+  $(`nb-chosen-${k}`).textContent = chosenNote(e.target.value, nb.shown?.[k]);
 });
 document.addEventListener("click", async (e) => {
   const of = (name) => e.target.closest(`[data-nb-${name}]`)?.getAttribute(`data-nb-${name}`);

@@ -19,6 +19,7 @@ const page = (hash = "") => {
     window: { PublicKeyCredential: true },
     setTimeout: () => 0,
     pageSession: 0,
+    redraw: (id: string, html: string) => (el(id).innerHTML = html),
     clearTimeout: () => undefined,
     AbortController, AbortSignal, atob, btoa, Uint8Array,
     addEventListener: () => undefined,

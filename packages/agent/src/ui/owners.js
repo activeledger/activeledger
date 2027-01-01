@@ -66,20 +66,20 @@ const refreshOwners = async () => {
   if (!owners.data && r.body.inviteHours) setHours(r.body.inviteHours.default);
   owners.data = r.body;
   const me = authInfo?.session?.keyHash;
-  $("owners-list").innerHTML = r.body.owners
+  redraw("owners-list", r.body.owners
     .map((o) => {
       const seen = o.lastSeen ? `${stamp(o.lastSeen.at)} · ${o.lastSeen.address}` : o.lastUsed ? `${stamp(o.lastUsed)} (before the agent's last start)` : "never";
       const confirmed = o.confirmed ? "Yes" : `Not yet: counts as ${o.invitedByLabel || "its inviter"}`;
       return `<tr>${td("Owner", `<strong>${esc(o.label)}</strong>${o.keyHash === me ? ` <span class="tag">you</span>` : ""}<div class="muted small mono" title="${esc(o.keyHash)}">${esc(short(o.keyHash))}</div>`)}${td("Roles", esc(roleNames(o.roles)))}${td("Last sign-in", esc(seen))}${td("Confirmed", esc(confirmed))}${td("", `<button type="button" class="btn ghost small" data-owner-edit="${esc(o.keyHash)}">Change</button>`)}</tr>`;
     })
-    .join("");
+    .join(""));
   $("owners-keys").hidden = !r.body.keys.length;
   $("owners-keys").textContent = r.body.keys.length ? `Browser keys pinned on the host (changed there only): ${r.body.keys.map((k) => `${k.label} (${roleNames(k.roles)})`).join("; ")}` : "";
-  $("invites").innerHTML = r.body.invites.length
+  redraw("invites", r.body.invites.length
     ? r.body.invites
         .map((i) => `<li class="appr"><div><strong>${esc(i.label)}</strong> <span class="muted">${esc(roleNames(i.roles))}</span><div class="small muted">by ${esc(i.invitedByLabel || short(i.invitedBy))} · expires ${esc(stamp(i.expiresAt))}</div></div><div class="row"><button type="button" class="btn danger small" data-invite-revoke="${esc(i.id)}">Revoke</button></div></li>`)
         .join("")
-    : `<li class="muted appr">No invites waiting.</li>`;
+    : `<li class="muted appr">No invites waiting.</li>`);
 };
 
 /** The code of an applied invite, shown this once as a link and as text; nothing keeps it after Done */

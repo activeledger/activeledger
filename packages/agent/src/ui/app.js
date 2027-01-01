@@ -64,6 +64,21 @@ const ago = (ms) => {
 const stamp = (time) => (!time ? "–" : new Date(time)[new Date(time).toDateString() === new Date().toDateString() ? "toLocaleTimeString" : "toLocaleString"]());
 const duration = (s) => (s === null || s === undefined ? "–" : s < 3600 ? `${Math.round(s / 60)} min` : s < 172800 ? `${Math.round(s / 3600)} h` : `${Math.round(s / 86400)} days`);
 
+/** What tells a control from the others of its list: its id, or its first data attribute */
+const controlKey = (el) => el.id || String(Object.entries(el.dataset)[0]);
+/** Draws a list again only when it is different, and gives keyboard focus back to the control that had it */
+const redraw = (id, html) => {
+  const box = $(id);
+  const next = box.cloneNode(false);
+  next.innerHTML = html;
+  // Compared with the page itself: nothing of the node is kept beside it, for sign-out to leave behind
+  if (next.innerHTML === box.innerHTML) return;
+  const held = document.activeElement?.closest?.(`#${id} *`);
+  const key = held && controlKey(held);
+  box.innerHTML = html;
+  if (held) [...box.querySelectorAll("button, a, select")].find((x) => controlKey(x) === key)?.focus({ preventScroll: true });
+};
+
 /** Copies `text` and says so on the button; when the browser refuses, selects the text on the page instead */
 const copyText = async (text, button) => {
   let said = "Copied";

@@ -13,7 +13,7 @@ const page = (data: any, answers: Record<string, any> = {}) => {
   const els: Record<string, any> = {};
   const clicks: any[] = [];
   const el = (id: string) =>
-    (els[id] = els[id] ?? { id, className: "", textContent: "", innerHTML: "", value: "", hidden: false, handlers: {}, addEventListener: (t: string, f: any) => (els[id].handlers[t] = f), closest: () => ({ open: false }), contains: () => false, focus: () => undefined, open: false, showModal: () => (els[id].open = true), close: () => (els[id].open = false), setAttribute: (k: string, v: string) => (els[id][k] = v), removeAttribute: (k: string) => delete els[id][k] });
+    (els[id] = els[id] ?? { id, className: "", textContent: "", innerHTML: "", value: "", hidden: false, handlers: {}, addEventListener: (t: string, f: any) => (els[id].handlers[t] = f), closest: () => ({ open: false }), cloneNode: () => ({}), querySelectorAll: () => [], focus: () => undefined, open: false, showModal: () => (els[id].open = true), close: () => (els[id].open = false), setAttribute: (k: string, v: string) => (els[id][k] = v), removeAttribute: (k: string) => delete els[id][k] });
   const posts: { route: string; body: any }[] = [];
   const settings: any[] = [];
   const ctx: any = {
@@ -32,7 +32,7 @@ const page = (data: any, answers: Record<string, any> = {}) => {
   };
   vm.createContext(ctx);
   const app = fs.readFileSync(path.join(UI, "app.js"), "utf8");
-  vm.runInContext(["const esc", "const short", "const stamp", "const td", "const UNREACHABLE", "const agentFetch"].map((n) => app.split("\n").find((l) => l.startsWith(n))).join("\n") + "\nglobalThis.esc = esc; globalThis.short = short; globalThis.td = td; globalThis.agentFetch = agentFetch;", ctx);
+  vm.runInContext(["const esc", "const short", "const stamp", "const td", "const UNREACHABLE", "const agentFetch"].map((n) => app.split("\n").find((l) => l.startsWith(n))).join("\n") + app.slice(app.indexOf("const controlKey"), app.indexOf("/** Copies `text`")) + "\nglobalThis.esc = esc; globalThis.short = short; globalThis.td = td; globalThis.agentFetch = agentFetch; globalThis.redraw = redraw;", ctx);
   vm.runInContext(fs.readFileSync(path.join(UI, "login.js"), "utf8") + "\n" + fs.readFileSync(path.join(UI, "neighbours.js"), "utf8").replace('"use strict";', "") +
     `\nglobalThis.t = { nbRefresh, readEntry, formOps, applyCommand, neighboursClear, approveChange, refreshApprovals, proposeOps, openForm, set: (o) => { if (o.info) authInfo = o.info; } };`, ctx);
   ctx.t.set({ info: { session: { keyHash: "me", roles: ["read", "config", "approve"] } } });
@@ -119,12 +119,89 @@ describe("Neighbours page script", () => {
     const note = async (over: any) => {
       const { ctx, els } = page(state({ changes: [change({ ops: [{ op: "set", key: "debug", value: false }], ...over })] }));
       await ctx.t.nbRefresh();
-      return /Debug logging(?: <span class="tag warn">([^<]*)<\/span>)?<\/label>/.exec(els["nb-settings"].innerHTML)![1];
+      return /Debug logging(?: <span class="tag warn">([^<]*)<\/span>)? <span class="tag warn" id=/.exec(els["nb-settings"].innerHTML)![1];
     };
     expect(await note({ stage: "waiting for owners" })).to.equal("Off, waiting for approval");
     expect(await note({ stage: "ready to apply" })).to.equal("Off, approved, not applied on the host yet");
     expect(await note({ stage: "restart needed" })).to.equal("Off, applied, used after a restart");
     for (const over of [{ stage: "proposed", draft: true }, { stage: "cancelled" }, { stage: "in use" }, { stage: "ready to apply", outdated: true }]) expect(await note(over), JSON.stringify(over)).to.equal(undefined);
+  });
+
+  describe("a setting chosen and not proposed yet", () => {
+    /** The page with its selects read back from what was drawn, as a browser has them */
+    const open = async (data: any, answers: any = {}) => {
+      const p = page(data, answers);
+      const box = p.ctx.$("nb-settings");
+      let html = "", draws = 0;
+      Object.defineProperty(box, "innerHTML", { get: () => html, set: (v: string) => {
+        html = v;
+        draws++;
+        p.settings.splice(0, Infinity, ...[...v.matchAll(/data-nb-setting="([^"]+)">(.*?)<\/select>/g)].map(([, key, options]) => ({ dataset: { nbSetting: key }, value: /value="(\w*)" selected/.exec(options)?.[1] ?? "true" })));
+      } });
+      await p.ctx.t.nbRefresh();
+      const select = (key: string) => p.settings.find((s) => s.dataset.nbSetting === key);
+      const note = (key: string) => new RegExp(`id="nb-chosen-${key}">([^<]*)<`).exec(html)![1];
+      const choose = (key: string, value: string) => {
+        select(key).value = value;
+        box.handlers.change({ target: select(key) });
+      };
+      return { ...p, select, note, choose, draws: () => draws };
+    };
+
+    it("stays when the page reads the node again, says so, and follows the node in the others", async () => {
+      const data = state();
+      const p = await open(data);
+      p.choose("debug", "false");
+      expect(p.els["nb-chosen-debug"].textContent).to.equal("Not proposed yet. The node has On");
+      // Focus elsewhere, and another setting changed at the node
+      data.settings = { ...data.settings, catchUp: true };
+      await p.ctx.t.nbRefresh();
+      expect([p.select("debug").value, p.note("debug"), p.select("catchUp").value, p.note("catchUp")]).to.deep.equal(["false", "Not proposed yet. The node has On", "true", ""]);
+      // The same setting changed at the node: the choice stays, and the node's value is said
+      data.settings = { ...data.settings, debug: null };
+      await p.ctx.t.nbRefresh();
+      expect([p.select("debug").value, p.note("debug")]).to.deep.equal(["false", "Not proposed yet. The node has no value"]);
+      data.settings = { ...data.settings, debug: false };
+      await p.ctx.t.nbRefresh();
+      expect([p.select("debug").value, p.note("debug")]).to.deep.equal(["false", ""]);
+      // Nothing is held any more: the next change at the node shows
+      data.settings = { ...data.settings, debug: true };
+      await p.ctx.t.nbRefresh();
+      expect([p.select("debug").value, p.note("debug")]).to.deep.equal(["true", ""]);
+    });
+
+    it("is not drawn again when nothing changed, so an open list of choices stays open", async () => {
+      const p = await open(state());
+      await p.ctx.t.nbRefresh();
+      expect(p.draws()).to.equal(1);
+    });
+
+    it("stays when its approval is cancelled, goes back to the node's once proposed, and is gone at sign-out", async () => {
+      const data = state({ changes: [change({ stage: "proposed", draft: true, owners: [], ops: [{ op: "set", key: "debug", value: false }] })] });
+      const p = await open(data, { "/o/config/propose": { status: 200, body: { id: "cc_1" } } });
+      for (const [button, value, note] of [["approve-cancel", "false", "Not proposed yet. The node has On"], ["approve-leave", "true", ""]]) {
+        p.choose("debug", "false");
+        const going = p.els["nb-settings-go"].handlers.click();
+        await new Promise((r) => setTimeout(r, 20));
+        p.els[button].handlers.click();
+        await going;
+        expect([p.select("debug").value, p.note("debug")], button).to.deep.equal([value, note]);
+      }
+      p.choose("debug", "false");
+      p.ctx.t.neighboursClear();
+      expect([p.els["nb-settings"].innerHTML, p.settings.length]).to.deep.equal(["", 0]);
+      await p.ctx.t.nbRefresh();
+      expect([p.select("debug").value, p.note("debug")]).to.deep.equal(["true", ""]);
+    });
+  });
+
+  it("does not say that no change is proposed when the changes cannot be read", async () => {
+    const { ctx, els } = page(state());
+    await ctx.t.nbRefresh();
+    expect([els["nb-changes-card"].hidden, els["nb-changes"].innerHTML]).to.deep.equal([false, '<li class="muted appr">No changes proposed.</li>']);
+    ctx.signedGet = async () => ({ status: 503, body: { error: "The node's list cannot be read now." } });
+    await ctx.t.nbRefresh();
+    expect([els["nb-changes-card"].hidden, els["nb-changes"].innerHTML, els["nb-why"].textContent]).to.deep.equal([true, "", "The node's list cannot be read now."]);
   });
 
   it("escapes every text that comes from the agent", async () => {

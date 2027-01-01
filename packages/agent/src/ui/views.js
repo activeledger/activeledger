@@ -104,13 +104,19 @@ const openDrawer = (title, rows, pre) => {
   $("drawer").showModal();
 };
 $("drawer-close").addEventListener("click", () => $("drawer").close());
+// The browser goes back to the button that opened it, unless Live was drawn again behind it
+$("drawer").addEventListener("close", () => {
+  const key = live.detail;
+  live.detail = "";
+  if (key) $("live-tree").querySelector(`[data-detail="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
+});
 // A click beside the drawer is one on its backdrop
 $("drawer").addEventListener("click", (e) => { if (e.target === $("drawer") && e.clientX < $("drawer").getBoundingClientRect().left) $("drawer").close(); });
 
 // ---- Live: a signed fetch read as a stream, one JSON message a line
 const KIND = { committed: ["Committed", "ok"], failed: ["Failed", "bad"], event: ["Event", ""], resent: ["Resent", "warn"], node: ["Node", ""], seen: ["Seen", ""] };
 const MAX_TREES = 100;
-const live = { ctl: null, paused: false, trees: new Map(), node: [], open: new Set(), dropped: 0, seen: 0, retry: null, drawn: false, wait: 0 };
+const live = { ctl: null, paused: false, trees: new Map(), node: [], open: new Set(), dropped: 0, seen: 0, retry: null, drawn: false, wait: 0, detail: "" };
 
 const chip = (state, text) => {
   const names = { live: "Live", reconnecting: "Reconnecting…", paused: "Paused", closed: "Paused", unavailable: "Not available" };
@@ -222,7 +228,7 @@ const drawLive = () => {
     if (t.streams.length) kids.push(`<li class="child"><span class="muted">Streams</span> <span class="mono">${t.streams.map((s) => esc(short(s))).join(", ")}</span></li>`);
     items.push(treeHtml(t.umid, head, `${t.children.length}`, stamp(t.last), kids, true));
   }
-  $("live-tree").innerHTML = items.length ? items.join("") : `<li class="empty muted">Nothing yet. Rows appear here as the node writes them.</li>`;
+  redraw("live-tree", items.length ? items.join("") : `<li class="empty muted">Nothing yet. Rows appear here as the node writes them.</li>`);
   $("live-count").textContent = `${live.trees.size} transactions, ${live.seen} updates seen${live.dropped ? `, ${live.dropped} not shown (too many at once)` : ""}`;
 };
 const treeHtml = (key, head, count, at, kids, isHtml) => {
@@ -250,6 +256,7 @@ $("live-tree").addEventListener("click", (e) => {
     c = live.trees.get(key.slice(2, i))?.children[Number(key.slice(i + 1))];
   }
   if (!c) return;
+  live.detail = key;
   openDrawer(KIND[c.kind]?.[0] || c.kind, [
     ["Time", c.time ? stamp(c.time) : ""],
     ["Kind", c.kind],
@@ -333,7 +340,7 @@ const exSelect = () => {
   const events = ex.roles[ex.db] === "events";
   $("ex-head").innerHTML = ["Id", events ? "Time" : "Revision", "Fields"].map((h) => `<th scope="col">${h}</th>`).join("");
   $("ex-q").placeholder = exTimed() ? "From a date, such as 2026-12-31 14:00" : "Type the start of an id";
-  $("ex-modes").innerHTML = modes.map(([k, l]) => `<button type="button" data-mode="${k}" aria-pressed="${k === ex.mode}">${esc(l)}</button>`).join("");
+  redraw("ex-modes", modes.map(([k, l]) => `<button type="button" data-mode="${k}" aria-pressed="${k === ex.mode}">${esc(l)}</button>`).join(""));
   ex.cursor = [null];
   ex.page = 0;
   exLoad();
