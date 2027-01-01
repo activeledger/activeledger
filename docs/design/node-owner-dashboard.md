@@ -543,7 +543,7 @@ Decision: the release signer rule. Choose a flat n-of-m threshold or one signatu
   - One primary action per screen: "Update to 5.14.0" is the only filled button there.
 - **Plain language.** Every status says what it means and what to do. Every confirmation states what changes, the risk and the undo, using texts from the profile.
 - **Tablet first (R11).**
-  - Works from 320 px wide, with a bottom tab bar below 900 px.
+  - Works from 320 px wide, with a bottom tab bar below 900 px; on a phone it has four buttons, and the last opens a menu with the rest.
   - Touch targets at least 44×44 px.
   - Nothing that only works on hover, no right-click and no drag. The explorer's kebab menus become visible buttons.
   - `inputmode` on id fields, safe-area insets, and tested in mobile Safari.

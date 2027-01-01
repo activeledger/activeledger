@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Changed
+- **On a phone, the dashboard's bar has four buttons: Status, Graphs, Live and Menu.** **Menu** opens from the right with
+  Explorer, Network, Updates and Owners, the theme and **Sign out**, in place of the ⋮ menu. It shows how many approvals
+  wait. A tablet and a desktop are as before.
+
 ## [5.27.0] - 2027-01-01
 
 ### Changed

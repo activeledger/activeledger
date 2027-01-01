@@ -14,7 +14,7 @@ const UI = path.join(__dirname, "../packages/agent/src/ui");
 const run = (file: string, extra: Record<string, any> = {}) => {
   const els: Record<string, any> = {};
   const el = (id: string) =>
-    (els[id] = els[id] ?? { id, className: "", textContent: "", innerHTML: "", hidden: false, value: "", placeholder: "", dataset: {}, addEventListener: () => undefined, setAttribute: () => undefined, removeAttribute: () => undefined, focus: () => undefined, querySelector: () => null, querySelectorAll: () => [], cloneNode: () => ({}) });
+    (els[id] = els[id] ?? { id, className: "", textContent: "", innerHTML: "", hidden: false, value: "", placeholder: "", dataset: {}, addEventListener: () => undefined, setAttribute: () => undefined, removeAttribute: () => undefined, focus: () => undefined, close: () => undefined, querySelector: () => null, querySelectorAll: () => [], cloneNode: () => ({}) });
   const timers: any[] = [];
   const ctx: any = {
     URL,
@@ -412,6 +412,134 @@ describe("Dashboard layout and messages", () => {
     });
   });
 
+  describe("the menu of a phone", () => {
+    /** views.js with the bar, the drawer and the header's menu as lists of children */
+    const phone = () => {
+      const all: Record<string, any> = {};
+      const doc: any = { activeElement: null };
+      const make = (id: string, over: any = {}): any => {
+        const on: Record<string, any> = {}, attrs: Record<string, string> = {};
+        const e: any = {
+          id, attrs, hidden: false, open: false, dataset: {}, offsetWidth: 60, children: [], textContent: "", innerHTML: "", classList: { toggle: () => undefined },
+          addEventListener: (t: string, f: any) => (on[t] = f),
+          fire: (t: string, event: any = {}) => on[t]?.({ target: e, preventDefault: () => undefined, ...event }),
+          setAttribute: (k: string, v: string) => (attrs[k] = v),
+          removeAttribute: (k: string) => delete attrs[k],
+          getBoundingClientRect: () => ({ left: 80 }),
+          querySelector: () => null,
+          focus: () => (doc.activeElement = e),
+          closest: (q: string) => (q === "[data-view]" && e.dataset.view ? e : null),
+          remove: () => { if (e.parent) e.parent.children = e.parent.children.filter((c: any) => c !== e); },
+          append: (...more: any[]) => more.forEach((c) => { c.remove(); c.parent = e; e.children = [...e.children, c]; }),
+          before: (...more: any[]) => more.forEach((c) => { c.remove(); c.parent = e.parent; e.parent.children = e.parent.children.flatMap((x: any) => (x === e ? [c, x] : [x])); }),
+          showModal: () => { e.open = true; },
+          // As the browser does it: focus goes back to what opened it, and the event comes after
+          close: () => { if (e.open) { e.open = false; $("nav-menu").focus(); e.closed = true; } },
+          ...over,
+        };
+        return e;
+      };
+      const $ = (id: string) => (all[id] ??= make(id));
+      const views = ["status", "graphs", "live", "explorer", "network", "updates", "owners"].map((v) => make(`tab-${v}`, { dataset: { view: v } }));
+      $("tabs").append(...views, $("nav-menu"));
+      $("menu").append($("who"), $("theme"), $("signout"));
+      const shown: string[] = [];
+      const window: Record<string, any> = {};
+      const { ctx } = run("views.js", {
+        $, view: undefined, scrollTo: () => undefined, up: {}, linkHash: () => null, history: { pushState: () => undefined, replaceState: () => undefined },
+        menuOpen: (open: boolean) => ($("menu").hidden = !open), addEventListener: (t: string, f: any) => (window[t] = f),
+        neighboursOpen: () => shown.push("network"), neighboursClose: () => undefined,
+        document: Object.assign(doc, {
+          body: make("body"), visibilityState: "visible", addEventListener: () => undefined, querySelector: () => null,
+          querySelectorAll: (q: string) => (q === "#tabs .in-menu" ? views.slice(3) : q === "[data-view]" ? views : q === "#tabs button" ? $("tabs").children : []),
+        }),
+      });
+      const ids = (id: string) => $(id).children.map((c: any) => c.id);
+      const settle = () => { if ($("nav-drawer").closed) { $("nav-drawer").closed = false; $("nav-drawer").fire("close"); } };
+      const before = { tabs: ids("tabs"), menu: ids("menu") };
+      return { $, ids, settle, window, views, doc, shown, before, js: (code: string) => vm.runInContext(code, ctx) };
+    };
+
+    it("has Status, Graphs, Live and Menu in the bar, and the rest in a modal drawer with a Close button", () => {
+      const tabs = html.slice(html.indexOf('<nav class="tabs"'), html.indexOf("</nav>"));
+      expect([...tabs.matchAll(/class="in-menu" data-view="(\w+)"/g)].map((m) => m[1])).to.deep.equal(["explorer", "network", "updates", "owners"]);
+      expect(tabs).to.match(/id="nav-menu" aria-haspopup="dialog" aria-expanded="false" aria-controls="nav-drawer"/).and.include('id="menu-count" hidden');
+      expect(html).to.match(/<dialog class="drawer nav-drawer" id="nav-drawer" aria-labelledby="nav-drawer-h">/);
+      expect(html).to.match(/<button [^>]*id="nav-close">Close</);
+      const phoneCss = css.slice(css.indexOf("/* The menu of a phone"));
+      expect(css).to.match(/\.tabs #nav-menu, \.tabs #network-count \{ display: none; \}/);
+      expect(phoneCss).to.match(/@media \(max-width: 700px\), \(max-width: 900px\) and \(max-height: 500px\) \{\s*\.tabs \.in-menu, \.tabs:not\(\[hidden\]\) ~ \.menu-wrap \{ display: none; \}/);
+      expect(css).to.match(/html:has\(#nav-drawer\[open\]\) \{ overflow: hidden; \}/).and.match(/\.nav-views button \{[^}]*min-height: 48px/);
+      expect(css).to.match(/\.nav-drawer \{[^}]*env\(safe-area-inset-right\)/);
+    });
+
+    it("takes the other views and what the header's menu holds while it is open, and puts them back in their order", () => {
+      const p = phone();
+      p.$("nav-menu").fire("click");
+      expect([p.$("nav-drawer").open, p.$("nav-menu").attrs["aria-expanded"]]).to.deep.equal([true, "true"]);
+      expect(p.ids("nav-views")).to.deep.equal(["tab-explorer", "tab-network", "tab-updates", "tab-owners"]);
+      expect([p.ids("nav-own"), p.ids("menu")]).to.deep.equal([["who", "theme", "signout"], []]);
+      p.$("nav-close").fire("click");
+      p.settle();
+      expect([p.$("nav-drawer").open, p.$("nav-menu").attrs["aria-expanded"], p.doc.activeElement.id]).to.deep.equal([false, "false", "nav-menu"]);
+      expect({ tabs: p.ids("tabs"), menu: p.ids("menu") }).to.deep.equal(p.before);
+    });
+
+    it("closes on a press beside it, not on one in it, and gives Menu the focus when the browser had none to give back", () => {
+      const p = phone();
+      p.$("nav-menu").fire("click");
+      p.$("nav-drawer").fire("click", { clientX: 200 });
+      expect(p.$("nav-drawer").open).to.equal(true);
+      p.$("nav-drawer").fire("click", { clientX: 20 });
+      expect(p.$("nav-drawer").open).to.equal(false);
+      p.doc.activeElement = p.doc.body;
+      p.settle();
+      expect(p.doc.activeElement.id).to.equal("nav-menu");
+    });
+
+    it("opens the view chosen in it, with focus there, and shows Menu as current only for a view it holds", () => {
+      const p = phone();
+      p.js('showView("status")');
+      expect(p.$("nav-menu").attrs).to.not.have.property("aria-current");
+      p.$("nav-menu").fire("click");
+      p.$("nav-drawer").fire("click", { target: p.views[4], clientX: 200 });
+      p.settle();
+      expect([p.$("nav-drawer").open, p.shown, p.doc.activeElement.id]).to.deep.equal([false, ["network"], "network"]);
+      expect([p.$("nav-menu").attrs["aria-current"], p.views[4].attrs["aria-current"]]).to.deep.equal(["true", "page"]);
+      p.js('showView("live")');
+      expect(p.$("nav-menu").attrs).to.not.have.property("aria-current");
+    });
+
+    it("closes at the end of the session and when the window grows past a phone, and stays open when the page reads the node again", () => {
+      const p = phone();
+      p.$("nav-menu").fire("click");
+      p.js("signedIn()");
+      p.window.resize();
+      expect(p.$("nav-drawer").open).to.equal(true);
+      p.$("nav-menu").offsetWidth = 0;
+      p.window.resize();
+      expect(p.$("nav-drawer").open).to.equal(false);
+      p.settle();
+      expect(p.doc.activeElement.id).to.equal("main");
+      for (const f of ["neighboursClear", "ownersClear", "approvalsClear", "updatesClear", "graphsClear", "statusClear", "showNodeName"]) p.js(`globalThis.${f} = () => undefined`);
+      p.js("globalThis.authInfo = null; globalThis.pageSession = 0");
+      p.$("nav-menu").offsetWidth = 60;
+      p.$("nav-menu").fire("click");
+      p.js("signedOut()");
+      expect(p.$("nav-drawer").open).to.equal(false);
+    });
+
+    it("moves the arrow keys along the buttons that are shown, Menu with them", () => {
+      const p = phone();
+      for (const v of p.views.slice(3)) v.offsetWidth = 0;
+      p.views[2].focus();
+      p.$("tabs").fire("keydown", { key: "ArrowRight" });
+      expect(p.doc.activeElement.id).to.equal("nav-menu");
+      p.$("tabs").fire("keydown", { key: "ArrowRight" });
+      expect(p.doc.activeElement.id).to.equal("tab-status");
+    });
+  });
+
   describe("where things are", () => {
     const section = (id: string) => html.slice(html.indexOf(`<section id="${id}"`), html.indexOf("\n  </section>", html.indexOf(`<section id="${id}"`)));
 
@@ -426,16 +554,26 @@ describe("Dashboard layout and messages", () => {
       expect(html.indexOf('id="audit-warn"')).to.be.lessThan(html.indexOf('<section id="login"'));
     });
 
-    it("counts the open approvals on the Status tab, and shows no empty card", async () => {
+    it("counts the open approvals on the Status tab and on Menu, those of a config change on Network too, and shows no empty card", async () => {
       const code = fs.readFileSync(path.join(UI, "login.js"), "utf8");
-      const { ctx, els } = run("audithead.js", { window: {}, location: { hash: "" }, history: {}, signedGet: async () => ({ status: 200, body: { actions: [], approvals: ctx.list } }), ownersApprovals: () => undefined, sessionMode: true });
-      vm.runInContext(code + ";Object.assign(globalThis, { refreshApprovals });", ctx);
+      const { ctx, els } = run("audithead.js", { window: {}, location: { hash: "" }, history: {}, signedGet: async () => ({ status: 200, body: { actions: [], approvals: ctx.list } }), ownersApprovals: () => undefined, sessionMode: true, nbRefresh: async () => undefined, nb: {}, authInfo: undefined });
+      vm.runInContext(code + ";Object.assign(globalThis, { refreshApprovals, setRoles: (roles) => (authInfo = { session: { roles } }) });", ctx);
+      const counts = () => ["approvals-count", "menu-count", "network-count"].map((id) => (els[id].hidden ? null : els[id].textContent));
       const a = (id: string, state: string) => ({ id, state, action: "owner.invite", target: "x", owners: [], needed: 1, people: 0, applyAfter: "2020-01-01T00:00:00Z", expiresAt: "2030-01-01T00:00:00Z" });
       ctx.list = [a("1", "pending"), a("2", "approved"), a("3", "used")];
       await ctx.refreshApprovals();
       expect([els["approvals-count"].hidden, els["approvals-count"].textContent, els["approvals-card"].hidden]).to.deep.equal([false, 2, false]);
+      expect(counts()).to.deep.equal([2, 2, null]);
+      ctx.list = [a("1", "pending"), { ...a("2", "approved"), action: "config.change" }];
+      await ctx.refreshApprovals();
+      // Without the config role Network does not show the change
+      expect(counts()).to.deep.equal([2, 2, null]);
+      ctx.setRoles(["read", "config"]);
+      await ctx.refreshApprovals();
+      expect(counts()).to.deep.equal([2, 2, 1]);
       ctx.list = [];
       await ctx.refreshApprovals();
+      expect(counts()).to.deep.equal([null, null, null]);
       expect([els["approvals-count"].hidden, els["approvals-card"].hidden]).to.deep.equal([true, true]);
     });
 
@@ -695,6 +833,8 @@ describe("Dashboard layout and messages", () => {
       js("drawLive()");
       // This browser's own key, what is typed to sign in, and the agent's answer to it
       const own = ["key-pem", "key-hash", "key-err", "claim-secret", "claim-secret-err", "claim-label", "invite-code", "invite-code-err", "pk-msg", "pk-wait-text"];
+      // Only ever hold the page's own buttons, moved there while the drawer is open
+      own.push("nav-views", "nav-own");
       const kept = filled.filter(({ id, prop }) => !own.includes(id) && els[id][prop].includes("from the node"));
       expect(kept.map((x) => x.id)).to.deep.equal([]);
       expect([name.textContent, name.title, ctx.document.title, js("authInfo.session")]).to.deep.equal(["Node", "", "Activeledger Node", null]);

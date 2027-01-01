@@ -16,7 +16,7 @@ The first tab. It refreshes itself every 30 seconds while the page is visible, a
 
 | Part | What it shows |
 |---|---|
-| Approvals | The changes waiting for an approval or ready to run. The card is there only while there are any, and the **Status** tab shows how many on every tab |
+| Approvals | The changes waiting for an approval or ready to run. The card is there only while there are any, and the **Status** tab shows how many on every tab, as does **Menu** [on a phone](#on-a-tablet-or-phone) |
 | Tiles | How many nodes are home, transactions committed and refused in the last hour by this node ([what counts](#what-counts-as-refused)), free disk, and errors in the log. A tile is coloured only when it needs attention. *From the release after 5.25.0* **Log errors** says since when the log it read goes back and how long ago the last error was, and is coloured only when that was within the hour: red for a fatal error, amber for any other. *From the release after 5.26.0* a fatal error whose time cannot be read counts as no later than the next line with a time, and as recent when there is none. An **Access** or a **Proxy** tile is there only when `allowFrom` or `trustedProxies` needs setting: see [Agent settings](remote.md#agent-settings) |
 | Last hour | *From the release after 5.25.0:* transactions committed and refused, CPU load and memory over the last hour. **All graphs** opens the [Graphs](#graphs) tab |
 | Connections | Each node, this one marked: its state, version and whether peer-to-peer is on. A node is shown by its name when it has [one](neighbours.md#propose-a-change), and to owners with the `config` role by its address too. Otherwise it is a reference (`ref`): a hash of its address and port, not the key hash the Network tab shows |
@@ -188,6 +188,10 @@ Each volatile read is written to the audit log as `volatile.read`. A contract's 
 
 ## On a tablet or phone
 
-The page is built for touch. Below 900 pixels wide the tab bar moves to the bottom of the screen. Tables stack their rows on a narrow screen instead of scrolling sideways. The **⋮** menu at the top right, on every screen, has the **Auto**, **Light** and **Dark** switch, who is signed in, and **Sign out**. *From the release after 5.25.0* the lists of the config on **Network** start closed on a phone: press a heading to open one.
+The page is built for touch. Below 900 pixels wide the tab bar moves to the bottom of the screen. Tables stack their rows on a narrow screen instead of scrolling sideways. The **⋮** menu at the top right has the **Auto**, **Light** and **Dark** switch, who is signed in, and **Sign out**. *From the release after 5.25.0* the lists of the config on **Network** start closed on a phone: press a heading to open one.
+
+*From the release after 5.27.0*, on a phone the bar has **Status**, **Graphs**, **Live** and **Menu**. **Menu** opens the other tabs, and what the **⋮** menu holds on a wider screen. It is marked as the open one while you are on a tab it holds, and shows how many changes wait for an approval or are ready to run. They are listed under **Approvals** on **Status**; a change to the node's config is under **Changes** on **Network** too, and is counted there for owners with the `config` role. **Close**, a tap beside the menu or Escape closes it. A screen up to 700 pixels wide is a phone here, and so is one up to 900 wide and 500 high, a phone on its side.
+
+![The menu on a phone, dark theme, with test data](../assets/dashboard/menu-phone-dark.png)
 
 To use it from a tablet over an SSH tunnel (the only way in 5.14.0) you need an SSH client that can forward a port, or one of the tunnel apps for your device. The browser must be able to make an Ed25519 key, which every current browser can on `localhost` or over HTTPS. From 5.15.0 a tablet can sign in with a passkey over HTTPS instead: see [Sign-in and approvals](signin.md) and [Reaching it from another device](remote.md).
