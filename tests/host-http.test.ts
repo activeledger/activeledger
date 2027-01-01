@@ -1345,9 +1345,12 @@ describe("Host HTTP listener (Activeledger)", () => {
       const given: any[] = [];
       host.reference = "me";
       host.live = { refused: (...a: any[]) => given.push(a) };
+      const realNotices = host.rejectedNotices;
+      const told: any[] = [];
+      host.rejectedNotices = { note: (...a: any[]) => told.push(a) };
       const end = (umid: string, me: any, code?: number) => {
         addPending(umid, { $origin: "elsewhere" });
-        message(children[0], { type: "commited", data: { umid, nodes: { me }, ...(code ? { code } : {}) } });
+        message(children[0], { type: "commited", data: { umid, nodes: { me }, ...(code ? { code, reason: "contract" } : {}) } });
       };
       try {
         end("m-l1", { vote: true, commit: true });
@@ -1356,9 +1359,12 @@ describe("Host HTTP listener (Activeledger)", () => {
         end("m-l4", { vote: true, commit: false });
       } finally {
         host.live = realLive;
+        host.rejectedNotices = realNotices;
         host.reference = realReference;
       }
       expect(given).to.deep.equal([["m-l2", 1505], ["m-l3", undefined]]);
+      // The hybrids' feeds are given the same ones, by their reason
+      expect(told).to.deep.equal([["m-l2", "contract"], ["m-l3", undefined]]);
     });
 
     it("notes a first id only when it is in the right form, this node committed the transaction, and (at the build that makes it the hash of $tx) it is that hash", () => {

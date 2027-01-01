@@ -25,6 +25,7 @@ import { ActiveCrypto } from "@activeledger/activecrypto";
 import { ActiveDefinitions } from "@activeledger/activedefinitions";
 import { ActiveLogger } from "@activeledger/activelogger";
 import { ActiveOptions } from "@activeledger/activeoptions";
+import { RejectedNotices } from "./rejectedNotices";
 
 /** What the registry stream of one hybrid holds, as the API needs it */
 export interface RegisteredHybrid {
@@ -81,6 +82,8 @@ export interface HybridApiDeps {
   ) => ActiveDefinitions.ICommitAttestation | undefined;
   /** Signs with the key this node attests commits with; undefined when it has none */
   sign?: (digest: string) => string | undefined;
+  /** What this node refused, for the feeds that ask for it */
+  rejected?: RejectedNotices;
   /** Seconds a signed attestation is kept in memory for the next ask */
   attestCacheSeconds?: number;
   now?: () => number;
@@ -125,6 +128,11 @@ export class HybridApi {
   private used = new Map<string, number>();
 
   constructor(private deps: HybridApiDeps) {}
+
+  /** What this node refused; undefined where notices are not kept */
+  public get rejected(): RejectedNotices | undefined {
+    return this.deps.rejected;
+  }
 
   /**
    * Build level from which this supernode only accepts a request signed for

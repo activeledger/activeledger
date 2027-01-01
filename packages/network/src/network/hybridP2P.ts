@@ -145,7 +145,8 @@ export const startHybridP2P = async (
           me.cursor = cursor;
         },
         // Items wait while the socket still holds a page or more
-        () => conn.pendingBytes < 1024 * 1024
+        () => conn.pendingBytes < 1024 * 1024,
+        typeof p?.rejected === "string" ? p.rejected : undefined
       );
       await session.start();
       return { ok: true };

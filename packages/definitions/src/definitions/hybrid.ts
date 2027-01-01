@@ -122,6 +122,15 @@ export type TDivergenceKind =
   | "execution-error"
   | "adopt-rejected";
 
+/** One transaction a supernode refused, as it tells the hybrids that follow it */
+export interface IRejectedNotice {
+  umid: string;
+  /** When it was refused, epoch ms on that supernode */
+  time: number;
+  /** Why: contract, signature, timeout, state, network or other */
+  class: string;
+}
+
 /** Written locally when a hybrid's result differs from the supernodes' */
 export interface IDivergenceRecord {
   umid: string;

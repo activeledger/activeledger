@@ -26,6 +26,7 @@ import { ActiveLogger } from "@activeledger/activelogger";
 import { ActiveCrypto } from "@activeledger/activecrypto";
 import { ActiveDefinitions } from "@activeledger/activedefinitions";
 import { HybridApi } from "./hybridApi";
+import { RejectedReader } from "./rejectedNotices";
 
 /** How often a feed polls for new items, and how often it sends a heartbeat */
 export const FEED_POLL_MS = 500;
@@ -41,6 +42,7 @@ export const FEED_MAX_PENDING_BYTES = 16 * 1024 * 1024;
 export type FeedEvent =
   | { type: "item"; cursor: string; item: any }
   | { type: "heartbeat"; head: string; time: number; minVersion?: string; build?: ActiveDefinitions.IBuildStatement }
+  | { type: "rejected"; cursor: string; rejected: ActiveDefinitions.IRejectedNotice[] }
   | { type: "error"; error: string };
 
 /** Server-Sent Events text for one feed event */
@@ -49,6 +51,8 @@ export const toSse = (e: FeedEvent): string =>
     ? `id: ${e.cursor}\ndata: ${JSON.stringify(e.item)}\n\n`
     : e.type === "heartbeat"
     ? `event: heartbeat\ndata: ${JSON.stringify({ head: e.head, time: e.time, minVersion: e.minVersion, build: e.build })}\n\n`
+    : e.type === "rejected"
+    ? `event: rejected\ndata: ${JSON.stringify({ cursor: e.cursor, rejected: e.rejected })}\n\n`
     : `event: error\ndata: ${JSON.stringify({ error: e.error })}\n\n`;
 
 export interface FeedClient {
@@ -86,13 +90,23 @@ export class FeedSession {
     /** Called with each cursor sent, for `hybrid feeds` */
     private onCursor: (cursor: string) => void = () => {},
     /** Whether the client has taken what was sent; items wait until it has */
-    private ready: () => boolean = () => true
+    private ready: () => boolean = () => true,
+    /**
+     * Where the client got to in what this node refused ("" from the start).
+     * Undefined: it did not ask, and is not sent any.
+     */
+    private rejectedFrom?: string
   ) {
     this.cursor = from;
   }
 
+  private rejected?: RejectedReader;
+
   /** Send the first heartbeat and begin polling */
   public async start(): Promise<void> {
+    if (this.rejectedFrom !== undefined && !this.stopped) {
+      this.rejected = this.api.rejected?.open(this.rejectedFrom);
+    }
     await this.beat();
     // beat() stops the session (unauthorised key, failed write); a stopped
     // session must not schedule a poll timer nothing would ever clear
@@ -103,6 +117,8 @@ export class FeedSession {
   public stop(): void {
     if (this.timer) clearInterval(this.timer);
     this.timer = undefined;
+    this.rejected?.close();
+    this.rejected = undefined;
     if (!this.stopped) {
       this.stopped = true;
       this.onStop();
@@ -127,6 +143,9 @@ export class FeedSession {
         }
         if (items.length < 50) break;
       }
+      // After the items, and only while nothing waits for the client
+      const refused = this.ready() ? this.rejected?.next() : undefined;
+      if (refused && !this.write({ type: "rejected", ...refused })) return this.stop();
       if (this.now() - this.lastBeat >= this.heartbeatMs) await this.beat();
     } catch (e) {
       ActiveLogger.error(e, "Hybrid feed failed");
@@ -295,7 +314,8 @@ export const registerHybridRoutes = (
   });
 
   app.get("/h/feed", guard(async (res, c) => {
-    const fromParam = new URLSearchParams(c.query).get("from") ?? "";
+    const query = new URLSearchParams(c.query);
+    const fromParam = query.get("from") ?? "";
     // A reconnecting client's Last-Event-ID wins over its original ?from
     const from = c.lastEventId || fromParam;
     const client: FeedClient = { keyHash: c.keyHash, since: from, connectedAt: Date.now() };
@@ -363,7 +383,8 @@ export const registerHybridRoutes = (
       (cursor) => {
         client.cursor = cursor;
       },
-      () => pending === 0
+      () => pending === 0,
+      query.get("rejected") ?? undefined
     );
     closers.set(client, () => session.stop());
     client.close = () => {

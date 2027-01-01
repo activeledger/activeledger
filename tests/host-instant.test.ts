@@ -29,6 +29,7 @@ describe("Host - a transaction answered before it commits ($instant)", () => {
       processPending: {},
       processors: [],
       live: { refused: () => undefined },
+      rejectedNotices: { note: () => undefined },
       txCounters: { note: (what: string) => counted.push(what), noteReason: () => undefined },
       dbConnection: { exists: async () => false },
       neighbourhood: {
