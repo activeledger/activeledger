@@ -404,6 +404,7 @@ tr.differs td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
 .plot { position: relative; touch-action: pan-y; user-select: none; -webkit-user-select: none; }
 .plot svg { display: block; max-width: 100%; }
 .plot text { font: 11px system-ui, -apple-system, "Segoe UI", sans-serif; fill: var(--muted); font-variant-numeric: tabular-nums; }
+.plot .name { font-size: 13px; fill: var(--ink); }
 .plot .fill { fill: currentColor; }
 .plot .stroke { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; }
 .plot .rule { stroke: var(--line); }

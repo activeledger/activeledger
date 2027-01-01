@@ -9,7 +9,7 @@ import { ActiveCrypto } from "../packages/crypto/src";
 import { AGENT_DEFAULTS, HostAccess } from "../packages/agent/src/config";
 import { addOwner } from "../packages/agent/src/auth";
 import { Cached, Collectors, P2pDown, treeMemory } from "../packages/agent/src/collect";
-import { HISTORY_FIELDS, History } from "../packages/agent/src/history";
+import { HISTORY_FIELDS, History, REASON_FIELDS } from "../packages/agent/src/history";
 import { AgentServer, HISTORY_FILE } from "../packages/agent/src/server";
 
 const MIN = 60000;
@@ -26,6 +26,16 @@ const status = (now: number, counts: Record<number, any> = {}, over: any = {}) =
   transactions: { perMinute: Object.entries(counts).map(([back, c]) => ({ at: (Math.floor(now / MIN) - Number(back)) * MIN, committed: 0, failed: 0, refused: 0, missed: 0, ...c })), lastHour: { committed: 0, failed: 0, refused: 0, missed: 0 } },
   ...over,
 });
+
+/** A node from before it gave the reasons */
+const NO_REASONS = Object.fromEntries(REASON_FIELDS.map((f) => [f, null]));
+/** A status with the counts and the reasons, each by minutes before now */
+const withReasons = (now: number, counts: Record<number, any>, why: Record<number, any>) => {
+  const s: any = status(now, counts);
+  const zero = Object.fromEntries(REASON_FIELDS.map((f) => [f, 0]));
+  s.transactions.reasons = { perMinute: Object.entries(why).map(([back, w]) => ({ at: (Math.floor(now / MIN) - Number(back)) * MIN, ...zero, ...w })), lastHour: zero };
+  return s;
+};
 
 /** Those started and not stopped: their timers are real, and would go off about a minute later, in another file's test */
 const started: History[] = [];
@@ -71,7 +81,7 @@ describe("Node agent, readings for the graphs", () => {
     const w = make();
     await w.minute(status(w.now + MIN, { 1: { committed: 5, refused: 2, missed: 1 } }));
     const v = w.hour();
-    expect(v.latest).to.deep.equal({ committed: 5, refused: 2, missed: 1, pending: 3, home: 4, needed: 3, configured: 4, db: 150, load: 1.5, cpus: 8, memory: 16e9, node: 600, store: 300, restore: null, diskFree: 40e9, diskTotal: 100e9 });
+    expect(v.latest).to.deep.equal({ committed: 5, refused: 2, missed: 1, pending: 3, home: 4, needed: 3, configured: 4, db: 150, load: 1.5, cpus: 8, memory: 16e9, node: 600, store: 300, restore: null, diskFree: 40e9, diskTotal: 100e9, ...NO_REASONS });
     expect([v.points, v.stepMinutes, v.to - v.from]).to.deep.equal([60, 1, 60 * MIN]);
     expect(v.to).to.equal(Math.floor(w.now / MIN) * MIN);
     for (const f of HISTORY_FIELDS) {
@@ -124,6 +134,74 @@ describe("Node agent, readings for the graphs", () => {
     w.store = { reachable: true, databases: [{ name: "a", dataSize: 100 }, { name: "b", error: "x" }] };
     await w.minute();
     expect(w.hour().latest.db).to.equal(null);
+  });
+
+  describe("why transactions were refused", () => {
+    it("is read by the minute, 0 where the node lists none, and added up over 24 hours", async () => {
+      const w = make();
+      await w.minute(withReasons(w.now + MIN, { 1: { refused: 3 } }, { 1: { state: 2, contract: 1 } }));
+      await w.minute(withReasons(w.now + MIN, { 1: { committed: 1 } }, {}));
+      await w.minute(withReasons(w.now + MIN, { 1: { refused: 1 } }, { 1: { state: 1, behind: 1 } }));
+      const { series } = w.hour();
+      expect([series.state.slice(-4), series.contract.slice(-4), series.behind.slice(-4)]).to.deep.equal([[null, 2, 0, 1], [null, 1, 0, 0], [null, 0, 0, 1]]);
+      const day = w.day().series;
+      expect([day.state, day.contract].map((v) => v.reduce((a, b) => (a ?? 0) + (b ?? 0), 0))).to.deep.equal([3, 1]);
+    });
+
+    it("is kept over a restart, in a list an agent from before it does not read", async () => {
+      const w = make();
+      await w.minute();
+      await w.minute(withReasons(w.now + MIN, { 1: { refused: 3 } }, { 1: { signature: 3 } }));
+      w.history.stop();
+      const { version, rows, reasons } = JSON.parse(fs.readFileSync(w.file, "utf8"));
+      // That agent takes rows of this length alone
+      expect([version, rows.map((r: any) => r.length), reasons]).to.deep.equal([1, [HISTORY_FIELDS.length + 1, HISTORY_FIELDS.length + 1], [[rows[0][0], 0, 0, 0, 0, 0, 0, 0], [rows[1][0], 0, 3, 0, 0, 0, 0, 0]]]);
+      w.open();
+      expect(w.hour().series.signature.slice(-2)).to.deep.equal([0, 3]);
+      w.history.stop();
+      // What is not a list of them, and what an agent from before wrote
+      for (const bad of ["x", [[1], null, "x", [rows[1][0], 1], [5, 0, 1, 0, 0, 0, 0, 0]], undefined]) {
+        fs.writeFileSync(w.file, JSON.stringify({ version, rows, reasons: bad }));
+        w.open();
+        expect(w.hour().series.signature.every((v) => v === null)).to.equal(true);
+        expect(w.hour().latest.refused).to.equal(3);
+        w.history.stop();
+      }
+      expect(said).to.deep.equal([]);
+    });
+  });
+
+  describe("a node that looks behind", () => {
+    /** Goes on by these minutes, each with this many refused that other nodes committed, and committed ones beside them */
+    const run = async (w: ReturnType<typeof make>, behind: number[], committed = 0) => {
+      for (const n of behind) await w.minute(withReasons(w.now + MIN, { 1: { committed, refused: n } }, { 1: { state: n, behind: n } }));
+      return w.hour().behind;
+    };
+
+    it("is one that goes on refusing what the others commit, until that stops", async () => {
+      const w = make();
+      expect(await run(w, [4, 0])).to.equal(null);
+      expect(await run(w, [1])).to.equal(null);
+      expect(await run(w, [0, 2])).to.deep.equal({ transactions: 7, minutes: 15 });
+      expect(w.day().behind).to.deep.equal({ transactions: 7, minutes: 15 });
+      expect(await run(w, new Array(10).fill(0))).to.deep.equal({ transactions: 7, minutes: 15 });
+      expect(await run(w, [0])).to.equal(null);
+    });
+
+    it("is not one with many in a single minute, or a few among many it committed", async () => {
+      expect(await run(make(), [500, 20])).to.equal(null);
+      expect(await run(make(), [1, 1, 1, 1], 1000)).to.equal(null);
+      expect(await run(make(), [50, 60, 50, 60], 1000)).to.not.equal(null);
+    });
+
+    it("is not one whose refusals for state no other node committed, or a node that does not say", async () => {
+      const w = make();
+      for (let i = 0; i < 5; i++) await w.minute(withReasons(w.now + MIN, { 1: { refused: 9 } }, { 1: { state: 9 } }));
+      expect(w.hour().behind).to.equal(null);
+      const older = make();
+      for (let i = 0; i < 5; i++) await older.minute(status(older.now + MIN, { 1: { refused: 9, missed: 9 } }));
+      expect(older.hour().behind).to.equal(null);
+    });
   });
 
   it("joins 15 minutes to a point of the 24 hours, and marks one that was read in part", async () => {
@@ -419,7 +497,7 @@ describe("Node agent, readings for the graphs", () => {
         const hour = await get("/o/history?hours=1", true);
         expect(hour.status).to.equal(200);
         expect(hour.body.points).to.equal(60);
-        expect(Object.keys(hour.body.series)).to.deep.equal([...HISTORY_FIELDS]);
+        expect(Object.keys(hour.body.series)).to.deep.equal([...HISTORY_FIELDS, ...REASON_FIELDS]);
         expect((await get("/o/history?hours=24", true)).body.points).to.equal(96);
       } finally {
         await agent.close();

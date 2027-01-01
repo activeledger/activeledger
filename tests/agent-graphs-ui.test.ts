@@ -3,8 +3,9 @@ import "mocha";
 import * as fs from "fs";
 import * as path from "path";
 import * as vm from "vm";
-import { HISTORY_FIELDS } from "../packages/agent/src/history";
+import { HISTORY_FIELDS, REASON_FIELDS } from "../packages/agent/src/history";
 
+const ALL = [...HISTORY_FIELDS, ...REASON_FIELDS];
 const UI = path.join(__dirname, "../packages/agent/src/ui");
 
 /** The Graphs script with stand-ins for the page */
@@ -27,13 +28,59 @@ const load = (over: any = {}) => {
 
 /** What GET /o/history answers, with `over` in place of the empty series */
 const data = (points: number, over: Record<string, Array<number | null>> = {}, partial: Record<string, number[]> = {}) => {
-  const series: any = Object.fromEntries(HISTORY_FIELDS.map((f) => [f, over[f] ?? new Array(points).fill(null)]));
+  const series: any = Object.fromEntries(ALL.map((f) => [f, over[f] ?? new Array(points).fill(null)]));
   const stepMinutes = points === 96 ? 15 : 1;
   const to = Date.parse("2026-12-31T12:00:00Z");
-  return { stepMinutes, points, from: to - points * stepMinutes * 60000, to, series, partial, latest: Object.fromEntries(HISTORY_FIELDS.map((f) => [f, series[f][points - 1]])) };
+  return { stepMinutes, points, from: to - points * stepMinutes * 60000, to, series, partial, behind: null as any, latest: Object.fromEntries(ALL.map((f) => [f, series[f][points - 1]])) };
 };
 
+/** The reasons as a node that has them gives them: 0 in every minute but the last */
+const why = (points: number, last: Record<string, number>) => Object.fromEntries(REASON_FIELDS.map((f) => [f, [...new Array(points - 1).fill(0), last[f] ?? 0]]));
+
 describe("Dashboard graphs", () => {
+  it("draws a lane for each reason, named and with its total, all to one scale", () => {
+    const { ctx } = load();
+    const d = data(4, { ...why(4, { state: 8, contract: 4, behind: 8 }), refused: [0, 0, 0, 12] });
+    const svg = ctx.chartSvg(ctx.CHARTS.reasons, d, 400, 200);
+    expect([...svg.matchAll(/class="name"[^>]*>([^<]*)</g)].map((m) => m[1])).to.deep.equal(["Contract", "4", "Signature", "0", "Timeout", "0", "State", "8", "Network", "0", "Other", "0"]);
+    const bars = [...svg.matchAll(/class="fill s2" d="M([\d.]+) ([\d.]+)v(-[\d.]+)q0 (-[\d.]+)/g)].map((m) => Math.round(-Number(m[3]) - Number(m[4])));
+    expect(bars).to.have.length(2);
+    expect(bars[1]).to.be.closeTo(bars[0] * 2, 1);
+    const card = ctx.cardHtml("reasons", ctx.CHARTS.reasons, d);
+    expect(card).to.include("<strong>12</strong>").and.include("The highest bar is 8").and.not.include('class="key"');
+    expect(ctx.tipHtml(ctx.CHARTS.reasons, d, 3)).to.include("<strong>8</strong> state").and.not.include("behind");
+    expect(ctx.chartSvg(ctx.CHARTS.reasons, data(4, why(4, {})), 400, 200)).to.not.match(/NaN|undefined|Infinity|class="fill/);
+  });
+
+  it("leaves the reasons out for a node that does not give them", async () => {
+    let answer: any = { status: 200, body: data(60, { committed: new Array(60).fill(1), refused: new Array(60).fill(1) }) };
+    const { ctx, els } = load({ signedGet: async () => answer });
+    await ctx.graphsRefresh();
+    expect(els["graphs-ledger"].innerHTML).to.include("Refused and missed").and.not.include("Refused by reason");
+    answer = { status: 200, body: data(60, why(60, {})) };
+    await ctx.graphsRefresh();
+    expect(els["graphs-ledger"].innerHTML).to.include("Refused by reason");
+  });
+
+  it("says on Status and on Graphs that the node looks behind, while it does", async () => {
+    for (const view of ["status", "graphs"]) {
+      const body = data(60, why(60, { state: 7, behind: 7 }));
+      const { ctx, els } = load({ view, signedGet: async () => ({ status: 200, body }) });
+      await ctx.graphsRefresh();
+      expect(els[`${view}-behind`].hidden).to.equal(true);
+      body.behind = { transactions: 7, minutes: 15 };
+      await ctx.graphsRefresh();
+      expect(els[`${view}-behind`].hidden).to.equal(false);
+      expect(els[`${view}-behind`].textContent).to.match(/^This node looks behind\. In the last 15 minutes it refused 7 transactions that other nodes committed/);
+      ctx.graphsClear();
+      expect([els[`${view}-behind`].hidden, els[`${view}-behind`].innerHTML]).to.deep.equal([true, ""]);
+      await ctx.graphsRefresh();
+      body.behind = null;
+      await ctx.graphsRefresh();
+      expect(els[`${view}-behind`].hidden).to.equal(true);
+    }
+  });
+
   it("draws a line only through what was read: a gap breaks it, is shaded, and is never a 0", () => {
     const { ctx } = load();
     const d = data(6, { load: [1, 2, null, null, 3, 2] });
@@ -144,7 +191,7 @@ describe("Dashboard graphs", () => {
 
   it("writes no style attribute or colour into the page, which its CSP would refuse, and has both themes' colours", () => {
     const { ctx } = load();
-    const d = data(96, Object.fromEntries(HISTORY_FIELDS.map((f) => [f, new Array(96).fill(2)])));
+    const d = data(96, Object.fromEntries(ALL.map((f) => [f, new Array(96).fill(2)])));
     for (const [id, c] of Object.entries<any>(ctx.CHARTS)) expect(ctx.cardHtml(id, c, d) + ctx.chartSvg(c, d, 320, 150) + ctx.tipHtml(c, d, 1), id).to.not.match(/style=|#[0-9a-f]{3,6}|<script|NaN|undefined/);
     const css = fs.readFileSync(path.join(UI, "app.css"), "utf8");
     expect(css.match(/--s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #6a4ce2;/g)).to.have.length(1);
@@ -163,7 +210,16 @@ describe("Dashboard graphs", () => {
     expect(rows[0]).to.include("<td>59</td><td>not read</td>");
     const html = fs.readFileSync(path.join(UI, "index.html"), "utf8");
     const head = html.slice(html.indexOf('id="graphs-table"'), html.indexOf('id="graphs-rows"'));
-    expect(head.match(/<th /g)).to.have.length(rows[0].match(/<t[hd]/g)!.length);
+    // And the column that is there only when the node says why
+    expect(head.match(/<th /g)).to.have.length(rows[0].match(/<t[hd]/g)!.length + 1);
+    expect(els["graphs-why"].hidden).to.equal(true);
+    ctx.gr.data[1] = data(60, why(60, { state: 2, contract: 1000 }));
+    ctx.graphsTable();
+    const told = els["graphs-rows"].innerHTML.split("<tr>").slice(1);
+    expect(els["graphs-why"].hidden).to.equal(false);
+    expect(told[0]).to.include(`<td>${(1000).toLocaleString()} contract, 2 state</td>`);
+    expect(told[1]).to.include("<td>0</td></tr>");
+    expect(head.match(/<th /g)).to.have.length(told[0].match(/<t[hd]/g)!.length);
   });
 
   it("drops an answer that comes after sign-out or after another choice, and holds nothing after sign-out", async () => {
