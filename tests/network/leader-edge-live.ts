@@ -256,8 +256,9 @@ async function contention(w: Workload, nodes: NetworkNode[], rounds: number, mod
     dumpLogs(nodes);
     // Everything each node logged since the burst began, for reading afterwards
     const fs = require("fs");
+    fs.mkdirSync("/tmp/activeledger/soak", { recursive: true });
     nodes.forEach((n, k) => {
-      const file = `/tmp/claude-1000/soak/fail-${Date.now()}-node${n.index}.log`;
+      const file = `/tmp/activeledger/soak/fail-${Date.now()}-node${n.index}.log`;
       fs.writeFileSync(file, String(fs.readFileSync(n.logPath).subarray(offsets[k])).replace(/\x1b\[[0-9;]*m/g, ""));
       console.log(`  node ${n.index}: log since the burst saved to ${file}`);
     });

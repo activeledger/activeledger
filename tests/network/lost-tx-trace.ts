@@ -5,7 +5,7 @@
  *
  *   npx tsx tests/network/lost-tx-trace.ts [seconds] [clients] [nodes] [settle seconds before the load]
  *
- * Logs are copied to /tmp/claude-1000/trace/<start>/ before the network is torn down.
+ * Logs are copied to /tmp/activeledger/trace/<start>/ before the network is torn down.
  */
 
 import * as fs from "fs";
@@ -27,7 +27,7 @@ async function main(): Promise<number> {
   const nodeCount = Number(process.argv[4] || 4);
   const settle = Number(process.argv[5] || 0);
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-  const dir = `/tmp/claude-1000/trace/${stamp}`;
+  const dir = `/tmp/activeledger/trace/${stamp}`;
   fs.mkdirSync(dir, { recursive: true });
   const misses: Miss[] = [];
   let sent = 0, committed = 0;
