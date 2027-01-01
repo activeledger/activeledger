@@ -209,6 +209,8 @@ describe("refused transactions from a supernode to a hybrid", () => {
       const heard = (e: any) => got.push(e);
       const first = follow(up, { from: "", heard });
       await until(() => first.beats() > 0);
+      // Which node sends them is known from the handshake
+      expect((up as any).peerKey).to.equal(name === "P2P" ? supernode.pub.pkcs8pem : undefined);
       notices.note("u1", "contract");
       await until(() => got.length === 1);
       expect(got[0].rejected[0]).to.include({ umid: "u1", class: "contract" });

@@ -362,10 +362,12 @@ is kept and counted once for each supernode, however often the supernode names
 it. For reasons other than `contract` and `signature` the hybrid remembers that
 for 7 days; a supernode resends only what came in the seconds before a break.
 
-The supernode's own attestation never counts. The hybrid knows it by its key,
-from the signed build it sends, so `upstreams` can use another address than the
-network's setup does. Until it is known, a transaction is kept only when enough
-nodes agree without any one of them; otherwise it waits.
+The supernode's own attestation does not count. The hybrid knows which node it
+follows by its address in the network's setup, or by its key over P2P. With any
+other address in `upstreams`, a transaction is kept only when enough nodes agree
+without any one of them, and otherwise counted under `no agreement`. On a
+small network that can take every node. The log says so once and `status` shows
+it: use the address in the network's setup, or P2P.
 
 Notices are held in the supernode's memory while a hybrid is connected, 2,000
 at most, so those from before it restarted or while no hybrid was connected are

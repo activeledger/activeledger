@@ -74,25 +74,20 @@ describe("FeedManager", () => {
     expect(st.cursor).to.equal("umid:2,u2");
   });
 
-  it("opens the notices of each feed, and names who signed its heartbeat before any notice comes", async () => {
+  it("resumes the notices of each feed, and passes them on with who sent them", async () => {
     const told: any[] = [];
     const up: any = { id: "a" };
-    up.feed = async (_c: string, _i: any, signal: AbortSignal, onBeat: any, rejected: any) => {
-      onBeat("umid:1,a", 1, undefined, "signed build");
+    up.feed = async (_c: string, _i: any, signal: AbortSignal, _b: any, rejected: any) => {
       rejected.heard({ from: rejected.from });
       await new Promise<void>((r) => signal.addEventListener("abort", () => r(), { once: true }));
     };
     const { m } = make([up], {
-      rejections: {
-        open: (u: any) => (told.push(["open", u.id]), "ab-3"),
-        identified: (u: any, build: any) => told.push(["identified", u.id, build]),
-        heard: (u: any, e: any) => told.push(["heard", u.id, e.from]),
-      },
+      rejections: { cursor: (id: string) => `${id}-3`, heard: (u: any, e: any) => told.push([u.id, e.from]) },
     });
     m.start("");
-    await until(() => told.length === 3);
+    await until(() => told.length === 1);
     await m.stop();
-    expect(told).to.deep.equal([["open", "a"], ["identified", "a", "signed build"], ["heard", "a", "ab-3"]]);
+    expect(told).to.deep.equal([["a", "a-3"]]);
   });
 
   describe("items dropped for a transient reason", () => {

@@ -6,6 +6,7 @@ import * as path from "path";
 import { ActiveLogger } from "@activeledger/activelogger";
 import { ActiveCrypto } from "../packages/crypto/src";
 import { openEmbeddedStorage } from "../packages/storage/src/embedded";
+import { FeedManager } from "../packages/hybrid/src/feed";
 import { Rejections, SEEN_MS, WAITING_MAX, listRejected, rejectionLines } from "../packages/hybrid/src/rejections";
 import { docHash, verifyContext } from "../packages/hybrid/src/verify";
 
@@ -235,8 +236,8 @@ describe("Rejections", () => {
     await first.stop();
     const second = make();
     await second.load();
-    expect(second.open(sources[0])).to.equal("ab-77");
-    expect(second.open({ id: "another" })).to.equal("");
+    expect(second.cursor(nodes[0].id)).to.equal("ab-77");
+    expect(second.cursor("another")).to.equal("");
     expect(second.summary()[0]).to.deep.include({ notices: 2, checked: 1, waiting: 1, committed: { contract: 1 } });
     now += 30_000;
     await second.tick();
@@ -366,9 +367,6 @@ describe("Rejections", () => {
   });
 
   describe("a supernode followed at another address than its setup entry's", () => {
-    const says = (i: number, time = now, level = 52800) => ({
-      level, time, sig: ActiveCrypto.signDigest(nodes[i].pair, ActiveCrypto.buildDigest(NETWORK, level, time)),
-    });
     let alias: any;
     beforeEach(() => {
       alias = { ...sources[0], id: "supernode.example.com:5260:http" };
@@ -381,59 +379,79 @@ describe("Rejections", () => {
       return listRejected(store);
     };
 
-    it("is known by its signed build: not asked, and its attestation never counts", async () => {
+    it("needs the quorum to hold without any one node, as one may be its own", async () => {
       network = (i) => i < 2;
       const r = following();
-      r.open(alias);
-      r.identified(alias, says(0));
       tell(r, [["u1", "contract"]], alias);
       expect(await check(r)).to.deep.equal([]);
-      expect(asked.some((a) => a.startsWith("0 "))).to.equal(false);
-      network = () => true;
-      tell(r, [["u2", "contract"]], alias);
-      const [kept] = await check(r);
-      expect(kept.attestedBy).to.deep.equal([nodes[1].ref, nodes[2].ref]);
-    });
-
-    it("waits while it is not known and the quorum needs one that may be its own", async () => {
-      network = (i) => i < 2;
-      const r = following();
-      r.open(alias);
-      tell(r, [["u1", "contract"]], alias);
-      for (let i = 0; i < 8; i++) {
-        now += 600_000;
-        await r.tick();
-      }
-      expect(await listRejected(store)).to.deep.equal([]);
-      expect(r.summary()[0]).to.include({ waiting: 1, checked: 0, undecided: 0 });
-      // Known later: then only the others count
-      r.identified(alias, says(0));
-      network = () => true;
-      now += 600_000;
-      await r.tick();
-      const [kept] = await listRejected(store);
-      expect(kept.attestedBy).to.not.include(nodes[0].ref);
-    });
-
-    it("is kept while it is not known when the quorum holds without any one node", async () => {
+      expect(r.summary()[0]).to.include({ waiting: 1, undecided: 0 });
       network = (i) => i < 3;
-      const r = following();
-      tell(r, [["u1", "contract"]], alias);
+      now += 600_000;
       const [kept] = await check(r);
       expect(kept.attestedBy).to.have.length(3);
     });
 
-    it("is not known by a build nobody in the setup signed, an old one, or the one of an earlier feed", async () => {
+    it("counts it as without agreement when that does not come", async () => {
       network = (i) => i < 2;
       const r = following();
-      r.identified(alias, says(0));
-      r.open(alias);
-      const stranger = { ...says(0), level: 52801 };
-      for (const s of [undefined, null, "x", {}, stranger, says(0, now - 300_001)]) r.identified(alias, s);
       tell(r, [["u1", "contract"]], alias);
+      for (let i = 0; i < 5; i++) {
+        now += 600_000;
+        await r.tick();
+      }
+      expect(await listRejected(store)).to.deep.equal([]);
+      expect(r.summary()[0]).to.include({ waiting: 0, checked: 0, undecided: 1 });
+    });
+
+    it("a build another node signed does not say who the sender is", async () => {
+      network = (i) => i < 2;
+      const level = 52800;
+      const build = { level, time: now, sig: ActiveCrypto.signDigest(nodes[2].pair, ActiveCrypto.buildDigest(NETWORK, level, now)) };
+      const r = following();
+      const passesOn = {
+        ...alias,
+        feed: async (_c: string, _i: any, signal: AbortSignal, onBeat: any, rejected: any) => {
+          onBeat("", now, undefined, build);
+          rejected.heard({ cursor: "ab-1", rejected: [{ umid: "u1", time: now, class: "contract" }] });
+          await new Promise<void>((done) => signal.addEventListener("abort", () => done(), { once: true }));
+        },
+      };
+      const manager = new FeedManager({
+        upstreams: [passesOn],
+        state: { version: "1", ready: true, cursor: "", headConfirmedAt: 0, upstreams: [] },
+        apply: async () => { throw new Error("no items"); },
+        saveCursor: async () => undefined,
+        rejections: r,
+      });
+      manager.start("");
+      for (let i = 0; !r.summary().length && i < 200; i++) await new Promise((done) => setTimeout(done, 5));
+      await manager.stop();
       expect(await check(r)).to.deep.equal([]);
-      expect(r.summary()[0]).to.include({ waiting: 1, checked: 0 });
-      expect((r as any).signers.size).to.equal(0);
+      // Nobody is left out for it: the node that signed counts as any other
+      network = (i) => i < 3;
+      now += 600_000;
+      const [kept] = await check(r);
+      expect(kept.attestedBy).to.include(nodes[2].ref);
+    });
+
+    it("is said once in the log, and in status with what to change", () => {
+      const said: string[] = [];
+      const warn = ActiveLogger.warn;
+      (ActiveLogger as any).warn = (text: string) => said.push(text);
+      const r = following();
+      try {
+        tell(r, [["u1", "contract"]], alias);
+        tell(r, [["u2", "contract"]], alias);
+        tell(r, [["u3", "contract"]], sources[1]);
+      } finally {
+        ActiveLogger.warn = warn;
+      }
+      expect(said).to.have.length(1);
+      expect(said[0]).to.include(alias.id).and.include("use its address in the network's setup, or P2P");
+      expect(r.summary().map((s) => s.known)).to.deep.equal([false, true]);
+      const lines = rejectionLines(r.summary());
+      expect(lines).to.have.length(3);
+      expect(lines[1]).to.include("use its address in the network's setup, or P2P");
     });
   });
 
@@ -487,7 +505,7 @@ describe("Rejections", () => {
     expect(r.summary()).to.deep.equal([]);
     r.heard(sources[0], { cursor: "not a place", rejected: [{ umid: "u1", time: "x", class: "__proto__" }, { umid: "u1", class: "state" }] });
     expect(r.summary()[0]).to.include({ notices: 1 });
-    expect(r.open(sources[0])).to.equal("");
+    expect(r.cursor(nodes[0].id)).to.equal("");
   });
 
   it("shows a supernode as behind while state ones keep coming, and no longer once they stop", async () => {

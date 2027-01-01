@@ -53,7 +53,7 @@ export interface RejectedFeed {
  */
 export interface Upstream {
   readonly id: string;
-  /** The key it identified itself with, over P2P once connected */
+  /** The key its P2P handshake proved, of the feed once one is open; none over HTTP */
   readonly peerKey?: string;
   bootstrap(): Promise<IBootstrap>;
   head(): Promise<{ cursor: string; time: number; minVersion?: string; build?: unknown }>;

@@ -134,7 +134,7 @@ describe("activehybrid command line (cov)", function () {
     it("shows what the supernode refused below the state", async () => {
       reply(200, {
         ready: true, lagSeconds: 1, cursor: "c",
-        rejected: [{ supernode: "h:1:http", notices: 4, perHour: 2, checked: 3, unchecked: 0, waiting: 1, committed: { signature: 1 }, behind: false }],
+        rejected: [{ supernode: "h:1:http", notices: 4, perHour: 2, checked: 3, unchecked: 0, waiting: 1, committed: { signature: 1 }, known: true, behind: false }],
       });
       expect(await run(["status"])).to.equal(0);
       expect(out[0].split("\n")[1]).to.equal("h:1:http: refused 4 (2 an hour), checked 3; rejected but committed: signature 1 (look at these)");

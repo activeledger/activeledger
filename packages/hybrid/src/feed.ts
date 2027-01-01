@@ -62,7 +62,7 @@ export interface FeedManagerOptions {
   /** The signed `build` a heartbeat carried (undefined from an older supernode) */
   onBuild?: (build: unknown) => void;
   /** Takes what the followed supernode refused, apart from the items */
-  rejections?: Pick<Rejections, "open" | "identified" | "heard">;
+  rejections?: Pick<Rejections, "cursor" | "heard">;
 }
 
 const defaultSleep = (ms: number, signal: AbortSignal) =>
@@ -225,10 +225,9 @@ export class FeedManager {
               this.mark(upstream, true);
               this.confirm(head);
               if (minVersion) this.options.onMinVersion?.(minVersion);
-              rejections?.identified(upstream, build);
               this.options.onBuild?.(build);
             },
-            rejections && { from: rejections.open(upstream), heard: (event) => rejections.heard(upstream, event) }
+            rejections && { from: rejections.cursor(upstream.id), heard: (event) => rejections.heard(upstream, event) }
           );
           if (signal.aborted) return;
           this.mark(upstream, true);

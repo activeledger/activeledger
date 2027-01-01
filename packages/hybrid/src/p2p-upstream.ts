@@ -88,6 +88,8 @@ const NOT_AUTHORISED = "not authorised";
 export class P2PUpstream implements Upstream {
   public readonly id: string;
   private conn?: P2PConnection;
+  /** The key proven on the last feed's own connection */
+  private feedKey?: string;
   private connecting?: Promise<P2PConnection>;
   /** Setup stream node keys, once `bootstrap()` has checked the peer against them */
   private nodes?: Set<string>;
@@ -103,7 +105,7 @@ export class P2PUpstream implements Upstream {
   }
 
   public get peerKey(): string | undefined {
-    return this.conn?.peerKey;
+    return this.feedKey ?? this.conn?.peerKey;
   }
 
   /** The supernode's key has been checked: pinned, or by `bootstrap()` */
@@ -290,6 +292,7 @@ export class P2PUpstream implements Upstream {
       );
     }
     const c = await this.dial("feed");
+    this.feedKey = c.peerKey;
     if (signal.aborted) return void c.close();
 
     return new Promise<void>((resolve, reject) => {

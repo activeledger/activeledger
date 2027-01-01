@@ -100,9 +100,7 @@ async function main(): Promise<boolean> {
     await paired(nodes);
 
     report.phase("Starting a hybrid that follows it");
-    // Not the address its entry in the setup has: it is known by the build it signs.
-    // Not known, two attestations of three would not be enough to keep one
-    await run(HYBRID, ["init", "--upstream", `localhost:${nodes[0].port}`, "--port", String(HYBRID_PORT)], hybridDir);
+    await run(HYBRID, ["init", "--upstream", `127.0.0.1:${nodes[0].port}`, "--port", String(HYBRID_PORT)], hybridDir);
     const registered = await run(HYBRID, ["register", "--endpoint", API], hybridDir);
     check(registered.code === 0, `register: ${registered.out.trim().split("\n").pop()}`);
     const started = await run(HYBRID, ["start", "--quiet"], hybridDir, 120000);

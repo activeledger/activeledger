@@ -25,7 +25,6 @@ import { ActiveDefinitions } from "@activeledger/activedefinitions";
 import { ActiveLogger } from "@activeledger/activelogger";
 import { ActiveProtocol } from "@activeledger/activeprotocol";
 import { confirmWrite } from "@activeledger/activeutilities";
-import { STATEMENT_WINDOW_MS, statementSigner } from "./build";
 import { EventSink, HybridStore, Sources } from "./types";
 import { Upstream } from "./upstream";
 import { docHash, quorum, reaches, VerifyContext } from "./verify";
@@ -94,8 +93,8 @@ interface Waiting {
   class: string;
   /** The upstream that sent it */
   from: string;
-  /** Hashes of the setup stream's keys that supernode is known by; none until it is known */
-  keys: string[];
+  /** Hash of that supernode's key in the setup stream; none when it is not known which node it is */
+  sender?: string;
   /** When to ask next, epoch ms */
   due: number;
   attempts: number;
@@ -115,6 +114,8 @@ interface NodeCounts {
   unchecked: number;
   /** Given up when some others committed it and no quorum agreed */
   undecided: number;
+  /** Whether the last notices came from a known node of the setup stream */
+  known: boolean;
   /** Rejected but committed, per reason */
   committed: Record<string, number>;
   /** When the last `state` ones the network committed were checked */
@@ -132,6 +133,8 @@ export interface RejectionSummary {
   undecided: number;
   waiting: number;
   committed: Record<string, number>;
+  /** False: it is not known which node of the setup stream this is */
+  known: boolean;
   behind: boolean;
 }
 
@@ -156,8 +159,8 @@ export interface RejectionsOptions {
   store: Pick<HybridStore, "events">;
   sources: () => Sources;
   context: () => VerifyContext | undefined;
-  /** The setup stream's document, to know the sender by its key */
-  setup: () => { _id: string; neighbourhood?: NodeEntry[] } | undefined;
+  /** The setup stream's document, to know which node the sender is */
+  setup: () => { neighbourhood?: NodeEntry[] } | undefined;
   events: EventSink;
   /** Wait before the first ask, so the rest of the network has finished. Default 30 s */
   delayMs?: number;
@@ -167,6 +170,9 @@ export interface RejectionsOptions {
   saveMs?: number;
   now?: () => number;
 }
+
+const UNKNOWN_ADVICE =
+  "cannot be matched to a node in the network's setup, so what it refused is kept only when the others agree without any one of them. In upstreams, use its address in the network's setup, or P2P";
 
 /** The id of the HTTP upstream at the address of a setup stream's entry */
 const entryId = (n: NodeEntry) => `${n?.host}:${n?.port}:http`;
@@ -180,8 +186,8 @@ export class Rejections {
   private readonly waiting = new Map<string, Waiting>();
   /** When the last ones were checked, by supernode and umid */
   private readonly settled = new Map<string, number>();
-  /** The key that signed the build each open feed's supernode named, by upstream id */
-  private readonly signers = new Map<string, string>();
+  /** Supernodes that cannot be told from the others, to say so once */
+  private readonly unknown = new Set<string>();
   /** The one being checked */
   private checking?: string;
   /** Records that made room, still to be removed */
@@ -228,25 +234,9 @@ export class Rejections {
     await this.save();
   }
 
-  /** A feed to this supernode opens: where to resume its notices from */
-  public open(from: Pick<Upstream, "id">): string {
-    // Another node can answer at the same address
-    this.signers.delete(from.id);
-    return this.nodes[from.id]?.cursor ?? "";
-  }
-
-  /** The signed build this supernode named on its open feed, which says whose key it holds */
-  public identified(from: Pick<Upstream, "id" | "peerKey">, statement: any): void {
-    if (this.signers.has(from.id)) return;
-    const ctx = this.opts.context();
-    const setup = this.opts.setup();
-    if (!ctx || !setup || !(Math.abs(this.now() - statement?.time) <= STATEMENT_WINDOW_MS)) return;
-    const signer = statementSigner(statement, setup._id, ctx.keys);
-    if (!signer) return;
-    this.signers.set(from.id, ActiveCrypto.keyHash(signer.public));
-    const keys = this.keysOf(from);
-    for (const w of this.waiting.values()) if (w.from === from.id && !w.keys.length) w.keys = keys;
-    this.changed = true;
+  /** Where to resume this supernode's notices from */
+  public cursor(supernode: string): string {
+    return this.nodes[supernode]?.cursor ?? "";
   }
 
   /** One `rejected` event of the feed. Takes anything; never throws and never waits */
@@ -254,16 +244,16 @@ export class Rejections {
     if (!event || !Array.isArray(event.rejected)) return;
     const now = this.now();
     let counts: NodeCounts | undefined = this.nodes[from.id];
-    const keys = this.keysOf(from);
+    const sender = this.senderOf(from);
     for (const n of event.rejected.slice(0, EVENT_MAX)) {
       if (typeof n?.umid !== "string" || !/^[A-Za-z0-9]{1,128}$/.test(n.umid)) continue;
-      counts ??= this.nodes[from.id] = { cursor: "", since: now, notices: 0, checked: 0, unchecked: 0, undecided: 0, committed: {}, stateAt: [] };
+      counts ??= this.nodes[from.id] = { cursor: "", since: now, notices: 0, checked: 0, unchecked: 0, undecided: 0, known: false, committed: {}, stateAt: [] };
       const entry: Waiting = {
         umid: n.umid,
         time: typeof n.time === "number" && n.time >= now - TIME_PAST_MS && n.time <= now + TIME_AHEAD_MS ? n.time : now,
         class: ActiveProtocol.REFUSAL_REASONS.find((r) => r === n.class) ?? "other",
         from: from.id,
-        keys,
+        ...(sender ? { sender } : {}),
         due: now + (this.opts.delayMs ?? 30_000),
         attempts: 0,
       };
@@ -279,6 +269,13 @@ export class Rejections {
           this.nodes[oldest.from].unchecked++;
           break;
         }
+      }
+    }
+    if (counts) {
+      counts.known = !!sender;
+      if (!sender && !this.unknown.has(from.id)) {
+        this.unknown.add(from.id);
+        ActiveLogger.warn(`${from.id} ${UNKNOWN_ADVICE}`);
       }
     }
     if (counts && typeof event.cursor === "string" && /^[0-9a-f]{1,32}-\d{1,16}$/.test(event.cursor)) {
@@ -439,9 +436,9 @@ export class Rejections {
     if (!ctx) return "later";
     const { supernodes, attesters = [] } = this.opts.sources();
     const keyOf = (ref: string) => ActiveCrypto.keyHash(ctx.keys.get(ref)?.public ?? "");
-    const own = (this.opts.setup()?.neighbourhood ?? []).filter((n) => w.keys.includes(entryKey(n))).map(entryId);
+    const own = (this.opts.setup()?.neighbourhood ?? []).filter((n) => entryKey(n) === w.sender).map(entryId);
     const others = [...supernodes, ...attesters].filter((u) => u.id !== w.from && !own.includes(u.id));
-    const spare = w.keys.length ? 0 : 1;
+    const spare = w.sender ? 0 : 1;
     const enough = (count: number) => reaches(count, ctx.reachedPercent, ctx.networkSize);
 
     const attestations: ActiveDefinitions.ICommitAttestation[] = [];
@@ -449,7 +446,7 @@ export class Rejections {
     const docs = new Map<string, any>();
     let unheard = others.length;
     let silent = 0;
-    let agreedWithSender = false;
+    let maybeSender = false;
     for (const up of others) {
       unheard--;
       if ((this.silent.get(up.id) ?? 0) > this.now()) {
@@ -458,7 +455,7 @@ export class Rejections {
       }
       try {
         const a = await up.attest(w.umid);
-        if (a && a.umid === w.umid && a.outcome === "committed" && !w.keys.includes(keyOf(a.node))) {
+        if (a && a.umid === w.umid && a.outcome === "committed" && (!w.sender || keyOf(a.node) !== w.sender)) {
           if (!docs.has(a.umidDocHash)) {
             const doc = await up.umid(w.umid);
             if (doc) docs.set(docHash(doc), doc);
@@ -480,13 +477,13 @@ export class Rejections {
         );
         if (!q.reached) continue;
         if (enough(q.count - spare)) return { agreed: q.agreed, umidDoc };
-        agreedWithSender = true;
+        maybeSender = true;
       }
       // Not even with all the rest: no need to ask them
       if (!enough(attestations.length + silent + unheard)) break;
     }
-    // It can be settled once the sender is known
-    if (agreedWithSender) return "later";
+    // One of them may be the sender. Another may still commit it
+    if (maybeSender) return w.attempts + 1 >= PARTLY_ATTEMPTS && !silent ? "undecided" : "later";
     if (attestations.length) return w.attempts + 1 >= PARTLY_ATTEMPTS && !silent ? "undecided" : "later";
     return enough(silent) ? "later" : "none";
   }
@@ -508,6 +505,7 @@ export class Rejections {
         undecided: c.undecided,
         waiting: waiting[supernode] ?? 0,
         committed: { ...c.committed },
+        known: c.known,
         behind: this.isBehind(supernode),
       };
     });
@@ -533,15 +531,15 @@ export class Rejections {
   }
 
   /**
-   * The keys a supernode is known by: of its entry in the setup stream, by its
-   * key over P2P or its address over HTTP, and the one its build is signed with
+   * The key of the node that sent this, from its entry in the setup stream:
+   * found by its key over P2P, by its address over HTTP. Nothing it sends says
+   * which node it is.
    */
-  private keysOf(from: Pick<Upstream, "id" | "peerKey">): string[] {
+  private senderOf(from: Pick<Upstream, "id" | "peerKey">): string | undefined {
     const entry = (this.opts.setup()?.neighbourhood ?? []).find((n) =>
       from.peerKey ? n?.identity?.public === from.peerKey : entryId(n) === from.id
     );
-    const signer = this.signers.get(from.id);
-    return [...new Set([...(entry ? [entryKey(entry)] : []), ...(signer ? [signer] : [])])];
+    return entry && entryKey(entry);
   }
 
   private key(w: Pick<Waiting, "from" | "umid">): string {
@@ -620,15 +618,15 @@ export function rejectionLines(summary: RejectionSummary[]): string[] {
       .filter((c) => KEPT_IN_FULL.includes(c) === full)
       .map((c) => `${c} ${s.committed[c]}`)
       .join(", ");
-  return summary.map((s) => {
+  return summary.flatMap((s) => {
     const look = counts(s, true);
     const rest = counts(s, false);
-    return (
+    const line =
       `${s.supernode}${s.behind ? " (behind)" : ""}: refused ${s.notices} (${s.perHour} an hour), checked ${s.checked}` +
       (s.undecided ? `, no agreement ${s.undecided}` : "") +
       (s.unchecked ? `, not checked ${s.unchecked}` : "") +
       `; rejected but committed: ${look || rest ? "" : "none"}` +
-      [look && `${look} (look at these)`, rest].filter(Boolean).join("; ")
-    );
+      [look && `${look} (look at these)`, rest].filter(Boolean).join("; ");
+    return s.known ? [line] : [line, `  ${s.supernode} ${UNKNOWN_ADVICE}`];
   });
 }
