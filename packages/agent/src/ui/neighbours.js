@@ -148,7 +148,8 @@ const nbRefresh = async () => {
   // Said about a change that is no longer as it was then; a read that failed says nothing about it
   if (nb.said && d) {
     const stage = d.changes?.find((c) => c.id === nb.said.id)?.stage;
-    if (nb.said.stage === null) nb.said.stage = stage;
+    // Not read since the approval: what was said holds while the change goes on from it
+    if (nb.said.stage === null && ["waiting for owners", "cancel window", "ready to apply"].includes(stage)) nb.said.stage = stage;
     else if (stage !== nb.said.stage) nbMsg("");
   }
   const usable = !!d?.enabled && Array.isArray(d.neighbours);
@@ -350,9 +351,9 @@ $("nb-settings-go").addEventListener("click", async () => {
   const ops = different.filter((o) => !settingWaits(o.key).some((w) => w.value === o.value));
   if (!ops.length) return settingsMsg(different.length ? "Already waiting under Changes: see it there to approve or cancel it." : "No setting is different.", "err");
   const stays = await proposeOps(ops, settingsMsg).catch((e) => settingsMsg(String(e.message || e), "err"));
-  // Proposed: the selects say what the node has again, and the note beside each what waits
+  // Proposed: the selects sent say what the node has again, and the note beside each what waits; one left out stays chosen
   if (!stays || !nb.shown) return;
-  for (const s of document.querySelectorAll("[data-nb-setting]")) s.value = settingValue(nb.shown[s.dataset.nbSetting]);
+  for (const s of document.querySelectorAll("[data-nb-setting]")) if (ops.some((o) => o.key === s.dataset.nbSetting)) s.value = settingValue(nb.shown[s.dataset.nbSetting]);
   drawSettings(nb.shown);
 });
 $("nb-settings").addEventListener("change", (e) => {

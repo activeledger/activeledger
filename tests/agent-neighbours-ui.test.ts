@@ -215,6 +215,26 @@ describe("Neighbours page script", () => {
       }
     });
 
+    it("stays chosen when another setting is proposed and the change that held it ends meanwhile", async () => {
+      const data = state({ changes: [debugOff({ id: "cc_2" })] });
+      const p = await openSettings(data, { "/o/config/propose": { status: 200, body: { id: "cc_1" } } });
+      const sent = change({ stage: "proposed", draft: true, owners: [], ops: [{ op: "set", key: "catchUp", value: true }] });
+      p.ctx.answers = async (route: string, body: any) => {
+        p.posts.push({ route, body });
+        data.changes = [debugOff({ id: "cc_2" }), sent];
+        return { status: 200, body: { id: "cc_1" } };
+      };
+      p.ctx.t.dialog(async () => {
+        data.changes = [debugOff({ id: "cc_2", stage: "cancelled" }), { ...sent, draft: false, stage: "ready to apply" }];
+        return { id: "ap_1", state: "approved", applyAfter: "2020-01-01T00:00:00Z" };
+      });
+      p.choose("debug", "false");
+      p.choose("catchUp", "true");
+      await p.els["nb-settings-go"].handlers.click();
+      expect(p.posts.map((x) => x.body.ops)).to.deep.equal([[{ op: "set", key: "catchUp", value: true }]]);
+      expect([p.select("debug").value, p.note("debug"), p.select("catchUp").value, p.note("catchUp")]).to.deep.equal(["false", "Not proposed yet. The node has On", "false", ""]);
+    });
+
     it("is not proposed yet when the change ended, is outdated, or is a draft", async () => {
       for (const over of [{ stage: "cancelled" }, { outdated: true }, { draft: true }]) {
         const p = await openSettings(state({ changes: [debugOff(over)] }), { "/o/config/propose": { status: 400, body: { error: "not valid" } } });
@@ -253,6 +273,24 @@ describe("Neighbours page script", () => {
       data.changes = [change({ ...draft, draft: false, stage: "restart needed" })];
       await p.ctx.t.nbRefresh();
       expect(p.els["nb-msg"].textContent, name).to.equal("");
+    }
+  });
+
+  it("says Approved after a failed read only while the change still goes on", async () => {
+    for (const [stage, kept] of [["waiting for owners", true], ["cancel window", true], ["ready to apply", true], ["restart needed", false], ["in use", false], ["cancelled", false], ["refused", false], [null, false]] as const) {
+      const data = state({ changes: [change({ stage: "proposed", owners: [] })] });
+      const { ctx, els } = page(data);
+      await ctx.t.nbRefresh();
+      const read = ctx.signedGet;
+      ctx.t.dialog(async () => {
+        ctx.signedGet = async () => { throw new Error("The agent cannot be reached"); };
+        return { id: "ap_1", state: "approved", applyAfter: "2020-01-01T00:00:00Z" };
+      });
+      await ctx.t.approveChange("cc_1");
+      ctx.signedGet = read;
+      data.changes = stage ? [change({ stage })] : [];
+      await ctx.t.nbRefresh();
+      expect(els["nb-msg"].textContent.startsWith("Approved."), String(stage)).to.equal(kept);
     }
   });
 
