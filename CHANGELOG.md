@@ -6,8 +6,8 @@
 - **The dashboard shows why the node refused transactions**: **Refused by reason** on Graphs has contract, signature,
   timeout, state, network and other over the last hour or 24 hours. The node's local status has the counts in
   `transactions.reasons`. The counts there were stay as they are.
-- **Status and Graphs say when the node looks behind**: when it goes on refusing transactions that other nodes commit,
-  as a stream is missing here or at another position.
+- **Status and Graphs say when the node looks behind**: when it goes on refusing transactions because streams
+  are missing here, or at another position than on the other nodes.
 
 ### Fixed
 - **A failed transaction never changes the streams a hybrid holds at the same or a later revision number.**

@@ -54,13 +54,18 @@ A transaction is counted once, when its result on this node is known. For an `$i
 | Network | This node's own checks passed, and the vote did not: too few nodes agreed, or they did not answer in time |
 | Other | Anything else, such as a store that did not take the write |
 
-A client can cause most of these: a wrong stream id counts as **State**, on every node. A node that is late to get a contract counts its transactions as **Contract**.
+A client can cause most of these: a wrong stream id counts as **State**, on every node. A node that is late to get a contract counts its transactions as **Contract**. Streams the node could not read from its own store count as **State** too.
 
 ### When the node looks behind
 
-Status and Graphs say **This node looks behind** when it goes on refusing, for **State**, transactions that other nodes commit: in at least 3 of the last 15 minutes, and at least 1 in 20 of the transactions it processed in that time. A few of these are normal when many transactions use the same stream at once, and a stream id that no node has never counts.
+Status and Graphs say **This node looks behind** when it goes on refusing transactions because its streams are not where the other nodes have them: at least 10 in the last 15 minutes, in at least 3 of those minutes, and at least 1 in 20 of the transactions it processed in that time. Two kinds count:
 
-The node copies what it lacks from the other nodes by itself, and the message goes away once such refusals have stopped for some minutes. If it stays, check that the other nodes are home and that the restore process runs, and see [activerestore](../cli/activerestore.md). A node that gets no transactions, or that is behind only on streams nobody uses, does not show as behind.
+- One sent on by another node, which this node refuses for **State** and another node commits.
+- One a client sent to this node, which passes here while most of the other nodes refuse it, as their streams are at another position. It shows under **Network**, not State.
+
+A few of these are normal when many transactions use the same stream at once, and a stream id that no node has never counts.
+
+The node copies what it lacks from the other nodes by itself, and the message goes away once such refusals have stopped for some minutes. If it stays, check that the other nodes are home and that the restore process runs, and see [activerestore](../cli/activerestore.md). A node that gets few transactions, or is behind only on streams that few use, does not show as behind. Nor may one in a network of two, where either node can be the one behind.
 
 ## Graphs
 
