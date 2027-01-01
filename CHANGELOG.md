@@ -21,10 +21,13 @@
   then the detail, then the owner and the time. A long owner name does not make it scroll sideways.
 - **A setting chosen on the dashboard's Network tab stays chosen until it is proposed.** It went back to the node's value
   when the page read the node again. The page says beside it that it is not proposed yet, and what the node has now.
+  A change under Changes that already holds the choice is said there, and is not proposed twice. An approval that was given
+  is no longer shown as failed when the page cannot read the node after it.
 - **The dashboard shows the whole message about a broken audit log chain on a phone**, and long addresses in release notes.
 - **Cancelling the approval of a role change or a removal leaves the owner's editor open** with the roles that were ticked.
+  The editor says when that owner's roles changed since it was opened, or when the owner is gone.
 - **Keyboard focus stays on the same button when the dashboard reads the node again**, on every tab, and lists that did
-  not change are not drawn again.
+  not change are not drawn again. In Live it stays on the same node event when older ones are dropped.
 - **The Network tab shows no Changes card when the node's changes cannot be read.** It said that none were proposed.
 - **On a phone, Live shows each transaction's id, contract, time and count in full**, **Close** stays in view while an entry's
   details scroll, the seven tabs are at least 44 pixels wide, and the count of approvals stays on its own tab.
