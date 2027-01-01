@@ -266,7 +266,8 @@ const render = (d) => {
   const err = (logs.byLevel?.ERROR || 0) + (logs.byLevel?.FATAL || 0);
   // The node logs an error for a client's mistake too, and old ones stay in the log: only recent ones colour the tile
   const errNow = err && !(logs.lastErrorAt && Date.now() - logs.lastErrorAt > 3600000);
-  const fatalNow = logs.lastFatalAt && Date.now() - logs.lastFatalAt <= 3600000;
+  // A fatal error without a time is one the log has nothing dated after: it counts as recent
+  const fatalNow = logs.byLevel?.FATAL && (logs.lastFatalAt ? Date.now() - logs.lastFatalAt <= 3600000 : errNow);
   const diskFree = r.disk ? r.disk.freeBytes / r.disk.totalBytes : null;
   const memAvail = r.memory ? (r.memory.availableBytes ?? r.memory.freeBytes) : null;
 
@@ -277,7 +278,7 @@ const render = (d) => {
     tile("Nodes home", q.configured ? `${q.home} of ${q.configured}` : "–", [s.homeUnconnected && `${s.homeUnconnected} without a P2P connection`, q.needed && `${q.needed} needed for consensus`].filter(Boolean).join("; "), q.reached === false ? "bad" : q.home < q.configured || s.homeUnconnected ? "warn" : ""),
     tile("Last hour", c ? `${c.lastHour.committed} ok` : "–", c ? `${c.lastHour.failed ? `${c.lastHour.failed} failed, ` : ""}${c.lastHour.refused === undefined ? "Refused ones are not counted by this node's version" : `${c.lastHour.refused} refused by this node`}` : "No counters from the node", c && c.lastHour.failed ? "warn" : ""),
     tile("Disk free", r.disk ? bytes(r.disk.freeBytes) : "–", r.disk ? `of ${bytes(r.disk.totalBytes)}` : "", diskFree !== null && diskFree < 0.1 ? "bad" : ""),
-    tile("Log errors", logs.source === "file" ? err : "–", logs.source === "file" ? `${logs.firstAt ? `Since ${stamp(logs.firstAt)}. ` : ""}${logs.lastErrorAt ? `Last one ${ago(logs.lastErrorAt)}. ` : ""}${logs.byLevel?.WARN || 0} warnings` : "No log file set", fatalNow ? "bad" : errNow ? "warn" : ""),
+    tile("Log errors", logs.source === "file" ? err : "–", logs.source === "file" ? `${logs.firstAt ? `Since ${stamp(logs.firstAt)}. ` : ""}${logs.lastErrorAt ? `Last one ${ago(logs.lastErrorAt)}. ` : err ? "The last one has no time. " : ""}${logs.byLevel?.WARN || 0} warnings` : "No log file set", fatalNow ? "bad" : errNow ? "warn" : ""),
     ...(s.exposedWithoutAllowFrom ? [tile("Access", "Exposed without allowFrom", "Set allowFrom, or a firewall or front proxy", "warn")] : []),
     ...(s.undeclaredProxy ? [tile("Proxy", "Not in trustedProxies", "Clients behind it share one sign-in budget; add it to trustedProxies", "warn")] : []),
   ].join("");
@@ -346,7 +347,7 @@ const nodeText = (n) => {
 };
 
 // ---- the audit log: the owners' reads are left out until they are asked for
-const auditLog = { rows: new Map(), reads: false, next: null };
+const auditLog = { rows: new Map(), reads: false, next: null, opened: undefined };
 /** What each action is called on the page; one not listed is shown as it is */
 const AUDIT_TEXT = {
   read: "Read", start: "Agent started", refused: "Request refused", "refused.summary": "Refused requests, summary", "permission.denied": "Not allowed by role", recovered: "Log recovered after a stop",
@@ -399,21 +400,38 @@ const auditAdd = (page, older) => {
   for (const e of entries) auditLog.rows.set(e.seq, e);
   auditDraw();
 };
+const auditRows = () => groupAudit([...auditLog.rows.values()].sort((a, b) => a.seq - b.seq));
+/** To the button of the row that holds this entry: a newer one may have joined it, whose button it then is */
+const auditFocus = (seq) => {
+  const row = auditRows().find((r) => r.all.some((e) => String(e.seq) === seq));
+  if (row) $("audit").querySelector(`[data-audit="${row.e.seq}"]`)?.focus({ preventScroll: true });
+};
 const auditDraw = () => {
-  const rows = [...auditLog.rows.values()].sort((a, b) => a.seq - b.seq);
+  const held = document.activeElement?.closest?.("#audit [data-audit]")?.dataset.audit;
+  const rows = auditRows();
   $("audit-older").hidden = !auditLog.next;
   $("audit").innerHTML = rows.length
-    ? groupAudit(rows).map(({ e, count, first }) => {
+    ? rows.map(({ e, count, first }) => {
         const who = e.owner?.keyHash ? `${esc(e.owner?.label || "")} <span class="mono muted" title="${esc(e.owner.keyHash)}">${esc(short(e.owner.keyHash))}</span>` : e.owner?.claimed ? "key not pinned" : esc(e.owner?.label || "–");
         return `<tr class="${auditLog.reads && e.action !== "read" ? "event" : ""}">${td("Time", `${esc(stamp(e.time))}${count > 1 ? `<div class="muted small">first ${esc(stamp(first))}</div>` : ""}`)}${td("Owner", who)}${td("Action", `<button type="button" class="link" data-audit="${esc(e.seq)}" aria-haspopup="dialog">${esc(auditText(e))}</button>${count > 1 ? `<span class="count" aria-label="${count} times">×${count}</span>` : ""}`)}${td("Detail", esc(auditDetail(e)))}${td("Result", esc(auditResult(e)))}</tr>`;
       }).join("")
     : `<tr><td colspan="5" class="muted">Nothing but reads in the latest entries.</td></tr>`;
+  if (held) auditFocus(held);
 };
 // The entries of a row as they were written, for whoever needs them to the letter
 $("audit").addEventListener("click", (event) => {
   const seq = event.target.closest("[data-audit]")?.dataset.audit;
-  const row = seq && groupAudit([...auditLog.rows.values()].sort((a, b) => a.seq - b.seq)).find((r) => String(r.e.seq) === seq);
-  if (row) openDrawer(auditText(row.e), null, row.all.map((e) => JSON.stringify(e, null, 2)).join("\n"));
+  const row = seq && auditRows().find((r) => String(r.e.seq) === seq);
+  if (!row) return;
+  auditLog.opened = seq;
+  // `repeat` is what the agent says for folding, not part of the entry
+  openDrawer(auditText(row.e), null, row.all.map(({ repeat, ...e }) => JSON.stringify(e, null, 2)).join("\n"));
+});
+// The browser goes back to the button that opened the dialog, unless the list was drawn again behind it
+$("drawer").addEventListener("close", () => {
+  const seq = auditLog.opened;
+  auditLog.opened = undefined;
+  if (seq) auditFocus(seq);
 });
 $("audit-older").addEventListener("click", async () => {
   const session = pageSession;
@@ -474,15 +492,16 @@ const storeText = (st) => {
 
 // Repeated reads of one route by one owner with one result fold into one
 // row with a count, so starts, refusals, volatile reads and owner changes stand out.
-// Anything else folds only with the same again straight after it: the same in all but its time and place in the log
+// Anything else folds only with the same again straight after it: the same in all but its time and place in the log.
+// Where the agent hides part of an address, its `repeat` says whether an entry is the same in full as the one before it
 const groupAudit = (entries) => {
   const rows = [];
   const reads = new Map();
   let last;
   for (const e of entries.slice().reverse()) {
-    const { seq, time, prev, hash, ...rest } = e;
+    const { seq, time, prev, hash, repeat, ...rest } = e;
     const key = JSON.stringify(e.action === "read" ? [e.owner?.keyHash, e.owner?.label, String(e.request?.path || "").split("?")[0], e.result] : rest);
-    const row = e.action === "read" ? reads.get(key) : last?.key === key ? last : undefined;
+    const row = e.action === "read" ? reads.get(key) : last?.key === key && last.all.at(-1).repeat !== false ? last : undefined;
     if (row) { row.count++; row.first = e.time; row.all.push(e); continue; }
     const r = { e, key, count: 1, all: [e] };
     rows.push(r);

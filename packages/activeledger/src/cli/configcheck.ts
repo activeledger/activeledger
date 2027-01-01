@@ -188,25 +188,25 @@ export const validateConfig = (config: unknown, own?: string): ConfigCheck => {
       return;
     }
     const at = `${entry.host}:${entry.port}`;
-    if (!isIPv4(entry.host)) warnings.push(`neighbour ${at} is not an IPv4 address, so it may not be recognised`);
-    if (addresses.has(at)) errors.push(`neighbour ${at} is listed twice`);
+    if (!isIPv4(entry.host)) warnings.push(`node ${at} is not an IPv4 address, so it may not be recognised`);
+    if (addresses.has(at)) errors.push(`node ${at} is listed twice`);
     addresses.add(at);
     let identity: PublicKeyEntry | undefined;
     try {
       identity = readPublicKey(entry.identity);
     } catch (e: any) {
-      errors.push(`neighbour ${at}: ${e.message}`);
+      errors.push(`node ${at}: ${e.message}`);
     }
     if (entry.attest !== undefined) {
       try {
         readPublicKey(entry.attest);
       } catch (e: any) {
-        errors.push(`neighbour ${at}: attest: ${e.message}`);
+        errors.push(`node ${at}: attest: ${e.message}`);
       }
     }
     if (!identity) return;
     const other = keys.get(identity.public);
-    if (other) errors.push(`neighbours ${other} and ${at} have the same key`);
+    if (other) errors.push(`nodes ${other} and ${at} have the same key`);
     keys.set(identity.public, at);
     if (at !== config.host) return;
     self++;

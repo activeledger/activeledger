@@ -39,24 +39,24 @@ Roles are separate: an owner may have `update` without `approve`, for example. B
 
 The page hides what an owner cannot use: **Copy our entry** without `entry`, the nodes, changes and settings without `config`, the owners and invites without `owners`, the Updates buttons without `update`, and in Approvals the buttons the owner's roles do not allow. Hiding is for clarity only; the agent's check is what counts.
 
-The `config` role is for [changing neighbours and settings](neighbours.md). *From the release after 5.25.0* the owner who claims the node has it. Up to 5.25.0 no owner has it until an approved `owner.roles` gives it to them, and updating does not change the roles of owners there already. It is the only role that shows the other nodes' addresses. It does not by itself let a change be applied: that needs the owner's passkey [pinned on the host](neighbours.md#2-pin-who-may-approve-on-the-host).
+The `config` role is for [changing nodes and settings](neighbours.md). *From the release after 5.25.0* the owner who claims the node has it. Up to 5.25.0 no owner has it until an approved `owner.roles` gives it to them, and updating does not change the roles of owners there already. It is the only role that shows the other nodes' addresses. It does not by itself let a change be applied: that needs the owner's passkey [pinned on the host](neighbours.md#2-pin-who-may-approve-on-the-host).
 
 ### What a view-only owner sees
 
 An owner with `read` only cannot change anything, but sees a lot. Give `read` to people you would show the node's state to:
 
-- the node's status: up or down, version, build, chain id, role, quorum, neighbours (their references, state, versions, and names when they have one, but not a name that holds an address), lock and queue counts, transaction counters, disk, memory, load, restarts;
+- the node's status: up or down, version, build, chain id, role, quorum, the other nodes (their references, state, versions, and names when they have one, but not a name that holds an address), lock and queue counts, transaction counters, disk, memory, load, restarts;
 - the public config fields the node writes for the dashboard, and its databases' names, document counts and sizes;
 - the logs **summary**: counts by level and by error code, counts of watched messages, and the times of the last warning and error. No log line is shown;
 - the Explorer's documents in the node's own databases (ledger, events, errors), with the fields the agent always redacts taken out; volatile data only when the node shows it to every owner;
 - the Live tab's transactions as they happen, with the same volatile rule;
-- the whole audit log: every owner's label and key hash, each action and its result, and the client addresses of sign-ins and failed sign-ins with their end hidden (`203.0.x.x`, as on the Owners tab; only owners with `owners` see them in full). Their page gets no entry hashes, no `prev` and no chain head, since each hash covers the full address and would let the hidden part be found by trying each value. It shows the agent's own chain check instead ("verified by the agent"), so an owner without `owners` cannot check the chain themselves, and their browser keeps no audit head;
+- the whole audit log: every owner's label and key hash, each action and its result, and the client addresses of sign-ins and failed sign-ins with their end hidden (`203.0.x.x`, as on the Owners tab; only owners with `owners` see them in full). Their page gets no entry hashes, no `prev` and no chain head, since each hash covers the full address and would let the hidden part be found by trying each value. It shows the agent's own chain check instead ("verified by the agent"), so an owner without `owners` cannot check the chain themselves, and their browser keeps no audit head. *From the release after 5.26.0* each such entry says whether it is the same in full, the hidden end included, as the one before it that is not a read (`repeat`), so the page counts those as one row and keeps the others apart. It says nothing about entries further apart;
 - the approvals list: every open approval's action, target, version, hash and the labels of the owners who granted it;
 - the Updates tab: installed and offered releases and the updater's log.
 
 They do not see the list of owners, invite codes, or the entry; they cannot begin, grant, cancel or run anything.
 
-`entry` is a convenience role, not a confidentiality boundary. What `GET /o/entry` adds to what a view-only owner sees is the node's host address as its neighbours know it and the full public keys (identity and attest). The node's port, build and role are in `GET /o/config`, and the hash of its identity key is in every approval record. Public keys are public by design, and the address is the one the node's neighbours already use; `entry` keeps the **Copy our entry** button for those who hand the entry on.
+`entry` is a convenience role, not a confidentiality boundary. What `GET /o/entry` adds to what a view-only owner sees is the node's host address as the other nodes know it and the full public keys (identity and attest). The node's port, build and role are in `GET /o/config`, and the hash of its identity key is in every approval record. Public keys are public by design, and the address is the one the other nodes already use; `entry` keeps the **Copy our entry** button for those who hand the entry on.
 
 ### Existing owners keep what they had
 

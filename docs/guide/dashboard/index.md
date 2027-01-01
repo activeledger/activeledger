@@ -6,7 +6,7 @@ It is for **node owners**: the people or organisations that run one node of a ne
 
 ![The Status page on a desktop, dark theme, with test data](../assets/dashboard/status-desktop-dark.png)
 
-*The Status page, signed in with a passkey: the Activeledger mark, the node's state and the views share one header row. The node, neighbours and numbers are test data.*
+*The Status page, signed in with a passkey: the Activeledger mark, the node's state and the views share one header row. The nodes and numbers are test data.*
 
 ## What it shows
 
@@ -26,7 +26,7 @@ See [Using the dashboard](using.md).
 
 ## Changing the node's config
 
-Owners can propose a change to the node's neighbours and a few settings on the **Network** tab, and approve it with their passkeys. Approving writes nothing: someone on the host then applies the change with `activeledger config apply`, which checks the approvals itself. See [Neighbours and settings](neighbours.md).
+Owners can propose a change to the node's list of nodes and a few settings on the **Network** tab, and approve it with their passkeys. Approving writes nothing: someone on the host then applies the change with `activeledger config apply`, which checks the approvals itself. See [Nodes and settings](neighbours.md).
 
 Everything else in the config is changed on the host, by hand or with [`activeledger config apply`](../cli/activeledger.md#change-the-config-from-a-file) and a file.
 

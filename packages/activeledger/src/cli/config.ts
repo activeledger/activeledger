@@ -313,7 +313,7 @@ export const startCheck = (config: any, dir = "."): { refuse?: string; warn?: st
   } catch (e: any) {
     return { refuse: e.message };
   }
-  if (file.writing) return { refuse: `A change to this node's neighbours did not finish. Run "activeledger config apply" with the same file again, or "activeledger config rollback".` };
+  if (file.writing) return { refuse: `A change to this node's list of nodes did not finish. Run "activeledger config apply" with the same file again, or "activeledger config rollback".` };
   const names = file.pending.map((p) => nameOf(p, file)).join(", ");
   if (file.pending.length && file.setup?.state === "waiting") {
     return {
@@ -1135,7 +1135,7 @@ export const configCommand = async (args: string[], options: ConfigCommandOption
       const begun = began ? readBackup(dir, began) : undefined;
       const from: NodeState = begun ? load(begun.config, begun.neighbours) : before;
       if (approved && before.neighbours.writing && !approved.began.includes(before.neighbours.writing)) {
-        refuse(`another change to this node's neighbours did not finish: finish it, or run "activeledger config rollback" first`, "UNFINISHED");
+        refuse(`another change to this node's list of nodes did not finish: finish it, or run "activeledger config rollback" first`, "UNFINISHED");
       }
       if (source === "setup") {
         if (before.neighbours.setup?.sha256 === change.sha256 && !before.neighbours.writing) {

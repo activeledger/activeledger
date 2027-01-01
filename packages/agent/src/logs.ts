@@ -49,6 +49,7 @@ export interface LogSummary {
   patterns: Record<string, number>;
   sync: { spi: number; catchUp: number };
   lastWarnAt: number | null;
+  /** Null with errors counted: the last one has no readable time, and no line with one follows it */
   lastErrorAt: number | null;
   lastFatalAt: number | null;
 }
@@ -56,6 +57,8 @@ export interface LogSummary {
 const ANSI = /\u001b\[[0-9;]*m/g;
 // ActiveLogger: "[<ms>] LEVEL [pid] message"
 const LINE = /^\[(\d{13})\]\s+(TRACE|DEBUG|INFO|WARN|ERROR|FATAL)\b/;
+// The same with a time that cannot be read, for a fatal error only
+const UNDATED_FATAL = /^\[[^\]]{0,40}\]\s+FATAL\b/;
 const LEVELS = new Set(["TRACE", "DEBUG", "INFO", "WARN", "ERROR", "FATAL"]);
 // The codes the engine logs: its numeric error codes and system errors (EADDRINUSE)
 const CODE_SHAPE = /^(\d{3,5}|E[A-Z0-9_]{1,30})$/;
@@ -63,7 +66,7 @@ const CODE_SHAPE = /^(\d{3,5}|E[A-Z0-9_]{1,30})$/;
 export const MAX_CODES = 100;
 /** A line of the engine's JSON log (log.format "json"): ts, level, pid, msg, as JsonLog.line writes them */
 const engineJson = (j: any): boolean =>
-  !!j && typeof j === "object" && typeof j.ts === "string" && Number.isFinite(Date.parse(j.ts)) && LEVELS.has(j.level) && Number.isSafeInteger(j.pid) && typeof j.msg === "string";
+  !!j && typeof j === "object" && typeof j.ts === "string" && (j.level === "FATAL" || Number.isFinite(Date.parse(j.ts))) && LEVELS.has(j.level) && Number.isSafeInteger(j.pid) && typeof j.msg === "string";
 // An error code field in a logged object: "code":1510 or code: 1510
 const CODE = /["']?\bcode["']?\s*[:=]\s*(\d{3,5})\b/g;
 
@@ -97,8 +100,8 @@ export const summariseLog = (
     if (!line.trim()) continue;
     out.lines++;
     const m = LINE.exec(line);
-    let level = m ? m[2] : "OTHER";
-    let at: number | null = m ? Number(m[1]) : null;
+    let level = m ? m[2] : UNDATED_FATAL.test(line) ? "FATAL" : "OTHER";
+    let at: number | null = m ? Number(m[1]) || null : null;
     // A JSON log line (log.format "json"): its level, ts and code fields
     let json: any;
     if (jsonLines && !m && line.startsWith("{")) {
@@ -111,7 +114,7 @@ export const summariseLog = (
       if (!engineJson(json)) json = undefined;
       else {
         level = json.level;
-        at = Date.parse(json.ts);
+        at = Date.parse(json.ts) || null;
       }
     }
     const count = (code: string) => {
@@ -126,7 +129,9 @@ export const summariseLog = (
       if (level === "WARN") out.lastWarnAt = at;
       if (level === "ERROR" || level === "FATAL") out.lastErrorAt = at;
       if (level === "FATAL") out.lastFatalAt = at;
-    }
+      // One without a time was written no later than this line
+      else if (out.byLevel.FATAL && out.lastFatalAt === null) out.lastFatalAt = out.lastErrorAt = at;
+    } else if (level === "FATAL") out.lastFatalAt = out.lastErrorAt = null;
     // A contract's line (vm: true) counts no code; an engine JSON line only its code field
     if (json) {
       if (json.vm !== true && typeof json.code === "string") count(json.code);

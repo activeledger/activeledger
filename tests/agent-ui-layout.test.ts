@@ -186,7 +186,7 @@ describe("Dashboard layout and messages", () => {
     });
   });
 
-  it("looks like the setup wizard, which has its own copy of the styles they share", () => {
+  it("looks like the setup wizard, which has its own copy of the styles they share", async () => {
     const wizard = fs.readFileSync(path.join(__dirname, "../docs/guide/dashboard/wizard/index.html"), "utf8");
     const rule = (text: string, selector: string) => text.split("\n").find((l) => l.startsWith(`${selector} {`))?.replace(/^.*?\{/, "").split(";").map((d) => d.trim());
     const same = ['.seg', '.seg button', '.seg button[aria-pressed="true"]', ".btn", ".btn.ghost", ".btn.wide", ".strip", ".strip.bad", ".strip.warn", ".card h2", ".field", ".check input", "main"];
@@ -195,6 +195,9 @@ describe("Dashboard layout and messages", () => {
     for (const size of ["width: 20px", "height: 20px"]) for (const text of [css, wizard]) expect(rule(text, ".check input")).to.include(size);
     const colours = (text: string) => [...text.matchAll(/--(bg|panel|ink|muted|line|accent|accent-ink|soft|ok|warn|bad): (#\w+)/g)].map((m) => m[0]);
     expect(colours(wizard)).to.have.length(33).and.to.deep.equal(colours(css));
+    const { withShared } = await import(path.join(__dirname, "../scripts/sync-wizard-css.mjs"));
+    expect(wizard === withShared(css, wizard), "run npm run styles:sync").to.equal(true);
+    expect(() => withShared(css, "no lines")).to.throw(/SHARED-BEGIN/);
   });
 
   it("links to guide pages that the guide has", () => {
@@ -405,6 +408,8 @@ describe("Dashboard layout and messages", () => {
       expect(show({ errors: 2, fatal: 1, errorAt: Date.now() - 60000, fatalAt: Date.now() - 60000 })).to.include('class="tile bad"').and.include(`Since ${new Date(Date.now() - 3 * 86400000).toLocaleDateString()}`).and.include("Last one 60 s ago");
       // Red is for a fatal error within the hour, not for one from before with an ordinary error since
       expect(show({ errors: 2, fatal: 1, errorAt: Date.now() - 60000, fatalAt: Date.now() - 2 * 3600000 })).to.include('class="tile warn"').and.not.include('class="tile bad"');
+      // A fatal error with no time known, and nothing dated after it: it may be the last thing the node said
+      expect(show({ fatal: 1 })).to.include('class="tile bad"').and.include("The last one has no time.");
       // Errors the log still holds from long before
       expect(show({ errors: 2, fatal: 1, errorAt: Date.now() - 2 * 3600000 })).to.include("Last one 2 h ago").and.not.match(/class="tile (ok|warn|bad)/);
       // Refused transactions are ordinary (a client's mistake), so they do not colour the tile
@@ -535,6 +540,60 @@ describe("Dashboard layout and messages", () => {
       expect(rows[0]).to.include("Not allowed (403)");
       expect(rows[1]).to.include("200 times").and.not.include(">OK<");
       expect(rows[2]).to.include("403 times").and.not.include("Not allowed");
+    });
+
+    it("keeps keyboard focus on the button that had it when the list is drawn again, and after the entry it opened is closed", () => {
+      const { ctx } = app(() => ({ status: 200, body: {} }));
+      vm.runInContext(fs.readFileSync(path.join(UI, "login.js"), "utf8").replace(/^takeInviteLink\(\);$/m, ""), Object.assign(ctx, { window: {}, nb: {}, openDrawer: () => undefined }));
+      const on: any = {};
+      for (const id of ["audit", "drawer"]) ctx.$(id).addEventListener = (type: string, f: any) => (on[`${id} ${type}`] = f);
+      const code = fs.readFileSync(path.join(UI, "app.js"), "utf8");
+      vm.runInContext(code.slice(code.indexOf('$("audit").addEventListener'), code.indexOf('$("audit-older").addEventListener')), ctx);
+      const body = {};
+      const button = (seq: number) => ({ dataset: { audit: String(seq) }, closest: () => button(seq) });
+      let focused: string[] = [];
+      ctx.document.body = body;
+      ctx.$("audit").querySelector = (q: string) => {
+        const seq = /data-audit="(\d+)"/.exec(q)?.[1];
+        return ctx.$("audit").innerHTML.includes(`data-audit="${seq}"`) ? { focus: () => focused.push(seq!) } : null;
+      };
+      const entry = (seq: number, action = "logout") => ({ seq, action, time: "2026-01-02T03:04:05Z", owner: { keyHash: null }, result: "ok" });
+      const draw = (active: any, ...entries: any[]) => {
+        ctx.document.activeElement = active;
+        focused = [];
+        ctx.auditAdd({ next: null, entries });
+        return focused;
+      };
+      expect(draw(body, entry(1, "start"), entry(2))).to.deep.equal([]);
+      expect(draw(button(1), entry(3, "start"))).to.deep.equal(["1"]);
+      // The same thing again joins the row, whose button is now the newer entry's
+      expect(draw(button(3), entry(4, "start"))).to.deep.equal(["4"]);
+      expect(draw({}, entry(5))).to.deep.equal([]);
+      // Opened, drawn again behind the dialog, closed: the browser has no button left to go back to
+      on["audit click"]({ target: button(4) });
+      expect(draw({}, entry(6))).to.deep.equal([]);
+      on["drawer close"]();
+      expect(focused).to.deep.equal(["4"]);
+      on["drawer close"]();
+      expect(focused).to.deep.equal(["4"]);
+    });
+
+    it("folds an entry with a hidden address only when the agent says that it repeats the one before it, over pages and refreshes", () => {
+      const hidden = { ...refused, client: { address: "192.0.x.x" } };
+      const { rows, press } = audit([{ ...hidden, repeat: false }, { ...hidden, repeat: true }, { ...hidden, repeat: false }, { ...hidden, repeat: true }]);
+      expect(rows).to.have.length(2);
+      for (const row of rows) expect(row).to.include("×2");
+      expect(press("2")[2]).to.include("192.0.x.x").and.not.include("repeat");
+      const { ctx } = app(() => ({ status: 200, body: {} }));
+      vm.runInContext(fs.readFileSync(path.join(UI, "login.js"), "utf8").replace(/^takeInviteLink\(\);$/m, ""), Object.assign(ctx, { window: {}, nb: {} }));
+      const entry = (seq: number, repeat: boolean) => ({ ...hidden, seq, time: new Date(Date.parse("2026-01-02T03:00:00Z") + seq * 60000).toISOString(), repeat });
+      const shown = () => ctx.$("audit").innerHTML.split("<tr").slice(1).map((r: string) => `${/data-audit="(\d+)"/.exec(r)![1]}${/×\d+/.exec(r)?.[0] ?? ""}`);
+      ctx.auditAdd({ next: 4, entries: [entry(4, true), entry(5, true)] });
+      expect(shown()).to.deep.equal(["5×2"]);
+      ctx.auditAdd({ next: null, entries: [entry(1, false), entry(2, false), { ...entry(3, true), action: "read", repeat: undefined }] }, true);
+      expect(shown().filter((x: string) => x !== "3")).to.deep.equal(["5×3", "1"]);
+      ctx.auditAdd({ next: 5, entries: [entry(5, true), entry(6, true), entry(7, false)] });
+      expect(shown().filter((x: string) => x !== "3")).to.deep.equal(["7", "6×4", "1"]);
     });
 
     it("opens the entries of a row as they were written, from a button", () => {
@@ -821,6 +880,85 @@ describe("Dashboard layout and messages", () => {
       }
       expect(await range("1798")).to.include('startkey="umid:1798"&endkey="umid:1798~"');
       expect(await range("2026-12-30", "docs")).to.include('startkey="2026-12-30"');
+    });
+
+    /** The Explorer open on a list of transactions, where each read of rows waits until the test answers it */
+    const waiting = async () => {
+      const reads: { path: string; answer: (ids: string[], status?: number) => Promise<void> }[] = [];
+      const opens: any[] = [];
+      let hold = false;
+      const { ctx, els } = views({
+        view: "explorer",
+        signedGet: (p: string) => {
+          if (p === "/o/db/_all_dbs") return hold ? new Promise((r) => opens.push(r)) : Promise.resolve({ status: 200, body: ["ledger", "events"] });
+          if (p === "/o/config") return Promise.resolve({ status: 200, body: { store: { databases: ["ledger"], events: "events" } } });
+          return new Promise((r) => reads.push({ path: decodeURIComponent(p), answer: async (ids, status = 200) => (r({ status, body: { rows: ids.map((id) => ({ id, doc: { _id: id } })) } }), void (await new Promise((done) => setTimeout(done, 0)))) }));
+        },
+      });
+      const js = (code: string) => vm.runInContext(code, ctx);
+      await js("exOpen()");
+      js('ex.db = "events"; exSelect()');
+      return { js, els, reads, opens, hold: () => (hold = true) };
+    };
+
+    it("shows the rows of the last search, whichever answer comes last", async () => {
+      const { js, els, reads } = await waiting();
+      els["ex-q"].value = "2026-12-30";
+      js("exLoad()");
+      els["ex-q"].value = "2026-12-31";
+      js("exLoad()");
+      const [older, newer] = reads.slice(-2);
+      await newer.answer(["umid:1798675200000,newer"]);
+      await older.answer(Array.from({ length: 51 }, (_, i) => `umid:17985888${10000 + i},older`));
+      expect(els["ex-rows"].innerHTML).to.include("newer").and.not.include("older");
+      expect([els["ex-next"].disabled, js("ex.rows.length"), js("ex.cursor.length")]).to.deep.equal([true, 1, 1]);
+      // A date that is not one asks for nothing, and what was asked before it does not take its message away
+      js("exLoad()");
+      els["ex-q"].value = "2026-02-30";
+      js("exLoad()");
+      await reads.pop()!.answer(["umid:1798675200000,older"]);
+      expect(els["ex-rows"].innerHTML).to.include("There is no such date");
+    });
+
+    it("goes on to the next page only from one that was read, and opens a row with the database it was read from", async () => {
+      const { js, els, reads } = await waiting();
+      const ids = Array.from({ length: 51 }, (_, i) => `umid:${1798675200000 + i},x`);
+      await reads.pop()!.answer(ids);
+      const asked = reads.length;
+      js("exPage(1); exPage(1)");
+      expect([js("ex.page"), reads.length - asked]).to.deep.equal([1, 1]);
+      expect(reads.at(-1)!.path).to.include(`startkey="${ids[50]}"`);
+      await reads.pop()!.answer(ids.slice(50));
+      js('ex.db = "ledger"; exSelect()');
+      expect(js("ex.rowsDb")).to.equal("events");
+      js("exPage(1)");
+      expect(js("ex.page")).to.equal(0);
+    });
+
+    it("leaves Previous to go back with when the next page cannot be read", async () => {
+      const { js, els, reads } = await waiting();
+      const ids = Array.from({ length: 51 }, (_, i) => `umid:${1798675200000 + i},x`);
+      await reads.pop()!.answer(ids);
+      js("exPage(1)");
+      await reads.pop()!.answer([], 502);
+      expect(els["ex-rows"].innerHTML).to.include('class="bad"');
+      expect([els["ex-prev"].disabled, els["ex-next"].disabled]).to.deep.equal([false, true]);
+      js("exPage(-1)");
+      await reads.pop()!.answer(ids);
+      expect([js("ex.page"), els["ex-prev"].disabled, els["ex-next"].disabled]).to.deep.equal([0, true, false]);
+    });
+
+    it("keeps the database chosen when the list of databases is answered a second time", async () => {
+      const { js, els, opens, hold } = await waiting();
+      hold();
+      js("exClear()");
+      const both = [js("exOpen()"), js("exOpen()")];
+      opens[0]({ status: 200, body: ["ledger", "events"] });
+      await both[0];
+      js('ex.db = "events"; exSelect()');
+      opens[1]({ status: 502, body: { error: "store not readable" } });
+      await both[1];
+      expect([js("ex.db"), els["ex-db"].hidden, els["ex-note"].textContent]).to.deep.equal(["events", false, ""]);
     });
 
     it("says what failed, where, and what to set, when the store cannot be read", async () => {

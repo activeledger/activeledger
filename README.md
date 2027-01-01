@@ -165,7 +165,7 @@ The audit finds `eval`, hard-coded secrets, time and randomness inside a vote (w
 ![The node dashboard's Status page, with test data](docs/guide/assets/dashboard/status-desktop-dark.png)
 
 A web page for the owner of a node, served by a small program next to it, `activeagent` (`@activeledger/activeagent`).
-It shows whether the node is up, its version and build, role, neighbours, store sizes, memory and disk, graphs of the
+It shows whether the node is up, its version and build, role, the other nodes, store sizes, memory and disk, graphs of the
 last 24 hours, a log summary, a live feed of transactions and a read-only browser of the node's own databases. It works
 on a desktop, a tablet or a phone. A second program, `activeupdate` (`@activeledger/activeupdate`), installs engine and
 agent updates that the owners approve in the page.
@@ -181,9 +181,9 @@ agent updates that the owners approve in the page.
 - **Updates with signed approvals.** The updater installs only releases from a catalog signed by keys you pin, and
   only after the owners approve that exact release with a passkey (two owners if you set it). It checks each approval
   itself and switches back on its own if the node does not come up.
-- **Config changes with signed approvals.** Owners propose a change to the node's neighbours or a few settings and
+- **Config changes with signed approvals.** Owners propose a change to the node's list of nodes or a few settings and
   approve it with their passkeys. A person on the host then applies it with `activeledger config apply`, which checks the
-  approvals itself ([Neighbours and settings](docs/guide/dashboard/neighbours.md)). After 5.18.0.
+  approvals itself ([Nodes and settings](docs/guide/dashboard/neighbours.md)). After 5.18.0.
 - **Install wizard.** A page that runs only in your browser asks about your node and gives you one command that sets
   up the agent and the updater on a Linux host with systemd. From the release after 5.18.0 it also sets up a new node
   from its own address and the addresses of the other nodes; their public keys are added afterwards with

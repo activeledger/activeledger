@@ -797,7 +797,7 @@ if (wantAgent) {
   }
 }
 if (wantUpdater) add("The updater is installed but not enabled: it needs the node's id and an approver pinned after the claim.\n   Set nodeId in /etc/activeledger/update.json, pin your passkey (guide: Updates, 'Pin who may approve'),\n   set \"enabled\": true, then: sudo systemctl enable --now activeupdate");
-if (wantAgent) add("To change neighbours and settings from the dashboard, pin who may approve in /etc/activeledger/config-policy.json\n   and give those owners the approve and config roles (guide: Neighbours and settings). Until then such a change is refused on this host.");
+if (wantAgent) add("To change nodes and settings from the dashboard, pin who may approve in /etc/activeledger/config-policy.json\n   and give those owners the approve and config roles (guide: Nodes and settings). Until then such a change is refused on this host.");
 if (others) add(`Give each other node's owner this node's entry (printed above, starting {"op":"neighbour.key"; run this\n   installer again to see it again) and add theirs: as ${c.nodeUser}, in ${c.nodeDir}, run\n   activeledger config apply --local <file>\n   The guide shows the file (Install with one command, 'Adding the other nodes' keys').\n   The node does not start until the keys of all ${others} other nodes are in.`);
 if (c.setup) add(`Start the node, as ${c.nodeUser}, in ${c.nodeDir}. This installer does not start it.`);
 steps.push("", `Node ${c.name}. The install log is /var/log/activeledger-dashboard-install.log.`, "");
