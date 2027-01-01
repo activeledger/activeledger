@@ -435,7 +435,13 @@ supernode it starts 10 minutes before its place in the feed.
 
 A supernode names a transaction by the row it writes in its index, once that row
 is 10 seconds old. A row its store took longer than that to write can come after
-later ones were read, and is then not named.
+later ones were read, and is then not named. While its own attestations are off
+(`activeledger hybrid status` says so) it names none, as the rows of its own
+commits look the same then; it carries on from there once they are on.
+
+A hybrid that comes back to a supernode after a long time has it read its index
+from where that hybrid was: up to 1,000 rows every half second, so about 8
+minutes for a million transactions, for each such hybrid.
 
 A supernode at 5.28.0 or earlier names none, and its feed waits about two
 minutes at each such transaction.
