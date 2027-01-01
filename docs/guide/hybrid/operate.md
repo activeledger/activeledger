@@ -365,9 +365,11 @@ for 7 days; a supernode resends only what came in the seconds before a break.
 The supernode's own attestation never counts. The hybrid knows it by its key,
 from the signed build it sends, so `upstreams` can use another address than the
 network's setup does. Until it is known, a transaction is kept only when enough
-nodes agree without any one of them; otherwise it waits. Notices are held in the supernode's memory while a
-hybrid is connected, 2,000 at most, so those from before it restarted or while
-no hybrid was connected are not sent. To turn them off, set
+nodes agree without any one of them; otherwise it waits.
+
+Notices are held in the supernode's memory while a hybrid is connected, 2,000
+at most, so those from before it restarted or while no hybrid was connected are
+not sent. To turn them off, set
 `"hybridSendRejected": false` in the supernode's `config.json` and restart it.
 
 ## SPI between hybrids
