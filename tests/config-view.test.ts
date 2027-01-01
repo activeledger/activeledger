@@ -252,6 +252,7 @@ describe("Config view: the page", () => {
       kv: (rows: any[]) => rows.map((r) => r.join("=")).join(";"),
       fieldText: String,
       stamp: String,
+      pageSession: 0,
       document: { addEventListener: () => undefined, querySelector: () => null },
     };
     vm.createContext(ctx);

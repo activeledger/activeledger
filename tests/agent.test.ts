@@ -1470,6 +1470,31 @@ describe("Node agent (activeagent)", () => {
       expect(r.body.quorum.reached).to.equal(true);
       expect(r.body.asOf).to.be.a("string");
       expect(JSON.stringify(r.body)).to.not.include("node-pem-not-for-output");
+      expect([r.body.homeUnconnected, r.body.sentence]).to.deep.equal([0, "The node is up and 2 of 2 nodes are home, enough for consensus."]);
+    });
+
+    it("says when a node that is home has no P2P connection", async () => {
+      const node = agent.collect.node as any;
+      const s = await node.get();
+      const get = node.get;
+      node.get = async () => ({
+        ...s,
+        quorum: { configured: 4, home: 4, needed: 3, reached: true },
+        neighbourhood: {
+          neighbours: {
+            // This node's own entry, one away, and one with P2P not in use are not counted
+            "ref-self": { isHome: true, p2p: "disconnected" }, "ref-a": { isHome: true, p2p: "disconnected" }, "ref-b": { isHome: true, p2p: "connected" },
+            "ref-c": { isHome: false, p2p: "disconnected" }, "ref-d": { isHome: true, p2p: "off" },
+          },
+        },
+      });
+      try {
+        const r = await request("/o/status");
+        expect(r.body.homeUnconnected).to.equal(1);
+        expect(r.body.sentence).to.include("no P2P connection to 1 of them").and.include("3 are needed").and.include("may not accept P2P connections").and.not.include("down");
+      } finally {
+        node.get = get;
+      }
     });
 
     it("reports connections, transactions, sync, config and resources", async () => {

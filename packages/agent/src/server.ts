@@ -1698,6 +1698,8 @@ export class AgentServer {
     const detail = !!s.node;
     const quorum = s.quorum ?? null;
     const statusName = STATUS_NAMES[s.status] ?? "unknown";
+    // Home, yet with no P2P connection from this node: it is sent everything over HTTP, and may not accept P2P connections
+    const homeUnconnected = Object.entries<any>(s.neighbourhood?.neighbours ?? {}).filter(([ref, n]) => ref !== s.reference && n?.isHome && n.p2p === "disconnected").length;
     return {
       up: true,
       ...read,
@@ -1709,13 +1711,16 @@ export class AgentServer {
       chain: s.node?.chain ?? pub?.node?.chain ?? null,
       uptimeSeconds: s.node?.uptimeSeconds ?? null,
       quorum,
+      homeUnconnected,
       pending: s.pending ?? null,
       detail,
       sentence: !detail
         ? "The node is up. Details need the node to allow local status reads."
-        : quorum?.reached
-          ? `The node is up and ${quorum.home} of ${quorum.configured} nodes are home, enough for consensus.`
-          : `The node is up but only ${quorum?.home ?? 0} of ${quorum?.configured ?? 0} nodes are home; ${quorum?.needed ?? "?"} are needed. Until more are, transactions that need consensus fail or are refused.`,
+        : quorum?.reached && homeUnconnected
+          ? `The node is up and ${quorum.home} of ${quorum.configured} nodes are home; ${quorum.needed} are needed for consensus. This node has no P2P connection to ${homeUnconnected} of them and uses HTTP instead: ${homeUnconnected === 1 ? "it" : "they"} may not accept P2P connections.`
+          : quorum?.reached
+            ? `The node is up and ${quorum.home} of ${quorum.configured} nodes are home, enough for consensus.`
+            : `The node is up but only ${quorum?.home ?? 0} of ${quorum?.configured ?? 0} nodes are home; ${quorum?.needed ?? "?"} are needed. Until more are, transactions that need consensus fail or are refused.`,
     };
   }
 }

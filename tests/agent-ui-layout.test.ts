@@ -35,6 +35,7 @@ const run = (file: string, extra: Record<string, any> = {}) => {
     updatesClose: () => undefined,
     updatesOpen: () => undefined,
     view: "updates",
+    pageSession: 0,
     ...extra,
   };
   vm.createContext(ctx);
@@ -58,6 +59,23 @@ describe("Dashboard layout and messages", () => {
     // Touch targets
     expect(css).to.match(/\.btn \{[^}]*min-height: 44px/);
     expect(css).to.match(/\.tabs button \{[^}]*min-height: 44px/);
+  });
+
+  it("keeps the status and the buttons of the Approve dialog outside the part that scrolls", () => {
+    const dialog = html.slice(html.indexOf('id="approve"'), html.indexOf("</dialog>"));
+    const body = dialog.slice(dialog.indexOf('class="modal-body"'), dialog.indexOf('class="modal-foot"'));
+    expect(body).to.include('id="approve-what"').and.include('id="approve-notes"').and.not.include('id="approve-msg"');
+    expect(dialog.slice(dialog.indexOf('class="modal-foot"'))).to.include('id="approve-msg"').and.include('id="approve-cancel"');
+    expect(css).to.match(/\.modal-body \{[^}]*overflow-y: auto/).and.match(/\.modal-foot \{ flex: none/);
+  });
+
+  it("hides what is marked hidden, keeps scrolled-to parts clear of the header, and follows the theme in form controls", () => {
+    expect(css).to.include("[hidden] { display: none !important; }").and.match(/html \{ scroll-padding: 76px/);
+    const wizard = fs.readFileSync(path.join(__dirname, "../docs/guide/dashboard/wizard/index.html"), "utf8");
+    for (const page of [css, wizard]) {
+      expect(page).to.match(/:root \{\s*color-scheme: light; accent-color: var\(--accent\)/);
+      expect(page.match(/color-scheme: dark;/g)).to.have.length(2);
+    }
   });
 
   it("on a phone keeps a node's buttons on one line, and the approve button's text", () => {
@@ -183,7 +201,7 @@ describe("Dashboard layout and messages", () => {
 
   const app = (answer: () => any) => {
     const calls: string[] = [];
-    const ctx: any = run("audithead.js", { localStorage: { getItem: () => null }, addEventListener: () => undefined, setInterval: () => 0, TextEncoder, view: "live", cvRender: () => undefined, cvClear: () => undefined, cvRefresh: async () => undefined }).ctx;
+    const ctx: any = run("audithead.js", { localStorage: { getItem: () => null }, addEventListener: () => undefined, setInterval: () => 0, TextEncoder, view: "live", cvRender: () => undefined, cvClear: () => undefined, cvRefresh: async () => undefined, authInfo: null, logoutOwed: false }).ctx;
     vm.runInContext(fs.readFileSync(path.join(UI, "app.js"), "utf8").replace("const $ =", "const unused =").replace("const esc =", "const unusedEsc =").replace("const short =", "const unusedShort =").replace("const td =", "const unusedTd =").replace("const signedGet =", "var signedGet =") + `
       ;sessionMode = true; Object.assign(globalThis, { poll, refresh, showStale, renderHeader, render, auditAdd, statusClear, refreshApprovals: async () => void approvals.n++, approvals: { n: 0 }, auditLog });`, ctx);
     ctx.fetch = async (p: string) => {
@@ -222,6 +240,46 @@ describe("Dashboard layout and messages", () => {
       ctx.cvRefresh = async () => { throw new Error("not readable"); };
       await ctx.poll();
       expect(ctx.$("pill").textContent).to.equal("Up · stable");
+    });
+
+    it("is amber when a node that is home has no P2P connection, on the tile and in Connections too", async () => {
+      const status = { ...up, homeUnconnected: 2, quorum: { home: 4, configured: 4, needed: 3, reached: true } };
+      const { ctx } = app(() => ({ status: 200, body: status }));
+      await ctx.poll();
+      expect([ctx.$("pill").className, ctx.$("sentence").className]).to.deep.equal(["tag warn", "strip warn"]);
+      ctx.render({ status, connections: { neighbours: [{ reference: "a", isHome: true, p2p: "disconnected" }] }, logs: { source: "file", byLevel: {}, byCode: {}, patterns: { stuck: 0 } } });
+      expect(ctx.$("tiles").innerHTML).to.include('class="tile warn"').and.include("2 without a P2P connection; 3 needed for consensus");
+      expect(ctx.$("logs").innerHTML).to.include("<dt>Watched messages</dt><dd>none</dd>");
+    });
+
+    it("says what to check when the agent cannot be reached at the first load", async () => {
+      const { ctx } = app(() => { throw new TypeError("Failed to fetch"); });
+      ctx.$("tabs").hidden = true;
+      Object.assign(ctx, { authState: async () => { throw new Error("x"); }, idb: async () => undefined });
+      vm.runInContext("sessionMode = false", ctx);
+      let said = "";
+      await ctx.refresh().catch((e: any) => (said = e.message));
+      expect(said).to.match(/^The dashboard agent cannot be reached\. Check /);
+    });
+
+    it("signs out when the session's time is over, also in a background tab or when the agent does not answer", async () => {
+      const session = (left: number) => ({ expiresAt: new Date(Date.now() + 3600000).toISOString(), idleEndsAt: new Date(Date.now() + left).toISOString(), idleMinutes: 15 });
+      const { ctx, calls } = app(() => ({ status: 200, body: up }));
+      const did: string[] = [];
+      Object.assign(ctx, { signedOut: () => did.push("signed out"), showLogin: () => did.push("login"), showSession: () => undefined });
+      ctx.document = { ...ctx.document, visibilityState: "hidden" };
+      ctx.authInfo = { session: session(60000) };
+      ctx.authState = async () => { did.push("asked"); throw new Error("network"); };
+      await ctx.poll();
+      expect([did, calls]).to.deep.equal([[], []]);
+      ctx.authInfo = { session: session(-1000) };
+      await ctx.poll();
+      expect(did).to.deep.equal(["asked", "signed out"]);
+      // Kept open by the owner's use elsewhere: the agent says so
+      did.length = 0;
+      ctx.authState = async () => ({ signedIn: true });
+      await ctx.poll();
+      expect([did, calls]).to.deep.equal([[], []]);
     });
 
     it("is amber without a quorum, and says how old the status is when it cannot be read", async () => {
@@ -269,7 +327,7 @@ describe("Dashboard layout and messages", () => {
       const urls: string[] = [];
       const history = { pushState: (_a: any, _b: any, u: string) => urls.push(`push ${u}`), replaceState: (_a: any, _b: any, u: string) => urls.push(`replace ${u}`) };
       const views = (hash: string, link: string | null = null) => {
-        const { ctx } = run("views.js", { history, linkHash: () => link, up: {}, location: { href: "", hash, pathname: "/", search: "" }, view: undefined, neighboursOpen: () => undefined, neighboursClose: () => undefined });
+        const { ctx } = run("views.js", { scrollTo: () => undefined, history, linkHash: () => link, up: {}, location: { href: "", hash, pathname: "/", search: "" }, view: undefined, neighboursOpen: () => undefined, neighboursClose: () => undefined });
         return (code: string) => vm.runInContext(code, ctx);
       };
       const at = views("#updates");
@@ -382,6 +440,127 @@ describe("Dashboard layout and messages", () => {
       expect([ctx.auditLog.rows.size, ctx.auditLog.next]).to.deep.equal([0, 600]);
       ctx.statusClear();
       expect([ctx.auditLog.rows.size, ctx.$("audit").innerHTML, ctx.$("conn").innerHTML]).to.deep.equal([0, "", ""]);
+    });
+  });
+
+  describe("at sign-out", () => {
+    /** Every page script together, with an element for each id of the page */
+    const whole = () => {
+      const { ctx, els } = run("audithead.js", { localStorage: { getItem: () => null }, setInterval: () => 0, TextEncoder, history: { replaceState: () => undefined }, window: {}, AbortSignal });
+      const name = { textContent: "", title: "" };
+      ctx.document.title = "";
+      ctx.document.querySelectorAll = (q: string) => (q === ".node-name" ? [name] : []);
+      ctx.document.querySelector = (q: string) => (q === ".login-node" ? { hidden: false } : null);
+      const known = new Set([...html.matchAll(/ id="([\w-]+)"/g)].map((m) => m[1]));
+      ctx.document.getElementById = (id: string) => {
+        expect(known.has(id), id).to.equal(true);
+        if (els[id]) return els[id];
+        const on: Record<string, any> = {};
+        let text = "";
+        // One content, read and written as text or as HTML
+        const e: any = { id, className: "", hidden: false, value: "", dataset: {}, open: false, classList: { toggle: () => undefined }, addEventListener: (t: string, f: any) => (on[t] = f), click: () => on.click?.({ target: e }), setAttribute: () => undefined, removeAttribute: () => undefined, focus: () => undefined, close: () => undefined, showModal: () => undefined, contains: () => false, querySelector: () => null, closest: () => ({}) };
+        for (const k of ["textContent", "innerHTML"]) Object.defineProperty(e, k, { get: () => text, set: (v) => (text = String(v)) });
+        return (els[id] = e);
+      };
+      delete ctx.$; delete ctx.esc; delete ctx.short; delete ctx.td; delete ctx.liveStop; delete ctx.updatesClose; delete ctx.updatesOpen; delete ctx.view; delete ctx.pageSession;
+      for (const f of ["app", "config", "login", "views", "updates", "owners", "neighbours"]) vm.runInContext(fs.readFileSync(path.join(UI, `${f}.js`), "utf8"), ctx);
+      return { ctx, els, name, js: (code: string) => vm.runInContext(code, ctx) };
+    };
+
+    it("leaves nothing read from the node in any element the page fills", () => {
+      const { ctx, els, js, name } = whole();
+      js('sessionMode = true; authInfo = { session: { label: "Ann" } }; showNodeName("from the node")');
+      expect([name.textContent, name.title, ctx.document.title]).to.deep.equal(["from the node", "from the node", "from the node · Activeledger"]);
+      // Empty in the page as it comes, so filled by a script; the rest is fixed text
+      const filled = [...html.matchAll(/<(\w+)[^>]*? id="([\w-]+)"[^>]*>(?=(<\/\1>)?)/g)].filter((m) => m[3] || ["input", "textarea"].includes(m[1])).map((m) => ({ id: m[2], prop: ["input", "textarea"].includes(m[1]) ? "value" : "textContent" }));
+      expect(filled.map((x) => x.id)).to.include.members(["ex-rows", "ex-q", "live-tree", "audit", "owners-list", "nb-rows", "cv-rows", "approvals", "tiles", "drawer-body", "up-list", "entry-out"]);
+      for (const id of ["sentence", "pill", "who", "drawer-h", "approve-h"]) filled.push({ id, prop: "textContent" });
+      for (const { id, prop } of filled) ctx.document.getElementById(id)[prop] = "from the node";
+      js('ex.dbs = ["a"]; ex.rows = [{ id: "x" }]; live.trees.set("u", {}); up.data = {}; statusText = "from the node"; signedOut()');
+      js("drawLive()");
+      // This browser's own key, what is typed to sign in, and the agent's answer to it
+      const own = ["key-pem", "key-hash", "key-err", "claim-secret", "claim-label", "invite-code", "pk-msg", "pk-wait-text"];
+      const kept = filled.filter(({ id, prop }) => !own.includes(id) && els[id][prop].includes("from the node"));
+      expect(kept.map((x) => x.id)).to.deep.equal([]);
+      expect([name.textContent, name.title, ctx.document.title, js("authInfo.session")]).to.deep.equal(["Node", "", "Activeledger Node", null]);
+      expect(js("[ex.dbs, ex.rows.length, live.trees.size, up.data, statusText, pageSession]")).to.deep.equal([null, 0, 0, null, "", 1]);
+    });
+
+    /** A fetch that settles only when its time limit ends it */
+    const silent = (ctx: any) => {
+      const limits: number[] = [];
+      const asked: string[] = [];
+      let end: any;
+      ctx.AbortSignal = { timeout: (ms: number) => (limits.push(ms), { onend: (f: any) => (end = f) }) };
+      ctx.fetch = (p: string, init: any) => (asked.push(p), new Promise((_, reject) => init.signal?.onend(() => reject(Object.assign(new Error("timed out"), { name: "TimeoutError" })))));
+      const tick = () => new Promise((r) => setTimeout(r, 1));
+      return { limits, asked, tick, timeUp: async () => { end(); await tick(); } };
+    };
+    const signedInPage = (js: any, els: any) => {
+      js('sessionMode = true; agentId = "a"; authInfo = { signedIn: true, session: { label: "Ann", roles: ["read"] } }; showNodeName("host-1"); $("tabs").hidden = false; $("setup").hidden = $("login").hidden = true; $("tiles").innerHTML = "from the node"');
+      expect(els.tiles.innerHTML).to.equal("from the node");
+    };
+
+    it("clears the page at once on Sign out when the agent never answers, says the session may stay open, and ends it at the next refresh", async () => {
+      const { ctx, els, js, name } = whole();
+      signedInPage(js, els);
+      const { limits, asked, tick, timeUp } = silent(ctx);
+      els.signout.click();
+      expect([els.tiles.innerHTML, els.tabs.hidden, name.textContent, ctx.document.title]).to.deep.equal(["", true, "Node", "Activeledger Node"]);
+      await tick();
+      expect([asked, limits]).to.deep.equal([["/o/auth/logout"], [8000]]);
+      await timeUp();
+      expect(els.sentence.textContent).to.include("the session on the node may stay open until it expires");
+      expect([els.setup.hidden, els.login.hidden, asked.length]).to.deep.equal([true, true, 1]);
+      // Refresh does not open the page with that session: it is ended first
+      asked.length = 0;
+      let open = true;
+      ctx.fetch = async (p: string) => {
+        asked.push(p);
+        if (p === "/o/auth/logout") open = false;
+        return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ passkeys: true, signedIn: open, nodeName: "York node" }) };
+      };
+      ctx.indexedDB = { open: () => { const r: any = {}; setTimeout(() => { r.result = { transaction: () => ({ objectStore: () => ({ get: () => { const q: any = {}; setTimeout(() => q.onsuccess(), 0); return q; } }) }) }; r.onsuccess(); }, 0); return r; } };
+      await js("refresh()");
+      expect(asked).to.deep.equal(["/o/auth/logout", "/o/auth/state"]);
+      expect([els.tabs.hidden, els.login.hidden, name.textContent]).to.deep.equal([true, false, "York node"]);
+    });
+
+    it("clears the page when the session's time is over and the agent never answers, within a time limit", async () => {
+      const { ctx, els, js, name } = whole();
+      signedInPage(js, els);
+      js("Object.assign(authInfo.session, { expiresAt: new Date(Date.now() - 1000).toISOString(), idleEndsAt: new Date(Date.now() - 1000).toISOString(), idleMinutes: 15 })");
+      const { limits, asked, tick, timeUp } = silent(ctx);
+      const polled = js("poll()");
+      await tick();
+      expect([asked, limits]).to.deep.equal([["/o/auth/state"], [8000]]);
+      await timeUp();
+      await polled;
+      expect([els.tiles.innerHTML, els.tabs.hidden, name.textContent, name.title, ctx.document.title]).to.deep.equal(["", true, "Node", "", "Activeledger Node"]);
+      // Refresh says that the agent cannot be reached, and does not offer to set up a browser key
+      const again = js("refresh().catch(refreshFailed)");
+      await tick();
+      await timeUp();
+      await again;
+      expect(els.sentence.textContent).to.match(/^The dashboard agent cannot be reached\. Check /);
+      expect(els.setup.hidden).to.equal(true);
+    });
+
+    it("does not show an answer that was still on its way", async () => {
+      const { els, js, ctx } = whole();
+      const waiting: any[] = [];
+      ctx.fetch = () => new Promise((resolve) => waiting.push(resolve));
+      js('sessionMode = true; view = "explorer"; ex.db = "a"; authInfo = { session: { roles: ["read", "owners", "config"] } };');
+      const late = js("Promise.all([exOpen(), exLoad(), updatesRefresh(), refreshApprovals(), refreshOwners(), cvRefresh(), nbRefresh()])");
+      const secret = "from the node";
+      js("signedOut()");
+      while (waiting.length) {
+        waiting.shift()({ status: 200, json: async () => [secret] });
+        await new Promise((r) => setTimeout(r, 1));
+      }
+      await late;
+      expect(Object.values(els).filter((e: any) => e.textContent.includes(secret))).to.deep.equal([]);
+      expect(["ex-rows", "up-list", "approvals", "owners-list", "nb-rows"].map((id) => els[id].innerHTML)).to.deep.equal(["", "", "", "", ""]);
     });
   });
 
@@ -500,6 +679,25 @@ describe("Dashboard layout and messages", () => {
       await vm.runInContext("exOpen()", ctx);
       expect(els["ex-db"].hidden).to.equal(true);
       expect(els["ex-note"].textContent).to.equal(`The store cannot be read. The store at 127.0.0.1:5259 refused the agent's connection (ECONNREFUSED). set "storage": { "mode": "node" }`);
+    });
+
+    it("says in the Explorer and on Updates that the agent cannot be reached, with nothing left to press", async () => {
+      const signedGet = async () => { throw new Error("The dashboard agent cannot be reached. Check this."); };
+      const { ctx, els } = views({ view: "explorer", signedGet });
+      await vm.runInContext("exOpen()", ctx);
+      expect(els["ex-note"].textContent).to.equal("The dashboard agent cannot be reached. Check this.");
+      expect([els["ex-prev"].disabled, els["ex-next"].disabled]).to.deep.equal([true, true]);
+      els["ex-prev"].disabled = els["ex-next"].disabled = false;
+      await vm.runInContext('ex.db = "activeledger"; exLoad()', ctx);
+      expect(els["ex-rows"].innerHTML).to.include("cannot be reached");
+      expect([els["ex-prev"].disabled, els["ex-next"].disabled]).to.deep.equal([true, true]);
+      const updates = run("updates.js", { signedGet, linkHash: () => null });
+      updates.els.tabs = { hidden: false };
+      vm.runInContext("up.linkTried = true; updatesOpen()", updates.ctx);
+      await new Promise((r) => setTimeout(r, 5));
+      expect(updates.els["up-list"].innerHTML).to.include("cannot be reached");
+      expect(updates.els["up-log-card"].hidden).to.equal(true);
+      expect(updates.timers).to.deep.equal([10000]);
     });
   });
 });

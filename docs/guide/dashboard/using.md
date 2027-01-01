@@ -12,7 +12,7 @@ What each tab shows, and what the dashboard leaves out on purpose. Everything on
 
 ## Status
 
-The first tab. It refreshes itself every 30 seconds while the page is visible, and when you press **Refresh**. *From 5.20.2:* on the other tabs the state in the header, the sentence under it and the warning about a broken audit log are read again just as often. When the status cannot be read, the header says how old the last one is. A sentence at the top says in words whether the node is up. Under it:
+The first tab. It refreshes itself every 30 seconds while the page is visible, and when you press **Refresh**. *From 5.20.2:* on the other tabs the state in the header, the sentence under it and the warning about a broken audit log are read again just as often. When the status cannot be read, the header says how old the last one is. A sentence at the top says in words whether the node is up. *From the release after 5.25.0* it also says when a node is home but this node has no P2P connection to it, and the state in the header is then amber: this node uses HTTP for it instead, and that node may not accept P2P connections (`p2pStreamServer` off, or its P2P port not open to this node). Under it:
 
 | Part | What it shows |
 |---|---|

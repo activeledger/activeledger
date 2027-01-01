@@ -19,7 +19,7 @@ The [installer](install.md) makes the shared folder and the policy file. Three t
 
 ### 1. Give owners the config role
 
-No owner has the `config` role to begin with, not even the one who claimed the node. An owner with the `owners` role adds it on the **Owners** tab, as any [role change](owners.md). An owner needs `config` **and** `approve` for their approval of a config change to count, because only `config` shows what the change holds.
+*From the release after 5.25.0* the owner who claims the node has the `config` role. Up to 5.25.0 no owner has it to begin with, and an owner who claimed a node then does not get it by updating. An owner with the `owners` role adds it on the **Owners** tab, as any [role change](owners.md). An owner needs `config` **and** `approve` for their approval of a config change to count, because only `config` shows what the change holds.
 
 An owner who joined by an invite counts as the owner who invited them until the host confirms them. Where a change needs two owners, check outside the dashboard that the second one is who you meant, then run on the host, as the agent's user:
 

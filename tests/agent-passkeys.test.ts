@@ -699,7 +699,7 @@ describe("Node agent passkeys and approvals", () => {
       expect(who.status).to.equal(200);
       expect(who.body).to.include({ label: "tablet", via: "session" });
       // The claim gives every role
-      expect(who.body.roles).to.deep.equal(["read", "entry", "update", "approve", "owners"]);
+      expect(who.body.roles).to.deep.equal(["read", "entry", "update", "config", "approve", "owners"]);
       const bad = await call("/o/whoami", { cookie: `__Host-al-session=${"A".repeat(43)}` });
       expect(bad.status).to.equal(401);
       expect(String(bad.headers["set-cookie"])).to.include("Max-Age=0");
@@ -1570,6 +1570,22 @@ describe("Node agent passkeys and approvals", () => {
       const again = login.claimBegin({ secret }, "127.0.0.1");
       expect(login.claimFinish({ secret, credential: a.create(again.body.publicKey) }, "127.0.0.1").status).to.equal(200);
       expect(readClaimMarker(login.store.file)!.claimHash).to.equal(config.claimHash);
+    });
+
+    it("takes the wizard's claim code in lower case or without its dashes, and any other secret only as it is", () => {
+      const login = (secret: string) => {
+        const config: AgentConfig = { ...AGENT_DEFAULTS, enabled: true, nodeDir: tmp(), rpId: "node.example", origins: ["https://node.example"], claimHash: createHash("sha256").update(secret).digest("hex") };
+        return new OwnerLogin(config, new AuditLog(path.join(config.nodeDir, "agent", "audit.jsonl")));
+      };
+      const status = (secret: string, typed: unknown) => login(secret).claimBegin({ secret: typed }, "127.0.0.1").status;
+      const code = "ABCD-EFGH-JKMN-PQRS-TVWX-YZ01";
+      for (const typed of [code, code.toLowerCase(), code.replace(/-/g, ""), "abcdefgh jkmnpqrs tvwxyz01"]) expect(status(code, typed), typed).to.equal(200);
+      for (const typed of ["ABCD-EFGH-JKMN-PQRS-TVWX-YZ02", "ABCD-EFGH-JKMN-PQRS-TVWX", `${code}0`, "", null, [code]]) expect(status(code, typed), String(typed)).to.equal(403);
+      // Made by hand: 24 characters that could be a code, and a longer one
+      for (const secret of ["0123456789abcdef01234567", "ab".repeat(16)]) {
+        expect(status(secret, secret)).to.equal(200);
+        expect(status(secret, secret.toUpperCase())).to.equal(403);
+      }
     });
 
     it("keeps the claim closed when passkeys.json is lost, until claim-reset with a new claimHash", () => {

@@ -631,7 +631,7 @@ export class ConfigChanges {
       quorum: state.asserted ? null : votes(nodesAfter(state, [])),
       neighbours: state.neighbours.map((n) => {
         const connection = known?.[referenceOf(n)];
-        return { ...n, home: n.self || !connection ? null : !!connection.isHome, connection: connection?.state ?? null };
+        return { ...n, home: n.self || !connection ? null : !!connection.isHome, connection: connection?.state ?? null, p2p: connection?.p2p ?? null };
       }),
       nodeDir: path.resolve(this.config.nodeDir),
       problem: this.shareRefused ?? null,

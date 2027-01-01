@@ -223,8 +223,9 @@ const cvRender = (cfg) => {
 
 /** Reads the config again while the tab is open, and draws it only when it changed, so what is typed or focused stays */
 const cvRefresh = async () => {
+  const session = pageSession;
   const r = await signedGet("/o/config");
-  if (r.status !== 200 || $("tabs").hidden || JSON.stringify({ ...r.body, asOf: 0 }) === JSON.stringify({ ...cv.cfg, asOf: 0 })) return;
+  if (r.status !== 200 || session !== pageSession || JSON.stringify({ ...r.body, asOf: 0 }) === JSON.stringify({ ...cv.cfg, asOf: 0 })) return;
   cvRender(r.body);
 };
 
@@ -233,7 +234,7 @@ const cvClear = () => {
   cv.cfg = cv.other = null;
   cv.all = false;
   cvForm(false);
-  for (const id of ["cv-code", "cv-when", "cv-groups", "cv-result-text", "cv-seg", "cv-head", "cv-rows", "cv-package-rows", "cv-local-rows", "cfg", "cfg-line", "fp"]) $(id).textContent = "";
+  for (const id of ["cv-code", "cv-when", "cv-groups", "cv-result-text", "cv-seg", "cv-engine", "cv-head", "cv-rows", "cv-package-rows", "cv-local-rows", "cfg", "cfg-line", "fp"]) $(id).textContent = "";
 };
 
 const cvForm = (open) => {
@@ -266,7 +267,11 @@ $("cv-file").addEventListener("change", async () => {
   const file = $("cv-file").files[0];
   if (!file) return;
   if (file.size > CV_MAX) $("cv-msg").textContent = "That is too large to be a report.";
-  else cvCompare(await file.text());
+  else {
+    const session = pageSession;
+    const text = await file.text();
+    if (session === pageSession) cvCompare(text);
+  }
 });
 $("cv-stop").addEventListener("click", () => {
   cv.other = null;

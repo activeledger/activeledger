@@ -9,7 +9,7 @@ import * as path from "path";
 import { ActiveCrypto } from "@activeledger/activecrypto";
 import { AGENT_DEFAULTS, AgentConfig, HostAccess, loginConfigRefusal } from "../packages/agent/src/config";
 import { AuditLog } from "../packages/agent/src/audit";
-import { OWNER_ROLES, OwnerRole } from "../packages/agent/src/auth";
+import { OwnerRole } from "../packages/agent/src/auth";
 import { PROPOSED_SETTINGS, readOps, votesFor } from "../packages/agent/src/configchanges";
 import { PasskeyStore } from "../packages/agent/src/login";
 import { writePublicConfig } from "../packages/agent/src/publicconfig";
@@ -154,7 +154,6 @@ describe("Node agent config changes", () => {
       const begin = await call("/o/auth/claim/begin", undefined, { secret: SECRET, label: "Ann" });
       const done = await call("/o/auth/claim/finish", undefined, { secret: SECRET, credential: ann.create(begin.body.publicKey) });
       people.ann = { auth: ann, cookie: cookieOf(done), keyHash: done.body.keyHash };
-      new PasskeyStore(at("agent/passkeys.json")).update((d) => void (d.owners[0].roles = [...OWNER_ROLES]));
     });
     afterEach(async () => {
       await agent.close();

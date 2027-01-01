@@ -9,17 +9,20 @@
 <style>
 /* Same variables, themes and parts as the dashboard (packages/agent/src/ui/app.css) */
 :root {
+  color-scheme: light; accent-color: var(--accent);
   --bg: #f6f7f9; --panel: #ffffff; --ink: #14181f; --muted: #5d6679; --line: #e4e7ec;
   --accent: #3b5bfd; --accent-ink: #ffffff; --soft: #eef1ff; --ok: #12805c; --warn: #b54708; --bad: #b42318;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
+    color-scheme: dark;
     --bg: #0e1116; --panel: #161b22; --ink: #e6e9ef; --muted: #8b94a5; --line: #262d38;
     --accent: #7c93ff; --accent-ink: #0e1116; --soft: #1c2440; --ok: #3ccf9b; --warn: #f1a54b; --bad: #f97066;
   }
 }
 :root[data-theme="dark"] {
+  color-scheme: dark;
   --bg: #0e1116; --panel: #161b22; --ink: #e6e9ef; --muted: #8b94a5; --line: #262d38;
   --accent: #7c93ff; --accent-ink: #0e1116; --soft: #1c2440; --ok: #3ccf9b; --warn: #f1a54b; --bad: #f97066;
 }
@@ -70,7 +73,7 @@ textarea.input { padding: 10px 12px; min-height: 96px; font-family: var(--mono);
 .err { color: var(--bad); font-size: 13px; margin: 4px 0 0; }
 .err:empty { display: none; }
 .check { display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; margin-top: 8px; }
-.check input { width: 22px; height: 22px; margin: 0; accent-color: var(--accent); }
+.check input { width: 22px; height: 22px; margin: 0; }
 .btn:disabled { opacity: .45; cursor: default; }
 .hint { font-size: 13px; color: var(--muted); margin: 4px 0 0; }
 .pair { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 0 12px; }
