@@ -38,7 +38,7 @@ import { ActiveCrypto } from "@activeledger/activecrypto";
 import { ActiveLogger, ActiveTiming } from "@activeledger/activelogger";
 import { ActiveDefinitions } from "@activeledger/activedefinitions";
 import { Home, leaderMarkHolds } from "./home";
-import { HybridApi, LedgerHybridRegistry, recordFailed } from "./hybridApi";
+import { HybridApi, LedgerHybridRegistry } from "./hybridApi";
 import { FeedClient, registerHybridRoutes } from "./hybridRoutes";
 import { startHybridP2P } from "./hybridP2P";
 import { TxCounters } from "./txcounters";
@@ -2490,28 +2490,6 @@ export class Host extends Home {
 
       // Switch on type of messages from processors
       switch (m.type) {
-        case "failed":
-          if (!pending) return; // Fail safe, May happen when process being closed
-          this.txCounters.note("failed");
-          // So if we send as resolve it should still work (Will it keep our error?)
-          pending.resolve({
-            status: 200,
-            data: m.data.entry
-              ? { ...pending.entry, ...m.data.entry }
-              : pending.entry,
-          });
-
-          this.spiFromOwnFailure(pending.entry);
-
-          // Keep it for hybrids when a supernode voted yes (build 40300)
-          recordFailed(
-            this.dbEventConnection,
-            this.dbConnection,
-            pending.entry,
-            ActiveOptions.get<number>("build", 0)
-          );
-
-          break;
         case "answered":
           pending?.resolve({ status: 200, data: { ...pending.entry } }, true);
           break;

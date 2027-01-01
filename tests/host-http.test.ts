@@ -1212,34 +1212,6 @@ describe("Host HTTP listener (Activeledger)", () => {
       }
     });
 
-    it("answers the client with the entry, merged with the processor's, when a tx failed", () => {
-      const entry = addPending("m-fail");
-      message(children[0], {
-        type: "failed",
-        data: {
-          umid: "m-fail",
-          nodes: { me: { vote: false, error: "nope" } },
-          entry: { $summary: { total: 1 } },
-        },
-      });
-      expect(resolved).to.have.length(1);
-      expect(resolved[0].r.status).to.equal(200);
-      expect(resolved[0].r.data.$summary).to.deep.equal({ total: 1 });
-      // The node votes were merged into the pending entry first
-      expect(entry.$nodes.me.error).to.equal("nope");
-    });
-
-    it("answers with the pending entry alone when a failure carries no entry", () => {
-      const entry = addPending("m-fail2");
-      message(children[0], { type: "failed", data: { umid: "m-fail2" } });
-      expect(resolved[0].r.data).to.equal(entry);
-    });
-
-    it("ignores a failure for a transaction it no longer holds", () => {
-      message(children[0], { type: "failed", data: { umid: "m-gone" } });
-      expect(resolved).to.have.length(0);
-    });
-
     it("answers with the outcome and checks for a history gap on commit", () => {
       addPending("m-commit");
       message(children[0], {

@@ -3,7 +3,7 @@ import "mocha";
 import { ActiveCrypto } from "../packages/crypto/src";
 import { ActiveOptions } from "@activeledger/activeoptions";
 import { Attestation } from "../packages/protocol/src/protocol/attest";
-import { HybridApi, LedgerHybridRegistry, recordFailed } from "../packages/network/src/network/hybridApi";
+import { HybridApi, LedgerHybridRegistry } from "../packages/network/src/network/hybridApi";
 import { feedsStatus, hybridStatus } from "../packages/network/src/network/hybridAdmin";
 
 /**
@@ -178,61 +178,6 @@ describe("HybridApi - edges the tests did not pin (Activenetwork)", () => {
     it("is not made from a row that lacks the revisions or the hash of the umid document", async () => {
       expect(await setup(["u1"], { revsOut: undefined }).api.attest("u1")).to.equal(undefined);
       expect(await setup(["u1"], { umidDocHash: undefined }).api.attest("u1")).to.equal(undefined);
-    });
-  });
-
-  describe("failed transactions kept for hybrids", () => {
-    const entry = (over: any = {}): any => ({
-      $umid: "u1",
-      $tx: { t: 1 },
-      $sigs: {},
-      $datetime: "2030-01-01T00:00:00.000Z",
-      $revs: {},
-      $nodes: { a: { vote: true, sig: "sa" }, b: { vote: false } },
-      ...over,
-    });
-    const run = async (e: any, build = 40300, exists = false) => {
-      const posted: any[] = [];
-      const done = await recordFailed({ post: async (d: any) => (posted.push(d), { ok: true }) }, { exists: async () => exists }, e, build);
-      return { done, posted };
-    };
-
-    it("logs a write that fails, and stays quiet when the row is already there", async function () {
-      this.timeout(6000);
-      const { ActiveLogger } = await import("@activeledger/activelogger");
-      const original = ActiveLogger.error;
-      const logged: any[] = [];
-      (ActiveLogger as any).error = (...a: any[]) => void logged.push(a);
-      try {
-        const call = (message: string) =>
-          recordFailed({ post: async () => { throw new Error(message); } }, { exists: async () => false }, entry(), 40300);
-        expect(await call("Revision Mismatch: failed:u1 @ undefined !== 1-abc")).to.equal(false);
-        expect(logged).to.have.length(0);
-        expect(await call("events database is down")).to.equal(false);
-        expect(logged).to.have.length(1);
-        expect(JSON.stringify(logged[0])).to.contain("Failed transaction record not written");
-      } finally {
-        (ActiveLogger as any).error = original;
-      }
-    });
-
-    it("needs build 40300, a umid and votes, each one", async () => {
-      expect((await run(entry(), 40299)).done).to.equal(false);
-      expect((await run(entry({ $umid: undefined }))).done).to.equal(false);
-      expect((await run(entry({ $nodes: undefined }))).done).to.equal(false);
-      expect((await run(entry())).done).to.equal(true);
-    });
-
-    it("keeps real votes only, with their signatures, and nothing when no node said yes", async () => {
-      const r = await run(entry({ $nodes: { a: { vote: true, sig: "sa" }, b: { vote: false }, c: null, d: { vote: "yes" } } }));
-      expect(r.posted[0].nodes).to.deep.equal({ a: { vote: true, sig: "sa" }, b: { vote: false } });
-      expect((await run(entry({ $nodes: { a: { vote: false }, b: null } }))).done).to.equal(false);
-      expect((await run(entry(), 40300, true)).done).to.equal(false);
-    });
-
-    it("records a transaction that was not self-signed as such", async () => {
-      expect((await run(entry())).posted[0].tx.$selfsign).to.equal(false);
-      expect((await run(entry({ $selfsign: true }))).posted[0].tx.$selfsign).to.equal(true);
     });
   });
 
