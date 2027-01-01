@@ -260,12 +260,90 @@ describe("Rejections", () => {
     expect(await listRejected(store)).to.deep.equal([]);
   });
 
-  it("keeps one record when the same one is told again", async () => {
-    await through(make(), [["u1", "state"]]);
-    now -= 30_000;
-    await through(make(), [["u1", "state"]]);
+  for (const c of ["contract", "state"]) {
+    it(`keeps one record and one count of a ${c} one, whatever time it is told with, also after a restart`, async () => {
+      let r = make();
+      await through(r, [["u1", c]]);
+      const lookups = asked.length;
+      const again = async (time: number) => {
+        r.heard(sources[0], { cursor: "cd-1", rejected: [{ umid: "u1", time, class: c }] });
+        now += 30_000;
+        await r.tick();
+      };
+      await again(now - 5000);
+      await r.stop();
+      r = make();
+      await r.load();
+      await again(now - 7000);
+      // Also when it is long forgotten in memory
+      now += 7_200_000;
+      await again(now - 9000);
+      expect(asked).to.have.length(lookups);
+      expect(await listRejected(store)).to.have.length(1);
+      expect(events).to.have.length(1);
+      expect(r.summary()[0]).to.deep.include({ notices: 1, checked: 1, waiting: 0, committed: { [c]: 1 } });
+      if (c === "state") expect((await store.events.get(`rejections-stream:${nodes[0].id},s1`)).count).to.equal(1);
+    });
+  }
+
+  it("does not count one again whose record has made room for later ones", async function () {
+    this.timeout(20_000);
+    const r = make();
+    await through(r, Array.from({ length: 25 }, (_, i) => [`u${i}`, "state"] as [string, string]));
+    now += 7_200_000;
+    await through(r, [["u12", "state"]]);
+    expect((await store.events.get(`rejections-stream:${nodes[0].id},s1`)).count).to.equal(25);
+    expect(r.summary()[0].committed).to.deep.equal({ state: 25 });
+    expect((await listRejected(store)).some((k) => k.umid === "u12")).to.equal(false);
+  });
+
+  it("finishes a record that was cut short, under its first name", async () => {
+    const r = make();
+    const post = store.events.post;
+    store.events.post = async () => ({ error: "busy" });
+    await through(r, [["u1", "contract"]]);
+    store.events.post = post;
+    expect(r.summary()[0]).to.deep.include({ checked: 0, waiting: 1, committed: {} });
+    now += 600_000;
+    await r.tick();
     expect(await listRejected(store)).to.have.length(1);
-    expect((await store.events.get(`rejections-stream:${nodes[0].id},s1`)).count).to.equal(1);
+    expect(r.summary()[0]).to.deep.include({ checked: 1, committed: { contract: 1 } });
+  });
+
+  it("asks once about one nobody committed, however often it is told again, also after a restart", async () => {
+    network = () => undefined;
+    let r = make();
+    await through(r, [["u1", "contract"]]);
+    const lookups = asked.length;
+    for (let i = 0; i < 5; i++) {
+      await r.stop();
+      r = make();
+      await r.load();
+      r.heard(sources[0], { cursor: `e${i}-1`, rejected: [{ umid: "u1", time: now - i, class: "contract" }] });
+      now += 30_000;
+      await r.tick();
+    }
+    expect(asked).to.have.length(lookups);
+    expect(r.summary()[0]).to.include({ notices: 1, checked: 1, waiting: 0 });
+    // Later it can have been sent again and committed
+    now += 3_600_000;
+    network = () => true;
+    await through(r, [["u1", "contract"]]);
+    expect(await listRejected(store)).to.have.length(1);
+  });
+
+  it("uses a notice's time only when it is near the clock here", async () => {
+    const r = make();
+    const told = now;
+    const times: [string, any, number][] = [
+      ["old", told - 86_400_000, told - 86_400_000], ["older", told - 86_400_001, told],
+      ["ahead", told + 300_000, told + 300_000], ["further", told + 300_001, told], ["text", "x", told], ["none", undefined, told],
+    ];
+    r.heard(sources[0], { cursor: "ab-9", rejected: times.map(([umid, time]) => ({ umid, time, class: "contract" })) });
+    now += 30_000;
+    for (let i = 0; i < times.length; i++) await r.tick();
+    const at = Object.fromEntries((await listRejected(store)).map((k) => [k.umid, Date.parse(k.at)]));
+    expect(at).to.deep.equal(Object.fromEntries(times.map(([umid, , expected]) => [umid, expected])));
   });
 
   it("holds so many to check and no more, the oldest given up", () => {

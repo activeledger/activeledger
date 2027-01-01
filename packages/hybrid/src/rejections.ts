@@ -39,11 +39,14 @@ import { docHash, quorum, reaches, VerifyContext } from "./verify";
  *
  * In the events database, none of it ever removed for its age:
  *  - `rejected:<ms>,<umid>,<supernode>`: one record
+ *  - `rejections-seen:<supernode>,<umid>`: names that record, so there is one
+ *    record and one count for the two whatever time a notice gives
  *  - `rejections-stream:<supernode>,<stream>`: which records are kept for a stream
  *  - `rejections-state`: the counts, the place in the feed and what is still to check
  */
 const PREFIX = "rejected:";
 const STREAM_PREFIX = "rejections-stream:";
+const SEEN_PREFIX = "rejections-seen:";
 const STATE_DOC = "rejections-state";
 
 /** Reasons kept in full; the others keep the first and last KEPT_ENDS per supernode and stream */
@@ -51,6 +54,11 @@ const KEPT_IN_FULL: readonly string[] = ["contract", "signature"];
 const KEPT_ENDS = 10;
 /** The most waiting to be checked; the oldest are given up past it */
 export const WAITING_MAX = 2000;
+/** One checked this recently is not taken again, for the last WAITING_MAX checked */
+const SETTLED_MS = 3_600_000;
+/** A notice's own time is used when it is this near to the clock here */
+const TIME_PAST_MS = 86_400_000;
+const TIME_AHEAD_MS = 300_000;
 /** The most read from one event; a supernode sends up to 500 */
 const EVENT_MAX = 1000;
 /** A source that did not answer is not asked again for this long */
@@ -146,6 +154,8 @@ const pad = (ms: number) => String(Math.max(0, Math.floor(ms))).padStart(13, "0"
 export class Rejections {
   private nodes: { [supernode: string]: NodeCounts } = {};
   private readonly waiting = new Map<string, Waiting>();
+  /** When the last ones were checked, by supernode and umid */
+  private readonly settled = new Map<string, number>();
   private readonly silent = new Map<string, number>();
   /** Supernodes last seen as behind, to say so once */
   private readonly behind = new Set<string>();
@@ -166,6 +176,7 @@ export class Rejections {
     if (!doc) return;
     this.nodes = doc.nodes ?? {};
     for (const w of doc.waiting ?? []) this.waiting.set(this.key(w), w);
+    for (const [key, at] of doc.settled ?? []) this.settled.set(key, at);
     for (const id of Object.keys(this.nodes)) if (this.isBehind(id)) this.behind.add(id);
   }
 
@@ -201,19 +212,20 @@ export class Rejections {
       counts ??= this.nodes[from.id] = { cursor: "", since: now, notices: 0, checked: 0, unchecked: 0, committed: {}, stateAt: [] };
       const entry: Waiting = {
         umid: n.umid,
-        time: Number.isFinite(n.time) && n.time > 0 && n.time <= 8.64e15 ? n.time : now,
+        time: n.time >= now - TIME_PAST_MS && n.time <= now + TIME_AHEAD_MS ? n.time : now,
         class: ActiveProtocol.REFUSAL_REASONS.find((r) => r === n.class) ?? "other",
         from: from.id,
         ...(node ? { node } : {}),
         due: now + (this.opts.delayMs ?? 30_000),
         attempts: 0,
       };
-      if (this.waiting.has(this.key(entry))) continue;
+      const key = this.key(entry);
+      if (this.waiting.has(key) || now - (this.settled.get(key) ?? -Infinity) < SETTLED_MS) continue;
       counts.notices++;
-      this.waiting.set(this.key(entry), entry);
+      this.waiting.set(key, entry);
       if (this.waiting.size > WAITING_MAX) {
-        const [key, oldest] = this.waiting.entries().next().value as [string, Waiting];
-        this.waiting.delete(key);
+        const [first, oldest] = this.waiting.entries().next().value as [string, Waiting];
+        this.waiting.delete(first);
         this.nodes[oldest.from].unchecked++;
       }
     }
@@ -239,12 +251,21 @@ export class Rejections {
       if (w.due > now) continue;
       let settled = false;
       try {
-        settled = await this.check(w);
+        // Kept before: not another one, and nobody is asked
+        if ((await this.read(this.seenId(w)))?.done) {
+          this.nodes[w.from].notices--;
+          this.nodes[w.from].checked--;
+          settled = true;
+        } else settled = await this.check(w);
       } finally {
         // It can have been given up for a newer one while it was checked
         const held = this.waiting.delete(key);
-        if (settled) this.nodes[w.from].checked++;
-        else if (held) {
+        if (settled) {
+          this.nodes[w.from].checked++;
+          this.settled.delete(key);
+          this.settled.set(key, this.now());
+          if (this.settled.size > WAITING_MAX) this.settled.delete(this.settled.keys().next().value as string);
+        } else if (held) {
           w.attempts++;
           w.due = this.now() + Math.min((this.opts.delayMs ?? 30_000) * 2 ** w.attempts, RETRY_MAX_MS);
           this.waiting.set(key, w);
@@ -316,7 +337,15 @@ export class Rejections {
   }
 
   private async keep(w: Waiting, attestations: ActiveDefinitions.ICommitAttestation[], umidDoc: any): Promise<void> {
-    const _id = `${PREFIX}${pad(w.time)},${w.umid},${w.from}`;
+    // The first to get here names the record; one cut short goes on with that name
+    const { events } = this.opts.store;
+    const seenId = this.seenId(w);
+    if (!(await this.read(seenId))) {
+      const seen = { _id: seenId, record: `${PREFIX}${pad(w.time)},${w.umid},${w.from}`, done: false };
+      await confirmWrite(() => events.put(seen), { what: `Record ${seenId}` });
+    }
+    const seen = await this.read(seenId);
+    const _id: string = seen.record;
     const inFull = KEPT_IN_FULL.includes(w.class);
     const $revs = umidDoc.umid?.$revs;
     const stream = inFull ? undefined : Object.keys($revs?.$i ?? {})[0] ?? Object.keys($revs?.$o ?? {})[0] ?? "none";
@@ -331,11 +360,11 @@ export class Rejections {
       attestations,
       umidDoc,
     };
-    // Written before it is counted, and the same id again after a restart
     if (!(await this.read(_id))) {
-      await confirmWrite(() => this.opts.store.events.post({ _id, ...record }), { what: `Record ${_id}` });
+      await confirmWrite(() => events.post({ _id, ...record }), { what: `Record ${_id}` });
     }
     if (stream !== undefined) await this.keepEnds(w.from, stream, _id);
+    await confirmWrite(() => events.put({ ...seen, done: true }), { what: `Record ${seenId}` });
 
     const counts = this.nodes[w.from];
     counts.committed[w.class] = (counts.committed[w.class] ?? 0) + 1;
@@ -410,6 +439,10 @@ export class Rejections {
     return `${w.from},${w.umid}`;
   }
 
+  private seenId(w: Waiting): string {
+    return `${SEEN_PREFIX}${this.key(w)}`;
+  }
+
   private async read(id: string): Promise<any | undefined> {
     const doc = await this.opts.store.events.get(id);
     return doc?._id === id ? doc : undefined;
@@ -421,7 +454,13 @@ export class Rejections {
     this.savedAt = this.now();
     try {
       const _rev = (await this.read(STATE_DOC))?._rev;
-      const doc = { _id: STATE_DOC, ...(_rev ? { _rev } : {}), nodes: this.nodes, waiting: [...this.waiting.values()] };
+      const doc = {
+        _id: STATE_DOC,
+        ...(_rev ? { _rev } : {}),
+        nodes: this.nodes,
+        waiting: [...this.waiting.values()],
+        settled: [...this.settled],
+      };
       await confirmWrite(() => this.opts.store.events.put(doc), { what: "Counts of refused transactions" });
     } catch (e) {
       this.changed = true;
