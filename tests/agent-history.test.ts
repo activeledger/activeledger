@@ -26,6 +26,8 @@ const status = (now: number, counts: Record<number, any> = {}, over: any = {}) =
   ...over,
 });
 
+/** Those started and not stopped: their timers are real, and would go off about a minute later, in another file's test */
+const started: History[] = [];
 const make = (file = path.join(tmp(), HISTORY_FILE)) => {
   const w = {
     now: T0,
@@ -38,6 +40,7 @@ const make = (file = path.join(tmp(), HISTORY_FILE)) => {
     open: () => {
       const get = (v: () => any) => ({ get: async () => { const x = v(); if (!x) throw new Error("down"); return x; } });
       w.history = new History(file, { node: get(() => w.status), store: { get: async () => w.slow ?? w.store }, resources: async () => { if (!w.host) throw new Error("no"); return w.host; } } as any, () => w.now);
+      started.push(w.history);
       w.history.start();
     },
     /** Goes on by a minute and takes its reading */
@@ -58,7 +61,10 @@ const said: string[] = [];
 describe("Node agent, readings for the graphs", () => {
   const error = console.error;
   beforeEach(() => { said.length = 0; console.error = (m: any) => void said.push(String(m)); });
-  afterEach(() => { console.error = error; });
+  afterEach(() => {
+    for (const h of started.splice(0)) h.stop();
+    console.error = error;
+  });
 
   it("reads everything the graphs show, and has nothing for the minutes before", async () => {
     const w = make();

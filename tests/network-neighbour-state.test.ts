@@ -13,9 +13,15 @@ import { endP2PClient } from "./helpers/end-p2p-client";
 
 describe("Neighbour state and reason", () => {
   let savedP2p: any;
+  const ring: any = {};
   before(() => {
     savedP2p = ActiveOptions.get("p2pStream", undefined);
     ActiveOptions.set("p2pStream", false);
+  });
+  beforeEach(() => Object.assign(ring, { left: Home.left, right: Home.right }));
+  afterEach(() => {
+    Home.left = ring.left;
+    Home.right = ring.right;
   });
   after(() => ActiveOptions.set("p2pStream", savedP2p));
 
@@ -215,6 +221,8 @@ describe("Neighbour state and reason", () => {
     beforeEach(() => {
       looked = [];
       real = Maintain.checkNeighbour;
+      Home.left = { reference: "L" } as any;
+      Home.right = { reference: "R" } as any;
       Maintain.checkNeighbour = ((n: any) => looked.push(n.reference)) as any;
     });
     afterEach(() => {

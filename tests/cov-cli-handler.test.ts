@@ -967,7 +967,14 @@ describe("CLIHandler (in-process)", () => {
       let extended: number;
       let extendResult: Promise<any>;
       let database: Promise<void>;
+      let failing: Promise<void> | undefined;
+      // Before the stubs are taken back: a start that is still failing when its test ends (on an error from elsewhere,
+      // say) would otherwise reach the real process.exit and end the whole run with no summary
+      afterEach(() => failing);
       beforeEach(() => {
+        failing = undefined;
+        const databaseFailed = C.databaseFailed;
+        patch(C, "databaseFailed", (e: Error) => (failing = databaseFailed.call(CLIHandler, e)));
         database = Promise.resolve();
         patch(ActiveDataStore.prototype, "whenReady", () => database);
         timers = [];
