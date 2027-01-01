@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [5.28.0] - 2027-01-01
+
 ### Changed
 - **On a phone, the dashboard's bar has four buttons: Status, Graphs, Live and Menu.** **Menu** opens from the right with
   Explorer, Network, Updates and Owners, the theme and **Sign out**, in place of the ⋮ menu. It shows how many
