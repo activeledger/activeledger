@@ -896,7 +896,7 @@ export class CLIHandler {
             finish();
           } else if (Date.now() - waitingSince > CLIHandler.QUORUM_WAIT_MS) {
             ActiveLogger.warn(
-              `Ready with ${quorum.home} of ${quorum.configured} nodes home, ${quorum.needed} are needed for consensus. Transactions will wait until more neighbours are found.`
+              `Ready with ${quorum.home} of ${quorum.configured} nodes home, ${quorum.needed} are needed for consensus. Until more are found, transactions that need consensus fail or are refused.`
             );
             finish();
           }

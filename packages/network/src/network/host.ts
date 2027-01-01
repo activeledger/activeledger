@@ -1789,6 +1789,9 @@ export class Host extends Home {
     // A neighbour lost a frame it had accepted: what we sent it is not delivered
     Neighbour.onDropped = (reference) => this.peerDropped(reference);
 
+    // The P2P connection to a neighbour closed: is it still up?
+    Neighbour.onClosed = (neighbour) => this.peerClosed(neighbour);
+
     // A neighbour just became home: send it the transactions still in flight
     Neighbour.onHome = (reference) => this.peerHome(reference);
 
@@ -3091,6 +3094,16 @@ export class Host extends Home {
       this.armResend(umid, attempt + 1);
     }, Host.resendMs() * 2 ** attempt);
     timer.unref?.();
+  }
+
+  /**
+   * The P2P connection to a neighbour closed: ask it whether it is still up. Not
+   * this node itself, nor a neighbour object that a reload made and did not keep.
+   */
+  private peerClosed(neighbour: Neighbour): void {
+    const { reference } = neighbour;
+    if (reference === this.reference || this.neighbourhood.get(reference) !== neighbour) return;
+    neighbour.checkStillHome();
   }
 
   /**

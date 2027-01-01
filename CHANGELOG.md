@@ -16,13 +16,19 @@
   and Settings from the start. The roles of owners there already do not change. A config change still needs the owner's
   passkey pinned in `config-policy.json` on the host, and a person there to apply it.
 - **The dashboard's claim code is shown as it is typed, and can be entered in lower case and without its dashes.**
-- **The dashboard's Status says when a node is marked home but this node has no P2P connection to it.** The state in the
-  header and the **Nodes home** tile are then amber, and the sentence no longer says that there are enough nodes for
-  consensus.
+- **The dashboard's Status says when a node is home but this node has no P2P connection to it.** The state in the header
+  and the **Nodes home** tile are then amber: that node is sent transactions over HTTP, and may not accept P2P
+  connections.
 
 ### Fixed
 - **A node replaces a worker process, and reloads its workers' configuration, while other nodes are down.** Its workers
   are sent plain values about its neighbours, with either value of `ipcSerialization`.
+- **A node that stops is noticed on a quiet network.** The others showed it as home, and counted it for consensus, until
+  the next transaction was sent to it. When the P2P connection to a node closes, and after each reconnect that fails, it
+  is now asked for its status over HTTP, and marked unavailable if it does not answer. A node that lost only its P2P
+  connection stays home. With `p2pStream` off it is as before.
+- **The dashboard and the log no longer say that transactions wait when too few nodes are home.** Those that need
+  consensus fail or are refused.
 - **The dashboard's approval dialog keeps its title, status, errors and buttons in view on a phone.** Only its details
   scroll.
 - **The dashboard's messages appear where they are seen**: a new invite code, the results of changes to owners, nodes and

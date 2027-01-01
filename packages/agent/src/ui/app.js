@@ -232,13 +232,13 @@ const fieldText = (v) => {
 /** When the node's status was last read, and what it said */
 let statusAt = 0;
 let statusText = "";
-/** The status line and the header's tag, on every tab. Green only when the node is stable, has enough nodes home, and is connected to those */
+/** The status line and the header's tag, on every tab. Green only when the node is stable, has enough nodes home, and has a P2P connection to those */
 const renderHeader = (s) => {
   if (typeof s?.up !== "boolean") return showStale();
   statusAt = Date.now();
   statusText = s.sentence || "No status.";
   $("sentence").textContent = statusText;
-  // Marked home, with no P2P connection: the count of nodes home may be too high
+  // Home, with no P2P connection: reached over HTTP only, so its P2P port may be closed
   const sure = s.quorum?.reached !== false && !s.homeUnconnected;
   $("sentence").className = `strip ${!s.up ? "bad" : sure ? "" : "warn"}`;
   $("pill").textContent = s.up ? `Up · ${s.statusName}` : "Down";

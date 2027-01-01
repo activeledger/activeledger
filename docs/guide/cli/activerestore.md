@@ -120,7 +120,7 @@ On a node that prunes its list, leave it off: the entries would come back, and s
 When many entries are added:
 
 - a program that follows the list, and the dashboard's Live tab, see them all as new entries;
-- a neighbour that catches up from this node reads through them, and fetches only transactions it does not hold;
+- a neighbour that catches up from this node reads through them, and fetches the transactions it does not hold, however old they are. So an old transaction that a neighbour never received reaches it now. `--dry-run` gives the number that would be listed;
 - hybrids that follow this node get new transactions late. The node does not send them the added entries, but waits until one is 2 minutes old before it passes it, and passes about 1,000 each time it looks, twice a second at most. So the delay is at least 2 minutes and grows with the number of entries added;
 - those hybrids show as behind until they get the next transaction after the added entries. With `maxLagSeconds` set, a hybrid's `/health` answers 503 once it is further behind than that, and a hybrid restarted meanwhile stays at `catching up` until that transaction. Run it at a quiet time if hybrids follow the node, and send a transaction afterwards;
 - `prune --include-umids` counts their age from when they were added.
