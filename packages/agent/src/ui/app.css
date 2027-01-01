@@ -195,7 +195,7 @@ table.early td { white-space: normal; }
   #audit td:nth-child(1) { grid-area: 3 / 2; color: var(--muted); font-size: 13px; text-align: right; }
   #audit td[colspan]:nth-child(n) { grid-area: 1 / 1 / auto / -1; text-align: left; font-size: inherit; }
 }
-/* Views: in the header row on wide screens, along the bottom below 900 px */
+/* Views: in the header row on wide screens, along the bottom below 900 px, and on a phone on its side */
 .tabs { display: flex; gap: 2px; margin-left: 8px; }
 .tabs[hidden], .tabs button[hidden] { display: none; }
 .tabs button { border: 0; background: none; min-height: 44px; min-width: 64px; padding: 0 14px; border-radius: 10px; cursor: pointer; color: var(--muted); display: inline-flex; align-items: center; gap: 8px; }
@@ -265,14 +265,14 @@ dialog::backdrop { background: #0007; }
 .drawer .bar { flex-wrap: nowrap; align-items: flex-start; position: sticky; top: 0; z-index: 1; background: var(--panel); margin: 0; padding: calc(14px + env(safe-area-inset-top)) 0 12px; }
 .drawer .bar h2 { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 16px; padding-top: 10px; }
 .drawer .bar .grow { display: none; }
-@media (max-width: 900px) {
+@media (max-width: 900px), (max-width: 960px) and (max-height: 500px) {
   html { scroll-padding-bottom: 80px; }
   header { gap: 8px; }
   .tabs { position: fixed; top: auto; bottom: 0; left: 0; right: 0; margin: 0; gap: 0; background: var(--panel); border-top: 1px solid var(--line); justify-content: space-around; padding: 4px 4px calc(4px + env(safe-area-inset-bottom)); z-index: 6; }
   .tabs button { flex-direction: column; gap: 0; font-size: 12px; min-width: 0; flex: 1 1 0; padding: 4px 0; }
   /* Marked by its background: bold would run into the words beside it */
   .tabs button[aria-current] { font-weight: 400; }
-  .tabs .ico { font-size: 18px; }
+  .tabs .ico { display: inline; font-size: 18px; }
   .tabs button { position: relative; }
   /* Beside the icon where there is room, and never over the next tab */
   .badge { position: absolute; z-index: 1; top: 1px; right: max(1px, calc(50% - 26px)); min-width: 17px; padding: 0 4px; font-size: 11px; line-height: 17px; }
@@ -292,7 +292,7 @@ html:has(#nav-drawer[open]) { overflow: hidden; }
 .nav-own p { margin: 0; overflow-wrap: anywhere; }
 .nav-own .seg { display: flex; }
 .nav-own .seg button { flex: 1; }
-@media (max-width: 700px), (max-width: 900px) and (max-height: 500px) {
+@media (max-width: 700px), (max-width: 960px) and (max-height: 500px) {
   .tabs .in-menu, .tabs:not([hidden]) ~ .menu-wrap { display: none; }
   .tabs #nav-menu { display: inline-flex; }
 }

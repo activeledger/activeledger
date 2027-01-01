@@ -468,7 +468,9 @@ describe("Dashboard layout and messages", () => {
       expect(html).to.match(/<button [^>]*id="nav-close">Close</);
       const phoneCss = css.slice(css.indexOf("/* The menu of a phone"));
       expect(css).to.match(/\.tabs #nav-menu, \.tabs #network-count \{ display: none; \}/);
-      expect(phoneCss).to.match(/@media \(max-width: 700px\), \(max-width: 900px\) and \(max-height: 500px\) \{\s*\.tabs \.in-menu, \.tabs:not\(\[hidden\]\) ~ \.menu-wrap \{ display: none; \}/);
+      expect(phoneCss).to.match(/@media \(max-width: 700px\), \(max-width: 960px\) and \(max-height: 500px\) \{\s*\.tabs \.in-menu, \.tabs:not\(\[hidden\]\) ~ \.menu-wrap \{ display: none; \}/);
+      // A phone on its side has the bar along the bottom too, up to the same width
+      expect(css).to.match(/@media \(max-width: 900px\), \(max-width: 960px\) and \(max-height: 500px\) \{\s*html \{ scroll-padding-bottom: 80px; \}/);
       expect(css).to.match(/html:has\(#nav-drawer\[open\]\) \{ overflow: hidden; \}/).and.match(/\.nav-views button \{[^}]*min-height: 48px/);
       expect(css).to.match(/\.nav-drawer \{[^}]*env\(safe-area-inset-right\)/);
     });
@@ -482,6 +484,18 @@ describe("Dashboard layout and messages", () => {
       p.$("nav-close").fire("click");
       p.settle();
       expect([p.$("nav-drawer").open, p.$("nav-menu").attrs["aria-expanded"], p.doc.activeElement.id]).to.deep.equal([false, "false", "nav-menu"]);
+      expect({ tabs: p.ids("tabs"), menu: p.ids("menu") }).to.deep.equal(p.before);
+    });
+
+    it("keeps what it holds when it is opened again before the browser says that it closed", () => {
+      const p = phone();
+      p.$("nav-menu").fire("click");
+      p.$("nav-close").fire("click");
+      p.$("nav-menu").fire("click");
+      p.settle();
+      expect([p.ids("nav-views").length, p.ids("menu").length, p.$("nav-menu").attrs["aria-expanded"]]).to.deep.equal([4, 0, "true"]);
+      p.$("nav-close").fire("click");
+      p.settle();
       expect({ tabs: p.ids("tabs"), menu: p.ids("menu") }).to.deep.equal(p.before);
     });
 

@@ -109,6 +109,8 @@ $("nav-menu").addEventListener("click", () => {
 });
 // However it was closed: Close, a press beside it, Escape, a view chosen, the end of the session
 $("nav-drawer").addEventListener("close", () => {
+  // Opened again before this was told
+  if ($("nav-drawer").open) return;
   $("nav-menu").before(...inMenu);
   $("menu").append(...$("nav-own").children);
   $("nav-menu").setAttribute("aria-expanded", "false");
