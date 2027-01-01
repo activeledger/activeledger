@@ -45,6 +45,10 @@ A transaction is counted once, when its result on this node is known. For an `$i
 
 *From the release after 5.25.0.* How the node and its machine did over the last hour, or the last 24 hours.
 
+![The Graphs tab over 24 hours, dark theme, with test data](../assets/dashboard/graphs-desktop-dark.png)
+
+*The last 24 hours, 15 minutes to a point. The shaded part is a time with no reading. The numbers are test data.*
+
 | Graph | What it shows |
 |---|---|
 | Transactions committed | What this node committed, by the minute |

@@ -170,6 +170,8 @@ last 24 hours, a log summary, a live feed of transactions and a read-only browse
 on a desktop, a tablet or a phone. A second program, `activeupdate` (`@activeledger/activeupdate`), installs engine and
 agent updates that the owners approve in the page.
 
+![The node dashboard's Graphs page over 24 hours, with test data](https://raw.githubusercontent.com/activeledger/activeledger/master/docs/guide/assets/dashboard/graphs-desktop-dark.png)
+
 - **Off by default.** Nothing runs until you set `dashboard.enabled` in the node's config and start the agent.
 - **Owner-signed.** Owners sign in with a passkey (face, fingerprint or device code), or a key kept in the browser.
   The first owner claims the node with a one-time code; more owners join by an invite link, with roles such as view

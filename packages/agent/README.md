@@ -23,6 +23,8 @@ is healthy, what it is doing and what it holds, without a shell on the host.
   ([`@activeledger/activeupdate`](https://www.npmjs.com/package/@activeledger/activeupdate)) is installed.
 - **Owners**: the owners with their roles, passkeys and invites, and the audit log.
 
+![The Graphs page over 24 hours, with test data](https://raw.githubusercontent.com/activeledger/activeledger/master/docs/guide/assets/dashboard/graphs-desktop-dark.png)
+
 ## Why it is a separate program
 
 The node holds the key that makes it a member of its network. A page anyone can open in a browser should not sit in
