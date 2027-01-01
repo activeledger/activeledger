@@ -90,6 +90,36 @@ describe("FeedManager", () => {
     expect(told).to.deep.equal([["a", "a-3"]]);
   });
 
+  it("connects to the same supernode again, straight away, when there is room for more it adopted", async () => {
+    const told: any[] = [];
+    const waits: number[] = [];
+    const places: string[] = [];
+    let again: () => void = () => undefined;
+    const up = (id: string): any => ({
+      id,
+      feed: async (_c: string, _i: any, signal: AbortSignal, _b: any, _r: any, adopted: any) => {
+        adopted.heard({ from: adopted.from });
+        await new Promise<void>((r) => signal.addEventListener("abort", () => r(), { once: true }));
+      },
+    });
+    const { m, st } = make([up("a"), up("b")], {
+      adopted: {
+        follow: (id: string, cursor: string, reopen: () => void) => ((again = reopen), places.push(`${id} ${cursor}`), `${id}-${places.length}`),
+        heard: (u: any, e: any) => told.push([u.id, e.from]),
+      },
+      sleep: async (ms: number) => (waits.push(ms), noSleep()),
+    });
+    m.start("umid:5,u5");
+    await until(() => told.length === 1);
+    again();
+    await until(() => told.length === 2);
+    await m.stop();
+    expect(told).to.deep.equal([["a", "a-1"], ["a", "a-2"]]);
+    expect(places).to.deep.equal(["a umid:5,u5", "a umid:5,u5"]);
+    expect(waits[0]).to.equal(1000);
+    expect(st.cursor).to.equal("umid:5,u5");
+  });
+
   describe("items dropped for a transient reason", () => {
     const dropped = (umid: string, retry = true): any => ({
       umid, action: "dropped", vote: "no", warnings: [], reasons: ["streams not available"], retry,

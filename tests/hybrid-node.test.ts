@@ -191,6 +191,27 @@ describe("HybridNode", () => {
     expect(progress.length).to.be.greaterThan(0);
   });
 
+  it("shows what its supernode adopted in /health, and carries on from the same place after a restart", async () => {
+    const given: any[] = [];
+    const up = upstream();
+    const feed = up.feed;
+    up.feed = async (cursor: string, onItem: any, signal: AbortSignal, onBeat: any, _rejected: any, adopted: any) => {
+      given.push(adopted.from);
+      adopted.heard({ cursor: "umid:3000,u1", adopted: ["u1"] });
+      return feed(cursor, onItem, signal, onBeat);
+    };
+    const n = make(up);
+    await n.start();
+    const { status, body } = await get(n.port!, "/health");
+    expect(status).to.equal(200);
+    expect(body.adopted).to.deep.include({ waiting: 1, more: false, applied: 0, unresolved: 0 });
+    await n.stop();
+    const m = make(up);
+    await m.start();
+    expect(given[given.length - 1]).to.equal("umid:3000,u1");
+    expect((await get(m.port!, "/health")).body.adopted.waiting).to.equal(1);
+  });
+
   it("takes what its supernode refused, shows the counts in /health and lists it with the divergences", async () => {
     const given: any[] = [];
     const up = upstream();

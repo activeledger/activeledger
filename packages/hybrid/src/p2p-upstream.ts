@@ -24,7 +24,7 @@
 import { ActiveDefinitions } from "@activeledger/activedefinitions";
 import { P2PClient, P2PConnection } from "@activeledger/activep2p";
 import { HybridIdentity, UpstreamError } from "./http-upstream";
-import { IBootstrap, RejectedFeed, Upstream } from "./upstream";
+import { IBootstrap, SideFeed, Upstream } from "./upstream";
 import { nodeKeys } from "./verify";
 
 export interface P2PUpstreamOptions {
@@ -282,7 +282,8 @@ export class P2PUpstream implements Upstream {
     onItem: (cursor: string, item: ActiveDefinitions.IFeedItem) => Promise<void>,
     signal: AbortSignal,
     onHeartbeat?: (head: string, time: number, minVersion?: string, build?: unknown) => void,
-    rejected?: RejectedFeed
+    rejected?: SideFeed,
+    adopted?: SideFeed
   ): Promise<void> {
     if (signal.aborted) return;
     if (!this.verified) {
@@ -348,13 +349,15 @@ export class P2PUpstream implements Upstream {
             return queue(() => onItem(m.cursor, m.item));
           case "rejected":
             return rejected?.heard(m);
+          case "adopted":
+            return adopted?.heard(m);
           case "error":
             return fail(String(m.error), m.error === NOT_AUTHORISED ? "refused" : "http");
           // Other types are reserved and skipped
         }
       });
 
-      this.request(c, "feed", { from: cursor, ...(rejected ? { rejected: rejected.from } : {}) }).then(
+      this.request(c, "feed", { from: cursor, ...(rejected ? { rejected: rejected.from } : {}), ...(adopted ? { adopted: adopted.from } : {}) }).then(
         (r) => r?.ok === true || fail("malformed response", "protocol"),
         (e) => finish(e)
       );

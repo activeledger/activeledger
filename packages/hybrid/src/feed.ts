@@ -24,6 +24,7 @@
 import { ActiveLogger } from "@activeledger/activelogger";
 import { ActiveDefinitions } from "@activeledger/activedefinitions";
 import { UpstreamError } from "./http-upstream";
+import { Adopted } from "./adopted";
 import { Rejections } from "./rejections";
 import { ApplyOutcome, NodeState } from "./types";
 import { Upstream } from "./upstream";
@@ -63,6 +64,8 @@ export interface FeedManagerOptions {
   onBuild?: (build: unknown) => void;
   /** Takes what the followed supernode refused, apart from the items */
   rejections?: Pick<Rejections, "cursor" | "heard">;
+  /** Takes what the followed supernode took from other nodes, apart from the items */
+  adopted?: Pick<Adopted, "follow" | "heard">;
 }
 
 const defaultSleep = (ms: number, signal: AbortSignal) =>
@@ -185,7 +188,7 @@ export class FeedManager {
     const sleep = this.options.sleep ?? defaultSleep;
     const { min, max } = this.options.backoffMs ?? { min: 1000, max: 30000 };
     let wait = min;
-    const { rejections } = this.options;
+    const { rejections, adopted } = this.options;
 
     while (!signal.aborted) {
       if (this.options.state.reason === "outdated") {
@@ -205,6 +208,8 @@ export class FeedManager {
       let progressed = false;
       for (const upstream of this.options.upstreams) {
         if (signal.aborted) return;
+        // To ask the same supernode for more of what it adopted
+        const again = new AbortController();
         try {
           await upstream.feed(
             this.cursor,
@@ -220,17 +225,22 @@ export class FeedManager {
               this.hold(item, upstream, outcome, 1);
               if (atOrPast(cursor, this.headSeen)) this.options.state.headConfirmedAt = this.now();
             },
-            signal,
+            AbortSignal.any([signal, again.signal]),
             (head, _time, minVersion, build) => {
               this.mark(upstream, true);
               this.confirm(head);
               if (minVersion) this.options.onMinVersion?.(minVersion);
               this.options.onBuild?.(build);
             },
-            rejections && { from: rejections.cursor(upstream.id), heard: (event) => rejections.heard(upstream, event) }
+            rejections && { from: rejections.cursor(upstream.id), heard: (event) => rejections.heard(upstream, event) },
+            adopted && {
+              from: adopted.follow(upstream.id, this.cursor, () => again.abort()),
+              heard: (event) => adopted.heard(upstream, event),
+            }
           );
           if (signal.aborted) return;
           this.mark(upstream, true);
+          if (again.signal.aborted) progressed = true;
           // The upstream ended the stream cleanly: go round again from here
           break;
         } catch (e) {

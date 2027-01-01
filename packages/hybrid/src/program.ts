@@ -63,7 +63,7 @@ export const hybridProgram = (version: string): Cli.CliProgram => ({
     { name: "update", usage: "--endpoint ...", description: "Change the advertised endpoints" },
     { name: "retire", description: "Retire this registration (asks for --yes)" },
     { name: "peers", description: "Known hybrid peers" },
-    { name: "divergences", usage: "[--since <time>] [--umid <umid>]", description: "List local divergence records, and what a supernode refused and the network committed" },
+    { name: "divergences", usage: "[--since <time>] [--umid <umid>]", description: "List local divergence records, what a supernode refused and the network committed, and what it adopted and nobody confirmed" },
     { name: "prune", usage: "[--dry-run]", description: "Run the pruner now" },
     { name: "token", description: "Print a new random bearer token for the config" },
     { name: "pin", description: "Print the hash of the upstream's setup, to put in the config as pin.neighbourhoodSha256 once checked out of band" },

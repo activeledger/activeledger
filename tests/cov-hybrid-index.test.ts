@@ -139,6 +139,12 @@ describe("activehybrid command line (cov)", function () {
       expect(await run(["status"])).to.equal(0);
       expect(out[0].split("\n")[1]).to.equal("h:1:http: refused 4 (2 an hour), checked 3; rejected but committed: signature 1 (look at these)");
     });
+    it("says what the supernode adopted and is not applied here yet", async () => {
+      const adopted = { waiting: 3, oldestSeconds: 12, more: false, applied: 1, held: 0, unresolved: 0 };
+      reply(200, { ready: true, lagSeconds: 1, cursor: "c", adopted });
+      expect(await run(["status"])).to.equal(0);
+      expect(out[0].split("\n")[1]).to.equal("adopted by the supernode: 3 waiting (the oldest 12s)");
+    });
     it("sends the configured token", async () => {
       writeConfig({ token: "tok" });
       await run(["status"]);
@@ -182,6 +188,11 @@ describe("activehybrid command line (cov)", function () {
       await run(["divergences", "--umid", "u1"]);
       expect(out).to.deep.equal(["2026-01-01T00:00:00Z  rejected-but-committed  u1  contract  h:1:http"]);
       expect(seen[0].url).to.equal("/divergences?umid=u1");
+    });
+    it("says why an adopted transaction was given up", async () => {
+      reply(200, [{ at: "2026-01-01T00:00:00Z", kind: "adopted-unresolved", umid: "u1", reason: "no other supernode attests it", supernode: "h:1:http" }]);
+      await run(["divergences"]);
+      expect(out).to.deep.equal(["2026-01-01T00:00:00Z  adopted-unresolved  u1  no other supernode attests it  h:1:http"]);
     });
     it("says so when there are none, and passes --since along encoded", async () => {
       reply(200, []);
