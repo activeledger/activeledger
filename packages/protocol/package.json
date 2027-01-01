@@ -1,6 +1,6 @@
 {
   "name": "@activeledger/activeprotocol",
-  "version": "5.27.0",
+  "version": "5.28.0",
   "engines": {
     "node": ">=24.0.0"
   },
@@ -42,14 +42,14 @@
   "jsnext:main": "./es/index.js",
   "module": "./es/index.js",
   "dependencies": {
-    "@activeledger/activecontracts": "5.27.0",
-    "@activeledger/activecrypto": "5.27.0",
-    "@activeledger/activedefinitions": "5.27.0",
-    "@activeledger/activelogger": "5.27.0",
-    "@activeledger/activeoptions": "5.27.0",
-    "@activeledger/activequery": "5.27.0",
-    "@activeledger/activetoolkits": "5.27.0",
-    "@activeledger/activeutilities": "5.27.0",
+    "@activeledger/activecontracts": "5.28.0",
+    "@activeledger/activecrypto": "5.28.0",
+    "@activeledger/activedefinitions": "5.28.0",
+    "@activeledger/activelogger": "5.28.0",
+    "@activeledger/activeoptions": "5.28.0",
+    "@activeledger/activequery": "5.28.0",
+    "@activeledger/activetoolkits": "5.28.0",
+    "@activeledger/activeutilities": "5.28.0",
     "@types/node": "24.19.5",
     "typescript": "7.0.2"
   }
