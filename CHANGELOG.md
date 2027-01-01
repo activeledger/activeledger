@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [5.27.0] - 2027-01-01
+
 ### Changed
 - **The guide page "Neighbours and settings" is now "Nodes and settings"**, as the dashboard has it. The guide, the
   installer, the setup wizard and the messages of `activeledger config` say *node* there too. The page's address is the same.
