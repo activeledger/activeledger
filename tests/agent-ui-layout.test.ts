@@ -186,7 +186,7 @@ describe("Dashboard layout and messages", () => {
     });
   });
 
-  it("looks like the setup wizard, which has its own copy of the styles they share", () => {
+  it("looks like the setup wizard, which has its own copy of the styles they share", async () => {
     const wizard = fs.readFileSync(path.join(__dirname, "../docs/guide/dashboard/wizard/index.html"), "utf8");
     const rule = (text: string, selector: string) => text.split("\n").find((l) => l.startsWith(`${selector} {`))?.replace(/^.*?\{/, "").split(";").map((d) => d.trim());
     const same = ['.seg', '.seg button', '.seg button[aria-pressed="true"]', ".btn", ".btn.ghost", ".btn.wide", ".strip", ".strip.bad", ".strip.warn", ".card h2", ".field", ".check input", "main"];
@@ -195,6 +195,9 @@ describe("Dashboard layout and messages", () => {
     for (const size of ["width: 20px", "height: 20px"]) for (const text of [css, wizard]) expect(rule(text, ".check input")).to.include(size);
     const colours = (text: string) => [...text.matchAll(/--(bg|panel|ink|muted|line|accent|accent-ink|soft|ok|warn|bad): (#\w+)/g)].map((m) => m[0]);
     expect(colours(wizard)).to.have.length(33).and.to.deep.equal(colours(css));
+    const { withShared } = await import(path.join(__dirname, "../scripts/sync-wizard-css.mjs"));
+    expect(wizard === withShared(css, wizard), "run npm run styles:sync").to.equal(true);
+    expect(() => withShared(css, "no lines")).to.throw(/SHARED-BEGIN/);
   });
 
   it("links to guide pages that the guide has", () => {

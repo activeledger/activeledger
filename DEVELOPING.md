@@ -43,6 +43,16 @@ npm run readme:sync
 
 The unit suite fails if `packages/activeledger/README.md` is out of date, and if any package README has a relative link or image (they would be broken on npm).
 
+## Shared styles
+
+The dashboard and the setup wizard share their colours and common controls. The wizard is one page that also works offline from a release, so it has its own copy of them. Change them in `packages/agent/src/ui/app.css`, between its `SHARED-BEGIN` and `SHARED-END` lines, then run:
+
+```bash
+npm run styles:sync
+```
+
+The unit suite fails if the wizard's copy is out of date.
+
 ## Testing
 
 Two separate test suites, deliberately decoupled so the fast one stays fast:
