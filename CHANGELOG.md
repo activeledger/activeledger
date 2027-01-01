@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+- **A failed transaction never changes the streams a hybrid holds at the same or a later revision number.**
+- **A hybrid judges a transaction on the votes whose signature verifies.** Consensus and a valid attestation are required
+  as before.
+
 ## [5.28.0] - 2027-01-01
 
 ### Changed

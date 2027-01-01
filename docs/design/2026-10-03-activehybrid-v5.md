@@ -246,11 +246,13 @@ A hybrid re-executes contracts with its own copy of the engine. If that copy is 
 ### Processing a feed item
 
 1. **Verify.**
-   - The signatures must be valid against the setup-stream keys.
-   - For `committed`, the tally must be at least `consensus.reached`.
+   - Votes count only when their signature verifies against the setup-stream keys.
+   - For `committed`, the votes that verify must reach `consensus.reached`, and the attestation must be valid.
+   - For `failed`, at least one vote must verify.
    - On failure, drop the item and log it.
 2. **Prepare inputs.** Every input and output stream must be at exactly the item's `$revs`.
    - If a stream is unknown or behind, `lookup` fetches it at that revision. This is how the node lazily learns streams it doesn't know.
+   - For a `committed` item a copy that is ahead is brought back to that revision, which consensus signed. A `failed` item only ever moves a stream forward; where the copy held here stays, the item is not judged.
 3. **Committed.**
    - Execute locally, without writing, then compare the outputs with the signed `revsOut` and the `:umid` doc with `umidDocHash`.
    - **Match:** save the outputs, and save the received `:umid` doc byte-for-byte. Local vote: **yes**.
@@ -346,7 +348,7 @@ A divergence record contains: `{umid, kind, supernodeTally, localResult, $revs, 
 ### Gossip by subscription
 
 - Every hybrid serves `/h/feed`. An item goes on it only when both of these hold:
-  - its supernode signatures verify;
+  - it passes step 1 of "Processing a feed item": consensus from the votes that verify, and a valid attestation;
   - this hybrid's local vote on the item was yes.
 - For `committed` items, a local yes is one of:
   - executed locally and matched the signed `revsOut`;
@@ -388,7 +390,7 @@ A divergence record contains: `{umid, kind, supernodeTally, localResult, $revs, 
 - Supernodes cap concurrent hybrid feeds (`hybrid.maxFeeds`, set per supernode in its own config, not on-ledger) and rate-limit per registered key. Open admission lets any key register, so without a cap each hybrid costs a supernode a long-lived feed. Registry streams themselves are not limited in v1.
 - Per-peer rate limits.
 - `maxRequestBytes` size caps.
-- A peer that serves an item with invalid signatures is dropped and temporarily banned.
+- A peer that serves an item without consensus from the votes that verify, or without a valid attestation, is dropped and temporarily banned.
 
 ### Follow-ups (out of scope)
 
