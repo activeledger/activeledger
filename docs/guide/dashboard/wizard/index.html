@@ -59,6 +59,8 @@ header > * { flex: none; }
 .btn.wide { width: 100%; min-height: 52px; font-size: 16px; }
 details.more summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; color: var(--accent); }
 .input[aria-invalid="true"] { border-color: var(--bad); }
+/* What is scrolled to or focused stops clear of the sticky header */
+html { scroll-padding: 76px 0 16px; }
 /* SHARED-END */
 button, input, textarea { font: inherit; color: inherit; }
 header { display: flex; align-items: center; gap: 12px; padding: 8px 20px; background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; }
@@ -112,6 +114,8 @@ pre.cmd { background: var(--bg); border: 1px solid var(--line); border-radius: 8
 }
   .wordmark { height: 1.15em; width: auto; flex: none; align-self: center; overflow: visible; color: var(--ink); }
   .wordmark .wm-b { fill: var(--accent); }
+  /* The title whole, beside the logo */
+  @media (max-width: 350px) { header .wordmark { display: none; } }
 </style>
 </head>
 <body>

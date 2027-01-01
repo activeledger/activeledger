@@ -170,6 +170,8 @@ last 24 hours, a log summary, a live feed of transactions and a read-only browse
 on a desktop, a tablet or a phone. A second program, `activeupdate` (`@activeledger/activeupdate`), installs engine and
 agent updates that the owners approve in the page.
 
+![The node dashboard's Graphs page over 24 hours, with test data](docs/guide/assets/dashboard/graphs-desktop-dark.png)
+
 - **Off by default.** Nothing runs until you set `dashboard.enabled` in the node's config and start the agent.
 - **Owner-signed.** Owners sign in with a passkey (face, fingerprint or device code), or a key kept in the browser.
   The first owner claims the node with a one-time code; more owners join by an invite link, with roles such as view
@@ -207,7 +209,7 @@ Limits, plainly:
   there is nothing for macOS yet.
 - The local-CA install steps for iPad, iPhone, Android, macOS and Windows are written but untested; HTTPS was tested
   with OpenSSL, Node and Chromium on Linux.
-- The passkey sign-in code has not had its own outside security review. Until it has, keep the page on a private
+- The passkey sign-in code has had one independent review, but no outside security review. Until it has had one, keep the page on a private
   network or behind an SSH tunnel, with `allowFrom` set, and not on a public address.
 - A phone's passkey prompt does not show what is being approved: check the component, version and hash in the page.
 - Health checks after an update read the engine's JSON log lines, which are opt-in (`log.format` `"json"`).

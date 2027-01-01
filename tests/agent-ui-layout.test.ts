@@ -14,7 +14,7 @@ const UI = path.join(__dirname, "../packages/agent/src/ui");
 const run = (file: string, extra: Record<string, any> = {}) => {
   const els: Record<string, any> = {};
   const el = (id: string) =>
-    (els[id] = els[id] ?? { id, className: "", textContent: "", innerHTML: "", hidden: false, value: "", placeholder: "", dataset: {}, addEventListener: () => undefined, setAttribute: () => undefined, removeAttribute: () => undefined, focus: () => undefined, querySelector: () => null });
+    (els[id] = els[id] ?? { id, className: "", textContent: "", innerHTML: "", hidden: false, value: "", placeholder: "", dataset: {}, addEventListener: () => undefined, setAttribute: () => undefined, removeAttribute: () => undefined, focus: () => undefined, querySelector: () => null, querySelectorAll: () => [], cloneNode: () => ({}) });
   const timers: any[] = [];
   const ctx: any = {
     URL,
@@ -30,6 +30,7 @@ const run = (file: string, extra: Record<string, any> = {}) => {
     $: el,
     esc: (v: any) => String(v ?? ""),
     stamp: (v: any) => String(v),
+    redraw: (id: string, html: string) => (el(id).innerHTML = html),
     short: (v: any) => String(v ?? ""),
     td: (l: string, h: string, c?: string) => `<td${c ? ` class="${c}"` : ""}>${h}</td>`,
     liveStop: () => undefined,
@@ -81,6 +82,14 @@ describe("Dashboard layout and messages", () => {
     }
   });
 
+  it("gives every entry of the audit log the same places on a narrow screen, and cuts no message about the chain or address in the release notes", () => {
+    const narrow = css.slice(css.indexOf("table.early td { white-space: normal; }"), css.indexOf("/* Views: in the header row"));
+    expect(narrow).to.match(/#audit tr \{ display: grid;/);
+    for (const [cell, area] of [[3, "1 / 1"], [5, "1 / 2"], [4, "2 / 1 / auto / -1"], [2, "3 / 1"], [1, "3 / 2"]]) expect(narrow).to.include(`#audit td:nth-child(${cell}) { grid-area: ${area};`);
+    expect(html).to.match(/<table class="stack early wrap">.*<tbody id="audit">/);
+    expect(css).to.match(/#chain[^{]*\{ white-space: normal;/).and.match(/\.release \.notes \{[^}]*overflow-wrap: anywhere/).and.match(/\.drawer \.bar \{[^}]*position: sticky; top: 0;/);
+  });
+
   it("on a phone keeps a node's buttons on one line, and the approve button's text", () => {
     const phone = css.slice(css.lastIndexOf("@media (max-width: 700px)"));
     expect(phone).to.match(/#nb-rows td:last-child \{ display: block; \}/).and.match(/#approve-cancel, #approve-go \{ flex: 1 0 auto; \}/);
@@ -93,10 +102,27 @@ describe("Dashboard layout and messages", () => {
     expect(css).to.match(/\.search \.input \{[^}]*padding-right: 48px/);
   });
 
+  it("closes the header menu on a press outside, Escape and Tab out of it, and not when the browser itself loses focus", () => {
+    const code = fs.readFileSync(path.join(UI, "app.js"), "utf8");
+    const on: Record<string, any> = {}, els: Record<string, any> = {};
+    const $ = (id: string) => (els[id] ??= { hidden: true, setAttribute: () => undefined, querySelector: () => null, focus: () => undefined, addEventListener: () => undefined });
+    const ctx: any = vm.createContext({ $, document: { addEventListener: (t: string, f: any) => (on[t] = f) } });
+    vm.runInContext(code.slice(code.indexOf("const menuOpen"), code.indexOf("// ---- small helpers")) + ";globalThis.menuOpen = menuOpen;", ctx);
+    const inside = { closest: () => ({}) }, outside = { closest: () => null };
+    const after = (type: string, event: any) => {
+      ctx.menuOpen(true);
+      on[type](event);
+      return !els.menu.hidden;
+    };
+    for (const type of ["pointerdown", "click"]) expect([after(type, { target: inside }), after(type, { target: outside })], type).to.deep.equal([true, false]);
+    expect(after("keydown", { key: "Escape" })).to.equal(false);
+    expect([after("focusout", { relatedTarget: inside }), after("focusout", { relatedTarget: null }), after("focusout", { relatedTarget: outside })]).to.deep.equal([true, true, false]);
+  });
+
   it("does not show an empty database selector or an empty pill", () => {
     expect(html).to.match(/<select id="ex-db" class="input" hidden>/);
     expect(html).to.match(/id="up-log-chain" hidden/);
-    expect(css).to.include(".tag:empty, .seg:empty { display: none; }");
+    expect(css).to.include(".tag:empty, .field .tag:empty, .seg:empty { display: none; }");
   });
 
   describe("the Activeledger mark", () => {
@@ -184,6 +210,30 @@ describe("Dashboard layout and messages", () => {
       expect(css).to.match(/\.brand-name \.node-name \{[^}]*text-overflow: ellipsis/);
       expect(css).to.not.match(/\.brand-name \{ display: none/);
     });
+  });
+
+  it("draws a list again only when it is different, and gives focus back to the same control", () => {
+    const code = fs.readFileSync(path.join(UI, "app.js"), "utf8");
+    let focused: string[] = [], writes = 0, html = "";
+    const controls = (text: string) => [...text.matchAll(/<button data-(\w+)="(\w+)"( data-more)?>/g)].map(([, k, v, more]) => ({ id: "", dataset: { [k]: v, ...(more ? { more: "" } : {}) }, closest: (q: string) => (q === "#list *" ? controls(text).find((x) => x.dataset[k] === v) : null), focus: () => focused.push(v) }));
+    const box = { cloneNode: () => ({}), get innerHTML() { return html; }, set innerHTML(v: string) { writes++; html = v; }, querySelectorAll: () => controls(html) };
+    const ctx: any = vm.createContext({ $: () => box, document: { activeElement: null } });
+    vm.runInContext(code.slice(code.indexOf("const controlKey"), code.indexOf("/** Copies `text`")) + ";globalThis.redraw = redraw;", ctx);
+    ctx.redraw("list", '<button data-edit="a"><button data-edit="b">');
+    expect([writes, focused]).to.deep.equal([1, []]);
+    ctx.document.activeElement = controls(html)[1];
+    ctx.redraw("list", '<button data-edit="a"><button data-edit="b">');
+    expect([writes, focused]).to.deep.equal([1, []]);
+    // Its other data may change; what it is for does not
+    ctx.redraw("list", '<button data-edit="c"><button data-edit="b" data-more>');
+    expect([writes, focused]).to.deep.equal([2, ["b"]]);
+    ctx.redraw("list", '<button data-edit="c">');
+    expect([writes, focused]).to.deep.equal([3, ["b"]]);
+    // Cleared at sign-out: the same list is drawn for the next owner
+    box.innerHTML = "";
+    ctx.document.activeElement = null;
+    ctx.redraw("list", '<button data-edit="c">');
+    expect(html).to.include('data-edit="c"');
   });
 
   it("looks like the setup wizard, which has its own copy of the styles they share", async () => {
@@ -308,7 +358,7 @@ describe("Dashboard layout and messages", () => {
       expect(ctx.$("pill").className).to.equal("tag warn");
       status = 500;
       await ctx.poll();
-      expect(ctx.$("pill").textContent).to.match(/^Last read \d+ s ago$/);
+      expect(ctx.$("pill").textContent).to.match(/^\d+ s old$/);
       expect(ctx.$("pill").className).to.equal("tag warn");
       expect(ctx.$("sentence").textContent).to.include("cannot be read now").and.include("The node is up.");
     });
@@ -623,7 +673,7 @@ describe("Dashboard layout and messages", () => {
         const on: Record<string, any> = {};
         let text = "";
         // One content, read and written as text or as HTML
-        const e: any = { id, className: "", hidden: false, value: "", dataset: {}, open: false, classList: { toggle: () => undefined }, addEventListener: (t: string, f: any) => (on[t] = f), click: () => on.click?.({ target: e }), setAttribute: () => undefined, removeAttribute: () => undefined, focus: () => undefined, close: () => undefined, showModal: () => undefined, contains: () => false, querySelector: () => null, closest: () => ({}) };
+        const e: any = { id, className: "", hidden: false, value: "", dataset: {}, open: false, classList: { toggle: () => undefined }, addEventListener: (t: string, f: any) => (on[t] = f), click: () => on.click?.({ target: e }), setAttribute: () => undefined, removeAttribute: () => undefined, focus: () => undefined, close: () => undefined, showModal: () => undefined, cloneNode: () => ({}), querySelector: () => null, querySelectorAll: () => [], closest: () => ({}) };
         for (const k of ["textContent", "innerHTML"]) Object.defineProperty(e, k, { get: () => text, set: (v) => (text = String(v)) });
         return (els[id] = e);
       };
@@ -644,7 +694,7 @@ describe("Dashboard layout and messages", () => {
       js('ex.dbs = ["a"]; ex.rows = [{ id: "x" }]; live.trees.set("u", {}); up.data = {}; gr.data[1] = {}; statusText = "from the node"; signedOut()');
       js("drawLive()");
       // This browser's own key, what is typed to sign in, and the agent's answer to it
-      const own = ["key-pem", "key-hash", "key-err", "claim-secret", "claim-label", "invite-code", "pk-msg", "pk-wait-text"];
+      const own = ["key-pem", "key-hash", "key-err", "claim-secret", "claim-secret-err", "claim-label", "invite-code", "invite-code-err", "pk-msg", "pk-wait-text"];
       const kept = filled.filter(({ id, prop }) => !own.includes(id) && els[id][prop].includes("from the node"));
       expect(kept.map((x) => x.id)).to.deep.equal([]);
       expect([name.textContent, name.title, ctx.document.title, js("authInfo.session")]).to.deep.equal(["Node", "", "Activeledger Node", null]);
@@ -748,6 +798,64 @@ describe("Dashboard layout and messages", () => {
     expect([els["owner-edit-keys"].innerHTML, ctx.owners.data]).to.deep.equal(["", null]);
   });
 
+  it("keeps the roles ticked when the approval of a role change or removal is cancelled, and closes the editor once approved", async () => {
+    const on: Record<string, any> = {};
+    let focused: string[] = [], answer: any = null;
+    const { ctx, els } = run("audithead.js", { document: { addEventListener: () => undefined, querySelectorAll: () => [] }, ROLE_TEXT: {}, nb: {}, sessionMode: true, hasRole: () => false, approveDialog: async () => answer, postJson: async () => ({ status: 200, body: {} }), refreshApprovals: async () => undefined });
+    for (const id of ["owner-edit-save", "owner-edit-remove", "owner-edit-close"]) ctx.$(id).addEventListener = (_: string, f: any) => (on[id] = f);
+    vm.runInContext(fs.readFileSync(path.join(UI, "owners.js"), "utf8") + ";Object.assign(globalThis, { owners, openEditor });", ctx);
+    ctx.$("owner-edit-h").focus = () => focused.push("heading");
+    ctx.$("owners-list").querySelector = (q: string) => ({ focus: () => focused.push(q) });
+    ctx.owners.data = { owners: [{ label: "Ann", keyHash: "ab", roles: [], credentials: [] }] };
+    for (const button of ["owner-edit-save", "owner-edit-remove"]) {
+      focused = [];
+      answer = null;
+      ctx.openEditor("ab");
+      els["owner-edit-roles"].innerHTML = "ticked";
+      await on[button]();
+      expect([els["owner-edit"].hidden, els["owner-edit-roles"].innerHTML, ctx.owners.editing?.label, focused], button).to.deep.equal([false, "ticked", "Ann", ["heading"]]);
+      answer = { id: "x", state: "approved", applyAfter: "2020-01-01T00:00:00Z" };
+      await on[button]();
+      expect([els["owner-edit"].hidden, ctx.owners.editing, focused], button).to.deep.equal([true, null, ["heading", '[data-owner-edit="ab"]']]);
+    }
+    focused = [];
+    ctx.openEditor("ab");
+    on["owner-edit-close"]();
+    expect([els["owner-edit"].hidden, focused.length]).to.deep.equal([true, 2]);
+  });
+
+  it("says in the open editor that the owner's roles changed, or that the owner is gone, and nothing once it is opened again", async () => {
+    let list: any[] = [{ label: "Ann", keyHash: "ab", roles: ["read", "config"], credentials: [] }];
+    const { ctx, els } = run("audithead.js", { document: { addEventListener: () => undefined, querySelectorAll: () => [] }, ROLE_TEXT: {}, roleNames: (r: string[]) => r.join(", "), authInfo: null, nb: {}, sessionMode: true, hasRole: () => true, signedGet: async () => ({ status: 200, body: { owners: list, keys: [], invites: [] } }) });
+    vm.runInContext(fs.readFileSync(path.join(UI, "owners.js"), "utf8") + ";Object.assign(globalThis, { owners, openEditor, refreshOwners, ownersClear });", ctx);
+    const note = () => els["owner-edit-note"].textContent;
+    await ctx.refreshOwners();
+    ctx.openEditor("ab");
+    els["owner-edit-roles"].innerHTML = "ticked";
+    await ctx.refreshOwners();
+    expect(note()).to.equal("");
+    list = [{ ...list[0], roles: ["read", "owners"] }];
+    await ctx.refreshOwners();
+    expect([note(), els["owner-edit-roles"].innerHTML]).to.deep.equal(["The roles of Ann changed since you opened this. They are now: read, owners. To start from them, close this and choose Change again.", "ticked"]);
+    ctx.openEditor("ab");
+    expect(note()).to.equal("");
+    list = [];
+    await ctx.refreshOwners();
+    expect(note()).to.equal("Ann is no longer an owner of this node. Close this: there is nothing to change.");
+    ctx.$("inv-done").click = () => undefined;
+    ctx.ownersClear();
+    expect(note()).to.equal("");
+  });
+
+  it("clears the nodes when the config role is lost, also after a read that failed", () => {
+    for (const [nb, cleared] of [[{ data: {}, shown: {} }, 1], [{ data: null, shown: { debug: true } }, 1], [{ data: null, shown: null }, 0]] as const) {
+      let n = 0;
+      const { ctx } = run("audithead.js", { document: { addEventListener: () => undefined, querySelectorAll: () => [] }, ROLE_TEXT: {}, nb, sessionMode: true, hasRole: () => false, neighboursClear: () => n++ });
+      vm.runInContext(fs.readFileSync(path.join(UI, "owners.js"), "utf8") + ";applyRoles();", ctx);
+      expect(n, JSON.stringify(nb)).to.equal(cleared);
+    }
+  });
+
   it("shows the owners and their passkeys to an owner without the config role, and the nodes and entry only to their own", () => {
     let roles: string[] = [];
     const { ctx, els } = run("audithead.js", { document: { addEventListener: () => undefined, querySelectorAll: () => [] }, ROLE_TEXT: {}, nb: { data: null }, sessionMode: true, hasRole: (r: string) => roles.includes(r) });
@@ -813,6 +921,26 @@ describe("Dashboard layout and messages", () => {
       expect(els["live-why"].textContent).to.include("127.0.0.1:5259 refused");
       vm.runInContext(`onLive({ type: "state", state: "live" })`, ctx);
       expect(els["live-why"].hidden).to.equal(true);
+    });
+
+    it("keeps the key of each node event when older ones are dropped, so focus and details stay with it", () => {
+      const { ctx, els } = run("audithead.js");
+      let click: any;
+      ctx.$("live-tree").addEventListener = (t: string, f: any) => t === "click" && (click = f);
+      ctx.$("drawer").showModal = () => undefined;
+      delete ctx.view;
+      vm.runInContext(fs.readFileSync(path.join(UI, "views.js"), "utf8") + ";live.open.add('node-events')", ctx);
+      const send = (i: number) => vm.runInContext(`onLive({ type: "node", item: { kind: "node", name: "event-${i}", id: "${i}" } }); drawLive()`, ctx);
+      const keyOf = (i: number) => new RegExp(`event-${i}</span>.*?data-detail="([^"]+)"`).exec(els["live-tree"].innerHTML)?.[1];
+      for (let i = 1; i <= 50; i++) send(i);
+      const key = keyOf(30);
+      expect(key).to.be.a("string");
+      for (let i = 51; i <= 60; i++) send(i);
+      expect([keyOf(30), keyOf(10)]).to.deep.equal([key, undefined]);
+      expect(new Set([...els["live-tree"].innerHTML.matchAll(/data-detail="([^"]+)"/g)].map((m) => m[1])).size).to.equal(50);
+      // The button opens the event it is beside
+      click({ target: { closest: (q: string) => (q === "[data-detail]" ? { dataset: { detail: key } } : null) } });
+      expect(els["drawer-body"].innerHTML).to.include("event-30");
     });
 
     it("says that Live polls in node mode, as a note rather than a warning", () => {

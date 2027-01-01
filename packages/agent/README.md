@@ -23,6 +23,8 @@ is healthy, what it is doing and what it holds, without a shell on the host.
   ([`@activeledger/activeupdate`](https://www.npmjs.com/package/@activeledger/activeupdate)) is installed.
 - **Owners**: the owners with their roles, passkeys and invites, and the audit log.
 
+![The Graphs page over 24 hours, with test data](https://raw.githubusercontent.com/activeledger/activeledger/master/docs/guide/assets/dashboard/graphs-desktop-dark.png)
+
 ## Why it is a separate program
 
 The node holds the key that makes it a member of its network. A page anyone can open in a browser should not sit in
@@ -47,11 +49,11 @@ runs only in your browser, asks about your node and gives you one command for a 
 ## Signing in
 
 - **Passkeys.** The first owner claims the node with a one-time claim code (only its hash is stored) and creates a
-  passkey. More owners join by an invite link another owner approves, each with roles: view, entry, update, approve,
-  owners (see "Roles" below). Sessions end after 15 minutes idle or 8 hours.
+  passkey. More owners join by an invite link another owner approves, each with roles: view, entry, update, config,
+  approve, owners (see "Roles" below). Sessions end after 15 minutes idle or 8 hours.
 - **Browser key.** Or the page makes a key in the browser and you pin it on the host with `activeagent owner-add`.
-- **Approvals.** Every action that changes something (an invite, an update, a rollback) needs a fresh passkey
-  assertion made for that action alone. You can require two owners, and limit actions to set hours.
+- **Approvals.** Every action that changes something (an invite, a config change, an update, a rollback) needs
+  a fresh passkey assertion made for that action alone. You can require two owners, and limit actions to set hours.
 
 ![Approving an update on an iPad, with test data](https://raw.githubusercontent.com/activeledger/activeledger/master/docs/guide/assets/dashboard/approve-update-ipad-dark.png)
 
@@ -71,7 +73,7 @@ also work.
   append-only audit log (`activeagent audit-verify` checks it).
 - Secrets are never read or shown: the node's key, the admin token, store credentials, client addresses, and volatile
   data unless the node sets `dashboard.exposeVolatile`.
-- The passkey sign-in code has not had its own outside security review yet. Until it has, keep the page on a private
+- The passkey sign-in code has had one independent review, but no outside security review yet. Until it has had one, keep the page on a private
   network or behind an SSH tunnel, set `allowFrom`, and do not put it on a public address.
 - A phone's passkey prompt does not show what is being approved; check the component, version and hash in the page.
 - The iPad, iPhone, Android, macOS and Windows CA install steps are written but untested.
@@ -98,6 +100,7 @@ activeagent [start] [--config agent.json] [--skip-identity-check] [--skip-config
 activeagent owner-add --label <name> --pem <public key PEM file> [--type ed25519] [--node-dir <dir> | --owners <path>/owners.json]
 activeagent key-hash <public key PEM file>
 activeagent owner-confirm <label> [--key-hash <hash>] [--config agent.json]
+activeagent approver-pin --passkeys <the agent's passkey copy> --credential <credential id> [--label <name>]
 activeagent claim-reset [--config agent.json]
 activeagent audit-verify
 activeagent tls-info
@@ -126,6 +129,8 @@ activeagent tls-rotate-ca
   "log": null,
   "logTailBytes": 262144,
   "windowSeconds": 60,
+  "acceptSignatureV1": false,
+  "group": "al-agent",
   "rpId": "",
   "origins": [],
   "trustedProxies": [],
@@ -137,6 +142,11 @@ activeagent tls-rotate-ca
   "enableTestNoop": false,
   "claimHash": "",
   "passkeys": "agent/passkeys.json",
+  "updater": "",
+  "updaterPasskeys": "agent-share/passkeys.json",
+  "configChanges": "",
+  "updaterTimeoutMs": 10000,
+  "updaterSecretFile": "",
   "tls": { "mode": "off", "hostnames": [], "addresses": [], "certFile": "", "keyFile": "", "dir": "agent/tls", "caKey": "keep" },
   "maxConnections": 1024,
   "maxConnectionsPerAddress": 32,

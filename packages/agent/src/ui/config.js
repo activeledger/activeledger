@@ -148,7 +148,7 @@ const cvRender = (cfg) => {
   const view = cfg.known ? cfg.view : undefined;
   for (const id of ["cv", "cv-match", "cv-packages", "cv-local"]) $(id).hidden = !view;
   $("cfg-card").hidden = !!view;
-  $("cfg-line").innerHTML = `${view ? `Config matching code <span class="mono">${esc(cvCode(view.code))}</span>. ` : cfg.known && cfg.view === undefined ? `Config fingerprint <span class="mono">${esc(cfg.fingerprint)}</span>, written ${esc(stamp(cfg.writtenAt))}. ` : ""}<a href="#network" id="cfg-link">See the config</a>`;
+  redraw("cfg-line", `${view ? `Config matching code <span class="mono">${esc(cvCode(view.code))}</span>. ` : cfg.known && cfg.view === undefined ? `Config fingerprint <span class="mono">${esc(cfg.fingerprint)}</span>, written ${esc(stamp(cfg.writtenAt))}. ` : ""}<a href="#network" id="cfg-link">See the config</a>`);
   if (!view) {
     // An older node: its fields and fingerprint, as before
     $("fp").textContent = cfg.fingerprint && cfg.view !== null ? `fingerprint ${cfg.fingerprint} as of ${stamp(cfg.writtenAt)}` : "";
@@ -191,7 +191,7 @@ const cvRender = (cfg) => {
 
   // ---- the table of what must match
   const only = !!other && !cv.all;
-  $("cv-seg").innerHTML = other ? `<button type="button" data-cv="diff" aria-pressed="${only}">Differences (${differ.length})${byHand.length ? `, by hand (${byHand.length})` : ""}</button><button type="button" data-cv="all" aria-pressed="${!only}">All (${pairs.length})</button>` : "";
+  redraw("cv-seg", other ? `<button type="button" data-cv="diff" aria-pressed="${only}">Differences (${differ.length})${byHand.length ? `, by hand (${byHand.length})` : ""}</button><button type="button" data-cv="all" aria-pressed="${!only}">All (${pairs.length})</button>` : "");
   $("cv-head").innerHTML = `<tr><th scope="col">Setting</th><th scope="col">${other ? "This node" : "Value"}</th>${other ? `<th scope="col">${esc(other.node)}${other.time ? `, ${esc(stamp(other.time))}` : ""}</th>` : ""}</tr>`;
   const lists = view.addresses?.lists || {};
   const place = new Map((view.addresses?.nodes || []).map((n) => [n.key, n.address]));

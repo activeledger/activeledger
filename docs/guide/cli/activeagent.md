@@ -13,6 +13,9 @@ It needs Node.js 24 or later. Install it with `npm install -g @activeledger/acti
 activeagent [start] [--config agent.json] [--skip-identity-check] [--skip-config-check] [--skip-group-check]
 activeagent owner-add --label <name> --pem <public key PEM file> [--type ed25519] [--node-dir <dir> | --owners <path>/owners.json]
 activeagent key-hash <public key PEM file>
+activeagent owner-confirm <label> [--key-hash <hash>] [--config agent.json]
+activeagent approver-pin --passkeys <the agent's passkey copy> --credential <credential id> [--label <name>]
+activeagent claim-reset [--config agent.json]
 activeagent audit-verify [--config agent.json]
 activeagent tls-info [--config agent.json]
 activeagent tls-ca-export [--format pem|der|mobileconfig] [--out <file>] [--config agent.json]
@@ -57,6 +60,18 @@ It prints `pinned <label>: <key hash>`. The agent reads the file every two secon
 ### key-hash
 
 Prints the hash of a public key PEM file, to compare with the one the page shows.
+
+### owner-confirm
+
+*5.15.0.* Marks an invited passkey owner as another person, so their approvals count apart from those of the owner who invited them. Run it as `al-agent`, never as root. `--key-hash` is needed when two owners share a label. See [Invites](../dashboard/signin.md#invites-more-owners).
+
+### approver-pin
+
+*From 5.19.0.* Prints the line that pins a passkey in `/etc/activeledger/config-policy.json`, for approving config changes. It writes nothing. `--label` overrides the owner's label. Exit 1 if the credential is not in the file. See [Pin who may approve](../dashboard/neighbours.md#2-pin-who-may-approve-on-the-host).
+
+### claim-reset
+
+*5.15.0.* Opens the claim again when every passkey owner is lost, after you set a new `claimHash`. Run it as `al-agent`, never as root. See [Lost owners and claim-reset](../dashboard/signin.md#lost-owners-and-claim-reset).
 
 ### audit-verify
 

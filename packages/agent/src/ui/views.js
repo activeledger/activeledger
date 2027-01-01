@@ -104,13 +104,20 @@ const openDrawer = (title, rows, pre) => {
   $("drawer").showModal();
 };
 $("drawer-close").addEventListener("click", () => $("drawer").close());
+// The browser goes back to the button that opened it, unless Live was drawn again behind it
+$("drawer").addEventListener("close", () => {
+  const key = live.detail;
+  live.detail = "";
+  if (key) $("live-tree").querySelector(`[data-detail="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
+});
 // A click beside the drawer is one on its backdrop
 $("drawer").addEventListener("click", (e) => { if (e.target === $("drawer") && e.clientX < $("drawer").getBoundingClientRect().left) $("drawer").close(); });
 
 // ---- Live: a signed fetch read as a stream, one JSON message a line
 const KIND = { committed: ["Committed", "ok"], failed: ["Failed", "bad"], event: ["Event", ""], resent: ["Resent", "warn"], node: ["Node", ""], seen: ["Seen", ""] };
 const MAX_TREES = 100;
-const live = { ctl: null, paused: false, trees: new Map(), node: [], open: new Set(), dropped: 0, seen: 0, retry: null, drawn: false, wait: 0 };
+// node: the node's own events, each with a running number (n), its key while older ones are dropped
+const live = { ctl: null, paused: false, trees: new Map(), node: [], open: new Set(), dropped: 0, seen: 0, retry: null, drawn: false, wait: 0, detail: "" };
 
 const chip = (state, text) => {
   const names = { live: "Live", reconnecting: "Reconnecting…", paused: "Paused", closed: "Paused", unavailable: "Not available" };
@@ -192,7 +199,7 @@ const onLive = (m) => {
   else if (m.type === "dropped") live.dropped += m.count;
   else if (m.type === "node") {
     live.seen++;
-    live.node.push(m.item);
+    live.node.push({ ...m.item, n: live.seen });
     if (live.node.length > 50) live.node.shift();
   } else if (m.type === "tree") {
     live.seen++;
@@ -214,15 +221,15 @@ const details = (key) => `<button type="button" class="btn ghost small" data-det
 const drawLive = () => {
   live.drawn = false;
   const items = [];
-  if (live.node.length) items.push(treeHtml("node-events", "Node events", `${live.node.length}`, "", live.node.map((c, i) => `<li class="child">${childLine(c)}${details(`n:${i}`)}</li>`)));
+  if (live.node.length) items.push(treeHtml("node-events", "Node events", `${live.node.length}`, "", live.node.map((c) => `<li class="child">${childLine(c)}${details(`n:${c.n}`)}</li>`)));
   for (const t of [...live.trees.values()].reverse()) {
     const [label, tone] = KIND[t.outcome] || ["Seen", ""];
-    const head = `<span class="tag ${tone}">${esc(label)}</span> <span class="mono" title="${esc(t.umid)}">${esc(short(t.umid))}</span>${t.contract ? ` <span class="muted">${esc(short(t.contract))}</span>` : ""}`;
+    const head = `<span class="tag ${tone}">${esc(label)}</span> <span class="mono" title="${esc(t.umid)}">${esc(short(t.umid))}</span>${t.contract ? ` <span class="muted contract">${esc(short(t.contract))}</span>` : ""}`;
     const kids = t.children.map((c, i) => `<li class="child">${childLine(c)}${details(`t:${t.umid}:${i}`)}</li>`);
     if (t.streams.length) kids.push(`<li class="child"><span class="muted">Streams</span> <span class="mono">${t.streams.map((s) => esc(short(s))).join(", ")}</span></li>`);
     items.push(treeHtml(t.umid, head, `${t.children.length}`, stamp(t.last), kids, true));
   }
-  $("live-tree").innerHTML = items.length ? items.join("") : `<li class="empty muted">Nothing yet. Rows appear here as the node writes them.</li>`;
+  redraw("live-tree", items.length ? items.join("") : `<li class="empty muted">Nothing yet. Rows appear here as the node writes them.</li>`);
   $("live-count").textContent = `${live.trees.size} transactions, ${live.seen} updates seen${live.dropped ? `, ${live.dropped} not shown (too many at once)` : ""}`;
 };
 const treeHtml = (key, head, count, at, kids, isHtml) => {
@@ -244,12 +251,13 @@ $("live-tree").addEventListener("click", (e) => {
   if (!d) return;
   const key = d.dataset.detail;
   let c;
-  if (key.startsWith("n:")) c = live.node[Number(key.slice(2))];
+  if (key.startsWith("n:")) c = live.node.find((x) => x.n === Number(key.slice(2)));
   else {
     const i = key.lastIndexOf(":");
     c = live.trees.get(key.slice(2, i))?.children[Number(key.slice(i + 1))];
   }
   if (!c) return;
+  live.detail = key;
   openDrawer(KIND[c.kind]?.[0] || c.kind, [
     ["Time", c.time ? stamp(c.time) : ""],
     ["Kind", c.kind],
@@ -333,7 +341,7 @@ const exSelect = () => {
   const events = ex.roles[ex.db] === "events";
   $("ex-head").innerHTML = ["Id", events ? "Time" : "Revision", "Fields"].map((h) => `<th scope="col">${h}</th>`).join("");
   $("ex-q").placeholder = exTimed() ? "From a date, such as 2026-12-31 14:00" : "Type the start of an id";
-  $("ex-modes").innerHTML = modes.map(([k, l]) => `<button type="button" data-mode="${k}" aria-pressed="${k === ex.mode}">${esc(l)}</button>`).join("");
+  redraw("ex-modes", modes.map(([k, l]) => `<button type="button" data-mode="${k}" aria-pressed="${k === ex.mode}">${esc(l)}</button>`).join(""));
   ex.cursor = [null];
   ex.page = 0;
   exLoad();

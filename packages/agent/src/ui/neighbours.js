@@ -6,7 +6,8 @@
 // approveDialog, hasRole, sessionMode and authInfo (login.js).
 "use strict";
 
-const nb = { timer: null, data: null, form: null, session: 0, said: null };
+// shown: the settings the selects were drawn with; a select that says another value holds the owner's own choice
+const nb = { timer: null, data: null, form: null, session: 0, said: null, shown: null };
 const SETTING_TEXT = {
   debug: "Debug logging",
   "autostart.restore": "Start the restore process with the node",
@@ -106,14 +107,35 @@ const nbChange = (c) => {
     <p class="small hash">${esc(lines.join(" "))}</p>${host}</div><div class="row">${buttons}</div></li>`;
 };
 
+const SETTING_STAGE = { proposed: "waiting for approval", "waiting for owners": "waiting for approval", "cancel window": "approved", "ready to apply": "approved, not applied on the host yet", "restart needed": "applied, used after a restart" };
+/** The changes under Changes: this owner's own draft is in its dialog only */
+const nbChanges = () => (nb.data?.changes || []).filter((c) => !c.draft);
+/** What the changes that are not in use yet set a setting to: [{ value, when }] */
+const settingWaits = (key) =>
+  nbChanges().flatMap((c) => (c.outdated || !SETTING_STAGE[c.stage] ? [] : c.ops.filter((o) => o.op === "set" && o.key === key).map((o) => ({ value: o.value, when: SETTING_STAGE[c.stage] }))));
 /** What is said beside a setting while a change to it is not in use yet; "" when there is none */
-const settingNote = (key, changes) => {
-  for (const c of changes) {
-    const op = c.outdated ? null : c.ops.find((o) => o.op === "set" && o.key === key);
-    const when = { proposed: "waiting for approval", "waiting for owners": "waiting for approval", "cancel window": "approved", "ready to apply": "approved, not applied on the host yet", "restart needed": "applied, used after a restart" }[c.stage];
-    if (op && when) return `${op.value ? "On" : "Off"}, ${when}`;
-  }
-  return "";
+const settingNote = (key) => {
+  const [w] = settingWaits(key);
+  return w ? `${w.value ? "On" : "Off"}, ${w.when}` : "";
+};
+
+const settingValue = (v) => (v === null || v === undefined ? "" : String(v));
+/** What is said beside a setting whose choice here is not the node's value: that a change holds it already, or what the node has now */
+const chosenNote = (key, chosen, v) => {
+  if (chosen === undefined || chosen === settingValue(v)) return "";
+  if (settingWaits(key).some((w) => String(w.value) === chosen)) return "Already waiting under Changes";
+  return `Not proposed yet. The node has ${v === null ? "no value" : v ? "On" : "Off"}`;
+};
+/** Draws the settings as the node has them, with what the owner chose and has not proposed put back */
+const drawSettings = (settings) => {
+  const selects = () => [...document.querySelectorAll("[data-nb-setting]")];
+  const chosen = {};
+  if (nb.shown) for (const s of selects()) if (s.value !== settingValue(nb.shown[s.dataset.nbSetting])) chosen[s.dataset.nbSetting] = s.value;
+  redraw("nb-settings", Object.entries(settings)
+    .map(([k, v]) => `<label class="field" for="nb-set-${esc(k)}">${esc(SETTING_TEXT[k] || k)}${settingNote(k) ? ` <span class="tag warn">${esc(settingNote(k))}</span>` : ""} <span class="tag warn" id="nb-chosen-${esc(k)}">${esc(chosenNote(k, chosen[k], v))}</span></label><select id="nb-set-${esc(k)}" class="input" data-nb-setting="${esc(k)}">${v === null ? `<option value="" selected>Not set (the node's default)</option>` : ""}<option value="true"${v === true ? " selected" : ""}>On</option><option value="false"${v === false ? " selected" : ""}>Off</option></select>`)
+    .join(""));
+  nb.shown = settings;
+  for (const s of selects()) if (s.dataset.nbSetting in chosen) s.value = chosen[s.dataset.nbSetting];
 };
 
 const nbRefresh = async () => {
@@ -123,15 +145,20 @@ const nbRefresh = async () => {
   if (session !== nb.session) return;
   const d = r.status === 200 ? r.body : null;
   nb.data = d;
-  // Said about a change that is no longer as it was then
-  if (nb.said && d?.changes?.find((c) => c.id === nb.said.id)?.stage !== nb.said.stage) nbMsg("");
+  // Said about a change that is no longer as it was then; a read that failed says nothing about it
+  if (nb.said && d) {
+    const stage = d.changes?.find((c) => c.id === nb.said.id)?.stage;
+    // Not read since the approval: what was said holds while the change goes on from it
+    if (nb.said.stage === null && ["waiting for owners", "cancel window", "ready to apply"].includes(stage)) nb.said.stage = stage;
+    else if (stage !== nb.said.stage) nbMsg("");
+  }
   const usable = !!d?.enabled && Array.isArray(d.neighbours);
-  // This owner's own draft is in its dialog only
-  const changes = (d?.changes || []).filter((c) => !c.draft);
+  const changes = nbChanges();
   $("nb-why").hidden = usable && !d.problem;
   $("nb-why").textContent = usable ? `Approved changes cannot be handed to the host: ${d.problem}` : d?.reason || r.body?.error || "The node's list cannot be read.";
-  $("nb-list-card").hidden = $("nb-settings-card").hidden = !usable;
-  $("nb-changes").innerHTML = usable && changes.length ? changes.map(nbChange).join("") : `<li class="muted appr">No changes proposed.</li>`;
+  // Not read is not the same as none: nothing is said about the changes either
+  $("nb-list-card").hidden = $("nb-settings-card").hidden = $("nb-changes-card").hidden = !usable;
+  redraw("nb-changes", !usable ? "" : changes.length ? changes.map(nbChange).join("") : `<li class="muted appr">No changes proposed.</li>`);
   if (usable) {
     $("nb-votes").hidden = !d.quorum;
     $("nb-votes").textContent = d.quorum ? `${nbVotes(d.quorum)} needed to agree` : "";
@@ -139,13 +166,8 @@ const nbRefresh = async () => {
     $("nb-table").hidden = d.asserted;
     $("nb-add").hidden = d.asserted;
     $("nb-few").hidden = !d.quorum || d.quorum.all >= 4;
-    $("nb-rows").innerHTML = d.neighbours.map((n) => nbRow(n, d.asserted)).join("");
-    // Not drawn again while an owner is choosing
-    if (!$("nb-settings").contains(document.activeElement)) {
-      $("nb-settings").innerHTML = Object.entries(d.settings)
-        .map(([k, v]) => `<label class="field" for="nb-set-${esc(k)}">${esc(SETTING_TEXT[k] || k)}${settingNote(k, changes) ? ` <span class="tag warn">${esc(settingNote(k, changes))}</span>` : ""}</label><select id="nb-set-${esc(k)}" class="input" data-nb-setting="${esc(k)}">${v === null ? `<option value="" selected>Not set (the node's default)</option>` : ""}<option value="true"${v === true ? " selected" : ""}>On</option><option value="false"${v === false ? " selected" : ""}>Off</option></select>`)
-        .join("");
-    }
+    redraw("nb-rows", d.neighbours.map((n) => nbRow(n, d.asserted)).join(""));
+    drawSettings(d.settings);
   }
   nbSchedule();
 };
@@ -166,7 +188,7 @@ function neighboursClose() {
 function neighboursClear() {
   neighboursClose();
   nb.session++;
-  nb.data = null;
+  nb.data = nb.shown = null;
   closeForm();
   closeApprove(null);
   for (const id of ["nb-host", "nb-port", "nb-name", "nb-entry"]) $(id).value = "";
@@ -177,6 +199,8 @@ function neighboursClear() {
   formMsg("");
 }
 
+/** Reads again after an answer the agent gave: a failure here does not undo it, and is tried again. Resolves with whether it was read */
+const nbReread = () => nbRefresh().then(() => !!nb.data, () => (nbSchedule(), false));
 /**
  * Asks for the passkey approval of a change that is proposed, or another
  * owner's (`approvalId`), with its operations shown. A change this page just
@@ -208,15 +232,16 @@ const approveChange = async (id, approvalId, draft, say = nbSay) => {
     if (!done) say(r.body.error || `Refused (${r.status})`, "err");
     else if (a) nbSay("Left for another owner: it is under Changes for 24 hours.", "ok");
     else say("Cancelled: nothing was proposed.");
-    await nbRefresh();
+    await nbReread();
     return !!a && done;
   }
   if (a) {
     const wait = Date.parse(a.applyAfter) > Date.now();
     nbSay(a.state !== "approved" ? "Approved by you. Another owner with the approve role must approve it too." : wait ? `Approved. The command to run on the host is shown below after ${stamp(a.applyAfter)}, when the cancel window ends.` : "Approved. See the change below for the command to run on the host.", "ok");
   }
-  await nbRefresh();
-  if (a?.state) nb.said = { id, stage: nb.data?.changes.find((x) => x.id === id)?.stage };
+  const read = await nbReread();
+  // Not read: its stage is taken from the next read
+  if (a?.state) nb.said = { id, stage: read ? nb.data.changes?.find((x) => x.id === id)?.stage : null };
   return !!a;
 };
 /** Drafts a change and asks for its approval; `say` shows what is wrong with it. Resolves with whether it stays */
@@ -320,11 +345,20 @@ $("nb-form-go").addEventListener("click", async () => {
   }
 });
 $("nb-settings-go").addEventListener("click", async () => {
-  const ops = [...document.querySelectorAll("[data-nb-setting]")]
+  const different = [...document.querySelectorAll("[data-nb-setting]")]
     .filter((s) => s.value !== "" && (s.value === "true") !== nb.data?.settings[s.dataset.nbSetting])
     .map((s) => ({ op: "set", key: s.dataset.nbSetting, value: s.value === "true" }));
-  if (!ops.length) return settingsMsg("No setting is different.", "err");
-  await proposeOps(ops, settingsMsg).catch((e) => settingsMsg(String(e.message || e), "err"));
+  const ops = different.filter((o) => !settingWaits(o.key).some((w) => w.value === o.value));
+  if (!ops.length) return settingsMsg(different.length ? "Already waiting under Changes: see it there to approve or cancel it." : "No setting is different.", "err");
+  const stays = await proposeOps(ops, settingsMsg).catch((e) => settingsMsg(String(e.message || e), "err"));
+  // Proposed: the selects sent say what the node has again, and the note beside each what waits; one left out stays chosen
+  if (!stays || !nb.shown) return;
+  for (const s of document.querySelectorAll("[data-nb-setting]")) if (ops.some((o) => o.key === s.dataset.nbSetting)) s.value = settingValue(nb.shown[s.dataset.nbSetting]);
+  drawSettings(nb.shown);
+});
+$("nb-settings").addEventListener("change", (e) => {
+  const k = e.target.dataset.nbSetting;
+  $(`nb-chosen-${k}`).textContent = chosenNote(k, e.target.value, nb.shown?.[k]);
 });
 document.addEventListener("click", async (e) => {
   const of = (name) => e.target.closest(`[data-nb-${name}]`)?.getAttribute(`data-nb-${name}`);

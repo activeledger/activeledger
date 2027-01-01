@@ -1,23 +1,23 @@
 # Using the dashboard
 
-What each tab shows, and what the dashboard leaves out on purpose. Everything on this page is read only.
+What each tab shows, and what the dashboard leaves out on purpose. The agent behind it only reads from the node: a config change approved here is applied by a person on the host, and an approved update is installed by the updater.
 
 !!! note "5.14.0 and 5.15.0"
     Status, Live and Explorer are in 5.14.0. The Updates tab, and the Approvals card on Status, came in 5.15.0. See [Updates](updates.md).
 
 !!! note "From the release after 5.20.2"
-    The tabs are Status, Live, Explorer, Network, Updates and Owners. **Network** takes the place of **Entry** and **Nodes** and holds the config, and **Owners** holds the owners, invites and audit log that were on Status. An address kept from an earlier release (`#entry`, `#neighbours`) opens Network.
+    The tabs are Status, Live, Explorer, Network, Updates and Owners, and from the release after 5.25.0 Graphs, after Status. **Network** takes the place of **Entry** and **Nodes** and holds the config, and **Owners** holds the owners, invites and audit log that were on Status. An address kept from an earlier release (`#entry`, `#neighbours`) opens Network.
 
 *From the release after 5.20.2:* the header, the browser's tab, the sign-in page and every approval show [the node's name](enable.md#the-nodes-name). When no name is set, the host's name is shown instead, only after signing in. A long name is cut short in the header.
 
 ## Status
 
-The first tab. It refreshes itself every 30 seconds while the page is visible, and when you press **Refresh**. *From 5.20.2:* on the other tabs the state in the header, the sentence under it and the warning about a broken audit log are read again just as often. When the status cannot be read, the header says how old the last one is. A sentence at the top says in words whether the node is up. *From the release after 5.25.0* it also says when a node is home but this node has no P2P connection to it, and the state in the header is then amber: this node uses HTTP for it instead, and that node may not accept P2P connections (`p2pStreamServer` off, or its P2P port not open to this node). A connection that closes because it was idle comes back in a few seconds and is not reported: this is shown only once it has been down for 10 seconds or more. Under it:
+The first tab. It refreshes itself every 30 seconds while the page is visible, and when you press **Refresh**. *From 5.20.2:* on the other tabs the state in the header, the sentence under it and the warning about a broken audit log are read again just as often. When the status cannot be read, the header says how old the last one is, such as *12 min old*. A sentence at the top says in words whether the node is up. *From the release after 5.25.0* it also says when a node is home but this node has no P2P connection to it, and the state in the header and the **Nodes home** tile are then amber: this node uses HTTP for it instead, and that node may not accept P2P connections (`p2pStreamServer` off, or its P2P port not open to this node). A connection that closes because it was idle comes back in a few seconds and is not reported: this is shown only once it has been down for 10 seconds or more. Under it:
 
 | Part | What it shows |
 |---|---|
 | Approvals | The changes waiting for an approval or ready to run. The card is there only while there are any, and the **Status** tab shows how many on every tab |
-| Tiles | How many nodes are home, transactions committed and refused in the last hour by this node ([what counts](#what-counts-as-refused)), free disk, and errors in the log. A tile is coloured only when it needs attention. *From the release after 5.25.0* **Log errors** says since when the log it read goes back and how long ago the last error was, and is coloured only when that was within the hour: red for a fatal error, amber for any other. *From the release after 5.26.0* a fatal error whose time cannot be read counts as no later than the next line with a time, and as recent when there is none |
+| Tiles | How many nodes are home, transactions committed and refused in the last hour by this node ([what counts](#what-counts-as-refused)), free disk, and errors in the log. A tile is coloured only when it needs attention. *From the release after 5.25.0* **Log errors** says since when the log it read goes back and how long ago the last error was, and is coloured only when that was within the hour: red for a fatal error, amber for any other. *From the release after 5.26.0* a fatal error whose time cannot be read counts as no later than the next line with a time, and as recent when there is none. An **Access** or a **Proxy** tile is there only when `allowFrom` or `trustedProxies` needs setting: see [Agent settings](remote.md#agent-settings) |
 | Last hour | *From the release after 5.25.0:* transactions committed and refused, CPU load and memory over the last hour. **All graphs** opens the [Graphs](#graphs) tab |
 | Connections | Each node, this one marked: its state, version and whether peer-to-peer is on. A node is shown by its name when it has [one](neighbours.md#propose-a-change), and to owners with the `config` role by its address too. Otherwise it is a reference (`ref`): a hash of its address and port, not the key hash the Network tab shows |
 | This node | State, version and build, role, uptime, pending transactions, memory, load and restarts, and the config's [matching code](#compare-the-config-with-another-node) with a link to the config |
@@ -45,6 +45,10 @@ A transaction is counted once, when its result on this node is known. For an `$i
 
 *From the release after 5.25.0.* How the node and its machine did over the last hour, or the last 24 hours.
 
+![The Graphs tab over 24 hours, dark theme, with test data](../assets/dashboard/graphs-desktop-dark.png)
+
+*The last 24 hours, 15 minutes to a point. The shaded part is a time with no reading. The numbers are test data.*
+
 | Graph | What it shows |
 |---|---|
 | Transactions committed | What this node committed, by the minute |
@@ -56,7 +60,7 @@ A transaction is counted once, when its result on this node is known. For an `$i
 | Memory | The memory of the node with its worker processes, the store and restore. Memory the processes share is counted in each, so the figure is higher than what they take together. Linux only |
 | Disk free | On the disk that holds the node's folder |
 
-- **One reading a minute.** The agent takes it whether or not anyone is signed in, and keeps 24 hours. A new agent has nothing to show for the time before it started.
+- **One reading a minute.** The agent takes it whether or not anyone is signed in, and keeps 24 hours, in `agent/history.json`. A new agent has nothing to show for the time before it started.
 - **Gaps are gaps.** A shaded part marked **No reading** means that nothing was read: the agent or the node was down, or the node does not give that number. It is never shown as 0.
 - **24 hours** joins 15 minutes to a point, and the last point is not over yet: the total for transactions, the highest for in flight, load and memory, and the lowest for nodes home and free disk. A mark at the foot of a graph means that part of those 15 minutes, or one of the lines, was not read.
 - Move the pointer over a graph, or touch it, for the values at that time. **The readings as a table**, under the graphs, has all of them.
@@ -78,7 +82,7 @@ A feed of what the node writes while the tab is open, grouped by transaction. Ea
 - **Limits.** The page keeps the last 100 transactions, 50 rows each. At most 8 viewers at once per agent, and 200 rows a second; rows past the rate are counted and reported as dropped.
 - **Shared places.** Live viewer places are node-wide: 8 in all, 2 for one owner key. They are taken only by signed-in owners, so a stranger cannot fill them, but owners behind one NAT or carrier-grade NAT share the per-address limits (connections, request rate, sign-in attempts) with everyone else behind that address, and a busy shared address can slow them. For a node reachable from the internet, use `allowFrom` or a front proxy or firewall to limit who can connect.
 - **Ends with the session.** A feed opened after a passkey sign-in stops when that session ends (sign out, idle, 8 hours, or the owner removed); watching it does not keep the session alive. Any feed is ended after an hour and the page connects again.
-- **Pause and Clear** are buttons at the top. The feed only runs while the tab is open and visible.
+- **Pause** (then **Resume**) and **Clear** are at the top. **Details** on a part of a transaction shows its ids in full. The feed only runs while the tab is open and visible.
 - If the connection to the node's store drops, the chip says reconnecting and the agent asks again while someone is watching. A second row for one transaction can appear as "indexed again": the node adopted it later, by SPI or a restore.
 - **In node mode** (`"storage": { "mode": "node" }`), the line under the Live heading says `Live updates use polling in node mode`. The node reads its own store's event stream while the agent asks for it and keeps the last 1,000 rows, already reduced to what Live shows; the agent asks for new rows every 2 seconds (at once again while the node holds more), so rows arrive in small batches rather than one by one. Rows the node no longer holds when the agent asks are not shown, and counted as not shown. An event whose row is over 64 KiB (large event data) cannot be checked for volatile data: it is shown, without its name and contract, only while `dashboard.exposeVolatile` is on. With `dashboard.exposeVolatile` off, the node does not send any row that names volatile data (a commit that wrote a volatile stream, an event or resend that names one): those rows are blocked on the node, not hidden by the agent. See [Reading the store through the node](enable.md#reading-the-store-through-the-node).
 
@@ -111,7 +115,7 @@ Paste it into the other node's `neighbourhood` to add this one. See [Nodes, cons
 
 ### Changing the config or the nodes
 
-Owners with the `config` role propose a change to the nodes or to a few settings, and owners approve it. A setting with a change that is not in use yet says so beside it. It is then applied on the host, by the command the tab shows. See [Nodes and settings](neighbours.md). *From 5.19.0.*
+Owners with the `config` role propose a change to the nodes or to a few settings, and owners approve it. A setting with a change that is not in use yet says so beside it, and so does [one you chose and have not proposed](neighbours.md#propose-a-change). The change is then applied on the host, by the command the tab shows. See [Nodes and settings](neighbours.md). *From 5.19.0.*
 
 Without the dashboard, use [`activeledger config apply`](../cli/activeledger.md#change-the-config-from-a-file) with a file, on the host, as the node's user.
 
@@ -184,6 +188,6 @@ Each volatile read is written to the audit log as `volatile.read`. A contract's 
 
 ## On a tablet or phone
 
-The page is built for touch. Below 900 pixels wide the tab bar moves to the bottom of the screen. Tables stack their rows on a narrow screen instead of scrolling sideways. There is an **Auto**, **Light** and **Dark** switch at the top.
+The page is built for touch. Below 900 pixels wide the tab bar moves to the bottom of the screen. Tables stack their rows on a narrow screen instead of scrolling sideways. The **⋮** menu at the top right, on every screen, has the **Auto**, **Light** and **Dark** switch, who is signed in, and **Sign out**. *From the release after 5.25.0* the lists of the config on **Network** start closed on a phone: press a heading to open one.
 
 To use it from a tablet over an SSH tunnel (the only way in 5.14.0) you need an SSH client that can forward a port, or one of the tunnel apps for your device. The browser must be able to make an Ed25519 key, which every current browser can on `localhost` or over HTTPS. From 5.15.0 a tablet can sign in with a passkey over HTTPS instead: see [Sign-in and approvals](signin.md) and [Reaching it from another device](remote.md).

@@ -11,7 +11,7 @@ A plain-language account of what the dashboard protects, what each program is ab
 |---|---|---|
 | Runs as | `al-agent`, never root, no capabilities | The node's user, never root |
 | Reads | The reduced public config, the owners file, the node's status and its stores on loopback (directly, or through the node's signed read-only store view), `/proc` for the node's processes, the end of the log | Its own config and state, the agent's passkey copy, the catalog |
-| Writes | Its own folder (`agent/`): the audit log, and from 5.15.0 the passkeys | Its own state folder and the install folder |
+| Writes | Its own folder (`agent/`): the audit log, from 5.15.0 the passkeys, and from the release after 5.25.0 the readings for the graphs | Its own state folder and the install folder |
 | Can read the node's `.identity` or `config.json` | No. It refuses to start if it can | It runs as the node's user, so file permissions do not separate it from them |
 | Can change the node | **No.** There is no route that writes to the node or the store | Only by installing a release an approval named, then starting the node |
 | Can run what it is sent | No | Only a release listed in the signed catalog, checked by hash |

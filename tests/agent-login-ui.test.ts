@@ -11,7 +11,7 @@ const page = (hash = "") => {
   const clicks: any[] = [];
   const els: Record<string, any> = {};
   const el = (id: string) =>
-    (els[id] = els[id] ?? { id, className: "", textContent: "", innerHTML: "", value: "", hidden: false, open: false, handlers: {}, classes: new Set(), classList: { toggle: (c: string, on: boolean) => els[id].classes[on ? "add" : "delete"](c) }, focus: () => undefined, showModal: () => (els[id].open = true), close: () => (els[id].open = false), addEventListener: (t: string, f: any) => (els[id].handlers[t] = f), closest: () => ({ open: false }) });
+    (els[id] = els[id] ?? { id, className: "", textContent: "", innerHTML: "", value: "", hidden: false, open: false, handlers: {}, classes: new Set(), classList: { toggle: (c: string, on: boolean) => els[id].classes[on ? "add" : "delete"](c) }, focus: () => undefined, showModal: () => (els[id].open = true), close: () => (els[id].open = false), addEventListener: (t: string, f: any) => (els[id].handlers[t] = f), closest: () => ({ open: false }), setAttribute: (k: string, v: string) => (els[id][k] = v), removeAttribute: (k: string) => delete els[id][k] });
   const replaced: string[] = [];
   const ctx: any = {
     $: el,
@@ -19,6 +19,7 @@ const page = (hash = "") => {
     window: { PublicKeyCredential: true },
     setTimeout: () => 0,
     pageSession: 0,
+    redraw: (id: string, html: string) => (el(id).innerHTML = html),
     clearTimeout: () => undefined,
     AbortController, AbortSignal, atob, btoa, Uint8Array,
     addEventListener: () => undefined,
@@ -97,6 +98,22 @@ describe("Node agent sign-in page script", () => {
     ctx.fetch = async () => { throw new TypeError("Failed to fetch"); };
     await els["claim-go"].handlers.click();
     expect(els["pk-msg"].textContent).to.match(/^The dashboard agent cannot be reached\. Check .*\.$/);
+  });
+
+  it("says at the field that a code is missing, goes to it, and takes that back as the code is typed", async () => {
+    for (const [button, field, text] of [["claim-go", "claim-secret", "Enter the claim code from the install step."], ["invite-go", "invite-code", "Enter the invite code an owner gave you."]]) {
+      const { els, ctx } = page();
+      const asked: string[] = [];
+      ctx.fetch = async (p: string) => (asked.push(p), { status: 403, json: async () => ({}) });
+      let focused = 0;
+      ctx.$(field).focus = () => focused++;
+      await els[button].handlers.click();
+      const said = () => [els[`${field}-err`].textContent, els[`${field}-err`].hidden, els[field]["aria-invalid"]];
+      expect(said()).to.deep.equal([text, false, "true"]);
+      expect([els["pk-msg"].textContent, focused, asked]).to.deep.equal(["", 1, []]);
+      els[field].handlers.input();
+      expect(said()).to.deep.equal(["", true, undefined]);
+    }
   });
 
   it("takes an invite link from the address, and a malformed one as it is", () => {

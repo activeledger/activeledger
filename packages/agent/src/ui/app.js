@@ -27,7 +27,7 @@ document.addEventListener("click", (e) => {
   applyTheme(b.dataset.themeChoice);
 });
 
-// ---- the header menu: theme, who is signed in, Sign out. Escape or a click outside closes it
+// ---- the header menu: theme, who is signed in, Sign out. Escape, a press outside (a scroll by touch begins with one) or Tab out of it closes it
 const menuOpen = (open, focusButton) => {
   $("menu").hidden = !open;
   $("menu-btn").setAttribute("aria-expanded", String(open));
@@ -35,8 +35,14 @@ const menuOpen = (open, focusButton) => {
   else if (focusButton) $("menu-btn").focus();
 };
 $("menu-btn").addEventListener("click", () => menuOpen($("menu").hidden));
-document.addEventListener("click", (e) => {
-  if (!$("menu").hidden && !e.target.closest(".menu-wrap")) menuOpen(false);
+for (const type of ["pointerdown", "click"]) {
+  document.addEventListener(type, (e) => {
+    if (!$("menu").hidden && !e.target.closest(".menu-wrap")) menuOpen(false);
+  });
+}
+document.addEventListener("focusout", (e) => {
+  // Without a next element the browser itself lost focus, or what was pressed takes none
+  if (!$("menu").hidden && e.relatedTarget && !e.relatedTarget.closest(".menu-wrap")) menuOpen(false);
 });
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && !$("menu").hidden) menuOpen(false, true);
@@ -63,6 +69,21 @@ const ago = (ms) => {
 /** A time everywhere on the page, with the date when it is not today */
 const stamp = (time) => (!time ? "–" : new Date(time)[new Date(time).toDateString() === new Date().toDateString() ? "toLocaleTimeString" : "toLocaleString"]());
 const duration = (s) => (s === null || s === undefined ? "–" : s < 3600 ? `${Math.round(s / 60)} min` : s < 172800 ? `${Math.round(s / 3600)} h` : `${Math.round(s / 86400)} days`);
+
+/** What tells a control from the others of its list: its id, or its first data attribute */
+const controlKey = (el) => el.id || String(Object.entries(el.dataset)[0]);
+/** Draws a list again only when it is different, and gives keyboard focus back to the control that had it */
+const redraw = (id, html) => {
+  const box = $(id);
+  const next = box.cloneNode(false);
+  next.innerHTML = html;
+  // Compared with the page itself: nothing of the node is kept beside it, for sign-out to leave behind
+  if (next.innerHTML === box.innerHTML) return;
+  const held = document.activeElement?.closest?.(`#${id} *`);
+  const key = held && controlKey(held);
+  box.innerHTML = html;
+  if (held) [...box.querySelectorAll("button, a, select")].find((x) => controlKey(x) === key)?.focus({ preventScroll: true });
+};
 
 /** Copies `text` and says so on the button; when the browser refuses, selects the text on the page instead */
 const copyText = async (text, button) => {
@@ -249,7 +270,7 @@ const renderHeader = (s) => {
 /** The status could not be read: says how old the one shown is */
 const showStale = () => {
   if ($("tabs").hidden) return;
-  $("pill").textContent = statusAt ? `Last read ${ago(statusAt)}` : "Not read";
+  $("pill").textContent = statusAt ? ago(statusAt).replace(" ago", " old") : "Not read";
   $("pill").className = "tag warn";
   $("sentence").textContent = `The status cannot be read now.${statusAt ? ` ${ago(statusAt)} it was: ${statusText}` : ""}`;
   $("sentence").className = "strip warn";

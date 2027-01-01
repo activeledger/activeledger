@@ -13,7 +13,7 @@ const applyRoles = () => {
   $("entry-card").hidden = sessionMode && !hasRole("entry");
   // The nodes and changes are for a passkey session: a change is approved with a passkey
   $("nb").hidden = !(sessionMode && hasRole("config"));
-  if ($("nb").hidden && nb.data) neighboursClear();
+  if ($("nb").hidden && (nb.data || nb.shown)) neighboursClear();
   $("owners-card").hidden = !(sessionMode && hasRole("owners"));
   $("owners-none").hidden = !$("owners-card").hidden;
 };
@@ -65,21 +65,22 @@ const refreshOwners = async () => {
   if (r.status !== 200) return ownersMsg(r.body.error || `Not readable (${r.status})`, "err");
   if (!owners.data && r.body.inviteHours) setHours(r.body.inviteHours.default);
   owners.data = r.body;
+  editorNote();
   const me = authInfo?.session?.keyHash;
-  $("owners-list").innerHTML = r.body.owners
+  redraw("owners-list", r.body.owners
     .map((o) => {
       const seen = o.lastSeen ? `${stamp(o.lastSeen.at)} · ${o.lastSeen.address}` : o.lastUsed ? `${stamp(o.lastUsed)} (before the agent's last start)` : "never";
       const confirmed = o.confirmed ? "Yes" : `Not yet: counts as ${o.invitedByLabel || "its inviter"}`;
       return `<tr>${td("Owner", `<strong>${esc(o.label)}</strong>${o.keyHash === me ? ` <span class="tag">you</span>` : ""}<div class="muted small mono" title="${esc(o.keyHash)}">${esc(short(o.keyHash))}</div>`)}${td("Roles", esc(roleNames(o.roles)))}${td("Last sign-in", esc(seen))}${td("Confirmed", esc(confirmed))}${td("", `<button type="button" class="btn ghost small" data-owner-edit="${esc(o.keyHash)}">Change</button>`)}</tr>`;
     })
-    .join("");
+    .join(""));
   $("owners-keys").hidden = !r.body.keys.length;
   $("owners-keys").textContent = r.body.keys.length ? `Browser keys pinned on the host (changed there only): ${r.body.keys.map((k) => `${k.label} (${roleNames(k.roles)})`).join("; ")}` : "";
-  $("invites").innerHTML = r.body.invites.length
+  redraw("invites", r.body.invites.length
     ? r.body.invites
         .map((i) => `<li class="appr"><div><strong>${esc(i.label)}</strong> <span class="muted">${esc(roleNames(i.roles))}</span><div class="small muted">by ${esc(i.invitedByLabel || short(i.invitedBy))} · expires ${esc(stamp(i.expiresAt))}</div></div><div class="row"><button type="button" class="btn danger small" data-invite-revoke="${esc(i.id)}">Revoke</button></div></li>`)
         .join("")
-    : `<li class="muted appr">No invites waiting.</li>`;
+    : `<li class="muted appr">No invites waiting.</li>`);
 };
 
 /** The code of an applied invite, shown this once as a link and as text; nothing keeps it after Done */
@@ -158,15 +159,34 @@ $("inv-go").addEventListener("click", async () => {
 });
 
 // ---- one owner's roles, or its removal
+/** Says in the open editor that its owner is not as it was when it was opened: the roles ticked are kept, and could be of the old ones */
+const editorNote = () => {
+  const was = owners.editing;
+  const now = owners.data?.owners.find((o) => o.keyHash === was?.keyHash);
+  const text = !was ? "" : !now ? `${was.label} is no longer an owner of this node. Close this: there is nothing to change.`
+    : now.roles.join() !== was.roles.join() ? `The roles of ${was.label} changed since you opened this. They are now: ${roleNames(now.roles)}. To start from them, close this and choose Change again.` : "";
+  // Written only when different, so it is read out once
+  if ($("owner-edit-note").textContent !== text) $("owner-edit-note").textContent = text;
+};
 const openEditor = (keyHash) => {
   const o = owners.data?.owners.find((x) => x.keyHash === keyHash);
   if (!o) return;
   owners.editing = o;
+  editorNote();
   $("owner-edit-h").textContent = `Change ${o.label}`;
   roleBoxes("owner-edit-roles", o.roles);
   $("owner-edit-keys").innerHTML = (o.credentials || []).map(passkeyHtml).join("");
   $("owner-edit").hidden = false;
-  $("owner-edit-save").focus();
+  // From its heading: the roles are above the buttons
+  $("owner-edit-h").scrollIntoView?.({ block: "start" });
+  $("owner-edit-h").focus({ preventScroll: true });
+};
+/** Back to the owner's Change button */
+const closeEditor = () => {
+  const o = owners.editing;
+  $("owner-edit").hidden = true;
+  owners.editing = null;
+  if (o) $("owners-list").querySelector(`[data-owner-edit="${o.keyHash}"]`)?.focus();
 };
 /** One passkey of the open owner, with what the host needs to pin it as an approver */
 const passkeyHtml = (c) => {
@@ -181,7 +201,7 @@ const ownersClear = () => {
   owners.data = owners.editing = null;
   $("owner-edit").hidden = true;
   for (const id of ["owners-list", "invites", "owner-edit-keys", "owner-edit-roles"]) $(id).innerHTML = "";
-  $("owners-keys").textContent = $("owner-edit-h").textContent = "";
+  $("owners-keys").textContent = $("owner-edit-h").textContent = $("owner-edit-note").textContent = "";
   $("inv-done").click();
   $("inv-when").textContent = $("inv-label").value = "";
   inviteNameError("");
@@ -189,10 +209,7 @@ const ownersClear = () => {
   $("invite-new").open = false;
   ownersMsg("");
 };
-$("owner-edit-close").addEventListener("click", () => {
-  $("owner-edit").hidden = true;
-  owners.editing = null;
-});
+$("owner-edit-close").addEventListener("click", closeEditor);
 $("owner-edit-save").addEventListener("click", async () => {
   const o = owners.editing;
   if (!o) return;
@@ -205,7 +222,9 @@ $("owner-edit-save").addEventListener("click", async () => {
     risk: "Takes effect on the owner's next request. Without the Owners role, open invites they began or ran are revoked. Taking a role away here does not unpin a passkey on the host: also remove it from update.json or config-policy.json there if it should no longer approve.",
     undo: "Change the roles again.",
   });
-  $("owner-edit").hidden = true;
+  // Cancelled: the roles ticked stay, to go on from
+  if (!a) return;
+  closeEditor();
   if (await applyIfReady(a)) ownersSay(`${o.label}: roles changed.`, "ok");
   refreshOwners().catch(() => {});
 });
@@ -220,7 +239,8 @@ $("owner-edit-remove").addEventListener("click", async () => {
     risk: "Their passkey stops working at once, their sessions end, and open invites they began or ran are revoked. If this passkey is pinned on the host (update.json or config-policy.json), also remove it there.",
     undo: "Invite them again; they make a new passkey.",
   });
-  $("owner-edit").hidden = true;
+  if (!a) return;
+  closeEditor();
   if (await applyIfReady(a)) ownersSay(`${o.label}: removed as an owner.`, "ok");
   refreshOwners().catch(() => {});
 });

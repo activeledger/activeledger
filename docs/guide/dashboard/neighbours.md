@@ -103,7 +103,11 @@ The nodes, changes and settings are on the **Network** tab for owners with the `
 | **Add key**, **Change key** | The node's key, from its entry |
 | **Edit** | Another address or name |
 | **Remove** | Takes the node off this node's list |
-| **Settings** | Debug logging, starting the restore process with the node, and fetching missed transactions at the start |
+| **Review and approve**, under **Settings** | Debug logging, starting the restore process with the node, and fetching missed transactions at the start |
+
+The forms for a node have **Review and approve** too; **Remove** opens the approval at once.
+
+*From the release after 5.26.0:* a setting you choose stays chosen until you propose it, also when the page reads the node again. Beside it the page says **Not proposed yet** and what the node has now. When a change under **Changes** already sets it to that value it says **Already waiting under Changes**, and it is not proposed twice: approve or cancel that change there. Leaving the dashboard or signing out drops a choice you have not proposed.
 
 This node's own entry cannot be changed. On a network whose list is [on the ledger](../operate/nodes.md) the buttons for nodes are not there; a node is added or removed with a transaction instead.
 
@@ -166,6 +170,8 @@ To go back, propose the reverse change or run `activeledger config rollback` on 
 | What you see | Cause and fix |
 |---|---|
 | No **Nodes** or **Changes** on the Network tab | You do not have the `config` role, or you signed in with a browser key instead of a passkey |
+| A message in place of **Nodes**, **Changes** and **Settings** | The node's list cannot be read now, and the message says why. *From the release after 5.26.0* **Changes** is left out then; before, it said that no changes were proposed. The page tries again every 10 seconds |
+| "Already waiting under Changes" | A change that is not in use yet holds the same setting. Approve, apply or cancel that one |
 | "config changes are not set up on this node" | `configChanges` is not set in `agent.json` |
 | "the node has not written what may be changed" | The node is on an older release, `dashboard.enabled` is off, or it has not started since |
 | "needs 2 owners with the approve and config roles" | Give another owner both roles. If they were invited and already have both, confirm them on the host with [`activeagent owner-confirm`](#1-give-owners-the-config-role) |

@@ -100,12 +100,25 @@ const register = async (begin, finish, extra) => {
   return f.body;
 };
 
+const CODES = ["claim-secret", "invite-code"];
+/** What is wrong with a code, at its field, or nothing */
+const codeError = (id, text) => {
+  $(`${id}-err`).hidden = !text;
+  $(`${id}-err`).textContent = text;
+  if (!text) return $(id).removeAttribute("aria-invalid");
+  $(id).setAttribute("aria-invalid", "true");
+  $(id).focus();
+};
+for (const id of CODES) $(id).addEventListener("input", () => codeError(id, ""));
+
 const run = (fn) => async () => {
   loginMsg("");
+  for (const id of CODES) codeError(id, "");
   try {
     await fn();
     await refresh();
   } catch (e) {
+    if (e.codeField) return codeError(e.codeField, e.message);
     loginMsg(passkeyText(e), true);
   }
 };
@@ -125,13 +138,13 @@ $("pk-signin").addEventListener("click", run(async () => {
 }));
 $("claim-go").addEventListener("click", run(async () => {
   const secret = $("claim-secret").value.trim();
-  if (!secret) throw new Error("Enter the claim code from the install step.");
+  if (!secret) throw Object.assign(new Error("Enter the claim code from the install step."), { codeField: "claim-secret" });
   await register("/o/auth/claim/begin", "/o/auth/claim/finish", { secret, label: $("claim-label").value.trim() || "owner" });
   $("claim-secret").value = $("claim-label").value = "";
 }));
 $("invite-go").addEventListener("click", run(async () => {
   const code = $("invite-code").value.trim();
-  if (!code) throw new Error("Enter the invite code an owner gave you.");
+  if (!code) throw Object.assign(new Error("Enter the invite code an owner gave you."), { codeField: "invite-code" });
   await register("/o/auth/invite/begin", "/o/auth/invite/finish", { code });
   $("invite-code").value = "";
   inviteLink = false;
@@ -371,7 +384,7 @@ const refreshApprovals = async () => {
   $("approvals-count").textContent = open.length || "";
   $("approvals-count").title = `${open.length} waiting under Approvals`;
   $("approvals-test").hidden = !testable;
-  $("approvals").innerHTML = open.length
+  redraw("approvals", open.length
     ? open.map((a) => {
         const mine = authInfo?.session && a.owners.some((o) => o.keyHash === authInfo.session.keyHash);
         const ready = canRun(a);
@@ -384,7 +397,7 @@ const refreshApprovals = async () => {
         const count = a.state === "approved" && !ready ? `<span aria-hidden="true" data-ready-at="${Date.parse(a.applyAfter)}"></span>` : "";
         return `<li class="appr"><div><strong>${esc(actionText(a.action))}</strong> <span class="muted hash">${esc(approvalTarget(a))}</span><div class="small muted">${esc(state)}${count} · expires ${esc(stamp(a.expiresAt))}</div></div><div class="row">${buttons}</div></li>`;
       }).join("")
-    : `<li class="muted appr">No approvals waiting.</li>`;
+    : `<li class="muted appr">No approvals waiting.</li>`);
   const shown = open.map((a) => `${a.id} ${a.state} ${canRun(a)}`).join();
   if (shown !== approvalsShown && !approvalsSaid) $("approvals-msg").textContent = "";
   approvalsShown = shown;
