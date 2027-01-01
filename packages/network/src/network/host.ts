@@ -2747,7 +2747,10 @@ export class Host extends Home {
       hearPeers(held, nodes, this.reference);
       hearSent(held, held.sentNodes, this.reference);
       held.unsaved = unsavedRecord(String((error as Error)?.message ?? error), held.entry, held.heard);
-      held.unsaved.origin = held.entry?.$origin === this.reference;
+      // Now, and not when the others are heard: its locks are let go of after
+      // this or just before it, and the one that waits for them starts later
+      held.unsaved.origin =
+        held.entry?.$origin === this.reference && !held.entry.$$labelOrKey?.some((s) => this.queuedStreams.has(s));
       Host.prototype.reportUnsaved.call(this, umid);
     } catch (problem) {
       ActiveLogger.error(problem as any, `${umid}: could not record why it is not saved here`);

@@ -30,7 +30,7 @@ export interface HeardPeers {
   yes: Set<string>;
   /** Committed it and reported the streams they wrote */
   saved: Set<string>;
-  /** Refused it as a stream is at another position there */
+  /** Refused it as a stream is at another position there. Not a contract's data, which is read without a lock */
   position?: Set<string>;
 }
 
@@ -47,7 +47,11 @@ export interface UnsavedRecord {
   before: boolean;
   /** Evidence was found, so it is not looked at again */
   done: boolean;
-  /** It came in on this node. Kept here, as the entry may be let go of */
+  /**
+   * It came in on this node, with nothing waiting here for its streams when it
+   * ended. One that waits can have run on the others first, which moves the
+   * streams there and not here: a race for them, in a node that is not behind
+   */
   origin?: boolean;
   /** Counted as one that says this node is behind, which is done once */
   behind?: boolean;
@@ -62,13 +66,16 @@ export interface UnsavedState {
 /** The failures of a voting round that ended without enough votes on this node */
 const NO_QUORUM = /^Failed Network Voting /;
 
+/** A stream at another position. The same is said of a contract's data, without the positions */
+const MOVED = /Stream Position Incorrect \(/;
+
 /** Takes the votes and saves of the other nodes from a set of node responses */
 export function hearPeers(held: UnsavedState | undefined, nodes: any, self: string): void {
   if (!held || !nodes || typeof nodes !== "object") return;
   for (const ref of Object.keys(nodes)) {
     const node = nodes[ref];
     if (ref === self || !node || node.early) continue;
-    const moved = typeof node.error === "string" && node.error.includes("Stream Position Incorrect");
+    const moved = typeof node.error === "string" && MOVED.test(node.error);
     if (!node.vote && !moved) continue;
     const heard = (held.heard ??= { yes: new Set(), saved: new Set() });
     if (moved) (heard.position ??= new Set()).add(ref);

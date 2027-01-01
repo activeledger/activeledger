@@ -192,6 +192,47 @@ describe("Host record of a transaction not saved here (Activenetwork)", () => {
       expect(await ended("u", { $origin: "a" }, "network", { a: moved, b: moved, c: moved })).to.equal(0);
     });
 
+    for (const instant of [false, true]) {
+      it(`says nothing when it lost a race for its stream to one that still waits here${instant ? ", also when its client was answered before" : ""}`, async () => {
+        for (const waits of [true, false]) {
+          const host = makeHost();
+          // The real one: it lets go of the locks at once, and starts the one that waits later
+          host.release = Host.prototype.release;
+          const started: string[][] = [];
+          host.handOff = (freed: string[]) => started.push(freed);
+          host.pending(frame("u", undefined, { $origin: "me", $revs: undefined }), "127.0.0.1").catch(() => undefined);
+          await wait();
+          if (waits) await hear(host, "v", { a: yes, b: yes, c: yes });
+          expect(host.queuedStreams.has(stream)).to.equal(waits);
+          Object.assign(host.processPending.u, { reason: "network", ...(instant ? { responded: true, answeredEarly: true } : {}) });
+          const at: any[] = [];
+          const real = (Host.prototype as any).noteUnsaved;
+          (Host.prototype as any).noteUnsaved = function (...args: any[]) {
+            at.push([Locker.is(stream, "u"), this.queuedStreams.has(stream), started.length]);
+            return real.apply(this, args);
+          };
+          try {
+            end(host, "u", lost, { a: moved });
+          } finally {
+            (Host.prototype as any).noteUnsaved = real;
+          }
+          // Still held, or let go of in the same step: the other has not started
+          expect(at).to.deep.equal([[!instant, waits, 0]]);
+          // It is gone from the queue by the time the others are heard
+          host.queuedStreams.clear();
+          host.keepVoteOnly("u");
+          await hear(host, "u", { b: moved });
+          expect(host.txCounters.summary().reasons.sinceStart.behind, `waits: ${waits}`).to.equal(waits ? 0 : 1);
+          Locker.release([stream], "u");
+        }
+      });
+    }
+
+    it("says nothing when it is a contract's data that is at another position", async () => {
+      const data = no("Output Stream Position Incorrect");
+      expect(await ended("u", {}, "network", { a: data, b: data, c: data })).to.equal(0);
+    });
+
     it("says nothing with one other node: either can be the one behind", () => {
       expect(saysBehind("network", true, { yes: new Set(), saved: new Set(), position: new Set(["a"]) }, () => 1)).to.equal(false);
       expect(saysBehind("network", true, { yes: new Set(), saved: new Set(), position: new Set(["a", "b"]) }, () => 2)).to.equal(true);
