@@ -27,7 +27,7 @@ document.addEventListener("click", (e) => {
   applyTheme(b.dataset.themeChoice);
 });
 
-// ---- the header menu: theme, who is signed in, Sign out. Escape or a click outside closes it
+// ---- the header menu: theme, who is signed in, Sign out. Escape, a press outside (a scroll by touch begins with one) or Tab out of it closes it
 const menuOpen = (open, focusButton) => {
   $("menu").hidden = !open;
   $("menu-btn").setAttribute("aria-expanded", String(open));
@@ -35,8 +35,14 @@ const menuOpen = (open, focusButton) => {
   else if (focusButton) $("menu-btn").focus();
 };
 $("menu-btn").addEventListener("click", () => menuOpen($("menu").hidden));
-document.addEventListener("click", (e) => {
-  if (!$("menu").hidden && !e.target.closest(".menu-wrap")) menuOpen(false);
+for (const type of ["pointerdown", "click"]) {
+  document.addEventListener(type, (e) => {
+    if (!$("menu").hidden && !e.target.closest(".menu-wrap")) menuOpen(false);
+  });
+}
+document.addEventListener("focusout", (e) => {
+  // Without a next element the browser itself lost focus, or what was pressed takes none
+  if (!$("menu").hidden && e.relatedTarget && !e.relatedTarget.closest(".menu-wrap")) menuOpen(false);
 });
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && !$("menu").hidden) menuOpen(false, true);

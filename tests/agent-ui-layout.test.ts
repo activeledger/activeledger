@@ -102,6 +102,23 @@ describe("Dashboard layout and messages", () => {
     expect(css).to.match(/\.search \.input \{[^}]*padding-right: 48px/);
   });
 
+  it("closes the header menu on a press outside, Escape and Tab out of it, and not when the browser itself loses focus", () => {
+    const code = fs.readFileSync(path.join(UI, "app.js"), "utf8");
+    const on: Record<string, any> = {}, els: Record<string, any> = {};
+    const $ = (id: string) => (els[id] ??= { hidden: true, setAttribute: () => undefined, querySelector: () => null, focus: () => undefined, addEventListener: () => undefined });
+    const ctx: any = vm.createContext({ $, document: { addEventListener: (t: string, f: any) => (on[t] = f) } });
+    vm.runInContext(code.slice(code.indexOf("const menuOpen"), code.indexOf("// ---- small helpers")) + ";globalThis.menuOpen = menuOpen;", ctx);
+    const inside = { closest: () => ({}) }, outside = { closest: () => null };
+    const after = (type: string, event: any) => {
+      ctx.menuOpen(true);
+      on[type](event);
+      return !els.menu.hidden;
+    };
+    for (const type of ["pointerdown", "click"]) expect([after(type, { target: inside }), after(type, { target: outside })], type).to.deep.equal([true, false]);
+    expect(after("keydown", { key: "Escape" })).to.equal(false);
+    expect([after("focusout", { relatedTarget: inside }), after("focusout", { relatedTarget: null }), after("focusout", { relatedTarget: outside })]).to.deep.equal([true, true, false]);
+  });
+
   it("does not show an empty database selector or an empty pill", () => {
     expect(html).to.match(/<select id="ex-db" class="input" hidden>/);
     expect(html).to.match(/id="up-log-chain" hidden/);

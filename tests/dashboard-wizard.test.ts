@@ -859,6 +859,29 @@ describe("Install wizard: the page", () => {
     expect(p.$("menu").hidden).to.equal(true);
   });
 
+  it("closes the header menu on Tab out of it, not when the browser itself loses focus, and keeps focused parts clear of the header", () => {
+    const p = page();
+    p.$("menu").hidden = true;
+    const after = (relatedTarget: any) => {
+      if (p.$("menu").hidden) p.$("menu-btn").handlers.click();
+      p.doc.handlers.focusout({ relatedTarget });
+      return !p.$("menu").hidden;
+    };
+    expect([after(null), after({ closest: () => ({}) }), after({ closest: () => null })]).to.deep.equal([true, true, false]);
+    expect(fs.readFileSync(path.join(path.dirname(WIZARD), "index.html"), "utf8")).to.include("html { scroll-padding: 76px 0 16px; }");
+  });
+
+  it("goes on to the command once the claim code is written down, or to a new code when the command is of earlier answers", () => {
+    for (const edited of [false, true]) {
+      const p = page();
+      filled(p);
+      p.make();
+      if (edited) p.type("name", "Leeds");
+      p.$("wrote").handlers.click();
+      expect([p.$("claimshow").hidden, p.$("secret").textContent, p.doc.activeElement.attrs.id]).to.deep.equal([true, "", edited ? "newclaim" : "copy"]);
+    }
+  });
+
   it("holds an error back while a button is pressed, so the button does not move away", () => {
     const p = page();
     p.press();

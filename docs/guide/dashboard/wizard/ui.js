@@ -24,7 +24,7 @@
     });
   });
 
-  // The header menu, as in the dashboard. Escape or a click outside closes it
+  // The header menu, as in the dashboard. Escape, a press outside or Tab out of it closes it
   var menuOpen = function (open, focusButton) {
     $("menu").hidden = !open;
     $("menu-btn").setAttribute("aria-expanded", String(open));
@@ -32,8 +32,13 @@
     else if (focusButton) $("menu-btn").focus();
   };
   $("menu-btn").addEventListener("click", function () { menuOpen($("menu").hidden); });
-  document.addEventListener("click", function (e) {
-    if (!$("menu").hidden && !e.target.closest(".menu-wrap")) menuOpen(false);
+  ["pointerdown", "click"].forEach(function (t) {
+    document.addEventListener(t, function (e) {
+      if (!$("menu").hidden && !e.target.closest(".menu-wrap")) menuOpen(false);
+    });
+  });
+  document.addEventListener("focusout", function (e) {
+    if (!$("menu").hidden && e.relatedTarget && !e.relatedTarget.closest(".menu-wrap")) menuOpen(false);
   });
   document.addEventListener("keydown", function (e) {
     if (e.key === "Escape" && !$("menu").hidden) menuOpen(false, true);
@@ -279,6 +284,8 @@
     $("secret").textContent = "";
     $("claimshow").hidden = true;
     $("claimhidden").hidden = false;
+    // The button is gone: on to the command, or to a new code when that command is of earlier answers
+    ($("copy").disabled ? $("newclaim") : $("copy")).focus();
   });
 
   $("newclaim").addEventListener("click", function () {
