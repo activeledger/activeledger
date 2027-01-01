@@ -283,7 +283,15 @@ export class Collectors {
     } catch {
       disk = null;
     }
-    const [node, store, restore] = treeMemory([pids.activeledger, pids.activestorage, pids.activerestore]);
+    // Only processes that started before .PID was written: the file outlives a node that was killed
+    let written: number | undefined;
+    try {
+      written = fs.statSync(nodePath(this.config, ".PID")).mtimeMs;
+    } catch {
+      written = undefined;
+    }
+    const named = (pid?: number) => (written !== undefined && pidAlive(pid, written) ? pid : undefined);
+    const [node, store, restore] = treeMemory([named(pids.activeledger), named(pids.activestorage), named(pids.activerestore)]);
     return {
       load: os.loadavg().map((l) => Math.round(l * 100) / 100),
       cpus: os.cpus().length,

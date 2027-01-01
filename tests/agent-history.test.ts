@@ -7,7 +7,7 @@ import * as path from "path";
 import { ActiveCrypto } from "../packages/crypto/src";
 import { AGENT_DEFAULTS, HostAccess } from "../packages/agent/src/config";
 import { addOwner } from "../packages/agent/src/auth";
-import { Cached, treeMemory } from "../packages/agent/src/collect";
+import { Cached, Collectors, treeMemory } from "../packages/agent/src/collect";
 import { HISTORY_FIELDS, History } from "../packages/agent/src/history";
 import { AgentServer, HISTORY_FILE } from "../packages/agent/src/server";
 
@@ -289,6 +289,20 @@ describe("Node agent, readings for the graphs", () => {
       expect(treeMemory([10, 20, 30], dir)).to.deep.equal([null, null, null]);
       expect(treeMemory([10], path.join(dir, "not-there"))).to.deep.equal([null]);
     });
+  });
+
+  it("counts memory only for a process that started before .PID was written", async function () {
+    if (process.platform !== "linux") this.skip();
+    const nodeDir = tmp();
+    const file = path.join(nodeDir, ".PID");
+    fs.writeFileSync(file, JSON.stringify({ activeledger: process.pid }));
+    const rss = async () => (await new Collectors({ ...AGENT_DEFAULTS, nodeDir }).resources()).rss.node;
+    expect(await rss()).to.be.greaterThan(0);
+    // A file from before this process started names another one
+    const old = new Date(Date.now() - process.uptime() * 1000 - 3600_000);
+    fs.utimesSync(file, old, old);
+    expect(await rss()).to.equal(null);
+    fs.rmSync(nodeDir, { recursive: true, force: true });
   });
 
   it("reads a cached value again when the clock was set back", async () => {
