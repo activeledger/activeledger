@@ -61,7 +61,7 @@ A client can cause most of these: a wrong stream id counts as **State**, on ever
 Status and Graphs say **This node looks behind** when it goes on refusing transactions because its streams are not where the other nodes have them: at least 10 in the last 15 minutes, in at least 3 of those minutes, and at least 1 in 20 of the transactions it processed in that time. Two kinds count:
 
 - One sent on by another node, which this node refuses for **State** and another node commits.
-- One a client sent to this node, which passes here while most of the other nodes refuse it, as their streams are at another position. It shows under **Network**, not State.
+- One a client sent to this node, which passes here while most of the other nodes refuse it, as their streams are at another position. It shows under **Network**, not State. It does not count while another transaction waits on this node for the same stream, as the others may only have run that one first.
 
 A few of these are normal when many transactions use the same stream at once, and a stream id that no node has never counts.
 
