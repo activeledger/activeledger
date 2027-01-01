@@ -203,6 +203,18 @@ describe("Rejections", () => {
     expect(r.summary()[0]).to.include({ checked: 1, waiting: 0 });
   });
 
+  it("gives up one that some committed, when the node that is down could not make a quorum", async () => {
+    // Three of four have to agree, and one of the three asked has not committed it
+    network = (i) => (i === 1 ? true : i === 2 ? "down" : undefined);
+    const r = make({ context: () => verifyContext({ ...setup, consensus: { reached: 75 } }, NETWORK) });
+    tell(r, [["u1", "contract"]]);
+    for (let i = 0; i < 5; i++) {
+      now += 3600_000;
+      await r.tick();
+    }
+    expect(r.summary()[0]).to.deep.include({ undecided: 1, waiting: 0, committed: {} });
+  });
+
   it("knows the sender by its key when it follows it over P2P", async () => {
     const r = make();
     tell(r, [["u1", "contract"]], { id: "10.0.0.1:5999:p2p", peerKey: nodes[0].pem });

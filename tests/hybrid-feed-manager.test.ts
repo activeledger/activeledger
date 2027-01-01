@@ -283,7 +283,7 @@ describe("FeedManager", () => {
     expect(st.headConfirmedAt).to.equal(3000);
   });
 
-  it("is at the head only on a connection that named it, with nothing being applied", async () => {
+  it("is at the head only on a connection that named it, also while an item after it is applied", async () => {
     const seen: boolean[] = [];
     const up = fake("a", [async ({ onItem, onBeat }) => {
       seen.push(m.atHead);
@@ -305,7 +305,7 @@ describe("FeedManager", () => {
     expect(m.atHead).to.equal(false);
     await m.stop();
     expect(seen).to.deep.equal([false, false, true, false, true]);
-    expect(during).to.deep.equal([false, false]);
+    expect(during).to.deep.equal([false, true]);
   });
 
   it("a quiet empty ledger reads as at the head", async () => {

@@ -95,8 +95,6 @@ export class FeedManager {
   private headSeen = "";
   /** A heartbeat came over this connection */
   private beat = false;
-  /** An item is being applied */
-  private applying = false;
   private retries: { item: ActiveDefinitions.IFeedItem; from: Upstream; attempts: number }[] = [];
 
   constructor(private readonly options: FeedManagerOptions) {}
@@ -110,9 +108,13 @@ export class FeedManager {
     return this.headSeen;
   }
 
-  /** Connected, with everything up to the newest head named over this connection applied */
+  /**
+   * Connected, with everything up to the newest head named over this connection
+   * applied. An item after that head can be in progress: it may be waiting for
+   * an adopted transaction before it
+   */
   public get atHead(): boolean {
-    return this.beat && !this.applying && atOrPast(this.cursor, this.headSeen);
+    return this.beat && atOrPast(this.cursor, this.headSeen);
   }
 
   public start(cursor: string): void {
@@ -226,8 +228,7 @@ export class FeedManager {
             async (cursor, item) => {
               // Nothing is applied once we know we are too old to judge it
               if (this.options.state.reason === "outdated") throw new FeedPaused();
-              this.applying = true;
-              const outcome = await this.options.apply(item, upstream).finally(() => (this.applying = false));
+              const outcome = await this.options.apply(item, upstream);
               this.cursor = cursor;
               this.options.state.cursor = cursor;
               progressed = true;
