@@ -350,14 +350,22 @@ supernode.example.com:5260:http: refused 12 (0.4 an hour), checked 12; rejected 
   keeps following it.
 
 `activehybrid divergences --umid <umid> --json` prints a record in full, with
-the signed attestations and the transaction. The records are never pruned. Each
-new one raises a `tx.rejected` event.
+the signed attestations and the transaction. The records are never pruned for
+their age. Each new one raises a `tx.rejected` event.
 
 A transaction nobody committed is counted and not judged. At most 2 are checked
 each second and 2,000 wait to be; past that the oldest are not checked, and
 counted as such. One that cannot be checked because supernodes do not answer
-is asked about again later. A transaction is kept and counted once for each
-supernode, however often the supernode names it. Notices are held in the supernode's memory while a
+is asked about again later. One that some nodes committed, without enough of
+them agreeing after five tries, is counted under `no agreement`. A transaction
+is kept and counted once for each supernode, however often the supernode names
+it. For reasons other than `contract` and `signature` the hybrid remembers that
+for 7 days; a supernode resends only what came in the seconds before a break.
+
+The supernode's own attestation never counts. The hybrid knows it by its key,
+from the signed build it sends, so `upstreams` can use another address than the
+network's setup does. Until it is known, a transaction is kept only when enough
+nodes agree without any one of them; otherwise it waits. Notices are held in the supernode's memory while a
 hybrid is connected, 2,000 at most, so those from before it restarted or while
 no hybrid was connected are not sent. To turn them off, set
 `"hybridSendRejected": false` in the supernode's `config.json` and restart it.

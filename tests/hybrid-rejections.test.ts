@@ -6,7 +6,7 @@ import * as path from "path";
 import { ActiveLogger } from "@activeledger/activelogger";
 import { ActiveCrypto } from "../packages/crypto/src";
 import { openEmbeddedStorage } from "../packages/storage/src/embedded";
-import { Rejections, WAITING_MAX, listRejected, rejectionLines } from "../packages/hybrid/src/rejections";
+import { Rejections, SEEN_MS, WAITING_MAX, listRejected, rejectionLines } from "../packages/hybrid/src/rejections";
 import { docHash, verifyContext } from "../packages/hybrid/src/verify";
 
 // What a hybrid does with the transactions its supernode refused: it asks the
@@ -64,7 +64,7 @@ describe("Rejections", () => {
       store,
       sources: () => ({ supernodes: sources.slice(0, 1), peers: [], attesters: sources.slice(1) }),
       context: () => verifyContext(setup, NETWORK),
-      neighbourhood: () => setup.neighbourhood,
+      setup: () => setup,
       events: { emit: async (e) => void events.push(e) },
       now: () => now,
       ...over,
@@ -174,7 +174,7 @@ describe("Rejections", () => {
       now += 600_000;
       await r.tick();
     }
-    expect(r.summary()[0]).to.deep.include({ checked: 1, waiting: 0, committed: {} });
+    expect(r.summary()[0]).to.deep.include({ checked: 0, undecided: 1, waiting: 0, committed: {} });
   });
 
   it("keeps one it cannot check, does not ask a silent node for a while, and asks again later", async () => {
@@ -235,8 +235,8 @@ describe("Rejections", () => {
     await first.stop();
     const second = make();
     await second.load();
-    expect(second.cursor(nodes[0].id)).to.equal("ab-77");
-    expect(second.cursor("another")).to.equal("");
+    expect(second.open(sources[0])).to.equal("ab-77");
+    expect(second.open({ id: "another" })).to.equal("");
     expect(second.summary()[0]).to.deep.include({ notices: 2, checked: 1, waiting: 1, committed: { contract: 1 } });
     now += 30_000;
     await second.tick();
@@ -297,17 +297,144 @@ describe("Rejections", () => {
     expect((await listRejected(store)).some((k) => k.umid === "u12")).to.equal(false);
   });
 
-  it("finishes a record that was cut short, under its first name", async () => {
+  it("writes a record and its count together, and checks it again when that was not written", async () => {
     const r = make();
-    const post = store.events.post;
-    store.events.post = async () => ({ error: "busy" });
-    await through(r, [["u1", "contract"]]);
-    store.events.post = post;
+    const bulkDocs = store.events.bulkDocs;
+    store.events.bulkDocs = async () => ({ ok: false });
+    await through(r, [["u1", "state"]]);
+    store.events.bulkDocs = bulkDocs;
     expect(r.summary()[0]).to.deep.include({ checked: 0, waiting: 1, committed: {} });
+    expect(await listRejected(store)).to.deep.equal([]);
     now += 600_000;
     await r.tick();
     expect(await listRejected(store)).to.have.length(1);
-    expect(r.summary()[0]).to.deep.include({ checked: 1, committed: { contract: 1 } });
+    // Nothing else is saved: a start after a break here has the count as well
+    const next = make();
+    await next.load();
+    expect(next.summary()[0]).to.deep.include({ notices: 1, checked: 1, waiting: 0, committed: { state: 1 } });
+  });
+
+  it("removes a record that made room also when it stopped before that", async function () {
+    this.timeout(20_000);
+    const r = make();
+    const many = Array.from({ length: 21 }, (_, i) => [`u${i}`, "state"] as [string, string]);
+    await through(r, many.slice(0, 20));
+    const { level } = store.events;
+    const del = level.del;
+    level.del = async () => { throw new Error("stopped"); };
+    await through(r, many.slice(20));
+    level.del = del;
+    expect(await listRejected(store)).to.have.length(21);
+    const next = make();
+    await next.load();
+    await next.tick();
+    const kept = (await listRejected(store)).map((k) => k.umid);
+    expect(kept).to.have.length(20).and.not.include("u10");
+  });
+
+  it("forgets after a time that one was counted, except for contract and signature", async () => {
+    const r = make();
+    await through(r, [["u1", "state"], ["u2", "contract"]]);
+    const seen = async () => (await store.events.allDocs({ startkey: "rejections-seen:", endkey: "rejections-seen:x" })).rows.length;
+    const due = async () => (await store.events.allDocs({ startkey: "rejections-expire:", endkey: "rejections-expire:x" })).rows.length;
+    now += SEEN_MS - 60_000;
+    await r.tick();
+    expect([await seen(), await due()]).to.deep.equal([2, 1]);
+    now += 3_600_000;
+    await r.tick();
+    expect([await seen(), await due()]).to.deep.equal([1, 0]);
+    expect(await listRejected(store)).to.have.length(2);
+    // One whose record is still here is known by it
+    await through(r, [["u1", "state"]]);
+    expect(r.summary()[0]).to.deep.include({ notices: 2, committed: { state: 1, contract: 1 } });
+    expect(await listRejected(store)).to.have.length(2);
+  });
+
+  it("does not give up the one being checked for a newer one", async () => {
+    let answer!: (a: any) => void;
+    sources[1].attest = () => new Promise((r) => (answer = r));
+    const r = make();
+    tell(r, [["u1", "contract"]]);
+    now += 30_000;
+    const check = r.tick();
+    for (let i = 0; !answer && i < 100; i++) await new Promise((done) => setTimeout(done, 5));
+    for (let i = 0; i < 4; i++) tell(r, Array.from({ length: 500 }, (_, j) => [`v${i}x${j}`, "network"] as [string, string]));
+    expect(r.summary()[0]).to.include({ waiting: WAITING_MAX, unchecked: 1 });
+    answer(attest(nodes[1], "u1"));
+    await check;
+    expect(r.summary()[0]).to.deep.include({ notices: 2001, checked: 1, unchecked: 1, waiting: WAITING_MAX - 1, committed: { contract: 1 } });
+  });
+
+  describe("a supernode followed at another address than its setup entry's", () => {
+    const says = (i: number, time = now, level = 52800) => ({
+      level, time, sig: ActiveCrypto.signDigest(nodes[i].pair, ActiveCrypto.buildDigest(NETWORK, level, time)),
+    });
+    let alias: any;
+    beforeEach(() => {
+      alias = { ...sources[0], id: "supernode.example.com:5260:http" };
+    });
+    // As the node has it: every node of the setup is added beside the one followed
+    const following = () => make({ sources: () => ({ supernodes: [alias], peers: [], attesters: sources }) });
+    const check = async (r: Rejections) => {
+      now += 30_000;
+      await r.tick();
+      return listRejected(store);
+    };
+
+    it("is known by its signed build: not asked, and its attestation never counts", async () => {
+      network = (i) => i < 2;
+      const r = following();
+      r.open(alias);
+      r.identified(alias, says(0));
+      tell(r, [["u1", "contract"]], alias);
+      expect(await check(r)).to.deep.equal([]);
+      expect(asked.some((a) => a.startsWith("0 "))).to.equal(false);
+      network = () => true;
+      tell(r, [["u2", "contract"]], alias);
+      const [kept] = await check(r);
+      expect(kept.attestedBy).to.deep.equal([nodes[1].ref, nodes[2].ref]);
+    });
+
+    it("waits while it is not known and the quorum needs one that may be its own", async () => {
+      network = (i) => i < 2;
+      const r = following();
+      r.open(alias);
+      tell(r, [["u1", "contract"]], alias);
+      for (let i = 0; i < 8; i++) {
+        now += 600_000;
+        await r.tick();
+      }
+      expect(await listRejected(store)).to.deep.equal([]);
+      expect(r.summary()[0]).to.include({ waiting: 1, checked: 0, undecided: 0 });
+      // Known later: then only the others count
+      r.identified(alias, says(0));
+      network = () => true;
+      now += 600_000;
+      await r.tick();
+      const [kept] = await listRejected(store);
+      expect(kept.attestedBy).to.not.include(nodes[0].ref);
+    });
+
+    it("is kept while it is not known when the quorum holds without any one node", async () => {
+      network = (i) => i < 3;
+      const r = following();
+      tell(r, [["u1", "contract"]], alias);
+      const [kept] = await check(r);
+      expect(kept.attestedBy).to.have.length(3);
+    });
+
+    it("is not known by a build nobody in the setup signed, an old one, or the one of an earlier feed", async () => {
+      network = (i) => i < 2;
+      const r = following();
+      r.identified(alias, says(0));
+      r.open(alias);
+      const stranger = { ...says(0), level: 52801 };
+      for (const s of [undefined, null, "x", {}, stranger, says(0, now - 300_001)]) r.identified(alias, s);
+      tell(r, [["u1", "contract"]], alias);
+      expect(await check(r)).to.deep.equal([]);
+      expect(r.summary()[0]).to.include({ waiting: 1, checked: 0 });
+      expect((r as any).signers.size).to.equal(0);
+    });
   });
 
   it("asks once about one nobody committed, however often it is told again, also after a restart", async () => {
@@ -360,7 +487,7 @@ describe("Rejections", () => {
     expect(r.summary()).to.deep.equal([]);
     r.heard(sources[0], { cursor: "not a place", rejected: [{ umid: "u1", time: "x", class: "__proto__" }, { umid: "u1", class: "state" }] });
     expect(r.summary()[0]).to.include({ notices: 1 });
-    expect(r.cursor(nodes[0].id)).to.equal("");
+    expect(r.open(sources[0])).to.equal("");
   });
 
   it("shows a supernode as behind while state ones keep coming, and no longer once they stop", async () => {
@@ -392,6 +519,6 @@ describe("Rejections", () => {
     expect(rejectionLines(r.summary())).to.deep.equal([
       `${nodes[0].id}: refused 2 (2 an hour), checked 2; rejected but committed: contract 1 (look at these); state 1`,
     ]);
-    expect(rejectionLines([{ ...r.summary()[0], committed: {}, unchecked: 3, behind: true }])[0]).to.match(/ \(behind\): .*, not checked 3; rejected but committed: none$/);
+    expect(rejectionLines([{ ...r.summary()[0], committed: {}, unchecked: 3, undecided: 2, behind: true }])[0]).to.match(/ \(behind\): .*, no agreement 2, not checked 3; rejected but committed: none$/);
   });
 });

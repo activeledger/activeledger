@@ -39,10 +39,6 @@ export interface IBootstrap {
   cursor: string;
 }
 
-/**
- * One supernode (or, later, hybrid peer) the hybrid reads from. Transport
- * free: HTTP and P2P implement the same calls.
- */
 /** What a feed does with the transactions its supernode refused */
 export interface RejectedFeed {
   /** Where to resume them from, "" for the start */
@@ -51,6 +47,10 @@ export interface RejectedFeed {
   heard: (event: unknown) => void;
 }
 
+/**
+ * One supernode (or, later, hybrid peer) the hybrid reads from. Transport
+ * free: HTTP and P2P implement the same calls.
+ */
 export interface Upstream {
   readonly id: string;
   /** The key it identified itself with, over P2P once connected */

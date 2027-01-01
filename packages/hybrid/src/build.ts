@@ -25,7 +25,7 @@ import { ActiveCrypto } from "@activeledger/activecrypto";
 import { ActiveLogger } from "@activeledger/activelogger";
 import { ActiveOptions } from "@activeledger/activeoptions";
 import type { Upstream } from "./upstream";
-import type { VerifyContext } from "./verify";
+import type { NodeKey, NodeKeys, VerifyContext } from "./verify";
 
 /** Hybrids need supernodes at 40300 or later; six digits is release 99.99.99 */
 export const BUILD_MIN = 40300;
@@ -38,9 +38,17 @@ export const readBuild = (value: unknown): number | undefined =>
     : undefined;
 
 /** Furthest a statement's time may be from this clock */
-const STATEMENT_WINDOW_MS = 5 * 60_000;
+export const STATEMENT_WINDOW_MS = 5 * 60_000;
 /** How long a node counts after its last statement: one that is down, or went back to a release that names none */
 const STATEMENT_KEEP_MS = 60 * 60_000;
+
+/** The key of the setup stream's node that signed this statement of its build, undefined when none did */
+export const statementSigner = (statement: any, setupId: string, keys: NodeKeys): NodeKey | undefined => {
+  const { level, time, sig } = statement ?? {};
+  if (typeof sig !== "string" || !Number.isInteger(time) || !Number.isInteger(level)) return undefined;
+  const digest = ActiveCrypto.buildDigest(setupId, level, time);
+  return [...keys.values()].find((k) => ActiveCrypto.verifyDigest(k.public, k.type, digest, sig));
+};
 
 export interface NetworkBuildOptions {
   /** `build` in hybrid.json: used until supernodes say theirs */
@@ -159,8 +167,7 @@ export class NetworkBuild {
       return;
     }
     if (typeof sig !== "string" || !Number.isInteger(time)) return;
-    const digest = ActiveCrypto.buildDigest(this.from.setupId, level, time);
-    const signer = [...this.from.verify.keys.values()].find((k) => ActiveCrypto.verifyDigest(k.public, k.type, digest, sig));
+    const signer = statementSigner(statement, this.from.setupId, this.from.verify.keys);
     if (!signer) {
       this.warnOnce("A supernode sent a build that no node of the setup stream signed; ignored");
       return;

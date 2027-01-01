@@ -206,7 +206,7 @@ export class HybridNode {
       store,
       sources: () => sources,
       context: () => this.state.verify,
-      neighbourhood: () => this.setupDoc?.neighbourhood,
+      setup: () => this.setupDoc,
       events,
     });
     await rejections.load();

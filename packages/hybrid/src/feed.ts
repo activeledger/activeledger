@@ -28,7 +28,7 @@ import { Rejections } from "./rejections";
 import { ApplyOutcome, NodeState } from "./types";
 import { Upstream } from "./upstream";
 
-/** `umid:<ms>,<umid>` or `fail:<ms>,<umid>` -> `<ms>,<umid>`, the order they share */
+/** `umid:<ms>,<umid>` -> `<ms>,<umid>`; a cursor kept from an older release can be `fail:<ms>,<umid>` */
 export const cursorKey = (cursor: string): string => cursor.replace(/^(umid|fail):/, "");
 
 /** True when `cursor` is at or past `head` (an empty head is an empty ledger) */
@@ -62,7 +62,7 @@ export interface FeedManagerOptions {
   /** The signed `build` a heartbeat carried (undefined from an older supernode) */
   onBuild?: (build: unknown) => void;
   /** Takes what the followed supernode refused, apart from the items */
-  rejections?: Pick<Rejections, "cursor" | "heard">;
+  rejections?: Pick<Rejections, "open" | "identified" | "heard">;
 }
 
 const defaultSleep = (ms: number, signal: AbortSignal) =>
@@ -225,9 +225,10 @@ export class FeedManager {
               this.mark(upstream, true);
               this.confirm(head);
               if (minVersion) this.options.onMinVersion?.(minVersion);
+              rejections?.identified(upstream, build);
               this.options.onBuild?.(build);
             },
-            rejections && { from: rejections.cursor(upstream.id), heard: (event) => rejections.heard(upstream, event) }
+            rejections && { from: rejections.open(upstream), heard: (event) => rejections.heard(upstream, event) }
           );
           if (signal.aborted) return;
           this.mark(upstream, true);

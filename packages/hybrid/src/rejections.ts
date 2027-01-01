@@ -20,10 +20,12 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
  * SOFTWARE.
  */
+import { ActiveCrypto } from "@activeledger/activecrypto";
 import { ActiveDefinitions } from "@activeledger/activedefinitions";
 import { ActiveLogger } from "@activeledger/activelogger";
 import { ActiveProtocol } from "@activeledger/activeprotocol";
 import { confirmWrite } from "@activeledger/activeutilities";
+import { STATEMENT_WINDOW_MS, statementSigner } from "./build";
 import { EventSink, HybridStore, Sources } from "./types";
 import { Upstream } from "./upstream";
 import { docHash, quorum, reaches, VerifyContext } from "./verify";
@@ -37,16 +39,19 @@ import { docHash, quorum, reaches, VerifyContext } from "./verify";
  * transaction is kept here as `rejected-but-committed`, with those
  * attestations and the transaction. Otherwise only the count of notices stays.
  *
- * In the events database, none of it ever removed for its age:
- *  - `rejected:<ms>,<umid>,<supernode>`: one record
- *  - `rejections-seen:<supernode>,<umid>`: names that record, so there is one
- *    record and one count for the two whatever time a notice gives
+ * In the events database, written together for each one kept:
+ *  - `rejected:<ms>,<umid>,<supernode>`: the record, never removed for its age
+ *  - `rejections-seen:<supernode>,<umid>`: says it was counted, so there is one
+ *    record and one count for the two whatever time a notice gives. Removed
+ *    after SEEN_MS for the reasons that are not kept in full
+ *  - `rejections-expire:<ms>,<supernode>,<umid>`: when to remove that one
  *  - `rejections-stream:<supernode>,<stream>`: which records are kept for a stream
  *  - `rejections-state`: the counts, the place in the feed and what is still to check
  */
 const PREFIX = "rejected:";
 const STREAM_PREFIX = "rejections-stream:";
 const SEEN_PREFIX = "rejections-seen:";
+const EXPIRE_PREFIX = "rejections-expire:";
 const STATE_DOC = "rejections-state";
 
 /** Reasons kept in full; the others keep the first and last KEPT_ENDS per supernode and stream */
@@ -56,6 +61,14 @@ const KEPT_ENDS = 10;
 export const WAITING_MAX = 2000;
 /** One checked this recently is not taken again, for the last WAITING_MAX checked */
 const SETTLED_MS = 3_600_000;
+/**
+ * How long one whose record may be dropped is known as counted. A supernode
+ * sends again only what came after the place last saved here, seconds before.
+ */
+export const SEEN_MS = 7 * 86_400_000;
+/** Between two looks for those past it, and the most removed in one */
+const EXPIRE_EVERY_MS = 3_600_000;
+const EXPIRE_PAGE = 100;
 /** A notice's own time is used when it is this near to the clock here */
 const TIME_PAST_MS = 86_400_000;
 const TIME_AHEAD_MS = 300_000;
@@ -81,12 +94,15 @@ interface Waiting {
   class: string;
   /** The upstream that sent it */
   from: string;
-  /** That supernode's entry in the setup stream, `host:port`, once known */
-  node?: string;
+  /** Hashes of the setup stream's keys that supernode is known by; none until it is known */
+  keys: string[];
   /** When to ask next, epoch ms */
   due: number;
   attempts: number;
 }
+
+/** A check's result: a quorum's attestations, or that there is none, or to ask again */
+type Checked = { agreed: ActiveDefinitions.ICommitAttestation[]; umidDoc: any } | "none" | "undecided" | "later";
 
 interface NodeCounts {
   /** Where to resume its notices from */
@@ -97,6 +113,8 @@ interface NodeCounts {
   checked: number;
   /** Given up unchecked, because too many were waiting */
   unchecked: number;
+  /** Given up when some others committed it and no quorum agreed */
+  undecided: number;
   /** Rejected but committed, per reason */
   committed: Record<string, number>;
   /** When the last `state` ones the network committed were checked */
@@ -111,6 +129,7 @@ export interface RejectionSummary {
   perHour: number;
   checked: number;
   unchecked: number;
+  undecided: number;
   waiting: number;
   committed: Record<string, number>;
   behind: boolean;
@@ -137,8 +156,8 @@ export interface RejectionsOptions {
   store: Pick<HybridStore, "events">;
   sources: () => Sources;
   context: () => VerifyContext | undefined;
-  /** The setup stream's neighbourhood, to know the sender under another address */
-  neighbourhood: () => NodeEntry[] | undefined;
+  /** The setup stream's document, to know the sender by its key */
+  setup: () => { _id: string; neighbourhood?: NodeEntry[] } | undefined;
   events: EventSink;
   /** Wait before the first ask, so the rest of the network has finished. Default 30 s */
   delayMs?: number;
@@ -149,6 +168,11 @@ export interface RejectionsOptions {
   now?: () => number;
 }
 
+/** The id of the HTTP upstream at the address of a setup stream's entry */
+const entryId = (n: NodeEntry) => `${n?.host}:${n?.port}:http`;
+/** The hash of the key an entry's node signs votes and commits with */
+const entryKey = (n: NodeEntry) => ActiveCrypto.keyHash(n?.attest?.public ?? n?.identity?.public ?? "");
+
 const pad = (ms: number) => String(Math.max(0, Math.floor(ms))).padStart(13, "0");
 
 export class Rejections {
@@ -156,6 +180,13 @@ export class Rejections {
   private readonly waiting = new Map<string, Waiting>();
   /** When the last ones were checked, by supernode and umid */
   private readonly settled = new Map<string, number>();
+  /** The key that signed the build each open feed's supernode named, by upstream id */
+  private readonly signers = new Map<string, string>();
+  /** The one being checked */
+  private checking?: string;
+  /** Records that made room, still to be removed */
+  private gone: string[] = [];
+  private expiredAt = 0;
   private readonly silent = new Map<string, number>();
   /** Supernodes last seen as behind, to say so once */
   private readonly behind = new Set<string>();
@@ -177,6 +208,7 @@ export class Rejections {
     this.nodes = doc.nodes ?? {};
     for (const w of doc.waiting ?? []) this.waiting.set(this.key(w), w);
     for (const [key, at] of doc.settled ?? []) this.settled.set(key, at);
+    this.gone = doc.gone ?? [];
     for (const id of Object.keys(this.nodes)) if (this.isBehind(id)) this.behind.add(id);
   }
 
@@ -196,9 +228,25 @@ export class Rejections {
     await this.save();
   }
 
-  /** Where to resume this supernode's notices from */
-  public cursor(supernode: string): string {
-    return this.nodes[supernode]?.cursor ?? "";
+  /** A feed to this supernode opens: where to resume its notices from */
+  public open(from: Pick<Upstream, "id">): string {
+    // Another node can answer at the same address
+    this.signers.delete(from.id);
+    return this.nodes[from.id]?.cursor ?? "";
+  }
+
+  /** The signed build this supernode named on its open feed, which says whose key it holds */
+  public identified(from: Pick<Upstream, "id" | "peerKey">, statement: any): void {
+    if (this.signers.has(from.id)) return;
+    const ctx = this.opts.context();
+    const setup = this.opts.setup();
+    if (!ctx || !setup || !(Math.abs(this.now() - statement?.time) <= STATEMENT_WINDOW_MS)) return;
+    const signer = statementSigner(statement, setup._id, ctx.keys);
+    if (!signer) return;
+    this.signers.set(from.id, ActiveCrypto.keyHash(signer.public));
+    const keys = this.keysOf(from);
+    for (const w of this.waiting.values()) if (w.from === from.id && !w.keys.length) w.keys = keys;
+    this.changed = true;
   }
 
   /** One `rejected` event of the feed. Takes anything; never throws and never waits */
@@ -206,16 +254,16 @@ export class Rejections {
     if (!event || !Array.isArray(event.rejected)) return;
     const now = this.now();
     let counts: NodeCounts | undefined = this.nodes[from.id];
-    const node = this.nodeOf(from);
+    const keys = this.keysOf(from);
     for (const n of event.rejected.slice(0, EVENT_MAX)) {
       if (typeof n?.umid !== "string" || !/^[A-Za-z0-9]{1,128}$/.test(n.umid)) continue;
-      counts ??= this.nodes[from.id] = { cursor: "", since: now, notices: 0, checked: 0, unchecked: 0, committed: {}, stateAt: [] };
+      counts ??= this.nodes[from.id] = { cursor: "", since: now, notices: 0, checked: 0, unchecked: 0, undecided: 0, committed: {}, stateAt: [] };
       const entry: Waiting = {
         umid: n.umid,
-        time: n.time >= now - TIME_PAST_MS && n.time <= now + TIME_AHEAD_MS ? n.time : now,
+        time: typeof n.time === "number" && n.time >= now - TIME_PAST_MS && n.time <= now + TIME_AHEAD_MS ? n.time : now,
         class: ActiveProtocol.REFUSAL_REASONS.find((r) => r === n.class) ?? "other",
         from: from.id,
-        ...(node ? { node } : {}),
+        keys,
         due: now + (this.opts.delayMs ?? 30_000),
         attempts: 0,
       };
@@ -224,9 +272,13 @@ export class Rejections {
       counts.notices++;
       this.waiting.set(key, entry);
       if (this.waiting.size > WAITING_MAX) {
-        const [first, oldest] = this.waiting.entries().next().value as [string, Waiting];
-        this.waiting.delete(first);
-        this.nodes[oldest.from].unchecked++;
+        for (const [first, oldest] of this.waiting) {
+          // That one is settled by its check
+          if (first === this.checking) continue;
+          this.waiting.delete(first);
+          this.nodes[oldest.from].unchecked++;
+          break;
+        }
       }
     }
     if (counts && typeof event.cursor === "string" && /^[0-9a-f]{1,32}-\d{1,16}$/.test(event.cursor)) {
@@ -249,23 +301,14 @@ export class Rejections {
     const now = this.now();
     for (const [key, w] of this.waiting) {
       if (w.due > now) continue;
+      this.checking = key;
       let settled = false;
       try {
-        // Kept before: not another one, and nobody is asked
-        if ((await this.read(this.seenId(w)))?.done) {
-          this.nodes[w.from].notices--;
-          this.nodes[w.from].checked--;
-          settled = true;
-        } else settled = await this.check(w);
+        settled = await this.settle(w);
       } finally {
-        // It can have been given up for a newer one while it was checked
-        const held = this.waiting.delete(key);
-        if (settled) {
-          this.nodes[w.from].checked++;
-          this.settled.delete(key);
-          this.settled.set(key, this.now());
-          if (this.settled.size > WAITING_MAX) this.settled.delete(this.settled.keys().next().value as string);
-        } else if (held) {
+        this.checking = undefined;
+        if (!settled) {
+          this.waiting.delete(key);
           w.attempts++;
           w.due = this.now() + Math.min((this.opts.delayMs ?? 30_000) * 2 ** w.attempts, RETRY_MAX_MS);
           this.waiting.set(key, w);
@@ -275,27 +318,138 @@ export class Rejections {
       break;
     }
     if (this.stopped) return;
+    await this.clean();
     this.sayBehind();
     if (this.changed && now - this.savedAt >= (this.opts.saveMs ?? 10_000)) await this.save();
   }
 
+  /** Check one and count it. False: ask again later */
+  private async settle(w: Waiting): Promise<boolean> {
+    const seenId = `${SEEN_PREFIX}${this.key(w)}`;
+    // Kept before: not another one, and nobody is asked
+    if (await this.read(seenId)) return this.count(w, (c) => c.notices--);
+    const result = await this.check(w);
+    if (result === "later") return false;
+    if (result === "none") return this.count(w, (c) => c.checked++);
+    if (result === "undecided") return this.count(w, (c) => c.undecided++);
+
+    const now = this.now();
+    const { agreed, umidDoc } = result;
+    const end = `,${w.umid},${w.from}`;
+    const _id = `${PREFIX}${pad(w.time)}${end}`;
+    const docs: any[] = [{ _id: seenId, at: now }];
+    const gone: string[] = [];
+    let known = !!(await this.read(_id));
+    let stream: string | undefined;
+    if (!KEPT_IN_FULL.includes(w.class)) {
+      const $revs = umidDoc.umid?.$revs;
+      stream = Object.keys($revs?.$i ?? {})[0] ?? Object.keys($revs?.$o ?? {})[0] ?? "none";
+      const streamId = `${STREAM_PREFIX}${w.from},${stream}`;
+      const held = (await this.read(streamId)) ?? { _id: streamId, count: 0, first: [], last: [] };
+      known ||= [...held.first, ...held.last].some((id: string) => id.endsWith(end));
+      // The first and last KEPT_ENDS stay, and the count of all
+      held.count++;
+      if (held.first.length < KEPT_ENDS) held.first.push(_id);
+      else if (held.last.push(_id) > KEPT_ENDS) gone.push(held.last.shift());
+      docs.push(held, { _id: `${EXPIRE_PREFIX}${pad(now + SEEN_MS)},${this.key(w)}`, seen: seenId });
+    }
+    if (known) return this.count(w, (c) => c.notices--);
+
+    const record: RejectedRecord = {
+      umid: w.umid,
+      kind: "rejected-but-committed",
+      supernode: w.from,
+      class: w.class,
+      at: new Date(w.time).toISOString(),
+      checkedAt: new Date(now).toISOString(),
+      ...(stream === undefined ? {} : { stream }),
+      attestations: agreed,
+      umidDoc,
+    };
+    const add = (c: NodeCounts) => {
+      c.checked++;
+      c.committed[w.class] = (c.committed[w.class] ?? 0) + 1;
+      if (w.class === "state") c.stateAt = [...c.stateAt, now].slice(-BEHIND_COUNT);
+    };
+    // The record and its count in one write: after a stop there are both or neither
+    const key = this.key(w);
+    const counts = structuredClone(this.nodes[w.from]);
+    add(counts);
+    const state = await this.stateDoc();
+    state.nodes = { ...state.nodes, [w.from]: counts };
+    state.waiting = state.waiting.filter((other: Waiting) => this.key(other) !== key);
+    state.settled.push([key, now]);
+    state.gone.push(...gone);
+    const all = [...docs, { _id, ...record }, state];
+    await confirmWrite(() => this.opts.store.events.bulkDocs(all), { what: `Record ${_id}` });
+    this.savedAt = now;
+    this.gone.push(...gone);
+    this.count(w, add);
+    await this.opts.events
+      .emit({ type: "tx.rejected", umid: w.umid, payload: { supernode: w.from, class: w.class, time: w.time } })
+      .catch((e) => ActiveLogger.warn(`tx.rejected event not written: ${(e as Error)?.message ?? e}`));
+    return true;
+  }
+
+  /** This one is settled: no longer waiting, and not taken again for a while */
+  private count(w: Waiting, add: (counts: NodeCounts) => void): true {
+    const key = this.key(w);
+    add(this.nodes[w.from]);
+    this.waiting.delete(key);
+    this.settled.delete(key);
+    this.settled.set(key, this.now());
+    if (this.settled.size > WAITING_MAX) this.settled.delete(this.settled.keys().next().value as string);
+    return true;
+  }
+
+  /** Remove the records that made room, and now and then what is past SEEN_MS */
+  private async clean(): Promise<void> {
+    const { level } = this.opts.store.events;
+    while (this.gone.length) {
+      await level.del(this.gone[0]);
+      this.gone.shift();
+      this.changed = true;
+    }
+    const now = this.now();
+    if (now - this.expiredAt < EXPIRE_EVERY_MS) return;
+    const r = await this.opts.store.events.allDocs({
+      startkey: EXPIRE_PREFIX,
+      // allDocs swaps the last character for a high one, so this spans the prefix
+      endkey: `${EXPIRE_PREFIX}x`,
+      limit: EXPIRE_PAGE,
+      include_docs: true,
+    });
+    const rows: any[] = (r?.rows ?? []).map((row: any) => (row?.doc?._id ? row.doc : row));
+    const past = rows.filter((d) => Number(d._id.slice(EXPIRE_PREFIX.length).split(",")[0]) <= now);
+    for (const d of past) {
+      await level.del(d.seen);
+      await level.del(d._id);
+    }
+    // A full page: more with the next step
+    if (past.length < EXPIRE_PAGE) this.expiredAt = now;
+  }
+
   /**
-   * Did the rest of the network commit it? True once that is known, either
-   * way, and kept if it did; false to ask again later.
+   * Did the rest of the network commit it? The sender's own attestation never
+   * counts, whatever address it was asked at. While the sender is not known,
+   * the quorum has to hold without any one of its nodes.
    */
-  private async check(w: Waiting): Promise<boolean> {
+  private async check(w: Waiting): Promise<Checked> {
     const ctx = this.opts.context();
-    if (!ctx) return false;
+    if (!ctx) return "later";
     const { supernodes, attesters = [] } = this.opts.sources();
-    const own = w.node ? this.opts.neighbourhood()?.find((n) => `${n.host}:${n.port}` === w.node) : undefined;
-    const ownKey = own && (own.attest?.public ?? own.identity?.public);
-    const others = [...supernodes, ...attesters].filter((u) => u.id !== w.from && u.id !== `${w.node}:http`);
+    const keyOf = (ref: string) => ActiveCrypto.keyHash(ctx.keys.get(ref)?.public ?? "");
+    const own = (this.opts.setup()?.neighbourhood ?? []).filter((n) => w.keys.includes(entryKey(n))).map(entryId);
+    const others = [...supernodes, ...attesters].filter((u) => u.id !== w.from && !own.includes(u.id));
+    const spare = w.keys.length ? 0 : 1;
+    const enough = (count: number) => reaches(count, ctx.reachedPercent, ctx.networkSize);
 
     const attestations: ActiveDefinitions.ICommitAttestation[] = [];
     /** `:umid` documents by their hash */
     const docs = new Map<string, any>();
     let unheard = others.length;
     let silent = 0;
+    let agreedWithSender = false;
     for (const up of others) {
       unheard--;
       if ((this.silent.get(up.id) ?? 0) > this.now()) {
@@ -304,8 +458,7 @@ export class Rejections {
       }
       try {
         const a = await up.attest(w.umid);
-        // Never the sender's own, whatever address it was asked at
-        if (a && a.umid === w.umid && a.outcome === "committed" && (!ownKey || ctx.keys.get(a.node)?.public !== ownKey)) {
+        if (a && a.umid === w.umid && a.outcome === "committed" && !w.keys.includes(keyOf(a.node))) {
           if (!docs.has(a.umidDocHash)) {
             const doc = await up.umid(w.umid);
             if (doc) docs.set(docHash(doc), doc);
@@ -316,7 +469,7 @@ export class Rejections {
         silent++;
         this.silent.set(up.id, this.now() + SILENT_MS);
       }
-      if (this.stopped) return false;
+      if (this.stopped) return "later";
       for (const [hash, umidDoc] of docs) {
         const q = quorum(
           attestations.filter((a) => a.umidDocHash === hash),
@@ -326,65 +479,16 @@ export class Rejections {
           ctx.networkSize
         );
         if (!q.reached) continue;
-        await this.keep(w, q.agreed, umidDoc);
-        return true;
+        if (enough(q.count - spare)) return { agreed: q.agreed, umidDoc };
+        agreedWithSender = true;
       }
       // Not even with all the rest: no need to ask them
-      if (!reaches(attestations.length + silent + unheard, ctx.reachedPercent, ctx.networkSize)) break;
+      if (!enough(attestations.length + silent + unheard)) break;
     }
-    if (attestations.length) return w.attempts + 1 >= PARTLY_ATTEMPTS && !silent;
-    return !reaches(silent, ctx.reachedPercent, ctx.networkSize);
-  }
-
-  private async keep(w: Waiting, attestations: ActiveDefinitions.ICommitAttestation[], umidDoc: any): Promise<void> {
-    // The first to get here names the record; one cut short goes on with that name
-    const { events } = this.opts.store;
-    const seenId = this.seenId(w);
-    if (!(await this.read(seenId))) {
-      const seen = { _id: seenId, record: `${PREFIX}${pad(w.time)},${w.umid},${w.from}`, done: false };
-      await confirmWrite(() => events.put(seen), { what: `Record ${seenId}` });
-    }
-    const seen = await this.read(seenId);
-    const _id: string = seen.record;
-    const inFull = KEPT_IN_FULL.includes(w.class);
-    const $revs = umidDoc.umid?.$revs;
-    const stream = inFull ? undefined : Object.keys($revs?.$i ?? {})[0] ?? Object.keys($revs?.$o ?? {})[0] ?? "none";
-    const record: RejectedRecord = {
-      umid: w.umid,
-      kind: "rejected-but-committed",
-      supernode: w.from,
-      class: w.class,
-      at: new Date(w.time).toISOString(),
-      checkedAt: new Date(this.now()).toISOString(),
-      ...(stream === undefined ? {} : { stream }),
-      attestations,
-      umidDoc,
-    };
-    if (!(await this.read(_id))) {
-      await confirmWrite(() => events.post({ _id, ...record }), { what: `Record ${_id}` });
-    }
-    if (stream !== undefined) await this.keepEnds(w.from, stream, _id);
-    await confirmWrite(() => events.put({ ...seen, done: true }), { what: `Record ${seenId}` });
-
-    const counts = this.nodes[w.from];
-    counts.committed[w.class] = (counts.committed[w.class] ?? 0) + 1;
-    if (w.class === "state") counts.stateAt = [...counts.stateAt, this.now()].slice(-BEHIND_COUNT);
-    await this.opts.events
-      .emit({ type: "tx.rejected", umid: w.umid, payload: { supernode: w.from, class: w.class, time: w.time } })
-      .catch((e) => ActiveLogger.warn(`tx.rejected event not written: ${(e as Error)?.message ?? e}`));
-  }
-
-  /** The first and last KEPT_ENDS records of a stream stay, and the count of all */
-  private async keepEnds(supernode: string, stream: string, id: string): Promise<void> {
-    const _id = `${STREAM_PREFIX}${supernode},${stream}`;
-    const held = (await this.read(_id)) ?? { _id, count: 0, first: [], last: [] };
-    if (held.first.includes(id) || held.last.includes(id)) return;
-    held.count++;
-    let gone: string | undefined;
-    if (held.first.length < KEPT_ENDS) held.first.push(id);
-    else if (held.last.push(id) > KEPT_ENDS) gone = held.last.shift();
-    await confirmWrite(() => this.opts.store.events.put(held), { what: `Record ${_id}` });
-    if (gone) await this.opts.store.events.level.del(gone);
+    // It can be settled once the sender is known
+    if (agreedWithSender) return "later";
+    if (attestations.length) return w.attempts + 1 >= PARTLY_ATTEMPTS && !silent ? "undecided" : "later";
+    return enough(silent) ? "later" : "none";
   }
 
   /** The counts per supernode; empty until one has sent a notice */
@@ -401,6 +505,7 @@ export class Rejections {
         perHour: Math.round((c.notices / hours) * 10) / 10,
         checked: c.checked,
         unchecked: c.unchecked,
+        undecided: c.undecided,
         waiting: waiting[supernode] ?? 0,
         committed: { ...c.committed },
         behind: this.isBehind(supernode),
@@ -427,20 +532,20 @@ export class Rejections {
     }
   }
 
-  /** The sender's `host:port` in the setup stream: by its address over HTTP, by its key over P2P */
-  private nodeOf(from: Pick<Upstream, "id" | "peerKey">): string | undefined {
-    const n = (this.opts.neighbourhood() ?? []).find((n) =>
-      from.peerKey ? n?.identity?.public === from.peerKey : `${n?.host}:${n?.port}:http` === from.id
+  /**
+   * The keys a supernode is known by: of its entry in the setup stream, by its
+   * key over P2P or its address over HTTP, and the one its build is signed with
+   */
+  private keysOf(from: Pick<Upstream, "id" | "peerKey">): string[] {
+    const entry = (this.opts.setup()?.neighbourhood ?? []).find((n) =>
+      from.peerKey ? n?.identity?.public === from.peerKey : entryId(n) === from.id
     );
-    return n && `${n.host}:${n.port}`;
+    const signer = this.signers.get(from.id);
+    return [...new Set([...(entry ? [entryKey(entry)] : []), ...(signer ? [signer] : [])])];
   }
 
   private key(w: Pick<Waiting, "from" | "umid">): string {
     return `${w.from},${w.umid}`;
-  }
-
-  private seenId(w: Waiting): string {
-    return `${SEEN_PREFIX}${this.key(w)}`;
   }
 
   private async read(id: string): Promise<any | undefined> {
@@ -448,19 +553,24 @@ export class Rejections {
     return doc?._id === id ? doc : undefined;
   }
 
+  private async stateDoc(): Promise<any> {
+    const _rev = (await this.read(STATE_DOC))?._rev;
+    return {
+      _id: STATE_DOC,
+      ...(_rev ? { _rev } : {}),
+      nodes: this.nodes,
+      waiting: [...this.waiting.values()],
+      settled: [...this.settled],
+      gone: [...this.gone],
+    };
+  }
+
   private async save(): Promise<void> {
     if (!this.changed) return;
     this.changed = false;
     this.savedAt = this.now();
     try {
-      const _rev = (await this.read(STATE_DOC))?._rev;
-      const doc = {
-        _id: STATE_DOC,
-        ...(_rev ? { _rev } : {}),
-        nodes: this.nodes,
-        waiting: [...this.waiting.values()],
-        settled: [...this.settled],
-      };
+      const doc = await this.stateDoc();
       await confirmWrite(() => this.opts.store.events.put(doc), { what: "Counts of refused transactions" });
     } catch (e) {
       this.changed = true;
@@ -515,6 +625,7 @@ export function rejectionLines(summary: RejectionSummary[]): string[] {
     const rest = counts(s, false);
     return (
       `${s.supernode}${s.behind ? " (behind)" : ""}: refused ${s.notices} (${s.perHour} an hour), checked ${s.checked}` +
+      (s.undecided ? `, no agreement ${s.undecided}` : "") +
       (s.unchecked ? `, not checked ${s.unchecked}` : "") +
       `; rejected but committed: ${look || rest ? "" : "none"}` +
       [look && `${look} (look at these)`, rest].filter(Boolean).join("; ")
