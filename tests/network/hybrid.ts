@@ -11,7 +11,6 @@
  */
 
 import * as fs from "fs";
-import * as os from "os";
 import * as path from "path";
 import { ChildProcess, spawn } from "child_process";
 import { NetworkHarness } from "./harness";
@@ -71,7 +70,9 @@ async function main(build?: number): Promise<boolean> {
     },
     readyTimeoutMs: 40000,
   });
-  const hybridDir = fs.mkdtempSync(path.join(os.tmpdir(), "activehybrid-test-"));
+  // Inside the run's folder, so it is kept or removed with the nodes' folders
+  const hybridDir = path.join(harness.root, "hybrid");
+  fs.mkdirSync(hybridDir);
   let hybrid: ChildProcess | undefined;
   let passed = true;
   const check = (ok: boolean, message: string) => {
@@ -413,10 +414,9 @@ async function main(build?: number): Promise<boolean> {
   } finally {
     await run(HYBRID, ["stop"], hybridDir, 20000).catch(() => undefined);
     await harness.stop();
-    // The log is for reading after a failure, or with NETWORK_KEEP=1 as for the nodes
+    // The logs are for reading after a failure, or with NETWORK_KEEP=1
     harness.cleanupIfPassed();
-    if (passed && !process.env.NETWORK_KEEP) fs.rmSync(hybridDir, { recursive: true, force: true });
-    else console.log(`\nhybrid dir: ${hybridDir}  nodes: ${harness.nodes.map((n) => n.dataDir).join(" ")}`);
+    if (!passed || process.env.NETWORK_KEEP) console.log(`\nhybrid dir: ${hybridDir}  nodes: ${harness.nodes.map((n) => n.dataDir).join(" ")}`);
   }
   console.log(passed ? "\nPASSED" : "\nFAILED");
   return passed;
