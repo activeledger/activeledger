@@ -1,5 +1,7 @@
-site_name: Activeledger
+site_name: Activeledger guide
 site_description: How to run, operate and use Activeledger
+site_author: Agility Sciences
+copyright: <a href="https://agilitysciences.com/activeledger">Activeledger</a> is owned and developed by <a href="https://agilitysciences.com/">Agility Sciences</a>
 site_url: https://activeledger.github.io/activeledger/
 repo_url: https://github.com/activeledger/activeledger
 edit_uri: edit/master/docs/guide/

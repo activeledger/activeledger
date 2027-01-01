@@ -7,6 +7,8 @@
   <img src="https://raw.githubusercontent.com/activeledger/activeledger/master/docs/assets/Asset-23.png" alt="Activeledger" width="380"/>
 </picture>
 
+**[Website](https://agilitysciences.com/activeledger)** | **[Guide](https://activeledger.github.io/activeledger/)**
+
 Activeledger is a distributed ledger technology. A network of permissioned nodes gossips transactions to each other, votes on them, and commits the ones that reach consensus, each node reaching its own conclusion by watching the same traffic rather than waiting on a single leader. Application logic lives in smart contracts written in TypeScript, executed in a per-transaction worker process and checked by a security scan at deploy time. Consensus is tracked per stream rather than globally, so unrelated transactions are voted on and committed at the same time.
 
 ![A stream in the Activeledger database explorer](https://raw.githubusercontent.com/activeledger/activeledger/master/docs/guide/assets/screens/explorer-stream.png)

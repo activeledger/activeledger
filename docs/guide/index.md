@@ -2,6 +2,7 @@
 
 This guide is the least you need to know to run, operate and use Activeledger.
 It is for the person who has to stand up a network, keep it running, and send it work.
+For what Activeledger is and who makes it, see the [Activeledger website](https://agilitysciences.com/activeledger).
 
 Activeledger is a distributed ledger: a shared record kept by several computers,
 where a change is accepted only when enough of them agree. Application logic lives

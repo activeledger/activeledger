@@ -15,7 +15,7 @@
     "network",
     "node"
   ],
-  "homepage": "https://github.com/activeledger/activeledger",
+  "homepage": "https://agilitysciences.com/activeledger",
   "preferGlobal": true,
   "bin": {
     "activeledger": "./lib/index.js"
