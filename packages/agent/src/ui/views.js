@@ -4,7 +4,7 @@
 "use strict";
 
 // ---- tabs
-const VIEWS = ["status", "live", "explorer", "network", "updates", "owners"];
+const VIEWS = ["status", "graphs", "live", "explorer", "network", "updates", "owners"];
 /** Tabs of an earlier release, now part of another: a kept address still opens */
 const MOVED = { entry: "network", neighbours: "network" };
 const namedView = () => MOVED[location.hash.slice(1)] || location.hash.slice(1);
@@ -24,7 +24,7 @@ addEventListener("popstate", () => {
   if ($("tabs").hidden) view = next;
   else if (next !== view) showView(next, false);
 });
-const SECTION = { status: "dash", live: "live", explorer: "explorer", network: "network", updates: "updates", owners: "owners" };
+const SECTION = { status: "dash", graphs: "graphs", live: "live", explorer: "explorer", network: "network", updates: "updates", owners: "owners" };
 
 function signedIn() {
   $("tabs").hidden = false;
@@ -40,6 +40,7 @@ function signedOut() {
   if (authInfo) authInfo.session = null;
   $("tabs").hidden = true;
   for (const v of VIEWS) $(SECTION[v]).hidden = true;
+  graphsClear();
   liveStop();
   liveClear();
   liveWhy("");
@@ -61,6 +62,7 @@ function showView(next, focus = true) {
     if (b.dataset.view === view) b.setAttribute("aria-current", "page");
     else b.removeAttribute("aria-current");
   }
+  if (view === "status" || view === "graphs") graphsOpen();
   if (view === "live") liveStart();
   else liveStop();
   if (view === "explorer") exOpen();

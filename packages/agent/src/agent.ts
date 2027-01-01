@@ -28,6 +28,7 @@ export * from "./publicconfig";
 export * from "./configview";
 export * from "./logs";
 export * from "./collect";
+export * from "./history";
 export * from "./server";
 export * from "./webauthn";
 export * from "./windows";

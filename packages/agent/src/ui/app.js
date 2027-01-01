@@ -282,7 +282,7 @@ const render = (d) => {
     ["Role", d.role?.known ? `${d.role.supernode ? "Supernode" : "Node"}, hybrids ${d.role.hybrid ? "on" : "off"}` : "No public config"],
     ["Uptime", duration(s.uptimeSeconds)],
     ["Pending", t.pending === undefined || t.pending === null ? "–" : `${t.pending} transactions in flight on this node`],
-    ["Memory available", `${bytes(memAvail)}, the node uses ${bytes(r.rss?.node)}`],
+    ["Memory available", `${bytes(memAvail)}, the node and its workers use ${bytes(r.rss?.node)}`],
     ["Load", r.load ? `${r.load[0]}${r.cpus ? ` on ${r.cpus} CPUs` : ""}` : "–"],
     ["Restarts", r.restarts ? `${r.restarts.all}, ${r.restarts.auto} automatic` : "No stats file", r.restarts?.auto ? "warn" : ""],
   ]);
@@ -644,7 +644,7 @@ $("refresh").addEventListener("click", () => {
 // After every page script has run (login.js and views.js follow this one)
 document.addEventListener("DOMContentLoaded", () => refresh().catch(refreshFailed));
 
-/** Every 30 s while the page is visible, and when it is shown again: everything on Status and Owners, and only the header's status, chain check and count of approvals on the others, with the config on Network */
+/** Every 30 s while the page is visible, and when it is shown again: everything on Status and Owners, and only the header's status, chain check and count of approvals on the others, with the config on Network and the readings on Graphs */
 const POLL_MS = 30000;
 /** By the times the agent last gave, and the owner's use since, the passkey session has ended */
 const sessionOver = () => {
@@ -672,6 +672,7 @@ const poll = async () => {
   renderHeader(r.status === 200 ? r.body : null);
   if (r.status === 200) $("chain-warn").hidden = !r.body.chainBroken;
   if (view === "network") await cvRefresh().catch(() => {});
+  if (view === "graphs") await graphsRefresh();
   await refreshApprovals().catch(() => {});
 };
 setInterval(() => poll().catch(showStale), POLL_MS);

@@ -12,6 +12,8 @@ is healthy, what it is doing and what it holds, without a shell on the host.
 
 - **Status**: changes waiting for approval, up or down, version and build, role, the other nodes, store sizes, memory,
   disk, restarts and a log summary.
+- **Graphs**: the last hour or 24 hours of transactions, transactions in flight, nodes home, database size, CPU load,
+  memory and free disk. Status has the key ones.
 - **Live**: what the node writes as it happens, grouped by transaction.
 - **Explorer**: a read-only view of the node's own databases.
 - **Network**: the node's config, its neighbourhood entry to add it to another node, the neighbours and a few settings,
@@ -198,7 +200,7 @@ Set the files up as:
 | `owner/config.public.json` | node user | `al-agent` | 0640 | reads |
 | `owner/config.addresses.json` | node user | `al-agent` | 0640 | reads |
 | `owner/owners.json` | node user | `al-agent` | 0640 | reads |
-| `agent/` | `al-agent` | `al-agent` | 0700 | writes the audit log and `passkeys.json` (0600) |
+| `agent/` | `al-agent` | `al-agent` | 0700 | writes the audit log, `passkeys.json` and `history.json`, the readings for the graphs (0600) |
 | `.identity`, `config.json` | node user | node group | 0600 / 0640 | cannot read |
 
 `owner/` is setgid (2750) so the files the node writes into it, by a temporary file and a rename, keep the group `al-agent`.
@@ -439,7 +441,8 @@ All routes return `asOf`, the time of the answer. Routes that read through a cac
 | `/o/transactions` | node `GET /a/status`: pending, and committed and failed per minute over the last hour, as seen by this node (transactions with a pending entry on this node) | 5 s cache |
 | `/o/sync` | node `GET /a/locks` (counts and oldest queue age only) and SPI and catch-up mentions in the log | 5 s and 10 s caches |
 | `/o/store` | store `GET /<db>` on its loopback port for the node's three databases: size, and the document count when the store reports one (the self-hosted store does not: shown as unknown) | 5 min cache (size walks the folder) |
-| `/o/resources` | `os`, `/proc/meminfo`, `/proc/<pid>/status` for the pids in `.PID`, `statfs` of the node folder, restarts from `.STATS` | per request; never touches the node |
+| `/o/resources` | `os`, `/proc/meminfo`, `/proc/<pid>/stat` and `status` of the processes in `.PID` and those under them, `statfs` of the node folder, restarts from `.STATS` | per request; never touches the node |
+| `/o/history?hours=1` or `24` | the readings the agent takes each minute (below), from memory: 60 points of a minute, or 96 of 15 minutes. Numbers only, for every owner; the store as one total | one reading a minute, whoever asks |
 | `/o/config` | the public config: the config view (`view`: codes, rows, and addresses for owners with `config`), the fingerprint and the reduced fields | per request |
 | `/o/logs/summary` | the last `logTailBytes` of the log file: counts by level, error code and known message; never line text | 10 s cache |
 | `/o/audit?after=&before=&events=1&limit=` | the audit log (`before`: the entries older than that sequence number, with `next` to go on from; `events=1`: without reads), with the chain check from the last checkpoint; client addresses in full only for owners with `owners`, otherwise with their end hidden (`addressesRedacted: true`, `verifiedBy: "agent"`) and without `hash`, `prev`, `chain.head` or `chain.first`, which would let the hidden part be recovered by trying each value: the agent's chain check only | per request (new lines only) |
@@ -453,7 +456,17 @@ The node's local status details (version, quorum, pending, transaction counts) a
 
 ## Page views
 
-The page has six tabs: Status, Live, Explorer, Network, Updates and Owners. Below 900 px the tab bar sits along the bottom of the screen.
+The page has seven tabs: Status, Graphs, Live, Explorer, Network, Updates and Owners. Below 900 px the tab bar sits along the bottom of the screen.
+
+### Graphs
+
+- The agent takes a reading 6 s after every minute, whether or not anyone is signed in: the node's status, the store's sizes (cached for 5 min, so the folder is not walked more often) and `/o/resources`. The first graphs appear a minute or two after it starts. Nothing in the node changes for this.
+- Readings are kept for 24 hours in memory and in `history.json` beside the audit log (0600, about 200 KB when full), written as a new file renamed over the old, every 5 minutes and when the agent stops. An agent that is killed loses up to 5 minutes of them. A missing file is a new start; one that is damaged, too large or a link is not used, the agent says so on its output, and the next write replaces it. What a write that was cut off left is removed at the next start. Readings dated later than now are kept for the first 60 readings after a start, as the clock of a small board may be behind until the network sets it.
+- A value that was not read is a gap (`null`), never 0: while the agent or the node was down, and for what an older node, a node with `security.adminToken` or this platform does not give. A total of the databases is taken only when every one was read and the node answers.
+- Transactions are the node's own counts for each whole minute. The node lists only minutes with activity, so a minute it leaves out is 0 when the node was up for all of it and the agent took a reading after it, and a gap otherwise. When one status read fails, the next fills in the counts of the minutes missed while this agent was running. *Missed* and *refused* need a node that counts them.
+- In 24 hours each point is 15 minutes, from each quarter of an hour; the last holds what was read so far: the total for transactions, the highest for in flight, load and memory, the lowest for nodes home and free disk, and the last for the rest. `partial` lists the points some of whose minutes were not read; the page marks them.
+- CPU is the 1 minute load average (not available on Windows). Memory is the resident memory of the node, the store and restore, each with the processes it started (the node's with its workers). Memory that processes share is counted in each of them, so the figure is above what the machine gives up; their own share (`Pss`) can be read only by their own user. When one of the processes cannot be read, that figure is unknown. Linux only.
+- The charts are SVG drawn by the page's own script, with no library. Each has a description for screen readers, and the table under them holds every reading.
 
 ### Live
 

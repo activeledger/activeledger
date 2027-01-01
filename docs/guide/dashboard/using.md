@@ -18,12 +18,13 @@ The first tab. It refreshes itself every 30 seconds while the page is visible, a
 |---|---|
 | Approvals | The changes waiting for an approval or ready to run. The card is there only while there are any, and the **Status** tab shows how many on every tab |
 | Tiles | How many nodes are home, transactions committed and refused in the last hour by this node ([what counts](#what-counts-as-refused)), free disk, and errors in the log. A tile is coloured only when it needs attention |
+| Last hour | *From the release after 5.25.0:* transactions committed and refused, CPU load and memory over the last hour. **All graphs** opens the [Graphs](#graphs) tab |
 | Connections | Each node, this one marked: its state, version and whether peer-to-peer is on. A node is shown by its name when it has [one](neighbours.md#propose-a-change), and to owners with the `config` role by its address too. Otherwise it is a reference |
 | This node | State, version and build, role, uptime, pending transactions, memory, load and restarts, and the config's [matching code](#compare-the-config-with-another-node) with a link to the config |
 | Store | For each of the node's databases, its size and, when the store reports one, its document count. The embedded store does not report a count, so it shows as unknown |
 | Logs | Counts by level and error code, mentions of SPI and catch-up, never the text of a line |
 
-Memory, disk and restarts are read from the machine, never from the node.
+Memory, disk and restarts are read from the machine, never from the node. *From the release after 5.25.0* the memory the node uses includes its worker processes.
 
 How fresh a number is shows with it. Each answer carries the time it was made, and cached ones say when the data was read. The node's status is cached for 5 seconds, so many viewers do not load the node more. A node whose status cannot be read, or whose last good read is over 15 seconds old, shows as down.
 
@@ -39,6 +40,28 @@ How fresh a number is shows with it. Each answer carries the time it was made, a
 - **Not counted**: a transaction turned away before it is processed: malformed, past its `$expire` (also while waiting for a busy stream), or given up while waiting for one.
 
 A transaction is counted once, when its result on this node is known. For an `$instant` transaction that is after the answer. For one whose contract left a promise rejection unhandled it is when the contract's time runs out, some seconds after the answer, and Live shows it then too. A transaction the node sends again under a new id is counted for each attempt. The counts start at zero when the node starts. *Up to 5.23.1* a node counted refused transactions as ok and said `0 failed`; for such a node the tile says that refused ones are not counted.
+
+## Graphs
+
+*From the release after 5.25.0.* How the node and its machine did over the last hour, or the last 24 hours.
+
+| Graph | What it shows |
+|---|---|
+| Transactions committed | What this node committed, by the minute |
+| Refused and missed | Transactions this node [refused](#what-counts-as-refused), and those other nodes committed that this node did not save |
+| Waiting in flight | Transactions this node was processing when the reading was taken |
+| Nodes home | How many nodes were home, with a line at the number consensus needs |
+| Database size | The node's databases together |
+| CPU load | The machine's 1 minute load, with a line at its number of CPUs. Above the line, work waits for a CPU |
+| Memory | The memory of the node with its worker processes, the store and restore. Memory the processes share is counted in each, so the figure is higher than what they take together. Linux only |
+| Disk free | On the disk that holds the node's folder |
+
+- **One reading a minute.** The agent takes it whether or not anyone is signed in, and keeps 24 hours. A new agent has nothing to show for the time before it started.
+- **Gaps are gaps.** A shaded part marked **No reading** means that nothing was read: the agent or the node was down, or the node does not give that number. It is never shown as 0.
+- **24 hours** joins 15 minutes to a point, and the last point is not over yet: the total for transactions, the highest for in flight, load and memory, and the lowest for nodes home and free disk. A mark at the foot of a graph means that part of those 15 minutes, or one of the lines, was not read.
+- Move the pointer over a graph, or touch it, for the values at that time. **The readings as a table**, under the graphs, has all of them.
+
+Every owner can see the graphs: they hold numbers only, the same ones Status shows.
 
 ## Live
 

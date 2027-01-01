@@ -34,6 +34,8 @@ const run = (file: string, extra: Record<string, any> = {}) => {
     liveStop: () => undefined,
     updatesClose: () => undefined,
     updatesOpen: () => undefined,
+    graphsOpen: () => undefined,
+    graphsRefresh: async () => undefined,
     view: "updates",
     pageSession: 0,
     ...extra,
@@ -352,7 +354,7 @@ describe("Dashboard layout and messages", () => {
       for (const id of ["owners-card", "audit", "cfg", "nb-rows"]) expect(dash, id).to.not.include(`id="${id}"`);
       for (const id of ["owners-card", "audit"]) expect(section("owners"), id).to.include(`id="${id}"`);
       for (const id of ["nb-list-card", "nb-changes", "entry-copy", "cfg"]) expect(section("network"), id).to.include(`id="${id}"`);
-      expect([...html.matchAll(/data-view="(\w+)"/g)].map((m) => m[1])).to.deep.equal(["status", "live", "explorer", "network", "updates", "owners"]);
+      expect([...html.matchAll(/data-view="(\w+)"/g)].map((m) => m[1])).to.deep.equal(["status", "graphs", "live", "explorer", "network", "updates", "owners"]);
       // The warning about the log is over every tab
       expect(html.indexOf('id="audit-warn"')).to.be.lessThan(html.indexOf('<section id="login"'));
     });
@@ -462,8 +464,8 @@ describe("Dashboard layout and messages", () => {
         for (const k of ["textContent", "innerHTML"]) Object.defineProperty(e, k, { get: () => text, set: (v) => (text = String(v)) });
         return (els[id] = e);
       };
-      delete ctx.$; delete ctx.esc; delete ctx.short; delete ctx.td; delete ctx.liveStop; delete ctx.updatesClose; delete ctx.updatesOpen; delete ctx.view; delete ctx.pageSession;
-      for (const f of ["app", "config", "login", "views", "updates", "owners", "neighbours"]) vm.runInContext(fs.readFileSync(path.join(UI, `${f}.js`), "utf8"), ctx);
+      delete ctx.$; delete ctx.esc; delete ctx.short; delete ctx.td; delete ctx.liveStop; delete ctx.updatesClose; delete ctx.updatesOpen; delete ctx.graphsOpen; delete ctx.graphsRefresh; delete ctx.view; delete ctx.pageSession;
+      for (const f of ["app", "config", "login", "views", "updates", "owners", "neighbours", "graphs"]) vm.runInContext(fs.readFileSync(path.join(UI, `${f}.js`), "utf8"), ctx);
       return { ctx, els, name, js: (code: string) => vm.runInContext(code, ctx) };
     };
 
@@ -473,17 +475,17 @@ describe("Dashboard layout and messages", () => {
       expect([name.textContent, name.title, ctx.document.title]).to.deep.equal(["from the node", "from the node", "from the node · Activeledger"]);
       // Empty in the page as it comes, so filled by a script; the rest is fixed text
       const filled = [...html.matchAll(/<(\w+)[^>]*? id="([\w-]+)"[^>]*>(?=(<\/\1>)?)/g)].filter((m) => m[3] || ["input", "textarea"].includes(m[1])).map((m) => ({ id: m[2], prop: ["input", "textarea"].includes(m[1]) ? "value" : "textContent" }));
-      expect(filled.map((x) => x.id)).to.include.members(["ex-rows", "ex-q", "live-tree", "audit", "owners-list", "nb-rows", "cv-rows", "approvals", "tiles", "drawer-body", "up-list", "entry-out"]);
+      expect(filled.map((x) => x.id)).to.include.members(["ex-rows", "ex-q", "live-tree", "audit", "owners-list", "nb-rows", "cv-rows", "approvals", "tiles", "drawer-body", "up-list", "entry-out", "graphs-ledger", "graphs-host", "status-graphs", "graphs-rows"]);
       for (const id of ["sentence", "pill", "who", "drawer-h", "approve-h"]) filled.push({ id, prop: "textContent" });
       for (const { id, prop } of filled) ctx.document.getElementById(id)[prop] = "from the node";
-      js('ex.dbs = ["a"]; ex.rows = [{ id: "x" }]; live.trees.set("u", {}); up.data = {}; statusText = "from the node"; signedOut()');
+      js('ex.dbs = ["a"]; ex.rows = [{ id: "x" }]; live.trees.set("u", {}); up.data = {}; gr.data[1] = {}; statusText = "from the node"; signedOut()');
       js("drawLive()");
       // This browser's own key, what is typed to sign in, and the agent's answer to it
       const own = ["key-pem", "key-hash", "key-err", "claim-secret", "claim-label", "invite-code", "pk-msg", "pk-wait-text"];
       const kept = filled.filter(({ id, prop }) => !own.includes(id) && els[id][prop].includes("from the node"));
       expect(kept.map((x) => x.id)).to.deep.equal([]);
       expect([name.textContent, name.title, ctx.document.title, js("authInfo.session")]).to.deep.equal(["Node", "", "Activeledger Node", null]);
-      expect(js("[ex.dbs, ex.rows.length, live.trees.size, up.data, statusText, pageSession]")).to.deep.equal([null, 0, 0, null, "", 1]);
+      expect(js("[ex.dbs, ex.rows.length, live.trees.size, up.data, Object.keys(gr.data).length, statusText, pageSession]")).to.deep.equal([null, 0, 0, null, 0, "", 1]);
     });
 
     /** A fetch that settles only when its time limit ends it */

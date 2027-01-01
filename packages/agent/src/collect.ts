@@ -39,7 +39,8 @@ export class Cached<T> {
   public readAt = 0;
   constructor(private ttlMs: number, private read: () => Promise<T>) {}
   public get(now = Date.now()): Promise<T> {
-    if (!this.value || now - this.at >= this.ttlMs) {
+    // `now` before the last read: the clock was set back, so the value's age is not known
+    if (!this.value || now - this.at >= this.ttlMs || now < this.at) {
       this.at = now;
       this.value = this.read().then((v) => {
         this.readAt = Date.now();
@@ -93,15 +94,63 @@ const readJsonFile = (file: string): any => {
   }
 };
 
-/** VmRSS of a process in bytes (Linux), or null */
-const rssOf = (pid: unknown): number | null => {
-  if (!Number(pid)) return null;
+/** The text of a file of a process, or undefined when the process has ended; any other failure is thrown */
+const procFile = (file: string): string | undefined => {
   try {
-    const m = /VmRSS:\s+(\d+)\s+kB/.exec(fs.readFileSync(`/proc/${Number(pid)}/status`, "utf8"));
-    return m ? Number(m[1]) * 1024 : null;
-  } catch {
-    return null;
+    return fs.readFileSync(file, "utf8");
+  } catch (e: any) {
+    if (e?.code === "ENOENT" || e?.code === "ESRCH") return undefined;
+    throw e;
   }
+};
+
+/**
+ * The resident memory (VmRSS, bytes) of each of `pids` with every process
+ * started under it, down to another of `pids`, which has its own total: the
+ * node starts the store and restore as well as its workers. Linux only.
+ *
+ * Null when the process is not running or any part cannot be read, never a
+ * sum of the parts that could. Memory that processes share is counted in
+ * each. The share of each (Pss) is not used: only the process's own user may
+ * read it, and the agent is another.
+ */
+export const treeMemory = (pids: unknown[], proc = "/proc"): Array<number | null> => {
+  const roots = pids.map((p) => Number(p) || 0);
+  const children = new Map<number, number[]>();
+  try {
+    for (const name of fs.readdirSync(proc)) {
+      if (!/^\d+$/.test(name)) continue;
+      const stat = procFile(`${proc}/${name}/stat`);
+      if (stat === undefined) continue;
+      // After the command name, which is in parentheses and may hold spaces: the state, then the parent
+      const parent = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]);
+      children.set(parent, [...(children.get(parent) ?? []), Number(name)]);
+    }
+  } catch {
+    return roots.map(() => null);
+  }
+  const rss = (pid: number): number | undefined => {
+    const m = /^VmRSS:\s+(\d+)\s+kB/m.exec(procFile(`${proc}/${pid}/status`) ?? "");
+    return m ? Number(m[1]) * 1024 : undefined;
+  };
+  return roots.map((root) => {
+    if (!root) return null;
+    try {
+      const own = rss(root);
+      if (own === undefined) return null;
+      let sum = own;
+      const todo = [...(children.get(root) ?? [])];
+      for (let pid = todo.pop(); pid !== undefined; pid = todo.pop()) {
+        if (roots.includes(pid)) continue;
+        // One that has ended since holds nothing
+        sum += rss(pid) ?? 0;
+        todo.push(...(children.get(pid) ?? []));
+      }
+      return sum;
+    } catch {
+      return null;
+    }
+  });
 };
 
 const memAvailable = (): number | null => {
@@ -234,16 +283,21 @@ export class Collectors {
     } catch {
       disk = null;
     }
+    // Only processes that started before .PID was written: the file outlives a node that was killed
+    let written: number | undefined;
+    try {
+      written = fs.statSync(nodePath(this.config, ".PID")).mtimeMs;
+    } catch {
+      written = undefined;
+    }
+    const named = (pid?: number) => (written !== undefined && pidAlive(pid, written) ? pid : undefined);
+    const [node, store, restore] = treeMemory([named(pids.activeledger), named(pids.activestorage), named(pids.activerestore)]);
     return {
       load: os.loadavg().map((l) => Math.round(l * 100) / 100),
       cpus: os.cpus().length,
       memory: { totalBytes: os.totalmem(), freeBytes: os.freemem(), availableBytes: memAvailable() },
       disk,
-      rss: {
-        node: rssOf(pids.activeledger),
-        store: rssOf(pids.activestorage),
-        restore: rssOf(pids.activerestore),
-      },
+      rss: { node, store, restore },
       restarts: this.restarts(),
       uptimeSeconds: Math.floor(os.uptime()),
     };
@@ -321,6 +375,7 @@ export interface ResourceReport {
   cpus: number;
   memory: { totalBytes: number; freeBytes: number; availableBytes: number | null };
   disk: { freeBytes: number; totalBytes: number } | null;
+  /** Each with the processes under it (see treeMemory) */
   rss: { node: number | null; store: number | null; restore: number | null };
   restarts: { all: number; auto: number } | null;
   uptimeSeconds: number;

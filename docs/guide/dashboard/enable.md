@@ -45,7 +45,7 @@ Make the node's public config and owners file readable by the group, and keep th
 | `owner/config.addresses.json` | node user | `al-agent` | 0640 | reads |
 | `owner/owners.json` | node user | `al-agent` | 0640 | reads |
 | `owner/neighbours.json` | node user | `al-agent` | 0600 | cannot read it, and does not use it |
-| `agent/` | `al-agent` | `al-agent` | 0700 | writes the audit log |
+| `agent/` | `al-agent` | `al-agent` | 0700 | writes the audit log, and the readings for the graphs |
 | `.identity`, `config.json` | node user | node group | 0600 / 0640 | cannot read |
 
 `al-agent` must not be in the node user's group. If the agent's log summary should work, the node's log file must be readable by `al-agent`, and `log` in `agent.json` must name it.
