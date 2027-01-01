@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [5.26.0] - 2027-01-01
+
 ### Added
 - **The dashboard has graphs.** A new **Graphs** tab shows the last hour or 24 hours of transactions committed, refused
   and missed, transactions in flight, nodes home against the number consensus needs, database size, CPU load, memory and
