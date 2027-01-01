@@ -252,8 +252,9 @@ describe("Config view: the page", () => {
       kv: (rows: any[]) => rows.map((r) => r.join("=")).join(";"),
       fieldText: String,
       stamp: String,
+      bytes: (n: number) => `${n / 1048576} MiB`,
       pageSession: 0,
-      document: { addEventListener: () => undefined, querySelector: () => null },
+      document: { addEventListener: () => undefined, querySelector: () => null, querySelectorAll: () => [] },
     };
     vm.createContext(ctx);
     vm.runInContext(fs.readFileSync(path.join(UI, "config.js"), "utf8") + "\nObject.assign(globalThis, { cv, cvRender, cvReport, cvRead, cvCompare, cvClear, cvRefresh });", ctx);
@@ -270,6 +271,7 @@ describe("Config view: the page", () => {
     expect(els["cfg-line"].innerHTML).to.not.include("abcd1234");
     expect(els["cfg-card"].hidden).to.equal(true);
     expect(els["cv-rows"].innerHTML).to.match(/Sign messages between nodes.*?On <span class="tag">changed from default/).and.include("60%, 2 of 2 nodes").and.include("2 entries");
+    expect(els["cv-rows"].innerHTML).to.include("2 MiB (2097152 bytes)").and.include("<span>10 s").and.include("<span>20 min").and.not.match(/\((ms|seconds|minutes)/);
     expect(els["cv-rows"].innerHTML).to.not.match(/rates\.internal|10\.0\.0\./);
     ctx.cvRender(cfg(base(), true));
     expect(els["cv-rows"].innerHTML).to.include("rates.internal:8080").and.include("10.0.0.12:5260");

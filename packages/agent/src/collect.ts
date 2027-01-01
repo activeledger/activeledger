@@ -110,9 +110,10 @@ const procFile = (file: string): string | undefined => {
  * node starts the store and restore as well as its workers. Linux only.
  *
  * Null when the process is not running or any part cannot be read, never a
- * sum of the parts that could. Memory that processes share is counted in
- * each. The share of each (Pss) is not used: only the process's own user may
- * read it, and the agent is another.
+ * sum of the parts that could. A process this user may not look at at all is
+ * another service's, kept apart by the system, and is left out. Memory that
+ * processes share is counted in each. The share of each (Pss) is not used:
+ * only the process's own user may read it, and the agent is another.
  */
 export const treeMemory = (pids: unknown[], proc = "/proc"): Array<number | null> => {
   const roots = pids.map((p) => Number(p) || 0);
@@ -120,7 +121,12 @@ export const treeMemory = (pids: unknown[], proc = "/proc"): Array<number | null
   try {
     for (const name of fs.readdirSync(proc)) {
       if (!/^\d+$/.test(name)) continue;
-      const stat = procFile(`${proc}/${name}/stat`);
+      let stat: string | undefined;
+      try {
+        stat = procFile(`${proc}/${name}/stat`);
+      } catch (e: any) {
+        if (e?.code !== "EACCES" && e?.code !== "EPERM") throw e;
+      }
       if (stat === undefined) continue;
       // After the command name, which is in parentheses and may hold spaces: the state, then the parent
       const parent = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]);
@@ -214,6 +220,31 @@ export const pidAlive = (
   }
 };
 
+/** A P2P connection is said to be missing once it has been down this long: one closed for being idle comes back in seconds */
+const P2P_DOWN_MS = 10000;
+/** Two reads further apart than this may each have met a short break, so they do not show that it stayed down between them */
+const P2P_READ_GAP_MS = 90000;
+
+/** Since when each neighbour's P2P connection has been down, by the node status reads: the node itself does not say */
+export class P2pDown {
+  private since = new Map<string, number>();
+  private readAt = 0;
+
+  /** Takes in a status read at `now` */
+  public note(status: any, now = Date.now()): void {
+    const held = now >= this.readAt && now - this.readAt <= P2P_READ_GAP_MS ? this.since : new Map<string, number>();
+    this.readAt = now;
+    this.since = new Map();
+    for (const [ref, n] of Object.entries<any>(status?.neighbourhood?.neighbours ?? {})) if (n?.p2p === "disconnected") this.since.set(ref, held.get(ref) ?? now);
+  }
+
+  /** Whether it was down at the last read, and had been for long enough to say so */
+  public long(reference: string): boolean {
+    const since = this.since.get(reference);
+    return since !== undefined && this.readAt - since >= P2P_DOWN_MS;
+  }
+}
+
 /** The node may write the public config this long before its .PID file */
 export const PUBLIC_CONFIG_SLACK_MS = 60000;
 
@@ -225,9 +256,15 @@ export class Collectors {
   /** Store read failures, written to the agent's output at most every few minutes */
   public readonly storeLog = new StoreErrorLog();
 
+  public readonly p2pDown = new P2pDown();
+
   constructor(private config: AgentConfig) {
     const base = config.node.replace(/\/$/, "");
-    this.node = new Cached(5000, () => getJson(`${base}/a/status`));
+    this.node = new Cached(5000, async () => {
+      const status = await getJson(`${base}/a/status`);
+      this.p2pDown.note(status);
+      return status;
+    });
     this.locks = new Cached(5000, () => getJson(`${base}/a/locks`));
     this.store = new Cached(5 * 60 * 1000, () => this.readStore());
     this.log = new Cached(10000, async () => readLogSummary(this.config.log, this.config.logTailBytes, this.publicConfig()?.log?.format === "json"));

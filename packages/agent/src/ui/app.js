@@ -58,8 +58,10 @@ const bytes = (n) => {
 const ago = (ms) => {
   if (!ms) return "–";
   const s = Math.round((Date.now() - ms) / 1000);
-  return s < 90 ? `${s} s ago` : s < 5400 ? `${Math.round(s / 60)} min ago` : `${Math.round(s / 3600)} h ago`;
+  return s < 90 ? `${s} s ago` : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 172800 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} days ago`;
 };
+/** A time everywhere on the page, with the date when it is not today */
+const stamp = (time) => (!time ? "–" : new Date(time)[new Date(time).toDateString() === new Date().toDateString() ? "toLocaleTimeString" : "toLocaleString"]());
 const duration = (s) => (s === null || s === undefined ? "–" : s < 3600 ? `${Math.round(s / 60)} min` : s < 172800 ? `${Math.round(s / 3600)} h` : `${Math.round(s / 86400)} days`);
 
 /** Copies `text` and says so on the button; when the browser refuses, selects the text on the page instead */
@@ -262,6 +264,9 @@ const render = (d) => {
   const c = t.counters || null;
   const logs = d.logs || {};
   const err = (logs.byLevel?.ERROR || 0) + (logs.byLevel?.FATAL || 0);
+  // The node logs an error for a client's mistake too, and old ones stay in the log: only recent ones colour the tile
+  const errNow = err && !(logs.lastErrorAt && Date.now() - logs.lastErrorAt > 3600000);
+  const fatalNow = logs.lastFatalAt && Date.now() - logs.lastFatalAt <= 3600000;
   const diskFree = r.disk ? r.disk.freeBytes / r.disk.totalBytes : null;
   const memAvail = r.memory ? (r.memory.availableBytes ?? r.memory.freeBytes) : null;
 
@@ -272,7 +277,7 @@ const render = (d) => {
     tile("Nodes home", q.configured ? `${q.home} of ${q.configured}` : "–", [s.homeUnconnected && `${s.homeUnconnected} without a P2P connection`, q.needed && `${q.needed} needed for consensus`].filter(Boolean).join("; "), q.reached === false ? "bad" : q.home < q.configured || s.homeUnconnected ? "warn" : ""),
     tile("Last hour", c ? `${c.lastHour.committed} ok` : "–", c ? `${c.lastHour.failed ? `${c.lastHour.failed} failed, ` : ""}${c.lastHour.refused === undefined ? "Refused ones are not counted by this node's version" : `${c.lastHour.refused} refused by this node`}` : "No counters from the node", c && c.lastHour.failed ? "warn" : ""),
     tile("Disk free", r.disk ? bytes(r.disk.freeBytes) : "–", r.disk ? `of ${bytes(r.disk.totalBytes)}` : "", diskFree !== null && diskFree < 0.1 ? "bad" : ""),
-    tile("Log errors", logs.source === "file" ? err : "–", logs.source === "file" ? `${logs.byLevel?.WARN || 0} warnings` : "No log file set", err ? "bad" : ""),
+    tile("Log errors", logs.source === "file" ? err : "–", logs.source === "file" ? `${logs.firstAt ? `Since ${stamp(logs.firstAt)}. ` : ""}${logs.lastErrorAt ? `Last one ${ago(logs.lastErrorAt)}. ` : ""}${logs.byLevel?.WARN || 0} warnings` : "No log file set", fatalNow ? "bad" : errNow ? "warn" : ""),
     ...(s.exposedWithoutAllowFrom ? [tile("Access", "Exposed without allowFrom", "Set allowFrom, or a firewall or front proxy", "warn")] : []),
     ...(s.undeclaredProxy ? [tile("Proxy", "Not in trustedProxies", "Clients behind it share one sign-in budget; add it to trustedProxies", "warn")] : []),
   ].join("");
@@ -289,8 +294,8 @@ const render = (d) => {
 
   const conn = [...(d.connections?.neighbours || [])].sort((a, b) => !!b.self - !!a.self);
   $("conn").innerHTML = conn.length
-    ? conn.map((n) => `<tr>${td("Node", nodeText(n))}${td("State", `<span class="${n.isHome ? "ok" : "bad"}">${n.isHome ? "Home" : esc(n.state || "Away")}</span>${n.reason ? ` <span class="muted">(${esc(n.reason)})</span>` : ""}`)}${td("Version", `${esc(n.version || "–")}${n.build ? ` <span class="muted">${esc(n.build)}</span>` : ""}`)}${td("P2P", esc(n.p2p || "–"), n.isHome && !n.self && n.p2p === "disconnected" ? "warn" : "")}</tr>`).join("")
-    : `<tr><td colspan="4" class="muted">No neighbours reported.</td></tr>`;
+    ? conn.map((n) => `<tr>${td("Node", nodeText(n))}${td("State", `<span class="${n.isHome ? "ok" : "bad"}">${n.isHome ? "Home" : esc(n.state || "Away")}</span>${n.reason ? ` <span class="muted">(${esc(n.reason)})</span>` : ""}`)}${td("Version", `${esc(n.version || "–")}${n.build ? ` <span class="muted">${esc(n.build)}</span>` : ""}`)}${td("P2P", esc(n.p2p || "–"), n.isHome && !n.self && n.p2pDown ? "warn" : "")}</tr>`).join("")
+    : `<tr><td colspan="4" class="muted">No other nodes reported.</td></tr>`;
 
   const st = d.store || {};
   $("store-age").textContent = st.readAt ? `read ${ago(Date.parse(st.readAt))}` : "";
@@ -298,16 +303,16 @@ const render = (d) => {
   $("store-note").hidden = !st.error;
   $("store-note").innerHTML = st.error ? `<span class="bad">${esc(storeText(st))}</span>${st.hint ? ` <span class="muted">${esc(st.hint)}</span>` : ""}` : "";
   $("store").innerHTML = st.error
-    ? (st.databases || []).map((x) => `<tr>${td("Database", esc(x.name), "mono")}${td("Documents", `<span class="muted">–</span>`)}${td("Size", "")}</tr>`).join("")
+    ? (st.databases || []).map((x) => `<tr>${td("Database", esc(x.name), "mono")}${td("Size", `<span class="muted">–</span>`)}</tr>`).join("")
     : (st.databases || []).length
-      ? st.databases.map((x) => `<tr>${td("Database", esc(x.name), "mono")}${td("Documents", x.error ? `<span class="bad">${esc(x.error)}</span>` : (x.docCount === null || x.docCount === undefined ? `<span class="muted">unknown</span>` : esc(x.docCount)))}${td("Size", x.error ? "" : bytes(x.dataSize))}</tr>`).join("")
-      : `<tr><td colspan="3" class="muted">${esc(st.reason || st.error || "No store information.")}</td></tr>`;
+      ? st.databases.map((x) => `<tr>${td("Database", esc(x.name), "mono")}${td("Size", x.error ? `<span class="bad">${esc(x.error)}</span>` : bytes(x.dataSize))}</tr>`).join("")
+      : `<tr><td colspan="2" class="muted">${esc(st.reason || st.error || "No store information.")}</td></tr>`;
 
   cvRender(d.config || {});
 
   $("logs").innerHTML = logs.source === "file"
     ? kv([
-        ["Lines read", logs.lines],
+        ["Lines read", `${logs.lines}${logs.firstAt ? `, from ${stamp(logs.firstAt)} to ${stamp(logs.lastAt)}` : ""}`],
         ...Object.entries(logs.byLevel || {}).map(([k, v]) => [k, v]),
         ["Error codes", fieldText(logs.byCode)],
         ["Watched messages", fieldText(Object.fromEntries(Object.entries(logs.patterns || {}).filter(([, v]) => v)))],
@@ -333,9 +338,11 @@ const render = (d) => {
 /** A node of the Connections list: its name or address when the agent gives one, else the short form of its reference */
 const nodeText = (n) => {
   const called = n.name || n.address;
-  const under = [n.name && n.address, short(n.reference)].filter(Boolean).join(" · ");
+  // Not the key hash the Network tab shows: a node keeps it while its key changes
+  const ref = `<span title="Reference: a hash of the node's address and port, ${esc(n.reference)}">ref ${esc(short(n.reference))}</span>`;
+  const under = [n.name && n.address && esc(n.address), ref].filter(Boolean).join(" · ");
   const self = n.self ? ` <span class="tag">this node</span>` : "";
-  return called ? `<strong>${esc(called)}</strong>${self}<div class="muted small mono" title="${esc(n.reference)}">${esc(under)}</div>` : `<span class="mono" title="${esc(n.reference)}">${esc(short(n.reference))}</span>${self}`;
+  return called ? `<strong>${esc(called)}</strong>${self}<div class="muted small mono">${under}</div>` : `<span class="mono">${ref}</span>${self}`;
 };
 
 // ---- the audit log: the owners' reads are left out until they are asked for
@@ -345,18 +352,34 @@ const AUDIT_TEXT = {
   read: "Read", start: "Agent started", refused: "Request refused", "refused.summary": "Refused requests, summary", "permission.denied": "Not allowed by role", recovered: "Log recovered after a stop",
   "login.ok": "Signed in", "login.failed": "Sign-in failed", logout: "Signed out", "session.end": "Session ended",
   "claim.used": "Node claimed", "claim.failed": "Claim failed", "claim.reset": "Claim reset on the host", "invite.failed": "Invite failed", "invite.revoke": "Invite revoked",
-  "owner.add": "Owner added", "owner.remove": "Owner removed", "owner.invite": "Invite made", "owner.roles": "Roles changed", "owner.confirm": "Owner confirmed on the host", "owners.snapshot": "Owners restated", "owners.unreadable": "Owners file not readable", "passkeys.unreadable": "Passkeys file not readable",
+  "audit.ceiling": "Log is full", "owner.add": "Owner added", "owner.remove": "Owner removed", "owner.invite": "Invite made", "owner.roles": "Roles changed", "owner.confirm": "Owner confirmed on the host", "owners.snapshot": "Owners restated", "owners.unreadable": "Owners file not readable", "passkeys.unreadable": "Passkeys file not readable",
   "approval.grant": "Approved", "approval.use": "Approval used", "approval.cancel": "Approval cancelled", "approval.expire": "Approval expired", "approval.refused": "Approval refused",
   "config.view": "Saw the nodes' addresses", "config.propose": "Config change proposed", "config.queued": "Config change ready for the host", "config.applied": "Config change applied", "config.refused": "Config change refused on the host", "config.rolled-back": "Config rolled back on the host", "config.in-use": "Config change in use",
   "entry.copy": "Entry copied", "live.watch": "Watched Live", "volatile.read": "Read volatile data", "listen.exposed": "Listening beyond this machine", "proxy.undeclared": "Proxy not declared", "audit.size": "Log is large", "tls.ca": "Local CA", "tls.certificate": "Certificate",
   "update.propose": "Update looked up", "update.link": "Release link checked", "update.step": "Update step", "update.cancel": "Update cancelled", "update.refused": "Update refused", "update.revoke": "Update approval taken back", "update.log": "Updater's log", "update.passkey-copy": "Passkey copy for the host", "window.break-glass": "Action windows opened on the host",
 };
-const auditText = (action) => (Object.prototype.hasOwnProperty.call(AUDIT_TEXT, action) ? AUDIT_TEXT[action] : action);
-/** The time, with the date when it is not today */
-const stamp = (time) => {
-  const d = new Date(time);
-  return d.toDateString() === new Date().toDateString() ? d.toLocaleTimeString() : d.toLocaleString();
+/** Not there is not the same as not readable: a new node has neither file, but one can also have been removed */
+const NO_FILE = { "owners.unreadable": "Owners file not there", "passkeys.unreadable": "Passkeys file not there" };
+const auditText = (e) => (/^(missing|ENOENT)$/.test(e.detail) && NO_FILE[e.action]) || (Object.prototype.hasOwnProperty.call(AUDIT_TEXT, e.action) ? AUDIT_TEXT[e.action] : e.action);
+/** What an entry's request asked for, in words; another is shown as it is */
+const PATH_TEXT = {
+  "/o/status": "Status", "/o/role": "Role", "/o/connections": "Connections", "/o/transactions": "Transactions", "/o/store": "Store", "/o/resources": "Resources", "/o/config": "Config", "/o/logs/summary": "Logs", "/o/history": "Graphs",
+  "/o/live": "Live", "/o/entry": "This node's entry", "/o/neighbours": "Nodes", "/o/owners": "Owners", "/o/audit": "Audit log", "/o/updates": "Updates", "/o/approve/pending": "Approvals", "/o/whoami": "Sign-in state", "/o/windows": "Action windows", "/o/version": "Version", "/o/sync": "Sync",
 };
+/** What an entry is about: the approval's action and target, the owner, the page read, the agent's own words with their hashes cut short, and where it came from */
+const auditDetail = (e) => {
+  const path = e.request?.path?.split("?")[0];
+  const a = e.approval;
+  return [
+    a && approvalText(a), e.subject?.label,
+    path && (Object.prototype.hasOwnProperty.call(PATH_TEXT, path) ? PATH_TEXT[path] : path.replace(/^\/o\/db\//, "Explorer: ")),
+    NO_FILE[e.action] && auditText(e) === NO_FILE[e.action] ? "" : e.detail,
+    e.client?.address && `from ${e.client.address}${e.client.newAddress ? " (new address)" : ""}`,
+  ].filter(Boolean).join(" · ").replace(/[0-9a-f]{32,}/g, short);
+};
+const RESULT_TEXT = { ok: "OK", allowed: "OK", 200: "OK", 202: "OK", 400: "Not valid", 401: "Not signed in", 403: "Not allowed", 404: "Not found", 409: "Refused", 429: "Too many", 502: "Not readable", 503: "Not available" };
+/** The result in words. A summary of refusals has a count there, not an HTTP status */
+const auditResult = ({ action, request, result: r }) => (action === "refused.summary" || (action === "refused" && !request) ? (r === 1 ? "Once" : `${r} times`) : Object.prototype.hasOwnProperty.call(RESULT_TEXT, r) ? `${RESULT_TEXT[r]}${r > 299 ? ` (${r})` : ""}` : String(r ?? "").replace(/^[a-z]/, (c) => c.toUpperCase()));
 const auditPath = (before) => `/o/audit?limit=100${auditLog.reads ? "" : "&events=1"}${before ? `&before=${before}` : ""}`;
 /**
  * Adds a page of entries to those shown. The latest page also takes away what
@@ -380,13 +403,18 @@ const auditDraw = () => {
   const rows = [...auditLog.rows.values()].sort((a, b) => a.seq - b.seq);
   $("audit-older").hidden = !auditLog.next;
   $("audit").innerHTML = rows.length
-    ? groupAudit(rows).map(({ e, count }) => {
+    ? groupAudit(rows).map(({ e, count, first }) => {
         const who = e.owner?.keyHash ? `${esc(e.owner?.label || "")} <span class="mono muted" title="${esc(e.owner.keyHash)}">${esc(short(e.owner.keyHash))}</span>` : e.owner?.claimed ? "key not pinned" : esc(e.owner?.label || "–");
-        const path = e.request?.path ? e.request.path.split("?")[0] : e.detail || "";
-        return `<tr class="${auditLog.reads && e.action !== "read" ? "event" : ""}">${td("Time", esc(stamp(e.time)))}${td("Owner", who)}${td("Action", `<span title="${esc(e.action)}">${esc(auditText(e.action))}</span>${count > 1 ? `<span class="count" aria-label="${count} times">×${count}</span>` : ""}`)}${td("Detail", esc(path), "mono")}${td("Result", esc(e.result))}</tr>`;
+        return `<tr class="${auditLog.reads && e.action !== "read" ? "event" : ""}">${td("Time", `${esc(stamp(e.time))}${count > 1 ? `<div class="muted small">first ${esc(stamp(first))}</div>` : ""}`)}${td("Owner", who)}${td("Action", `<button type="button" class="link" data-audit="${esc(e.seq)}" aria-haspopup="dialog">${esc(auditText(e))}</button>${count > 1 ? `<span class="count" aria-label="${count} times">×${count}</span>` : ""}`)}${td("Detail", esc(auditDetail(e)))}${td("Result", esc(auditResult(e)))}</tr>`;
       }).join("")
     : `<tr><td colspan="5" class="muted">Nothing but reads in the latest entries.</td></tr>`;
 };
+// The entries of a row as they were written, for whoever needs them to the letter
+$("audit").addEventListener("click", (event) => {
+  const seq = event.target.closest("[data-audit]")?.dataset.audit;
+  const row = seq && groupAudit([...auditLog.rows.values()].sort((a, b) => a.seq - b.seq)).find((r) => String(r.e.seq) === seq);
+  if (row) openDrawer(auditText(row.e), null, row.all.map((e) => JSON.stringify(e, null, 2)).join("\n"));
+});
 $("audit-older").addEventListener("click", async () => {
   const session = pageSession;
   const { next, reads } = auditLog;
@@ -445,16 +473,21 @@ const storeText = (st) => {
 };
 
 // Repeated reads of one route by one owner with one result fold into one
-// row with a count, so starts, refusals, volatile reads and owner changes stand out
+// row with a count, so starts, refusals, volatile reads and owner changes stand out.
+// Anything else folds only with the same again straight after it: the same in all but its time and place in the log
 const groupAudit = (entries) => {
   const rows = [];
   const reads = new Map();
+  let last;
   for (const e of entries.slice().reverse()) {
-    if (e.action !== "read") { rows.push({ e, count: 1 }); continue; }
-    const key = `${e.owner?.keyHash} ${String(e.request?.path || "").split("?")[0]} ${e.result}`;
-    const row = reads.get(key);
-    if (row) row.count++;
-    else { const r = { e, count: 1 }; reads.set(key, r); rows.push(r); }
+    const { seq, time, prev, hash, ...rest } = e;
+    const key = JSON.stringify(e.action === "read" ? [e.owner?.keyHash, e.owner?.label, String(e.request?.path || "").split("?")[0], e.result] : rest);
+    const row = e.action === "read" ? reads.get(key) : last?.key === key ? last : undefined;
+    if (row) { row.count++; row.first = e.time; row.all.push(e); continue; }
+    const r = { e, key, count: 1, all: [e] };
+    rows.push(r);
+    if (e.action === "read") reads.set(key, r);
+    else last = r;
   }
   return rows;
 };

@@ -50,6 +50,7 @@ export interface LogSummary {
   sync: { spi: number; catchUp: number };
   lastWarnAt: number | null;
   lastErrorAt: number | null;
+  lastFatalAt: number | null;
 }
 
 const ANSI = /\u001b\[[0-9;]*m/g;
@@ -87,6 +88,7 @@ export const summariseLog = (
     sync: { spi: 0, catchUp: 0 },
     lastWarnAt: null,
     lastErrorAt: null,
+    lastFatalAt: null,
   };
   const lines = text.replace(ANSI, "").split("\n");
   // A tail read starts part way through a line
@@ -123,6 +125,7 @@ export const summariseLog = (
       out.lastAt = at;
       if (level === "WARN") out.lastWarnAt = at;
       if (level === "ERROR" || level === "FATAL") out.lastErrorAt = at;
+      if (level === "FATAL") out.lastFatalAt = at;
     }
     // A contract's line (vm: true) counts no code; an engine JSON line only its code field
     if (json) {

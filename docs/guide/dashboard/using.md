@@ -12,16 +12,16 @@ What each tab shows, and what the dashboard leaves out on purpose. Everything on
 
 ## Status
 
-The first tab. It refreshes itself every 30 seconds while the page is visible, and when you press **Refresh**. *From 5.20.2:* on the other tabs the state in the header, the sentence under it and the warning about a broken audit log are read again just as often. When the status cannot be read, the header says how old the last one is. A sentence at the top says in words whether the node is up. *From the release after 5.25.0* it also says when a node is home but this node has no P2P connection to it, and the state in the header is then amber: this node uses HTTP for it instead, and that node may not accept P2P connections (`p2pStreamServer` off, or its P2P port not open to this node). Under it:
+The first tab. It refreshes itself every 30 seconds while the page is visible, and when you press **Refresh**. *From 5.20.2:* on the other tabs the state in the header, the sentence under it and the warning about a broken audit log are read again just as often. When the status cannot be read, the header says how old the last one is. A sentence at the top says in words whether the node is up. *From the release after 5.25.0* it also says when a node is home but this node has no P2P connection to it, and the state in the header is then amber: this node uses HTTP for it instead, and that node may not accept P2P connections (`p2pStreamServer` off, or its P2P port not open to this node). A connection that closes because it was idle comes back in a few seconds and is not reported: this is shown only once it has been down for 10 seconds or more. Under it:
 
 | Part | What it shows |
 |---|---|
 | Approvals | The changes waiting for an approval or ready to run. The card is there only while there are any, and the **Status** tab shows how many on every tab |
-| Tiles | How many nodes are home, transactions committed and refused in the last hour by this node ([what counts](#what-counts-as-refused)), free disk, and errors in the log. A tile is coloured only when it needs attention |
+| Tiles | How many nodes are home, transactions committed and refused in the last hour by this node ([what counts](#what-counts-as-refused)), free disk, and errors in the log. A tile is coloured only when it needs attention. *From the release after 5.25.0* **Log errors** says since when the log it read goes back and how long ago the last error was, and is coloured only when that was within the hour: red for a fatal error, amber for any other |
 | Last hour | *From the release after 5.25.0:* transactions committed and refused, CPU load and memory over the last hour. **All graphs** opens the [Graphs](#graphs) tab |
-| Connections | Each node, this one marked: its state, version and whether peer-to-peer is on. A node is shown by its name when it has [one](neighbours.md#propose-a-change), and to owners with the `config` role by its address too. Otherwise it is a reference |
+| Connections | Each node, this one marked: its state, version and whether peer-to-peer is on. A node is shown by its name when it has [one](neighbours.md#propose-a-change), and to owners with the `config` role by its address too. Otherwise it is a reference (`ref`): a hash of its address and port, not the key hash the Network tab shows |
 | This node | State, version and build, role, uptime, pending transactions, memory, load and restarts, and the config's [matching code](#compare-the-config-with-another-node) with a link to the config |
-| Store | For each of the node's databases, its size and, when the store reports one, its document count. The embedded store does not report a count, so it shows as unknown |
+| Store | For each of the node's databases, its size |
 | Logs | Counts by level and error code, mentions of SPI and catch-up, never the text of a line |
 
 Memory, disk and restarts are read from the machine, never from the node. *From the release after 5.25.0* the memory the node uses includes its worker processes.
@@ -86,7 +86,7 @@ Each viewing session writes one `live.watch` line to the audit log, not one per 
 
 ## Explorer
 
-A read-only view of the node's own databases: the ledger (streams), the transactions in the events database, and the errors database. The node's restore process removes an error from the errors database once it has dealt with it, often within seconds, so most failed transactions are not there for long. Pick a database, search by the start of an id, page through, and open a document as JSON in a drawer. An id starting `_` is refused, and so is any path that tries to climb out of the database.
+A read-only view of the node's own databases: the ledger (streams), the transactions in the events database, and the errors database. The node's restore process removes an error from the errors database once it has dealt with it, often within seconds, so most failed transactions are not there for long. Pick a database, search by the start of an id, page through, and open a document as JSON in a drawer. *From the release after 5.25.0* the events database shows each row's time and transaction id, and its lists of transactions are searched by a date, or a date and time, such as `2026-12-31 14:00`: the list begins there. A date that does not exist is not searched. An id starting `_` is refused, and so is any path that tries to climb out of the database.
 
 It is not the [database explorer](../operate/explorer.md) that the store serves on the node's host. That one can edit and delete. This one cannot: no write, delete, bulk, find, raw, changes or maintenance route exists in the agent, so it cannot be made to write by a crafted request.
 
@@ -157,7 +157,9 @@ The agent never reads `config.json`. It reads `owner/config.public.json`, which 
 *From the release after 5.20.2.* The owners, their roles and passkeys, and invites are here for owners with the `owners` role. See [Owners and permissions](owners.md). Under them, for every owner, is the audit log: the agent's own record of what owners did, with its chain check. See [the audit log](security.md#the-audit-log).
 
 - Owners' reads are left out. **Show reads** adds them, and reads of one thing by one owner are shown as one row with a count.
-- A row has the date when it is not from today. Point at an action to see the name it has in the file.
+- A row has the date when it is not from today. Press an action to read its entry, or every entry of a row with a count, as the agent gives it to you (before the release after 5.25.0, point at it).
+- *From the release after 5.25.0* requests, approvals and results are given in words, and the same entry several times in a row is shown once, with a count and the time of the first. Only the page does this: the file holds every entry as it was written.
+- An owner without the `owners` role sees the audit log here, and a line saying who can see the owners.
 - **Older** goes back through the log, as far as the files on the host reach.
 
 ## What is hidden by default

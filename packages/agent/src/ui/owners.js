@@ -6,7 +6,7 @@
 // roleNames and authInfo (login.js).
 "use strict";
 
-const owners = { data: null, editing: null, waiting: null };
+const owners = { data: null, editing: null, waiting: null, hours: 8 };
 
 /** Shows or hides what the signed-in owner's roles allow: the Network tab's entry, nodes and changes, and this card */
 const applyRoles = () => {
@@ -15,12 +15,18 @@ const applyRoles = () => {
   $("nb").hidden = !(sessionMode && hasRole("config"));
   if ($("nb").hidden && nb.data) neighboursClear();
   $("owners-card").hidden = !(sessionMode && hasRole("owners"));
+  $("owners-none").hidden = !$("owners-card").hidden;
 };
 
 const roleBoxes = (box, checked) => {
   $(box).innerHTML = Object.entries(ROLE_TEXT)
     .map(([r, [name, text]]) => `<label class="check"><input type="checkbox" value="${esc(r)}" ${r === "read" ? "checked disabled" : checked.includes(r) ? "checked" : ""}><span><strong>${esc(name)}</strong> <span class="muted small">${esc(text)}</span></span></label>`)
     .join("");
+};
+/** How long a new invite is valid */
+const setHours = (hours) => {
+  owners.hours = hours;
+  for (const b of document.querySelectorAll("#inv-hours button")) b.setAttribute("aria-pressed", String(Number(b.dataset.h) === hours));
 };
 const boxRoles = (box) => [...document.querySelectorAll(`#${box} input:checked`)].map((i) => i.value);
 
@@ -57,12 +63,12 @@ const refreshOwners = async () => {
   const r = await signedGet("/o/owners");
   if (session !== pageSession) return;
   if (r.status !== 200) return ownersMsg(r.body.error || `Not readable (${r.status})`, "err");
-  if (!owners.data && r.body.inviteHours) $("inv-hours").value = String(r.body.inviteHours.default);
+  if (!owners.data && r.body.inviteHours) setHours(r.body.inviteHours.default);
   owners.data = r.body;
   const me = authInfo?.session?.keyHash;
   $("owners-list").innerHTML = r.body.owners
     .map((o) => {
-      const seen = o.lastSeen ? `${new Date(o.lastSeen.at).toLocaleString()} · ${o.lastSeen.address}` : o.lastUsed ? `${new Date(o.lastUsed).toLocaleString()} (before the agent's last start)` : "never";
+      const seen = o.lastSeen ? `${stamp(o.lastSeen.at)} · ${o.lastSeen.address}` : o.lastUsed ? `${stamp(o.lastUsed)} (before the agent's last start)` : "never";
       const confirmed = o.confirmed ? "Yes" : `Not yet: counts as ${o.invitedByLabel || "its inviter"}`;
       return `<tr>${td("Owner", `<strong>${esc(o.label)}</strong>${o.keyHash === me ? ` <span class="tag">you</span>` : ""}<div class="muted small mono" title="${esc(o.keyHash)}">${esc(short(o.keyHash))}</div>`)}${td("Roles", esc(roleNames(o.roles)))}${td("Last sign-in", esc(seen))}${td("Confirmed", esc(confirmed))}${td("", `<button type="button" class="btn ghost small" data-owner-edit="${esc(o.keyHash)}">Change</button>`)}</tr>`;
     })
@@ -71,7 +77,7 @@ const refreshOwners = async () => {
   $("owners-keys").textContent = r.body.keys.length ? `Browser keys pinned on the host (changed there only): ${r.body.keys.map((k) => `${k.label} (${roleNames(k.roles)})`).join("; ")}` : "";
   $("invites").innerHTML = r.body.invites.length
     ? r.body.invites
-        .map((i) => `<li class="appr"><div><strong>${esc(i.label)}</strong> <span class="muted">${esc(roleNames(i.roles))}</span><div class="small muted">by ${esc(i.invitedByLabel || short(i.invitedBy))} · expires ${esc(new Date(i.expiresAt).toLocaleString())}</div></div><div class="row"><button type="button" class="btn ghost small" data-invite-revoke="${esc(i.id)}">Revoke</button></div></li>`)
+        .map((i) => `<li class="appr"><div><strong>${esc(i.label)}</strong> <span class="muted">${esc(roleNames(i.roles))}</span><div class="small muted">by ${esc(i.invitedByLabel || short(i.invitedBy))} · expires ${esc(stamp(i.expiresAt))}</div></div><div class="row"><button type="button" class="btn danger small" data-invite-revoke="${esc(i.id)}">Revoke</button></div></li>`)
         .join("")
     : `<li class="muted appr">No invites waiting.</li>`;
 };
@@ -83,7 +89,7 @@ const showInvite = (code, expiresAt) => {
   $("inv-link").textContent = link;
   $("inv-copy-link").dataset.copy = link;
   $("inv-copy-code").dataset.copy = code;
-  $("inv-when").textContent = expiresAt ? `It works once, until ${new Date(expiresAt).toLocaleString()}.` : "It works once.";
+  $("inv-when").textContent = expiresAt ? `It works once, until ${stamp(expiresAt)}.` : "It works once.";
   $("inv-out").hidden = false;
   $("owners-card").hidden = false;
   inviteInView();
@@ -105,7 +111,7 @@ $("inv-done").addEventListener("click", () => {
 const applyIfReady = async (a) => {
   if (!a) return null;
   if (a.state !== "approved" || Date.parse(a.applyAfter) > Date.now()) {
-    ownersSay(a.state === "approved" ? `Approved. You can run it under Approvals on the Status tab from ${new Date(a.applyAfter).toLocaleTimeString()}, when its cancel window ends.` : "Approved by you. Another owner with the approve role must approve it too, under Approvals on the Status tab.");
+    ownersSay(a.state === "approved" ? `Approved. You can run it under Approvals on the Status tab from ${stamp(a.applyAfter)}, when its cancel window ends.` : "Approved by you. Another owner with the approve role must approve it too, under Approvals on the Status tab.");
     owners.waiting = { id: a.id, state: a.state };
     return null;
   }
@@ -121,13 +127,17 @@ const applyIfReady = async (a) => {
 };
 
 roleBoxes("inv-roles", []);
+$("inv-hours").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-h]");
+  if (b) setHours(Number(b.dataset.h));
+});
 $("inv-label").addEventListener("input", () => inviteNameError(""));
 $("inv-go").addEventListener("click", async () => {
   const label = $("inv-label").value.trim();
   inviteNameError(label ? "" : "Give the new owner's device a name.");
   if (!label) return;
   const roles = boxRoles("inv-roles");
-  const hours = Number($("inv-hours").value);
+  const { hours } = owners;
   ownersMsg("");
   const a = await approveDialog({
     action: "owner.invite",
@@ -160,7 +170,7 @@ const openEditor = (keyHash) => {
 };
 /** One passkey of the open owner, with what the host needs to pin it as an approver */
 const passkeyHtml = (c) => {
-  const day = (t) => (t ? new Date(t).toLocaleString() : "never");
+  const day = (t) => (t ? stamp(t) : "never");
   const copy = (text, what) => `<button type="button" class="btn ghost small" data-copy="${esc(text)}" aria-label="Copy the ${what}">Copy</button>`;
   const file = owners.data?.passkeysCopy;
   const pin = file ? `activeagent approver-pin --passkeys ${shellText(file)} --credential ${shellText(c.id)}` : "";

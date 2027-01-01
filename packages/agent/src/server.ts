@@ -1653,7 +1653,7 @@ export class AgentServer {
   /** The Nodes card of the Network tab, for owners with the `config` role */
   private async neighbours(res: http.ServerResponse, url: string, owner: AuditInput["owner"] & { keyHash: string }, session?: Session): Promise<void> {
     this.addressesShown(url, owner, session);
-    this.send(res, 200, { asOf: new Date().toISOString(), ...(await this.changes.view(() => this.collect.node.get(), owner.keyHash)) });
+    this.send(res, 200, { asOf: new Date().toISOString(), ...(await this.changes.view(() => this.collect.node.get(), owner.keyHash, (reference) => this.collect.p2pDown.long(reference))) });
   }
 
   /**
@@ -1707,8 +1707,8 @@ export class AgentServer {
     const detail = !!s.node;
     const quorum = s.quorum ?? null;
     const statusName = STATUS_NAMES[s.status] ?? "unknown";
-    // Home, yet with no P2P connection from this node: it is sent everything over HTTP, and may not accept P2P connections
-    const homeUnconnected = Object.entries<any>(s.neighbourhood?.neighbours ?? {}).filter(([ref, n]) => ref !== s.reference && n?.isHome && n.p2p === "disconnected").length;
+    // Home, yet with no P2P connection from this node for more than a moment: it is sent everything over HTTP, and may not accept P2P connections
+    const homeUnconnected = Object.entries<any>(s.neighbourhood?.neighbours ?? {}).filter(([ref, n]) => ref !== s.reference && n?.isHome && this.collect.p2pDown.long(ref)).length;
     return {
       up: true,
       ...read,
@@ -1821,6 +1821,7 @@ const ROUTES: Record<string, Route> = {
       reason: n.reason ?? null,
       since: n.since ?? null,
       p2p: n.p2p ?? null,
+      p2pDown: agent.collect.p2pDown.long(reference),
       // The node says its own version and build once, not in its list
       version: (reference === s.reference ? s.node?.version : n.peer?.version) ?? null,
       build: (reference === s.reference ? s.node?.build : n.peer?.build) ?? null,

@@ -1086,15 +1086,17 @@ describe("Node agent (activeagent)", () => {
         '[1766300002000] ERROR [1] Failed to save {"code":1510,"tx":"body-not-for-output"}',
         "[1766300003000] FATAL [1] Processor Crashed",
         "[1766300004000] INFO  [1] catch-up done",
+        "[1766300005000] ERROR [1] Another",
       ].join("\n");
       const s = summariseLog(text, undefined, true);
-      expect(s.lines).to.equal(5);
-      expect(s.byLevel).to.deep.equal({ INFO: 2, WARN: 1, ERROR: 1, FATAL: 1 });
+      expect(s.lines).to.equal(6);
+      expect(s.byLevel).to.deep.equal({ INFO: 2, WARN: 1, ERROR: 2, FATAL: 1 });
       expect(s.byCode).to.deep.equal({ "1510": 1 });
       expect(s.patterns["Failed to save"]).to.equal(1);
       expect(s.patterns["FATAL"]).to.equal(1);
       expect(s.sync).to.deep.equal({ spi: 1, catchUp: 1 });
-      expect(s.lastErrorAt).to.equal(1766300003000);
+      expect(s.lastErrorAt).to.equal(1766300005000);
+      expect(s.lastFatalAt).to.equal(1766300003000);
       const out = JSON.stringify(s);
       expect(out).to.not.include("body-not-for-output");
       expect(out).to.not.include("secret-body-text");
@@ -1477,7 +1479,7 @@ describe("Node agent (activeagent)", () => {
       const node = agent.collect.node as any;
       const s = await node.get();
       const get = node.get;
-      node.get = async () => ({
+      const unconnected = {
         ...s,
         quorum: { configured: 4, home: 4, needed: 3, reached: true },
         neighbourhood: {
@@ -1487,8 +1489,15 @@ describe("Node agent (activeagent)", () => {
             "ref-c": { isHome: false, p2p: "disconnected" }, "ref-d": { isHome: true, p2p: "off" },
           },
         },
-      });
+      };
+      node.get = async () => unconnected;
       try {
+        const now = Date.now();
+        agent.collect.p2pDown.note(unconnected, now - 2000);
+        expect((await request("/o/status")).body.homeUnconnected).to.equal(0);
+        agent.collect.p2pDown.note({}, now - 30000);
+        agent.collect.p2pDown.note(unconnected, now - 20000);
+        agent.collect.p2pDown.note(unconnected, now);
         const r = await request("/o/status");
         expect(r.body.homeUnconnected).to.equal(1);
         expect(r.body.sentence).to.include("no P2P connection to 1 of them").and.include("3 are needed").and.include("may not accept P2P connections").and.not.include("down");

@@ -77,7 +77,7 @@ A browser key pinned with `owner-add` gets `read` and `entry`, as before. It can
 
 1. On the **Owners** tab, choose **Invite an owner**. It is there for owners with the `owners` role.
 2. Give the new owner's device a name, tick the roles (View is always given; nothing else is ticked to start with), and choose how long the invite is valid: 1, 4, 8 or 24 hours (8 unless another is chosen).
-3. Press **Approve and make the invite** and approve with your passkey. If the invite needs more owners (see [Thresholds](#thresholds)), it waits in **Approvals** on the **Status** tab; whoever presses **Run now** there gets the code.
+3. Press **Review and approve** and approve with your passkey. If the invite needs more owners (see [Thresholds](#thresholds)), it waits in **Approvals** on the **Status** tab; whoever presses **Run now** there gets the code.
 4. The code is shown **once**, as a link and as text, with **Copy link** and **Copy code**. Send it by a channel you trust. **Done** clears it from the page; the agent keeps only its sha256, in memory, and no audit entry holds it.
 5. The new owner opens the link (or types the code under **I have an invite code**) and creates a passkey. The code is in the link's fragment (`#invite=...`), which the browser does not send to the agent; the page takes it out of the address bar at once.
 
@@ -91,7 +91,7 @@ Over the API, `owner.invite` takes `params.roles` (any of the roles above; `read
 
 ## Changing roles and removing an owner
 
-On the **Owners** tab, **Change** on an owner opens its roles and its passkeys. **Approve new roles** begins an `owner.roles` approval; **Remove owner** an `owner.remove`. Both name the owner by key hash, and both need the `owners` role to begin and run, and the threshold of owners with `approve`.
+On the **Owners** tab, **Change** on an owner opens its roles and its passkeys. **Review and approve** begins an `owner.roles` approval; **Remove owner** an `owner.remove`. Both name the owner by key hash, and both need the `owners` role to begin and run, and the threshold of owners with `approve`.
 
 - New roles apply from the owner's next request; their sessions stay open. Taking `owners` away also revokes the open invites they began or ran.
 - A removed owner's passkey stops working, their sessions and Live views end at once, and the open invites they began or ran are revoked. If the updater pins that passkey (`approvals.approvers`), remove it there on the host as well.

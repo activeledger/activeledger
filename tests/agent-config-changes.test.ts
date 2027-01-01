@@ -607,6 +607,19 @@ describe("Node agent config changes", () => {
       expect((await rows("ann")).map((n: any) => [n.name, n.address])).to.deep.equal([[null, undefined], [null, undefined], [null, undefined]]);
     });
 
+    it("says a node has no P2P connection only once it has been down for 10 seconds, as Status does", async () => {
+      const ref = ActiveCrypto.Hash.getHash("10.0.0.125260", "sha1");
+      const status = { status: 4, neighbourhood: { neighbours: { [ref]: { isHome: true, state: "home", p2p: "disconnected" } } } };
+      (agent.collect as any).node = { get: async () => status, readAt: Date.now() };
+      const leeds = async () => (await view()).neighbours.find((n: any) => n.host === "10.0.0.12");
+      const now = Date.now();
+      agent.collect.p2pDown.note(status, now - 9000);
+      agent.collect.p2pDown.note(status, now);
+      expect(await leeds()).to.include({ home: true, p2p: "disconnected", p2pDown: false });
+      agent.collect.p2pDown.note(status, now + 1000);
+      expect(await leeds()).to.include({ home: true, p2p: "disconnected", p2pDown: true });
+    });
+
     it("gives every owner the config view, its addresses to the config role only, and an older node's file as before", async () => {
       await invite("raj", ["read"]);
       const file = at("owner/config.public.json");

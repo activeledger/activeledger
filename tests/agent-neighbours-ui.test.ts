@@ -32,7 +32,7 @@ const page = (data: any, answers: Record<string, any> = {}) => {
   };
   vm.createContext(ctx);
   const app = fs.readFileSync(path.join(UI, "app.js"), "utf8");
-  vm.runInContext(["const esc", "const short", "const td", "const UNREACHABLE", "const agentFetch"].map((n) => app.split("\n").find((l) => l.startsWith(n))).join("\n") + "\nglobalThis.esc = esc; globalThis.short = short; globalThis.td = td; globalThis.agentFetch = agentFetch;", ctx);
+  vm.runInContext(["const esc", "const short", "const stamp", "const td", "const UNREACHABLE", "const agentFetch"].map((n) => app.split("\n").find((l) => l.startsWith(n))).join("\n") + "\nglobalThis.esc = esc; globalThis.short = short; globalThis.td = td; globalThis.agentFetch = agentFetch;", ctx);
   vm.runInContext(fs.readFileSync(path.join(UI, "login.js"), "utf8") + "\n" + fs.readFileSync(path.join(UI, "neighbours.js"), "utf8").replace('"use strict";', "") +
     `\nglobalThis.t = { nbRefresh, readEntry, formOps, applyCommand, neighboursClear, approveChange, refreshApprovals, proposeOps, openForm, set: (o) => { if (o.info) authInfo = o.info; } };`, ctx);
   ctx.t.set({ info: { session: { keyHash: "me", roles: ["read", "config", "approve"] } } });
@@ -65,6 +65,15 @@ const state = (over: any = {}) => ({
 });
 
 describe("Neighbours page script", () => {
+  it("says a home node has no P2P connection only once that has lasted, as on Status", async () => {
+    for (const [p2pDown, text] of [[false, "Home"], [true, "Home, no P2P connection"]] as const) {
+      const { ctx, els } = page(state({ neighbours: [{ host: "10.0.0.12", port: "5260", name: "leeds", key: null, home: true, p2p: "disconnected", p2pDown }] }));
+      await ctx.t.nbRefresh();
+      expect(els["nb-rows"].innerHTML.includes("no P2P connection"), text).to.equal(p2pDown);
+      expect(els["nb-rows"].innerHTML).to.include(text);
+    }
+  });
+
   it("lists the nodes, their state and the votes needed, with nothing to press on this node's own row", async () => {
     const { ctx, els } = page(state());
     await ctx.t.nbRefresh();
@@ -274,6 +283,46 @@ describe("Neighbours page script", () => {
     for (const id of ["nb-host", "nb-port", "nb-name", "nb-entry"]) expect(els[id].value, id).to.equal("");
   });
 
+  it("says in Approvals what a config change does: in full to an owner who sees the addresses, and in kind to another, never by its id alone", async () => {
+    const approval = { id: "ap_1", action: "config.change", target: "cc_1", params: { neighbours: true, counts: { "neighbour.add": 1, set: 2 } }, state: "pending", needed: 2, people: 1, owners: [], expiresAt: "2026-12-25T12:00:00Z" };
+    const show = async (roles: string[], changes: any[]) => {
+      const { ctx, els } = page(null);
+      const asked: string[] = [];
+      ctx.signedGet = async (p: string) => (asked.push(p), { status: 200, body: p === "/o/neighbours" ? state({ changes }) : { actions: [], approvals: [approval] } });
+      ctx.t.set({ info: { session: { keyHash: "me", roles } } });
+      ctx.sessionMode = true;
+      vm.runInContext("sessionMode = true", ctx);
+      await ctx.t.refreshApprovals();
+      await ctx.t.refreshApprovals();
+      expect(els["approvals"].innerHTML).to.not.include("cc_1");
+      return { html: els["approvals"].innerHTML, asked: asked.filter((p) => p === "/o/neighbours").length };
+    };
+    const full = await show(["read", "approve", "config"], [change()]);
+    expect(full.html).to.include("Add hull (10.0.0.14:5260)");
+    expect(full.asked).to.equal(1);
+    const kinds = await show(["read", "approve"], [change()]);
+    expect(kinds.html).to.include("Add a node, 2 settings to change").and.not.include("10.0.0.14");
+    expect(kinds.asked).to.equal(0);
+  });
+
+  it("asks before an approved change is cancelled, and not before one that still waits", async () => {
+    const { ctx, posts, clicks } = page(state({ changes: [change()] }));
+    await ctx.t.nbRefresh();
+    const asked: string[] = [];
+    let answer = false;
+    ctx.confirm = (text: string) => (asked.push(text), answer);
+    const press = async (approved: boolean) => {
+      const button = { dataset: approved ? { cancelApproved: "" } : {}, getAttribute: () => "cc_1" };
+      for (const f of clicks) await f({ target: { closest: (q: string) => (q === "[data-nb-cancel]" ? button : null) } });
+    };
+    await press(true);
+    expect([asked.length, posts.length]).to.deep.equal([1, 0]);
+    answer = true;
+    await press(true);
+    await press(false);
+    expect([asked.length, posts.map((p) => p.route)]).to.deep.equal([2, ["/o/config/cancel", "/o/config/cancel"]]);
+  });
+
   it("offers the approval of a config change only to an owner with both roles", async () => {
     const list = { actions: [], approvals: [{ id: "ap_1", action: "config.change", target: "cc_1", params: {}, state: "pending", needed: 2, owners: [], expiresAt: "2026-12-25T12:00:00Z" }] };
     const show = async (roles: string[]) => {
@@ -283,7 +332,7 @@ describe("Neighbours page script", () => {
       await ctx.t.refreshApprovals();
       return els["approvals"].innerHTML;
     };
-    expect(await show(["read", "approve"])).to.include("Change neighbours or settings").and.not.include("data-approve-id");
+    expect(await show(["read", "approve"])).to.include("Change nodes or settings").and.not.include("data-approve-id");
     expect(await show(["read", "approve", "config"])).to.include("data-approve-id");
   });
 });

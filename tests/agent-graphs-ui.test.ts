@@ -94,6 +94,20 @@ describe("Dashboard graphs", () => {
     expect([$("status-graphs-card").hidden, $("status-graphs-msg").textContent]).to.deep.equal([false, "The readings cannot be read now."]);
   });
 
+  it("takes the charts of the other choice away when the hours chosen cannot be read, and keeps those it holds", async () => {
+    let answer: any = { status: 200, body: data(60, { load: new Array(60).fill(1) }) };
+    const { ctx, $ } = load({ signedGet: async () => answer });
+    $("graphs-table").open = true;
+    await ctx.graphsRefresh();
+    answer = { status: 502, body: {} };
+    await ctx.graphsRefresh();
+    for (const id of ["graphs-ledger", "graphs-host", "graphs-rows"]) expect($(id).innerHTML, id).to.not.equal("");
+    ctx.gr.hours = 24;
+    await ctx.graphsRefresh();
+    for (const id of ["graphs-ledger", "graphs-host", "graphs-rows"]) expect($(id).innerHTML, id).to.equal("");
+    expect($("graphs-msg").textContent).to.equal("The readings cannot be read now.");
+  });
+
   it("gives the day on the 24 hours, and says that the last point is not over", () => {
     const { ctx } = load();
     const d = data(96, { load: new Array(96).fill(1) });

@@ -29,8 +29,9 @@ const run = (file: string, extra: Record<string, any> = {}) => {
     document: { documentElement: { setAttribute: () => undefined }, addEventListener: () => undefined, querySelectorAll: () => [], querySelector: () => null, visibilityState: "visible" },
     $: el,
     esc: (v: any) => String(v ?? ""),
+    stamp: (v: any) => String(v),
     short: (v: any) => String(v ?? ""),
-    td: (l: string, h: string) => `<td>${h}</td>`,
+    td: (l: string, h: string, c?: string) => `<td${c ? ` class="${c}"` : ""}>${h}</td>`,
     liveStop: () => undefined,
     updatesClose: () => undefined,
     updatesOpen: () => undefined,
@@ -185,6 +186,17 @@ describe("Dashboard layout and messages", () => {
     });
   });
 
+  it("looks like the setup wizard, which has its own copy of the styles they share", () => {
+    const wizard = fs.readFileSync(path.join(__dirname, "../docs/guide/dashboard/wizard/index.html"), "utf8");
+    const rule = (text: string, selector: string) => text.split("\n").find((l) => l.startsWith(`${selector} {`))?.replace(/^.*?\{/, "").split(";").map((d) => d.trim());
+    const same = ['.seg', '.seg button', '.seg button[aria-pressed="true"]', ".btn", ".btn.ghost", ".btn.wide", ".strip", ".strip.bad", ".strip.warn", ".card h2", ".field", ".check input", "main"];
+    for (const selector of same) for (const text of [css, wizard]) expect(rule(text, selector), selector).to.not.equal(undefined);
+    for (const selector of same.filter((s) => s !== "main" && s !== ".check input")) expect(rule(wizard, selector), selector).to.deep.equal(rule(css, selector));
+    for (const size of ["width: 20px", "height: 20px"]) for (const text of [css, wizard]) expect(rule(text, ".check input")).to.include(size);
+    const colours = (text: string) => [...text.matchAll(/--(bg|panel|ink|muted|line|accent|accent-ink|soft|ok|warn|bad): (#\w+)/g)].map((m) => m[0]);
+    expect(colours(wizard)).to.have.length(33).and.to.deep.equal(colours(css));
+  });
+
   it("links to guide pages that the guide has", () => {
     const mk = fs.readFileSync(path.join(__dirname, "../mkdocs.yml"), "utf8");
     const site = mk.match(/^site_url: (\S+)/m)![1];
@@ -249,8 +261,10 @@ describe("Dashboard layout and messages", () => {
       const { ctx } = app(() => ({ status: 200, body: status }));
       await ctx.poll();
       expect([ctx.$("pill").className, ctx.$("sentence").className]).to.deep.equal(["tag warn", "strip warn"]);
-      ctx.render({ status, connections: { neighbours: [{ reference: "a", isHome: true, p2p: "disconnected" }] }, logs: { source: "file", byLevel: {}, byCode: {}, patterns: { stuck: 0 } } });
+      ctx.render({ status, connections: { neighbours: [{ reference: "a", isHome: true, p2p: "disconnected", p2pDown: true }, { reference: "b", isHome: true, p2p: "disconnected", p2pDown: false }] }, logs: { source: "file", byLevel: {}, byCode: {}, patterns: { stuck: 0 } } });
       expect(ctx.$("tiles").innerHTML).to.include('class="tile warn"').and.include("2 without a P2P connection; 3 needed for consensus");
+      // A connection that is down for a moment only is not marked
+      expect(ctx.$("conn").innerHTML.match(/class="warn"/g)).to.have.length(1);
       expect(ctx.$("logs").innerHTML).to.include("<dt>Watched messages</dt><dd>none</dd>");
     });
 
@@ -377,7 +391,7 @@ describe("Dashboard layout and messages", () => {
       const show = (over: any = {}) => {
         ctx.render({
           status: { ...up, version: "5.21.0", build: 51360, quorum: { home: 4, configured: 4, needed: 3, reached: true }, ...over.status },
-          resources: { disk: { freeBytes: 50, totalBytes: 100 } }, transactions: { counters: { lastHour: { committed: 3, failed: over.failed ?? 0, ...("refused" in over ? { refused: over.refused } : {}) } } }, logs: { source: "file", byLevel: { ERROR: over.errors ?? 0 } },
+          resources: { disk: { freeBytes: 50, totalBytes: 100 } }, transactions: { counters: { lastHour: { committed: 3, failed: over.failed ?? 0, ...("refused" in over ? { refused: over.refused } : {}) } } }, logs: { source: "file", byLevel: { ERROR: over.errors ?? 0, FATAL: over.fatal }, firstAt: Date.now() - 3 * 86400000, lastErrorAt: over.errorAt, lastFatalAt: over.fatalAt },
           connections: { neighbours: [{ reference: "a".repeat(40), self: true, name: "<b>York</b>", address: "10.0.0.1:5260", isHome: true, version: "5.21.0" }, { reference: "b".repeat(40), isHome: true }] },
           config: { known: true, fingerprint: "ab12cd34", writtenAt: "2026-12-26T10:00:00Z", fields: {} },
         });
@@ -387,7 +401,12 @@ describe("Dashboard layout and messages", () => {
       expect(good.match(/<li/g)).to.have.length(4);
       expect(good).to.not.match(/class="tile (ok|warn|bad)/);
       expect(show({ status: { quorum: { home: 3, configured: 4, needed: 3, reached: true } } })).to.include('class="tile warn"');
-      expect(show({ status: { quorum: { home: 1, configured: 4, needed: 3, reached: false } }, errors: 2 }).match(/class="tile bad"/g)).to.have.length(2);
+      expect(show({ status: { quorum: { home: 1, configured: 4, needed: 3, reached: false } }, errors: 2 }).match(/class="tile (bad|warn)"/g)).to.deep.equal(['class="tile bad"', 'class="tile warn"']);
+      expect(show({ errors: 2, fatal: 1, errorAt: Date.now() - 60000, fatalAt: Date.now() - 60000 })).to.include('class="tile bad"').and.include(`Since ${new Date(Date.now() - 3 * 86400000).toLocaleDateString()}`).and.include("Last one 60 s ago");
+      // Red is for a fatal error within the hour, not for one from before with an ordinary error since
+      expect(show({ errors: 2, fatal: 1, errorAt: Date.now() - 60000, fatalAt: Date.now() - 2 * 3600000 })).to.include('class="tile warn"').and.not.include('class="tile bad"');
+      // Errors the log still holds from long before
+      expect(show({ errors: 2, fatal: 1, errorAt: Date.now() - 2 * 3600000 })).to.include("Last one 2 h ago").and.not.match(/class="tile (ok|warn|bad)/);
       // Refused transactions are ordinary (a client's mistake), so they do not colour the tile
       expect(show({ refused: 2 })).to.include("2 refused by this node").and.not.match(/class="tile (ok|warn|bad)/);
       // A node from before the count was added
@@ -442,6 +461,91 @@ describe("Dashboard layout and messages", () => {
       expect([ctx.auditLog.rows.size, ctx.auditLog.next]).to.deep.equal([0, 600]);
       ctx.statusClear();
       expect([ctx.auditLog.rows.size, ctx.$("audit").innerHTML, ctx.$("conn").innerHTML]).to.deep.equal([0, "", ""]);
+    });
+  });
+
+  it("words the audit log, and folds only the same thing again straight after itself", () => {
+    const { ctx } = app(() => ({ status: 200, body: {} }));
+    vm.runInContext(fs.readFileSync(path.join(UI, "login.js"), "utf8").replace(/^takeInviteLink\(\);$/m, ""), Object.assign(ctx, { window: {}, nb: {}, short: (v: string) => v.slice(0, 4) }));
+    const at = (min: number) => new Date(Date.parse("2026-01-02T03:00:00Z") + min * 60000).toISOString();
+    const ann = { label: "Ann", keyHash: "ab" };
+    const watched = (seq: number) => ({ seq, time: at(seq), owner: ann, action: "live.watch", request: { method: "GET", path: "/o/live?x=1" }, result: 200 });
+    const invite = (seq: number, id: string) => ({ seq, time: at(seq), owner: ann, action: "approval.grant", result: "approved", approval: { id, action: "owner.invite", target: "Sam's phone" } });
+    const agent = { label: "agent", keyHash: null };
+    ctx.auditAdd({ next: null, entries: [
+      { seq: 1, time: at(1), owner: agent, action: "owners.unreadable", result: "no owners pinned", detail: "missing" },
+      { seq: 2, time: at(2), owner: agent, action: "owners.unreadable", result: "no owners pinned", detail: "not JSON" },
+      watched(3), watched(4), watched(5), invite(6, "a"), invite(7, "b"), watched(8),
+      { seq: 9, time: at(9), owner: ann, action: "config.propose", result: "draft", detail: `cc_1 ${"0123456789abcdef".repeat(4)}: neighbour.add 1` },
+      { seq: 10, time: at(10), owner: ann, action: "entry.copy", request: { path: "/o/entry" }, result: 404 },
+      { seq: 11, time: at(11), owner: agent, action: "owner.add", result: "ok", subject: { label: "<Raj>", keyHash: "cd" } },
+    ] });
+    const rows = ctx.$("audit").innerHTML.split("<tr").slice(1);
+    expect(rows).to.have.length(9);
+    expect(rows[0]).to.include("Owner added").and.include("<Raj>").and.include("OK");
+    expect(rows[1]).to.include("This node's entry").and.include("Not found (404)");
+    expect(rows[2]).to.include("cc_1 0123: neighbour.add 1").and.include("Draft").and.include('data-audit="9"');
+    expect(rows[3]).to.include("Watched Live").and.include(">Live<").and.not.include("×");
+    // Two approvals, not one twice
+    for (const i of [4, 5]) expect(rows[i]).to.include("Invite owner: Sam's phone").and.not.include("×");
+    expect(rows[6]).to.include("×3").and.include(new Date(at(5)).toLocaleString()).and.include(`first ${new Date(at(3)).toLocaleString()}`);
+    expect(rows[7]).to.include("Owners file not readable").and.include("not JSON");
+    expect(rows[8]).to.include("Owners file not there").and.not.include(">missing<");
+  });
+
+  describe("the audit log's rows", () => {
+    /** The rows of these entries, newest first, and what a press on one opens */
+    const audit = (entries: any[]) => {
+      const { ctx } = app(() => ({ status: 200, body: {} }));
+      vm.runInContext(fs.readFileSync(path.join(UI, "login.js"), "utf8").replace(/^takeInviteLink\(\);$/m, ""), Object.assign(ctx, { window: {}, nb: {} }));
+      let press: any;
+      const opened: any[] = [];
+      ctx.openDrawer = (...a: any[]) => opened.push(a);
+      const el = ctx.$("audit");
+      el.addEventListener = (_: string, f: any) => (press = f);
+      const code = fs.readFileSync(path.join(UI, "app.js"), "utf8");
+      vm.runInContext(code.slice(code.indexOf('$("audit").addEventListener'), code.indexOf('$("audit-older").addEventListener')), ctx);
+      ctx.auditAdd({ next: null, entries: entries.map((e, i) => ({ seq: i + 1, time: new Date(Date.parse("2026-01-02T03:00:00Z") + i * 60000).toISOString(), prev: `p${i}`, hash: `h${i}`, ...e })) });
+      return { rows: el.innerHTML.split("<tr").slice(1) as string[], press: (seq: string) => (press({ target: { closest: () => ({ dataset: { audit: seq } }) } }), opened.pop()) };
+    };
+    const refused = { owner: { keyHash: null }, action: "login.failed", request: { method: "POST", path: "/o/login/finish" }, result: 401, detail: "wrong passkey", client: { address: "192.0.2.1", newAddress: false } };
+
+    it("folds entries that are the same in all but their time and place, and says where each came from", () => {
+      const { rows } = audit([refused, refused, { ...refused, client: { address: "192.0.2.2", newAddress: true } }]);
+      expect(rows).to.have.length(2);
+      expect(rows[0]).to.include("from 192.0.2.2 (new address)").and.not.include("×");
+      expect(rows[1]).to.include("from 192.0.2.1").and.include("×2").and.not.include("new address");
+    });
+
+    it("keeps entries apart that differ in any other part", () => {
+      for (const over of [
+        { client: { address: "192.0.2.1", newAddress: true } },
+        { owner: { keyHash: null, claimed: true } },
+        { request: { method: "GET", path: "/o/login/finish" } },
+        { summary: { notLogged: { x: 1 } } },
+      ]) expect(audit([refused, { ...refused, ...over }]).rows, JSON.stringify(over)).to.have.length(2);
+    });
+
+    it("says a count of refusals as a count, not as an HTTP status", () => {
+      const { rows } = audit([
+        { owner: { keyHash: null }, action: "refused", result: 403, detail: "403 refusals not logged" },
+        { owner: { keyHash: null }, action: "refused.summary", result: 200, detail: "200 refusals or failures not logged in full" },
+        { ...refused, action: "refused", result: 403 },
+      ]);
+      expect(rows[0]).to.include("Not allowed (403)");
+      expect(rows[1]).to.include("200 times").and.not.include(">OK<");
+      expect(rows[2]).to.include("403 times").and.not.include("Not allowed");
+    });
+
+    it("opens the entries of a row as they were written, from a button", () => {
+      const { rows, press } = audit([refused, refused, { ...refused, detail: "ab".repeat(32) }]);
+      expect(rows[1]).to.match(/<button type="button" class="link" data-audit="2"/);
+      const [title, , text] = press("2");
+      expect(title).to.equal("Sign-in failed");
+      expect(text.match(/"seq": \d/g)).to.deep.equal(['"seq": 2', '"seq": 1']);
+      expect(text).to.include('"hash": "h1"').and.include('"action": "login.failed"').and.include('"path": "/o/login/finish"');
+      expect(press("3")[2]).to.include("ab".repeat(32));
+      expect(press("9")).to.equal(undefined);
     });
   });
 
@@ -601,6 +705,17 @@ describe("Dashboard layout and messages", () => {
     expect(card.slice(0, card.indexOf("</section>"))).to.include('id="owner-edit-keys"');
   });
 
+  it("says to an owner who cannot see the owners why only the audit log is there", () => {
+    let roles = ["read"];
+    const { ctx, els } = run("audithead.js", { document: { addEventListener: () => undefined, querySelectorAll: () => [] }, ROLE_TEXT: {}, nb: { data: null }, sessionMode: true, hasRole: (r: string) => roles.includes(r) });
+    vm.runInContext(fs.readFileSync(path.join(UI, "owners.js"), "utf8") + ";Object.assign(globalThis, { applyRoles });", ctx);
+    ctx.applyRoles();
+    expect(els["owners-none"].hidden).to.equal(false);
+    roles = ["read", "owners"];
+    ctx.applyRoles();
+    expect(els["owners-none"].hidden).to.equal(true);
+  });
+
   it("copies with an answer, and selects the text when the browser refuses", async () => {
     const said: any[] = [];
     const spoken: any = {};
@@ -668,6 +783,44 @@ describe("Dashboard layout and messages", () => {
       const line = vm.runInContext("childLine", ctx);
       expect(line({ kind: "failed", umid: "u1", code: 1505, seen: 1 })).to.include("Failed").and.include("error 1505");
       expect(line({ kind: "failed", umid: "u1", seen: 1 })).to.include("Failed").and.not.include("error");
+    });
+
+    it("tells the transactions of the events apart by their time and id, and searches them by a date", async () => {
+      const ms = Date.parse("2026-12-30T10:00:00Z");
+      const asked: string[] = [];
+      const { ctx, els } = views({
+        view: "explorer", stamp: (v: number) => `at ${v}`, short: (v: string) => v.slice(0, 6),
+        signedGet: async (p: string) => {
+          asked.push(decodeURIComponent(p.replace(/\+/g, " ")));
+          if (p === "/o/db/_all_dbs") return { status: 200, body: ["ledger", "events"] };
+          if (p === "/o/config") return { status: 200, body: { store: { databases: ["ledger"], events: "events" } } };
+          return { status: 200, body: { rows: [`umid:${ms},aaaaaaaaaaaa`, `umid:${ms + 1},bbbbbbbbbbbb`, "another", `event:${ms + 2}-7,cccccccccccc`].map((id) => ({ id, doc: { _id: id, _rev: "1-x" } })) } };
+        },
+      });
+      await vm.runInContext('exOpen()', ctx);
+      expect(els["ex-head"].innerHTML).to.include("Revision").and.not.include("Time");
+      await vm.runInContext('ex.db = "events"; exSelect(); exLoad()', ctx);
+      const rows = els["ex-rows"].innerHTML.split("<tr>").slice(1);
+      expect(els["ex-head"].innerHTML).to.include("Time").and.not.include("Revision");
+      expect(rows[0]).to.include(">aaaaaa<").and.include(`at ${ms}`);
+      expect(rows[1]).to.include(">bbbbbb<").and.include(`at ${ms + 1}`);
+      expect(rows[2]).to.include(">anothe<");
+      expect(rows[3]).to.include(">cccccc<").and.include(`at ${ms + 2}`);
+      const range = async (q: string, mode = "umid") => {
+        els["ex-q"].value = q;
+        await vm.runInContext(`ex.mode = "${mode}"; exLoad()`, ctx);
+        return asked.splice(0).pop();
+      };
+      const start = (text: string) => `startkey="umid:${new Date(text).getTime()}"&endkey="umid:~"`;
+      expect(await range("2026-12-30 10:30")).to.include(start("2026-12-30T10:30"));
+      expect(await range("2026-12-30")).to.include(start("2026-12-30T00:00"));
+      expect(await range("2028-02-29 23:59")).to.include(start("2028-02-29T23:59"));
+      for (const q of ["2026-02-30", "2026-13-01", "2026-12-30 24:00", "2026-12-30 10:60"]) {
+        expect(await range(q), q).to.equal(undefined);
+        expect(els["ex-rows"].innerHTML).to.include(`There is no such date or time as ${q}.`);
+      }
+      expect(await range("1798")).to.include('startkey="umid:1798"&endkey="umid:1798~"');
+      expect(await range("2026-12-30", "docs")).to.include('startkey="2026-12-30"');
     });
 
     it("says what failed, where, and what to set, when the store cannot be read", async () => {

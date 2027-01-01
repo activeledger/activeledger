@@ -200,7 +200,11 @@ const graphsRefresh = async () => {
     $(id).textContent = r.status === 200 ? "" : `The readings cannot be read now.${held ? ` Those shown end at ${clock(held.to)}.` : ""}`;
   }
   if (view === "status") $("status-graphs-card").hidden = false;
-  if (r.status !== 200) return;
+  if (r.status !== 200) {
+    // Nothing held for the hours chosen: the charts of the other choice do not stay under it
+    if (view === "graphs" && !held) for (const id of ["graphs-ledger", "graphs-host", "graphs-rows"]) $(id).innerHTML = "";
+    return;
+  }
   gr.data[hours] = r.body;
   graphsDraw();
 };

@@ -14,16 +14,26 @@ const hasRole = (role) => !!authInfo?.session?.roles?.includes(role);
 const ACTION_ROLE = { "owner.invite": "owners", "owner.remove": "owners", "owner.roles": "owners", update: "update", rollback: "update", "config.change": "config", "test-noop": "approve" };
 const ROLE_TEXT = {
   read: ["View", "Status, Live, Explorer, logs summary, audit log and the approvals list"],
-  entry: ["Entry", "Copy this node's neighbourhood entry"],
+  entry: ["Entry", "Copy this node's entry, for other nodes to add it with"],
   update: ["Update", "Propose, start and cancel updates and rollbacks"],
-  config: ["Config", "Propose changes to the node's neighbours and settings, and see the other nodes' addresses"],
+  config: ["Config", "Propose changes to this node's list of nodes and its settings, and see the other nodes' addresses"],
   approve: ["Approve", "Approve changes; counted towards every threshold"],
   owners: ["Owners", "Invite, remove and change owners, and see this list"],
 };
 const roleNames = (roles) => (roles || []).map((r) => (ROLE_TEXT[r] || [r])[0]).join(", ") || "none";
 /** The actions in words */
-const ACTION_TEXT = { "owner.invite": "Invite owner", "owner.remove": "Remove owner", "owner.roles": "Change roles", update: "Update", rollback: "Return to the previous release", "config.change": "Change neighbours or settings", "test-noop": "Test approval" };
+const ACTION_TEXT = { "owner.invite": "Invite owner", "owner.remove": "Remove owner", "owner.roles": "Change roles", update: "Update", rollback: "Return to the previous release", "config.change": "Change nodes or settings", "test-noop": "Test approval" };
 const actionText = (action) => ACTION_TEXT[action] || action;
+/** The operations of a config change, for owners who may not see the addresses in them: one of a kind, and several */
+const OP_TEXT = { "neighbour.add": ["add a node", "nodes to add"], "neighbour.remove": ["remove a node", "nodes to remove"], "neighbour.key": ["change a node's key", "node keys to change"], "neighbour.address": ["move a node", "nodes to move"], "neighbour.name": ["name a node", "nodes to name"], set: ["change a setting", "settings to change"] };
+/** What an approval's action is done to. A config change's own id says nothing to an owner, so its operations are given: in full to those who may see them */
+const approvalTarget = (a) => {
+  if (a.action !== "config.change") return a.version ? `${a.params?.component ? `${a.params.component} ` : ""}${a.version} for ${a.target}` : a.target;
+  const change = nb.data?.changes?.find((c) => c.id === a.target);
+  const counts = Object.entries(a.params?.counts || {}).map(([op, n]) => (n === 1 ? OP_TEXT[op]?.[0] : `${n} ${OP_TEXT[op]?.[1]}`) || op).join(", ");
+  return change ? change.ops.map(opText).join("; ") : counts ? `${counts[0].toUpperCase()}${counts.slice(1)}` : "";
+};
+const approvalText = (a) => [actionText(a.action), approvalTarget(a)].filter(Boolean).join(": ");
 /** What running an approved action did */
 const doneText = (action, target) => ({ "owner.roles": `${target}: roles changed.`, "owner.remove": `${target}: removed as an owner.`, "test-noop": "Test approval run: nothing was changed." })[action] || `${actionText(action)}: done.`;
 const actionRole = (action) => ACTION_ROLE[action] || "approve";
@@ -223,7 +233,7 @@ const renderApprove = (spec, bound) => {
     // First, so an approval meant for another node's tab is noticed
     ["Node", `${name}${name && bound?.node ? " " : ""}${bound?.node ? `<span class="mono muted" title="${esc(bound.node)}">${esc(short(bound.node))}</span>` : ""}`],
     ["Action", actionText(spec.action)],
-    ["Target", bound?.target ?? spec.target],
+    [config ? "Change id" : "Target", bound?.target ?? spec.target],
     ["Owner key", owner && p.keyHash ? `<span class="mono hash" title="${esc(p.keyHash)}">${esc(short(p.keyHash))}</span>` : null],
     ["Adds", spec.action === "owner.roles" ? rolesNotIn(p.roles, p.from) : null],
     ["Takes away", spec.action === "owner.roles" ? rolesNotIn(p.from, p.roles) : null],
@@ -291,7 +301,7 @@ $("approve-go").addEventListener("click", async () => {
     const b = await postJson("/o/approve/begin", spec.id ? { id: spec.id } : { action: spec.action, target: spec.target, params: spec.params, breakGlass: spec.breakGlass });
     // Cancelled meanwhile: nothing was recorded
     if (approveSpec !== spec) return;
-    if (b.status !== 200) throw new Error(b.body.error + (b.body.next ? ` (${new Date(b.body.next).toLocaleString()})` : ""));
+    if (b.status !== 200) throw new Error(b.body.error + (b.body.next ? ` (${stamp(b.body.next)})` : ""));
     renderApprove(spec, b.body.approval);
     $("approve-msg").textContent = "Your device is asking for your passkey. It confirms this action only.";
     approveAsk = new AbortController();
@@ -321,6 +331,9 @@ $("approve-go").addEventListener("click", async () => {
   }
 });
 
+/** An approved change that is cancelled has to be proposed and approved again, by every owner it needs */
+const cancelSure = (approved) => !approved || confirm("Cancel this approved change? It has to be proposed and approved again.");
+
 // ---- pending approvals: every owner sees them; any owner can cancel
 /** Approved and past its cancel window */
 const canRun = (a) => a.state === "approved" && Date.parse(a.applyAfter) <= Date.now();
@@ -345,6 +358,11 @@ const refreshApprovals = async () => {
   if (session !== pageSession) return;
   const list = r.status === 200 ? r.body : null;
   const open = (list?.approvals || []).filter((a) => a.state === "pending" || a.state === "approved");
+  // The operations of a config change, for an owner who may read them
+  if (sessionMode && hasRole("config") && open.some((a) => a.action === "config.change" && !nb.data?.changes?.some((c) => c.id === a.target))) {
+    await nbRefresh().catch(() => {});
+    if (session !== pageSession) return;
+  }
   const testable = sessionMode && hasRole("approve") && (list?.actions || []).some((a) => a.action === "test-noop");
   // Said about a change that has since left the list: kept until the next read
   if (!approvalsSaid && !open.length) $("approvals-msg").textContent = "";
@@ -358,14 +376,13 @@ const refreshApprovals = async () => {
         const mine = authInfo?.session && a.owners.some((o) => o.keyHash === authInfo.session.keyHash);
         const ready = canRun(a);
         const buttons = !sessionMode ? "" : [
-          a.state === "pending" && !mine && hasRole("approve") && (a.action !== "config.change" || hasRole("config")) ? `<button type="button" class="btn small" data-approve-id="${esc(a.id)}">Approve</button>` : "",
+          a.state === "pending" && !mine && hasRole("approve") && (a.action !== "config.change" || hasRole("config")) ? `<button type="button" class="btn small" data-approve-id="${esc(a.id)}">Review and approve</button>` : "",
           ready && a.action !== "config.change" && hasRole(actionRole(a.action)) ? `<button type="button" class="btn small" data-apply-id="${esc(a.id)}" data-apply-action="${esc(a.action)}" data-apply-target="${esc(a.target)}">Run now</button>` : "",
-          hasRole("approve") || hasRole(actionRole(a.action)) ? `<button type="button" class="btn ghost small" data-cancel-id="${esc(a.id)}">Cancel</button>` : "",
+          hasRole("approve") || hasRole(actionRole(a.action)) ? `<button type="button" class="btn ghost small" data-cancel-id="${esc(a.id)}"${a.state === "approved" ? " data-cancel-approved" : ""}>Cancel change</button>` : "",
         ].join("");
-        const from = new Date(a.applyAfter);
-        const state = a.state === "pending" ? `${a.people} of ${a.needed} owners` : ready ? (a.action === "config.change" ? "Approved: waiting to be applied on the host" : "Approved") : `Approved. ${a.action === "config.change" ? "It can be applied on the host" : "It can be run"} from ${from.toLocaleTimeString()}`;
-        const count = a.state === "approved" && !ready ? `<span aria-hidden="true" data-ready-at="${from.getTime()}"></span>` : "";
-        return `<li class="appr"><div><strong>${esc(actionText(a.action))}</strong> <span class="muted">${esc(a.target)}${a.version ? ` · ${esc(a.version)}` : ""}</span><div class="small muted">${esc(state)}${count} · expires ${esc(new Date(a.expiresAt)[a.action === "config.change" ? "toLocaleString" : "toLocaleTimeString"]())}</div></div><div class="row">${buttons}</div></li>`;
+        const state = a.state === "pending" ? `${a.people} of ${a.needed} owners` : ready ? (a.action === "config.change" ? "Approved: waiting to be applied on the host" : "Approved") : `Approved. ${a.action === "config.change" ? "It can be applied on the host" : "It can be run"} from ${stamp(a.applyAfter)}`;
+        const count = a.state === "approved" && !ready ? `<span aria-hidden="true" data-ready-at="${Date.parse(a.applyAfter)}"></span>` : "";
+        return `<li class="appr"><div><strong>${esc(actionText(a.action))}</strong> <span class="muted hash">${esc(approvalTarget(a))}</span><div class="small muted">${esc(state)}${count} · expires ${esc(stamp(a.expiresAt))}</div></div><div class="row">${buttons}</div></li>`;
       }).join("")
     : `<li class="muted appr">No approvals waiting.</li>`;
   const shown = open.map((a) => `${a.id} ${a.state} ${canRun(a)}`).join();
@@ -401,6 +418,7 @@ document.addEventListener("click", async (e) => {
     if (a?.action === "config.change") await approveChange(a.target, a.id);
     else if (a) await approveDialog({ id: a.id, action: a.action, target: a.target, params: { ...a.params, version: a.version || undefined, sha256: a.sha256 || undefined }, title: `Second approval: ${actionText(a.action)}` });
   } else {
+    if (cancel && !cancelSure("cancelApproved" in cancel.dataset)) return;
     // An update or rollback is passed to the updater, which runs it
     const viaUpdater = apply && (apply.dataset.applyAction === "update" || apply.dataset.applyAction === "rollback");
     const r = await postJson(viaUpdater ? "/o/updates/start" : apply ? "/o/approve/apply" : "/o/approve/cancel", { id: (apply || cancel).dataset[apply ? "applyId" : "cancelId"] });
