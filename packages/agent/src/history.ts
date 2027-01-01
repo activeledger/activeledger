@@ -45,14 +45,30 @@ export const HISTORY_FIELDS = [
   "committed", "refused", "missed", "pending", "home", "needed", "configured", "db",
   "load", "cpus", "memory", "node", "store", "restore", "diskFree", "diskTotal",
 ] as const;
-export type HistoryField = (typeof HISTORY_FIELDS)[number];
+/** The refused ones by why, and how many say that the node is behind (TxCounters.reasons). In a list of their own in the file, so an agent from before them still reads the rest */
+export const REASON_FIELDS = ["contract", "signature", "timeout", "state", "network", "other", "behind"] as const;
+const FIELDS = [...HISTORY_FIELDS, ...REASON_FIELDS] as const;
+export type HistoryField = (typeof FIELDS)[number];
 export type HistoryRow = Record<HistoryField, number | null>;
+
+/**
+ * The node looks behind while, in the last BEHIND_MINUTES, it refused at
+ * least BEHIND_LEAST transactions that say so (TxCounters.reasons.behind), in
+ * at least BEHIND_SEEN of the minutes, and they are at least one in
+ * BEHIND_SHARE of those it processed. One that two transactions reached in another order,
+ * or that repairs itself within a minute or two, is not that.
+ */
+const BEHIND_MINUTES = 15;
+const BEHIND_LEAST = 10;
+const BEHIND_SEEN = 3;
+const BEHIND_SHARE = 20;
 
 /** How several minutes become one point of the 24 hour view; the last one read when not listed */
 const COMBINE: Partial<Record<HistoryField, (a: number, b: number) => number>> = {
   committed: (a, b) => a + b,
   refused: (a, b) => a + b,
   missed: (a, b) => a + b,
+  ...Object.fromEntries(REASON_FIELDS.map((f) => [f, (a: number, b: number) => a + b])),
   pending: Math.max,
   load: Math.max,
   node: Math.max,
@@ -74,10 +90,12 @@ export interface HistoryView {
   series: Record<HistoryField, Array<number | null>>;
   /** The points some of whose minutes were not read, for each field that has any */
   partial: Partial<Record<HistoryField, number[]>>;
+  /** Set while the node looks behind: how many transactions say so, over how many minutes */
+  behind: { transactions: number; minutes: number } | null;
 }
 
 const value = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
-const emptyRow = (): HistoryRow => Object.fromEntries(HISTORY_FIELDS.map((f) => [f, null])) as HistoryRow;
+const emptyRow = (): HistoryRow => Object.fromEntries(FIELDS.map((f) => [f, null])) as HistoryRow;
 
 /**
  * One reading a minute for the last 24 hours, taken whether or not anyone is
@@ -178,7 +196,9 @@ export class History {
   private countTransactions(status: any, minute: number): void {
     const t = status.transactions;
     if (!Array.isArray(t?.perMinute)) return;
-    const listed = new Map<number, any>(t.perMinute.map((m: any) => [Math.floor(Number(m?.at) / MINUTE), m]));
+    const byMinute = (list: any) => new Map<number, any>((Array.isArray(list) ? list : []).map((m: any) => [Math.floor(Number(m?.at) / MINUTE), m]));
+    const listed = byMinute(t.perMinute);
+    const reasons = byMinute(t.reasons?.perMinute);
     const uptime = value(status.node?.uptimeSeconds);
     const nodeStart = this.now() - (uptime ?? 0) * 1000;
     for (let m = Math.max(this.startMinute, minute - NODE_MINUTES + 1); m <= minute; m++) {
@@ -191,6 +211,8 @@ export class History {
         // A count this version of the node does not have is missing from its totals too
         row[f] ??= value(t.lastHour?.[f]) === null ? null : at ? value(at[f]) : 0;
       }
+      const why = reasons.get(m);
+      for (const f of REASON_FIELDS) row[f] ??= value(t.reasons?.lastHour?.[f]) === null ? null : why ? value(why[f]) : 0;
     }
   }
 
@@ -231,11 +253,15 @@ export class History {
       return;
     }
     try {
-      const { version, rows } = JSON.parse(text);
+      const { version, rows, reasons } = JSON.parse(text);
       if (version !== 1 || !Array.isArray(rows)) throw new Error("not a list of readings");
       for (const r of rows) {
         if (!Array.isArray(r) || r.length !== HISTORY_FIELDS.length + 1 || !Number.isInteger(r[0])) continue;
-        this.rows.set(r[0], Object.fromEntries(HISTORY_FIELDS.map((f, i) => [f, value(r[i + 1])])) as HistoryRow);
+        this.rows.set(r[0], { ...emptyRow(), ...Object.fromEntries(HISTORY_FIELDS.map((f, i) => [f, value(r[i + 1])])) });
+      }
+      for (const r of Array.isArray(reasons) ? reasons : []) {
+        const row = Array.isArray(r) && this.rows.get(r[0]);
+        if (row && r.length === REASON_FIELDS.length + 1) REASON_FIELDS.forEach((f, i) => (row[f] = value(r[i + 1])));
       }
       this.trim();
     } catch (e: any) {
@@ -244,9 +270,11 @@ export class History {
   }
 
   private save(): void {
-    const rows = [...this.rows].sort((a, b) => a[0] - b[0]).map(([m, row]) => [m, ...HISTORY_FIELDS.map((f) => row[f])]);
+    const sorted = [...this.rows].sort((a, b) => a[0] - b[0]);
+    const rows = sorted.map(([m, row]) => [m, ...HISTORY_FIELDS.map((f) => row[f])]);
+    const reasons = sorted.filter(([, row]) => REASON_FIELDS.some((f) => row[f] !== null)).map(([m, row]) => [m, ...REASON_FIELDS.map((f) => row[f])]);
     try {
-      writePlainFile(this.file, JSON.stringify({ version: 1, rows }), 0o600);
+      writePlainFile(this.file, JSON.stringify({ version: 1, rows, reasons }), 0o600);
       this.unsaved = 0;
       this.saveFailed = false;
     } catch (e: any) {
@@ -262,9 +290,9 @@ export class History {
     const points = (hours * 60) / stepMinutes;
     const last = Math.floor((this.now() - SETTLE_MS) / MINUTE) - 1;
     const first = (Math.floor(last / stepMinutes) - points + 1) * stepMinutes;
-    const series = Object.fromEntries(HISTORY_FIELDS.map((f) => [f, new Array(points).fill(null)])) as HistoryView["series"];
+    const series = Object.fromEntries(FIELDS.map((f) => [f, new Array(points).fill(null)])) as HistoryView["series"];
     const partial: HistoryView["partial"] = {};
-    for (const f of HISTORY_FIELDS) {
+    for (const f of FIELDS) {
       const combine = COMBINE[f] ?? ((_a: number, b: number) => b);
       for (let i = 0; i < points; i++) {
         let read = 0;
@@ -281,6 +309,21 @@ export class History {
         if (read && read <= to - from) (partial[f] ??= []).push(i);
       }
     }
-    return { stepMinutes, from: first * MINUTE, to: (last + 1) * MINUTE, points, latest: this.rows.get(last) ?? emptyRow(), series, partial };
+    return { stepMinutes, from: first * MINUTE, to: (last + 1) * MINUTE, points, latest: this.rows.get(last) ?? emptyRow(), series, partial, behind: this.behind(last) };
+  }
+
+  /** Does the node look behind by the minutes up to this one? See BEHIND_MINUTES */
+  private behind(last: number): HistoryView["behind"] {
+    let transactions = 0;
+    let seen = 0;
+    let processed = 0;
+    for (let m = last - BEHIND_MINUTES + 1; m <= last; m++) {
+      const row = this.rows.get(m);
+      processed += (row?.committed ?? 0) + (row?.refused ?? 0);
+      if (!row?.behind) continue;
+      transactions += row.behind;
+      seen++;
+    }
+    return transactions >= BEHIND_LEAST && seen >= BEHIND_SEEN && transactions * BEHIND_SHARE >= processed ? { transactions, minutes: BEHIND_MINUTES } : null;
   }
 }

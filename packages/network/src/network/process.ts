@@ -451,6 +451,7 @@ class Processor {
         $territoriality: entry.$territoriality,
         response: entry.response,
       },
+      ...this.refusalReason(entry),
       ...this.takeHeldBroadcast(entry.$umid),
     });
 
@@ -496,11 +497,28 @@ class Processor {
       umid: entry.$umid,
       nodes: entry.$nodes,
       ...(code ? { code } : {}),
+      ...this.refusalReason(entry),
     });
 
     if (!entry.$broadcast) {
       this.clear(entry.$umid);
     }
+  }
+
+  /**
+   * Why this node did not commit it, for the host alone: never in $nodes,
+   * which the other nodes are sent. Nothing for one without an error here.
+   * One whose contract left a rejection unhandled ends when its time runs out.
+   *
+   * @private
+   * @param {*} entry
+   */
+  private refusalReason(entry: any): { reason?: ActiveProtocol.RefusalReason } {
+    if (!entry.$nodes?.[Home.reference]?.error) return {};
+    const protocol = this.protocols[entry.$umid];
+    const reason = protocol?.refusalReason;
+    const unhandled = (protocol as any)?.unhandled && (!reason || reason === "timeout");
+    return { reason: unhandled ? "contract" : reason ?? "other" };
   }
 
   /**

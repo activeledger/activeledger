@@ -969,8 +969,24 @@ describe("Network worker Processor (process.ts)", () => {
         expect(lastSent("commited")!.data).to.deep.equal({
           umid: "f1",
           nodes: e.$nodes,
+          reason: "other",
         });
         expect(timers).to.have.length(1);
+      });
+
+      it("says why beside the record of the nodes, never in it, and only for one with an error here", () => {
+        const reasonOf = (umid: string, event: string, over: any, own?: any) => {
+          const e = entryFor(umid, own && { $nodes: { "self-ref": own } });
+          Object.assign(tx(e), over).emit(event, { error: new Error("x") });
+          expect(JSON.stringify(e)).to.not.include("state");
+          return lastSent("commited")!.data.reason;
+        };
+        expect(reasonOf("w1", "failed", { refusalReason: "state" })).to.equal("state");
+        expect(reasonOf("w2", "commited", { refusalReason: "contract" }, { vote: false, commit: false, error: "Init Contract Error" })).to.equal("contract");
+        expect(reasonOf("w3", "commited", { refusalReason: "network" }, { vote: true, commit: true })).to.equal(undefined);
+        // A promise the contract left unhandled: what ends it is the phase's time
+        expect(reasonOf("w4", "failed", { refusalReason: "timeout", unhandled: true })).to.equal("contract");
+        expect(reasonOf("w5", "failed", { refusalReason: "network", unhandled: true })).to.equal("network");
       });
 
       it("overwrites an error this node already recorded without resetting its vote", () => {

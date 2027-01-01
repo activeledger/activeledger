@@ -120,6 +120,8 @@
       <div class="row"><button type="button" class="btn ghost" id="approvals-test" hidden>Try a test approval</button></div>
     </section>
 
+    <p class="strip warn" id="status-behind" role="status" hidden></p>
+
     <ul class="tiles" id="tiles"></ul>
 
     <section id="status-graphs-card" hidden aria-labelledby="sg-h">
@@ -157,13 +159,14 @@
     <div class="bar"><div class="seg" id="graphs-range" role="group" aria-label="Time shown"><button type="button" data-hours="1" aria-pressed="true">1 hour</button><button type="button" data-hours="24" aria-pressed="false">24 hours</button></div></div>
     <p class="muted small" id="graphs-note">One reading a minute.</p>
     <p class="strip warn" id="graphs-msg" role="status" hidden></p>
+    <p class="strip warn" id="graphs-behind" role="status" hidden></p>
     <h2 class="sec">Activeledger</h2>
     <div class="graphs" id="graphs-ledger"></div>
     <h2 class="sec">This machine</h2>
     <div class="graphs" id="graphs-host"></div>
     <details class="card pad" id="graphs-table">
       <summary>The readings as a table</summary>
-      <div class="scroll"><table><thead><tr><th scope="col">Time</th><th scope="col">Committed</th><th scope="col">Refused</th><th scope="col">Missed</th><th scope="col">In flight</th><th scope="col">Nodes home</th><th scope="col">Databases</th><th scope="col">CPU load</th><th scope="col">Node memory</th><th scope="col">Store memory</th><th scope="col">Restore memory</th><th scope="col">Disk free</th></tr></thead><tbody id="graphs-rows"></tbody></table></div>
+      <div class="scroll"><table><thead><tr><th scope="col">Time</th><th scope="col">Committed</th><th scope="col">Refused</th><th scope="col">Missed</th><th scope="col">In flight</th><th scope="col">Nodes home</th><th scope="col">Databases</th><th scope="col">CPU load</th><th scope="col">Node memory</th><th scope="col">Store memory</th><th scope="col">Restore memory</th><th scope="col">Disk free</th><th scope="col" id="graphs-why" hidden>Refused by reason</th></tr></thead><tbody id="graphs-rows"></tbody></table></div>
     </details>
   </section>
 

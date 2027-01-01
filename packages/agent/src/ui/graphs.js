@@ -17,10 +17,13 @@ const uncounted = (d) => total(d.series.refused) === null && total(d.series.comm
 const span = (d) => (d.stepMinutes === 1 ? "in the last hour" : "in the last 24 hours");
 
 const TX = [{ field: "committed", label: "Committed", cls: "s1" }, { field: "refused", label: "Refused", cls: "s2" }, { field: "missed", label: "Missed", cls: "s4" }];
+/** Why the refused ones were, a lane each, as the node counts them */
+const REASONS = ["contract", "signature", "timeout", "state", "network", "other"].map((field) => ({ field, label: field[0].toUpperCase() + field.slice(1), cls: "s2" }));
 /** Each chart: its series, how a value is written, and the figure and note at its head */
 const CHARTS = {
   committed: { title: "Transactions committed", bars: true, wide: true, height: 170, whole: true, series: [TX[0]], tip: [TX[0], TX[1]], head: (d) => [count(d.latest.committed), `in the last minute, ${count(total(d.series.committed))} ${span(d)}`] },
   refused: { title: "Refused and missed", bars: true, whole: true, series: [TX[1], TX[2]], head: (d) => [count(total(d.series.refused)), `refused ${span(d)}, ${count(total(d.series.missed))} missed`] },
+  reasons: { title: "Refused by reason", lanes: true, bars: true, wide: true, height: 200, whole: true, series: REASONS, head: (d) => [count(total(REASONS.map((s) => total(d.series[s.field])))), `refused ${span(d)}. The highest bar is ${count(Math.max(0, ...REASONS.flatMap((s) => d.series[s.field])))}`], foot: "State: a stream is not on this node, or is at another position here. Network: this node agreed and the vote did not pass." },
   pending: { title: "Waiting in flight", whole: true, series: [{ field: "pending", label: "In flight", cls: "s1" }], head: (d) => [count(d.latest.pending), "transactions on this node now"] },
   home: { title: "Nodes home", whole: true, series: [{ field: "home", label: "Home", cls: "s1" }], top: "configured", line: ["needed", () => "needed"], head: (d) => [`${count(d.latest.home)} of ${count(d.latest.configured)}`, `${count(d.latest.needed)} needed for consensus`] },
   db: { title: "Database size", unit: "bytes", series: [{ field: "db", label: "All databases", cls: "s1" }], head: (d) => [bytes(d.latest.db), "on this node"] },
@@ -35,7 +38,7 @@ const CHARTS = {
 };
 /** Where each chart is shown, with the hours it covers; Status has the last hour only */
 const PLACES = {
-  "graphs-ledger": { view: "graphs", charts: ["committed", "refused", "pending", "home", "db"] },
+  "graphs-ledger": { view: "graphs", charts: ["committed", "refused", "pending", "reasons", "home", "db"] },
   "graphs-host": { view: "graphs", charts: ["load", "memory", "disk"] },
   "status-graphs": { view: "status", charts: ["transactions", "load", "memory"], height: 110 },
 };
@@ -81,7 +84,13 @@ const gaps = (c, d) => {
   return runs;
 };
 const PAD = { right: 6, top: 8, bottom: 20 };
+/** Each lane has its name and total before its bars, and all have one scale */
+const LANES = 112;
 const layout = (c, d, w, h) => {
+  if (c.lanes) {
+    const step = (w - LANES - PAD.right) / d.points;
+    return { left: LANES, step, x: (i) => +(LANES + step * (i + 0.5)).toFixed(1) };
+  }
   const { top, text } = axis(c, d);
   const ticks = [0, top / 2, top].map((v) => [v, text(v)]);
   const left = Math.max(28, 10 + 6.5 * Math.max(...ticks.map(([, t]) => t.length)));
@@ -92,18 +101,32 @@ const layout = (c, d, w, h) => {
 
 /** One chart as SVG text: numbers, and words of this file */
 const chartSvg = (c, d, w, h) => {
-  const { ticks, left, step, y, x } = layout(c, d, w, h);
+  const { ticks = [], left, step, y, x } = layout(c, d, w, h);
   const right = w - PAD.right;
   const base = h - PAD.bottom;
-  const text = (at, down, anchor, words) => `<text x="${at}" y="${down}" text-anchor="${anchor}">${esc(words)}</text>`;
+  const text = (at, down, anchor, words, cls) => `<text${cls ? ` class="${cls}"` : ""} x="${at}" y="${down}" text-anchor="${anchor}">${esc(words)}</text>`;
   let s = "";
   for (const [first, last, partly] of gaps(c, d)) s += `<rect class="gap" x="${(left + step * first).toFixed(1)}" width="${(step * (last - first + 1)).toFixed(1)}" y="${partly ? base - 6 : PAD.top}" height="${partly ? 6 : base - PAD.top}"/>`;
   for (const [v, words] of ticks) s += `<line class="rule" x1="${left}" x2="${right}" y1="${y(v)}" y2="${y(v)}"/>${text(left - 6, y(v) + 4, "end", words)}`;
   const hour = d.stepMinutes === 1;
   s += text(left, h - 4, "start", hour ? "60 min ago" : "24 h ago") + text((left + right) / 2, h - 4, "middle", hour ? "30" : "12") + text(right, h - 4, "end", "now");
   const shown = known(c, d);
-  if (c.bars) {
-    const wide = Math.max(1, step - (step > 5 ? 2 : 0.75));
+  const wide = Math.max(1, step - (step > 5 ? 2 : 0.75));
+  const bar = (i, from, tall, cls) => {
+    const r = Math.min(3, wide / 2, tall);
+    return `<path class="fill ${cls}" d="M${(x(i) - wide / 2).toFixed(1)} ${from.toFixed(1)}v${(r - tall).toFixed(1)}q0 ${-r} ${r} ${-r}h${(wide - 2 * r).toFixed(1)}q${r} 0 ${r} ${r}v${(tall - r).toFixed(1)}z"/>`;
+  };
+  if (c.lanes) {
+    const high = (base - PAD.top) / shown.length;
+    const most = Math.max(1, ...shown.flatMap(({ field }) => d.series[field]));
+    shown.forEach(({ field, label, cls }, n) => {
+      const foot = PAD.top + high * (n + 1);
+      s += `<line class="rule" x1="0" x2="${right}" y1="${foot.toFixed(1)}" y2="${foot.toFixed(1)}"/>${text(0, foot - 8, "start", label, "name")}${text(left - 10, foot - 8, "end", count(total(d.series[field])), "name")}`;
+      d.series[field].forEach((v, i) => {
+        if (v) s += bar(i, foot, Math.max(2, (v / most) * (high - 6)), cls);
+      });
+    });
+  } else if (c.bars) {
     for (let i = 0; i < d.points; i++) {
       let from = base;
       for (const { field, cls } of shown) {
@@ -111,8 +134,7 @@ const chartSvg = (c, d, w, h) => {
         if (!v) continue;
         // At least 2 px, so one transaction beside thousands is seen
         const tall = Math.max(2, base - y(v));
-        const r = Math.min(3, wide / 2, tall);
-        s += `<path class="fill ${cls}" d="M${(x(i) - wide / 2).toFixed(1)} ${from.toFixed(1)}v${(r - tall).toFixed(1)}q0 ${-r} ${r} ${-r}h${(wide - 2 * r).toFixed(1)}q${r} 0 ${r} ${r}v${(tall - r).toFixed(1)}z"/>`;
+        s += bar(i, from, tall, cls);
         from -= tall + 1;
       }
     }
@@ -154,9 +176,14 @@ const cardHtml = (id, c, d) => {
   const [now, note] = c.head(d);
   const shown = known(c, d);
   const gap = shown.length ? gaps(c, d) : [];
-  const keys = (c.series.length > 1 ? shown.map((s) => `<span class="key"><i class="${s.cls}"></i>${esc(s.label)}</span>`) : []).concat([[false, "No reading"], [true, "Read in part"]].filter(([partly]) => gap.some((g) => g[2] === partly)).map(([, words]) => `<span class="key"><i class="gap"></i>${words}</span>`));
-  return `<section class="card pad graph${c.wide ? " wide" : ""}"><h3>${esc(c.title)}</h3><p class="now"><strong>${esc(now)}</strong> <span class="muted">${esc(note)}</span></p>${keys.length ? `<p class="legend">${keys.join("")}</p>` : ""}${shown.length ? `<div class="plot" data-chart="${esc(id)}"></div>` : id === "refused" && uncounted(d) ? `<p class="muted small">${NOT_COUNTED}.</p>` : `<p class="muted small">Nothing read ${span(d)}. A reading is taken each minute; an older node, or one set to give no details, leaves this empty.</p>`}</section>`;
+  const keys = (c.series.length > 1 && !c.lanes ? shown.map((s) => `<span class="key"><i class="${s.cls}"></i>${esc(s.label)}</span>`) : []).concat([[false, "No reading"], [true, "Read in part"]].filter(([partly]) => gap.some((g) => g[2] === partly)).map(([, words]) => `<span class="key"><i class="gap"></i>${words}</span>`));
+  return `<section class="card pad graph${c.wide ? " wide" : ""}"><h3>${esc(c.title)}</h3><p class="now"><strong>${esc(now)}</strong> <span class="muted">${esc(note)}</span></p>${keys.length ? `<p class="legend">${keys.join("")}</p>` : ""}${shown.length ? `<div class="plot" data-chart="${esc(id)}"></div>` : id === "refused" && uncounted(d) ? `<p class="muted small">${NOT_COUNTED}.</p>` : `<p class="muted small">Nothing read ${span(d)}. A reading is taken each minute; an older node, or one set to give no details, leaves this empty.</p>`}${c.foot ? `<p class="muted small">${esc(c.foot)}</p>` : ""}</section>`;
 };
+
+/** Does the node say why it refused any? One from before the count does not */
+const hasReasons = (d) => known(CHARTS.reasons, d).length > 0;
+/** The strip on Status and Graphs, while the readings say that the node looks behind (see history.ts) */
+const behindText = (b) => `This node looks behind. In the last ${b.minutes} minutes it refused ${count(b.transactions)} transactions because streams here are missing, or at another position than on the other nodes. It copies what it lacks from them; this goes away some minutes after such refusals stop.`;
 
 /** Draws what is held for the view that is open; the charts take the width the page gives them */
 const graphsDraw = () => {
@@ -165,7 +192,12 @@ const graphsDraw = () => {
   for (const [place, p] of Object.entries(PLACES)) {
     const d = gr.data[hoursOf(place)];
     if (p.view !== view || !d) continue;
-    $(place).innerHTML = p.charts.map((id) => cardHtml(id, CHARTS[id], d)).join("");
+    const strip = $(`${view}-behind`);
+    strip.hidden = !d.behind;
+    // Only when it changed: a status region is read out again
+    const words = d.behind ? behindText(d.behind) : "";
+    if (strip.textContent !== words) strip.textContent = words;
+    $(place).innerHTML = p.charts.filter((id) => id !== "reasons" || hasReasons(d)).map((id) => cardHtml(id, CHARTS[id], d)).join("");
     for (const plot of $(place).querySelectorAll(".plot")) {
       const c = CHARTS[plot.dataset.chart];
       plot.innerHTML = `${chartSvg(c, d, Math.max(200, plot.clientWidth), c.height || p.height || 150)}<div class="tip" hidden></div>`;
@@ -180,8 +212,14 @@ const TABLE = [["committed", "committed"], ["refused", "refused"], ["refused", "
 const graphsTable = () => {
   const d = gr.data[gr.hours];
   if (!d || !$("graphs-table").open) return;
+  const reasons = hasReasons(d);
+  $("graphs-why").hidden = !reasons;
+  const why = (i) => {
+    if (d.series.contract[i] === null) return "not read";
+    return REASONS.filter((s) => d.series[s.field][i]).map((s) => `${count(d.series[s.field][i])} ${s.field}`).join(", ") || "0";
+  };
   $("graphs-rows").innerHTML = Array.from({ length: d.points }, (_, n) => d.points - 1 - n)
-    .map((i) => `<tr><th scope="row">${esc(pointTime(d, i))}</th>${TABLE.map(([chart, field]) => `<td>${esc(write(CHARTS[chart], d.series[field][i]))}</td>`).join("")}</tr>`)
+    .map((i) => `<tr><th scope="row">${esc(pointTime(d, i))}</th>${TABLE.map(([chart, field]) => `<td>${esc(write(CHARTS[chart], d.series[field][i]))}</td>`).join("")}${reasons ? `<td>${esc(why(i))}</td>` : ""}</tr>`)
     .join("");
 };
 $("graphs-table").addEventListener("toggle", graphsTable);
@@ -230,8 +268,8 @@ graphsRange(1);
 const graphsClear = () => {
   gr.data = {};
   gr.at = null;
-  for (const id of ["graphs-ledger", "graphs-host", "status-graphs", "graphs-rows", "graphs-msg", "status-graphs-msg"]) $(id).innerHTML = "";
-  $("status-graphs-card").hidden = $("graphs-msg").hidden = $("status-graphs-msg").hidden = true;
+  for (const id of ["graphs-ledger", "graphs-host", "status-graphs", "graphs-rows", "graphs-msg", "status-graphs-msg", "graphs-behind", "status-behind"]) $(id).innerHTML = "";
+  $("graphs-behind").hidden = $("status-behind").hidden = $("status-graphs-card").hidden = $("graphs-msg").hidden = $("status-graphs-msg").hidden = true;
 };
 
 // ---- the line and the values under the pointer or finger
@@ -241,7 +279,7 @@ const tipHide = () => {
   for (const l of document.querySelectorAll(".plot .cross")) l.setAttribute("visibility", "hidden");
 };
 const tipHtml = (c, d, i) => {
-  const rows = (c.tip || c.series).filter((s) => d.series[s.field].some((v) => v !== null)).map((s) => `<div>${c.series.length > 1 ? `<i class="${s.cls}"></i>` : ""}<strong>${esc(write(c, d.series[s.field][i]))}</strong> ${esc(s.label.toLowerCase())}</div>`);
+  const rows = (c.tip || c.series).filter((s) => d.series[s.field].some((v) => v !== null)).map((s) => `<div>${c.series.length > 1 && !c.lanes ? `<i class="${s.cls}"></i>` : ""}<strong>${esc(write(c, d.series[s.field][i]))}</strong> ${esc(s.label.toLowerCase())}</div>`);
   const shown = known(c, d);
   const partly = shown.some((s) => inPart(d, s, i)) && shown.some((s) => d.series[s.field][i] !== null);
   return `${rows.join("")}<div class="muted">${esc(pointTime(d, i))}${partly ? ", read in part" : ""}</div>`;

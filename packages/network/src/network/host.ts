@@ -71,7 +71,7 @@ import { NodesHome, tooFewNodesMs, tooFewNodesProblem } from "./nodeshome";
 import { releaseHoldMs, releaseStubMs, releaseTailMs } from "./releasetimes";
 import { voteOnlyRecord } from "./voteonly";
 import { RecentCommits } from "./recentcommits";
-import { UnsavedState, hearPeers, hearSent, unsavedLine, unsavedReason, unsavedRecord } from "./unsaved";
+import { UnsavedState, hearPeers, hearSent, saysBehind, unsavedLine, unsavedReason, unsavedRecord } from "./unsaved";
 import * as process from "process";
 import {
   App,
@@ -250,6 +250,8 @@ interface process {
   refusals?: { [reference: string]: string };
   /** This node's result, once it is in txCounters (a processor can report one transaction more than once) */
   counted?: "committed" | "refused";
+  /** Why it was refused, as the worker gave it. Never sent to another node */
+  reason?: ActiveProtocol.RefusalReason;
   /** What the others said of it, kept only for one that ends unsaved here (see unsaved.ts) */
   heard?: UnsavedState["heard"];
   /** It ended here with an error, see noteUnsaved() */
@@ -2527,7 +2529,10 @@ export class Host extends Home {
           if (!pending.counted && (own?.error || own?.commit === true)) {
             pending.counted = own.error ? "refused" : "committed";
             this.txCounters.note(pending.counted);
-            if (own.error) this.live.refused(m.data.umid, m.data.code);
+            if (own.error) {
+              this.txCounters.noteReason((pending.reason = m.data.reason));
+              this.live.refused(m.data.umid, m.data.code);
+            }
           }
           if (own?.commit === true && !own.error) this.noteCommitted(pending.entry);
           // Under its first id too, on every node that commits it
@@ -2742,6 +2747,10 @@ export class Host extends Home {
       hearPeers(held, nodes, this.reference);
       hearSent(held, held.sentNodes, this.reference);
       held.unsaved = unsavedRecord(String((error as Error)?.message ?? error), held.entry, held.heard);
+      // Now, and not when the others are heard: its locks are let go of after
+      // this or just before it, and the one that waits for them starts later
+      held.unsaved.origin =
+        held.entry?.$origin === this.reference && !held.entry.$$labelOrKey?.some((s) => this.queuedStreams.has(s));
       Host.prototype.reportUnsaved.call(this, umid);
     } catch (problem) {
       ActiveLogger.error(problem as any, `${umid}: could not record why it is not saved here`);
@@ -2765,6 +2774,10 @@ export class Host extends Home {
       const held = this.processPending[umid];
       hearPeers(held, nodes, this.reference);
       const { unsaved, heard } = held;
+      if (unsaved && !unsaved.behind && saysBehind(held.reason, !!unsaved.origin, heard, () => this.neighbourhood.count() - 1)) {
+        unsaved.behind = true;
+        this.txCounters.noteBehind();
+      }
       if (!unsaved || unsaved.done || !heard?.saved.size) return;
       unsaved.done = true;
       const report = () => {
@@ -2806,6 +2819,7 @@ export class Host extends Home {
       );
       this.processPending[umid].token = pending.token;
       this.processPending[umid].counted = pending.counted;
+      this.processPending[umid].reason = pending.reason;
       this.processPending[umid].heard = pending.heard;
       this.processPending[umid].unsaved = pending.unsaved;
     }

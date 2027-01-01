@@ -6,6 +6,7 @@ import { Host } from "../packages/network/src/network/host";
 import { Home } from "../packages/network/src/network/home";
 import { Locker } from "../packages/network/src/network/locker";
 import { TxCounters } from "../packages/network/src/network/txcounters";
+import { saysBehind } from "../packages/network/src/network/unsaved";
 import { nodeSignature, signatureSaved } from "../packages/network/src/network/nodedelta";
 
 /**
@@ -130,6 +131,112 @@ describe("Host record of a transaction not saved here (Activenetwork)", () => {
     expect(missed(host)).to.equal(1);
     // By then a repair can have stored it, so the store is asked
     expect(asked).to.deep.equal(["u:umid"]);
+  });
+
+  it("counts one refused for the state of its streams that another node committed, once, also when a repair stored it", async () => {
+    const host = makeHost();
+    const behind = () => host.txCounters.summary().reasons.sinceStart.behind;
+    for (const [umid, reason, count] of [["u", "state", 1], ["v", "state", 2], ["w", "contract", 2]] as const) {
+      await hear(host, umid, { a: yes }, { $tx: { $namespace: "n", $contract: "c", $i: {}, $o: {} } });
+      host.processPending[umid].reason = reason;
+      end(host, umid, no("Input Stream Position Incorrect"), { a: yes });
+      host.keepVoteOnly(umid);
+      if (umid === "v") stored.add("v:umid");
+      await hear(host, umid, { b: saved });
+      await hear(host, umid, { c: saved });
+      await wait();
+      expect(behind(), umid).to.equal(count);
+    }
+    expect(missed(host)).to.equal(2);
+    // One that no other node committed
+    await hear(host, "x", { a: yes }, { $tx: { $namespace: "n", $contract: "c", $i: {}, $o: {} } });
+    host.processPending.x.reason = "state";
+    end(host, "x", no("Stream(s) not found"), { a: no("Stream(s) not found") });
+    await wait();
+    expect(behind()).to.equal(2);
+  });
+
+  describe("a transaction that came in here, passed here, and did not pass the vote", () => {
+    const moved = no("Input Stream Position Incorrect (2-a:2-b !== 1-a:1-b - Local)");
+    const lost = no("Failed Network Voting Round - No Quorum");
+    /** Ended on this node (of 4) for this reason; then the count that says it is behind */
+    const ended = async (umid: string, over: any, reason: any, others: any, late: any[] = []) => {
+      const host = makeHost();
+      const tx = { $tx: { $namespace: "n", $contract: "c", $i: {}, $o: {} } };
+      host.pending(frame(umid, undefined, { $origin: "me", ...tx, ...over }), "127.0.0.1", over.$origin === "a").catch(() => undefined);
+      await wait();
+      host.processPending[umid].reason = reason;
+      end(host, umid, lost, others);
+      host.keepVoteOnly(umid);
+      for (const nodes of late) await hear(host, umid, nodes, { ...tx, ...over });
+      await wait();
+      expect(missed(host)).to.equal(0);
+      return host.txCounters.summary().reasons.sinceStart.behind;
+    };
+
+    it("says this node is behind when most of the others have its streams at other positions, once", async () => {
+      expect(await ended("u", {}, "network", { a: moved, b: moved })).to.equal(1);
+      expect(await ended("u", {}, "network", { a: moved, b: moved }, [{ c: moved }])).to.equal(1);
+      // Settled before enough of them were heard
+      expect(await ended("u", {}, "network", { a: moved }, [{ b: moved }, { c: moved }])).to.equal(1);
+    });
+
+    it("says nothing when only a few of them do, or they refuse for something else", async () => {
+      expect(await ended("u", {}, "network", { a: moved, b: yes, c: yes })).to.equal(0);
+      expect(await ended("u", {}, "network", { a: no("Vote Failure - no"), b: no("Vote Failure - no"), c: moved })).to.equal(0);
+      expect(await ended("u", {}, "network", { a: { ...moved, early: true }, b: moved })).to.equal(0);
+    });
+
+    it("says nothing when this node refused the client's positions as the others did, or another node sent it here", async () => {
+      expect(await ended("u", {}, "state", { a: moved, b: moved, c: moved })).to.equal(0);
+      expect(await ended("u", { $origin: "a" }, "network", { a: moved, b: moved, c: moved })).to.equal(0);
+    });
+
+    for (const instant of [false, true]) {
+      it(`says nothing when it lost a race for its stream to one that still waits here${instant ? ", also when its client was answered before" : ""}`, async () => {
+        for (const waits of [true, false]) {
+          const host = makeHost();
+          // The real one: it lets go of the locks at once, and starts the one that waits later
+          host.release = Host.prototype.release;
+          const started: string[][] = [];
+          host.handOff = (freed: string[]) => started.push(freed);
+          host.pending(frame("u", undefined, { $origin: "me", $revs: undefined }), "127.0.0.1").catch(() => undefined);
+          await wait();
+          if (waits) await hear(host, "v", { a: yes, b: yes, c: yes });
+          expect(host.queuedStreams.has(stream)).to.equal(waits);
+          Object.assign(host.processPending.u, { reason: "network", ...(instant ? { responded: true, answeredEarly: true } : {}) });
+          const at: any[] = [];
+          const real = (Host.prototype as any).noteUnsaved;
+          (Host.prototype as any).noteUnsaved = function (...args: any[]) {
+            at.push([Locker.is(stream, "u"), this.queuedStreams.has(stream), started.length]);
+            return real.apply(this, args);
+          };
+          try {
+            end(host, "u", lost, { a: moved });
+          } finally {
+            (Host.prototype as any).noteUnsaved = real;
+          }
+          // Still held, or let go of in the same step: the other has not started
+          expect(at).to.deep.equal([[!instant, waits, 0]]);
+          // It is gone from the queue by the time the others are heard
+          host.queuedStreams.clear();
+          host.keepVoteOnly("u");
+          await hear(host, "u", { b: moved });
+          expect(host.txCounters.summary().reasons.sinceStart.behind, `waits: ${waits}`).to.equal(waits ? 0 : 1);
+          Locker.release([stream], "u");
+        }
+      });
+    }
+
+    it("says nothing when it is a contract's data that is at another position", async () => {
+      const data = no("Output Stream Position Incorrect");
+      expect(await ended("u", {}, "network", { a: data, b: data, c: data })).to.equal(0);
+    });
+
+    it("says nothing with one other node: either can be the one behind", () => {
+      expect(saysBehind("network", true, { yes: new Set(), saved: new Set(), position: new Set(["a"]) }, () => 1)).to.equal(false);
+      expect(saysBehind("network", true, { yes: new Set(), saved: new Set(), position: new Set(["a", "b"]) }, () => 2)).to.equal(true);
+    });
   });
 
   it("logs nothing when a repair stored it before the commit was heard", async () => {
