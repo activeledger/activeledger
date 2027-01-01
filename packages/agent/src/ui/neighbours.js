@@ -72,7 +72,7 @@ const formMsg = (text, tone, field) => {
 };
 
 const nbRow = (n, asserted) => {
-  const state = n.self ? "This node" : n.pending ? "Key needed: not in use yet" : n.home === null ? "Not known" : n.home ? (n.p2p === "disconnected" ? "Home, no P2P connection" : "Home") : `Not home${n.connection ? ` (${n.connection})` : ""}`;
+  const state = n.self ? "This node" : n.pending ? "Key needed: not in use yet" : n.home === null ? "Not known" : n.home ? (n.p2pDown ? "Home, no P2P connection" : "Home") : `Not home${n.connection ? ` (${n.connection})` : ""}`;
   const buttons = n.self || asserted ? "" : `<button type="button" class="btn ghost small" data-nb-key="${esc(nbAt(n))}">${n.pending ? "Add key" : "Change key"}</button><button type="button" class="btn ghost small" data-nb-edit="${esc(nbAt(n))}">Edit</button><button type="button" class="btn danger small" data-nb-remove="${esc(nbAt(n))}">Remove</button>`;
   const key = n.key ? `<span class="mono" title="${esc(n.key.hash)}">${esc(short(n.key.hash))}</span> <button type="button" class="btn ghost small" data-copy="${esc(n.key.hash)}" aria-label="Copy the key hash of ${esc(n.name || nbAt(n))}">Copy</button>` : "–";
   return `<tr>${td("Node", `<strong>${esc(n.name || nbAt(n))}</strong>${n.name ? `<div class="muted small mono">${esc(nbAt(n))}</div>` : ""}`)}${td("Key hash", key)}${td("State", esc(state))}${td("", `<span class="row">${buttons}</span>`)}</tr>`;

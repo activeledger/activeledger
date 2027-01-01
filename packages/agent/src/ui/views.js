@@ -346,8 +346,14 @@ const exTimed = () => ex.mode === "umid" || ex.mode === "fail";
 const exRange = () => {
   const q = $("ex-q").value.trim();
   const prefix = ex.mode === "umid" ? "umid:" : ex.mode === "fail" ? "fail:" : "";
-  const date = prefix && /^\d{4}-\d\d-\d\d([ T]\d\d:\d\d)?$/.test(q) ? Date.parse(`${q.replace(" ", "T")}${q.length === 10 ? "T00:00" : ""}`) : NaN;
-  if (date) return { startkey: `${prefix}${date}`, endkey: `${prefix}~` };
+  if (prefix && /^\d{4}-\d\d-\d\d([ T]\d\d:\d\d)?$/.test(q)) {
+    const text = `${q.replace(" ", "T")}${q.length === 10 ? "T00:00" : ""}`;
+    // The browser may read 30 February as 2 March
+    const day = new Date(`${text}Z`);
+    if (Number.isNaN(day.getTime()) || day.toISOString().slice(0, 16) !== text) return { wrong: `There is no such date or time as ${q}.` };
+    const date = Date.parse(text);
+    return { startkey: `${prefix}${date}`, endkey: `${prefix}~` };
+  }
   const start = prefix && !q.startsWith(prefix) ? prefix + q : q;
   return start ? { startkey: start, endkey: `${start}~` } : {};
 };
@@ -355,6 +361,11 @@ async function exLoad() {
   $("ex-clear").hidden = !$("ex-q").value;
   if (!ex.db) return;
   const range = exRange();
+  if (range.wrong) {
+    $("ex-rows").innerHTML = `<tr><td colspan="3" class="bad">${esc(range.wrong)}</td></tr>`;
+    $("ex-prev").disabled = $("ex-next").disabled = true;
+    return;
+  }
   const p = new URLSearchParams({ include_docs: "true", limit: String(ex.mode === "streams" ? 201 : PAGE + 1) });
   const startkey = ex.cursor[ex.page] ?? range.startkey;
   if (startkey != null) p.set("startkey", JSON.stringify(startkey));

@@ -612,7 +612,7 @@ export class ConfigChanges {
   }
 
   /** GET /o/neighbours, for owners with the config role: the node's list with addresses, the settings and the changes, with this owner's own draft */
-  public async view(status: () => Promise<any>, keyHash: string): Promise<any> {
+  public async view(status: () => Promise<any>, keyHash: string, p2pDown: (reference: string) => boolean): Promise<any> {
     if (!this.enabled()) return { enabled: false, reason: "config changes are not set up on this node (agent config `configChanges`)" };
     this.tick();
     const state = this.state();
@@ -630,8 +630,9 @@ export class ConfigChanges {
       settings: Object.fromEntries(PROPOSED_SETTINGS.map((k) => [k, state.settings[k] ?? null])),
       quorum: state.asserted ? null : votes(nodesAfter(state, [])),
       neighbours: state.neighbours.map((n) => {
-        const connection = known?.[referenceOf(n)];
-        return { ...n, home: n.self || !connection ? null : !!connection.isHome, connection: connection?.state ?? null, p2p: connection?.p2p ?? null };
+        const reference = referenceOf(n);
+        const connection = known?.[reference];
+        return { ...n, home: n.self || !connection ? null : !!connection.isHome, connection: connection?.state ?? null, p2p: connection?.p2p ?? null, p2pDown: !!connection && p2pDown(reference) };
       }),
       nodeDir: path.resolve(this.config.nodeDir),
       problem: this.shareRefused ?? null,

@@ -65,6 +65,15 @@ const state = (over: any = {}) => ({
 });
 
 describe("Neighbours page script", () => {
+  it("says a home node has no P2P connection only once that has lasted, as on Status", async () => {
+    for (const [p2pDown, text] of [[false, "Home"], [true, "Home, no P2P connection"]] as const) {
+      const { ctx, els } = page(state({ neighbours: [{ host: "10.0.0.12", port: "5260", name: "leeds", key: null, home: true, p2p: "disconnected", p2pDown }] }));
+      await ctx.t.nbRefresh();
+      expect(els["nb-rows"].innerHTML.includes("no P2P connection"), text).to.equal(p2pDown);
+      expect(els["nb-rows"].innerHTML).to.include(text);
+    }
+  });
+
   it("lists the nodes, their state and the votes needed, with nothing to press on this node's own row", async () => {
     const { ctx, els } = page(state());
     await ctx.t.nbRefresh();

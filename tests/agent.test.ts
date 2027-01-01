@@ -1086,15 +1086,17 @@ describe("Node agent (activeagent)", () => {
         '[1766300002000] ERROR [1] Failed to save {"code":1510,"tx":"body-not-for-output"}',
         "[1766300003000] FATAL [1] Processor Crashed",
         "[1766300004000] INFO  [1] catch-up done",
+        "[1766300005000] ERROR [1] Another",
       ].join("\n");
       const s = summariseLog(text, undefined, true);
-      expect(s.lines).to.equal(5);
-      expect(s.byLevel).to.deep.equal({ INFO: 2, WARN: 1, ERROR: 1, FATAL: 1 });
+      expect(s.lines).to.equal(6);
+      expect(s.byLevel).to.deep.equal({ INFO: 2, WARN: 1, ERROR: 2, FATAL: 1 });
       expect(s.byCode).to.deep.equal({ "1510": 1 });
       expect(s.patterns["Failed to save"]).to.equal(1);
       expect(s.patterns["FATAL"]).to.equal(1);
       expect(s.sync).to.deep.equal({ spi: 1, catchUp: 1 });
-      expect(s.lastErrorAt).to.equal(1766300003000);
+      expect(s.lastErrorAt).to.equal(1766300005000);
+      expect(s.lastFatalAt).to.equal(1766300003000);
       const out = JSON.stringify(s);
       expect(out).to.not.include("body-not-for-output");
       expect(out).to.not.include("secret-body-text");

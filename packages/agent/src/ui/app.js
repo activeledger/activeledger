@@ -266,6 +266,7 @@ const render = (d) => {
   const err = (logs.byLevel?.ERROR || 0) + (logs.byLevel?.FATAL || 0);
   // The node logs an error for a client's mistake too, and old ones stay in the log: only recent ones colour the tile
   const errNow = err && !(logs.lastErrorAt && Date.now() - logs.lastErrorAt > 3600000);
+  const fatalNow = logs.lastFatalAt && Date.now() - logs.lastFatalAt <= 3600000;
   const diskFree = r.disk ? r.disk.freeBytes / r.disk.totalBytes : null;
   const memAvail = r.memory ? (r.memory.availableBytes ?? r.memory.freeBytes) : null;
 
@@ -276,7 +277,7 @@ const render = (d) => {
     tile("Nodes home", q.configured ? `${q.home} of ${q.configured}` : "–", [s.homeUnconnected && `${s.homeUnconnected} without a P2P connection`, q.needed && `${q.needed} needed for consensus`].filter(Boolean).join("; "), q.reached === false ? "bad" : q.home < q.configured || s.homeUnconnected ? "warn" : ""),
     tile("Last hour", c ? `${c.lastHour.committed} ok` : "–", c ? `${c.lastHour.failed ? `${c.lastHour.failed} failed, ` : ""}${c.lastHour.refused === undefined ? "Refused ones are not counted by this node's version" : `${c.lastHour.refused} refused by this node`}` : "No counters from the node", c && c.lastHour.failed ? "warn" : ""),
     tile("Disk free", r.disk ? bytes(r.disk.freeBytes) : "–", r.disk ? `of ${bytes(r.disk.totalBytes)}` : "", diskFree !== null && diskFree < 0.1 ? "bad" : ""),
-    tile("Log errors", logs.source === "file" ? err : "–", logs.source === "file" ? `${logs.firstAt ? `Since ${stamp(logs.firstAt)}. ` : ""}${logs.lastErrorAt ? `Last one ${ago(logs.lastErrorAt)}. ` : ""}${logs.byLevel?.WARN || 0} warnings` : "No log file set", errNow ? (logs.byLevel?.FATAL ? "bad" : "warn") : ""),
+    tile("Log errors", logs.source === "file" ? err : "–", logs.source === "file" ? `${logs.firstAt ? `Since ${stamp(logs.firstAt)}. ` : ""}${logs.lastErrorAt ? `Last one ${ago(logs.lastErrorAt)}. ` : ""}${logs.byLevel?.WARN || 0} warnings` : "No log file set", fatalNow ? "bad" : errNow ? "warn" : ""),
     ...(s.exposedWithoutAllowFrom ? [tile("Access", "Exposed without allowFrom", "Set allowFrom, or a firewall or front proxy", "warn")] : []),
     ...(s.undeclaredProxy ? [tile("Proxy", "Not in trustedProxies", "Clients behind it share one sign-in budget; add it to trustedProxies", "warn")] : []),
   ].join("");
@@ -357,15 +358,15 @@ const AUDIT_TEXT = {
   "entry.copy": "Entry copied", "live.watch": "Watched Live", "volatile.read": "Read volatile data", "listen.exposed": "Listening beyond this machine", "proxy.undeclared": "Proxy not declared", "audit.size": "Log is large", "tls.ca": "Local CA", "tls.certificate": "Certificate",
   "update.propose": "Update looked up", "update.link": "Release link checked", "update.step": "Update step", "update.cancel": "Update cancelled", "update.refused": "Update refused", "update.revoke": "Update approval taken back", "update.log": "Updater's log", "update.passkey-copy": "Passkey copy for the host", "window.break-glass": "Action windows opened on the host",
 };
-/** A file that is not there yet is how a new node starts */
-const NO_FILE = { "owners.unreadable": "No browser keys pinned yet", "passkeys.unreadable": "No passkeys yet" };
+/** Not there is not the same as not readable: a new node has neither file, but one can also have been removed */
+const NO_FILE = { "owners.unreadable": "Owners file not there", "passkeys.unreadable": "Passkeys file not there" };
 const auditText = (e) => (/^(missing|ENOENT)$/.test(e.detail) && NO_FILE[e.action]) || (Object.prototype.hasOwnProperty.call(AUDIT_TEXT, e.action) ? AUDIT_TEXT[e.action] : e.action);
 /** What an entry's request asked for, in words; another is shown as it is */
 const PATH_TEXT = {
   "/o/status": "Status", "/o/role": "Role", "/o/connections": "Connections", "/o/transactions": "Transactions", "/o/store": "Store", "/o/resources": "Resources", "/o/config": "Config", "/o/logs/summary": "Logs", "/o/history": "Graphs",
   "/o/live": "Live", "/o/entry": "This node's entry", "/o/neighbours": "Nodes", "/o/owners": "Owners", "/o/audit": "Audit log", "/o/updates": "Updates", "/o/approve/pending": "Approvals", "/o/whoami": "Sign-in state", "/o/windows": "Action windows", "/o/version": "Version", "/o/sync": "Sync",
 };
-/** What an entry is about: the approval's action and target, the owner, the page read, and the agent's own words with their hashes cut short */
+/** What an entry is about: the approval's action and target, the owner, the page read, the agent's own words with their hashes cut short, and where it came from */
 const auditDetail = (e) => {
   const path = e.request?.path?.split("?")[0];
   const a = e.approval;
@@ -373,10 +374,12 @@ const auditDetail = (e) => {
     a && approvalText(a), e.subject?.label,
     path && (Object.prototype.hasOwnProperty.call(PATH_TEXT, path) ? PATH_TEXT[path] : path.replace(/^\/o\/db\//, "Explorer: ")),
     NO_FILE[e.action] && auditText(e) === NO_FILE[e.action] ? "" : e.detail,
+    e.client?.address && `from ${e.client.address}${e.client.newAddress ? " (new address)" : ""}`,
   ].filter(Boolean).join(" · ").replace(/[0-9a-f]{32,}/g, short);
 };
 const RESULT_TEXT = { ok: "OK", allowed: "OK", 200: "OK", 202: "OK", 400: "Not valid", 401: "Not signed in", 403: "Not allowed", 404: "Not found", 409: "Refused", 429: "Too many", 502: "Not readable", 503: "Not available" };
-const auditResult = (r) => (Object.prototype.hasOwnProperty.call(RESULT_TEXT, r) ? `${RESULT_TEXT[r]}${r > 299 ? ` (${r})` : ""}` : String(r ?? "").replace(/^[a-z]/, (c) => c.toUpperCase()));
+/** The result in words. A summary of refusals has a count there, not an HTTP status */
+const auditResult = ({ action, request, result: r }) => (action === "refused.summary" || (action === "refused" && !request) ? (r === 1 ? "Once" : `${r} times`) : Object.prototype.hasOwnProperty.call(RESULT_TEXT, r) ? `${RESULT_TEXT[r]}${r > 299 ? ` (${r})` : ""}` : String(r ?? "").replace(/^[a-z]/, (c) => c.toUpperCase()));
 const auditPath = (before) => `/o/audit?limit=100${auditLog.reads ? "" : "&events=1"}${before ? `&before=${before}` : ""}`;
 /**
  * Adds a page of entries to those shown. The latest page also takes away what
@@ -402,12 +405,16 @@ const auditDraw = () => {
   $("audit").innerHTML = rows.length
     ? groupAudit(rows).map(({ e, count, first }) => {
         const who = e.owner?.keyHash ? `${esc(e.owner?.label || "")} <span class="mono muted" title="${esc(e.owner.keyHash)}">${esc(short(e.owner.keyHash))}</span>` : e.owner?.claimed ? "key not pinned" : esc(e.owner?.label || "–");
-        // What was written, for whoever needs it to the letter
-        const raw = [e.action, e.request?.path, e.detail, e.approval?.id, e.result].filter(Boolean).join(" ");
-        return `<tr class="${auditLog.reads && e.action !== "read" ? "event" : ""}">${td("Time", `${esc(stamp(e.time))}${count > 1 ? `<div class="muted small">first ${esc(stamp(first))}</div>` : ""}`)}${td("Owner", who)}${td("Action", `<span title="${esc(raw)}">${esc(auditText(e))}</span>${count > 1 ? `<span class="count" aria-label="${count} times">×${count}</span>` : ""}`)}${td("Detail", esc(auditDetail(e)))}${td("Result", esc(auditResult(e.result)))}</tr>`;
+        return `<tr class="${auditLog.reads && e.action !== "read" ? "event" : ""}">${td("Time", `${esc(stamp(e.time))}${count > 1 ? `<div class="muted small">first ${esc(stamp(first))}</div>` : ""}`)}${td("Owner", who)}${td("Action", `<button type="button" class="link" data-audit="${esc(e.seq)}" aria-haspopup="dialog">${esc(auditText(e))}</button>${count > 1 ? `<span class="count" aria-label="${count} times">×${count}</span>` : ""}`)}${td("Detail", esc(auditDetail(e)))}${td("Result", esc(auditResult(e)))}</tr>`;
       }).join("")
     : `<tr><td colspan="5" class="muted">Nothing but reads in the latest entries.</td></tr>`;
 };
+// The entries of a row as they were written, for whoever needs them to the letter
+$("audit").addEventListener("click", (event) => {
+  const seq = event.target.closest("[data-audit]")?.dataset.audit;
+  const row = seq && groupAudit([...auditLog.rows.values()].sort((a, b) => a.seq - b.seq)).find((r) => String(r.e.seq) === seq);
+  if (row) openDrawer(auditText(row.e), null, row.all.map((e) => JSON.stringify(e, null, 2)).join("\n"));
+});
 $("audit-older").addEventListener("click", async () => {
   const session = pageSession;
   const { next, reads } = auditLog;
@@ -467,16 +474,17 @@ const storeText = (st) => {
 
 // Repeated reads of one route by one owner with one result fold into one
 // row with a count, so starts, refusals, volatile reads and owner changes stand out.
-// Anything else folds only with the same again straight after it
+// Anything else folds only with the same again straight after it: the same in all but its time and place in the log
 const groupAudit = (entries) => {
   const rows = [];
   const reads = new Map();
   let last;
   for (const e of entries.slice().reverse()) {
-    const key = JSON.stringify([e.owner?.keyHash, e.owner?.label, e.action, String(e.request?.path || "").split("?")[0], e.result, e.subject?.keyHash, e.approval?.id, e.detail]);
+    const { seq, time, prev, hash, ...rest } = e;
+    const key = JSON.stringify(e.action === "read" ? [e.owner?.keyHash, e.owner?.label, String(e.request?.path || "").split("?")[0], e.result] : rest);
     const row = e.action === "read" ? reads.get(key) : last?.key === key ? last : undefined;
-    if (row) { row.count++; row.first = e.time; continue; }
-    const r = { e, key, count: 1 };
+    if (row) { row.count++; row.first = e.time; row.all.push(e); continue; }
+    const r = { e, key, count: 1, all: [e] };
     rows.push(r);
     if (e.action === "read") reads.set(key, r);
     else last = r;

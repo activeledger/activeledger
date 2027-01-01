@@ -28,9 +28,10 @@
   where it said *neighbour*. Times are written in one way, with the date when it is not today, and sizes and time limits
   in the config have units.
 - **The dashboard's audit log is easier to read**: requests and results are in words, and the same entry several times in
-  a row is one row with a count. The log itself, its entries and its chain are as before.
+  a row is one row with a count. The detail says which address a request came from, and pressing an action opens the
+  whole entry. The log itself, its entries and its chain are as before.
 - **The dashboard's Log errors tile gives the time its count covers**, and is coloured only when the last error was within
-  the hour. The Store card no longer has a column for document counts, which the store does not give.
+  the hour: red for a fatal error, amber for any other. The Store card no longer has a column for document counts, which the store does not give.
 - **On a phone the lists of the config start closed**, so the Network tab is about half as long. The setup wizard and the
   dashboard have the same sizes and spacing.
 

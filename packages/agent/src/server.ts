@@ -1653,7 +1653,7 @@ export class AgentServer {
   /** The Nodes card of the Network tab, for owners with the `config` role */
   private async neighbours(res: http.ServerResponse, url: string, owner: AuditInput["owner"] & { keyHash: string }, session?: Session): Promise<void> {
     this.addressesShown(url, owner, session);
-    this.send(res, 200, { asOf: new Date().toISOString(), ...(await this.changes.view(() => this.collect.node.get(), owner.keyHash)) });
+    this.send(res, 200, { asOf: new Date().toISOString(), ...(await this.changes.view(() => this.collect.node.get(), owner.keyHash, (reference) => this.collect.p2pDown.long(reference))) });
   }
 
   /**
