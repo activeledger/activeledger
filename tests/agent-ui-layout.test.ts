@@ -694,7 +694,7 @@ describe("Dashboard layout and messages", () => {
       js('ex.dbs = ["a"]; ex.rows = [{ id: "x" }]; live.trees.set("u", {}); up.data = {}; gr.data[1] = {}; statusText = "from the node"; signedOut()');
       js("drawLive()");
       // This browser's own key, what is typed to sign in, and the agent's answer to it
-      const own = ["key-pem", "key-hash", "key-err", "claim-secret", "claim-label", "invite-code", "pk-msg", "pk-wait-text"];
+      const own = ["key-pem", "key-hash", "key-err", "claim-secret", "claim-secret-err", "claim-label", "invite-code", "invite-code-err", "pk-msg", "pk-wait-text"];
       const kept = filled.filter(({ id, prop }) => !own.includes(id) && els[id][prop].includes("from the node"));
       expect(kept.map((x) => x.id)).to.deep.equal([]);
       expect([name.textContent, name.title, ctx.document.title, js("authInfo.session")]).to.deep.equal(["Node", "", "Activeledger Node", null]);
@@ -796,6 +796,32 @@ describe("Dashboard layout and messages", () => {
     els["inv-done"].click = () => undefined;
     ctx.ownersClear();
     expect([els["owner-edit-keys"].innerHTML, ctx.owners.data]).to.deep.equal(["", null]);
+  });
+
+  it("keeps the roles ticked when the approval of a role change or removal is cancelled, and closes the editor once approved", async () => {
+    const on: Record<string, any> = {};
+    let focused: string[] = [], answer: any = null;
+    const { ctx, els } = run("audithead.js", { document: { addEventListener: () => undefined, querySelectorAll: () => [] }, ROLE_TEXT: {}, nb: {}, sessionMode: true, hasRole: () => false, approveDialog: async () => answer, postJson: async () => ({ status: 200, body: {} }), refreshApprovals: async () => undefined });
+    for (const id of ["owner-edit-save", "owner-edit-remove", "owner-edit-close"]) ctx.$(id).addEventListener = (_: string, f: any) => (on[id] = f);
+    vm.runInContext(fs.readFileSync(path.join(UI, "owners.js"), "utf8") + ";Object.assign(globalThis, { owners, openEditor });", ctx);
+    ctx.$("owner-edit-h").focus = () => focused.push("heading");
+    ctx.$("owners-list").querySelector = (q: string) => ({ focus: () => focused.push(q) });
+    ctx.owners.data = { owners: [{ label: "Ann", keyHash: "ab", roles: [], credentials: [] }] };
+    for (const button of ["owner-edit-save", "owner-edit-remove"]) {
+      focused = [];
+      answer = null;
+      ctx.openEditor("ab");
+      els["owner-edit-roles"].innerHTML = "ticked";
+      await on[button]();
+      expect([els["owner-edit"].hidden, els["owner-edit-roles"].innerHTML, ctx.owners.editing?.label, focused], button).to.deep.equal([false, "ticked", "Ann", ["heading"]]);
+      answer = { id: "x", state: "approved", applyAfter: "2020-01-01T00:00:00Z" };
+      await on[button]();
+      expect([els["owner-edit"].hidden, ctx.owners.editing, focused], button).to.deep.equal([true, null, ["heading", '[data-owner-edit="ab"]']]);
+    }
+    focused = [];
+    ctx.openEditor("ab");
+    on["owner-edit-close"]();
+    expect([els["owner-edit"].hidden, focused.length]).to.deep.equal([true, 2]);
   });
 
   it("shows the owners and their passkeys to an owner without the config role, and the nodes and entry only to their own", () => {

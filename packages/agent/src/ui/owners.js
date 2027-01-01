@@ -166,7 +166,16 @@ const openEditor = (keyHash) => {
   roleBoxes("owner-edit-roles", o.roles);
   $("owner-edit-keys").innerHTML = (o.credentials || []).map(passkeyHtml).join("");
   $("owner-edit").hidden = false;
-  $("owner-edit-save").focus();
+  // From its heading: the roles are above the buttons
+  $("owner-edit-h").scrollIntoView?.({ block: "start" });
+  $("owner-edit-h").focus({ preventScroll: true });
+};
+/** Back to the owner's Change button */
+const closeEditor = () => {
+  const o = owners.editing;
+  $("owner-edit").hidden = true;
+  owners.editing = null;
+  if (o) $("owners-list").querySelector(`[data-owner-edit="${o.keyHash}"]`)?.focus();
 };
 /** One passkey of the open owner, with what the host needs to pin it as an approver */
 const passkeyHtml = (c) => {
@@ -189,10 +198,7 @@ const ownersClear = () => {
   $("invite-new").open = false;
   ownersMsg("");
 };
-$("owner-edit-close").addEventListener("click", () => {
-  $("owner-edit").hidden = true;
-  owners.editing = null;
-});
+$("owner-edit-close").addEventListener("click", closeEditor);
 $("owner-edit-save").addEventListener("click", async () => {
   const o = owners.editing;
   if (!o) return;
@@ -205,7 +211,9 @@ $("owner-edit-save").addEventListener("click", async () => {
     risk: "Takes effect on the owner's next request. Without the Owners role, open invites they began or ran are revoked. Taking a role away here does not unpin a passkey on the host: also remove it from update.json or config-policy.json there if it should no longer approve.",
     undo: "Change the roles again.",
   });
-  $("owner-edit").hidden = true;
+  // Cancelled: the roles ticked stay, to go on from
+  if (!a) return;
+  closeEditor();
   if (await applyIfReady(a)) ownersSay(`${o.label}: roles changed.`, "ok");
   refreshOwners().catch(() => {});
 });
@@ -220,7 +228,8 @@ $("owner-edit-remove").addEventListener("click", async () => {
     risk: "Their passkey stops working at once, their sessions end, and open invites they began or ran are revoked. If this passkey is pinned on the host (update.json or config-policy.json), also remove it there.",
     undo: "Invite them again; they make a new passkey.",
   });
-  $("owner-edit").hidden = true;
+  if (!a) return;
+  closeEditor();
   if (await applyIfReady(a)) ownersSay(`${o.label}: removed as an owner.`, "ok");
   refreshOwners().catch(() => {});
 });

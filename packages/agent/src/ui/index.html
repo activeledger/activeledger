@@ -69,7 +69,8 @@
     <div id="claim-box" hidden>
       <p>This node has no owner yet. Enter the claim code from the install step and a name for this device, then create a passkey. The code works once; after it, new owners are added by an owner's approval.</p>
       <label class="field" for="claim-secret">Claim code</label>
-      <input id="claim-secret" class="input full" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX">
+      <input id="claim-secret" class="input full" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX" aria-describedby="claim-secret-err">
+      <p id="claim-secret-err" class="err small" role="alert" hidden></p>
       <label class="field" for="claim-label">Name for this device</label>
       <input id="claim-label" class="input full" type="text" autocomplete="off" placeholder="for example: my iPad" maxlength="64">
       <div class="row"><button type="button" class="btn wide" id="claim-go">Create passkey and claim this node</button></div>
@@ -78,7 +79,8 @@
     <details class="more" id="invite-more">
       <summary>I have an invite code</summary>
       <label class="field" for="invite-code">Invite code</label>
-      <input id="invite-code" class="input full" type="text" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <input id="invite-code" class="input full" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="invite-code-err">
+      <p id="invite-code-err" class="err small" role="alert" hidden></p>
       <div class="row"><button type="button" class="btn ghost" id="invite-go">Create passkey and join</button></div>
     </details>
     <div class="row" id="signin-instead" hidden><button type="button" class="btn ghost" id="signin-instead-go">I already have a passkey for this node</button></div>
@@ -318,7 +320,7 @@
       <div class="scroll"><table class="stack early"><thead><tr><th scope="col">Owner</th><th scope="col">Roles</th><th scope="col">Last sign-in</th><th scope="col">Confirmed on the host</th><th scope="col"><span class="sr">Change</span></th></tr></thead><tbody id="owners-list"></tbody></table></div>
       <p class="muted small" id="owners-keys" hidden></p>
       <div class="sub" id="owner-edit" hidden>
-        <h3 id="owner-edit-h">Change owner</h3>
+        <h3 id="owner-edit-h" tabindex="-1">Change owner</h3>
         <fieldset class="roles"><legend class="field">Roles</legend><div id="owner-edit-roles"></div></fieldset>
         <div class="row"><button type="button" class="btn" id="owner-edit-save">Review and approve</button><button type="button" class="btn danger" id="owner-edit-remove">Remove owner</button><button type="button" class="btn ghost" id="owner-edit-close">Close</button></div>
         <h3>Passkeys</h3>
