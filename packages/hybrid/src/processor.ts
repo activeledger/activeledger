@@ -41,7 +41,7 @@ import type {
   StreamLookup,
 } from "./types";
 import type { Upstream } from "./upstream";
-import { docHash, quorum, reaches, verifyFeedItem, type VerifyContext } from "./verify";
+import { claimedYes, docHash, quorum, reaches, verifyFeedItem, type VerifyContext } from "./verify";
 
 type IFeedItem = ActiveDefinitions.IFeedItem;
 type IRevOut = ActiveDefinitions.IRevOut;
@@ -493,9 +493,9 @@ export class Processor implements ItemProcessor {
       return outcome(umid, "dropped", "no", ["failed item carries no transaction"]);
     }
 
-    // A failed item whose valid yes votes reach consensus contradicts
-    // itself. Ask another upstream before trusting it.
-    if (reaches(tallied.yes, ctx.reachedPercent, ctx.networkSize)) {
+    // A failed item whose yes votes reach consensus contradicts itself. Ask
+    // another upstream before trusting it.
+    if (reaches(claimedYes(item, ctx.keys), ctx.reachedPercent, ctx.networkSize)) {
       const { supernodes, peers } = this.sources();
       let asked = false;
       for (const source of [...supernodes, ...peers]) {
@@ -567,7 +567,9 @@ export class Processor implements ItemProcessor {
     const created = await this.createdDataHeld(item);
     if (created.length) return created;
     if (!wanted.length) return [];
-    const { missing } = await this.options.lookup.ensure(wanted);
+    // Consensus signed the revisions of a committed item, so a copy that is
+    // ahead of them is put back to run it. A failed item leaves it in place.
+    const { missing } = await this.options.lookup.ensure(wanted, { keepHeld: item.outcome === "failed" });
     // A contract's data document does not exist until the contract first
     // writes one. Absent at the upstream's tip too, it is simply new.
     // Only one $revs does not name a real revision for can be new; a concrete
@@ -575,7 +577,13 @@ export class Processor implements ItemProcessor {
     const real = /^[1-9]\d*-[0-9a-f]{8,}/;
     const named = (id: string): string | undefined =>
       (item.$revs?.$i as any)?.[id] ?? (item.$revs?.$o as any)?.[id];
-    const dataIds = missing.filter((id) => id.endsWith(":data") && !real.test(splitRev(named(id)).state ?? ""));
+    const dataIds: string[] = [];
+    for (const id of missing) {
+      if (!id.endsWith(":data") || real.test(splitRev(named(id)).state ?? "")) continue;
+      // For a failed item, nor is one that is held here
+      if (item.outcome === "failed" && (await readDoc(this.data, id))) continue;
+      dataIds.push(id);
+    }
     if (!dataIds.length) return missing;
     // Ids every supernode answered it has nothing for: new, so not missing.
     // Anything less proves nothing, so those stay missing.

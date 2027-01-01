@@ -138,10 +138,13 @@ export interface StreamLookup {
   /**
    * Make every id present locally at exactly `rev` (when given), fetching
    * from peers then supernodes and checking sha256 against `revsOut` where
-   * it is known. Resolves with the ids that could not be had.
+   * it is known. Resolves with the ids that could not be had. With
+   * `keepHeld` a stream held here is only ever moved forward; one that stays
+   * as it is counts as not had, and then nothing is fetched.
    */
   ensure(
-    wanted: { id: string; rev?: string; sha256?: string; metaSha256?: string }[]
+    wanted: { id: string; rev?: string; sha256?: string; metaSha256?: string }[],
+    options?: { keepHeld?: boolean }
   ): Promise<{ missing: string[] }>;
   /** Refresh these streams (and their :stream meta) to the upstream tip */
   refreshToTip(ids: string[], options?: { dataFromFirst?: boolean }): Promise<{

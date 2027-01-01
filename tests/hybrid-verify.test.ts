@@ -2,6 +2,7 @@ import { expect } from "chai";
 import "mocha";
 import { ActiveCrypto } from "../packages/crypto/src";
 import {
+  claimedYes,
   docHash,
   nodeKeys,
   quorum,
@@ -184,6 +185,19 @@ describe("hybrid verify", () => {
     });
   });
 
+  describe("claimedYes", () => {
+    it("counts yes votes of known nodes, one per key, whether or not they verify", () => {
+      const item = committed("u1", members.slice(0, 1), [members[3]]);
+      item.nodes[members[1].ref] = { vote: true, sig: "AAAA" };
+      item.nodes[members[2].ref] = { vote: true };
+      item.nodes[outsider.ref] = vote(outsider, "u1", true);
+      const keys = nodeKeys(setupDoc(), NETWORK);
+      expect(claimedYes(item, keys)).to.equal(3);
+      keys.set(members[2].ref, keys.get(members[1].ref)!);
+      expect(claimedYes(item, keys)).to.equal(2);
+    });
+  });
+
   describe("tally and percent", () => {
     it("is yes / networkSize * 100 >= reached", () => {
       expect(reaches(3, 75, 4)).to.equal(true);
@@ -320,12 +334,20 @@ describe("hybrid verify", () => {
       expect(r.yes).to.equal(2);
     });
 
-    it("refuses any forged vote even when consensus holds without it", () => {
+    it("does not count a vote that does not verify, and accepts the item when consensus holds without it", () => {
       const item = committed("u1", members.slice(0, 3));
-      item.nodes[members[3].ref] = vote(members[3], "replayed", true);
+      item.nodes[members[3].ref] = vote(members[3], "u2", true);
+      const r = verifyFeedItem(item, ctx());
+      expect(r).to.deep.equal({ ok: true, reasons: [], yes: 3, no: 0, attestationOk: true });
+    });
+
+    it("refuses a committed item below consensus without a vote that does not verify, and names the vote", () => {
+      const item = committed("u1", members.slice(0, 2));
+      item.nodes[members[3].ref] = vote(members[3], "u2", true);
       const r = verifyFeedItem(item, ctx());
       expect(r.ok).to.equal(false);
-      expect(r.reasons).to.deep.equal([`invalid vote signature from ${members[3].ref}`]);
+      expect(r.yes).to.equal(2);
+      expect(r.reasons).to.deep.equal(["tally 2/4 below consensus 60%", `invalid vote signature from ${members[3].ref}`]);
     });
 
     it("refuses a committed item without a usable attestation", () => {
@@ -378,14 +400,19 @@ describe("hybrid verify", () => {
       expect(verifyFeedItem(item, ctx())).to.deep.equal({ ok: true, reasons: [], yes: 1, no: 1, attestationOk: false });
     });
 
-    it("refuses a failed item with a forged vote or no valid signed vote", () => {
-      const forged: any = {
+    it("needs one valid signed vote on a failed item, and counts only those", () => {
+      const mixed: any = {
         umid: "f1",
         outcome: "failed",
         $revs: revs,
         nodes: { [members[0].ref]: vote(members[0], "f1", true), [members[1].ref]: vote(members[2], "f1", true) },
       };
-      expect(verifyFeedItem(forged, ctx()).reasons).to.deep.equal([`invalid vote signature from ${members[1].ref}`]);
+      expect(verifyFeedItem(mixed, ctx())).to.include({ ok: true, yes: 1, no: 0 });
+      delete mixed.nodes[members[0].ref];
+      expect(verifyFeedItem(mixed, ctx()).reasons).to.deep.equal([
+        "no valid signed vote",
+        `invalid vote signature from ${members[1].ref}`,
+      ]);
       const unsigned: any = { umid: "f1", outcome: "failed", $revs: revs, nodes: { [members[0].ref]: { vote: true } } };
       expect(verifyFeedItem(unsigned, ctx()).reasons).to.deep.equal(["no valid signed vote"]);
     });

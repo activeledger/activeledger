@@ -268,7 +268,28 @@ describe("Hybrid processor", function () {
       expect(executions).to.have.length(1);
     });
 
-    it("drops an item with an invalid vote signature without executing", async () => {
+    it("applies an item that has consensus without a vote that does not verify", async () => {
+      const { item, signed, umid } = committedItem(2);
+      item.nodes[nodes[3].ref] = { vote: true, sig: "AAAA" };
+      execute = async () => result({ documents: localDocs(umid, 2) });
+      const out = await processor.apply(item, from());
+      expect(out.action, out.reasons.join()).to.equal("saved");
+      expect(out.vote).to.equal("yes");
+      expect(await get(S)).to.deep.equal(signed[S]);
+    });
+
+    it("brings a copy that is ahead of the network's back to the item's revisions", async () => {
+      const { item, signed, umid } = committedItem(2);
+      const ahead = { ...BEFORE_STATE, _rev: "4-ddd", balance: 50 };
+      await store.data.bulkDocs([clone(ahead)], { new_edits: true, force_rev: ahead._rev });
+      supernodes = [new FakeUpstream("sn1", [BEFORE_STATE, BEFORE_META])];
+      execute = async () => result({ documents: localDocs(umid, 2) });
+      const out = await processor.apply(item, from());
+      expect(out.action, out.reasons.join()).to.equal("saved");
+      expect(await get(S)).to.deep.equal(signed[S]);
+    });
+
+    it("drops an item whose votes that verify are below consensus, without executing", async () => {
       const { item } = committedItem(2);
       item.nodes[nodes[1].ref].sig = item.nodes[nodes[2].ref].sig;
       const out = await processor.apply(item, from());
@@ -479,6 +500,38 @@ describe("Hybrid processor", function () {
       expect(events.map((e) => e.type)).to.deep.equal(["tx.failed", "divergence"]);
     });
 
+    it("leaves the streams held here in place", async () => {
+      const { signed } = committedItem(2);
+      for (const doc of Object.values(signed)) await store.data.bulkDocs([clone(doc)], { new_edits: true, force_rev: doc._rev });
+      supernodes = [new FakeUpstream("sn1", [BEFORE_STATE, BEFORE_META])];
+      const { item } = failedItem();
+      const out = await processor.apply(item, from());
+      expect(await get(S)).to.deep.equal(signed[S]);
+      expect(await get(`${S}:stream`)).to.deep.equal(signed[`${S}:stream`]);
+      expect(out.action).to.equal("dropped");
+      expect(out.retry).to.equal(true);
+      expect(executions).to.have.length(0);
+    });
+
+    it("takes a contract's data document for new only when it is not held here", async () => {
+      const revs = { $i: REVS.$i, $o: { "pay:data": "0-context:0-none" } };
+      const make = () => {
+        const { item, umid } = failedItem();
+        return { ...item, $revs: revs, nodes: votes(umid, revs, 1, 2) };
+      };
+      execute = async () => result({ vote: false, committed: false });
+      expect((await processor.apply(make(), from())).action).to.equal("recorded");
+      expect(executions).to.have.length(1);
+
+      const held = { _id: "pay:data", _rev: "2-ddd", data: { runs: 2 } };
+      await store.data.bulkDocs([clone(held)], { new_edits: false });
+      const out = await processor.apply(make(), from());
+      expect(out.action).to.equal("dropped");
+      expect(out.reasons.join()).to.contain("pay:data");
+      expect(executions).to.have.length(1);
+      expect(await get("pay:data")).to.deep.equal(held);
+    });
+
     it("writes nothing for a supernode-dependent pass", async () => {
       const { item } = failedItem();
       execute = async () => result({ supernodeDependent: true });
@@ -507,6 +560,20 @@ describe("Hybrid processor", function () {
       expect(out.retry).to.equal(undefined);
       expect(executions).to.have.length(0);
       expect(supernodes[0].calls.umid).to.equal(undefined);
+    });
+
+    it("asks another upstream when yes votes reach consensus only with those that do not verify", async () => {
+      for (const unverified of [{ vote: true, sig: "AAAA" }, { vote: true }]) {
+        const { item, umid } = failedItem(2, 0);
+        item.nodes[nodes[2].ref] = unverified;
+        const other = new FakeUpstream("sn2");
+        other.umids.set(umid, umidDocFor(umid));
+        supernodes = [supernodes[0], other];
+        const out = await processor.apply(item, from());
+        expect(out.action).to.equal("dropped");
+        expect(out.reasons.join()).to.contain("shows it committed");
+        expect(executions).to.have.length(0);
+      }
     });
 
     it("judges a self-contradicting failed item normally when another upstream has no commit", async () => {

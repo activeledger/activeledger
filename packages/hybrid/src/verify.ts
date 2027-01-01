@@ -146,6 +146,16 @@ export function reaches(yes: number, reachedPercent: number, networkSize: number
   return (yes / networkSize) * 100 >= reachedPercent;
 }
 
+/** Known nodes an item says voted yes, one per key, whether or not the signature verifies */
+export function claimedYes(item: IFeedItem, keys: NodeKeys): number {
+  const yes = new Set<string>();
+  for (const ref of Object.keys(item.nodes)) {
+    const key = keys.get(ref);
+    if (key && item.nodes[ref]?.vote === true) yes.add(keyId(key));
+  }
+  return yes.size;
+}
+
 /** The tally of valid signed votes */
 export function tally(
   item: IFeedItem,
@@ -297,10 +307,11 @@ export interface FeedItemCheck {
 }
 
 /**
- * Step 1 of processing a feed item. Any signature present on a vote from a
- * known node must verify. A committed item also needs its valid yes votes to
- * reach consensus, and a valid attestation that matches the item and the
- * `:umid` doc. A failed item needs at least one valid signed vote.
+ * Step 1 of processing a feed item. Only votes whose signature verifies count.
+ * One that does not is no reason to refuse the item. A committed item needs
+ * its valid yes votes to reach consensus, and a valid attestation that matches
+ * the item and the `:umid` doc. A failed item needs at least one valid signed
+ * vote.
  */
 export function verifyFeedItem(item: IFeedItem, ctx: VerifyContext): FeedItemCheck {
   const reasons: string[] = [];
@@ -325,18 +336,19 @@ export function verifyFeedItem(item: IFeedItem, ctx: VerifyContext): FeedItemChe
   if (reasons.length) return out(false);
 
   const votes = verifyVotes(item, ctx.keys);
-  for (const ref of votes.invalid) reasons.push(`invalid vote signature from ${ref}`);
+  const invalid = votes.invalid.map((ref) => `invalid vote signature from ${ref}`);
   const yes = votes.valid.filter((v) => v.vote).length;
   const no = votes.valid.length - yes;
 
   if (item.outcome === "failed") {
-    if (!votes.valid.length) reasons.push("no valid signed vote");
+    if (!votes.valid.length) reasons.push("no valid signed vote", ...invalid);
     return out(false, yes, no);
   }
 
   if (!reaches(yes, ctx.reachedPercent, ctx.networkSize)) {
     reasons.push(
-      `tally ${yes}/${ctx.networkSize} below consensus ${ctx.reachedPercent}%`
+      `tally ${yes}/${ctx.networkSize} below consensus ${ctx.reachedPercent}%`,
+      ...invalid
     );
   }
 
