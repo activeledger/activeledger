@@ -19,6 +19,8 @@
   consensus.
 
 ### Fixed
+- **A node replaces a worker process, and reloads its workers' configuration, while other nodes are down.** Its workers
+  are sent plain values about its neighbours, with either value of `ipcSerialization`.
 - **The dashboard's approval dialog keeps its title, status, errors and buttons in view on a phone.** Only its details
   scroll.
 - **The dashboard's messages appear where they are seen**: a new invite code, the results of changes to owners, nodes and

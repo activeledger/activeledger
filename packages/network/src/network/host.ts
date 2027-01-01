@@ -56,7 +56,7 @@ import {
   warnAdminTokenNeeded,
 } from "./hybridAdmin";
 import { STOREVIEW_PREFIX, StoreView, StoreViewLive, storeEventStream } from "./storeview";
-import { Neighbour } from "./neighbour";
+import { Neighbour, WorkerNeighbour } from "./neighbour";
 import { ActiveInterfaces } from "./utils";
 import { Endpoints, Maintain } from "./index";
 import { Locker } from "./locker";
@@ -268,10 +268,8 @@ interface setup {
   data: {
     self: string;
     reference: string;
-    right: Neighbour;
-    neighbourhood: {
-      [reference: string]: Neighbour;
-    };
+    right: WorkerNeighbour;
+    neighbourhood: { [reference: string]: { graceStop: boolean } };
     pubPem: string;
     privPem: any;
     db: any;
@@ -2251,22 +2249,29 @@ export class Host extends Home {
   }
 
   /**
+   * What a worker is told of the network: its right neighbour, and which nodes
+   * are in the neighbourhood (one removed by a reload stays, with graceStop set)
+   */
+  private networkForWorker(): Pick<setup["data"], "reference" | "right" | "neighbourhood"> {
+    const neighbourhood: setup["data"]["neighbourhood"] = {};
+    for (const [reference, { graceStop }] of Object.entries(this.neighbourhood.get())) {
+      neighbourhood[reference] = { graceStop };
+    }
+    return { reference: Home.reference, right: Home.right.forWorker(), neighbourhood };
+  }
+
+  /**
    * Retuns latest setup for a subprocess
    *
    * @private
    * @returns {setup}
    */
   private getLatestSetup(): setup {
-    // Temp fix to circular problem on crash?
-    // Problem with this is it assume right may not have changed
-    // everythiung else should be static!
     return {
       type: "setup",
       data: {
         self: Home.host,
-        reference: Home.reference,
-        right: Home.right,
-        neighbourhood: this.neighbourhood.get(),
+        ...this.networkForWorker(),
         pubPem: Home.publicPem,
         privPem: Home.identity.pem,
         db: ActiveOptions.get<any>("db", {}),
@@ -2702,11 +2707,7 @@ export class Host extends Home {
         // Now to make sure all other processors reload
         const reloadMsg = {
           type: "reload",
-          data: {
-            reference: Home.reference,
-            right: Home.right,
-            neighbourhood: this.neighbourhood.get(),
-          },
+          data: this.networkForWorker(),
         };
         this.processors.forEach((processor) => {
           processor.send(reloadMsg);

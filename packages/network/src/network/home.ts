@@ -433,14 +433,7 @@ export class Home extends Neighbour {
       const hkMsg = {
         type: "hk",
         data: {
-          right: {
-            host: Home.right.host,
-            port: Home.right.port,
-            reference: Home.right.reference,
-            isHome: Home.right.isHome,
-            graceStop: Home.right.graceStop,
-            identity: Home.right.identity
-          },
+          right: Home.right.forWorker(),
         },
       };
       this.processors.forEach((processor) => {

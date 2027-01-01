@@ -1676,18 +1676,19 @@ describe("Host lock queue, release and broadcast (Activeledger)", () => {
       const realIdentity = Home.identity;
       const realPub = Home.publicPem;
       Home.host = "10.0.0.1:5260";
-      Home.right = { reference: "r" } as any;
+      const plain = { host: "10.0.0.2", port: 5260, reference: "r" };
+      Home.right = { forWorker: () => plain } as any;
       Home.identity = { pem: "PRIVATE" } as any;
       Home.publicPem = "PUBLIC";
-      const hood = { a: 1 };
+      const hood = { a: { graceStop: false, host: "10.0.0.2" }, b: { graceStop: true, host: "10.0.0.3" } };
       const host = makeHost({ neighbourhood: { get: () => hood } });
       try {
         const setup = host.getLatestSetup();
         expect(setup.type).to.equal("setup");
         expect(setup.data.self).to.equal("10.0.0.1:5260");
         expect(setup.data.reference).to.equal("me");
-        expect(setup.data.right).to.equal(Home.right);
-        expect(setup.data.neighbourhood).to.equal(hood);
+        expect(setup.data.right).to.equal(plain);
+        expect(setup.data.neighbourhood).to.deep.equal({ a: { graceStop: false }, b: { graceStop: true } });
         expect(setup.data.pubPem).to.equal("PUBLIC");
         expect(setup.data.privPem).to.equal("PRIVATE");
       } finally {

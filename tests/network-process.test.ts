@@ -2,6 +2,8 @@ import { expect } from "chai";
 import "mocha";
 import * as crypto from "crypto";
 import * as path from "path";
+import * as v8 from "v8";
+import { ActiveCrypto } from "@activeledger/activecrypto";
 import { ActiveOptions } from "@activeledger/activeoptions";
 import { ActiveLogger } from "@activeledger/activelogger";
 import { ActiveProtocol } from "@activeledger/activeprotocol";
@@ -9,6 +11,8 @@ import { VirtualMachine } from "../packages/protocol/src/protocol/vm";
 import { StreamUpdater } from "../packages/protocol/src/protocol/streamUpdater";
 import { Home } from "../packages/network/src/network/home";
 import { Host } from "../packages/network/src/network/host";
+import { Neighbour } from "../packages/network/src/network/neighbour";
+import { P2PClient } from "../packages/network/src/network/p2pClient";
 import { TransactionId } from "../packages/crypto/src/crypto/txid";
 
 // The worker Processor lives in a module that starts itself on import: it
@@ -509,6 +513,103 @@ describe("Network worker Processor (process.ts)", () => {
       expect(Home.reference).to.equal("self-ref");
     });
   });
+
+  // What the host really sends, encoded as it is between the processes, for
+  // each of the two values of ipcSerialization
+  for (const [encoding, wire] of [
+    ["json", (m: any) => JSON.parse(JSON.stringify(m))],
+    ["advanced", (m: any) => v8.deserialize(v8.serialize(m))],
+  ] as [string, (m: any) => any][]) {
+    describe(`the host's messages about its neighbours (${encoding})`, () => {
+      const keys = crypto.generateKeyPairSync("rsa", {
+        modulusLength: 2048,
+        privateKeyEncoding: { type: "pkcs8", format: "pem" },
+        publicKeyEncoding: { type: "spki", format: "pem" },
+      });
+      const signature = crypto.sign("sha256", Buffer.from("data"), keys.privateKey).toString("base64");
+      const real = { identity: Home.identity, publicPem: Home.publicPem };
+      let reconnects: NodeJS.Timeout[];
+      let host: any;
+      let right: Neighbour;
+      let removed: Neighbour;
+      let toWorker: any[];
+
+      /** A neighbour that is down: its connection is waiting to be tried again */
+      const down = (address: string) => {
+        const neighbour = new Neighbour(address, 5260, true, new ActiveCrypto.KeyPair("rsa", keys.publicKey));
+        const client: any = new P2PClient(address, 5261);
+        client.reconnectTimer = originals.setTimeout.call(global, () => undefined, 60_000);
+        reconnects.push(client.reconnectTimer);
+        neighbour.p2pClient = client;
+        // Used already, so its key is held parsed
+        expect(neighbour.verifySignature(signature, "data")).to.equal(true);
+        return neighbour;
+      };
+
+      beforeEach(() => {
+        reconnects = [];
+        toWorker = [];
+        right = down("10.3.0.1");
+        removed = down("10.3.0.2");
+        removed.graceStop = true;
+        Home.right = right;
+        Home.identity = new ActiveCrypto.KeyPair("rsa", keys.privateKey);
+        Home.publicPem = keys.publicKey;
+        const hood = { [right.reference]: right, [removed.reference]: removed };
+        const processor = { send: (m: any) => toWorker.push(wire(m)) };
+        host = Object.create(Host.prototype);
+        Object.assign(host, {
+          neighbourhood: { get: (ref?: string) => (ref ? hood[ref] : hood) },
+          processors: [processor],
+          standbyProcess: processor,
+        });
+      });
+
+      afterEach(() => {
+        reconnects.forEach((timer) => clearTimeout(timer));
+        Home.identity = real.identity;
+        Home.publicPem = real.publicPem;
+        (ActiveProtocol.Process as any).members = undefined;
+      });
+
+      const applied = () => {
+        expect(Home.right).to.not.equal(right);
+        expect(Home.right.reference).to.equal(right.reference);
+        expect(Home.right.isHome).to.equal(true);
+        expect(Home.right.verifySignature(signature, "data")).to.equal(true);
+      };
+      const members = () => [...(ActiveProtocol.Process as any).members];
+
+      it("sets a worker up while a neighbour is down", async () => {
+        const setup = wire(host.getLatestSetup());
+        ActiveOptions.extendConfig = () => Promise.resolve({});
+        handler(setup);
+        await new Promise((r) => setImmediate(r));
+        expect(lastSent("ready")).to.not.equal(undefined);
+        applied();
+        expect(members()).to.deep.equal([right.reference]);
+      });
+
+      it("reloads the workers while a neighbour is down", async () => {
+        ActiveOptions.extendConfig = () => Promise.resolve({});
+        host.reload();
+        await new Promise((r) => setImmediate(r));
+        expect(toWorker.map((m) => m.type)).to.deep.equal(["reload", "reload"]);
+        ActiveOptions.extendConfig = () => Promise.resolve({ neighbourhood: true });
+        handler(toWorker[0]);
+        await new Promise((r) => setImmediate(r));
+        applied();
+        expect(members()).to.deep.equal([right.reference]);
+      });
+
+      it("tells the workers of a new right neighbour", () => {
+        host.setRight(right.reference);
+        expect(toWorker.map((m) => m.type)).to.deep.equal(["hk", "hk"]);
+        handler(toWorker[0]);
+        applied();
+      });
+    });
+  }
 
   // What the Processor has cached for a contract is only visible through what
   // it hands the next protocol it starts for that contract

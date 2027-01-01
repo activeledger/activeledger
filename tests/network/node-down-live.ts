@@ -5,6 +5,8 @@
  *    `Bad Neighbour Payload`;
  *  - one node down: ordinary transactions commit, and one the contract votes
  *    against is answered, and its stream free, without waiting for that node;
+ *  - one node down, and a worker process of another ends, then its standby one:
+ *    each is replaced, and that node stays up and commits on all its workers;
  *  - two down: a transaction under way is answered with a failure soon after
  *    `tooFewNodesSeconds`, and later ones at once, all but one in each such
  *    period, saying they were not sent;
@@ -18,6 +20,8 @@
  *   npm run test:network:node-down -- <directory>   with the nodes of another built checkout
  */
 import { hotTransaction, isCommitted, reasonOf, setupWorkload, sleep, withNetwork } from "../stress/lib/workload";
+import * as fs from "fs";
+import { collectDescendantPids } from "./harness";
 import { requestJson, storageGet } from "./http";
 
 const NODES = 4;
@@ -113,6 +117,33 @@ withNetwork(
     for (let i = 0; i < 15; i++) ordinary.push(await send(OWN[i % OWN.length], i % 3));
     const failed = ordinary.filter((a) => !a.committed);
     check(!failed.length, `${ordinary.length - failed.length} of ${ordinary.length} ordinary transactions commit, the slowest in ${seconds(Math.max(...ordinary.map((a) => a.ms)))}${failed.length ? `: ${failed[0].why}` : ""}`);
+
+    console.log("\none node down, and worker processes of another end");
+    const main = nodes[0].child;
+    /** The worker processes of node 0 in the order they were started: the standby one is last */
+    const workers = () =>
+      collectDescendantPids(main.pid!).filter((pid) => {
+        try {
+          return fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").includes("network/process");
+        } catch {
+          return false;
+        }
+      });
+    const count = workers().length;
+    for (const [which, index] of [["a worker", 0], ["the standby worker", -1]] as [string, number][]) {
+      const ended = workers().at(index);
+      if (ended) process.kill(ended, "SIGKILL");
+      // It is replaced a second later, and the new one set up a second after that
+      await sleep(5_000);
+      const replaced = workers();
+      check(!!ended && main.exitCode === null, `${which} ends: the node stays up${main.exitCode === null ? "" : ` (it exited with code ${main.exitCode})`}`);
+      check(replaced.length === count && !replaced.includes(ended!), `  and has ${count} worker processes again${replaced.length === count ? "" : ` (${replaced.length})`}`);
+      // Each worker in turn is given a transaction
+      const after = [];
+      for (let i = 0; i < count * 2; i++) after.push(await send(OWN[i % OWN.length], 0));
+      const not = after.filter((a) => !a.committed);
+      check(!not.length, `  and ${after.length - not.length} of ${after.length} transactions sent to it commit${not.length ? `: ${not[0].why}` : ""}`);
+    }
 
     console.log("\ntwo nodes down");
     const level = await apart(OWN, [0, 1]);

@@ -72,6 +72,16 @@ export type NeighbourState =
   | "booting"
   | "refused";
 
+/** See Neighbour.forWorker() */
+export interface WorkerNeighbour {
+  host: string;
+  port: number;
+  reference: string;
+  isHome: boolean;
+  graceStop: boolean;
+  identity?: { type: string; pem?: string };
+}
+
 export class Neighbour implements ActiveDefinitions.INeighbourBase {
   /** See knock(). Profiling affordance, read once at startup. */
   public static simulatedRttMs: number = Number(
@@ -256,6 +266,22 @@ export class Neighbour implements ActiveDefinitions.INeighbourBase {
     return {
       host: this.host,
       port: this.port,
+    };
+  }
+
+  /**
+   * What a worker process is told of this neighbour: plain values, as a live
+   * neighbour also holds its connection, timers and parsed keys, which are not
+   * for sending to another process.
+   */
+  public forWorker(): WorkerNeighbour {
+    return {
+      host: this.host,
+      port: this.port,
+      reference: this.reference,
+      isHome: this.isHome,
+      graceStop: this.graceStop,
+      identity: this.identity && { type: this.identity["type"], pem: this.identity.pem },
     };
   }
 
