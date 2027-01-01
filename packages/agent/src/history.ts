@@ -21,6 +21,8 @@
  * SOFTWARE.
  */
 
+import * as fs from "fs";
+import * as path from "path";
 import { Collectors } from "./collect";
 import { readPlainFile, writePlainFile } from "./safefile";
 
@@ -33,6 +35,8 @@ const SETTLE_MS = 15000;
 const KEEP_MINUTES = 24 * 60 + 2;
 /** The minutes the node counts transactions for (see TxCounters in the network package), besides the one running */
 const NODE_MINUTES = 59;
+/** Readings of later times than now are kept for this many more: at a start the clock may be behind until the network sets it */
+const CLOCK_SETTLES = 60;
 /** The file is written every this many readings, and when the agent stops */
 const SAVE_EVERY = 5;
 
@@ -61,7 +65,7 @@ const COMBINE: Partial<Record<HistoryField, (a: number, b: number) => number>> =
 export interface HistoryView {
   /** Minutes one point covers */
   stepMinutes: number;
-  /** The start of the first point and the end of the last (ms) */
+  /** The start of the first point and the end of the last minute read (ms): the last point of 24 hours may not be over */
   from: number;
   to: number;
   points: number;
@@ -88,6 +92,9 @@ export class History {
   private timer?: NodeJS.Timeout;
   private stopped = false;
   private unsaved = 0;
+  private readings = 0;
+  /** The minutes this agent took a reading after */
+  private taken = new Set<number>();
   private saveFailed = false;
   /** The minute this agent started in: counts are not filled in for earlier ones, though the node may have them */
   private startMinute: number;
@@ -99,6 +106,7 @@ export class History {
   /** Reads the file and takes a reading after every minute from now on */
   public start(): void {
     this.startMinute = Math.floor(this.now() / MINUTE);
+    this.clean();
     this.load();
     this.schedule();
   }
@@ -122,11 +130,13 @@ export class History {
   /** Takes the reading of the minute that ended last */
   public async sample(): Promise<void> {
     const minute = Math.floor(this.now() / MINUTE) - 1;
-    const [status, store, host] = await Promise.all([
-      this.collect.node.get().catch(() => null),
-      this.collect.store.get().catch(() => null),
-      this.collect.resources().catch(() => null),
-    ]);
+    // The clock may have been set back since the start
+    this.startMinute = Math.min(this.startMinute, minute);
+    this.taken.add(minute);
+    this.readings++;
+    // The store can take long to answer: the rest of the reading does not wait for it
+    const sizes = this.collect.store.get().catch(() => null);
+    const [status, host] = await Promise.all([this.collect.node.get().catch(() => null), this.collect.resources().catch(() => null)]);
     if (this.stopped) return;
     const row = this.row(minute);
     if (host) {
@@ -146,20 +156,23 @@ export class History {
       row.needed = value(status.quorum?.needed);
       row.configured = value(status.quorum?.configured);
       this.countTransactions(status, minute);
-      // The store's sizes are cached for minutes, so they are not taken for a node that does not answer.
-      // A total without one of the databases would show as a fall; the store view gives 0 for a size it does not know
-      const sizes = store?.databases.map((d) => d.dataSize || null) ?? [];
-      if (sizes.length && !sizes.includes(null)) row.db = value(sizes.reduce((a: number, b) => a + (b ?? 0), 0));
     }
     this.trim();
     if (++this.unsaved >= SAVE_EVERY) this.save();
+    // The store's sizes are cached for minutes, so they are not taken for a node that does not answer.
+    // A total without one of the databases would show as a fall; the store view gives 0 for a size it does not know
+    const read = status && (await sizes)?.databases.map((d) => d.dataSize || null);
+    if (!read?.length || read.includes(null) || this.stopped) return;
+    row.db = value(read.reduce((a: number, b: number | null) => a + (b ?? 0), 0));
+    this.unsaved ||= 1;
   }
 
   /**
    * Each minute's counts from the node's own list, which leaves out minutes
-   * without any: those are 0 only when the node was up for the whole minute.
-   * Goes back over the minutes this agent has run, so one status read that
-   * failed does not lose the counts the node still has.
+   * without any: those are 0 only when the node was up for the whole minute
+   * and this agent took a reading after it. Goes back over the minutes this
+   * agent has run, so one status read that failed does not lose the counts
+   * the node still has.
    */
   private countTransactions(status: any, minute: number): void {
     const t = status.transactions;
@@ -171,6 +184,7 @@ export class History {
       const at = listed.get(m);
       // Before the node started, or the minute it started in, which is not whole; without an uptime only what is listed is known
       if (uptime === null ? !at : m * MINUTE < nodeStart) continue;
+      if (!at && !this.taken.has(m)) continue;
       const row = this.row(m);
       for (const f of ["committed", "refused", "missed"] as const) {
         // A count this version of the node does not have is missing from its totals too
@@ -185,10 +199,23 @@ export class History {
     return row;
   }
 
-  /** Drops what is older than is kept, and what a clock set back left in the future */
+  /** Drops what is older than is kept, and, once the clock has had time to be set, what is later than now */
   private trim(): void {
     const current = Math.floor(this.now() / MINUTE);
-    for (const m of this.rows.keys()) if (m > current || m <= current - KEEP_MINUTES) this.rows.delete(m);
+    const kept = (m: number) => m > current - KEEP_MINUTES && (m <= current || this.readings < CLOCK_SETTLES);
+    for (const m of this.rows.keys()) if (!kept(m)) this.rows.delete(m);
+    for (const m of this.taken) if (!kept(m)) this.taken.delete(m);
+  }
+
+  /** Removes what a write that was cut off left beside the file */
+  private clean(): void {
+    const dir = path.dirname(this.file);
+    const name = path.basename(this.file);
+    try {
+      for (const f of fs.readdirSync(dir)) if (f.startsWith(`${name}.`) && /^[0-9a-f]{16}\.tmp$/.test(f.slice(name.length + 1))) fs.rmSync(path.join(dir, f), { force: true });
+    } catch {
+      // Tried again at the next start
+    }
   }
 
   /** A missing file is a new agent; one that cannot be used is said once and replaced at the next write */
@@ -226,26 +253,29 @@ export class History {
     }
   }
 
-  /** The last hour by the minute, or the last 24 hours in points of 15 minutes, both up to the last minute read */
+  /** The last hour by the minute, or the last 24 hours in points of 15 minutes from each quarter of an hour, both up to the last minute read */
   public view(hours: 1 | 24): HistoryView {
     const stepMinutes = hours === 24 ? 15 : 1;
     const points = (hours * 60) / stepMinutes;
     const last = Math.floor((this.now() - SETTLE_MS) / MINUTE) - 1;
-    const first = last - hours * 60 + 1;
+    const first = (Math.floor(last / stepMinutes) - points + 1) * stepMinutes;
     const series = Object.fromEntries(HISTORY_FIELDS.map((f) => [f, new Array(points).fill(null)])) as HistoryView["series"];
     const partial: HistoryView["partial"] = {};
     for (const f of HISTORY_FIELDS) {
       const combine = COMBINE[f] ?? ((_a: number, b: number) => b);
       for (let i = 0; i < points; i++) {
         let read = 0;
-        for (let m = first + i * stepMinutes; m < first + (i + 1) * stepMinutes; m++) {
+        const from = first + i * stepMinutes;
+        // The last point may not be over
+        const to = Math.min(last, from + stepMinutes - 1);
+        for (let m = from; m <= to; m++) {
           const v = this.rows.get(m)?.[f] ?? null;
           if (v === null) continue;
           const held = series[f][i];
           series[f][i] = held === null ? v : combine(held, v);
           read++;
         }
-        if (read && read < stepMinutes) (partial[f] ??= []).push(i);
+        if (read && read <= to - from) (partial[f] ??= []).push(i);
       }
     }
     return { stepMinutes, from: first * MINUTE, to: (last + 1) * MINUTE, points, latest: this.rows.get(last) ?? emptyRow(), series, partial };

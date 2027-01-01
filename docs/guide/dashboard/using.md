@@ -24,7 +24,7 @@ The first tab. It refreshes itself every 30 seconds while the page is visible, a
 | Store | For each of the node's databases, its size and, when the store reports one, its document count. The embedded store does not report a count, so it shows as unknown |
 | Logs | Counts by level and error code, mentions of SPI and catch-up, never the text of a line |
 
-Memory, disk and restarts are read from the machine, never from the node.
+Memory, disk and restarts are read from the machine, never from the node. *From the release after 5.25.0* the memory the node uses includes its worker processes.
 
 How fresh a number is shows with it. Each answer carries the time it was made, and cached ones say when the data was read. The node's status is cached for 5 seconds, so many viewers do not load the node more. A node whose status cannot be read, or whose last good read is over 15 seconds old, shows as down.
 
@@ -53,12 +53,12 @@ A transaction is counted once, when its result on this node is known. For an `$i
 | Nodes home | How many nodes were home, with a line at the number consensus needs |
 | Database size | The node's databases together |
 | CPU load | The machine's 1 minute load, with a line at its number of CPUs. Above the line, work waits for a CPU |
-| Memory | The memory of the node's main process, the store and restore. The node's worker processes are not counted |
+| Memory | The memory of the node with its worker processes, the store and restore. Memory the processes share is counted in each, so the figure is higher than what they take together. Linux only |
 | Disk free | On the disk that holds the node's folder |
 
 - **One reading a minute.** The agent takes it whether or not anyone is signed in, and keeps 24 hours. A new agent has nothing to show for the time before it started.
 - **Gaps are gaps.** A shaded part marked **No reading** means that nothing was read: the agent or the node was down, or the node does not give that number. It is never shown as 0.
-- **24 hours** joins 15 minutes to a point: the total for transactions, the highest for in flight, load and memory, and the lowest for nodes home and free disk. A mark at the foot of a graph means that part of those 15 minutes was not read.
+- **24 hours** joins 15 minutes to a point, and the last point is not over yet: the total for transactions, the highest for in flight, load and memory, and the lowest for nodes home and free disk. A mark at the foot of a graph means that part of those 15 minutes, or one of the lines, was not read.
 - Move the pointer over a graph, or touch it, for the values at that time. **The readings as a table**, under the graphs, has all of them.
 
 Every owner can see the graphs: they hold numbers only, the same ones Status shows.

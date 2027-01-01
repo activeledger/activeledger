@@ -282,7 +282,7 @@ const render = (d) => {
     ["Role", d.role?.known ? `${d.role.supernode ? "Supernode" : "Node"}, hybrids ${d.role.hybrid ? "on" : "off"}` : "No public config"],
     ["Uptime", duration(s.uptimeSeconds)],
     ["Pending", t.pending === undefined || t.pending === null ? "–" : `${t.pending} transactions in flight on this node`],
-    ["Memory available", `${bytes(memAvail)}, the node uses ${bytes(r.rss?.node)}`],
+    ["Memory available", `${bytes(memAvail)}, the node and its workers use ${bytes(r.rss?.node)}`],
     ["Load", r.load ? `${r.load[0]}${r.cpus ? ` on ${r.cpus} CPUs` : ""}` : "–"],
     ["Restarts", r.restarts ? `${r.restarts.all}, ${r.restarts.auto} automatic` : "No stats file", r.restarts?.auto ? "warn" : ""],
   ]);

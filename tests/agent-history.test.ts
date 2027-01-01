@@ -7,12 +7,13 @@ import * as path from "path";
 import { ActiveCrypto } from "../packages/crypto/src";
 import { AGENT_DEFAULTS, HostAccess } from "../packages/agent/src/config";
 import { addOwner } from "../packages/agent/src/auth";
+import { Cached, treeMemory } from "../packages/agent/src/collect";
 import { HISTORY_FIELDS, History } from "../packages/agent/src/history";
 import { AgentServer, HISTORY_FILE } from "../packages/agent/src/server";
 
 const MIN = 60000;
 /** 7 s past a whole minute, as the agent reads */
-const T0 = 29_900_000 * MIN + 7000;
+const T0 = 29_900_010 * MIN + 7000;
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "agent-history-"));
 
 const host = (over: any = {}) => ({ load: [1.5, 1, 1], cpus: 8, memory: { totalBytes: 16e9, freeBytes: 1, availableBytes: 1 }, disk: { freeBytes: 40e9, totalBytes: 100e9 }, rss: { node: 600, store: 300, restore: null }, restarts: null, uptimeSeconds: 1, ...over });
@@ -32,10 +33,11 @@ const make = (file = path.join(tmp(), HISTORY_FILE)) => {
     status: undefined as any,
     host: host() as any,
     store: { reachable: true, databases: [{ name: "a", dataSize: 100 }, { name: "b", dataSize: 50 }] } as any,
+    slow: undefined as any,
     history: undefined as unknown as History,
     open: () => {
       const get = (v: () => any) => ({ get: async () => { const x = v(); if (!x) throw new Error("down"); return x; } });
-      w.history = new History(file, { node: get(() => w.status), store: get(() => w.store), resources: async () => { if (!w.host) throw new Error("no"); return w.host; } } as any, () => w.now);
+      w.history = new History(file, { node: get(() => w.status), store: { get: async () => w.slow ?? w.store }, resources: async () => { if (!w.host) throw new Error("no"); return w.host; } } as any, () => w.now);
       w.history.start();
     },
     /** Goes on by a minute and takes its reading */
@@ -131,6 +133,12 @@ describe("Node agent, readings for the graphs", () => {
     expect(v.partial.home).to.deep.equal([95]);
     expect(v.partial.load).to.equal(undefined);
     expect(v.latest.load).to.equal(1);
+    expect(v.from % (15 * MIN)).to.equal(0);
+    // The next quarter of an hour begins: its point is so far, not read in part, and the ones before stay as they were
+    await w.minute();
+    const next = w.day();
+    expect([next.to, next.from]).to.deep.equal([v.to + MIN, v.from + 15 * MIN]);
+    expect([next.series.load[95], next.series.load[94], next.partial.load]).to.deep.equal([1, 6, undefined]);
   });
 
   it("keeps 24 hours in one small file only the agent's user can read, over a restart, with a gap for the time between", async () => {
@@ -166,7 +174,7 @@ describe("Node agent, readings for the graphs", () => {
     expect(w.day().series.load.filter((x) => x !== null)).to.deep.equal([1]);
     await w.minute();
     w.history.stop();
-    expect(JSON.parse(fs.readFileSync(w.file, "utf8")).rows).to.have.length(4);
+    expect(JSON.parse(fs.readFileSync(w.file, "utf8")).rows).to.have.length(5);
     // A link is not read, and is replaced, not written through
     const elsewhere = path.join(tmp(), "other");
     fs.writeFileSync(elsewhere, "kept");
@@ -179,12 +187,118 @@ describe("Node agent, readings for the graphs", () => {
     expect(fs.lstatSync(w.file).isFile()).to.equal(true);
   });
 
+  it("keeps the readings when the clock is behind at the start, and drops what stays in the future", async () => {
+    const w = make();
+    for (let i = 0; i < 5; i++) await w.minute();
+    w.history.stop();
+    const right = w.now;
+    w.now -= 300 * 24 * 60 * MIN;
+    w.open();
+    await w.minute();
+    // The network sets the clock
+    w.now = right + 2 * MIN;
+    await w.minute();
+    expect(w.hour().series.load.filter((x) => x !== null)).to.have.length(6);
+    w.history.stop();
+    w.now -= 300 * 24 * 60 * MIN;
+    w.open();
+    for (let i = 0; i < 60; i++) await w.minute();
+    w.history.stop();
+    expect(JSON.parse(fs.readFileSync(w.file, "utf8")).rows).to.have.length(60);
+  });
+
+  it("goes on counting when the clock is set back while it runs", async () => {
+    const w = make();
+    await w.minute();
+    w.now -= 120 * MIN;
+    for (let i = 0; i < 3; i++) await w.minute(status(w.now + MIN, { 1: { committed: 4 } }));
+    expect(w.hour().series.committed.slice(-4)).to.deep.equal([null, 4, 4, 4]);
+  });
+
+  it("does not call a minute without a reading 0, though the node was up", async () => {
+    const w = make();
+    await w.minute();
+    w.now += 3 * MIN;
+    await w.minute(status(w.now + MIN, { 1: { committed: 1 }, 3: { committed: 8 } }));
+    expect(w.hour().series.committed.slice(-5)).to.deep.equal([0, null, 8, null, 1]);
+  });
+
+  it("does not hold back the minute's other values for a store that is slow to answer", async () => {
+    const w = make();
+    let answer: any;
+    w.now += MIN;
+    w.status = status(w.now, { 1: { committed: 2 } });
+    const store = w.store;
+    w.slow = new Promise((r) => (answer = () => r(store)));
+    const reading = w.history.sample();
+    await new Promise((r) => setTimeout(r, 5));
+    let { latest } = w.hour();
+    expect([latest.committed, latest.load, latest.home, latest.db]).to.deep.equal([2, 1.5, 4, null]);
+    answer();
+    await reading;
+    ({ latest } = w.hour());
+    expect(latest.db).to.equal(150);
+    w.history.stop();
+    expect(JSON.parse(fs.readFileSync(w.file, "utf8")).rows[0]).to.include(150);
+  });
+
+  it("removes what a write that was cut off left, and nothing else", () => {
+    const file = path.join(tmp(), HISTORY_FILE);
+    const dir = path.dirname(file);
+    for (const f of [`${HISTORY_FILE}.0123456789abcdef.tmp`, `${HISTORY_FILE}.old`, "passkeys.json.0123456789abcdef.tmp"]) fs.writeFileSync(path.join(dir, f), "x");
+    make(file);
+    expect(fs.readdirSync(dir).sort()).to.deep.equal([`${HISTORY_FILE}.old`, "passkeys.json.0123456789abcdef.tmp"]);
+  });
+
   it("goes on when the file cannot be written, and says so once", async () => {
     const w = make(path.join(tmp(), "not-there", HISTORY_FILE));
     for (let i = 0; i < 8; i++) await w.minute();
     w.history.stop();
     expect(said).to.have.length(1);
     expect(w.hour().latest.pending).to.equal(3);
+  });
+
+  describe("the memory of a process and those under it", () => {
+    /** A /proc with these processes: [pid, parent, KiB], KiB undefined for one that has ended but is still listed */
+    const proc = (list: Array<[number, number, number?]>) => {
+      const dir = tmp();
+      fs.mkdirSync(path.join(dir, "sys"));
+      for (const [pid, parent, kib] of list) {
+        fs.mkdirSync(path.join(dir, String(pid)));
+        fs.writeFileSync(path.join(dir, String(pid), "stat"), `${pid} (a) b (c) S ${parent} 1 1`);
+        fs.writeFileSync(path.join(dir, String(pid), "status"), `Name:\tx\n${kib === undefined ? "" : `VmRSS:\t  ${kib} kB\n`}`);
+      }
+      return dir;
+    };
+    const tree: Array<[number, number, number?]> = [[10, 1, 100], [11, 10, 20], [12, 10, 30], [13, 12, 5], [20, 10, 200], [21, 20, 7], [30, 10, 50], [99, 1, 9999], [14, 10]];
+
+    it("adds the workers, and keeps the store and restore the node started apart", () => {
+      expect(treeMemory([10, 20, 30], proc(tree))).to.deep.equal([155 * 1024, 207 * 1024, 50 * 1024]);
+      expect(treeMemory([10, undefined, 0], proc(tree))).to.deep.equal([412 * 1024, null, null]);
+    });
+
+    it("is unknown, not a part, when a process is gone or one of them cannot be read", () => {
+      expect(treeMemory([10, 77, 14], proc(tree))).to.deep.equal([412 * 1024, null, null]);
+      const dir = proc(tree);
+      // Read as a file, a folder fails otherwise than a process that ended
+      fs.rmSync(path.join(dir, "13", "status"));
+      fs.mkdirSync(path.join(dir, "13", "status"));
+      expect(treeMemory([10, 20, 30], dir)).to.deep.equal([null, 207 * 1024, 50 * 1024]);
+      fs.rmSync(path.join(dir, "99", "stat"));
+      fs.mkdirSync(path.join(dir, "99", "stat"));
+      expect(treeMemory([10, 20, 30], dir)).to.deep.equal([null, null, null]);
+      expect(treeMemory([10], path.join(dir, "not-there"))).to.deep.equal([null]);
+    });
+  });
+
+  it("reads a cached value again when the clock was set back", async () => {
+    let reads = 0;
+    const c = new Cached(5000, async () => ++reads);
+    await c.get(100_000);
+    await c.get(102_000);
+    expect(reads).to.equal(1);
+    expect(await c.get(50_000)).to.equal(2);
+    expect(await c.get(54_000)).to.equal(2);
   });
 
   describe("on the agent", () => {

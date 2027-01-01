@@ -11,6 +11,9 @@ const count = (n) => (n === null || n === undefined ? "–" : Math.round(n).toLo
 const decimal = (n) => (n === null || n === undefined ? "–" : n.toFixed(n < 10 ? 2 : 1));
 /** The sum of what was read; null when nothing was */
 const total = (values) => values.reduce((sum, v) => (v === null ? sum : (sum ?? 0) + v), null);
+const NOT_COUNTED = "Refused ones are not counted by this node's version";
+/** A node from before the count was added gives committed ones alone */
+const uncounted = (d) => total(d.series.refused) === null && total(d.series.committed) !== null;
 const span = (d) => (d.stepMinutes === 1 ? "in the last hour" : "in the last 24 hours");
 
 const TX = [{ field: "committed", label: "Committed", cls: "s1" }, { field: "refused", label: "Refused", cls: "s2" }, { field: "missed", label: "Missed", cls: "s4" }];
@@ -22,9 +25,13 @@ const CHARTS = {
   home: { title: "Nodes home", whole: true, series: [{ field: "home", label: "Home", cls: "s1" }], top: "configured", line: ["needed", () => "needed"], head: (d) => [`${count(d.latest.home)} of ${count(d.latest.configured)}`, `${count(d.latest.needed)} needed for consensus`] },
   db: { title: "Database size", unit: "bytes", series: [{ field: "db", label: "All databases", cls: "s1" }], head: (d) => [bytes(d.latest.db), "on this node"] },
   load: { title: "CPU load", series: [{ field: "load", label: "Load", cls: "s1" }], line: ["cpus", (n) => `${n} CPUs`], head: (d) => [decimal(d.latest.load), `1 minute load on ${count(d.latest.cpus)} CPUs`] },
-  memory: { title: "Memory", unit: "bytes", series: [{ field: "node", label: "Node", cls: "s1" }, { field: "store", label: "Store", cls: "s2" }, { field: "restore", label: "Restore", cls: "s3" }], head: (d) => [bytes(total([d.latest.node, d.latest.store, d.latest.restore])), `of ${bytes(d.latest.memory)}, without the node's worker processes`] },
+  memory: { title: "Memory", unit: "bytes", series: [{ field: "node", label: "Node", cls: "s1" }, { field: "store", label: "Store", cls: "s2" }, { field: "restore", label: "Restore", cls: "s3" }], head: (d) => {
+    // A process that has been seen and is not read now: the sum is without it
+    const without = known(CHARTS.memory, d).filter((s) => d.latest[s.field] === null).map((s) => s.label.toLowerCase());
+    return [bytes(total([d.latest.node, d.latest.store, d.latest.restore])), `of ${bytes(d.latest.memory)}${without.length ? `, ${without.join(" and ")} not read` : ""}. Worker processes included; memory they share is counted in each`];
+  } },
   disk: { title: "Disk free", unit: "bytes", series: [{ field: "diskFree", label: "Free", cls: "s1" }], top: "diskTotal", head: (d) => [bytes(d.latest.diskFree), `of ${bytes(d.latest.diskTotal)}`] },
-  transactions: { title: "Transactions", bars: true, wide: true, height: 140, whole: true, series: [TX[0], TX[1]], head: (d) => [count(d.latest.committed), `committed in the last minute; ${count(total(d.series.committed))} committed and ${count(total(d.series.refused))} refused ${span(d)}`] },
+  transactions: { title: "Transactions", bars: true, wide: true, height: 140, whole: true, series: [TX[0], TX[1]], head: (d) => [count(d.latest.committed), `committed in the last minute; ${count(total(d.series.committed))} committed ${uncounted(d) ? `${span(d)}. ${NOT_COUNTED}` : `and ${count(total(d.series.refused))} refused ${span(d)}`}`] },
 };
 /** Where each chart is shown, with the hours it covers; Status has the last hour only */
 const PLACES = {
@@ -59,13 +66,14 @@ const axis = (c, d) => {
 };
 /** The series that have any reading: one with none (no restore process, an older node) is left out */
 const known = (c, d) => c.series.filter((s) => d.series[s.field].some((v) => v !== null));
-/** The points nothing was read in, and those read in part, as [first, last, partly] */
+const inPart = (d, s, i) => d.series[s.field][i] === null || !!d.partial[s.field]?.includes(i);
+/** The points nothing was read in, and those read in part (in time, or without one of the series), as [first, last, partly] */
 const gaps = (c, d) => {
   const shown = known(c, d);
   const runs = [];
   for (let i = 0; i < d.points; i++) {
     const none = shown.every((s) => d.series[s.field][i] === null);
-    if (!none && !shown.some((s) => d.partial[s.field]?.includes(i))) continue;
+    if (!none && !shown.some((s) => inPart(d, s, i))) continue;
     const last = runs[runs.length - 1];
     if (last && last[1] === i - 1 && last[2] === !none) last[1] = i;
     else runs.push([i, i, !none]);
@@ -138,18 +146,22 @@ const chartWords = (c, d) => {
 const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 const pointTime = (d, i) => {
   const from = d.from + i * d.stepMinutes * 60000;
-  return d.stepMinutes === 1 ? clock(from) : `${clock(from)} to ${clock(from + d.stepMinutes * 60000)}`;
+  if (d.stepMinutes === 1) return clock(from);
+  const to = from + d.stepMinutes * 60000;
+  return `${new Date(from).toLocaleDateString([], { weekday: "short" })} ${clock(from)} to ${clock(Math.min(to, d.to))}${to > d.to ? ", so far" : ""}`;
 };
 const cardHtml = (id, c, d) => {
   const [now, note] = c.head(d);
   const shown = known(c, d);
   const gap = shown.length ? gaps(c, d) : [];
-  const keys = (c.series.length > 1 ? shown.map((s) => `<span class="key"><i class="${s.cls}"></i>${esc(s.label)}</span>`) : []).concat(gap.length ? `<span class="key"><i class="gap"></i>${gap.some((g) => !g[2]) ? "No reading" : "Read in part"}</span>` : []);
-  return `<section class="card pad graph${c.wide ? " wide" : ""}"><h3>${esc(c.title)}</h3><p class="now"><strong>${esc(now)}</strong> <span class="muted">${esc(note)}</span></p>${keys.length ? `<p class="legend">${keys.join("")}</p>` : ""}${shown.length ? `<div class="plot" data-chart="${esc(id)}"></div>` : `<p class="muted small">Nothing read ${span(d)}. A reading is taken each minute; an older node, or one set to give no details, leaves this empty.</p>`}</section>`;
+  const keys = (c.series.length > 1 ? shown.map((s) => `<span class="key"><i class="${s.cls}"></i>${esc(s.label)}</span>`) : []).concat([[false, "No reading"], [true, "Read in part"]].filter(([partly]) => gap.some((g) => g[2] === partly)).map(([, words]) => `<span class="key"><i class="gap"></i>${words}</span>`));
+  return `<section class="card pad graph${c.wide ? " wide" : ""}"><h3>${esc(c.title)}</h3><p class="now"><strong>${esc(now)}</strong> <span class="muted">${esc(note)}</span></p>${keys.length ? `<p class="legend">${keys.join("")}</p>` : ""}${shown.length ? `<div class="plot" data-chart="${esc(id)}"></div>` : id === "refused" && uncounted(d) ? `<p class="muted small">${NOT_COUNTED}.</p>` : `<p class="muted small">Nothing read ${span(d)}. A reading is taken each minute; an older node, or one set to give no details, leaves this empty.</p>`}</section>`;
 };
 
 /** Draws what is held for the view that is open; the charts take the width the page gives them */
 const graphsDraw = () => {
+  // Shown first: a hidden chart has no width to draw to
+  if (view === "status" && gr.data[1]) $("status-graphs-card").hidden = false;
   for (const [place, p] of Object.entries(PLACES)) {
     const d = gr.data[hoursOf(place)];
     if (p.view !== view || !d) continue;
@@ -160,7 +172,6 @@ const graphsDraw = () => {
     }
   }
   if (view === "graphs") graphsTable();
-  if (view === "status") $("status-graphs-card").hidden = !gr.data[1];
   if (gr.at) tipShow(gr.at.place, gr.at.chart, gr.at.i);
 };
 /** The table's columns after the time, as in its head in the page: the chart whose way of writing a value is used, and the reading */
@@ -183,8 +194,13 @@ const graphsRefresh = async () => {
   const ask = ++gr.asked;
   const r = await signedGet(`/o/history?hours=${hours}`).catch(() => ({ status: 0 }));
   if (session !== pageSession || ask !== gr.asked) return;
-  $("graphs-msg").hidden = r.status === 200;
-  if (r.status !== 200) return void ($("graphs-msg").textContent = "The readings cannot be read now.");
+  const held = gr.data[hours];
+  for (const id of ["graphs-msg", "status-graphs-msg"]) {
+    $(id).hidden = r.status === 200;
+    $(id).textContent = r.status === 200 ? "" : `The readings cannot be read now.${held ? ` Those shown end at ${clock(held.to)}.` : ""}`;
+  }
+  if (view === "status") $("status-graphs-card").hidden = false;
+  if (r.status !== 200) return;
   gr.data[hours] = r.body;
   graphsDraw();
 };
@@ -197,7 +213,7 @@ const graphsRange = (hours) => {
   gr.hours = hours;
   gr.at = null;
   for (const b of document.querySelectorAll("[data-hours]")) b.setAttribute("aria-pressed", String(Number(b.dataset.hours) === hours));
-  $("graphs-note").textContent = hours === 1 ? "One reading a minute, taken by the dashboard agent whether or not anyone is signed in, and kept for 24 hours." : "Each point is 15 minutes: the total for transactions, the highest for in flight, load and memory, and the lowest for nodes home and free disk.";
+  $("graphs-note").textContent = hours === 1 ? "One reading a minute, taken by the dashboard agent whether or not anyone is signed in, and kept for 24 hours." : "Each point is 15 minutes, and the last is not over yet: the total for transactions, the highest for in flight, load and memory, and the lowest for nodes home and free disk.";
 };
 $("graphs-range").addEventListener("click", (e) => {
   const b = e.target.closest("[data-hours]");
@@ -210,8 +226,8 @@ graphsRange(1);
 const graphsClear = () => {
   gr.data = {};
   gr.at = null;
-  for (const id of ["graphs-ledger", "graphs-host", "status-graphs", "graphs-rows", "graphs-msg"]) $(id).innerHTML = "";
-  $("status-graphs-card").hidden = $("graphs-msg").hidden = true;
+  for (const id of ["graphs-ledger", "graphs-host", "status-graphs", "graphs-rows", "graphs-msg", "status-graphs-msg"]) $(id).innerHTML = "";
+  $("status-graphs-card").hidden = $("graphs-msg").hidden = $("status-graphs-msg").hidden = true;
 };
 
 // ---- the line and the values under the pointer or finger
@@ -222,7 +238,8 @@ const tipHide = () => {
 };
 const tipHtml = (c, d, i) => {
   const rows = (c.tip || c.series).filter((s) => d.series[s.field].some((v) => v !== null)).map((s) => `<div>${c.series.length > 1 ? `<i class="${s.cls}"></i>` : ""}<strong>${esc(write(c, d.series[s.field][i]))}</strong> ${esc(s.label.toLowerCase())}</div>`);
-  const partly = c.series.some((s) => d.partial[s.field]?.includes(i));
+  const shown = known(c, d);
+  const partly = shown.some((s) => inPart(d, s, i)) && shown.some((s) => d.series[s.field][i] !== null);
   return `${rows.join("")}<div class="muted">${esc(pointTime(d, i))}${partly ? ", read in part" : ""}</div>`;
 };
 const tipShow = (place, chart, i) => {

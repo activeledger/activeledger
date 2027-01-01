@@ -59,10 +59,48 @@ describe("Dashboard graphs", () => {
   it("says a count the node does not give is unknown, and leaves out a series without any reading", () => {
     const { ctx } = load();
     const d = data(3, { committed: [1, 1, 1], node: [5, 5, 5], store: [6, 6, 6] });
-    expect(ctx.cardHtml("refused", ctx.CHARTS.refused, d)).to.include("<strong>–</strong>").and.include("Nothing read").and.not.include('class="plot"');
+    expect(ctx.cardHtml("refused", ctx.CHARTS.refused, d)).to.include("<strong>–</strong>").and.include("Refused ones are not counted by this node's version").and.not.include('class="plot"');
+    expect(ctx.cardHtml("transactions", ctx.CHARTS.transactions, d)).to.include("3 committed in the last hour. Refused ones are not counted by this node");
+    expect(ctx.cardHtml("refused", ctx.CHARTS.refused, data(3))).to.include("Nothing read");
     const memory = ctx.cardHtml("memory", ctx.CHARTS.memory, d);
     expect(memory).to.include("Node").and.include("Store").and.not.include("Restore").and.not.include("No reading");
     expect(ctx.tipHtml(ctx.CHARTS.committed, d, 1)).to.not.include("refused");
+  });
+
+  it("marks where one of several series was not read, and says which the figure is without", () => {
+    const { ctx } = load();
+    const d = data(3, { node: [5, 5, 5], store: [6, 6, null], memory: [100, 100, 100] });
+    expect(ctx.gaps(ctx.CHARTS.memory, d).map((g: any) => [...g])).to.deep.equal([[2, 2, true]]);
+    expect(ctx.cardHtml("memory", ctx.CHARTS.memory, d)).to.include("Read in part").and.include("store not read").and.not.include("No reading");
+    expect(ctx.tipHtml(ctx.CHARTS.memory, d, 2)).to.include("read in part").and.include("not read");
+  });
+
+  it("shows the card on Status before it measures the charts, and says there when the readings cannot be read", async () => {
+    let answer: any = { status: 200, body: data(60, { load: new Array(60).fill(1) }) };
+    const { ctx, $ } = load({ view: "status", signedGet: async () => answer });
+    $("status-graphs-card").hidden = true;
+    const plot: any = { dataset: { chart: "load" }, innerHTML: "", get clientWidth() { return $("status-graphs-card").hidden ? 0 : 540; } };
+    $("status-graphs").querySelectorAll = () => [plot] as any;
+    await ctx.graphsRefresh();
+    expect(plot.innerHTML).to.include('<svg width="540"');
+    answer = { status: 502, body: {} };
+    await ctx.graphsRefresh();
+    expect($("status-graphs-msg").hidden).to.equal(false);
+    expect($("status-graphs-msg").textContent).to.match(/cannot be read now\. Those shown end at /);
+    // Also when nothing was read since sign-in
+    ctx.graphsClear();
+    expect([$("status-graphs-card").hidden, $("status-graphs-msg").hidden]).to.deep.equal([true, true]);
+    await ctx.graphsRefresh();
+    expect([$("status-graphs-card").hidden, $("status-graphs-msg").textContent]).to.deep.equal([false, "The readings cannot be read now."]);
+  });
+
+  it("gives the day on the 24 hours, and says that the last point is not over", () => {
+    const { ctx } = load();
+    const d = data(96, { load: new Array(96).fill(1) });
+    d.to -= 5 * 60000;
+    const day = (i: number) => new Date(d.from + i * 15 * 60000).toLocaleDateString([], { weekday: "short" });
+    expect(ctx.tipHtml(ctx.CHARTS.load, d, 0)).to.include(`${day(0)} `).and.not.include("so far");
+    expect(ctx.tipHtml(ctx.CHARTS.load, d, 95)).to.include(`${day(95)} `).and.include("so far");
   });
 
   it("marks a point of 24 hours that was read in part", () => {
@@ -142,9 +180,10 @@ describe("Dashboard graphs", () => {
     const { ctx, els } = load({ signedGet: async () => { if (!answer) throw new Error("x"); return answer; } });
     await ctx.graphsRefresh();
     expect(els["graphs-msg"].hidden).to.equal(true);
+    const at = new Date(answer.body.to).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
     answer = null;
     await ctx.graphsRefresh();
-    expect([els["graphs-msg"].hidden, els["graphs-msg"].textContent]).to.deep.equal([false, "The readings cannot be read now."]);
+    expect([els["graphs-msg"].hidden, els["graphs-msg"].textContent]).to.deep.equal([false, "The readings cannot be read now. Those shown end at 12:00 PM."].map((x: any) => (typeof x === "string" ? x.replace(/12:00 PM/, at) : x)));
     expect(els["graphs-host"].innerHTML).to.include("CPU load");
   });
 });
