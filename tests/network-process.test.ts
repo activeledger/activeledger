@@ -477,18 +477,6 @@ describe("Network worker Processor (process.ts)", () => {
       expect(Home.right.host).to.equal("10.2.2.2");
     });
 
-    it("takes the security settings the host sends, also with an unreadable config.json", () => {
-      let read = 0;
-      ActiveOptions.extendConfig = () => Promise.resolve({});
-      ActiveOptions.parseConfig = () => { throw new Error("unreadable"); };
-      try {
-        handler({ type: "reload", data: { ...data(), security: { get namespace() { read++; return {}; } } } });
-      } finally {
-        ActiveOptions.parseConfig = () => undefined;
-      }
-      expect(read).to.equal(1);
-    });
-
     it("leaves the neighbourhood alone when the config carries none", async () => {
       ActiveOptions.extendConfig = () => Promise.resolve({});
       handler({ type: "reload", data: data() });

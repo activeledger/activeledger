@@ -2715,8 +2715,7 @@ export class Host extends Home {
         // Now to make sure all other processors reload
         const reloadMsg = {
           type: "reload",
-          // The security settings as this process has them, which runs no contracts
-          data: { ...this.networkForWorker(), security: ActiveOptions.get<any>("security", {}) },
+          data: this.networkForWorker(),
         };
         this.processors.forEach((processor) => {
           processor.send(reloadMsg);

@@ -12,7 +12,7 @@
 ### Changed
 - **On Node 26, contracts use `node:ffi` (native libraries) when their namespace lists it**: add `"node:ffi"` to
   `security.namespace.<namespace>.std`, as for any other module. It is checked when the contract is deployed and while it
-  runs, in the packages it uses too.
+  runs, in the packages it uses too. Restart the node after changing it.
 
 ### Fixed
 - **Contracts can make requests on Node 26.** Its `http` and `https` code makes connection options on an empty object of

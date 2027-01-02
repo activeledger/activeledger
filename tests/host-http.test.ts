@@ -1703,7 +1703,6 @@ describe("Host HTTP listener (Activeledger)", () => {
         const last = p.sent[p.sent.length - 1];
         expect(last.type).to.equal("reload");
         expect(last.data.reference).to.equal(Home.reference);
-        expect(last.data.security).to.deep.equal(ActiveOptions.get<any>("security", {}));
       }
     });
 

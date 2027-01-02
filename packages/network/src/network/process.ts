@@ -602,9 +602,6 @@ class Processor {
    * @private
    */
   private reloadDown(data: any) {
-    // As the host has them: the copy read below is an object contract code can reach
-    ActiveProtocol.securityLoaded(data.security);
-
     try {
       // Re-read config.json to capture any live updates (such as "build" number)
       ActiveOptions.parseConfig();
