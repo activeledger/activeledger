@@ -71,6 +71,17 @@ import { installContractModules } from "./contractmodules";
 
 installContractModules();
 
+// What decides what a contract may use reads the config and its caches with these, taken now: contract
+// code runs in this process, and a method it replaces is replaced for the node's later calls too
+const { apply } = Reflect;
+const { isArray } = Array;
+const { toLowerCase } = String.prototype;
+const { get: weakGet, set: weakSet } = WeakMap.prototype;
+const configOf = ActiveOptions.fetch;
+const cached = <V>(cache: WeakMap<object, V>, key: object): V | undefined => apply(weakGet, cache, [key]);
+const keep = <V>(cache: WeakMap<object, V>, key: object, value: V): unknown => apply(weakSet, cache, [key, value]);
+const lowerCase = (text: string): string => apply(toLowerCase, text, []);
+
 /**
  * Contract Virtual Machine Controller
  *
@@ -311,10 +322,10 @@ export class VirtualMachine
       // What the policy lets this transaction reach does not change while it runs,
       // and a contract call goes through here for every property it touches, so it
       // is worked out once per transaction. Each call still gets its own budget.
-      let guard = tx && typeof tx === "object" ? this.egressByTx.get(tx) : undefined;
+      let guard = tx && typeof tx === "object" ? cached(this.egressByTx, tx) : undefined;
       if (guard === undefined) {
         guard = this.egressGuard(tx);
-        if (tx && typeof tx === "object") this.egressByTx.set(tx, guard);
+        if (tx && typeof tx === "object") keep(this.egressByTx, tx, guard);
       }
       const tls = this.contractTls(tx);
       const native = this.contractNative(tx);
@@ -357,9 +368,9 @@ export class VirtualMachine
   private static readonly ownSettings = (value: any): any => ({ __proto__: null, ...value });
   private contractTls(tx: any): IContractTlsRule {
     const key = tx && typeof tx === "object" ? tx : undefined;
-    let rule = key && this.tlsByTx.get(key);
+    let rule = key && cached(this.tlsByTx, key);
     if (rule) return rule;
-    const namespace = String(tx?.$namespace ?? "").toLowerCase();
+    const namespace = lowerCase(`${tx?.$namespace ?? ""}`);
     const contract = `${namespace}/${String(tx?.$contract ?? "").split("@")[0]}`;
     const own = VirtualMachine.ownSettings;
     const list = own(own(own(ActiveOptions.get<any>("security", {})).namespace)[namespace]).allowHttp;
@@ -380,7 +391,7 @@ export class VirtualMachine
         JsonLog.asNode(() => ActiveLogger.warn(message));
       },
     };
-    if (key) this.tlsByTx.set(key, rule);
+    if (key) keep(this.tlsByTx, key, rule);
     return rule;
   }
 
@@ -392,12 +403,19 @@ export class VirtualMachine
   private nativeByTx = new WeakMap<object, boolean>();
   private contractNative(tx: any): boolean {
     const key = tx && typeof tx === "object" ? tx : undefined;
-    let allowed = key && this.nativeByTx.get(key);
+    let allowed = key && cached(this.nativeByTx, key);
     if (allowed !== undefined) return allowed;
     const own = VirtualMachine.ownSettings;
-    const { std, external } = own(own(own(ActiveOptions.get<any>("security", {})).namespace)[String(tx?.$namespace ?? "").toLowerCase()]);
-    allowed = [std, external].some((list) => Array.isArray(list) && list.includes(NATIVE_MODULE));
-    if (key) this.nativeByTx.set(key, allowed);
+    const listed = (list: unknown): boolean => {
+      if (isArray(list)) for (let i = 0; i < list.length; i++) if (list[i] === NATIVE_MODULE) return true;
+      return false;
+    };
+    // As ActiveOptions.get reads it: the config file's, or else the command line's
+    const security = own(own(configOf(false)).security ?? own(configOf(true)).security);
+    const namespace = own(tx).$namespace;
+    const settings = typeof namespace === "string" ? own(own(security.namespace)[lowerCase(namespace)]) : own({});
+    allowed = listed(settings.std) || listed(settings.external);
+    if (key) keep(this.nativeByTx, key, allowed);
     return allowed;
   }
 
@@ -433,7 +451,7 @@ export class VirtualMachine
     ].filter((e) => typeof e === "string");
     // This machine's other ports are closed to a contract unless its namespace has
     // allowLocalhost in security.namespace.<namespace>.policy
-    const nsPolicy = own(own(own(security.namespace)[String(tx?.$namespace ?? "").toLowerCase()]).policy);
+    const nsPolicy = own(own(own(security.namespace)[lowerCase(`${tx?.$namespace ?? ""}`)]).policy);
     return {
       denyLocalhost: nsPolicy?.allowLocalhost !== true,
       // Custom databases are shut like the rest of the port unless the node opts in with storage: "open" or this namespace has allowDatabases in its policy

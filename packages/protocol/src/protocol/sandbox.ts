@@ -872,7 +872,7 @@ const guardNative = (): void => {
       guarded.prototype = original.prototype;
       Object.defineProperty(original.prototype, "constructor", { value: guarded, configurable: true, writable: true });
     }
-    native[name] = guarded;
+    Object.defineProperty(native, name, { value: guarded, enumerable: true, writable: false, configurable: false });
   }
   // What import gives has the same functions
   require("module").syncBuiltinESMExports();

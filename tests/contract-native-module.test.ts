@@ -2,7 +2,7 @@ import { expect } from "chai";
 import "mocha";
 import { ActiveOptions } from "@activeledger/activeoptions";
 import { VirtualMachine } from "../packages/protocol/src/protocol/vm";
-import { runSandboxed } from "../packages/protocol/src/protocol/sandbox";
+import { bindToContext, runSandboxed } from "../packages/protocol/src/protocol/sandbox";
 
 const NAME = "node:ffi";
 const nodeModule = require("module");
@@ -89,18 +89,95 @@ describe("Native libraries for contracts (Activeprotocol)", () => {
     expect(() => open(load())).to.throw(`${NAME} is not available to contracts`);
   });
 
-  it("a replaced method of AsyncLocalStorage changes nothing", async () => {
-    if (!has) return;
+  describe("a method or setting that an earlier call replaced changes nothing", () => {
     const { AsyncLocalStorage } = require("async_hooks");
-    const kept = Object.getOwnPropertyDescriptors(AsyncLocalStorage.prototype);
-    await run({}, () => undefined);
-    try {
-      AsyncLocalStorage.prototype.getStore = () => true;
-      AsyncLocalStorage.prototype.run = (_: unknown, fn: () => unknown) => fn();
-      expect(() => open(load())).to.throw();
-    } finally {
-      Object.defineProperties(AsyncLocalStorage.prototype, kept);
-    }
+    const real = { get: WeakMap.prototype.get, set: WeakMap.prototype.set, getStore: AsyncLocalStorage.prototype.getStore };
+    const other = ["node:crypto"];
+    const permissive = { namespace: { myorg: { std: [NAME] } } };
+    // What is replaced, with what, and what the namespace lists if not another module
+    const given: { [name: string]: [any, string, any, any?] } = {
+      "Array.prototype.includes": [Array.prototype, "includes", () => true],
+      "Array.prototype.some": [Array.prototype, "some", () => true],
+      "Array.isArray": [Array, "isArray", (value: unknown) => value !== undefined, NAME],
+      "String.prototype.toLowerCase": [String.prototype, "toLowerCase", () => "listing"],
+      String: [globalThis, "String", () => "listing"],
+      // A transaction's first look finds true, or what is kept for it is true
+      "WeakMap.prototype.get": [WeakMap.prototype, "get", function (this: any, key: any) { return real.get.call(this, key) ?? (key?.$namespace ? true : undefined); }],
+      "WeakMap.prototype.set": [WeakMap.prototype, "set", function (this: any, key: any, value: any) { return real.set.call(this, key, value === false ? true : value); }],
+      "ActiveOptions.get": [ActiveOptions, "get", (name: string, other: any) => (name === "security" ? permissive : other)],
+      // What has no list of its own does not get one from here
+      "Object.prototype.std": [Object.prototype, "std", [NAME]],
+      "AsyncLocalStorage.prototype.getStore": [AsyncLocalStorage.prototype, "getStore", function (this: any) { return real.getStore.call(this) || true; }],
+    };
+    const attempt = async (): Promise<string> => {
+      const machine: any = new VirtualMachine("localhost:1", {} as any, {} as any);
+      machine.contractReferences = { later: { tx: { $namespace: "myorg", $contract: "rates@1.0.0" }, inputs: {} } };
+      try {
+        // Twice for the transaction: what the first call worked out is kept for the second
+        machine.sandboxed("later", () => undefined);
+        return machine.sandboxed("later", () => ways.require());
+      } catch (e: any) {
+        return `${e.name}: ${e.message}`;
+      }
+    };
+    for (const name of Object.keys(given))
+      it(name, async () => {
+        if (!has) return;
+        const [target, key, value, std = other] = given[name];
+        const was = Object.getOwnPropertyDescriptor(target, key);
+        let result: string;
+        try {
+          await run({}, () => void Object.defineProperty(target, key, { value, writable: true, configurable: true, enumerable: false }));
+          ActiveOptions.set("security", { namespace: { myorg: key === "std" ? {} : { std }, listing: { std: [NAME] } } });
+          result = await attempt();
+        } finally {
+          if (was) Object.defineProperty(target, key, was);
+          else delete target[key];
+        }
+        expect(result).to.equal(refused);
+      });
+
+    it("a config without security settings", async () => {
+      if (!has) return;
+      const was = Object.getOwnPropertyDescriptor(Object.prototype, "hasOwnProperty")!;
+      let result: string;
+      try {
+        await run({}, () => {
+          Object.defineProperty(Object.prototype, "security", { value: permissive, configurable: true });
+          Object.defineProperty(Object.prototype, "hasOwnProperty", { ...was, value: () => true });
+        });
+        delete (ActiveOptions.fetch(false) as any).security;
+        result = await attempt();
+      } finally {
+        Object.defineProperty(Object.prototype, "hasOwnProperty", was);
+        delete (Object.prototype as any).security;
+      }
+      expect(result).to.equal(refused);
+    });
+
+    it("the functions of the module, which stay as they are", async () => {
+      if (!has) return;
+      const dlopen = load().dlopen;
+      expect(await run({}, () => Reflect.set(load(), "dlopen", () => undefined))).to.equal("false");
+      expect(await run({}, () => Reflect.defineProperty(load(), "dlopen", { value: () => undefined }))).to.equal("false");
+      expect(await run({}, () => Reflect.deleteProperty(load(), "dlopen"))).to.equal("false");
+      nodeModule.syncBuiltinESMExports();
+      expect((await importing(NAME)).dlopen).to.equal(load().dlopen).and.to.equal(dlopen);
+    });
+  });
+
+  it("a listener has what the namespace that bound it lists, whoever calls it", async () => {
+    if (!has) return;
+    let listing: any, other: any;
+    await run({ std: [NAME] }, () => void (listing = bindToContext(() => ways.require())));
+    await run({}, () => void (other = bindToContext(() => ways.require())));
+    const message = `${NAME} is not available to contracts`;
+    expect(listing()).to.equal("opened");
+    expect(() => other()).to.throw(message);
+    expect(await run({ std: [NAME] }, () => other())).to.equal(refused);
+    expect(await run({}, () => listing())).to.equal("opened");
+    // and nothing of it is left after the call
+    expect(() => ways.require()).to.throw(message);
   });
 
   it("are not there on a hybrid", () => {
