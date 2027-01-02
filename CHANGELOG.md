@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Changed
+- **The "looks behind" message says how long it can stay**: up to about 15 minutes after such refusals stop.
+
 ## [5.29.0] - 2027-01-02
 
 ### Added

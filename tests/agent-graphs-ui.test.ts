@@ -71,7 +71,7 @@ describe("Dashboard graphs", () => {
       body.behind = { transactions: 7, minutes: 15 };
       await ctx.graphsRefresh();
       expect(els[`${view}-behind`].hidden).to.equal(false);
-      expect(els[`${view}-behind`].textContent).to.match(/^This node looks behind\. In the last 15 minutes it refused 7 transactions because streams here are missing.* this goes away some minutes after such refusals stop\.$/);
+      expect(els[`${view}-behind`].textContent).to.match(/^This node looks behind\. In the last 15 minutes it refused 7 transactions because streams here are missing.* this goes away up to about 15 minutes after such refusals stop\.$/);
       ctx.graphsClear();
       expect([els[`${view}-behind`].hidden, els[`${view}-behind`].innerHTML]).to.deep.equal([true, ""]);
       await ctx.graphsRefresh();
