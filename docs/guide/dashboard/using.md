@@ -65,7 +65,7 @@ Status and Graphs say **This node looks behind** when it goes on refusing transa
 
 A few of these are normal when many transactions use the same stream at once, and a stream id that no node has never counts.
 
-The node copies what it lacks from the other nodes by itself, and the message goes away once such refusals have stopped for some minutes. If it stays, check that the other nodes are home and that the restore process runs, and see [activerestore](../cli/activerestore.md). A node that gets few transactions, or is behind only on streams that few use, does not show as behind. Nor may one in a network of two, where either node can be the one behind.
+The node copies what it lacks from the other nodes by itself, and the message goes away within about 15 minutes of such refusals stopping. If it stays, check that the other nodes are home and that the restore process runs, and see [activerestore](../cli/activerestore.md). A node that gets few transactions, or is behind only on streams that few use, does not show as behind. Nor may one in a network of two, where either node can be the one behind.
 
 ## Graphs
 

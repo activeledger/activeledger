@@ -183,7 +183,7 @@ const cardHtml = (id, c, d) => {
 /** Does the node say why it refused any? One from before the count does not */
 const hasReasons = (d) => known(CHARTS.reasons, d).length > 0;
 /** The strip on Status and Graphs, while the readings say that the node looks behind (see history.ts) */
-const behindText = (b) => `This node looks behind. In the last ${b.minutes} minutes it refused ${count(b.transactions)} transactions because streams here are missing, or at another position than on the other nodes. It copies what it lacks from them; this goes away some minutes after such refusals stop.`;
+const behindText = (b) => `This node looks behind. In the last ${b.minutes} minutes it refused ${count(b.transactions)} transactions because streams here are missing, or at another position than on the other nodes. It copies what it lacks from them; this goes away up to about ${b.minutes} minutes after such refusals stop.`;
 
 /** Draws what is held for the view that is open; the charts take the width the page gives them */
 const graphsDraw = () => {
