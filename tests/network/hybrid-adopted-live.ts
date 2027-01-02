@@ -108,10 +108,10 @@ async function main(): Promise<boolean> {
       .filter((id: string) => missed.some((u) => id.endsWith(`,${u}`)));
     check(row.length >= missed.length, `listed there: ${row.join(" ")}`);
 
-    await until("the hybrid to apply them", async () => {
-      const a = (await health()).adopted;
-      return a.applied + a.held >= missed.length;
-    }, 120000);
+    // Its supernode has no attestation of these, so it answers from its own copy only
+    await until("the hybrid to hold both", async () =>
+      (await Promise.all(missed.map((u) => requestJson(`${API}/umid/${u}`, "GET")))).every((d, i) => d?._id === `${missed[i]}:umid`), 120000
+    );
     const done = await health();
     // The transaction that set the network up is from before any node kept what
     // an attestation is made of. It is named too, and nobody can confirm it
