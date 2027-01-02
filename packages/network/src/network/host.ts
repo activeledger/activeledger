@@ -276,6 +276,8 @@ interface setup {
     privPem: any;
     db: any;
     __base: unknown;
+    /** The namespaces whose contracts may use native libraries */
+    native: string[];
   };
 }
 
@@ -2266,6 +2268,14 @@ export class Host extends Home {
   }
 
   /**
+   * The namespaces whose contracts may use native libraries. Worked out as the
+   * first worker is set up, with the config complete (the ledger's settings
+   * included), and the same for every worker this host ever makes: one that
+   * starts after a reload decides as those that were running.
+   */
+  private native?: string[];
+
+  /**
    * Retuns latest setup for a subprocess
    *
    * @private
@@ -2281,6 +2291,7 @@ export class Host extends Home {
         privPem: Home.identity.pem,
         db: ActiveOptions.get<any>("db", {}),
         __base: ActiveOptions.get("__base", __dirname),
+        native: (this.native ??= ActiveProtocol.namespacesWithNative(ActiveOptions.get<any>("security", {}))),
       },
     };
   }

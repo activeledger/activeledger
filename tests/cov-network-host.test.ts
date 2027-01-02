@@ -428,6 +428,29 @@ describe("Host with P2P and hybrid listeners (cov)", () => {
       expect(fatals[0][0].message).to.equal("ipc channel closed");
     });
 
+    it("tells a standby made after a reload the same namespaces for native libraries as the first workers", () => {
+      const config = ActiveOptions.fetch(false) as any, was = config.security;
+      const timers: { fn: () => void; ms: number }[] = [];
+      try {
+        // As at the start: nothing worked out yet
+        host.native = undefined;
+        config.security = { ...was, namespace: { first: { std: ["node:ffi"] }, other: { external: ["node:ffi"] }, none: { std: ["node:crypto"] } } };
+        expect(host.getLatestSetup().data.native).to.deep.equal(["first", "other"]);
+        config.security = { ...was, namespace: { later: { std: ["node:ffi"] } } };
+        (global as any).setTimeout = (fn: any, ms: number) => (timers.push({ fn, ms }), 0 as any);
+        host.processors.find((p: any) => !p.stop).emit("error", new Error("worker died"));
+        (global as any).setTimeout = realSetTimeout;
+        let sent: any;
+        host.standbyProcess.send = (m: any) => ((sent = m), true);
+        timers.find((t) => t.ms === 1000)!.fn();
+        expect(sent.data.native).to.deep.equal(["first", "other"]);
+      } finally {
+        (global as any).setTimeout = realSetTimeout;
+        config.security = was;
+        host.native = undefined;
+      }
+    });
+
     it("sets up every replacement when two processors end close together", () => {
       const timers: { fn: () => void; ms: number }[] = [];
       const created: any[] = [host.standbyProcess];

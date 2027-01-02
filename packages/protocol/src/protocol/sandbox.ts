@@ -836,20 +836,29 @@ for (const [name, method] of Object.entries(Object.getOwnPropertyDescriptors(Asy
 export const runWithNative = <T>(allowed: boolean, fn: () => T): T =>
   (nativeAllowed.getStore() === true) === allowed ? fn() : nativeAllowed.run(allowed, fn);
 
-// The namespaces that list NATIVE_MODULE: read once, before the first contract runs, and not again in this
-// process. Code a contract loads can change the config object, and can send itself what a reload sends, so
-// neither says later what the node's config is. A change to these lists applies when the node is restarted
+// The namespaces that list NATIVE_MODULE. Read once, so that they stay the same while contracts run
 let nativeNamespaces: { [namespace: string]: boolean } | undefined;
-const readNative = (): { [namespace: string]: boolean } => {
+
+/** The namespaces of a node's `security` settings that list NATIVE_MODULE */
+export const namespacesWithNative = (security: any): string[] => {
   const listed = (list: unknown): boolean => Array.isArray(list) && list.includes(NATIVE_MODULE);
-  const found = Object.create(null);
-  for (const [name, settings] of Object.entries<any>(ActiveOptions.get<any>("security", {})?.namespace ?? {}))
-    if (listed(settings?.std) || listed(settings?.external)) found[name] = true;
-  return found;
+  return Object.entries<any>(security?.namespace ?? {})
+    .filter(([, settings]) => listed(settings?.std) || listed(settings?.external))
+    .map(([name]) => name);
 };
 
-/** Whether a namespace, in lower case, lists NATIVE_MODULE */
-export const listsNative = (namespace: string): boolean => (nativeNamespaces ??= readNative())[namespace] === true;
+/** Set those namespaces for this process, before its first contract. Only the first time counts */
+export const setNamespacesWithNative = (names: string[]): void => {
+  if (nativeNamespaces) return;
+  nativeNamespaces = Object.create(null) as { [namespace: string]: boolean };
+  for (const name of names) nativeNamespaces[name] = true;
+};
+
+/** Whether a namespace, in lower case, lists NATIVE_MODULE. A process that was not told reads its own config */
+export const listsNative = (namespace: string): boolean => {
+  if (!nativeNamespaces) setNamespacesWithNative(namespacesWithNative(ActiveOptions.get<any>("security", {})));
+  return nativeNamespaces![namespace] === true;
+};
 
 /**
  * Every function of NATIVE_MODULE is for the contracts of a namespace that lists

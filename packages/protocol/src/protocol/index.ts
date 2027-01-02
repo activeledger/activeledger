@@ -26,7 +26,7 @@ export * from "./attest"
 export * from "./adopt"
 export { REFUSAL_REASONS, refusalReason } from "./refusal"
 export type { RefusalReason } from "./refusal"
-export { SupernodeOnlyError } from "./sandbox"
+export { SupernodeOnlyError, namespacesWithNative, setNamespacesWithNative } from "./sandbox"
 export { runAsTransaction, transactionOfRejection } from "./rejections"
 export type {
   TProcessMode,

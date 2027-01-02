@@ -209,6 +209,8 @@ class Processor {
           ActiveOptions.set("db", m.data.db);
           // Setup Paths
           ActiveOptions.set("__base", m.data.__base);
+          // The same in every worker of the host, whenever it was started
+          if (m.data.native) ActiveProtocol.setNamespacesWithNative(m.data.native);
           // Extend from Database
           ActiveOptions.extendConfig()
             .then(() => {
