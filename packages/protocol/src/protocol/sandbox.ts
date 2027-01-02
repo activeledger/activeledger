@@ -184,6 +184,13 @@ const PLAIN_KEYS = new Set([
   "host", "hostname", "port", "path", "method", "headers", "protocol", "family", "timeout", "servername",
   "body", "redirect", "cache", "credentials", "mode", "referrer", "referrerPolicy", "integrity", "keepalive", "auth", "setHost",
 ]);
+// The prototype of options that Node's own http and https code hands to net and tls. Up to Node 24 it
+// is null; Node 26 gives them one object of its own, which is empty, frozen and inherits nothing, so
+// options made on it read as options made on null do. Taken now, and only an object that is all of that
+const NODE_OPTIONS_PROTO: object | null = (() => {
+  const proto = Object.getPrototypeOf(new (require("http").Agent)().options);
+  return proto && Object.isFrozen(proto) && Reflect.ownKeys(proto).length === 0 && Object.getPrototypeOf(proto) === null ? proto : null;
+})();
 const isPlain = (v: unknown) => v === null || ["string", "number", "boolean", "undefined"].includes(typeof v);
 // Options of a request that Node reads and a contract does not set. In a copy each is its own, set or not
 const UNSET_OPTIONS = [
@@ -425,7 +432,7 @@ const lightCheck = (args: unknown[]): void => {
       return;
     }
     const proto = Object.getPrototypeOf(value);
-    if (proto !== Object.prototype && proto !== null) throw new StorageAccessError("An argument that is not plain data");
+    if (proto !== Object.prototype && proto !== null && proto !== NODE_OPTIONS_PROTO) throw new StorageAccessError("An argument that is not plain data");
     // Every own property, hidden ones and symbols too: net and tls read options by name
     for (const key of Reflect.ownKeys(value)) {
       const d: any = Object.getOwnPropertyDescriptor(value, key);
@@ -554,7 +561,7 @@ const isProxy = (value: unknown): boolean => require("util").types.isProxy(value
  */
 const plainOptions = (options: any): any => {
   const proto = isProxy(options) ? undefined : Object.getPrototypeOf(options);
-  if (proto !== Object.prototype && proto !== null) throw new StorageAccessError("An argument that is not plain data");
+  if (proto !== Object.prototype && proto !== null && proto !== NODE_OPTIONS_PROTO) throw new StorageAccessError("An argument that is not plain data");
   const own: any = Object.getOwnPropertyDescriptors(options);
   for (const key of Reflect.ownKeys(own)) if (own[key].get || own[key].set || !own[key].enumerable) throw new StorageAccessError(`An option '${String(key)}' that is not plain data`);
   // Writable, also when the options are frozen
