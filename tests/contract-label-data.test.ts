@@ -447,5 +447,13 @@ describe("Contract data and calls by label, build 51360 (Activeprotocol)", () =>
       expect(warnings("rates.internal")[0]).to.contain("not a list");
       expect(warnings(["rates.internal"], "Shop")[0]).to.contain("lower case");
     });
+
+    it("names a list of modules under a namespace that is not in lower case", () => {
+      const found = (namespace: any) => validateConfig({ security: { namespace } }).warnings.filter((w) => w.includes("security.namespace"));
+      expect(found({ Shop: { std: ["node:ffi"], external: ["dayjs"] } })).to.deep.equal(
+        ["std", "external"].map((list) => `security.namespace.Shop.${list} is not read: write the namespace in lower case`)
+      );
+      expect(found({ shop: { std: ["node:ffi"], external: ["dayjs"] }, Empty: {} })).to.deep.equal([]);
+    });
   });
 });

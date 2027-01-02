@@ -106,6 +106,18 @@ describe("The options of a contract's requests (Activeprotocol)", () => {
     expect(await run(() => fetch(url(), { signal: null }).then((r) => r.text()))).to.equal("GET /x");
   });
 
+  it("a signal ends a fetch of a Request nothing else holds", async () => {
+    require("v8").setFlagsFromString("--expose-gc");
+    const collect = setInterval(require("vm").runInNewContext("gc"), 10);
+    try {
+      const fetched = () => { const c = new AbortController(); setTimeout(() => c.abort(), 150); return fetch(new Request(url("/slow"), { signal: c.signal })); };
+      const late = new Promise((done) => setTimeout(done, 1500, "not ended"));
+      expect(await Promise.race([run(fetched), late])).to.match(/^AbortError/);
+    } finally {
+      clearInterval(collect);
+    }
+  });
+
   it("a signal is followed without calling the contract", async () => {
     let ran = 0;
     const count = () => { ran++; };

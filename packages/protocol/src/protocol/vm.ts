@@ -39,7 +39,7 @@ import {
   IVMExecution,
   IVMExecutionReport,
 } from "./interfaces/vm.interface";
-import { runSandboxed, runWithTlsRule, plainOutcome, runUnsandboxed, bindToContext, normalise, runAsNode } from "./sandbox";
+import { runSandboxed, runWithTlsRule, plainOutcome, runUnsandboxed, bindToContext, normalise, runAsNode, runWithNative, listsNative } from "./sandbox";
 import { runAsTransaction, transactionOfRejection } from "./rejections";
 import { ReadLock } from "./readlock";
 import { Attestation } from "./attest";
@@ -70,6 +70,15 @@ import { installContractModules } from "./contractmodules";
 //import { ContractControl } from "./vmscript";
 
 installContractModules();
+
+// What decides what a contract may use reads its caches with these, taken now: contract
+// code runs in this process, and a method it replaces is replaced for the node's later calls too
+const { apply } = Reflect;
+const { toLowerCase } = String.prototype;
+const { get: weakGet, set: weakSet } = WeakMap.prototype;
+const cached = <V>(cache: WeakMap<object, V>, key: object): V | undefined => apply(weakGet, cache, [key]);
+const keep = <V>(cache: WeakMap<object, V>, key: object, value: V): unknown => apply(weakSet, cache, [key, value]);
+const lowerCase = (text: string): string => apply(toLowerCase, text, []);
 
 /**
  * Contract Virtual Machine Controller
@@ -311,15 +320,16 @@ export class VirtualMachine
       // What the policy lets this transaction reach does not change while it runs,
       // and a contract call goes through here for every property it touches, so it
       // is worked out once per transaction. Each call still gets its own budget.
-      let guard = tx && typeof tx === "object" ? this.egressByTx.get(tx) : undefined;
+      let guard = tx && typeof tx === "object" ? cached(this.egressByTx, tx) : undefined;
       if (guard === undefined) {
         guard = this.egressGuard(tx);
-        if (tx && typeof tx === "object") this.egressByTx.set(tx, guard);
+        if (tx && typeof tx === "object") keep(this.egressByTx, tx, guard);
       }
       const tls = this.contractTls(tx);
-      if (guard === false) return runWithTlsRule(tls, tls.refuse ? () => plainOutcome(fn) : fn);
+      const native = this.contractNative(tx);
+      if (guard === false) return runWithNative(native, () => runWithTlsRule(tls, tls.refuse ? () => plainOutcome(fn) : fn));
       const { denyLocalhost, customDatabases, databases, limits, allow, verifyTls } = guard;
-      return runWithTlsRule(tls, () => runSandboxed(
+      return runWithNative(native, () => runWithTlsRule(tls, () => runSandboxed(
         {
           mode: "storage",
           denyLocalhost,
@@ -335,7 +345,7 @@ export class VirtualMachine
             ActiveLogger.warn(`Contract refused access to ${what} (${umid})`),
         },
         fn
-      ));
+      )));
     }
     return runSandboxed(
       { onBlocked: (what) => this.markHostDependent(umid, `blocked:${what}`) },
@@ -356,9 +366,9 @@ export class VirtualMachine
   private static readonly ownSettings = (value: any): any => ({ __proto__: null, ...value });
   private contractTls(tx: any): IContractTlsRule {
     const key = tx && typeof tx === "object" ? tx : undefined;
-    let rule = key && this.tlsByTx.get(key);
+    let rule = key && cached(this.tlsByTx, key);
     if (rule) return rule;
-    const namespace = String(tx?.$namespace ?? "").toLowerCase();
+    const namespace = lowerCase(`${tx?.$namespace ?? ""}`);
     const contract = `${namespace}/${String(tx?.$contract ?? "").split("@")[0]}`;
     const own = VirtualMachine.ownSettings;
     const list = own(own(own(ActiveOptions.get<any>("security", {})).namespace)[namespace]).allowHttp;
@@ -379,8 +389,25 @@ export class VirtualMachine
         JsonLog.asNode(() => ActiveLogger.warn(message));
       },
     };
-    if (key) this.tlsByTx.set(key, rule);
+    if (key) keep(this.tlsByTx, key, rule);
     return rule;
+  }
+
+  /**
+   * Whether a transaction's contract may use native libraries: its namespace
+   * lists `node:ffi` in security.namespace.<namespace>.std or .external, as
+   * the deploy scan has it. Worked out once for each transaction, from the copy
+   * of those lists that sandbox.ts keeps.
+   */
+  private nativeByTx = new WeakMap<object, boolean>();
+  private contractNative(tx: any): boolean {
+    const key = tx && typeof tx === "object" ? tx : undefined;
+    let allowed = key && cached(this.nativeByTx, key);
+    if (allowed !== undefined) return allowed;
+    const namespace = tx?.$namespace;
+    allowed = typeof namespace === "string" && listsNative(lowerCase(namespace));
+    if (key) keep(this.nativeByTx, key, allowed);
+    return allowed;
   }
 
   /**
@@ -415,7 +442,7 @@ export class VirtualMachine
     ].filter((e) => typeof e === "string");
     // This machine's other ports are closed to a contract unless its namespace has
     // allowLocalhost in security.namespace.<namespace>.policy
-    const nsPolicy = own(own(own(security.namespace)[String(tx?.$namespace ?? "").toLowerCase()]).policy);
+    const nsPolicy = own(own(own(security.namespace)[lowerCase(`${tx?.$namespace ?? ""}`)]).policy);
     return {
       denyLocalhost: nsPolicy?.allowLocalhost !== true,
       // Custom databases are shut like the rest of the port unless the node opts in with storage: "open" or this namespace has allowDatabases in its policy

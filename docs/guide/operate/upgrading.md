@@ -118,7 +118,7 @@ Some cases to know before raising the level:
 - A protocol that starts without TLS and switches to it later (STARTTLS), and a connection through a plain `http` proxy, start with a connection that is refused. List the host or the proxy.
 - Datagrams (UDP) to another machine have no TLS, so they are refused as well. List the host and port.
 - A package that keeps its own `undici` agent keeps its connections open for every contract that uses it. List a host for every namespace that uses such a package, or for none.
-- Anything a contract starts outside the node's process or worker (`child_process`, `worker_threads`, a native module) is not checked.
+- Anything a contract starts outside the node's process or worker (`child_process`, `worker_threads`, a native module, a library opened with `node:ffi` by a namespace that [lists it](configuration.md#security)) is not checked.
 
 While some nodes are at `51360` and others are not, they answer such a call differently, so make these changes before raising the level and keep the time between the first node and the last short.
 

@@ -134,6 +134,10 @@ export const validateConfig = (config: unknown, own?: string): ConfigCheck => {
 
   const namespaces = isObject(config.security) && isObject(config.security.namespace) ? config.security.namespace : {};
   for (const name of Object.keys(namespaces)) {
+    if (name !== name.toLowerCase()) {
+      for (const setting of ["std", "external"])
+        if (namespaces[name]?.[setting] !== undefined) warnings.push(`security.namespace.${name}.${setting} is not read: write the namespace in lower case`);
+    }
     const list = namespaces[name]?.allowHttp;
     if (list === undefined) continue;
     const setting = `security.namespace.${name}.allowHttp`;

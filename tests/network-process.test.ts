@@ -389,6 +389,13 @@ describe("Network worker Processor (process.ts)", () => {
       expect(lastSent("ready")!.data).to.deep.equal({ pid: process.pid });
     });
 
+    it("takes the namespaces for native libraries from the host, before anything else can run", () => {
+      let read = 0;
+      ActiveOptions.extendConfig = () => new Promise(() => undefined);
+      handler({ type: "setup", data: { ...setupData(), get native() { read++; return []; } } });
+      expect(read).to.be.greaterThan(0);
+    });
+
     it("never says ready when the configuration cannot be extended", async () => {
       ActiveOptions.extendConfig = () => Promise.reject(new Error("no db"));
       handler({ type: "setup", data: setupData() });

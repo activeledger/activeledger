@@ -21,7 +21,17 @@
 - **The hybrid feed no longer looks for failed transactions in the events database.** No release wrote any there.
   `prune --include-umids` still removes old `fail:` rows.
 
+### Changed
+- **On Node 26, contracts use `node:ffi` (native libraries) when their namespace lists it**: add `"node:ffi"` to
+  `security.namespace.<namespace>.std`, as for any other module. It is checked when the contract is deployed and while it
+  runs, in the packages it uses too. Restart the node after changing it.
+
 ### Fixed
+- **Contracts can make requests on Node 26.** Its `http` and `https` code makes connection options on an empty object of
+  its own, where Node 24 uses `null`, and the node takes both. What a contract may pass is as before.
+- **A contract's `fetch` of a `Request` with a signal ends when the signal aborts**, also when the `Request` is not used
+  elsewhere. On Node 24 this does not cover a copy of a `Request` (`new Request(request)` or `request.clone()`), which
+  there can go on; give `fetch` the signal itself: `fetch(request, { signal })`.
 - **A supernode's hybrid feed no longer stops for two minutes at each transaction the supernode took from other nodes**,
   and the head it names is one the hybrid can reach. Hybrids at 5.28.0 get this from the supernode.
 - **A failed transaction never changes the streams a hybrid holds at the same or a later revision number.**

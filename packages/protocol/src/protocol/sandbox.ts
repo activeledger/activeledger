@@ -184,6 +184,13 @@ const PLAIN_KEYS = new Set([
   "host", "hostname", "port", "path", "method", "headers", "protocol", "family", "timeout", "servername",
   "body", "redirect", "cache", "credentials", "mode", "referrer", "referrerPolicy", "integrity", "keepalive", "auth", "setHost",
 ]);
+// The prototype of options that Node's own http and https code hands to net and tls. Up to Node 24 it
+// is null; Node 26 gives them one object of its own, which is empty, frozen and inherits nothing, so
+// options made on it read as options made on null do. Taken now, and only an object that is all of that
+const NODE_OPTIONS_PROTO: object | null = (() => {
+  const proto = Object.getPrototypeOf(new (require("http").Agent)().options);
+  return proto && Object.isFrozen(proto) && Reflect.ownKeys(proto).length === 0 && Object.getPrototypeOf(proto) === null ? proto : null;
+})();
 const isPlain = (v: unknown) => v === null || ["string", "number", "boolean", "undefined"].includes(typeof v);
 // Options of a request that Node reads and a contract does not set. In a copy each is its own, set or not
 const UNSET_OPTIONS = [
@@ -290,6 +297,8 @@ const signalOf: (signal: unknown) => AbortSignal = (() => {
     }
   };
 })();
+// A Request passes an abort on to its signal only while the Request itself is held: held for as long as the copied signal is
+const holdRequest: (signal: AbortSignal, request: object) => unknown = WeakMap.prototype.set.bind(new WeakMap());
 const HEADERS_EACH = Headers.prototype.forEach;
 const REQUEST_GETTERS: Array<[string, () => unknown]> = ["url", "body", ...FETCH_KEYS.filter((key) => key !== "body")].map((key) => [
   key,
@@ -379,6 +388,7 @@ const requestArgs = (args: unknown[], what: string): unknown[] => {
       target = request.url;
       delete request.url;
       copyOptions(copy, request, FETCH_KEYS, what);
+      if (copy.signal) holdRequest(copy.signal, args[0] as object);
     }
     copyOptions(copy, args[1], FETCH_KEYS, what);
     return ownOptions([target, copy], what);
@@ -425,7 +435,7 @@ const lightCheck = (args: unknown[]): void => {
       return;
     }
     const proto = Object.getPrototypeOf(value);
-    if (proto !== Object.prototype && proto !== null) throw new StorageAccessError("An argument that is not plain data");
+    if (proto !== Object.prototype && proto !== null && proto !== NODE_OPTIONS_PROTO) throw new StorageAccessError("An argument that is not plain data");
     // Every own property, hidden ones and symbols too: net and tls read options by name
     for (const key of Reflect.ownKeys(value)) {
       const d: any = Object.getOwnPropertyDescriptor(value, key);
@@ -554,7 +564,7 @@ const isProxy = (value: unknown): boolean => require("util").types.isProxy(value
  */
 const plainOptions = (options: any): any => {
   const proto = isProxy(options) ? undefined : Object.getPrototypeOf(options);
-  if (proto !== Object.prototype && proto !== null) throw new StorageAccessError("An argument that is not plain data");
+  if (proto !== Object.prototype && proto !== null && proto !== NODE_OPTIONS_PROTO) throw new StorageAccessError("An argument that is not plain data");
   const own: any = Object.getOwnPropertyDescriptors(options);
   for (const key of Reflect.ownKeys(own)) if (own[key].get || own[key].set || !own[key].enumerable) throw new StorageAccessError(`An option '${String(key)}' that is not plain data`);
   // Writable, also when the options are frozen
@@ -812,6 +822,86 @@ const guard = (
   target[method] = guarded;
 };
 
+/** The module for native libraries (Node 26 has it), as a namespace lists it in `std` or `external` */
+export const NATIVE_MODULE = "node:ffi";
+
+// Taken now, before any contract runs. The store is this module's own and is used through its own
+// copies of the methods, so that no call made with it goes through a method that was replaced since
+const { apply, construct } = Reflect;
+const nativeAllowed = new AsyncLocalStorage<boolean>();
+for (const [name, method] of Object.entries(Object.getOwnPropertyDescriptors(AsyncLocalStorage.prototype)))
+  if (name !== "constructor" && typeof method.value === "function") Object.defineProperty(nativeAllowed, name, { value: method.value });
+
+/** Run fn, contract code of a namespace that lists NATIVE_MODULE or does not */
+export const runWithNative = <T>(allowed: boolean, fn: () => T): T =>
+  (nativeAllowed.getStore() === true) === allowed ? fn() : nativeAllowed.run(allowed, fn);
+
+// The namespaces that list NATIVE_MODULE. Read once, so that they stay the same while contracts run
+let nativeNamespaces: { [namespace: string]: boolean } | undefined;
+
+/** The namespaces of a node's `security` settings that list NATIVE_MODULE */
+export const namespacesWithNative = (security: any): string[] => {
+  const listed = (list: unknown): boolean => Array.isArray(list) && list.includes(NATIVE_MODULE);
+  return Object.entries<any>(security?.namespace ?? {})
+    .filter(([, settings]) => listed(settings?.std) || listed(settings?.external))
+    .map(([name]) => name);
+};
+
+/** Set those namespaces for this process, before its first contract. Only the first time counts */
+export const setNamespacesWithNative = (names: string[]): void => {
+  if (nativeNamespaces) return;
+  nativeNamespaces = Object.create(null) as { [namespace: string]: boolean };
+  for (const name of names) nativeNamespaces[name] = true;
+};
+
+/** Whether a namespace, in lower case, lists NATIVE_MODULE. A process that was not told reads its own config */
+export const listsNative = (namespace: string): boolean => {
+  if (!nativeNamespaces) setNamespacesWithNative(namespacesWithNative(ActiveOptions.get<any>("security", {})));
+  return nativeNamespaces![namespace] === true;
+};
+
+/**
+ * Every function of NATIVE_MODULE is for the contracts of a namespace that lists
+ * it, and for nothing else in a process that runs contracts: the node has no use
+ * of it. So a call made where it is not known whose it is, such as in a listener
+ * of a process event, is refused too. Node has one object for the module, however
+ * it is loaded, and it is changed here before the first contract is loaded.
+ */
+const guardNative = (): void => {
+  const emitWarning = process.emitWarning;
+  let native: any;
+  try {
+    // Node warns that the module is experimental as it is loaded, which here says nothing of a contract
+    process.emitWarning = () => undefined;
+    native = require(NATIVE_MODULE);
+  } catch {
+    return; // This Node does not have it, or was started without it
+  } finally {
+    process.emitWarning = emitWarning;
+  }
+  for (const name of Object.keys(native)) {
+    const original = native[name];
+    if (typeof original !== "function") continue;
+    const guarded = function (this: unknown, ...args: unknown[]): unknown {
+      const ctx = context.getStore();
+      const hybrid = !!ctx && ctx.mode !== "storage";
+      if (hybrid || nativeAllowed.getStore() !== true) {
+        ctx?.onBlocked(NATIVE_MODULE);
+        throw hybrid ? new SupernodeOnlyError(NATIVE_MODULE) : new StorageAccessError(NATIVE_MODULE);
+      }
+      return new.target ? construct(original, args, new.target === guarded ? original : new.target) : apply(original, this, args);
+    };
+    // A class: its instances lead to the guarded one
+    if (original.prototype) {
+      guarded.prototype = original.prototype;
+      Object.defineProperty(original.prototype, "constructor", { value: guarded, configurable: true, writable: true });
+    }
+    Object.defineProperty(native, name, { value: guarded, enumerable: true, writable: false, configurable: false });
+  }
+  // What import gives has the same functions
+  require("module").syncBuiltinESMExports();
+};
+
 /**
  * Wrap the egress entry points. Idempotent.
  */
@@ -822,6 +912,12 @@ export const installSandbox = (): void => {
   if (installed || (globalThis as any)[INSTALLED]) return;
   installed = true;
   (globalThis as any)[INSTALLED] = true;
+
+  // Read before the first contract runs, whatever its namespace
+  listsNative("");
+
+  // First, as it has import take the functions of every built-in module as they are now
+  guardNative();
 
   // require(), not import: the module objects themselves must be patched,
   // not an interop copy of them
@@ -882,9 +978,10 @@ const plainThrown = (error: unknown): unknown => {
 export const bindToContext = <F extends (...args: any[]) => any>(fn: F): F => {
   const ctx = context.getStore();
   const rule = tlsRule.getStore();
+  const native = nativeAllowed.getStore() === true;
   if (!ctx && !rule) return fn;
   return ((...args: any[]) => {
-    const run = () => (ctx ? context.run(ctx, () => fn(...args)) : fn(...args));
+    const run = () => runWithNative(native, () => (ctx ? context.run(ctx, () => fn(...args)) : fn(...args)));
     return rule ? tlsRule.run(rule, run) : run();
   }) as F;
 };
