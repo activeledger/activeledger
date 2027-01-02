@@ -442,7 +442,8 @@ later ones were read, and is then not named. While its own attestations are off
 (`activeledger hybrid status` says so) it names none, as the rows of its own
 commits look the same then; it carries on from there once they are on. The
 commits made in between are then named too, and can end as
-`adopted-unresolved`, as no node attests them.
+`adopted-unresolved`, as no node attests them. On a new network that is the
+transaction that set it up, for a hybrid that joins within 10 minutes of it.
 
 A hybrid that comes back to a supernode after a long time has it read its index
 from where that hybrid was: up to 1,000 rows every half second, so about 8
