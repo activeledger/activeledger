@@ -402,7 +402,8 @@ and `tx.committed`, unless the transaction is older than `window.days`.
   applied.
 
 They are applied only while the hybrid is at the head of the feed, so that they
-do not go before items still to come. While it is behind they wait.
+do not go before items still to come. While it is behind they are named, and
+wait.
 
 `adopted` in `/health` has the counts, and `activehybrid status` prints a line
 while some wait or were given up:
