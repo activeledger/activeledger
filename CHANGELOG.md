@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [5.29.0] - 2027-01-02
+
 ### Added
 - **The dashboard shows why the node refused transactions**: **Refused by reason** on Graphs has contract, signature,
   timeout, state, network and other over the last hour or 24 hours. The node's local status has the counts in
