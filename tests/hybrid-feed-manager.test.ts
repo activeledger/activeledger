@@ -74,6 +74,22 @@ describe("FeedManager", () => {
     expect(st.cursor).to.equal("umid:2,u2");
   });
 
+  it("resumes the notices of each feed, and passes them on with who sent them", async () => {
+    const told: any[] = [];
+    const up: any = { id: "a" };
+    up.feed = async (_c: string, _i: any, signal: AbortSignal, _b: any, rejected: any) => {
+      rejected.heard({ from: rejected.from });
+      await new Promise<void>((r) => signal.addEventListener("abort", () => r(), { once: true }));
+    };
+    const { m } = make([up], {
+      rejections: { cursor: (id: string) => `${id}-3`, heard: (u: any, e: any) => told.push([u.id, e.from]) },
+    });
+    m.start("");
+    await until(() => told.length === 1);
+    await m.stop();
+    expect(told).to.deep.equal([["a", "a-3"]]);
+  });
+
   describe("items dropped for a transient reason", () => {
     const dropped = (umid: string, retry = true): any => ({
       umid, action: "dropped", vote: "no", warnings: [], reasons: ["streams not available"], retry,

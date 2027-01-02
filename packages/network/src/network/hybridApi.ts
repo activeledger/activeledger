@@ -25,7 +25,7 @@ import { ActiveCrypto } from "@activeledger/activecrypto";
 import { ActiveDefinitions } from "@activeledger/activedefinitions";
 import { ActiveLogger } from "@activeledger/activelogger";
 import { ActiveOptions } from "@activeledger/activeoptions";
-import { WRITE_TIMEOUT_S, confirmWrite } from "@activeledger/activeutilities";
+import { RejectedNotices } from "./rejectedNotices";
 
 /** What the registry stream of one hybrid holds, as the API needs it */
 export interface RegisteredHybrid {
@@ -82,6 +82,8 @@ export interface HybridApiDeps {
   ) => ActiveDefinitions.ICommitAttestation | undefined;
   /** Signs with the key this node attests commits with; undefined when it has none */
   sign?: (digest: string) => string | undefined;
+  /** What this node refused, for the feeds that ask for it */
+  rejected?: RejectedNotices;
   /** Seconds a signed attestation is kept in memory for the next ask */
   attestCacheSeconds?: number;
   now?: () => number;
@@ -113,7 +115,7 @@ const safeGet = async (db: HybridDb, id: string): Promise<any | undefined> => {
   }
 };
 
-/** `umid:<ms>,<umid>` or `fail:<ms>,<umid>` -> `<ms>,<umid>` */
+/** `umid:<ms>,<umid>` -> `<ms>,<umid>`; a hybrid can hold an older `fail:` cursor */
 export const cursorSuffix = (cursor: string): string =>
   cursor.replace(/^(umid|fail):/, "");
 
@@ -126,6 +128,11 @@ export class HybridApi {
   private used = new Map<string, number>();
 
   constructor(private deps: HybridApiDeps) {}
+
+  /** What this node refused; undefined where notices are not kept */
+  public get rejected(): RejectedNotices | undefined {
+    return this.deps.rejected;
+  }
 
   /**
    * Build level from which this supernode only accepts a request signed for
@@ -302,21 +309,18 @@ export class HybridApi {
     const windows = [3600e3, 86400e3, 30 * 86400e3, now];
     for (const span of windows) {
       let last = "";
-      for (const prefix of ["umid", "fail"]) {
-        let start = `${prefix}:${Math.max(0, now - span)}`;
-        for (;;) {
-          const r = await this.deps.events.allDocs({
-            startkey: start,
-            endkey: `${prefix}:x`,
-            limit: 1000,
-          });
-          const ids: string[] = (r?.rows ?? []).map((x: any) => x._id ?? x.id);
-          if (!ids.length) break;
-          const tail = ids[ids.length - 1];
-          if (cursorSuffix(tail) > cursorSuffix(last)) last = tail;
-          if (ids.length < 1000) break;
-          start = tail;
-        }
+      let start = `umid:${Math.max(0, now - span)}`;
+      for (;;) {
+        const r = await this.deps.events.allDocs({
+          startkey: start,
+          endkey: "umid:x",
+          limit: 1000,
+        });
+        const ids: string[] = (r?.rows ?? []).map((x: any) => x._id ?? x.id);
+        if (!ids.length) break;
+        last = ids[ids.length - 1];
+        if (ids.length < 1000) break;
+        start = last;
       }
       if (last) return last;
     }
@@ -474,8 +478,8 @@ export class HybridApi {
   }
 
   /**
-   * Feed items after a cursor, oldest first. Committed and failed items share
-   * one ordering by `<ms>,<umid>`, so one cursor covers both.
+   * Feed items after a cursor, oldest first: what this node committed, by
+   * `<ms>,<umid>`.
    */
   private readonly deadRuns = new Map<string, string>();
 
@@ -494,19 +498,16 @@ export class HybridApi {
       // and is crossed over successive polls rather than all at once
       if (++pages > FEED_SCAN_PAGES) return this.rememberDead(start, after, out);
       const keys: string[] = [];
-      for (const prefix of ["umid", "fail"]) {
-        const r = await this.deps.events.allDocs({
-          startkey: `${prefix}:${after}`,
-          // allDocs swaps the last character for a high one, so this spans the prefix
-          endkey: `${prefix}:x`,
-          limit: limit + 1,
-        });
-        for (const row of r?.rows ?? []) {
-          const id: string = row._id ?? row.id;
-          if (id && cursorSuffix(id) > after) keys.push(id);
-        }
+      const r = await this.deps.events.allDocs({
+        startkey: `umid:${after}`,
+        // allDocs swaps the last character for a high one, so this spans the prefix
+        endkey: "umid:x",
+        limit: limit + 1,
+      });
+      for (const row of r?.rows ?? []) {
+        const id: string = row._id ?? row.id;
+        if (id && cursorSuffix(id) > after) keys.push(id);
       }
-      keys.sort((a, b) => (cursorSuffix(a) < cursorSuffix(b) ? -1 : 1));
       if (!keys.length) return this.rememberDead(start, after, out);
 
       for (const key of keys.slice(0, limit - out.length)) {
@@ -554,17 +555,6 @@ export class HybridApi {
     key: string
   ): Promise<ActiveDefinitions.IFeedItem | undefined> {
     const umid = cursorSuffix(key).split(",").slice(1).join(",");
-    if (key.startsWith("fail:")) {
-      const failed = await safeGet(this.deps.events, `failed:${umid}`);
-      if (!failed) return undefined;
-      return {
-        umid,
-        outcome: "failed",
-        tx: failed.tx,
-        $revs: failed.$revs,
-        nodes: failed.nodes ?? {},
-      };
-    }
     const umidDoc = await safeGet(this.deps.db, `${umid}:umid`);
     const attest = await this.attestationFor(umid, key);
     if (!umidDoc || !attest) return undefined;
@@ -586,67 +576,6 @@ export class HybridApi {
         sig: a.sig,
       },
     };
-  }
-}
-
-/**
- * Keep a failed transaction for hybrids. Only failures with at least one
- * true vote are kept: with none, no hybrid could disagree with the result.
- * Idempotent, and never throws: the client already has its answer.
- */
-export async function recordFailed(
-  events: { post(doc: any, timeout?: number): Promise<any> },
-  db: { exists(id: string): Promise<Boolean> },
-  entry: ActiveDefinitions.LedgerEntry,
-  build: number
-): Promise<boolean> {
-  if (build < 40300 || !entry?.$umid || !entry.$nodes) return false;
-  try {
-    const nodes: { [ref: string]: ActiveDefinitions.IFeedNodeVote } = {};
-    let yes = 0;
-    for (const ref of Object.keys(entry.$nodes)) {
-      const n = entry.$nodes[ref];
-      if (n && typeof n.vote === "boolean") {
-        nodes[ref] = { vote: n.vote, ...(n.sig ? { sig: n.sig } : {}) };
-        if (n.vote) yes++;
-      }
-    }
-    if (!yes) return false;
-    // A transaction another node committed is a feed item already
-    if (await db.exists(`${entry.$umid}:umid`)) return false;
-
-    const ms = new Date(entry.$datetime).getTime();
-    const record = {
-      _id: `failed:${entry.$umid}`,
-      tx: {
-        $umid: entry.$umid,
-        $tx: entry.$tx,
-        $sigs: entry.$sigs,
-        $selfsign: entry.$selfsign ? entry.$selfsign : false,
-        $datetime: entry.$datetime,
-        $origin: entry.$origin,
-        $remoteAddr: entry.$remoteAddr,
-        ...((entry as any).$relay ? { $relay: (entry as any).$relay } : {}),
-        ...(entry.$attempt !== undefined && build >= ActiveCrypto.TransactionId.DERIVED_BUILD
-          ? { $replaces: entry.$replaces, $attempt: entry.$attempt }
-          : {}),
-      },
-      $revs: entry.$revs,
-      nodes,
-    };
-    const row = { _id: `fail:${ms},${entry.$umid}` };
-    // The row is what the feed reads, so it follows the record it points to
-    await confirmWrite(() => events.post(record, WRITE_TIMEOUT_S), { what: record._id });
-    await confirmWrite(() => events.post(row, WRITE_TIMEOUT_S), { what: row._id });
-    return true;
-  } catch (error) {
-    // Already recorded (same id) is normal and quiet. Anything else, such as
-    // the events database being unavailable, means a failed transaction is
-    // missing from the hybrid feed, so say so.
-    if (!/Revision Mismatch/.test(String((error as Error)?.message ?? error))) {
-      ActiveLogger.error({ umid: entry.$umid, error: (error as Error)?.message ?? error }, "Failed transaction record not written");
-    }
-    return false;
   }
 }
 

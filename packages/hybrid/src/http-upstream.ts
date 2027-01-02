@@ -24,7 +24,7 @@
 import * as fs from "fs";
 import { ActiveCrypto } from "@activeledger/activecrypto";
 import { ActiveDefinitions } from "@activeledger/activedefinitions";
-import { IBootstrap, Upstream } from "./upstream";
+import { IBootstrap, RejectedFeed, Upstream } from "./upstream";
 
 /**
  * - `refused`: 401 or 403, the key is not registered, banned, retired or
@@ -388,7 +388,8 @@ export class HttpUpstream implements Upstream {
     cursor: string,
     onItem: (cursor: string, item: ActiveDefinitions.IFeedItem) => Promise<void>,
     signal: AbortSignal,
-    onHeartbeat?: (head: string, time: number, minVersion?: string, build?: unknown) => void
+    onHeartbeat?: (head: string, time: number, minVersion?: string, build?: unknown) => void,
+    rejected?: RejectedFeed
   ): Promise<void> {
     if (signal.aborted) return;
     const what = "GET /h/feed";
@@ -410,7 +411,9 @@ export class HttpUpstream implements Upstream {
 
     try {
       idle();
-      const feedPath = `/h/feed?from=${encodeURIComponent(cursor)}`;
+      const feedPath =
+        `/h/feed?from=${encodeURIComponent(cursor)}` +
+        (rejected ? `&rejected=${encodeURIComponent(rejected.from)}` : "");
       const headers = this.auth("GET", feedPath, undefined, { accept: "text/event-stream" });
       if (cursor) headers["last-event-id"] = cursor;
       let res: Response;
@@ -474,6 +477,15 @@ export class HttpUpstream implements Upstream {
             await onItem(ev.id, item);
             if (signal.aborted) return;
             idle();
+          } else if (ev.event === "rejected" && rejected) {
+            let event: unknown;
+            try {
+              event = JSON.parse(ev.data);
+            } catch {
+              // Not worth the feed
+              continue;
+            }
+            rejected.heard(event);
           }
           // Other event types are reserved and skipped
         }

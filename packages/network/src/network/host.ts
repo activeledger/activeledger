@@ -38,7 +38,8 @@ import { ActiveCrypto } from "@activeledger/activecrypto";
 import { ActiveLogger, ActiveTiming } from "@activeledger/activelogger";
 import { ActiveDefinitions } from "@activeledger/activedefinitions";
 import { Home, leaderMarkHolds } from "./home";
-import { HybridApi, LedgerHybridRegistry, recordFailed } from "./hybridApi";
+import { HybridApi, LedgerHybridRegistry } from "./hybridApi";
+import { RejectedNotices } from "./rejectedNotices";
 import { FeedClient, registerHybridRoutes } from "./hybridRoutes";
 import { startHybridP2P } from "./hybridP2P";
 import { TxCounters } from "./txcounters";
@@ -363,6 +364,14 @@ export class Host extends Home {
 
   /** Hybrid feeds connected right now */
   public hybridFeeds: Set<FeedClient> = new Set();
+
+  /** What this node refused, kept in memory while a hybrid feed asks for it */
+  private rejectedNotices = new RejectedNotices(Host.hybridSendRejected);
+
+  /** `hybridSendRejected` in config.json, on unless it is false. Local to this supernode. */
+  public static hybridSendRejected(): boolean {
+    return String(ActiveOptions.get<any>("hybridSendRejected", true)) !== "false";
+  }
 
   /** `--hybrid-max-feeds`, or `hybridMaxFeeds` in config.json. Local to this supernode. */
   public static hybridMaxFeeds(): number {
@@ -1854,6 +1863,7 @@ export class Host extends Home {
       setupStreamId: () =>
         ActiveOptions.get<string>("network", "").split("@")[0],
       banned: () => Host.hybridBans.set(),
+      rejected: this.rejectedNotices,
       // Commit attestations are signed when a hybrid asks (the commit only
       // keeps what they are made from), so this process needs the keys
       attest: (umid, revs, facts) =>
@@ -2490,28 +2500,6 @@ export class Host extends Home {
 
       // Switch on type of messages from processors
       switch (m.type) {
-        case "failed":
-          if (!pending) return; // Fail safe, May happen when process being closed
-          this.txCounters.note("failed");
-          // So if we send as resolve it should still work (Will it keep our error?)
-          pending.resolve({
-            status: 200,
-            data: m.data.entry
-              ? { ...pending.entry, ...m.data.entry }
-              : pending.entry,
-          });
-
-          this.spiFromOwnFailure(pending.entry);
-
-          // Keep it for hybrids when a supernode voted yes (build 40300)
-          recordFailed(
-            this.dbEventConnection,
-            this.dbConnection,
-            pending.entry,
-            ActiveOptions.get<number>("build", 0)
-          );
-
-          break;
         case "answered":
           pending?.resolve({ status: 200, data: { ...pending.entry } }, true);
           break;
@@ -2532,6 +2520,7 @@ export class Host extends Home {
             if (own.error) {
               this.txCounters.noteReason((pending.reason = m.data.reason));
               this.live.refused(m.data.umid, m.data.code);
+              this.rejectedNotices.note(m.data.umid, pending.reason);
             }
           }
           if (own?.commit === true && !own.error) this.noteCommitted(pending.entry);

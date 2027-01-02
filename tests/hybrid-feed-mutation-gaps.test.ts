@@ -94,8 +94,7 @@ describe("HybridApi.feedSince - edges the tests did not pin (Activenetwork)", ()
     ready(5000, "live");
     events.calls = 0;
     expect(await api.feedSince("", 1)).to.deep.equal([]);
-    // Each page asks for the umid and fail keys
-    expect(events.calls).to.equal(40);
+    expect(events.calls).to.equal(20);
     // The next call carries on from where this one got to and finds the item
     expect((await api.feedSince("", 1)).map((x) => x.item.umid)).to.deep.equal(["live"]);
   });

@@ -8,6 +8,14 @@
   `transactions.reasons`. The counts there were stay as they are.
 - **Status and Graphs say when the node looks behind**: when it goes on refusing transactions because streams
   are missing here, or at another position than on the other nodes.
+- **A hybrid keeps the transactions its supernode refused and the rest of the network committed.** The supernode sends the
+  id, time and reason of each one it refused; the hybrid asks the other supernodes for their signed attestations.
+  `activehybrid status` and `divergences` show the counts by supernode and reason, and each one kept raises `tx.rejected`.
+  Both need this release. `"hybridSendRejected": false` in a supernode's config turns it off there.
+
+### Removed
+- **The hybrid feed no longer looks for failed transactions in the events database.** No release wrote any there.
+  `prune --include-umids` still removes old `fail:` rows.
 
 ### Fixed
 - **A failed transaction never changes the streams a hybrid holds at the same or a later revision number.**

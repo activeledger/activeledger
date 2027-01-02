@@ -71,7 +71,7 @@ next used. For transactions sent to the hybrid that is at most every 3 seconds
 in the first two minutes after the deploy or update, then every 30 seconds.
 
 The events the hybrid raises itself are `tx.committed`, `tx.failed`,
-`divergence` and `adopt.undeclared`. Contract events appear under the
+`tx.rejected`, `divergence` and `adopt.undeclared`. Contract events appear under the
 contract's name. A `where` pinned in the config hides the hybrid's own
 events, because they carry no payload field to match.
 
@@ -320,6 +320,59 @@ revisions involved. What to do:
   something disagreed.
 
 Divergence records stay local to the hybrid and are never pruned.
+
+## What its supernode refused
+
+*From the release after 5.28.0, on the hybrid and on the supernode it follows.*
+A supernode tells a connected hybrid which transactions it refused: the id, the
+time and the reason (`contract`, `signature`, `timeout`, `state`, `network` or
+`other`). 30 seconds later the hybrid asks the other supernodes whether they
+committed the transaction. When enough of them to reach `consensus.reached`
+sign that they did, it is kept as `rejected-but-committed`; otherwise only the
+count stays. `activehybrid status` shows the counts for each supernode, and
+`activehybrid divergences` shows them below the records:
+
+```
+2027-01-04T09:12:44.101Z  rejected-but-committed  ab12cd34...  contract  supernode.example.com:5260:http
+supernode.example.com:5260:http: refused 12 (0.4 an hour), checked 12; rejected but committed: contract 1 (look at these); state 2
+```
+
+- `contract` and `signature` are the ones to look at: the same contract or
+  signature check gave another result on that supernode than on the others.
+  Compare its release, `build` and contract files with theirs. Every one of
+  these is kept.
+- `state` and `timeout` also happen on a supernode that is busy or catching up.
+  Of these, and of `network` and `other`, the first and last 10 for each
+  supernode and stream are kept, and all are counted. The stream is the
+  transaction's first input.
+- `(behind)` follows the supernode's name while the network goes on committing
+  transactions it refuses for `state`: three within 10 minutes. The hybrid
+  keeps following it.
+
+`activehybrid divergences --umid <umid> --json` prints a record in full, with
+the signed attestations and the transaction. The records are never pruned for
+their age. Each new one raises a `tx.rejected` event.
+
+A transaction nobody committed is counted and not judged. At most 2 are checked
+each second and 2,000 wait to be; past that the oldest are not checked, and
+counted as such. One that cannot be checked because supernodes do not answer
+is asked about again later. One that some nodes committed, without enough of
+them agreeing after five tries, is counted under `no agreement`. A transaction
+is kept and counted once for each supernode, however often the supernode names
+it. For reasons other than `contract` and `signature` the hybrid remembers that
+for 7 days; a supernode resends only what came in the seconds before a break.
+
+The supernode's own attestation does not count. The hybrid knows which node it
+follows by its address in the network's setup, or by its key over P2P. With any
+other address in `upstreams`, a transaction is kept only when enough nodes agree
+without any one of them, and otherwise counted under `no agreement`. On a
+small network that can take every node. The log says so once and `status` shows
+it: use the address in the network's setup, or P2P.
+
+Notices are held in the supernode's memory while a hybrid is connected, 2,000
+at most, so those from before it restarted or while no hybrid was connected are
+not sent. To turn them off, set
+`"hybridSendRejected": false` in the supernode's `config.json` and restart it.
 
 ## SPI between hybrids
 

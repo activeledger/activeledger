@@ -10,7 +10,6 @@ import { Endpoints } from "../packages/network/src/network/endpoints";
 import { Home } from "../packages/network/src/network/home";
 import { RecentCommits } from "../packages/network/src/network/recentcommits";
 import { Host } from "../packages/network/src/network/host";
-import { recordFailed } from "../packages/network/src/network/hybridApi";
 import { StreamUpdater } from "../packages/protocol/src/protocol/streamUpdater";
 import { computeUmid } from "../packages/hybrid/src/submit";
 import { answersForId, backfillUmid, idCheckMode } from "../packages/activesync/src/umid";
@@ -1241,20 +1240,14 @@ describe("Transaction id worked out from the transaction (build 51370)", () => {
 
   describe("what is stored", () => {
     const compact = (entry: any) => (StreamUpdater.prototype as any).compactTxEntry.call({ entry });
-    const failed = async (entry: any, build: number) => {
-      const posted: any[] = [];
-      await recordFailed({ post: async (d) => (posted.push(d), { ok: true }) }, { exists: async () => false }, { ...entry, $nodes: { a: { vote: true } } }, build);
-      return posted[0].tx;
-    };
 
     it("holds the first id and the attempt of a resend, so its id can still be worked out", async () => {
       set(BUILD);
       for (const e of [resent(0), resent(2, {}, false), received(), received({}, false)]) {
-        for (const doc of [compact(e), await failed(e, BUILD)]) {
-          expect(TransactionId.problem(JSON.parse(JSON.stringify(doc)))).to.equal(undefined);
-          expect("$attempt" in doc).to.equal(e.$attempt !== undefined);
-          expect("$replaces" in doc).to.equal(e.$attempt !== undefined);
-        }
+        const doc = compact(e);
+        expect(TransactionId.problem(JSON.parse(JSON.stringify(doc)))).to.equal(undefined);
+        expect("$attempt" in doc).to.equal(e.$attempt !== undefined);
+        expect("$replaces" in doc).to.equal(e.$attempt !== undefined);
       }
     });
 
@@ -1263,7 +1256,6 @@ describe("Transaction id worked out from the transaction (build 51370)", () => {
       const e = resent(1);
       const { $replaces, $attempt, ...before } = e;
       expect(JSON.stringify(compact(e))).to.equal(JSON.stringify(compact(before)));
-      expect(JSON.stringify(await failed(e, BUILD - 1))).to.equal(JSON.stringify(await failed(before, BUILD - 1)));
     });
   });
 
