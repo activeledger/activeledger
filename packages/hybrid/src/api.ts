@@ -27,6 +27,8 @@ import { AddressInfo } from "net";
 import { ActiveDefinitions } from "@activeledger/activedefinitions";
 import { EVENT_PREFIX } from "@activeledger/activestorage";
 import { EventFilter, FilterError, pinnedFilter } from "./events";
+import type { AdoptedSummary } from "./adopted";
+import type { RejectionSummary } from "./rejections";
 import type { SubmitResult } from "./submit";
 import type { HybridStore, NodeState, Sources, StreamLookup } from "./types";
 import { docHash, verifyAttestation } from "./verify";
@@ -49,9 +51,13 @@ export interface HybridServerOptions {
   submitter: { submit(tx: unknown): Promise<SubmitResult> };
   /** Where `/umid` fetches a pruned or unknown umid from (supernodes) */
   sources?: Sources;
+  /** What the followed supernodes refused, counted, for `/health` */
+  rejections?: () => RejectionSummary[];
+  /** What the followed supernode took from other nodes and is not applied here yet, for `/health` */
+  adopted?: () => AdoptedSummary;
   /** What `activehybrid divergences` and `prune` ask of the running node */
   admin?: {
-    divergences(since?: string): Promise<unknown[]>;
+    divergences(since?: string, umid?: string): Promise<unknown[]>;
     prune(dryRun: boolean): Promise<unknown>;
   };
   /** Longest a request may take before 503. Default 90s (POST / waits for a supernode). */
@@ -179,6 +185,9 @@ export class HybridServer {
     body.lagSeconds = lagSeconds;
     body.cursor = s.cursor;
     body.upstreams = (s.upstreams ?? []).map((u) => ({ host: u.host, ok: !!u.ok }));
+    if (this.opts.rejections) body.rejected = this.opts.rejections();
+    // lagSeconds is about the feed's items only, and these are none
+    if (this.opts.adopted) body.adopted = this.opts.adopted();
 
     let status = s.ready ? 200 : 503;
     const max = this.opts.config.maxLagSeconds;
@@ -256,7 +265,9 @@ export class HybridServer {
       if (since !== undefined && Number.isNaN(new Date(isNaN(Number(since)) ? since : Number(since)).getTime())) {
         return json(res, 400, { error: "Invalid since" });
       }
-      return json(res, 200, await admin.divergences(since));
+      const umid = url.searchParams.get("umid") ?? undefined;
+      if (umid !== undefined && !UMID.test(umid)) return json(res, 400, { error: "Invalid umid" });
+      return json(res, 200, await admin.divergences(since, umid));
     }
     return json(res, 200, await admin.prune(url.searchParams.get("dryRun") === "true"));
   }

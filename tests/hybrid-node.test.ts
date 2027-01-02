@@ -191,6 +191,60 @@ describe("HybridNode", () => {
     expect(progress.length).to.be.greaterThan(0);
   });
 
+  it("shows what its supernode adopted in /health, and carries on from the same place after a restart", async () => {
+    const given: any[] = [];
+    const up = upstream();
+    const feed = up.feed;
+    up.feed = async (cursor: string, onItem: any, signal: AbortSignal, onBeat: any, _rejected: any, adopted: any) => {
+      given.push(adopted.from);
+      adopted.heard({ cursor: "umid:3000,u1", adopted: ["u1"] });
+      return feed(cursor, onItem, signal, onBeat);
+    };
+    const n = make(up);
+    await n.start();
+    const { status, body } = await get(n.port!, "/health");
+    expect(status).to.equal(200);
+    expect(body.adopted).to.deep.include({ waiting: 1, more: false, applied: 0, unresolved: 0 });
+    await n.stop();
+    const m = make(up);
+    await m.start();
+    expect(given[given.length - 1]).to.equal("umid:3000,u1");
+    expect((await get(m.port!, "/health")).body.adopted.waiting).to.equal(1);
+  });
+
+  it("takes what its supernode refused, shows the counts in /health and lists it with the divergences", async () => {
+    const given: any[] = [];
+    const up = upstream();
+    const feed = up.feed;
+    up.feed = async (cursor: string, onItem: any, signal: AbortSignal, onBeat: any, rejected: any) => {
+      given.push(rejected.from);
+      rejected.heard({ cursor: "ab-1", rejected: [{ umid: "u1", time: 3000, class: "contract" }] });
+      return feed(cursor, onItem, signal, onBeat);
+    };
+    const n = make(up);
+    await n.start();
+    const { body } = await get(n.port!, "/health");
+    expect(body.rejected).to.have.length(1);
+    expect(body.rejected[0]).to.deep.include({ supernode: "up1", notices: 1, waiting: 1, committed: {}, behind: false });
+
+    const store = (n as any).store;
+    const { writeDivergence } = await import("../packages/hybrid/src/divergence");
+    await writeDivergence(store, { umid: "u2", kind: "output-mismatch", at: new Date(2000).toISOString() } as any);
+    const record = { umid: "u1", kind: "rejected-but-committed", supernode: "up1", class: "contract", at: new Date(3000).toISOString(), attestations: [{ node: "n2" }], umidDoc: { x: 1 } };
+    await store.events.post({ _id: "rejected:0000000003000,u1,up1", ...record });
+    const all = (await get(n.port!, "/divergences")).body;
+    expect(all.map((d: any) => d.umid)).to.deep.equal(["u2", "u1"]);
+    expect(all[1]).to.deep.include({ attestedBy: ["n2"] }).and.not.to.have.property("umidDoc");
+    expect((await get(n.port!, "/divergences?umid=u1")).body).to.deep.equal([record]);
+    expect((await get(n.port!, "/divergences?umid=a:b")).status).to.equal(400);
+
+    // Carries on from the same place
+    await n.stop();
+    const again = make(up);
+    await again.start();
+    expect(given).to.deep.equal(["", "ab-1"]);
+  });
+
   it("answers the CLI's divergences and prune requests from loopback", async () => {
     const n = make(upstream());
     await n.start();

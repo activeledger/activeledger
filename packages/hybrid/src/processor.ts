@@ -438,9 +438,10 @@ export class Processor implements ItemProcessor {
     item: IFeedItem,
     revsOut: RevsOut,
     proven: boolean,
-    result?: IExecutionResult
+    result?: IExecutionResult,
+    record = true
   ): Promise<void> {
-    await this.writeUmidDoc(item);
+    if (record) await this.writeUmidDoc(item);
     if (result && result.volatile && Object.keys(result.volatile).length) {
       // Per-node by design; never attested
       const written = await this.data.bulkDocs(Object.values(clone(result.volatile)), { new_edits: true });
@@ -457,6 +458,7 @@ export class Processor implements ItemProcessor {
       }
       await this.contracts.onWritten(docs);
     }
+    if (!record) return;
     // The contract's events as agreed (the :umid doc carries them)
     const events = Array.isArray(item.umidDoc?.events) ? item.umidDoc.events : result?.events || [];
     await this.emitContractEvents(item, events);
@@ -476,6 +478,134 @@ export class Processor implements ItemProcessor {
     if (!(await writeAtRev(this.data, clone(doc)))) {
       throw new Error(`${item.umid}: writing the :umid doc failed`);
     }
+  }
+
+  // #endregion
+
+  // #region agreed
+
+  /** The item of a transaction known from a quorum's attestations alone; no feed sent one */
+  public static agreedItem(umidDoc: any, agreed: ActiveDefinitions.ICommitAttestation[]): IFeedItem {
+    return {
+      umid: agreed[0].umid,
+      outcome: "committed",
+      umidDoc,
+      $revs: umidDoc.umid?.$revs,
+      revsOut: agreed[0].revsOut,
+      nodes: {},
+      attestation: agreed[0],
+      attestations: agreed,
+    };
+  }
+
+  /**
+   * Apply an `agreedItem` without running it. Only documents a quorum attests
+   * are written, and none over a later revision held here.
+   *
+   * An output the network has moved on from cannot be had any more. A stream
+   * that is held here behind it is brought to its present state, once a
+   * quorum attests the transaction that made that. One that is not held stays
+   * so: it is fetched when it is asked for, as any other.
+   */
+  public async applyAgreed(
+    item: IFeedItem,
+    options: {
+      /** A quorum's attestations of another transaction, undefined when there is none */
+      ask: (umid: string) => Promise<ActiveDefinitions.ICommitAttestation[] | undefined>;
+      /** Runs the writes while nothing else applies the item's streams */
+      exclusive: (work: () => Promise<ApplyOutcome>) => Promise<ApplyOutcome>;
+      /** False for one older than the window: its record and events are not kept */
+      record: boolean;
+    }
+  ): Promise<ApplyOutcome> {
+    const umid = item.umid;
+    try {
+      const revsOut: RevsOut = item.attestation?.revsOut ?? {};
+      const want: RevsOut = {};
+      const behind = new Set<string>();
+      for (const id of Object.keys(revsOut)) {
+        const held = await readDoc(this.data, id);
+        if (held && (held._rev === revsOut[id].rev || revPosition(held._rev) > revPosition(revsOut[id].rev))) continue;
+        want[id] = revsOut[id];
+        if (held && !id.endsWith(":data")) behind.add(baseId(id));
+      }
+      const { docs, missing } = Object.keys(want).length ? await this.fetchSigned(want) : { docs: {} as Docs, missing: [] as string[] };
+
+      // A contract's data document names no transaction to ask a quorum about,
+      // so one the network has moved on from stays as it is here until the next
+      // transaction that uses it
+      for (const id of new Set(missing.filter((m) => !m.endsWith(":data")).map(baseId))) {
+        // Never a state without its meta
+        delete docs[id];
+        delete docs[`${id}:stream`];
+        if (!behind.has(id)) continue;
+        const now = await this.agreedTip(id, revsOut, options.ask);
+        if (!now) return transient(umid, [`no quorum for the present state of ${id} yet`]);
+        Object.assign(docs, now);
+      }
+
+      return await options.exclusive(async () => {
+        if (await readDoc(this.data, `${umid}:umid`)) return outcome(umid, "settled", "yes", ["already applied"]);
+        if (!(await this.writeDocs(docs, {}, []))) return transient(umid, ["writing the attested outputs failed"]);
+        for (const id of Object.keys(revsOut)) {
+          const held = await readDoc(this.data, id);
+          if (held?._rev !== revsOut[id].rev || ActiveProtocol.matchesRevOut(held, revsOut[id])) continue;
+          // The attested revision with other content, which a write does not replace
+          await this.diverge(
+            item,
+            "output-hash-mismatch",
+            { yes: item.attestations?.length ?? 0, no: 0 },
+            { output: id, rev: held._rev, sha256: docHash(held), attestedSha256: revsOut[id].sha256 },
+            { $i: {}, $o: { [id]: held._rev } }
+          );
+        }
+        await this.finishCommitted(item, revsOut, true, undefined, options.record);
+        this.remember(`committed:${umid}`);
+        const reasons = ["not run here: a quorum attests its outputs"];
+        for (const id of missing.filter((m) => m.endsWith(":data"))) {
+          const held = await readDoc(this.data, id);
+          if (!held || revPosition(held._rev) >= revPosition(revsOut[id].rev)) continue;
+          reasons.push(`${id} stays at ${held._rev}: ${revsOut[id].rev} is not served any more`);
+          ActiveLogger.warn(`${umid}: ${reasons[reasons.length - 1]}`);
+        }
+        return outcome(umid, "adopted", "conditional", reasons);
+      });
+    } catch (e) {
+      ActiveLogger.error(e, `Hybrid apply of adopted ${umid} failed`);
+      return transient(umid, [`apply failed: ${errorText(e)}`]);
+    }
+  }
+
+  /**
+   * A stream's present state and meta, at or past the revisions in `from`, when
+   * a quorum attests the transaction that wrote them
+   */
+  private async agreedTip(
+    id: string,
+    from: RevsOut,
+    ask: (umid: string) => Promise<ActiveDefinitions.ICommitAttestation[] | undefined>
+  ): Promise<Docs | undefined> {
+    for (const source of this.sources().supernodes) {
+      let byId: Map<string, any[]>;
+      try {
+        byId = Processor.index((await source.streams([{ id }]))?.docs);
+      } catch {
+        // Another may answer
+        continue;
+      }
+      const state = byId.get(id)?.[0];
+      const meta = byId.get(`${id}:stream`)?.[0];
+      if (!state || typeof meta?.umid !== "string") continue;
+      if ([state, meta].some((d) => from[d._id] && revPosition(d._rev) < revPosition(from[d._id].rev))) continue;
+      const revsOut: RevsOut = (await ask(meta.umid))?.[0].revsOut ?? {};
+      if (
+        ActiveProtocol.matchesRevOut(state, revsOut[id]) &&
+        ActiveProtocol.matchesRevOut(meta, revsOut[`${id}:stream`])
+      ) {
+        return { [id]: state, [`${id}:stream`]: meta };
+      }
+    }
+    return undefined;
   }
 
   // #endregion

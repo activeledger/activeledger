@@ -7,7 +7,7 @@ import { ActiveLogger } from "@activeledger/activelogger";
 import { ActiveOptions } from "@activeledger/activeoptions";
 import { ActiveCrypto } from "../packages/crypto/src";
 import { openEmbeddedStorage } from "../packages/storage/src/embedded";
-import { HybridApi, HybridDb, LedgerHybridRegistry, RegisteredHybrid, recordFailed } from "../packages/network/src/network/hybridApi";
+import { HybridApi, HybridDb, LedgerHybridRegistry, RegisteredHybrid } from "../packages/network/src/network/hybridApi";
 
 // An in-memory store with the allDocs range rules of LevelMe: startkey
 // inclusive, endkey exclusive, ordered by key.
@@ -144,7 +144,7 @@ describe("HybridApi", () => {
 
   describe("feed", () => {
     const seed = (events: MemDb, db: MemDb) => {
-      // Two commits and a failure, interleaved in time
+      // Two commits, and the rows an earlier release kept for a failure between them
       for (const [ms, umid] of [[1000, "u1"], [3000, "u3"]] as const) {
         events.put({ _id: `umid:${ms},${umid}` });
         events.put({ _id: `attest:${umid}`, node: "n1", umid, outcome: "committed", revsOut: { s: { rev: "1-a", sha256: "h" } }, umidDocHash: "d", sig: "sg", nodes: { n1: { vote: true, sig: "v" } } });
@@ -154,19 +154,18 @@ describe("HybridApi", () => {
       events.put({ _id: "failed:u2", tx: { $tx: 1 }, $revs: { $i: {}, $o: {} }, nodes: { n1: { vote: true } } });
     };
 
-    it("orders committed and failed items by time under one cursor", async () => {
+    it("serves the committed items by time", async () => {
       const { api, db, events } = make();
       seed(events, db);
       const items = await api.feedSince("");
-      expect(items.map((i) => i.item.umid)).to.deep.equal(["u1", "u2", "u3"]);
-      expect(items.map((i) => i.item.outcome)).to.deep.equal(["committed", "failed", "committed"]);
-      expect(items[1].item.tx).to.deep.equal({ $tx: 1 });
+      expect(items.map((i) => i.item.umid)).to.deep.equal(["u1", "u3"]);
+      expect(items.map((i) => i.item.outcome)).to.deep.equal(["committed", "committed"]);
     });
 
-    it("resumes strictly after a cursor of either kind", async () => {
+    it("resumes strictly after a cursor, also one an earlier release gave for a failure", async () => {
       const { api, db, events } = make();
       seed(events, db);
-      expect((await api.feedSince("umid:1000,u1")).map((i) => i.item.umid)).to.deep.equal(["u2", "u3"]);
+      expect((await api.feedSince("umid:1000,u1")).map((i) => i.item.umid)).to.deep.equal(["u3"]);
       expect((await api.feedSince("fail:2000,u2")).map((i) => i.item.umid)).to.deep.equal(["u3"]);
       expect(await api.feedSince("umid:3000,u3")).to.deep.equal([]);
     });
@@ -181,26 +180,16 @@ describe("HybridApi", () => {
       expect(first.item.$revs.$o).to.deep.equal({ s: "1-a" });
     });
 
-    it("stops at an item whose documents are not written yet", async () => {
+    it("passes a row that has no facts, and waits for one whose document cannot be read", async () => {
       const { api, db, events } = make();
       seed(events, db);
-      events.docs.delete("attest:u3");
-      expect((await api.feedSince("")).map((i) => i.item.umid)).to.deep.equal(["u1", "u2"]);
-    });
-
-    it("steps past a key that never gets its documents, once it is old enough", async () => {
-      let clock = 4000;
-      const { api, db, events } = make({}, [], () => clock);
-      seed(events, db);
-      events.docs.delete("attest:u2");
-      events.docs.delete("failed:u2");
-      events.docs.delete("attest:u3");
-      // Still inside the grace: held behind the first missing item
-      expect((await api.feedSince("")).map((i) => i.item.umid)).to.deep.equal(["u1"]);
-      clock = 3000 + 121_000;
-      expect(await api.feedSince("")).to.have.length(1);
-      events.put({ _id: "attest:u3", _rev: "1-a", node: "n1", umid: "u3", outcome: "committed", revsOut: {}, umidDocHash: "d", sig: "sg", nodes: {} });
-      expect((await api.feedSince("")).map((i) => i.item.umid)).to.deep.equal(["u1", "u3"]);
+      events.docs.delete("attest:u1");
+      expect((await api.feedSince("")).map((i) => i.item.umid)).to.deep.equal(["u3"]);
+      const get = db.get.bind(db);
+      db.get = async (id: string) => (id === "u3:umid" ? null : get(id));
+      expect(await api.feedSince("")).to.deep.equal([]);
+      db.get = get;
+      expect((await api.feedSince("")).map((i) => i.item.umid)).to.deep.equal(["u3"]);
     });
 
     it("walks past a run of unattestable keys longer than a page", async () => {
@@ -242,7 +231,8 @@ describe("HybridApi", () => {
       seed(events, db);
       expect(await api.head(5000)).to.equal("umid:3000,u3");
       events.put({ _id: "fail:4000,u4" });
-      expect(await api.head(5000)).to.equal("fail:4000,u4");
+      // A row that is not served is not the head, or no hybrid would reach it
+      expect(await api.head(5000)).to.equal("umid:3000,u3");
       expect(await make().api.head()).to.equal("");
     });
   });
@@ -405,51 +395,6 @@ describe("HybridApi", () => {
       fail = false;
       expect((await api.bootstrap()).contracts).to.deep.equal(["c1"]);
     });
-  });
-});
-
-describe("recordFailed", () => {
-  const entry = (nodes: any): any => ({
-    $umid: "u9",
-    $tx: { $contract: "c" },
-    $sigs: {},
-    $datetime: new Date(5000).toISOString(),
-    $revs: { $i: {}, $o: {} },
-    $nodes: nodes,
-  });
-  const store = (committed = false) => {
-    const events = new MemDb();
-    const posts: any[] = [];
-    return {
-      posts,
-      events: { post: async (d: any) => (posts.push(d), events.put(d), { ok: true }) },
-      db: { exists: async () => committed },
-    };
-  };
-
-  it("keeps a failure with a true vote under the fail index", async () => {
-    const s = store();
-    const ok = await recordFailed(s.events, s.db, entry({ a: { vote: true, sig: "x" }, b: { vote: false } }), 40300);
-    expect(ok).to.equal(true);
-    expect(s.posts.map((p) => p._id)).to.deep.equal(["failed:u9", "fail:5000,u9"]);
-    expect(s.posts[0].nodes).to.deep.equal({ a: { vote: true, sig: "x" }, b: { vote: false } });
-    expect(s.posts[0].tx.$tx).to.deep.equal({ $contract: "c" });
-  });
-
-  it("keeps nothing for no true vote, below the build, or a committed umid", async () => {
-    const none = store();
-    expect(await recordFailed(none.events, none.db, entry({ a: { vote: false } }), 40300)).to.equal(false);
-    const old = store();
-    expect(await recordFailed(old.events, old.db, entry({ a: { vote: true } }), 40299)).to.equal(false);
-    const done = store(true);
-    expect(await recordFailed(done.events, done.db, entry({ a: { vote: true } }), 40300)).to.equal(false);
-    expect([...none.posts, ...old.posts, ...done.posts]).to.deep.equal([]);
-  });
-
-  it("never throws when the events database does", async () => {
-    const s = store();
-    const bad = { post: async () => { throw new Error("down"); } };
-    expect(await recordFailed(bad, s.db, entry({ a: { vote: true } }), 40300)).to.equal(false);
   });
 });
 

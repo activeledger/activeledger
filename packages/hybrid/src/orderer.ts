@@ -44,7 +44,7 @@ export interface ItemOrdererOptions {
 interface Pending {
   key: string;
   item: IFeedItem;
-  from: Upstream;
+  work: () => Promise<ApplyOutcome>;
   streams: Set<string>;
   forced: boolean;
   timer?: ReturnType<typeof setTimeout>;
@@ -94,12 +94,21 @@ export class ItemOrderer {
   }
 
   public submit(item: IFeedItem, from: Upstream): Promise<ApplyOutcome> {
+    return this.add(item, () => this.options.processor.apply(item, from), false);
+  }
+
+  /** Run `work` while nothing else applies the item's streams. It does not wait for the items before it */
+  public exclusive(item: IFeedItem, work: () => Promise<ApplyOutcome>): Promise<ApplyOutcome> {
+    return this.add(item, work, true);
+  }
+
+  private add(item: IFeedItem, work: () => Promise<ApplyOutcome>, forced: boolean): Promise<ApplyOutcome> {
     const key = `${item?.outcome}:${item?.umid}`;
     const existing = this.byKey.get(key);
     if (existing) return existing.promise;
     let resolve!: (o: ApplyOutcome) => void;
     const promise = new Promise<ApplyOutcome>((r) => (resolve = r));
-    const p: Pending = { key, item, from, streams: streamsOf(item), forced: false, promise, resolve };
+    const p: Pending = { key, item, work, streams: streamsOf(item), forced, promise, resolve };
     this.byKey.set(key, p);
     this.buffer.push(p);
     void this.pump();
@@ -171,8 +180,7 @@ export class ItemOrderer {
     if (i !== -1) this.buffer.splice(i, 1);
     if (p.timer) clearTimeout(p.timer);
     this.running.add(p);
-    this.options.processor
-      .apply(p.item, p.from)
+    p.work()
       .catch(
         (e): ApplyOutcome => ({
           umid: p.item?.umid,

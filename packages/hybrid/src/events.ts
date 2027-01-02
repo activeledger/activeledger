@@ -34,6 +34,7 @@ import type { EventSink, HybridEvent } from "./types";
 export const HYBRID_EVENT_TYPES = [
   "tx.committed",
   "tx.failed",
+  "tx.rejected",
   "divergence",
   "adopt.undeclared",
 ];

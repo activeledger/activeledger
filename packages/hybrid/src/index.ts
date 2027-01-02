@@ -33,6 +33,8 @@ import { ConfigError, loadConfig, mergeFlags } from "./config";
 import { NODE_STEPS, HybridNode } from "./node";
 import { BootstrapError } from "./bootstrap";
 import { hybridProgram } from "./program";
+import { adoptedLines } from "./adopted";
+import { rejectionLines } from "./rejections";
 import {
   PID_FILE,
   STATE_FILE,
@@ -227,16 +229,24 @@ async function main(): Promise<number> {
         console.log(
           json
             ? JSON.stringify(body)
-            : body.ready
-            ? `ready  lag ${body.lagSeconds ?? "?"}s  cursor ${body.cursor || "-"}${code ? "  (lagging)" : ""}`
-            : `not ready: ${body.reason ?? "unknown"}`
+            : [
+                body.ready
+                  ? `ready  lag ${body.lagSeconds ?? "?"}s  cursor ${body.cursor || "-"}${code ? "  (lagging)" : ""}`
+                  : `not ready: ${body.reason ?? "unknown"}`,
+                ...adoptedLines(body.adopted),
+                ...rejectionLines(body.rejected ?? []),
+              ].join("\n")
         );
         return code;
       }
+      const query = ["since", "umid"]
+        .filter((name) => flags[name])
+        .map((name) => `${name}=${encodeURIComponent(String(flags[name]))}`)
+        .join("&");
       try {
         const res =
           cli.command === "divergences"
-            ? await nodeRequest(host, config.port, "GET", `/divergences${flags.since ? `?since=${encodeURIComponent(String(flags.since))}` : ""}`, config.token)
+            ? await nodeRequest(host, config.port, "GET", `/divergences${query ? `?${query}` : ""}`, config.token)
             : await nodeRequest(host, config.port, "POST", `/prune${flags["dry-run"] ? "?dryRun=true" : ""}`, config.token);
         if (res.status !== 200) {
           console.error(res.body?.error ?? `HTTP ${res.status}`);
@@ -244,11 +254,11 @@ async function main(): Promise<number> {
         }
         if (json) console.log(JSON.stringify(res.body));
         else if (cli.command === "divergences") {
-          console.log(
-            res.body.length
-              ? res.body.map((d: any) => `${d.at}  ${d.kind}  ${d.umid}`).join("\n")
-              : "no divergences"
+          const { body } = await statusOf(host, config.port, config.token, undefined);
+          const rows = res.body.map(
+            (d: any) => `${d.at}  ${d.kind}  ${d.umid}${d.supernode ? `  ${d.class ?? d.reason}  ${d.supernode}` : ""}`
           );
+          console.log([...(rows.length ? rows : ["no divergences"]), ...rejectionLines(body.rejected ?? [])].join("\n"));
         } else {
           const r = res.body;
           console.log(`${r.dryRun ? "would prune" : "pruned"} ${r.umids.pruned} umid docs and ${r.events.pruned} events`);

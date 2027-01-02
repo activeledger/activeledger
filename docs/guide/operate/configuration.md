@@ -150,6 +150,8 @@ Once the network is asserted the rules live on the ledger and are changed with `
 
 `hybridMaxFeeds` (default `32`) is separate and local: the most hybrid feeds this one supernode serves at once.
 
+`hybridSendRejected` (default `true`) is local too: whether this supernode tells connected hybrids which transactions it refused. See [What its supernode refused](../hybrid/operate.md#what-its-supernode-refused). *From the release after 5.28.0.*
+
 ## Restore
 
 Read by `activerestore --full`. A generated file has no `restore` section, and each value is optional: whatever is left out keeps its default.

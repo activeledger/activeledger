@@ -39,12 +39,22 @@ export interface IBootstrap {
   cursor: string;
 }
 
+/** What a feed does with one kind of event beside the items: `rejected` or `adopted` */
+export interface SideFeed {
+  /** Where to resume them from, "" for the start */
+  from: string;
+  /** One event, as it came (unchecked). Must not throw */
+  heard: (event: unknown) => void;
+}
+
 /**
  * One supernode (or, later, hybrid peer) the hybrid reads from. Transport
  * free: HTTP and P2P implement the same calls.
  */
 export interface Upstream {
   readonly id: string;
+  /** The key its P2P handshake proved, of the feed once one is open; none over HTTP */
+  readonly peerKey?: string;
   bootstrap(): Promise<IBootstrap>;
   head(): Promise<{ cursor: string; time: number; minVersion?: string; build?: unknown }>;
   /**
@@ -56,7 +66,11 @@ export interface Upstream {
     cursor: string,
     onItem: (cursor: string, item: ActiveDefinitions.IFeedItem) => Promise<void>,
     signal: AbortSignal,
-    onHeartbeat?: (head: string, time: number, minVersion?: string, build?: unknown) => void
+    onHeartbeat?: (head: string, time: number, minVersion?: string, build?: unknown) => void,
+    /** Given: also ask for what the supernode refused. One that does not know of it sends none */
+    rejected?: SideFeed,
+    /** The same for what the supernode took from other nodes */
+    adopted?: SideFeed
   ): Promise<void>;
   streams(
     reqs: { id: string; rev?: string }[]

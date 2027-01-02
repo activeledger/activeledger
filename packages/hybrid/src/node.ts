@@ -27,6 +27,7 @@ import { ActiveDefinitions } from "@activeledger/activedefinitions";
 import { ActiveProtocol } from "@activeledger/activeprotocol";
 import { openEmbeddedStorage } from "@activeledger/activestorage";
 import { IHybridConfig } from "@activeledger/activedefinitions/lib/definitions";
+import { Adopted } from "./adopted";
 import { HybridServer } from "./api";
 import { NetworkBuild } from "./build";
 import { BootstrapError, bootstrapNode, isOutdated, requiredIds, resumeCursor, saveCursor } from "./bootstrap";
@@ -39,6 +40,7 @@ import { P2PUpstream } from "./p2p-upstream";
 import { Processor } from "./processor";
 import { listDivergences } from "./divergence";
 import { Pruner } from "./pruner";
+import { listRejected, Rejections } from "./rejections";
 import { Submitter } from "./submit";
 import { HybridStore, NodeState, Sources } from "./types";
 import { Upstream } from "./upstream";
@@ -86,6 +88,8 @@ export class HybridNode {
   private address?: { port: number };
   private feed?: FeedManager;
   private pruner?: Pruner;
+  private rejections?: Rejections;
+  private adopted?: Adopted;
   private setupDoc: any;
   private networkId = "";
   private headSeen = "";
@@ -200,6 +204,33 @@ export class HybridNode {
         ActiveProtocol.Process.dryRunHybrid(entry, store.data as any),
     });
 
+    const rejections = new Rejections({
+      store,
+      sources: () => sources,
+      context: () => this.state.verify,
+      setup: () => this.setupDoc,
+      events,
+    });
+    await rejections.load();
+    this.rejections = rejections;
+
+    const adopted = new Adopted({
+      store,
+      sources: () => sources,
+      context: () => this.state.verify,
+      setup: () => this.setupDoc,
+      // Behind the head, the feed can still bring earlier transactions on the same streams
+      paused: () => this.state.reason === "outdated" || !this.feed?.atHead,
+      apply: (umidDoc, agreed, ask) => {
+        const item = Processor.agreedItem(umidDoc, agreed);
+        // The pruner keeps nothing older, and may have removed it before
+        const old = Date.parse(umidDoc.umid?.$datetime) < Date.now() - config.window.days * 86_400_000;
+        return processor.applyAgreed(item, { ask, exclusive: (work) => orderer.exclusive(item, work), record: !old });
+      },
+    });
+    await adopted.load();
+    this.adopted = adopted;
+
     this.pruner = new Pruner({ store, config, publicPem: identity.publicPem });
 
     // Serve /health from the start: it answers 503 "starting" until ready
@@ -210,9 +241,17 @@ export class HybridNode {
       lookup,
       submitter,
       sources,
+      rejections: () => rejections.summary(),
+      adopted: () => adopted.summary(),
       admin: {
-        divergences: async (since) =>
-          listDivergences(store, since === undefined ? undefined : isNaN(Number(since)) ? new Date(since) : Number(since)),
+        divergences: async (since, umid) => {
+          const from = since === undefined ? 0 : isNaN(Number(since)) ? Date.parse(since) : Number(since);
+          const own = (await listDivergences(store, from)).filter((d) => umid === undefined || d.umid === umid);
+          const unresolved = adopted.listUnresolved({ since: from, umid });
+          return [...own, ...unresolved, ...(await listRejected(store, { since: from, umid }))].sort(
+            (a, b) => Date.parse(a.at) - Date.parse(b.at)
+          );
+        },
         prune: async (dryRun) => {
           if (!this.pruner) throw new Error("not started");
           return this.pruner.run({ dryRun });
@@ -279,6 +318,8 @@ export class HybridNode {
       state: this.state,
       apply: (item, from) => orderer.submit(item, from),
       saveCursor: (c) => saveCursor(store, c),
+      rejections,
+      adopted,
       onMinVersion: (v) => this.minVersionSeen(v),
       onBuild: (v) => void build.heard(v).catch((e) => ActiveLogger.error(e, "Following the network's build failed")),
       onOutcome: (o) => {
@@ -302,6 +343,8 @@ export class HybridNode {
     }
 
     this.pruner.start();
+    rejections.start();
+    adopted.start();
 
     await this.step("ready", async () => {
       if (!boot.outdated) {
@@ -356,6 +399,8 @@ export class HybridNode {
   public async stop(): Promise<void> {
     this.pruner?.stop();
     await this.feed?.stop();
+    await this.rejections?.stop();
+    await this.adopted?.stop();
     await this.server?.stop();
     await this.store?.close();
     this.state.ready = false;

@@ -74,6 +74,53 @@ describe("FeedManager", () => {
     expect(st.cursor).to.equal("umid:2,u2");
   });
 
+  it("resumes the notices of each feed, and passes them on with who sent them", async () => {
+    const told: any[] = [];
+    const up: any = { id: "a" };
+    up.feed = async (_c: string, _i: any, signal: AbortSignal, _b: any, rejected: any) => {
+      rejected.heard({ from: rejected.from });
+      await new Promise<void>((r) => signal.addEventListener("abort", () => r(), { once: true }));
+    };
+    const { m } = make([up], {
+      rejections: { cursor: (id: string) => `${id}-3`, heard: (u: any, e: any) => told.push([u.id, e.from]) },
+    });
+    m.start("");
+    await until(() => told.length === 1);
+    await m.stop();
+    expect(told).to.deep.equal([["a", "a-3"]]);
+  });
+
+  it("connects to the same supernode again, straight away, when there is room for more it adopted", async () => {
+    const told: any[] = [];
+    const waits: number[] = [];
+    const places: string[] = [];
+    let again: () => void = () => undefined;
+    const up = (id: string): any => ({
+      id,
+      feed: async (_c: string, _i: any, signal: AbortSignal, _b: any, _r: any, adopted: any) => {
+        adopted.heard({ from: adopted.from });
+        await new Promise<void>((r) => signal.addEventListener("abort", () => r(), { once: true }));
+      },
+    });
+    const { m, st } = make([up("a"), up("b")], {
+      adopted: {
+        follow: (id: string, cursor: string, reopen: () => void) => ((again = reopen), places.push(`${id} ${cursor}`), `${id}-${places.length}`),
+        heard: (u: any, e: any) => told.push([u.id, e.from]),
+      },
+      retryMs: 1e9,
+      sleep: async (ms: number) => { if (ms !== 1e9) waits.push(ms); await new Promise((r) => setTimeout(r, 1)); },
+    });
+    m.start("umid:5,u5");
+    await until(() => told.length === 1);
+    again();
+    await until(() => told.length === 2);
+    await m.stop();
+    expect(told).to.deep.equal([["a", "a-1"], ["a", "a-2"]]);
+    expect(places).to.deep.equal(["a umid:5,u5", "a umid:5,u5"]);
+    expect(waits[0]).to.equal(1000);
+    expect(st.cursor).to.equal("umid:5,u5");
+  });
+
   describe("items dropped for a transient reason", () => {
     const dropped = (umid: string, retry = true): any => ({
       umid, action: "dropped", vote: "no", warnings: [], reasons: ["streams not available"], retry,
@@ -234,6 +281,31 @@ describe("FeedManager", () => {
     await until(() => st.headConfirmedAt === 3000);
     await m.stop();
     expect(st.headConfirmedAt).to.equal(3000);
+  });
+
+  it("is at the head only on a connection that named it, also while an item after it is applied", async () => {
+    const seen: boolean[] = [];
+    const up = fake("a", [async ({ onItem, onBeat }) => {
+      seen.push(m.atHead);
+      onBeat("umid:1,u1", 1);
+      seen.push(m.atHead);
+      await onItem("umid:1,u1", { umid: "u1" });
+      seen.push(m.atHead);
+      // Past the head named last, and still being applied
+      await onItem("umid:2,u2", { umid: "u2" });
+      onBeat("umid:3,u3", 2);
+      seen.push(m.atHead);
+      onBeat("umid:2,u2", 3);
+      seen.push(m.atHead);
+    }]);
+    const during: boolean[] = [];
+    const { m } = make([up], { apply: async (it: any) => (during.push(m.atHead), outcome(it.umid)) });
+    m.start("");
+    await until(() => seen.length === 5 && up.calls.length === 2);
+    expect(m.atHead).to.equal(false);
+    await m.stop();
+    expect(seen).to.deep.equal([false, false, true, false, true]);
+    expect(during).to.deep.equal([false, true]);
   });
 
   it("a quiet empty ledger reads as at the head", async () => {

@@ -430,15 +430,13 @@ describe("HttpUpstream", function () {
       return { ctl, got, beats, done };
     };
 
-    it("delivers committed and failed items in cursor order", async () => {
+    it("delivers the items in cursor order", async () => {
       srv = await startServer();
       seed(srv.events, srv.db);
-      srv.events.put({ _id: "fail:2000,u2" }).put({ _id: "failed:u2", tx: { $tx: 1 }, $revs: { $i: {}, $o: {} }, nodes: { n1: { vote: true } } });
-      const f = collect(srv, "", 3);
+      const f = collect(srv, "", 2);
       await f.done;
       expect(f.got).to.deep.equal([
         { cursor: "umid:1000,u1", umid: "u1", outcome: "committed" },
-        { cursor: "fail:2000,u2", umid: "u2", outcome: "failed" },
         { cursor: "umid:3000,u3", umid: "u3", outcome: "committed" },
       ]);
       expect(srv.seen[0].path).to.equal("/h/feed?from=");

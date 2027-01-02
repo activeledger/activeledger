@@ -7,7 +7,6 @@ import { confirmWrite } from "@activeledger/activeutilities";
 import { Endpoints } from "../packages/network/src/network/endpoints";
 import { Home } from "../packages/network/src/network/home";
 import { Host } from "../packages/network/src/network/host";
-import { recordFailed } from "../packages/network/src/network/hybridApi";
 import { Shared } from "../packages/protocol/src/protocol/shared";
 import { StreamUpdater } from "../packages/protocol/src/protocol/streamUpdater";
 import { VirtualMachine } from "../packages/protocol/src/protocol/vm";
@@ -336,29 +335,6 @@ describe("Writes the store has to confirm", function () {
     it("says so when it could not", async () => {
       const d = deps({ get: async () => ({ notFound: true }), bulkDocs: async () => ERROR });
       expect(await d.rewrite(doc)).to.equal(false);
-    });
-  });
-
-  describe("failed transactions kept for hybrids", () => {
-    const entry: any = { $umid: UMID, $tx: {}, $sigs: {}, $datetime: new Date(0), $nodes: { a: { vote: true } } };
-    const none = { exists: async () => false };
-    const record = (post: any) => recordFailed({ post }, none, entry, 40300);
-
-    it("two calls when both are confirmed", async () => {
-      const s = answering({ ok: true });
-      expect(await record(s.write)).to.equal(true);
-      expect(s.sent.map((d) => d._id)).to.deep.equal([`failed:${UMID}`, `fail:0,${UMID}`]);
-    });
-    it("tries each again, and writes the row only after its record", async () => {
-      const s = answering(null, ERROR, { ok: true }, null, { ok: true });
-      expect(await record(s.write)).to.equal(true);
-      expect(s.sent.map((d) => d._id.split(":")[0])).to.deep.equal(["failed", "failed", "failed", "fail", "fail"]);
-    });
-    it("says so, and writes no row, when the record is not written", async () => {
-      const s = answering(ERROR);
-      expect(await record(s.write)).to.equal(false);
-      expect(s.sent.every((d) => d._id === `failed:${UMID}`)).to.equal(true);
-      expect(errors().some((e) => /Failed transaction record not written/.test(e))).to.equal(true);
     });
   });
 

@@ -126,6 +126,7 @@ export const supernodeProgram = (version: string): Cli.CliProgram => ({
     { name: "hybrid-listen", arg: "<port>", description: "Port for the hybrid P2P listener", group: "Hybrid" },
     { name: "hybrid-max-feeds", arg: "<n>", description: "Most hybrid feeds served at once (default 32)", group: "Hybrid" },
     { name: "hybridMaxFeeds", hidden: true, description: "Config key for hybrid-max-feeds" },
+    { name: "hybridSendRejected", hidden: true, description: "Config key: tell hybrids what this node refused (default true)" },
     { name: "backup", arg: "[file]", description: "Back up the ledger", group: "Backup" },
     { name: "restore", arg: "<file>", description: "Restore the ledger from a backup", group: "Backup" },
     ...CONFIG_KEYS.map((name) => ({ name, hidden: true, description: "Config key override" })),

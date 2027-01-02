@@ -42,6 +42,7 @@ const CONFIG_FLAGS: Cli.CliFlag[] = [
   { name: "label", arg: "<text>", description: "Label for the registry entry", group: "Registry" },
   { name: "endpoint", arg: "<p2p://host:port>", description: "Endpoint to advertise (repeatable)", group: "Registry" },
   { name: "since", arg: "<time>", description: "Only records since this time (divergences)", group: "Hybrid" },
+  { name: "umid", arg: "<umid>", description: "Only this transaction's records, in full with --json (divergences)", group: "Hybrid" },
   { name: "dry-run", type: "boolean", description: "Report what would be done (prune)", group: "Hybrid" },
 ];
 
@@ -62,7 +63,7 @@ export const hybridProgram = (version: string): Cli.CliProgram => ({
     { name: "update", usage: "--endpoint ...", description: "Change the advertised endpoints" },
     { name: "retire", description: "Retire this registration (asks for --yes)" },
     { name: "peers", description: "Known hybrid peers" },
-    { name: "divergences", usage: "[--since <time>]", description: "List local divergence records" },
+    { name: "divergences", usage: "[--since <time>] [--umid <umid>]", description: "List local divergence records, what a supernode refused and the network committed, and what it adopted and nobody confirmed" },
     { name: "prune", usage: "[--dry-run]", description: "Run the pruner now" },
     { name: "token", description: "Print a new random bearer token for the config" },
     { name: "pin", description: "Print the hash of the upstream's setup, to put in the config as pin.neighbourhoodSha256 once checked out of band" },

@@ -7,6 +7,8 @@ import * as path from "path";
 import { ActiveCrypto } from "../packages/crypto/src";
 import { IEmbeddedStorage, openEmbeddedStorage } from "../packages/storage/src/embedded";
 import { docHash, verifyContext } from "../packages/hybrid/src/verify";
+import { Adopted } from "../packages/hybrid/src/adopted";
+import { FeedManager } from "../packages/hybrid/src/feed";
 import { Processor } from "../packages/hybrid/src/processor";
 import { ItemOrderer } from "../packages/hybrid/src/orderer";
 import { SourceLookup } from "../packages/hybrid/src/lookup";
@@ -436,6 +438,224 @@ describe("Hybrid processor", function () {
       expect(out.action).to.equal("dropped");
       expect(out.divergence!.kind).to.equal("output-mismatch");
       expect(await get(S)).to.deep.equal(BEFORE_STATE);
+    });
+  });
+
+  describe("a transaction known from a quorum's attestations alone", () => {
+    const agreedOn = (item: any) => Processor.agreedItem(item.umidDoc, [item.attestation, ...item.attestations]);
+    const apply = (item: any, over: any = {}) =>
+      processor.applyAgreed(agreedOn(item), { ask: async () => undefined, exclusive: (work) => work(), record: true, ...over });
+    /** The stream after a later transaction */
+    const later = () => ({
+      [S]: stored({ _id: S, balance: 9 }, 3),
+      [`${S}:stream`]: stored({ _id: `${S}:stream`, umid: "later", name: "s" }, 3),
+    });
+
+    it("writes the attested documents, the record and the events, and runs nothing", async () => {
+      const { item, signed, umid } = committedItem(2, { quorum: true });
+      supernodes = [new FakeUpstream("sn1", Object.values(signed))];
+      const out = await apply(item);
+      expect(out.action, out.reasons.join()).to.equal("adopted");
+      expect(await get(S)).to.deep.equal(signed[S]);
+      expect(await get(`${S}:stream`)).to.deep.equal(signed[`${S}:stream`]);
+      expect(await get(`${umid}:umid`)).to.deep.equal(item.umidDoc);
+      expect(events.map((e) => e.type)).to.deep.equal(["paid", "tx.committed"]);
+      expect(executions).to.have.length(0);
+      // The feed's item for it, if one comes, changes nothing
+      expect((await processor.apply(item, from())).action).to.equal("settled");
+      expect((await apply(item)).action).to.equal("settled");
+    });
+
+    it("keeps no record and raises no events for one older than the window", async () => {
+      const { item, signed, umid } = committedItem(2, { quorum: true });
+      supernodes = [new FakeUpstream("sn1", Object.values(signed))];
+      expect((await apply(item, { record: false })).action).to.equal("adopted");
+      expect(await get(S)).to.deep.equal(signed[S]);
+      expect(await get(`${umid}:umid`)).to.equal(undefined);
+      expect(events).to.deep.equal([]);
+    });
+
+    it("leaves a later revision as it is, also one that came while it asked", async () => {
+      const newer = Object.values(later());
+      for (const during of [false, true]) {
+        const { item, signed, umid } = committedItem(2, { quorum: true });
+        supernodes = [new FakeUpstream("sn1", Object.values(signed))];
+        const arrive = async () => {
+          for (const d of newer) await store.data.bulkDocs([clone(d)], { new_edits: true, force_rev: d._rev });
+        };
+        if (!during) await arrive();
+        const exclusive = async (work: any) => (during && (await arrive()), work());
+        expect((await apply(item, { exclusive })).action).to.equal("adopted");
+        expect((await get(S))._rev).to.equal(newer[0]._rev);
+        expect((await get(`${S}:stream`))._rev).to.equal(newer[1]._rev);
+        expect(await get(`${umid}:umid`)).to.deep.equal(item.umidDoc);
+        for (const d of [BEFORE_STATE, BEFORE_META]) await store.data.bulkDocs([clone(d)], { new_edits: true, force_rev: d._rev });
+      }
+    });
+
+    it("takes the present state of a stream that moved on once a quorum attests it", async () => {
+      const { item, umid } = committedItem(2, { quorum: true });
+      const tip = later();
+      supernodes = [new FakeUpstream("sn1", Object.values(tip))];
+      const out = await apply(item);
+      expect(out).to.deep.include({ action: "dropped", retry: true });
+      expect(await get(S)).to.deep.equal(BEFORE_STATE);
+      expect(await get(`${umid}:umid`)).to.equal(undefined);
+
+      const asked: string[] = [];
+      const ask = (docs: any) => async (u: string) => (asked.push(u), [{ revsOut: revsOutOf(docs) }] as any);
+      const other = { ...tip, [S]: { ...tip[S], balance: 10 } };
+      expect((await apply(item, { ask: ask(other) })).action).to.equal("dropped");
+      expect(await get(S)).to.deep.equal(BEFORE_STATE);
+
+      expect((await apply(item, { ask: ask(tip) })).action).to.equal("adopted");
+      expect(asked).to.deep.equal(["later", "later"]);
+      expect(await get(S)).to.deep.equal(tip[S]);
+      expect(await get(`${S}:stream`)).to.deep.equal(tip[`${S}:stream`]);
+      expect(await get(`${umid}:umid`)).to.deep.equal(item.umidDoc);
+    });
+
+    it("does not take a present state from before the transaction", async () => {
+      const { item } = committedItem(2, { quorum: true });
+      supernodes = [new FakeUpstream("sn1", [BEFORE_STATE, BEFORE_META])];
+      const ask = async () => [{ revsOut: revsOutOf({ [S]: BEFORE_STATE, [`${S}:stream`]: BEFORE_META }) }] as any;
+      expect((await apply(item, { ask })).action).to.equal("dropped");
+    });
+
+    it("leaves a stream it does not hold for when it is asked for", async () => {
+      const { item, umid } = committedItem(2, { quorum: true });
+      for (const d of [BEFORE_STATE, BEFORE_META]) await store.data.purge(clone(d));
+      supernodes = [new FakeUpstream("sn1")];
+      expect((await apply(item)).action).to.equal("adopted");
+      expect(await get(S)).to.equal(undefined);
+      expect(await get(`${umid}:umid`)).to.deep.equal(item.umidDoc);
+    });
+
+    it("records other content held at the attested revision", async () => {
+      const { item, signed, umid } = committedItem(2, { quorum: true });
+      const held = { ...signed[S], balance: 77 };
+      await store.data.bulkDocs([clone(held)], { new_edits: true, force_rev: held._rev });
+      supernodes = [new FakeUpstream("sn1", Object.values(signed))];
+      expect((await apply(item)).action).to.equal("adopted");
+      const [record] = await listDivergences(store as any);
+      expect(record).to.deep.include({ umid, kind: "output-hash-mismatch" });
+    });
+
+    it("says when a contract's data document stays behind, and takes it while it is served", async () => {
+      const DATA = "c1:data";
+      const held = { _id: DATA, _rev: "1-ddd", n: 1 };
+      const next = stored({ _id: DATA, n: 2 }, 2);
+      await store.data.bulkDocs([clone(held)], { new_edits: false });
+      for (const served of [false, true]) {
+        const { item, signed } = committedItem(2, { quorum: true });
+        item.revsOut = { ...item.revsOut, ...revsOutOf({ [DATA]: next }) };
+        item.attestation = attest(nodes[0], item);
+        item.attestations = [attest(nodes[1], item), attest(nodes[2], item)];
+        supernodes = [new FakeUpstream("sn1", [...Object.values(signed), ...(served ? [next] : [])])];
+        const out = await apply(item);
+        expect(out.action).to.equal("adopted");
+        expect(out.reasons.some((r) => r.startsWith(`${DATA} stays at 1-ddd`))).to.equal(!served);
+        expect(await get(DATA)).to.deep.equal(served ? next : held);
+      }
+    });
+
+    /** A feed item that changes the stream after `first` did */
+    const itemAfter = (first: ReturnType<typeof committedItem>) => {
+      const umid = `u${++seq}`;
+      const after = {
+        [S]: { ...first.signed[S], balance: 3 },
+        [`${S}:stream`]: { ...first.signed[`${S}:stream`], umid },
+      };
+      const signed = { [S]: stored(after[S], 3), [`${S}:stream`]: stored(after[`${S}:stream`], 3) };
+      const revs = { $i: { [S]: `${first.signed[`${S}:stream`]._rev}:${first.signed[S]._rev}` }, $o: {} };
+      const second: any = { umid, outcome: "committed", umidDoc: umidDocFor(umid, revs), $revs: revs, revsOut: revsOutOf(signed), nodes: votes(umid, revs, 3) };
+      second.attestation = attest(nodes[0], second);
+      execute = async () => result({ documents: after });
+      return { second, signed, umid };
+    };
+
+    it("goes before a feed item that waits for it on the same stream", async () => {
+      const first = committedItem(2, { quorum: true });
+      const { second, signed, umid } = itemAfter(first);
+      supernodes = [new FakeUpstream("sn1", Object.values(first.signed))];
+      const orderer = new ItemOrderer({ processor, store: store as any, waitMs: 10000 });
+      const fed = orderer.submit(second, from());
+      const agreed = agreedOn(first.item);
+      const out = await processor.applyAgreed(agreed, {
+        ask: async () => undefined,
+        exclusive: (work) => orderer.exclusive(agreed, work),
+        record: true,
+      });
+      expect(out.action, out.reasons.join()).to.equal("adopted");
+      const fedOut = await fed;
+      expect(fedOut.action, fedOut.reasons.join()).to.equal("saved");
+      expect(await get(S)).to.deep.equal(signed[S]);
+      expect(events.filter((e) => e.type === "tx.committed").map((e) => e.umid)).to.deep.equal([first.umid, umid]);
+    });
+
+    it("is applied while the feed's item after it waits for it", async () => {
+      const first = committedItem(2, { quorum: true });
+      const { second, signed, umid } = itemAfter(first);
+      const orderer = new ItemOrderer({ processor, store: store as any, waitMs: 10000 });
+      const outcomes: string[] = [];
+      const followed: any = new FakeUpstream("10.0.0.1:5260:http", Object.values(first.signed));
+      followed.feed = async (_from: string, onItem: any, signal: AbortSignal, onBeat: any, _rejected: any, side: any) => {
+        onBeat("umid:1,x", 1);
+        const done = onItem(`umid:9,${umid}`, second);
+        side.heard({ cursor: `umid:5,${first.umid}`, adopted: [first.umid] });
+        await done;
+        await new Promise<void>((r) => signal.addEventListener("abort", () => r(), { once: true }));
+      };
+      supernodes = [followed];
+      const attesters = [1, 2, 3].map((i) => {
+        const up = new FakeUpstream(`10.0.0.${i + 1}:5260:http`);
+        up.attestations.set(first.umid, attest(nodes[i], first.item));
+        up.umids.set(first.umid, first.item.umidDoc);
+        return up as any;
+      });
+      let feed: FeedManager;
+      const adopted = new Adopted({
+        store: store as any,
+        sources: () => ({ supernodes: supernodes as any[], peers: [], attesters }),
+        context: () => ctx,
+        setup: () => setupDoc,
+        paused: () => !feed.atHead,
+        apply: (umidDoc, agreed, ask) => {
+          const item = Processor.agreedItem(umidDoc, agreed);
+          return processor.applyAgreed(item, { ask, exclusive: (work) => orderer.exclusive(item, work), record: true });
+        },
+      });
+      feed = new FeedManager({
+        upstreams: [followed],
+        state: { version: "5.1.0", ready: true, cursor: "", headConfirmedAt: 0, upstreams: [] },
+        apply: (item, up) => orderer.submit(item, up),
+        saveCursor: async () => undefined,
+        onOutcome: (o) => outcomes.push(`${o.umid} ${o.action}`),
+        adopted,
+      });
+      const started = Date.now();
+      feed.start("umid:1,x");
+      try {
+        while (!outcomes.length && Date.now() - started < 8000) {
+          await adopted.tick();
+          await new Promise((r) => setTimeout(r, 10));
+        }
+      } finally {
+        await feed.stop();
+        await adopted.stop();
+      }
+      // Well before the item would have gone without it
+      expect(Date.now() - started).to.be.below(8000);
+      expect(outcomes).to.deep.equal([`${umid} saved`]);
+      expect(adopted.summary()).to.deep.include({ waiting: 0, applied: 1 });
+      expect(await get(S)).to.deep.equal(signed[S]);
+      expect(events.filter((e) => e.type === "tx.committed").map((e) => e.umid)).to.deep.equal([first.umid, umid]);
+    });
+
+    it("tries again after an error", async () => {
+      const { item } = committedItem(2, { quorum: true });
+      const out = await apply(item, { exclusive: async () => { throw new Error("busy"); } });
+      expect(out).to.deep.include({ action: "dropped", retry: true });
     });
   });
 
@@ -1236,6 +1456,24 @@ describe("Hybrid item orderer", () => {
     ]);
     expect(max).to.equal(1);
     expect(order).to.deep.equal(["start p", "end p", "start q", "end q"]);
+  });
+
+  it("runs other work on an item's streams in turn with the items, without waiting for those before it", async () => {
+    const log: string[] = [];
+    const slow = async (name: string) => {
+      log.push(`start ${name}`);
+      await new Promise((r) => setTimeout(r, 30));
+      log.push(`end ${name}`);
+      return { umid: name, action: "saved", vote: "yes", warnings: [], reasons: [] } as any;
+    };
+    const orderer = new ItemOrderer({ processor: { apply: (it: any) => slow(it.umid) }, store: store as any, waitMs: 10000 });
+    await store.data.bulkDocs([{ _id: "z", _rev: "1-a" }], { new_edits: false });
+    const first = orderer.submit(item("x", { $i: { x: "1-x" }, $o: {} }), {} as any);
+    const work = orderer.exclusive(item("y", { $i: { x: "9-x", z: "9-z" }, $o: {} }), () => slow("y"));
+    await Promise.all([first, work]);
+    expect(log).to.deep.equal(["start x", "end x", "start y", "end y"]);
+    const failed = await orderer.exclusive(item("w", { $i: {}, $o: {} }), async () => { throw new Error("no"); });
+    expect(failed).to.deep.include({ action: "dropped", reasons: ["apply failed: no"] });
   });
 
   it("respects the concurrency cap and gives a duplicate the same outcome", async () => {

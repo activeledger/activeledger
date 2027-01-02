@@ -18,7 +18,7 @@ Run it from the directory that holds the hybrid's `hybrid.json` and `.identity`.
 | `update --endpoint ...` | Change the endpoints the registration advertises. |
 | `retire` | Retire this registration. Permanent, so it asks for `--yes`. |
 | `peers` | List the hybrids the upstream knows. |
-| `divergences [--since <time>]` | List the local records of where this hybrid disagreed with its upstream. |
+| `divergences [--since <time>] [--umid <umid>]` | List the local records of where this hybrid disagreed with its upstream, what a supernode refused and the network committed, and what it took from other nodes and nobody confirmed. |
 | `prune [--dry-run]` | Run the pruner now, which drops history older than the window. |
 | `token` | Print a new random bearer token to put in the config. |
 | `pin` | Print the hash of the upstream's network setup, to pin in the config once you have checked it another way. |
@@ -58,6 +58,7 @@ Hybrid flags set the same things as keys in `hybrid.json`. Given with `init` the
 | `--submit-contract <id>` | Accept transactions for this contract only (repeatable) | |
 | `--force` | `init`: overwrite an existing identity or config | |
 | `--since <time>` | `divergences`: only records since this time | |
+| `--umid <umid>` | `divergences`: only this transaction's records, in full with `--json` | |
 | `--dry-run` | `prune`: report what would be done without doing it | |
 | `--label <text>` | `register`: label for the registry entry | |
 | `--endpoint <p2p://host:port>` | `register`, `update`: endpoint to advertise (repeatable) | |
@@ -183,7 +184,7 @@ Prints the hash and a reminder to check it against a node you trust. Once you ha
 activehybrid divergences --since 2026-10-01
 ```
 
-Prints one line per record, `time  kind  umid`, or `no divergences`. A divergence is a transaction where the hybrid's result did not match its upstream's.
+Prints one line per record, `time  kind  umid`, or `no divergences`. A divergence is a transaction where the hybrid's result did not match its upstream's. Below the records it prints [what each supernode refused](../hybrid/operate.md#what-its-supernode-refused), counted, once there is any. A transaction the supernode took from other nodes that [nobody confirmed](../hybrid/operate.md#what-its-supernode-took-from-other-nodes) is listed as `adopted-unresolved`, with the reason.
 
 ```
 activehybrid prune --dry-run
