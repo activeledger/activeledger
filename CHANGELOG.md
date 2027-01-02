@@ -9,6 +9,11 @@
 - **Status and Graphs say when the node looks behind**: when it goes on refusing transactions because streams
   are missing here, or at another position than on the other nodes.
 
+### Changed
+- **On Node 26, contracts use `node:ffi` (native libraries) when their namespace lists it**: add `"node:ffi"` to
+  `security.namespace.<namespace>.std`, as for any other module. It is checked when the contract is deployed and while it
+  runs, in the packages it uses too.
+
 ### Fixed
 - **Contracts can make requests on Node 26.** Its `http` and `https` code makes connection options on an empty object of
   its own, where Node 24 uses `null`, and the node takes both. What a contract may pass is as before.

@@ -39,7 +39,7 @@ import {
   IVMExecution,
   IVMExecutionReport,
 } from "./interfaces/vm.interface";
-import { runSandboxed, runWithTlsRule, plainOutcome, runUnsandboxed, bindToContext, normalise, runAsNode } from "./sandbox";
+import { runSandboxed, runWithTlsRule, plainOutcome, runUnsandboxed, bindToContext, normalise, runAsNode, runWithNative, NATIVE_MODULE } from "./sandbox";
 import { runAsTransaction, transactionOfRejection } from "./rejections";
 import { ReadLock } from "./readlock";
 import { Attestation } from "./attest";
@@ -317,9 +317,10 @@ export class VirtualMachine
         if (tx && typeof tx === "object") this.egressByTx.set(tx, guard);
       }
       const tls = this.contractTls(tx);
-      if (guard === false) return runWithTlsRule(tls, tls.refuse ? () => plainOutcome(fn) : fn);
+      const native = this.contractNative(tx);
+      if (guard === false) return runWithNative(native, () => runWithTlsRule(tls, tls.refuse ? () => plainOutcome(fn) : fn));
       const { denyLocalhost, customDatabases, databases, limits, allow, verifyTls } = guard;
-      return runWithTlsRule(tls, () => runSandboxed(
+      return runWithNative(native, () => runWithTlsRule(tls, () => runSandboxed(
         {
           mode: "storage",
           denyLocalhost,
@@ -335,7 +336,7 @@ export class VirtualMachine
             ActiveLogger.warn(`Contract refused access to ${what} (${umid})`),
         },
         fn
-      ));
+      )));
     }
     return runSandboxed(
       { onBlocked: (what) => this.markHostDependent(umid, `blocked:${what}`) },
@@ -381,6 +382,23 @@ export class VirtualMachine
     };
     if (key) this.tlsByTx.set(key, rule);
     return rule;
+  }
+
+  /**
+   * Whether a transaction's contract may use native libraries: its namespace
+   * lists NATIVE_MODULE in security.namespace.<namespace>.std or .external, as
+   * the deploy scan has it. Worked out from the config, once for each transaction.
+   */
+  private nativeByTx = new WeakMap<object, boolean>();
+  private contractNative(tx: any): boolean {
+    const key = tx && typeof tx === "object" ? tx : undefined;
+    let allowed = key && this.nativeByTx.get(key);
+    if (allowed !== undefined) return allowed;
+    const own = VirtualMachine.ownSettings;
+    const { std, external } = own(own(own(ActiveOptions.get<any>("security", {})).namespace)[String(tx?.$namespace ?? "").toLowerCase()]);
+    allowed = [std, external].some((list) => Array.isArray(list) && list.includes(NATIVE_MODULE));
+    if (key) this.nativeByTx.set(key, allowed);
+    return allowed;
   }
 
   /**

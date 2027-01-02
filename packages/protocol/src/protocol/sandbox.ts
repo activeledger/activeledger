@@ -822,6 +822,62 @@ const guard = (
   target[method] = guarded;
 };
 
+/** The module for native libraries (Node 26 has it), as a namespace lists it in `std` or `external` */
+export const NATIVE_MODULE = "node:ffi";
+
+// Taken now, before any contract runs. The store is this module's own and is used through its own
+// copies of the methods, so that no call made with it goes through a method that was replaced since
+const { apply, construct } = Reflect;
+const nativeAllowed = new AsyncLocalStorage<boolean>();
+for (const [name, method] of Object.entries(Object.getOwnPropertyDescriptors(AsyncLocalStorage.prototype)))
+  if (name !== "constructor" && typeof method.value === "function") Object.defineProperty(nativeAllowed, name, { value: method.value });
+
+/** Run fn, contract code of a namespace that lists NATIVE_MODULE or does not */
+export const runWithNative = <T>(allowed: boolean, fn: () => T): T =>
+  (nativeAllowed.getStore() === true) === allowed ? fn() : nativeAllowed.run(allowed, fn);
+
+/**
+ * Every function of NATIVE_MODULE is for the contracts of a namespace that lists
+ * it, and for nothing else in a process that runs contracts: the node has no use
+ * of it. So a call made where it is not known whose it is, such as in a listener
+ * of a process event, is refused too. Node has one object for the module, however
+ * it is loaded, and it is changed here before the first contract is loaded.
+ */
+const guardNative = (): void => {
+  const emitWarning = process.emitWarning;
+  let native: any;
+  try {
+    // Node warns that the module is experimental as it is loaded, which here says nothing of a contract
+    process.emitWarning = () => undefined;
+    native = require(NATIVE_MODULE);
+  } catch {
+    return; // This Node does not have it, or was started without it
+  } finally {
+    process.emitWarning = emitWarning;
+  }
+  for (const name of Object.keys(native)) {
+    const original = native[name];
+    if (typeof original !== "function") continue;
+    const guarded = function (this: unknown, ...args: unknown[]): unknown {
+      const ctx = context.getStore();
+      const hybrid = !!ctx && ctx.mode !== "storage";
+      if (hybrid || nativeAllowed.getStore() !== true) {
+        ctx?.onBlocked(NATIVE_MODULE);
+        throw hybrid ? new SupernodeOnlyError(NATIVE_MODULE) : new StorageAccessError(NATIVE_MODULE);
+      }
+      return new.target ? construct(original, args, new.target === guarded ? original : new.target) : apply(original, this, args);
+    };
+    // A class: its instances lead to the guarded one
+    if (original.prototype) {
+      guarded.prototype = original.prototype;
+      Object.defineProperty(original.prototype, "constructor", { value: guarded, configurable: true, writable: true });
+    }
+    native[name] = guarded;
+  }
+  // What import gives has the same functions
+  require("module").syncBuiltinESMExports();
+};
+
 /**
  * Wrap the egress entry points. Idempotent.
  */
@@ -832,6 +888,9 @@ export const installSandbox = (): void => {
   if (installed || (globalThis as any)[INSTALLED]) return;
   installed = true;
   (globalThis as any)[INSTALLED] = true;
+
+  // First, as it has import take the functions of every built-in module as they are now
+  guardNative();
 
   // require(), not import: the module objects themselves must be patched,
   // not an interop copy of them
@@ -892,9 +951,10 @@ const plainThrown = (error: unknown): unknown => {
 export const bindToContext = <F extends (...args: any[]) => any>(fn: F): F => {
   const ctx = context.getStore();
   const rule = tlsRule.getStore();
+  const native = nativeAllowed.getStore() === true;
   if (!ctx && !rule) return fn;
   return ((...args: any[]) => {
-    const run = () => (ctx ? context.run(ctx, () => fn(...args)) : fn(...args));
+    const run = () => runWithNative(native, () => (ctx ? context.run(ctx, () => fn(...args)) : fn(...args)));
     return rule ? tlsRule.run(rule, run) : run();
   }) as F;
 };
