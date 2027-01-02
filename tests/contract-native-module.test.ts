@@ -2,7 +2,7 @@ import { expect } from "chai";
 import "mocha";
 import { ActiveOptions } from "@activeledger/activeoptions";
 import { VirtualMachine } from "../packages/protocol/src/protocol/vm";
-import { bindToContext, runSandboxed } from "../packages/protocol/src/protocol/sandbox";
+import { bindToContext, runSandboxed, securityLoaded } from "../packages/protocol/src/protocol/sandbox";
 
 const NAME = "node:ffi";
 const nodeModule = require("module");
@@ -23,7 +23,9 @@ describe("Native libraries for contracts (Activeprotocol)", () => {
 
   const run = async (namespace: any, code: () => any, { build = 51360, egress = {} }: any = {}): Promise<string> => {
     ActiveOptions.set("build", build);
-    ActiveOptions.set("security", { namespace: { myorg: namespace }, contractEgress: egress });
+    const security = { namespace: { myorg: namespace }, contractEgress: egress };
+    ActiveOptions.set("security", security);
+    securityLoaded(security);
     const machine: any = new VirtualMachine("localhost:1", {} as any, {} as any);
     const umid = `native-${++n}`;
     machine.contractReferences = { [umid]: { tx: { $namespace: "myorg", $contract: "rates@1.0.0" }, inputs: {} } };
@@ -128,7 +130,9 @@ describe("Native libraries for contracts (Activeprotocol)", () => {
         let result: string;
         try {
           await run({}, () => void Object.defineProperty(target, key, { value, writable: true, configurable: true, enumerable: false }));
-          ActiveOptions.set("security", { namespace: { myorg: key === "std" ? {} : { std }, listing: { std: [NAME] } } });
+          const security = { namespace: { myorg: key === "std" ? {} : { std }, listing: { std: [NAME] } } };
+          ActiveOptions.set("security", security);
+          securityLoaded(security);
           result = await attempt();
         } finally {
           if (was) Object.defineProperty(target, key, was);
@@ -136,24 +140,6 @@ describe("Native libraries for contracts (Activeprotocol)", () => {
         }
         expect(result).to.equal(refused);
       });
-
-    it("a config without security settings", async () => {
-      if (!has) return;
-      const was = Object.getOwnPropertyDescriptor(Object.prototype, "hasOwnProperty")!;
-      let result: string;
-      try {
-        await run({}, () => {
-          Object.defineProperty(Object.prototype, "security", { value: permissive, configurable: true });
-          Object.defineProperty(Object.prototype, "hasOwnProperty", { ...was, value: () => true });
-        });
-        delete (ActiveOptions.fetch(false) as any).security;
-        result = await attempt();
-      } finally {
-        Object.defineProperty(Object.prototype, "hasOwnProperty", was);
-        delete (Object.prototype as any).security;
-      }
-      expect(result).to.equal(refused);
-    });
 
     it("the functions of the module, which stay as they are", async () => {
       if (!has) return;
@@ -163,6 +149,41 @@ describe("Native libraries for contracts (Activeprotocol)", () => {
       expect(await run({}, () => Reflect.deleteProperty(load(), "dlopen"))).to.equal("false");
       nodeModule.syncBuiltinESMExports();
       expect((await importing(NAME)).dlopen).to.equal(load().dlopen).and.to.equal(dlopen);
+    });
+  });
+
+  describe("a config that an earlier call changed changes nothing", () => {
+    const listing = () => ({ namespace: { myorg: { std: [NAME], external: [NAME] } } });
+    const changes: { [name: string]: () => unknown } = {
+      "ActiveOptions.set": () => ActiveOptions.set("security", listing()),
+      "the object ActiveOptions.get gives": () => ((ActiveOptions.get<any>("security") as any).namespace = listing().namespace),
+      "the object ActiveOptions.fetch gives": () => ((ActiveOptions.fetch(false) as any).security = listing()),
+      "the list itself": () => (ActiveOptions.get<any>("security") as any).namespace.myorg.std.push(NAME),
+      // As the node says it has reloaded, which it does outside a contract
+      "securityLoaded": () => securityLoaded(listing()),
+    };
+    for (const name of Object.keys(changes))
+      it(name, async () => {
+        if (!has) return;
+        const machine: any = new VirtualMachine("localhost:1", {} as any, {} as any);
+        machine.contractReferences = { later: { tx: { $namespace: "myorg", $contract: "rates@1.0.0" }, inputs: {} } };
+        expect(await run({ std: ["node:crypto"] }, () => void changes[name]())).to.equal("undefined");
+        expect(() => machine.sandboxed("later", ways.require)).to.throw(`${NAME} is not available to contracts`);
+      });
+
+    it("until the node reloads its config", async () => {
+      if (!has) return;
+      const call = () => {
+        const machine: any = new VirtualMachine("localhost:1", {} as any, {} as any);
+        machine.contractReferences = { later: { tx: { $namespace: "MyOrg", $contract: "rates@1.0.0" }, inputs: {} } };
+        return machine.sandboxed("later", ways.require);
+      };
+      await run({}, () => undefined);
+      expect(call).to.throw(`${NAME} is not available to contracts`);
+      securityLoaded(listing());
+      expect(call()).to.equal("opened");
+      securityLoaded({});
+      expect(call).to.throw(`${NAME} is not available to contracts`);
     });
   });
 

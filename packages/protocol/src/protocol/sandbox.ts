@@ -828,13 +828,46 @@ export const NATIVE_MODULE = "node:ffi";
 // Taken now, before any contract runs. The store is this module's own and is used through its own
 // copies of the methods, so that no call made with it goes through a method that was replaced since
 const { apply, construct } = Reflect;
+const { isArray } = Array;
+const configOf = ActiveOptions.fetch;
 const nativeAllowed = new AsyncLocalStorage<boolean>();
 for (const [name, method] of Object.entries(Object.getOwnPropertyDescriptors(AsyncLocalStorage.prototype)))
   if (name !== "constructor" && typeof method.value === "function") Object.defineProperty(nativeAllowed, name, { value: method.value });
 
 /** Run fn, contract code of a namespace that lists NATIVE_MODULE or does not */
 export const runWithNative = <T>(allowed: boolean, fn: () => T): T =>
-  (nativeAllowed.getStore() === true) === allowed ? fn() : nativeAllowed.run(allowed, fn);
+  nativeAllowed.getStore() === allowed ? fn() : nativeAllowed.run(allowed, fn);
+
+// The namespaces that list NATIVE_MODULE. A copy, as the config itself is an object that code in this
+// process can change: made before the first contract runs, and again when the node reloads its config
+let nativeNamespaces: { [namespace: string]: boolean } | undefined;
+
+/**
+ * The node has loaded or reloaded its config: these are its `security` settings.
+ * Contract code calling it changes nothing.
+ */
+export const securityLoaded = (security: unknown): void => {
+  if (nativeAllowed.getStore() !== undefined) return;
+  // What the settings have themselves, without a method or anything inherited
+  const own = (value: any): any => ({ __proto__: null, ...value });
+  const listed = (list: unknown): boolean => {
+    if (isArray(list)) for (let i = 0; i < list.length; i++) if (list[i] === NATIVE_MODULE) return true;
+    return false;
+  };
+  const found = own({}), namespaces = own(own(security).namespace);
+  for (const name in namespaces) {
+    const { std, external } = own(namespaces[name]);
+    if (listed(std) || listed(external)) found[name] = true;
+  }
+  nativeNamespaces = found;
+};
+
+/** Whether a namespace, in lower case, lists NATIVE_MODULE */
+export const listsNative = (namespace: string): boolean => {
+  // As ActiveOptions.get reads it: the config file's, or else the command line's
+  if (!nativeNamespaces) securityLoaded(configOf(false)?.security ?? configOf(true)?.security);
+  return nativeNamespaces?.[namespace] === true;
+};
 
 /**
  * Every function of NATIVE_MODULE is for the contracts of a namespace that lists
@@ -888,6 +921,9 @@ export const installSandbox = (): void => {
   if (installed || (globalThis as any)[INSTALLED]) return;
   installed = true;
   (globalThis as any)[INSTALLED] = true;
+
+  // Read before the first contract runs, whatever its namespace
+  listsNative("");
 
   // First, as it has import take the functions of every built-in module as they are now
   guardNative();

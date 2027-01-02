@@ -39,7 +39,7 @@ import {
   IVMExecution,
   IVMExecutionReport,
 } from "./interfaces/vm.interface";
-import { runSandboxed, runWithTlsRule, plainOutcome, runUnsandboxed, bindToContext, normalise, runAsNode, runWithNative, NATIVE_MODULE } from "./sandbox";
+import { runSandboxed, runWithTlsRule, plainOutcome, runUnsandboxed, bindToContext, normalise, runAsNode, runWithNative, listsNative } from "./sandbox";
 import { runAsTransaction, transactionOfRejection } from "./rejections";
 import { ReadLock } from "./readlock";
 import { Attestation } from "./attest";
@@ -71,13 +71,11 @@ import { installContractModules } from "./contractmodules";
 
 installContractModules();
 
-// What decides what a contract may use reads the config and its caches with these, taken now: contract
+// What decides what a contract may use reads its caches with these, taken now: contract
 // code runs in this process, and a method it replaces is replaced for the node's later calls too
 const { apply } = Reflect;
-const { isArray } = Array;
 const { toLowerCase } = String.prototype;
 const { get: weakGet, set: weakSet } = WeakMap.prototype;
-const configOf = ActiveOptions.fetch;
 const cached = <V>(cache: WeakMap<object, V>, key: object): V | undefined => apply(weakGet, cache, [key]);
 const keep = <V>(cache: WeakMap<object, V>, key: object, value: V): unknown => apply(weakSet, cache, [key, value]);
 const lowerCase = (text: string): string => apply(toLowerCase, text, []);
@@ -397,24 +395,17 @@ export class VirtualMachine
 
   /**
    * Whether a transaction's contract may use native libraries: its namespace
-   * lists NATIVE_MODULE in security.namespace.<namespace>.std or .external, as
-   * the deploy scan has it. Worked out from the config, once for each transaction.
+   * lists `node:ffi` in security.namespace.<namespace>.std or .external, as
+   * the deploy scan has it. Worked out once for each transaction, from the copy
+   * of those lists that sandbox.ts keeps.
    */
   private nativeByTx = new WeakMap<object, boolean>();
   private contractNative(tx: any): boolean {
     const key = tx && typeof tx === "object" ? tx : undefined;
     let allowed = key && cached(this.nativeByTx, key);
     if (allowed !== undefined) return allowed;
-    const own = VirtualMachine.ownSettings;
-    const listed = (list: unknown): boolean => {
-      if (isArray(list)) for (let i = 0; i < list.length; i++) if (list[i] === NATIVE_MODULE) return true;
-      return false;
-    };
-    // As ActiveOptions.get reads it: the config file's, or else the command line's
-    const security = own(own(configOf(false)).security ?? own(configOf(true)).security);
-    const namespace = own(tx).$namespace;
-    const settings = typeof namespace === "string" ? own(own(security.namespace)[lowerCase(namespace)]) : own({});
-    allowed = listed(settings.std) || listed(settings.external);
+    const namespace = tx?.$namespace;
+    allowed = typeof namespace === "string" && listsNative(lowerCase(namespace));
     if (key) keep(this.nativeByTx, key, allowed);
     return allowed;
   }
