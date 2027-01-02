@@ -24,7 +24,7 @@
 import * as fs from "fs";
 import { ActiveCrypto } from "@activeledger/activecrypto";
 import { ActiveDefinitions } from "@activeledger/activedefinitions";
-import { IBootstrap, RejectedFeed, Upstream } from "./upstream";
+import { IBootstrap, SideFeed, Upstream } from "./upstream";
 
 /**
  * - `refused`: 401 or 403, the key is not registered, banned, retired or
@@ -389,7 +389,8 @@ export class HttpUpstream implements Upstream {
     onItem: (cursor: string, item: ActiveDefinitions.IFeedItem) => Promise<void>,
     signal: AbortSignal,
     onHeartbeat?: (head: string, time: number, minVersion?: string, build?: unknown) => void,
-    rejected?: RejectedFeed
+    rejected?: SideFeed,
+    adopted?: SideFeed
   ): Promise<void> {
     if (signal.aborted) return;
     const what = "GET /h/feed";
@@ -413,7 +414,8 @@ export class HttpUpstream implements Upstream {
       idle();
       const feedPath =
         `/h/feed?from=${encodeURIComponent(cursor)}` +
-        (rejected ? `&rejected=${encodeURIComponent(rejected.from)}` : "");
+        (rejected ? `&rejected=${encodeURIComponent(rejected.from)}` : "") +
+        (adopted ? `&adopted=${encodeURIComponent(adopted.from)}` : "");
       const headers = this.auth("GET", feedPath, undefined, { accept: "text/event-stream" });
       if (cursor) headers["last-event-id"] = cursor;
       let res: Response;
@@ -477,7 +479,7 @@ export class HttpUpstream implements Upstream {
             await onItem(ev.id, item);
             if (signal.aborted) return;
             idle();
-          } else if (ev.event === "rejected" && rejected) {
+          } else if (ev.event === "rejected" || ev.event === "adopted") {
             let event: unknown;
             try {
               event = JSON.parse(ev.data);
@@ -485,7 +487,7 @@ export class HttpUpstream implements Upstream {
               // Not worth the feed
               continue;
             }
-            rejected.heard(event);
+            (ev.event === "rejected" ? rejected : adopted)?.heard(event);
           }
           // Other event types are reserved and skipped
         }

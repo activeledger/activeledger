@@ -33,6 +33,7 @@ import { ConfigError, loadConfig, mergeFlags } from "./config";
 import { NODE_STEPS, HybridNode } from "./node";
 import { BootstrapError } from "./bootstrap";
 import { hybridProgram } from "./program";
+import { adoptedLines } from "./adopted";
 import { rejectionLines } from "./rejections";
 import {
   PID_FILE,
@@ -232,6 +233,7 @@ async function main(): Promise<number> {
                 body.ready
                   ? `ready  lag ${body.lagSeconds ?? "?"}s  cursor ${body.cursor || "-"}${code ? "  (lagging)" : ""}`
                   : `not ready: ${body.reason ?? "unknown"}`,
+                ...adoptedLines(body.adopted),
                 ...rejectionLines(body.rejected ?? []),
               ].join("\n")
         );
@@ -254,7 +256,7 @@ async function main(): Promise<number> {
         else if (cli.command === "divergences") {
           const { body } = await statusOf(host, config.port, config.token, undefined);
           const rows = res.body.map(
-            (d: any) => `${d.at}  ${d.kind}  ${d.umid}${d.supernode ? `  ${d.class}  ${d.supernode}` : ""}`
+            (d: any) => `${d.at}  ${d.kind}  ${d.umid}${d.supernode ? `  ${d.class ?? d.reason}  ${d.supernode}` : ""}`
           );
           console.log([...(rows.length ? rows : ["no divergences"]), ...rejectionLines(body.rejected ?? [])].join("\n"));
         } else {

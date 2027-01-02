@@ -27,6 +27,7 @@ import { AddressInfo } from "net";
 import { ActiveDefinitions } from "@activeledger/activedefinitions";
 import { EVENT_PREFIX } from "@activeledger/activestorage";
 import { EventFilter, FilterError, pinnedFilter } from "./events";
+import type { AdoptedSummary } from "./adopted";
 import type { RejectionSummary } from "./rejections";
 import type { SubmitResult } from "./submit";
 import type { HybridStore, NodeState, Sources, StreamLookup } from "./types";
@@ -52,6 +53,8 @@ export interface HybridServerOptions {
   sources?: Sources;
   /** What the followed supernodes refused, counted, for `/health` */
   rejections?: () => RejectionSummary[];
+  /** What the followed supernode took from other nodes and is not applied here yet, for `/health` */
+  adopted?: () => AdoptedSummary;
   /** What `activehybrid divergences` and `prune` ask of the running node */
   admin?: {
     divergences(since?: string, umid?: string): Promise<unknown[]>;
@@ -183,6 +186,8 @@ export class HybridServer {
     body.cursor = s.cursor;
     body.upstreams = (s.upstreams ?? []).map((u) => ({ host: u.host, ok: !!u.ok }));
     if (this.opts.rejections) body.rejected = this.opts.rejections();
+    // lagSeconds is about the feed's items only, and these are none
+    if (this.opts.adopted) body.adopted = this.opts.adopted();
 
     let status = s.ready ? 200 : 503;
     const max = this.opts.config.maxLagSeconds;

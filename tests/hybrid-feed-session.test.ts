@@ -102,11 +102,13 @@ describe("FeedSession", () => {
 
   it("stops when the client has gone", async () => {
     const api = fakeApi([[item(1), item(2)], [item(3)]]);
-    const s = new SseSession(api, () => false, "", 1000, 10_000);
+    // Gone at the first item
+    const s = new SseSession(api, (c) => c.startsWith("event: heartbeat"), "", 1000, 10_000);
     await s.tick();
     await s.tick();
     expect(s.cursor).to.equal("");
-    expect(api.calls).to.have.length(2);
+    // Nothing is read for it after that
+    expect(api.calls).to.have.length(1);
   });
 
   it("reports an error to the client and stops when the feed throws", async () => {

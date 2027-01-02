@@ -26,9 +26,14 @@ import { ActiveLogger } from "@activeledger/activelogger";
 import { ActiveCrypto } from "@activeledger/activecrypto";
 import { ActiveDefinitions } from "@activeledger/activedefinitions";
 import { HybridApi } from "./hybridApi";
+import { AdoptedRows } from "./adoptedRows";
 import { RejectedReader } from "./rejectedNotices";
 
-/** How often a feed polls for new items, and how often it sends a heartbeat */
+/**
+ * How often a feed polls for new items, and how often it sends a heartbeat. The
+ * heartbeat is no longer than ADOPTED_SETTLE_MS: the head a hybrid knows when an
+ * adopted transaction is named is then from after the node took it
+ */
 export const FEED_POLL_MS = 500;
 export const FEED_HEARTBEAT_MS = 10_000;
 /**
@@ -43,6 +48,7 @@ export type FeedEvent =
   | { type: "item"; cursor: string; item: any }
   | { type: "heartbeat"; head: string; time: number; minVersion?: string; build?: ActiveDefinitions.IBuildStatement }
   | { type: "rejected"; cursor: string; rejected: ActiveDefinitions.IRejectedNotice[] }
+  | { type: "adopted"; cursor: string; adopted: string[]; more?: true }
   | { type: "error"; error: string };
 
 /** Server-Sent Events text for one feed event */
@@ -53,6 +59,8 @@ export const toSse = (e: FeedEvent): string =>
     ? `event: heartbeat\ndata: ${JSON.stringify({ head: e.head, time: e.time, minVersion: e.minVersion, build: e.build })}\n\n`
     : e.type === "rejected"
     ? `event: rejected\ndata: ${JSON.stringify({ cursor: e.cursor, rejected: e.rejected })}\n\n`
+    : e.type === "adopted"
+    ? `event: adopted\ndata: ${JSON.stringify({ cursor: e.cursor, adopted: e.adopted, more: e.more })}\n\n`
     : `event: error\ndata: ${JSON.stringify({ error: e.error })}\n\n`;
 
 export interface FeedClient {
@@ -95,18 +103,26 @@ export class FeedSession {
      * Where the client got to in what this node refused ("" from the start).
      * Undefined: it did not ask, and is not sent any.
      */
-    private rejectedFrom?: string
+    private rejectedFrom?: string,
+    /** The same for what this node took from other nodes */
+    private adoptedFrom?: string
   ) {
     this.cursor = from;
   }
 
   private rejected?: RejectedReader;
+  private adopted?: AdoptedRows;
+  /** What the last read of `adopted` found, still to be sent */
+  private named?: { cursor: string; adopted: string[]; more?: true };
+  private naming = false;
+  private namedAt = -Infinity;
 
   /** Send the first heartbeat and begin polling */
   public async start(): Promise<void> {
     if (this.rejectedFrom !== undefined && !this.stopped) {
       this.rejected = this.api.rejected?.open(this.rejectedFrom);
     }
+    if (this.adoptedFrom !== undefined) this.adopted = this.api.adopted(this.adoptedFrom);
     await this.beat();
     // beat() stops the session (unauthorised key, failed write); a stopped
     // session must not schedule a poll timer nothing would ever clear
@@ -131,10 +147,15 @@ export class FeedSession {
     this.busy = true;
     try {
       while (this.ready()) {
+        // Here too: a long catch-up is one tick, and an adopted transaction is
+        // applied only by a hybrid at the head it was told last
+        if (this.now() - this.lastBeat >= this.heartbeatMs) await this.beat();
+        if (this.stopped) return;
         // With every page: a client that is catching up has always more items
         // to come, and only so many of these are held
         const refused = this.rejected?.next();
         if (refused && !this.write({ type: "rejected", ...refused })) return this.stop();
+        if (!this.nameAdopted()) return this.stop();
         const items = await this.api.feedSince(this.cursor, 50);
         for (const { cursor, item } of items) {
           // stop() may have come while this page was being read
@@ -157,13 +178,34 @@ export class FeedSession {
     }
   }
 
+  /**
+   * Send what was read of `adopted`, and read on, once a poll interval at most.
+   * The items do not wait for that read: it is sent with a later page or poll.
+   * False when the client is gone.
+   */
+  private nameAdopted(): boolean {
+    const named = this.named;
+    this.named = undefined;
+    if (named && !this.write({ type: "adopted", ...named })) return false;
+    if (this.adopted && !this.naming && this.now() - this.namedAt >= this.pollMs) {
+      this.namedAt = this.now();
+      this.naming = true;
+      this.adopted
+        .next()
+        .then((next) => (this.named = next))
+        .catch((e) => ActiveLogger.error(e, "Reading adopted transactions failed"))
+        .finally(() => (this.naming = false));
+    }
+    return true;
+  }
+
   private async beat(): Promise<void> {
     this.lastBeat = this.now();
     if (!(await this.allowed())) {
       this.write({ type: "error", error: "not authorised" });
       return this.stop();
     }
-    const head = await this.api.head(this.now());
+    const head = await this.api.head(this.now(), this.cursor);
     if (!this.write({ type: "heartbeat", head, time: this.now(), minVersion: this.api.minVersion(), build: this.api.build() })) {
       this.stop();
     }
@@ -385,7 +427,8 @@ export const registerHybridRoutes = (
         client.cursor = cursor;
       },
       () => pending === 0,
-      query.get("rejected") ?? undefined
+      query.get("rejected") ?? undefined,
+      query.get("adopted") ?? undefined
     );
     closers.set(client, () => session.stop());
     client.close = () => {

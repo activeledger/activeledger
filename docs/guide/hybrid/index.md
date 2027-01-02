@@ -90,6 +90,7 @@ default). There is no CouchDB to run.
 | Other transaction records and events | Inside the window (`window.days`, 30 days by default) |
 | Contract code, rebuilt from the ledger into `./contracts` | Always |
 | Divergence records, and transactions its supernode refused and the network committed | Always; see [which are kept](operate.md#what-its-supernode-refused) |
+| Transactions its supernode took from other nodes and nobody confirmed | The latest 500; see [how they are applied](operate.md#what-its-supernode-took-from-other-nodes) |
 
 A hybrid learns streams as it needs them. One it does not hold yet is fetched
 from the supernodes the first time something asks for it. Older history it has

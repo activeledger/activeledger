@@ -1868,6 +1868,7 @@ export class Host extends Home {
       // keeps what they are made from), so this process needs the keys
       attest: (umid, revs, facts) =>
         ActiveProtocol.Attestation.attestation(this.reference, umid, revs, facts),
+      attesting: () => ActiveProtocol.Attestation.enabled(),
       sign: (digest) => {
         const signer = ActiveProtocol.Attestation.signer();
         return signer && ActiveCrypto.signDigest(signer, digest);

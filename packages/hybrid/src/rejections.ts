@@ -20,14 +20,14 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
  * SOFTWARE.
  */
-import { ActiveCrypto } from "@activeledger/activecrypto";
 import { ActiveDefinitions } from "@activeledger/activedefinitions";
 import { ActiveLogger } from "@activeledger/activelogger";
 import { ActiveProtocol } from "@activeledger/activeprotocol";
 import { confirmWrite } from "@activeledger/activeutilities";
+import { Agreements, NodeEntry } from "./agreement";
 import { EventSink, HybridStore, Sources } from "./types";
 import { Upstream } from "./upstream";
-import { docHash, quorum, reaches, VerifyContext } from "./verify";
+import { VerifyContext } from "./verify";
 
 /**
  * What the supernode this hybrid follows refused, and which of it the rest of
@@ -73,8 +73,6 @@ const TIME_PAST_MS = 86_400_000;
 const TIME_AHEAD_MS = 300_000;
 /** The most read from one event; a supernode sends up to 500 */
 const EVENT_MAX = 1000;
-/** A source that did not answer is not asked again for this long */
-const SILENT_MS = 60_000;
 /** The longest between two asks for one notice */
 const RETRY_MAX_MS = 600_000;
 /** Asks in all when some others committed it but not yet a quorum */
@@ -84,8 +82,6 @@ const STOP_MS = 2000;
 /** So many committed `state` ones in this time: the supernode is behind */
 const BEHIND_COUNT = 3;
 const BEHIND_MS = 600_000;
-
-type NodeEntry = { host: string; port: number | string; identity?: { public?: string }; attest?: { public?: string } };
 
 interface Waiting {
   umid: string;
@@ -174,11 +170,6 @@ export interface RejectionsOptions {
 const UNKNOWN_ADVICE =
   "cannot be matched to a node in the network's setup, so what it refused is kept only when the others agree without any one of them. In upstreams, use its address in the network's setup, or P2P";
 
-/** The id of the HTTP upstream at the address of a setup stream's entry */
-const entryId = (n: NodeEntry) => `${n?.host}:${n?.port}:http`;
-/** The hash of the key an entry's node signs votes and commits with */
-const entryKey = (n: NodeEntry) => ActiveCrypto.keyHash(n?.attest?.public ?? n?.identity?.public ?? "");
-
 const pad = (ms: number) => String(Math.max(0, Math.floor(ms))).padStart(13, "0");
 
 export class Rejections {
@@ -193,7 +184,7 @@ export class Rejections {
   /** Records that made room, still to be removed */
   private gone: string[] = [];
   private expiredAt = 0;
-  private readonly silent = new Map<string, number>();
+  private readonly agreements: Agreements;
   /** Supernodes last seen as behind, to say so once */
   private readonly behind = new Set<string>();
   private timer?: NodeJS.Timeout;
@@ -205,6 +196,13 @@ export class Rejections {
 
   constructor(private readonly opts: RejectionsOptions) {
     this.now = opts.now ?? Date.now;
+    this.agreements = new Agreements({
+      sources: opts.sources,
+      context: opts.context,
+      setup: opts.setup,
+      now: this.now,
+      stopped: () => this.stopped,
+    });
   }
 
   /** Read what an earlier run left */
@@ -244,7 +242,7 @@ export class Rejections {
     if (!event || !Array.isArray(event.rejected)) return;
     const now = this.now();
     let counts: NodeCounts | undefined = this.nodes[from.id];
-    const sender = this.senderOf(from);
+    const sender = this.agreements.senderOf(from);
     for (const n of event.rejected.slice(0, EVENT_MAX)) {
       if (typeof n?.umid !== "string" || !/^[A-Za-z0-9]{1,128}$/.test(n.umid)) continue;
       counts ??= this.nodes[from.id] = { cursor: "", since: now, notices: 0, checked: 0, unchecked: 0, undecided: 0, known: false, committed: {}, stateAt: [] };
@@ -426,66 +424,14 @@ export class Rejections {
     if (past.length < EXPIRE_PAGE) this.expiredAt = now;
   }
 
-  /**
-   * Did the rest of the network commit it? The sender's own attestation never
-   * counts, whatever address it was asked at. While the sender is not known,
-   * the quorum has to hold without any one of its nodes.
-   */
+  /** Did the rest of the network commit it? */
   private async check(w: Waiting): Promise<Checked> {
-    const ctx = this.opts.context();
-    if (!ctx) return "later";
-    const { supernodes, attesters = [] } = this.opts.sources();
-    const keyOf = (ref: string) => ActiveCrypto.keyHash(ctx.keys.get(ref)?.public ?? "");
-    const own = (this.opts.setup()?.neighbourhood ?? []).filter((n) => entryKey(n) === w.sender).map(entryId);
-    const others = [...supernodes, ...attesters].filter((u) => u.id !== w.from && !own.includes(u.id));
-    const spare = w.sender ? 0 : 1;
-    const enough = (count: number) => reaches(count, ctx.reachedPercent, ctx.networkSize);
-
-    const attestations: ActiveDefinitions.ICommitAttestation[] = [];
-    /** `:umid` documents by their hash */
-    const docs = new Map<string, any>();
-    let unheard = others.length;
-    let silent = 0;
-    let maybeSender = false;
-    for (const up of others) {
-      unheard--;
-      if ((this.silent.get(up.id) ?? 0) > this.now()) {
-        silent++;
-        continue;
-      }
-      try {
-        const a = await up.attest(w.umid);
-        if (a && a.umid === w.umid && a.outcome === "committed" && (!w.sender || keyOf(a.node) !== w.sender)) {
-          if (!docs.has(a.umidDocHash)) {
-            const doc = await up.umid(w.umid);
-            if (doc) docs.set(docHash(doc), doc);
-          }
-          attestations.push(a);
-        }
-      } catch {
-        silent++;
-        this.silent.set(up.id, this.now() + SILENT_MS);
-      }
-      if (this.stopped) return "later";
-      for (const [hash, umidDoc] of docs) {
-        const q = quorum(
-          attestations.filter((a) => a.umidDocHash === hash),
-          umidDoc.umid?.$revs,
-          ctx.keys,
-          ctx.reachedPercent,
-          ctx.networkSize
-        );
-        if (!q.reached) continue;
-        if (enough(q.count - spare)) return { agreed: q.agreed, umidDoc };
-        maybeSender = true;
-      }
-      // Not even with all the rest: no need to ask them
-      if (!enough(attestations.length + silent + unheard)) break;
-    }
+    const answer = await this.agreements.ask(w.umid, w.from, w.sender);
+    if (!answer) return "later";
+    if (answer.agreed) return answer;
     // One of them may be the sender. Another may still commit it
-    if (maybeSender) return w.attempts + 1 >= PARTLY_ATTEMPTS && !silent ? "undecided" : "later";
-    if (attestations.length) return w.attempts + 1 >= PARTLY_ATTEMPTS && !silent ? "undecided" : "later";
-    return enough(silent) ? "later" : "none";
+    if (answer.some) return w.attempts + 1 >= PARTLY_ATTEMPTS && !answer.silent ? "undecided" : "later";
+    return answer.open ? "later" : "none";
   }
 
   /** The counts per supernode; empty until one has sent a notice */
@@ -528,18 +474,6 @@ export class Rejections {
         ActiveLogger.info(`${id} no longer looks behind`);
       }
     }
-  }
-
-  /**
-   * The key of the node that sent this, from its entry in the setup stream:
-   * found by its key over P2P, by its address over HTTP. Nothing it sends says
-   * which node it is.
-   */
-  private senderOf(from: Pick<Upstream, "id" | "peerKey">): string | undefined {
-    const entry = (this.opts.setup()?.neighbourhood ?? []).find((n) =>
-      from.peerKey ? n?.identity?.public === from.peerKey : entryId(n) === from.id
-    );
-    return entry && entryKey(entry);
   }
 
   private key(w: Pick<Waiting, "from" | "umid">): string {

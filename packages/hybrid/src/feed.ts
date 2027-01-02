@@ -24,6 +24,7 @@
 import { ActiveLogger } from "@activeledger/activelogger";
 import { ActiveDefinitions } from "@activeledger/activedefinitions";
 import { UpstreamError } from "./http-upstream";
+import { Adopted } from "./adopted";
 import { Rejections } from "./rejections";
 import { ApplyOutcome, NodeState } from "./types";
 import { Upstream } from "./upstream";
@@ -63,6 +64,8 @@ export interface FeedManagerOptions {
   onBuild?: (build: unknown) => void;
   /** Takes what the followed supernode refused, apart from the items */
   rejections?: Pick<Rejections, "cursor" | "heard">;
+  /** Takes what the followed supernode took from other nodes, apart from the items */
+  adopted?: Pick<Adopted, "follow" | "heard">;
 }
 
 const defaultSleep = (ms: number, signal: AbortSignal) =>
@@ -90,6 +93,8 @@ export class FeedManager {
   private running?: Promise<void>;
   private cursor = "";
   private headSeen = "";
+  /** A heartbeat came over this connection */
+  private beat = false;
   private retries: { item: ActiveDefinitions.IFeedItem; from: Upstream; attempts: number }[] = [];
 
   constructor(private readonly options: FeedManagerOptions) {}
@@ -101,6 +106,15 @@ export class FeedManager {
   /** The newest head any heartbeat has named */
   public get head(): string {
     return this.headSeen;
+  }
+
+  /**
+   * Connected, with everything up to the newest head named over this connection
+   * applied. An item after that head can be in progress: it may be waiting for
+   * an adopted transaction before it
+   */
+  public get atHead(): boolean {
+    return this.beat && atOrPast(this.cursor, this.headSeen);
   }
 
   public start(cursor: string): void {
@@ -129,6 +143,7 @@ export class FeedManager {
   /** Mark the head confirmed when we have applied everything up to it */
   private confirm(head: string): void {
     this.headSeen = head;
+    this.beat = true;
     if (atOrPast(this.cursor, head)) this.options.state.headConfirmedAt = this.now();
   }
 
@@ -185,7 +200,7 @@ export class FeedManager {
     const sleep = this.options.sleep ?? defaultSleep;
     const { min, max } = this.options.backoffMs ?? { min: 1000, max: 30000 };
     let wait = min;
-    const { rejections } = this.options;
+    const { rejections, adopted } = this.options;
 
     while (!signal.aborted) {
       if (this.options.state.reason === "outdated") {
@@ -205,6 +220,8 @@ export class FeedManager {
       let progressed = false;
       for (const upstream of this.options.upstreams) {
         if (signal.aborted) return;
+        // To ask the same supernode for more of what it adopted
+        const again = new AbortController();
         try {
           await upstream.feed(
             this.cursor,
@@ -220,17 +237,22 @@ export class FeedManager {
               this.hold(item, upstream, outcome, 1);
               if (atOrPast(cursor, this.headSeen)) this.options.state.headConfirmedAt = this.now();
             },
-            signal,
+            AbortSignal.any([signal, again.signal]),
             (head, _time, minVersion, build) => {
               this.mark(upstream, true);
               this.confirm(head);
               if (minVersion) this.options.onMinVersion?.(minVersion);
               this.options.onBuild?.(build);
             },
-            rejections && { from: rejections.cursor(upstream.id), heard: (event) => rejections.heard(upstream, event) }
+            rejections && { from: rejections.cursor(upstream.id), heard: (event) => rejections.heard(upstream, event) },
+            adopted && {
+              from: adopted.follow(upstream.id, this.cursor, () => again.abort()),
+              heard: (event) => adopted.heard(upstream, event),
+            }
           );
           if (signal.aborted) return;
           this.mark(upstream, true);
+          if (again.signal.aborted) progressed = true;
           // The upstream ended the stream cleanly: go round again from here
           break;
         } catch (e) {
@@ -243,6 +265,8 @@ export class FeedManager {
               : `${upstream.id} feed ended: ${(e as Error).message}`
           );
           // Try the next upstream straight away
+        } finally {
+          this.beat = false;
         }
       }
 

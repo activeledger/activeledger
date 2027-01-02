@@ -81,7 +81,9 @@ export type LocalVote = "yes" | "no" | "conditional";
 /**
  * What applying one feed item did.
  *  - saved:     executed locally, matched the attested outputs, saved
- *  - adopted:   supernode-dependent mismatch, outputs adopted after checks
+ *  - adopted:   outputs taken from a quorum's attestations after checks: a
+ *               supernode-dependent mismatch, or a transaction the followed
+ *               supernode took from other nodes
  *  - repaired:  mismatch, repaired by SPI (a divergence was recorded)
  *  - settled:   already applied (duplicate), nothing done
  *  - dropped:   failed verification, or could not be applied

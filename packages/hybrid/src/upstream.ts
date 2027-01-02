@@ -39,11 +39,11 @@ export interface IBootstrap {
   cursor: string;
 }
 
-/** What a feed does with the transactions its supernode refused */
-export interface RejectedFeed {
+/** What a feed does with one kind of event beside the items: `rejected` or `adopted` */
+export interface SideFeed {
   /** Where to resume them from, "" for the start */
   from: string;
-  /** One `rejected` event, as it came (unchecked). Must not throw */
+  /** One event, as it came (unchecked). Must not throw */
   heard: (event: unknown) => void;
 }
 
@@ -68,7 +68,9 @@ export interface Upstream {
     signal: AbortSignal,
     onHeartbeat?: (head: string, time: number, minVersion?: string, build?: unknown) => void,
     /** Given: also ask for what the supernode refused. One that does not know of it sends none */
-    rejected?: RejectedFeed
+    rejected?: SideFeed,
+    /** The same for what the supernode took from other nodes */
+    adopted?: SideFeed
   ): Promise<void>;
   streams(
     reqs: { id: string; rev?: string }[]
