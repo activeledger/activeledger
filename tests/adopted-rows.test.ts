@@ -2,10 +2,10 @@ import { expect } from "chai";
 import "mocha";
 import { App, us_listen_socket, us_listen_socket_close, us_socket_local_port } from "uWebSockets.js";
 import { ActiveCrypto } from "../packages/crypto/src";
-import { ADOPTED_MAX, AdoptedRows } from "../packages/network/src/network/adoptedRows";
+import { ADOPTED_MAX, ADOPTED_SETTLE_MS, AdoptedRows } from "../packages/network/src/network/adoptedRows";
 import { HybridApi } from "../packages/network/src/network/hybridApi";
 import { startHybridP2P } from "../packages/network/src/network/hybridP2P";
-import { FeedSession, registerHybridRoutes, toSse } from "../packages/network/src/network/hybridRoutes";
+import { FEED_HEARTBEAT_MS, FeedSession, registerHybridRoutes, toSse } from "../packages/network/src/network/hybridRoutes";
 import { HttpUpstream, identityFrom } from "../packages/hybrid/src/http-upstream";
 import { P2PUpstream } from "../packages/hybrid/src/p2p-upstream";
 
@@ -183,6 +183,23 @@ describe("FeedSession and adopted transactions", () => {
     s.stop();
     expect(out.filter((e) => e.type === "item")).to.have.length(100);
     expect(out.filter((e) => e.type === "adopted").map((e) => e.adopted)).to.deep.equal([["a"]]);
+  });
+
+  it("tells the head again before it names any, however long the items go on", async () => {
+    expect(FEED_HEARTBEAT_MS).to.be.at.most(ADOPTED_SETTLE_MS);
+    const out: any[] = [];
+    let now = 1_000_000;
+    let pages = 0;
+    const page = Array.from({ length: 50 }, (_, i) => ({ cursor: `umid:1,${i}`, item: {} }));
+    // Each page takes as long as a heartbeat interval
+    const over = { feedSince: async () => (pages++, (now += 60_000), page), head: async () => `umid:${now},h` };
+    const { s } = make([{ cursor: "umid:5,a", adopted: ["a"] }], "", out, () => pages < 4, over, () => now);
+    await s.start();
+    await s.tick();
+    s.stop();
+    const told = out.filter((e) => e.type !== "item");
+    expect(told.slice(0, 3).map((e) => e.type)).to.deep.equal(["heartbeat", "heartbeat", "adopted"]);
+    expect(told[1].head).to.equal("umid:1060000,h");
   });
 
   it("reads them once a poll interval, and sends the items without waiting for that", async () => {

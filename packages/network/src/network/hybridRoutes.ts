@@ -29,7 +29,11 @@ import { HybridApi } from "./hybridApi";
 import { AdoptedRows } from "./adoptedRows";
 import { RejectedReader } from "./rejectedNotices";
 
-/** How often a feed polls for new items, and how often it sends a heartbeat */
+/**
+ * How often a feed polls for new items, and how often it sends a heartbeat. The
+ * heartbeat is no longer than ADOPTED_SETTLE_MS: the head a hybrid knows when an
+ * adopted transaction is named is then from after the node took it
+ */
 export const FEED_POLL_MS = 500;
 export const FEED_HEARTBEAT_MS = 10_000;
 /**
@@ -143,6 +147,10 @@ export class FeedSession {
     this.busy = true;
     try {
       while (this.ready()) {
+        // Here too: a long catch-up is one tick, and an adopted transaction is
+        // applied only by a hybrid at the head it was told last
+        if (this.now() - this.lastBeat >= this.heartbeatMs) await this.beat();
+        if (this.stopped) return;
         // With every page: a client that is catching up has always more items
         // to come, and only so many of these are held
         const refused = this.rejected?.next();
