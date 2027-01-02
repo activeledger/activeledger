@@ -12,6 +12,8 @@
 ### Fixed
 - **Contracts can make requests on Node 26.** Its `http` and `https` code makes connection options on an empty object of
   its own, where Node 24 uses `null`, and the node takes both. What a contract may pass is as before.
+- **A contract's `fetch` of a `Request` with a signal always ends when the signal aborts.** It could go on when the
+  `Request` was no longer used elsewhere.
 - **A failed transaction never changes the streams a hybrid holds at the same or a later revision number.**
 - **A hybrid judges a transaction on the votes whose signature verifies.** Consensus and a valid attestation are required
   as before.

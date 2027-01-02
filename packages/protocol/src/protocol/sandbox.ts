@@ -297,6 +297,8 @@ const signalOf: (signal: unknown) => AbortSignal = (() => {
     }
   };
 })();
+// A Request passes an abort on to its signal only while the Request itself is held: held for as long as the copied signal is
+const holdRequest: (signal: AbortSignal, request: object) => unknown = WeakMap.prototype.set.bind(new WeakMap());
 const HEADERS_EACH = Headers.prototype.forEach;
 const REQUEST_GETTERS: Array<[string, () => unknown]> = ["url", "body", ...FETCH_KEYS.filter((key) => key !== "body")].map((key) => [
   key,
@@ -386,6 +388,7 @@ const requestArgs = (args: unknown[], what: string): unknown[] => {
       target = request.url;
       delete request.url;
       copyOptions(copy, request, FETCH_KEYS, what);
+      if (copy.signal) holdRequest(copy.signal, args[0] as object);
     }
     copyOptions(copy, args[1], FETCH_KEYS, what);
     return ownOptions([target, copy], what);
