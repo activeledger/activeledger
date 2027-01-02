@@ -142,7 +142,7 @@ describe("AdoptedRows", () => {
 });
 
 describe("FeedSession and adopted transactions", () => {
-  const make = (batches: any[], from: string | undefined, out: any[], ready = () => true) => {
+  const make = (batches: any[], from: string | undefined, out: any[], ready = () => true, over: any = {}, now = Date.now) => {
     const opened: string[] = [];
     const api: any = {
       adopted: (at: string) => (opened.push(at), { next: async () => batches.shift() }),
@@ -150,8 +150,9 @@ describe("FeedSession and adopted transactions", () => {
       head: async () => "",
       minVersion: () => undefined,
       build: () => undefined,
+      ...over,
     };
-    const s = new FeedSession(api, (e) => (out.push(e), true), "", 60_000, 60_000, Date.now, async () => true, () => {}, () => {}, ready, undefined, from);
+    const s = new FeedSession(api, (e) => (out.push(e), true), "", 60_000, 60_000, now, async () => true, () => {}, () => {}, ready, undefined, from);
     return { s, opened };
   };
 
@@ -163,10 +164,54 @@ describe("FeedSession and adopted transactions", () => {
     await s.tick();
     expect(out.map((e) => e.type)).to.deep.equal(["heartbeat"]);
     ready = true;
+    // Read with one poll, sent with the next
+    await s.tick();
     await s.tick();
     s.stop();
     expect(opened).to.deep.equal(["umid:1,x"]);
     expect(out[1]).to.deep.equal({ type: "adopted", cursor: "umid:5,a", adopted: ["a"] });
+  });
+
+  it("sends them between pages of items, to a hybrid that is still catching up", async () => {
+    const out: any[] = [];
+    const page = Array.from({ length: 50 }, (_, i) => ({ cursor: `umid:1,${i}`, item: {} }));
+    // The client takes two pages, and the socket is full until the next time
+    let pages = 0;
+    const { s } = make([{ cursor: "umid:5,a", adopted: ["a"] }], "", out, () => pages < 2, { feedSince: async () => (pages++, page) });
+    await s.start();
+    await s.tick();
+    s.stop();
+    expect(out.filter((e) => e.type === "item")).to.have.length(100);
+    expect(out.filter((e) => e.type === "adopted").map((e) => e.adopted)).to.deep.equal([["a"]]);
+  });
+
+  it("reads them once a poll interval, and sends the items without waiting for that", async () => {
+    const out: any[] = [];
+    let now = 1_000_000;
+    let reads = 0;
+    let answer: (v: any) => void = () => undefined;
+    const next = () => (reads++, new Promise<any>((r) => (answer = r)));
+    const page = Array.from({ length: 50 }, (_, i) => ({ cursor: `umid:1,${i}`, item: {} }));
+    let pages = 0;
+    let most = 3;
+    const over = { adopted: () => ({ next }), feedSince: async () => (pages++, page) };
+    const { s } = make([], "", out, () => pages < most, over, () => now);
+    await s.start();
+    await s.tick();
+    expect(reads).to.equal(1);
+    expect(out.filter((e) => e.type === "item")).to.have.length(150);
+    // Still being read: not again, however long it takes
+    now += 60_000;
+    most += 1;
+    await s.tick();
+    expect(reads).to.equal(1);
+    answer({ cursor: "umid:5,a", adopted: ["a"] });
+    await new Promise((r) => setImmediate(r));
+    most += 3;
+    await s.tick();
+    expect(reads).to.equal(2);
+    expect(out.filter((e) => e.type === "adopted")).to.have.length(1);
+    s.stop();
   });
 
   it("sends none to a hybrid that did not ask", async () => {
@@ -258,6 +303,26 @@ describe("adopted transactions from a supernode to a hybrid", () => {
       await until(() => got.length === 2);
       await second.end();
       expect(got[1].adopted).to.deep.equal(["a2"]);
+    });
+
+    it(`arrive over ${name} at a hybrid that is never given the last item`, async function () {
+      this.timeout(10_000);
+      let n = 0;
+      api.feedSince = async () => {
+        await new Promise((r) => setTimeout(r, 5));
+        return Array.from({ length: 50 }, () => ({ cursor: `umid:1,${String(n++).padStart(9, "0")}`, item: { umid: "i" } as any }));
+      };
+      events.put({ _id: `umid:${Date.now() - 60_000},a1` });
+      const up = await connect();
+      const abort = new AbortController();
+      const got: any[] = [];
+      let items = 0;
+      const done = up.feed("", async () => void items++, abort.signal, undefined, undefined, { from: "", heard: (e: any) => void got.push(e) });
+      await until(() => got.length === 1);
+      abort.abort();
+      await done;
+      expect(got[0].adopted).to.deep.equal(["a1"]);
+      expect(items).to.be.greaterThan(0);
     });
   }
 });

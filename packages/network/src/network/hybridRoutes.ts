@@ -108,6 +108,10 @@ export class FeedSession {
 
   private rejected?: RejectedReader;
   private adopted?: AdoptedRows;
+  /** What the last read of `adopted` found, still to be sent */
+  private named?: { cursor: string; adopted: string[]; more?: true };
+  private naming = false;
+  private namedAt = -Infinity;
 
   /** Send the first heartbeat and begin polling */
   public async start(): Promise<void> {
@@ -143,6 +147,7 @@ export class FeedSession {
         // to come, and only so many of these are held
         const refused = this.rejected?.next();
         if (refused && !this.write({ type: "rejected", ...refused })) return this.stop();
+        if (!this.nameAdopted()) return this.stop();
         const items = await this.api.feedSince(this.cursor, 50);
         for (const { cursor, item } of items) {
           // stop() may have come while this page was being read
@@ -155,10 +160,6 @@ export class FeedSession {
         }
         if (items.length < 50) break;
       }
-      // After the items, and only while nothing waits for the client
-      const adopted = this.ready() ? await this.adopted?.next() : undefined;
-      if (this.stopped) return;
-      if (adopted && !this.write({ type: "adopted", ...adopted })) return this.stop();
       if (this.now() - this.lastBeat >= this.heartbeatMs) await this.beat();
     } catch (e) {
       ActiveLogger.error(e, "Hybrid feed failed");
@@ -167,6 +168,27 @@ export class FeedSession {
     } finally {
       this.busy = false;
     }
+  }
+
+  /**
+   * Send what was read of `adopted`, and read on, once a poll interval at most.
+   * The items do not wait for that read: it is sent with a later page or poll.
+   * False when the client is gone.
+   */
+  private nameAdopted(): boolean {
+    const named = this.named;
+    this.named = undefined;
+    if (named && !this.write({ type: "adopted", ...named })) return false;
+    if (this.adopted && !this.naming && this.now() - this.namedAt >= this.pollMs) {
+      this.namedAt = this.now();
+      this.naming = true;
+      this.adopted
+        .next()
+        .then((next) => (this.named = next))
+        .catch((e) => ActiveLogger.error(e, "Reading adopted transactions failed"))
+        .finally(() => (this.naming = false));
+    }
+    return true;
   }
 
   private async beat(): Promise<void> {
